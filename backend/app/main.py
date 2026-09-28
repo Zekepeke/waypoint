@@ -1,7 +1,18 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI(title="Waypoint API")
+from app.firebase import get_db, init_app
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_app()
+    yield
+
+
+app = FastAPI(title="Waypoint API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -13,4 +24,10 @@ app.add_middleware(
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    try:
+        db = get_db()
+        next(db.collection("_health").limit(1).stream(), None)
+        firestore_status = "ok"
+    except Exception:
+        firestore_status = "error"
+    return {"status": "ok", "firestore": firestore_status}
