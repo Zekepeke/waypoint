@@ -4,7 +4,7 @@
       {
         "hooks": [
           { "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/log_prompt.py" }
+            "command": "python3 \"$CLAUDE_PROJECT_DIR\"/scripts/ai_log.py hook --tool claude-code" }
         ]
       }
     ]
