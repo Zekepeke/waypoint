@@ -1,7 +1,8 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from google.cloud.firestore import Client as FirestoreClient
 
 from app.firebase import get_db, init_app
 
@@ -23,9 +24,8 @@ app.add_middleware(
 )
 
 @app.get("/health")
-def health():
+def health(db: FirestoreClient = Depends(get_db)):
     try:
-        db = get_db()
         next(db.collection("_health").limit(1).stream(), None)
         firestore_status = "ok"
     except Exception:

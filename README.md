@@ -16,6 +16,13 @@ npm run dev        # http://localhost:3000
 
 ### Backend
 
+Each teammate needs their own Firebase service account key:
+
+- Firebase console → Project settings → Service accounts → Generate new private key
+- Save it as `backend/serviceAccountKey.json`
+- Add `GOOGLE_APPLICATION_CREDENTIALS=backend/serviceAccountKey.json` to your root `.env` (copied from `.env.example`)
+- Run `git check-ignore backend/serviceAccountKey.json` to confirm it's ignored
+
 ```
 cd backend
 python3 -m venv .venv
