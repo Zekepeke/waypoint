@@ -22,3 +22,8 @@ node_modules/
 
 # Lavish review artifacts
 .lavish/
+
+
+# Firebase
+serviceAccountKey.json
+*firebase-adminsdk*.json
