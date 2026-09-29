@@ -1,0 +1,48 @@
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated, Literal, Optional
+
+from pydantic import BaseModel, BeforeValidator, ConfigDict, StringConstraints
+from pydantic.alias_generators import to_camel
+
+# Doc ids may not contain "/", be "." / "..", or match __.*__, so the first
+# character must be alphanumeric and only [a-z0-9_] is allowed after it.
+USERNAME_PATTERN = r"^[a-z0-9][a-z0-9_]{2,19}$"
+
+AuthProvider = Literal["password", "google.com"]
+
+
+def _normalize_username(value: object) -> object:
+    return value.strip().lower() if isinstance(value, str) else value
+
+
+Username = Annotated[
+    str,
+    BeforeValidator(_normalize_username),
+    StringConstraints(pattern=USERNAME_PATTERN),
+]
+
+
+class _CamelModel(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+
+class UserCreate(_CamelModel):
+    """POST /user body. Email, provider and photo come from the verified token."""
+
+    username: Username
+
+
+class UserOut(_CamelModel):
+    uid: str
+    username: str
+    email: str
+    auth_provider: AuthProvider
+    photo_url: Optional[str] = None
+    created_at: datetime
+
+
+class UsernameAvailability(_CamelModel):
+    username: str
+    available: bool

@@ -1,0 +1,25 @@
+from __future__ import annotations
+
+from google.cloud.firestore import Client as FirestoreClient
+
+from app.dependencies import AuthenticatedUser
+from app.repositories import users as users_repo
+from app.schemas.users import UserCreate, UserOut
+
+
+def register_user(
+    db: FirestoreClient, caller: AuthenticatedUser, payload: UserCreate
+) -> tuple[UserOut, bool]:
+    """Create the caller's profile. Email, provider and photo come from the token, never the body."""
+    return users_repo.create_user_with_username(
+        db,
+        uid=caller.uid,
+        username=payload.username,
+        email=caller.email,
+        auth_provider=caller.provider,
+        photo_url=caller.photo_url,
+    )
+
+
+def is_username_available(db: FirestoreClient, username: str) -> bool:
+    return not users_repo.username_exists(db, username)

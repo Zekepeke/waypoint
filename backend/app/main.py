@@ -4,7 +4,10 @@ from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from google.cloud.firestore import Client as FirestoreClient
 
+from app.config import get_settings
+from app.errors import register_error_handlers
 from app.firebase import get_db, init_app
+from app.routers import usernames, users
 
 
 @asynccontextmanager
@@ -17,11 +20,16 @@ app = FastAPI(title="Waypoint API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origins=[get_settings().frontend_origin],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+register_error_handlers(app)
+app.include_router(users.router)
+app.include_router(usernames.router)
+
 
 @app.get("/health")
 def health(db: FirestoreClient = Depends(get_db)):

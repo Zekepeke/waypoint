@@ -1,0 +1,72 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Optional
+
+from fastapi import Depends
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from google.cloud.firestore import Client as FirestoreClient
+
+from app.errors import InvalidToken, MissingToken, ProfileIncomplete, ServiceUnavailable
+from app.firebase import auth, get_db, init_app
+from app.repositories import users as users_repo
+from app.schemas.users import UserOut
+
+# auto_error=False so a missing header goes through our error envelope.
+_bearer = HTTPBearer(auto_error=False)
+
+_SUPPORTED_PROVIDERS = ("password", "google.com")
+
+
+@dataclass(frozen=True)
+class AuthenticatedUser:
+    """What the rest of the backend knows about a verified caller.
+
+    Adapter over firebase_admin's raw claims dict: routes and tests depend on
+    this, not on Firebase's claim names or exception types.
+    """
+
+    uid: str
+    email: str
+    provider: str
+    photo_url: Optional[str]
+    auth_time: int
+
+
+def verify_token(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer),
+) -> AuthenticatedUser:
+    """Verify the Firebase ID token in the Authorization header."""
+    if credentials is None:
+        raise MissingToken()
+    try:
+        claims = auth.verify_id_token(credentials.credentials, app=init_app())
+    except auth.CertificateFetchError as exc:
+        # Could not reach Google's public certs: not the caller's fault.
+        raise ServiceUnavailable() from exc
+    except (auth.InvalidIdTokenError, ValueError) as exc:
+        raise InvalidToken() from exc
+
+    provider = (claims.get("firebase") or {}).get("sign_in_provider")
+    email = claims.get("email")
+    if provider not in _SUPPORTED_PROVIDERS or not email:
+        raise InvalidToken()
+
+    return AuthenticatedUser(
+        uid=claims["uid"],
+        email=email,
+        provider=provider,
+        photo_url=claims.get("picture"),
+        auth_time=int(claims.get("auth_time", 0)),
+    )
+
+
+def require_profile(
+    caller: AuthenticatedUser = Depends(verify_token),
+    db: FirestoreClient = Depends(get_db),
+) -> UserOut:
+    """Valid token AND a users/{uid} doc. Guards every route except POST /user and GET /user."""
+    profile = users_repo.get_user(db, caller.uid)
+    if profile is None:
+        raise ProfileIncomplete()
+    return profile
