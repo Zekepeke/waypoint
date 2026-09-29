@@ -3,7 +3,7 @@ import { loadEnvConfig } from "@next/env";
 import type { NextConfig } from "next";
 
 // The repo keeps a single .env at the root; load it so NEXT_PUBLIC_* vars reach the frontend.
-loadEnvConfig(path.resolve(__dirname, ".."));
+loadEnvConfig(path.resolve(process.cwd(), ".."), true, console, true);
 
 const nextConfig: NextConfig = {
   /* config options here */
