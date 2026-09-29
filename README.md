@@ -4,7 +4,7 @@ CS307 (Purdue) Team 10 project. Waypoint lets a user describe a trip - destinati
 
 ## Setup
 
-Copy `.env.example` to `.env` at the repo root and fill in the Firebase/JWT values before running either side.
+Copy `.env.example` to `.env` at the repo root and fill in the Firebase values before running either side.
 
 ### Frontend
 

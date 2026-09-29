@@ -38,7 +38,7 @@ waypoint/
 
 ## Running the app
 
-Copy `.env.example` to `.env` at the repo root and fill in the Firebase/JWT values before running either side.
+Copy `.env.example` to `.env` at the repo root and fill in the Firebase values before running either side.
 
 **Frontend**
 ```
@@ -55,7 +55,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 uvicorn app.main:app --reload --port 8000
 ```
-`GET /health` should return `{"status": "ok"}` once it's running. The backend expects `FRONTEND_ORIGIN` (CORS) and the `FIREBASE_*` / `JWT_*` variables from `.env`.
+`GET /health` should return `{"status": "ok"}` once it's running. The backend expects `FRONTEND_ORIGIN` (CORS) and the `FIREBASE_*` variables from `.env`.
 
 ## Coding conventions
 

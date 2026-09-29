@@ -27,3 +27,6 @@ node_modules/
 # Firebase
 serviceAccountKey.json
 *firebase-adminsdk*.json
+
+# Firebase emulator logs
+*-debug.log
