@@ -1,0 +1,58 @@
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
+
+export type AuthProvider = "password" | "google.com";
+
+export interface UserProfile {
+  uid: string;
+  username: string;
+  email: string;
+  authProvider: AuthProvider;
+  photoUrl: string | null;
+  createdAt: string;
+}
+
+/** The backend's error envelope: {"error": {"code", "message", "field"?}}. */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly field: string | null = null,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}, token?: string): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body) headers.set("Content-Type", "application/json");
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+
+  const res = await fetch(`${API_BASE_URL}${path}`, { ...init, headers });
+  if (res.ok) return (await res.json()) as T;
+
+  let body: { error?: { code?: string; message?: string; field?: string | null } } = {};
+  try {
+    body = await res.json();
+  } catch {
+    // Non-JSON error (e.g. a proxy 502): fall through to the generic error below.
+  }
+  throw new ApiError(
+    res.status,
+    body.error?.code ?? "INTERNAL_ERROR",
+    body.error?.message ?? "Something went wrong. Please try again.",
+    body.error?.field ?? null,
+  );
+}
+
+export function createProfile(username: string, idToken: string): Promise<UserProfile> {
+  return request<UserProfile>("/user", { method: "POST", body: JSON.stringify({ username }) }, idToken);
+}
+
+export async function isUsernameAvailable(username: string): Promise<boolean> {
+  const res = await request<{ available: boolean }>(
+    `/usernames/${encodeURIComponent(username)}/available`,
+  );
+  return res.available;
+}
