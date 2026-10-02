@@ -1,0 +1,24 @@
+"generate a ui mockup of a list of places to visit including the indianapolis speedway, columbus ohio, national mall, liberty bell, new york city, niagara falls, and toronot"
+"design a quick and simple chatbot ui"
+"change the assistant name to say "Waypoint Assistant" change the welcome text to say "Hello There! Im Waypoint AI, your virtual travel planner" and change the bottom suggested buttons to be "Suggest new activities", etc to match the idea of a travel planner ai"
+"give me like the earlier mockup of the travel planner, but a list of other locations I could visit along the trip i asked you to do earlier"
+"have it be a single column list, and be shorter so you can have more items"
+"now take these ideas but have a maps showing the full trip in the middle, on the left the planned locations the user is currently planning on traveling to and on the right a small chatbot in the bottom right and the suggested trip location replacement/other locations above that"
+"create a mockup of the create a new trip page that has fields for trip length, trip style (road trip vs destination trip), budget, must have locations, must not go to locations, trip pacing, trip style prefrences, etc"
+"now do one simple for inviting other friends to a trip and do a trip photo album"
+"now do a trip overview page which is like the trip editor with the map but without the ability to edit and instead to check off visited locations and add photos"
+“design a very simple ui mockup of a homepage for the website called waypoint on it have a login/create new account and a list of premade trips a user could take and make it like a landing page“
+
+
+
+design a landing page/home page for a website named "Waypoint". At the top have a top bar with a temporary logo, a login and sign up button, and a few default tabs. Below incorporate a design that includes basic details to create a vacation trip plan and below show different premade trips for the user to view
+remove the mock destinations, trips planned, avg rating, and satisfactions. change the color scheme to be light rather than dark but keep the orange/yellow accents. on the planner part remove the travelers, have the option to choose between road trip vs destination trip
+instead of duration replace it with return date, change title to remove the word "single", remove the ",and seemless booking in one place.". replace the car imoji with an icon. below curated trips add a Community trips with a similar design as the curated trips. in the top change the top bar tabs by removing guides and adding "My Trips". at the bottom change "Start planning for free- no account required" to "Start planning for free - Sign up today."
+now design a simple login/sign up pop up page that also has a sign in/sign up with google along with username/email and password. include a forgot password as well
+next design a create trip page that can be accessed after the user presses build my trip. But if a user has not signed in /logged in it should request a sign up/login first. Also add a temporary login bypass
+in the trip planning page, add the ability to choose road trip vs destination trip. let the user input multiple destinations which count as Must visit locations on a destination trip. road trips can also input additional ocations besides start/end in a new field. let budget be typed by the user, add a pacing field. 
+change the "Must-visit" locations text to say "Additional Stops". on the home page replace destinations tab with "Create a Trip" and that tab takes the user to the same as the trip building page. Also require a login before.
+remove the my trips at the top bar directly to the right of Community. Also create a new page that will show a map, on the left will show the users locations selected on the trip, and the left will show suggested locations swaps based on the location they select on the left. Also have a built in chatbot ui below on the right side.
+move the planning page with the full map plan and the additional features of the tabs for existing trips and suggested replacements to a separate page. for now do not include the ai chatbot portion. Also design a template for tiles to fit within the suggested & current trip locations.
+on the trip-planning page. make the bottom trip path smaller and scrollable if too large since trips may be very long. also change the "view Itinerary" to "View Calendar", change the suggested swaps to show up once a user selects a location instead of a toggle.
+instead of making the click just suggested swaps. it should instead give information about the location then below show swaps, also make a swap option a smaller tile size by making it shorter.

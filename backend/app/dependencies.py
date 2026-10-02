@@ -7,6 +7,7 @@ from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from google.cloud.firestore import Client as FirestoreClient
 
+from app.config import Settings, get_settings
 from app.errors import InvalidToken, MissingToken, ProfileIncomplete, ServiceUnavailable
 from app.firebase import auth, get_db, init_app
 from app.repositories import users as users_repo
@@ -70,3 +71,10 @@ def require_profile(
     if profile is None:
         raise ProfileIncomplete()
     return profile
+
+
+def get_places_service(settings: Settings = Depends(get_settings)) -> PlacesService:
+    """Provide PlacesService configured with the Google Maps API key from .env."""
+    from app.services.places import PlacesService
+
+    return PlacesService(api_key=settings.google_maps_api_key)

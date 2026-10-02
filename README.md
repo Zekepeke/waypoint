@@ -38,6 +38,7 @@ uvicorn app.main:app --reload --port 8000
 Our class requires documenting AI usage: prompts plus a review note showing the output was checked, not just pasted in. Team convention: every AI session ends up recorded in `ai-log/`, whichever tool was used.
 
 - **Claude Code**: automatic, nothing to set up - `.claude/settings.json` hooks every prompt to `scripts/ai_log.py`.
+- **Antigravity**: automatic, nothing to set up - `.agents/hooks.json` hooks every prompt to `scripts/ai_log.py`.
 - **Any other tool**:
   - If it supports prompt/output hooks, point them at `python3 scripts/ai_log.py hook --tool <name>`.
   - If it can export a chat transcript, import it with `python3 scripts/ai_log.py import <file> --topic <slug> --tool <name>`.

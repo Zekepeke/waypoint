@@ -27,6 +27,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -100,10 +101,54 @@ def cmd_hook(args: argparse.Namespace) -> int:
         data = {}
 
     prompt = data.get("prompt", "") or ""
-    session_id = data.get("session_id", "") or ""
+    session_id = data.get("session_id", "") or data.get("conversationId", "") or ""
+    is_antigravity = "transcriptPath" in data
 
-    path = append_prompt_entry(prompt, tool=args.tool, session_id=session_id)
-    print(f"ai_log.py: appended prompt to {path}", file=sys.stderr)
+    if not prompt and is_antigravity:
+        # For Antigravity PreInvocation hooks, only log on the first model invocation of a turn
+        if data.get("invocationNum", 1) > 1:
+            sys.stdout.write(json.dumps({"injectSteps": []}) + "\n")
+            return 0
+
+        transcript_file = Path(data["transcriptPath"])
+        if transcript_file.is_file():
+            last_step_idx = None
+            last_prompt = ""
+            try:
+                with open(transcript_file, "r", encoding="utf-8") as tf:
+                    for line in tf:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        step = json.loads(line)
+                        if step.get("type") == "USER_INPUT":
+                            last_step_idx = step.get("step_index")
+                            content = step.get("content", "")
+                            m = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", content, re.DOTALL)
+                            last_prompt = m.group(1).strip() if m else content.strip()
+            except Exception as exc:
+                print(f"ai_log.py: failed to parse transcript: {exc}", file=sys.stderr)
+
+            # Prevent logging the exact same prompt step index multiple times in a session
+            if last_step_idx is not None and session_id:
+                marker = Path(tempfile.gettempdir()) / f"waypoint_ai_log_{session_id}.last"
+                try:
+                    if marker.exists() and marker.read_text().strip() == str(last_step_idx):
+                        sys.stdout.write(json.dumps({"injectSteps": []}) + "\n")
+                        return 0
+                    marker.write_text(str(last_step_idx))
+                except Exception:
+                    pass
+
+            prompt = last_prompt
+
+    if prompt:
+        path = append_prompt_entry(prompt, tool=args.tool, session_id=session_id)
+        print(f"ai_log.py: appended prompt to {path}", file=sys.stderr)
+
+    if is_antigravity:
+        sys.stdout.write(json.dumps({"injectSteps": []}) + "\n")
+
     return 0
 
 
