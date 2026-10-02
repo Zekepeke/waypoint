@@ -1,0 +1,42 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from recommendation_system.config import MealWindow, RecommenderConfig
+from recommendation_system.schemas import GenerateRequest
+
+
+@dataclass
+class PlanContext:
+    """Per-generation scheduling settings and shared state.
+
+    Every day runs from config.day.wake to config.day.sleep (a full day with 8 hours of
+    sleep) with breakfast, lunch and dinner; pace only sets activities_per_day.
+    """
+
+    config: RecommenderConfig
+    activities_per_day: int
+    max_drive_hours: float
+    stop_frequency: str = "some"  # road trips: how often to stop on driving days
+    used_meals: set[str] = field(default_factory=set)  # restaurants already on the plan
+
+    @classmethod
+    def for_request(cls, request: GenerateRequest, config: RecommenderConfig) -> "PlanContext":
+        prefs = request.preferences
+        return cls(
+            config=config,
+            activities_per_day=config.pace[prefs.pace].activities_per_day,
+            max_drive_hours=prefs.max_drive_hours_per_day or config.road_trip.max_drive_hours_per_day,
+            stop_frequency=prefs.stop_frequency,
+        )
+
+    @property
+    def wake(self) -> int:
+        return self.config.day.wake
+
+    @property
+    def sleep(self) -> int:
+        return self.config.day.sleep
+
+    def meal_windows(self) -> list[tuple[str, MealWindow]]:
+        return self.config.meals.windows()

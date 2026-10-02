@@ -1,0 +1,114 @@
+"""Walks one day forward place by place, slotting breakfast, lunch and dinner in as their windows come up."""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import Optional
+
+from recommendation_system import geo
+from recommendation_system.config import MealWindow
+from recommendation_system.domain import LatLng, ScoredCandidate
+from recommendation_system.scheduling.context import PlanContext
+from recommendation_system.scheduling.timing import (
+    earliest_open,
+    google_day,
+    placeholder_meal,
+    round_up,
+    to_activity,
+    travel_minutes,
+)
+from recommendation_system.schemas import Activity
+
+
+class DayClock:
+    def __init__(self, day: date, ctx: PlanContext, meal_pool: Optional[list[ScoredCandidate]]) -> None:
+        self.day = day
+        self.t = ctx.wake
+        self.location: Optional[LatLng] = None
+        self.ctx = ctx
+        self.meal_pool = meal_pool  # None = feasibility check / on the road: placeholder meals
+        self.pending = list(ctx.meal_windows())
+        self.activities: list[Activity] = []
+        self.has_stop = False
+
+    def _pick_spot(self, window: MealWindow, start: int) -> Optional[ScoredCandidate]:
+        """Best-ranked open spot of the right kind within meal_search_km, else the nearest one."""
+        if not self.meal_pool:
+            return None
+        gday = google_day(self.day)
+        avoid = set(self.ctx.config.meals.avoid_types)
+        options = [
+            sc for sc in self.meal_pool
+            if sc.category in window.categories and sc.place.id not in self.ctx.used_meals
+            and sc.place.primary_type not in avoid and not avoid.intersection(sc.place.types)
+            and sc.place.is_open_for(gday, start, start + window.duration_min)
+        ]
+        if not options or self.location is None:
+            return options[0] if options else None
+        here = self.location
+        near = [sc for sc in options if geo.haversine_km(here, sc.place.location) <= self.ctx.config.schedule.meal_search_km]
+        return near[0] if near else min(options, key=lambda sc: geo.haversine_km(here, sc.place.location))
+
+    def eat(self, label: str, window: MealWindow) -> None:
+        step = self.ctx.config.travel.round_to_min
+        start = round_up(max(self.t, window.earliest), step)
+        spot = self._pick_spot(window, start)
+        if spot is None:
+            self.activities.append(placeholder_meal(label, start, start + window.duration_min))
+            self.t = start + window.duration_min
+            return
+        travel = 0
+        if self.location is not None:
+            travel = travel_minutes(self.location, spot.place.location, self.ctx.config)
+            start = round_up(max(self.t + travel, window.earliest), step)
+        self.ctx.used_meals.add(spot.place.id)
+        spot.status = "scheduled"
+        spot.scheduled_date = self.day.isoformat()
+        self.activities.append(to_activity(spot, start, start + window.duration_min, travel, is_meal=True))
+        self.location = spot.place.location
+        self.t = start + window.duration_min
+
+    def start_day(self, near: Optional[LatLng]) -> None:
+        """Breakfast first, picked near where the day's activities are."""
+        self.location = near
+        if self.pending:
+            label, window = self.pending.pop(0)
+            self.eat(label, window)
+
+    def meals_due(self, upcoming_end: int) -> None:
+        """Eat any meal whose window has opened, or that the next activity would push past its window."""
+        while self.pending:
+            label, window = self.pending[0]
+            if self.t > window.latest:
+                self.pending.pop(0)  # missed it
+                continue
+            if self.t >= window.earliest or upcoming_end > window.latest:
+                self.pending.pop(0)
+                self.eat(label, window)
+                continue
+            break
+
+    def finish_meals(self) -> None:
+        for label, window in self.pending:
+            if self.t <= window.latest:
+                self.eat(label, window)
+        self.pending = []
+
+    def try_visit(self, sc: ScoredCandidate, latest_end: int, max_wait: Optional[int]) -> Optional[int]:
+        """Place sc if it fits; returns its start minute, or None (only a meal that came due is kept)."""
+        cfg = self.ctx.config
+        duration = cfg.duration_of(sc.category)
+        buffer = cfg.day.buffer_min if self.has_stop else 0
+        travel = travel_minutes(self.location, sc.place.location, cfg) if self.location else 0
+        self.meals_due(self.t + buffer + travel + duration)
+        if self.location is not None:
+            travel = travel_minutes(self.location, sc.place.location, cfg)  # a meal may have moved us
+        arrive = round_up(self.t + buffer + travel, cfg.travel.round_to_min)
+        start = earliest_open(sc, self.day, arrive, duration, latest_end, cfg.schedule.open_check_step_min)
+        if start is None or (max_wait is not None and start - arrive > max_wait):
+            return None
+        self.activities.append(to_activity(sc, start, start + duration, travel))
+        self.t = start + duration
+        self.location = sc.place.location
+        self.has_stop = True
+        return start

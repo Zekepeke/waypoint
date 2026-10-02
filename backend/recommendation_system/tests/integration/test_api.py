@@ -1,0 +1,162 @@
+from datetime import datetime, timezone
+from typing import Any, Iterator
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import dependencies
+from app.firebase import get_db
+from app.main import app
+from app.schemas.users import UserOut
+from recommendation_system.api import service
+from recommendation_system.api.dependencies import get_places_client
+from recommendation_system.tests.fakes.places import STADIUM_ID, FakePlacesClient
+from recommendation_system.tests.helpers import stop
+
+PROFILE = UserOut(uid="uid-1", username="ryan_s", email="uid-1@example.com", auth_provider="password",
+                  created_at=datetime(2026, 1, 1, tzinfo=timezone.utc))
+
+BODY: dict[str, Any] = {
+    "tripType": "destination",
+    "startDate": "2026-11-02",
+    "endDate": "2026-11-03",
+    "stops": [stop("Barcelona")],
+    "preferences": {"styles": ["museums", "food"], "pace": "relaxed"},
+}
+
+
+class FakeStore:
+    """In-memory stand-in for repository.py's Firestore calls."""
+
+    def __init__(self) -> None:
+        self.saved: dict[str, dict[str, Any]] = {}
+
+    def save_generation(self, db, trip_id, *, request, recommendations, days, metadata, generated_at) -> None:
+        self.saved[trip_id] = {"recs": recommendations, "days": days,
+                               "latest": {**metadata, "status": "complete", "generatedAt": generated_at}}
+
+    def load_latest(self, db, trip_id):
+        return self.saved.get(trip_id, {}).get("latest")
+
+    def load_recommendations(self, db, trip_id):
+        return self.saved[trip_id]["recs"]
+
+
+@pytest.fixture
+def client(monkeypatch) -> Iterator[tuple[TestClient, FakeStore, list[FakePlacesClient]]]:
+    store = FakeStore()
+    for name in ("save_generation", "load_latest", "load_recommendations"):
+        monkeypatch.setattr(service.repo, name, getattr(store, name))
+    clients: list[FakePlacesClient] = []
+
+    async def fake_places():
+        c = FakePlacesClient()
+        clients.append(c)
+        yield c
+
+    app.dependency_overrides[dependencies.require_profile] = lambda: PROFILE
+    app.dependency_overrides[get_db] = lambda: None
+    app.dependency_overrides[get_places_client] = fake_places
+    yield TestClient(app), store, clients
+    app.dependency_overrides.clear()
+
+
+def test_generate_without_token_is_401():
+    res = TestClient(app).post("/trips/trip-1/generate", json=BODY)
+    assert res.status_code == 401
+    assert res.json()["error"]["code"] == "MISSING_TOKEN"
+
+
+def test_generate_returns_plan_and_stores_it(client):
+    api, store, _ = client
+    res = api.post("/trips/trip-1/generate", json=BODY)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["tripId"] == "trip-1"
+    assert [d["date"] for d in body["days"]] == ["2026-11-02", "2026-11-03"]
+    assert body["counts"]["scheduled"] > 0
+    assert body["reusedSearchPool"] is False
+    assert all(s["status"] == "suggested" for s in body["suggestions"])
+    assert len(store.saved["trip-1"]["recs"]) == body["counts"]["total"]
+
+
+def test_changing_dates_reuses_the_stored_search(client):
+    api, _, clients = client
+    api.post("/trips/trip-1/generate", json=BODY)
+    res = api.post("/trips/trip-1/generate", json={**BODY, "endDate": "2026-11-04"})
+    body = res.json()
+    assert body["reusedSearchPool"] is True
+    assert body["placesRequests"] == 0
+    assert clients[-1].request_count == 0
+    assert len(body["days"]) == 3
+
+
+def test_refresh_search_forces_new_places_calls(client):
+    api, _, clients = client
+    api.post("/trips/trip-1/generate", json=BODY)
+    res = api.post("/trips/trip-1/generate", json={**BODY, "refreshSearch": True})
+    assert res.json()["reusedSearchPool"] is False
+    assert clients[-1].request_count > 0
+
+
+@pytest.mark.parametrize("change", [
+    {"tripType": "spaceship"},
+    {"endDate": "2026-11-01"},
+    {"stops": []},
+    {"tripType": "road_trip"},  # needs 2+ stops
+    {"preferences": {"styles": ["skydiving"]}},
+    {"preferences": {"pace": "frantic"}},
+])
+def test_invalid_body_is_422_envelope(client, change):
+    api, _, _ = client
+    res = api.post("/trips/trip-1/generate", json={**BODY, **change})
+    assert res.status_code == 422
+    assert res.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_unknown_location_is_422_location_not_found(client):
+    api, _, _ = client
+    res = api.post("/trips/trip-1/generate", json={**BODY, "stops": [{"placeId": "fake_nowhere", "name": "x"}]})
+    assert res.status_code == 422
+    assert res.json()["error"] == {"code": "LOCATION_NOT_FOUND", "message": res.json()["error"]["message"],
+                                   "field": "stops"}
+
+
+def test_a_business_is_not_a_trip_stop(client):
+    api, _, _ = client
+    res = api.post("/trips/trip-1/generate",
+                   json={**BODY, "stops": [{"placeId": STADIUM_ID, "name": "Barcelona"}]})
+    assert res.status_code == 422
+    assert res.json()["error"]["code"] == "LOCATION_NOT_AN_AREA"
+
+
+def test_stops_must_be_picked_places_not_free_text(client):
+    api, _, _ = client
+    res = api.post("/trips/trip-1/generate", json={**BODY, "stops": [{"query": "Barcelona"}]})
+    assert res.status_code == 422
+
+
+def test_autocomplete_offers_verified_areas(client):
+    api, _, _ = client
+    res = api.get("/locations/autocomplete", params={"q": "barc"})
+    assert res.status_code == 200
+    [option] = res.json()["items"]
+    assert option == {"placeId": "fake_barcelona", "name": "Barcelona", "description": "Barcelona, Spain",
+                      "types": ["locality", "political"]}
+
+
+def test_autocomplete_needs_a_token_and_two_characters(client):
+    api, _, _ = client
+    assert api.get("/locations/autocomplete", params={"q": "b"}).status_code == 422
+    app.dependency_overrides.pop(dependencies.require_profile)
+    assert api.get("/locations/autocomplete", params={"q": "barc"}).status_code == 401
+
+
+def test_list_recommendations_filters_by_status(client):
+    api, _, _ = client
+    assert api.get("/trips/trip-1/recommendations").json()["error"]["code"] == "NOT_GENERATED"
+    api.post("/trips/trip-1/generate", json=BODY)
+    items = api.get("/trips/trip-1/recommendations", params={"status": "suggested", "limit": 5}).json()["items"]
+    assert len(items) == 5
+    assert all(i["status"] == "suggested" for i in items)
+    assert [i["rank"] for i in items] == sorted(i["rank"] for i in items)
