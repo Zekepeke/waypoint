@@ -1,0 +1,87 @@
+"""Time and travel helpers. Times are minutes after midnight."""
+
+from __future__ import annotations
+
+import math
+from datetime import date
+from typing import Optional
+
+from recommendation_system import geo
+from recommendation_system.config import RecommenderConfig
+from recommendation_system.domain import LatLng, ScoredCandidate
+from recommendation_system.schemas import Activity, LatLngOut
+
+
+def clock(minutes: int) -> str:
+    minutes = max(0, min(minutes, 24 * 60 - 1))
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def round_up(minutes: float, step: int) -> int:
+    return int(math.ceil(minutes / step) * step) if step > 0 else int(math.ceil(minutes))
+
+
+def travel_minutes(a: LatLng, b: LatLng, config: RecommenderConfig) -> int:
+    """Estimated door-to-door time: walking for short hops, city driving otherwise. A Routes
+    matrix-backed estimate (story 6f) can replace this without touching the callers."""
+    t = config.travel
+    km = geo.haversine_km(a, b) * t.detour_factor
+    if km < 0.05:
+        return 0
+    speed = t.walk_kmh if km <= t.walk_max_km else t.city_drive_kmh
+    return round_up(km / speed * 60, t.round_to_min)
+
+
+def detour_minutes(sc: ScoredCandidate, config: RecommenderConfig) -> int:
+    """One-way time from the route to a place along it."""
+    km = (sc.candidate.detour_km or 0) * config.travel.detour_factor
+    return round_up(km / config.travel.city_drive_kmh * 60, config.travel.round_to_min)
+
+
+def google_day(d: date) -> int:
+    """Places numbers days 0 = Sunday; Python's weekday() is 0 = Monday."""
+    return (d.weekday() + 1) % 7
+
+
+def earliest_open(sc: ScoredCandidate, day: date, t: int, duration: int, latest_end: int, step: int) -> Optional[int]:
+    """First start >= t at which the place is open for the whole visit, finishing by latest_end."""
+    gday = google_day(day)
+    start = t
+    while start + duration <= latest_end:
+        if sc.place.is_open_for(gday, start, start + duration):
+            return start
+        start = round_up(start + 1, step)
+    return None
+
+
+def nearest_neighbor_order(items: list[ScoredCandidate]) -> list[ScoredCandidate]:
+    """Start at the best-ranked place, then always go to the closest remaining one."""
+    if not items:
+        return []
+    remaining = sorted(items, key=lambda sc: sc.rank)
+    route = [remaining.pop(0)]
+    while remaining:
+        here = route[-1].place.location
+        nxt = min(remaining, key=lambda sc: geo.haversine_km(here, sc.place.location))
+        remaining.remove(nxt)
+        route.append(nxt)
+    return route
+
+
+def to_activity(sc: ScoredCandidate, start: int, end: int, travel: int, is_meal: bool = False) -> Activity:
+    return Activity(
+        place_id=sc.place.id,
+        name=sc.place.name,
+        category=sc.category,
+        start_time=clock(start),
+        end_time=clock(end),
+        is_meal=is_meal,
+        travel_minutes_from_previous=travel,
+        score=sc.score,
+        reasons=sc.reasons,
+        location=LatLngOut(lat=sc.place.location.lat, lng=sc.place.location.lng),
+    )
+
+
+def placeholder_meal(name: str, start: int, end: int) -> Activity:
+    return Activity(name=name, category="meal", start_time=clock(start), end_time=clock(end), is_meal=True)

@@ -44,6 +44,24 @@ class UserAlreadyExists(DomainError): ...
 class ProfileIncomplete(DomainError): ...
 
 
+# ---- recommendations ----
+
+
+class LocationNotFound(DomainError): ...
+
+
+class LocationNotAnArea(DomainError): ...
+
+
+class TripTooShort(DomainError): ...
+
+
+class PlacesUnavailable(DomainError): ...
+
+
+class RecommendationsNotGenerated(DomainError): ...
+
+
 # (HTTP status, code, message, field)
 _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     MissingToken: (401, "MISSING_TOKEN", "Authentication is required.", None),
@@ -52,6 +70,11 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     UsernameTaken: (409, "USERNAME_TAKEN", "That username is taken. Choose a different username.", "username"),
     UserAlreadyExists: (409, "USER_ALREADY_EXISTS", "This account already has a profile.", None),
     ProfileIncomplete: (403, "PROFILE_INCOMPLETE", "Choose a username to finish setting up your account.", None),
+    LocationNotFound: (422, "LOCATION_NOT_FOUND", "We couldn't find one of the stops on this trip.", "stops"),
+    LocationNotAnArea: (422, "LOCATION_NOT_AN_AREA", "Each stop must be a city, region or park picked from the location search.", "stops"),
+    TripTooShort: (422, "TRIP_TOO_SHORT", "This trip is too short to cover the driving between its stops. Add days or remove a stop.", None),
+    PlacesUnavailable: (503, "PLACES_UNAVAILABLE", "We couldn't reach the places service. Please try again.", None),
+    RecommendationsNotGenerated: (404, "NOT_GENERATED", "This trip has no recommendations yet. Generate a plan first.", None),
 }
 
 # Transient Firestore failures are our fault, not the caller's.

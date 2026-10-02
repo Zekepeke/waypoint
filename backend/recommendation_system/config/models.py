@@ -1,0 +1,272 @@
+"""Typed shape of defaults.yaml. Validation here catches config typos at startup, not mid-request."""
+
+from __future__ import annotations
+
+from typing import Annotated, Optional
+
+from pydantic import BaseModel, BeforeValidator, model_validator
+
+
+def _parse_clock(value: object) -> object:
+    """'09:30' -> 570 (minutes after midnight)."""
+    if isinstance(value, str):
+        hours, minutes = value.split(":")
+        return int(hours) * 60 + int(minutes)
+    return value
+
+
+ClockMinutes = Annotated[int, BeforeValidator(_parse_clock)]
+
+
+class Weights(BaseModel):
+    style: float
+    quality: float
+    popularity: float
+    prominence: float
+    proximity: float
+
+    @model_validator(mode="after")
+    def _normalize(self) -> "Weights":
+        names = ("style", "quality", "popularity", "prominence", "proximity")
+        total = sum(getattr(self, n) for n in names)
+        if total <= 0:
+            raise ValueError("scoring weights must sum to more than 0")
+        for name in names:
+            setattr(self, name, getattr(self, name) / total)
+        return self
+
+
+class ProminenceConfig(BaseModel):
+    landmark_search: float
+    tourist_attraction_type: float
+
+
+class ScoringConfig(BaseModel):
+    threshold: float
+    weights: Weights
+    prominence: ProminenceConfig
+    require_style_match: bool
+    prior_mean: float
+    prior_votes: float
+    popularity_cap_reviews: int
+    primary_type_affinity: float
+    secondary_type_affinity: float
+    max_reasons: int
+    strong_rating: float
+    strong_rating_min_reviews: int
+
+
+class MealWeights(BaseModel):
+    quality: float
+    local_cuisine: float
+    local_pick: float
+    popularity: float
+    independent: float
+    proximity: float
+
+    @model_validator(mode="after")
+    def _normalize(self) -> "MealWeights":
+        names = list(type(self).model_fields)
+        total = sum(getattr(self, n) for n in names)
+        if total <= 0:
+            raise ValueError("meal scoring weights must sum to more than 0")
+        for name in names:
+            setattr(self, name, getattr(self, name) / total)
+        return self
+
+
+class MealScoringConfig(BaseModel):
+    threshold: float
+    weights: MealWeights
+    quality_floor: float
+    popularity_cap_reviews: int
+    local_cuisine_min_share: float
+    max_local_cuisines: int
+    generic_types: list[str]
+    chain_min_branches: int
+
+
+class SelectionConfig(BaseModel):
+    diversity_penalty: float
+    suggestions_in_response: int
+
+
+class PaceProfile(BaseModel):
+    activities_per_day: int
+
+
+class DayConfig(BaseModel):
+    wake: ClockMinutes
+    sleep: ClockMinutes
+    buffer_min: int
+
+
+class ScheduleConfig(BaseModel):
+    max_wait_min: int
+    open_check_step_min: int
+    meal_search_km: float
+    bubbles_per_day_zone: float
+    split_bubble_highlight_days: float
+
+
+class MealWindow(BaseModel):
+    earliest: ClockMinutes
+    latest: ClockMinutes
+    duration_min: int
+    categories: list[str]
+
+
+class MealsConfig(BaseModel):
+    breakfast: MealWindow
+    lunch: MealWindow
+    dinner: MealWindow
+    avoid_types: list[str] = []
+
+    def windows(self) -> list[tuple[str, MealWindow]]:
+        return [("Breakfast", self.breakfast), ("Lunch", self.lunch), ("Dinner", self.dinner)]
+
+    @property
+    def categories(self) -> list[str]:
+        """Every category reserved for meals."""
+        return list(dict.fromkeys(c for _, w in self.windows() for c in w.categories))
+
+
+class CategoryConfig(BaseModel):
+    label: str
+    duration_min: int
+    types: list[str]
+    type_suffixes: list[str] = []
+
+
+class StyleConfig(BaseModel):
+    label: str
+    categories: list[str]
+
+
+class SearchConfig(BaseModel):
+    bubble_reference_span_km: float
+    bubble_reference_radius_km: float
+    bubble_size_exponent: float
+    min_bubble_radius_km: float
+    min_span_km: float
+    default_span_km: float
+    landmark_queries: list[str]
+    food_queries: list[str]
+    area_types: list[str]
+    max_results_per_call: int
+    max_types_per_call: int
+    max_radius_km: float
+    concurrency: int
+    timeout_s: float
+
+
+class RoadTripConfig(BaseModel):
+    detour_km: float
+    route_resolution_km: float
+    max_drive_hours_per_day: float
+    min_drive_hours_per_day: float
+    min_days_per_stop: int
+    attractiveness_top_k: int
+    stop_every_min: dict[str, int]
+    min_stop_score: float
+    max_stop_min: int
+    max_highlight_stop_min: int
+    detour_kmh: float
+    origin_activities: int
+    origin_activity_options: int
+    destination_activities: int
+    always_styles: list[str]
+    route_query_every_km: float
+    route_query_radius_km: float
+    route_attraction_query: str
+    route_food_query: str
+    meal_timing_penalty_per_hour: float
+    meal_flex_min: int
+    lodging_every_km: float
+    lodging_types: list[str]
+    overnight_flex_min: float
+    town_radius_km: float
+    scenic_max_extra_time: float
+    scenic_probe_every_km: float
+
+
+class TravelConfig(BaseModel):
+    detour_factor: float
+    walk_max_km: float
+    walk_kmh: float
+    city_drive_kmh: float
+    round_to_min: int
+
+
+class LimitsConfig(BaseModel):
+    max_trip_days: int
+    max_stops: int
+
+
+class RecommenderConfig(BaseModel):
+    version: str
+    scoring: ScoringConfig
+    meal_scoring: MealScoringConfig
+    selection: SelectionConfig
+    pace: dict[str, PaceProfile]
+    day: DayConfig
+    schedule: ScheduleConfig
+    meals: MealsConfig
+    categories: dict[str, CategoryConfig]
+    default_category_duration_min: int
+    styles: dict[str, StyleConfig]
+    default_styles: list[str]
+    search: SearchConfig
+    road_trip: RoadTripConfig
+    travel: TravelConfig
+    limits: LimitsConfig
+
+    @model_validator(mode="after")
+    def _check_references(self) -> "RecommenderConfig":
+        for name, style in self.styles.items():
+            unknown = set(style.categories) - self.categories.keys()
+            if unknown:
+                raise ValueError(f"style {name!r} references unknown categories {sorted(unknown)}")
+        unknown = set(self.meals.categories) - self.categories.keys()
+        if unknown:
+            raise ValueError(f"meals reference unknown categories {sorted(unknown)}")
+        unknown = set(self.default_styles) - self.styles.keys()
+        if unknown:
+            raise ValueError(f"default_styles references unknown styles {sorted(unknown)}")
+        unknown = set(self.road_trip.always_styles) - self.styles.keys()
+        if unknown:
+            raise ValueError(f"road_trip.always_styles references unknown styles {sorted(unknown)}")
+        return self
+
+    def category_of(self, primary_type: Optional[str], types: tuple[str, ...]) -> str:
+        """Category from the primary type (exact, then suffix), else from the other types; 'other' if none."""
+        if primary_type:
+            for name, cat in self.categories.items():
+                if primary_type in cat.types:
+                    return name
+            for name, cat in self.categories.items():
+                if any(primary_type.endswith(suffix) for suffix in cat.type_suffixes):
+                    return name
+        # Secondary types never make a place a meal spot: a hotel that also lists "restaurant"
+        # is still a hotel, not somewhere to send people for dinner.
+        meal_categories = set(self.meals.categories)
+        for place_type in types:
+            for name, cat in self.categories.items():
+                if place_type in cat.types and name not in meal_categories:
+                    return name
+        return "other"
+
+    def duration_of(self, category: str) -> int:
+        cat = self.categories.get(category)
+        return cat.duration_min if cat else self.default_category_duration_min
+
+    def style_types(self, style: str) -> list[str]:
+        """Google types searched for a style: the union of its categories' types, in order."""
+        seen: dict[str, None] = {}
+        for category in self.styles[style].categories:
+            for place_type in self.categories[category].types:
+                seen[place_type] = None
+        return list(seen)
+
+    def meal_types(self) -> list[str]:
+        return [t for c in self.meals.categories for t in self.categories[c].types]

@@ -1,0 +1,79 @@
+"""Body of POST /trips/{tripId}/generate."""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import Optional
+
+from pydantic import Field, field_validator, model_validator
+
+from recommendation_system.config import get_recommender_config
+from recommendation_system.schemas.common import (
+    CamelModel,
+    Pace,
+    PlaceId,
+    RouteStyle,
+    ShortText,
+    StopFrequency,
+    TripType,
+)
+
+
+class StopInput(CamelModel):
+    """A stop the user picked from GET /locations/autocomplete. The place ID is the source of
+    truth; free text is never re-interpreted, so "Barcelona" can't turn into a stadium."""
+
+    place_id: PlaceId
+    name: ShortText  # the option's name as shown to the user, e.g. "Barcelona"
+
+
+class TripPreferences(CamelModel):
+    """What the user can tune today. Every day is a full day with breakfast, lunch and dinner;
+    pace only sets how many activities fit in it."""
+
+    # Validated against the styles in defaults.yaml, so a new style is a config-only change.
+    styles: list[str] = Field(default_factory=list)
+    pace: Pace = "moderate"
+    # Road trips only:
+    max_drive_hours_per_day: Optional[float] = Field(default=None, gt=0, le=16)
+    stop_frequency: StopFrequency = "some"  # how often to stop on driving days
+    detour_km: Optional[float] = Field(default=None, gt=0, le=50)  # how far off the route a stop may be
+    route_style: RouteStyle = "fastest"  # "scenic": the route with the most to see, if not much slower
+
+    @field_validator("styles")
+    @classmethod
+    def _known_styles(cls, value: list[str]) -> list[str]:
+        known = get_recommender_config().styles
+        unknown = [s for s in value if s not in known]
+        if unknown:
+            raise ValueError(f"unknown styles {unknown}; expected any of {sorted(known)}")
+        return list(dict.fromkeys(value))
+
+
+class GenerateRequest(CamelModel):
+    trip_type: TripType
+    start_date: date
+    end_date: date
+    stops: list[StopInput] = Field(min_length=1)
+    round_trip: bool = False
+    preferences: TripPreferences = Field(default_factory=TripPreferences)
+    refresh_search: bool = False
+
+    @model_validator(mode="after")
+    def _check_shape(self) -> "GenerateRequest":
+        limits = get_recommender_config().limits
+        if self.end_date < self.start_date:
+            raise ValueError("endDate must be on or after startDate")
+        if self.day_count > limits.max_trip_days:
+            raise ValueError(f"trips are limited to {limits.max_trip_days} days")
+        if self.trip_type == "destination" and len(self.stops) != 1:
+            raise ValueError("a destination trip has exactly one stop")
+        if self.trip_type == "road_trip" and len(self.stops) < 2:
+            raise ValueError("a road trip needs at least two stops")
+        if len(self.stops) > limits.max_stops:
+            raise ValueError(f"trips are limited to {limits.max_stops} stops")
+        return self
+
+    @property
+    def day_count(self) -> int:
+        return (self.end_date - self.start_date).days + 1

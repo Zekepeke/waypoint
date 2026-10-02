@@ -1,0 +1,233 @@
+# Recommender tunables. Every number the algorithm uses lives here.
+# Validated by config/models.py on load; point RECOMMENDER_CONFIG_PATH at another
+# file with the same shape to override without touching this one.
+# Bump `version` when you change behavior: it is stored with every generation.
+
+version: "2026-10-02.1"
+
+scoring:
+  threshold: 2.5               # 0-5; places below this are never scheduled
+  weights:                     # normalized at load time, so they only need to be relative
+    style: 0.3
+    quality: 0.2
+    popularity: 0.2
+    prominence: 0.25           # is it one of the place's famous sights? (see `prominence` below)
+    proximity: 0.05            # tiny on purpose: the whole city is in play, the center is just a tiebreaker
+  # Prominence by evidence: returned by a "top attractions in <city>" search, or tagged a tourist attraction.
+  prominence:
+    landmark_search: 1.0
+    tourist_attraction_type: 0.5
+  require_style_match: true    # activities matching none of the chosen styles are never scheduled (headline sights excepted)
+  prior_mean: 4.0              # Bayesian rating prior: pulls low-review places toward this
+  prior_votes: 50
+  popularity_cap_reviews: 20000
+  primary_type_affinity: 1.0   # place's primaryType is in a chosen style
+  secondary_type_affinity: 0.7 # one of its other types is
+  max_reasons: 3
+  strong_rating: 4.3           # thresholds for when a rating is worth a reason string
+  strong_rating_min_reviews: 100
+
+# Meal spots are scored on their own terms: the activity weights above give them a free style
+# point and no way to earn prominence, so famous tourist chains won on review count alone.
+# Here the best local food wins: well rated, serving the area's own cuisine, and recommended
+# by the "local food in <city>" searches (search.food_queries).
+meal_scoring:
+  threshold: 1.5               # lower than activities: every day needs three meals somewhere
+  weights:                     # normalized at load time
+    quality: 0.4
+    local_cuisine: 0.15        # serves the area's own cuisine (see local_cuisine_min_share)
+    local_pick: 0.2            # returned by a search.food_queries text search
+    popularity: 0.1
+    independent: 0.1           # not a chain with several branches in the pool
+    proximity: 0.05
+  # Restaurant ratings bunch up between 4 and 5, so stretch that band: a Bayesian rating at or
+  # below quality_floor scores 0, a perfect 5 scores 1.
+  quality_floor: 3.8
+  popularity_cap_reviews: 3000 # restaurants get far fewer reviews than sights
+  # A cuisine (a *_restaurant type not in generic_types) is local to a stop when at least this
+  # share of the stop's local picks serve it, up to max_local_cuisines of them.
+  local_cuisine_min_share: 0.2
+  max_local_cuisines: 3
+  generic_types: [restaurant, fast_food_restaurant, breakfast_restaurant, brunch_restaurant,
+                  vegan_restaurant, vegetarian_restaurant, fine_dining_restaurant, family_restaurant,
+                  buffet_restaurant, food_court]
+  chain_min_branches: 2        # this many same-named places in the pool = a chain
+
+selection:
+  # Effective score = score - penalty * floor(already_picked_in_category / days),
+  # so each day can hold one of each category before repeats are penalized.
+  diversity_penalty: 0.4
+  suggestions_in_response: 20
+
+# Pace is only how many activities a day holds (meals not counted).
+pace:
+  relaxed:  {activities_per_day: 3}
+  moderate: {activities_per_day: 5}
+  packed:   {activities_per_day: 7}
+
+# Every day is a full day: 8 hours of sleep, three meals.
+day:
+  wake: "07:00"
+  sleep: "23:00"
+  buffer_min: 15               # breathing room between consecutive stops
+
+schedule:
+  max_wait_min: 60             # wait at most this long for a place to open before moving it later in the day
+  open_check_step_min: 15      # granularity when looking for the next time a place is open
+  meal_search_km: 1.5          # prefer the best-rated spot within this distance; else take the nearest
+  # Each day is a section of the stop's bubbles, built around its pillar (the section's best place;
+  # scheduling/regions.py). A day starts from the pillar's bubble plus its nearest neighbors in the
+  # section, about this many bubbles, and reaches further into the section only for backups.
+  bubbles_per_day_zone: 4
+  # A bubble holding more than this many days' worth of the trip's highlights (its top days * pace
+  # places) is broken into its individual places before sections form, so a dense center like an old
+  # town and the district next to it can be divided between days.
+  split_bubble_highlight_days: 1.0
+
+# Always planned. `categories` are where each meal can be eaten (from `categories:` below);
+# those categories are reserved for meals and never scheduled as activities.
+meals:
+  breakfast: {earliest: "07:30", latest: "09:30", duration_min: 45, categories: [cafe, restaurant]}
+  lunch:     {earliest: "12:00", latest: "14:00", duration_min: 60, categories: [restaurant]}
+  dinner:    {earliest: "18:30", latest: "20:30", duration_min: 75, categories: [restaurant]}
+  avoid_types: [fast_food_restaurant]  # never picked for a meal
+
+# Atomic place categories. `types` are Google Places (New) Table A types. A place gets the
+# first category containing its primaryType (exactly, then by `type_suffixes`, so
+# "italian_restaurant" is a restaurant), else the first non-meal category matching its other types.
+categories:
+  landmark:        {label: Landmark,        duration_min: 60,  types: [tourist_attraction, historical_landmark]}
+  viewpoint:       {label: Viewpoint,       duration_min: 45,  types: [observation_deck, visitor_center]}
+  plaza:           {label: Plaza,           duration_min: 30,  types: [plaza]}
+  museum:          {label: Museum,          duration_min: 120, types: [museum, planetarium]}
+  art:             {label: Art,             duration_min: 90,  types: [art_gallery, cultural_center]}
+  performing_arts: {label: Performing arts, duration_min: 120, types: [performing_arts_theater, concert_hall, opera_house]}
+  park:            {label: Park,            duration_min: 75,  types: [park, botanical_garden, garden]}
+  nature:          {label: Nature,          duration_min: 150, types: [national_park, state_park, hiking_area]}
+  beach:           {label: Beach,           duration_min: 120, types: [beach, marina]}
+  restaurant:      {label: Restaurant,      duration_min: 75,  types: [restaurant], type_suffixes: [_restaurant]}
+  cafe:            {label: Cafe,            duration_min: 45,  types: [breakfast_restaurant, brunch_restaurant, cafe, bakery]}
+  market:          {label: Market,          duration_min: 60,  types: [market]}
+  nightlife:       {label: Nightlife,       duration_min: 90,  types: [bar, night_club]}
+  shopping:        {label: Shopping,        duration_min: 75,  types: [shopping_mall, gift_shop, book_store]}
+  entertainment:   {label: Entertainment,   duration_min: 120, types: [amusement_park, water_park, casino]}
+  family:          {label: Family,          duration_min: 150, types: [zoo, aquarium]}
+  spa:             {label: Spa,             duration_min: 120, types: [spa]}
+  adventure:       {label: Adventure,       duration_min: 150, types: [adventure_sports_center, ski_resort]}
+  worship:         {label: Place of worship, duration_min: 60, types: [church, mosque, synagogue, hindu_temple]}
+  lodging:         {label: Lodging,         duration_min: 0,   types: [lodging, hotel, motel, inn, bed_and_breakfast]}
+default_category_duration_min: 60
+
+# User-facing trip styles -> categories. Adding a style = a block here, no code change.
+styles:
+  sightseeing:   {label: Sightseeing,   categories: [landmark, viewpoint, plaza, worship]}
+  landmarks:     {label: Landmarks,     categories: [landmark, worship]}
+  museums:       {label: Museums,       categories: [museum]}
+  art:           {label: Art,           categories: [art, performing_arts]}
+  history:       {label: History,       categories: [landmark, museum, worship]}
+  food:          {label: Food,          categories: [market]}
+  nightlife:     {label: Nightlife,     categories: [nightlife]}
+  nature:        {label: Nature,        categories: [nature, park]}
+  parks:         {label: Parks,         categories: [park]}
+  beaches:       {label: Beaches,       categories: [beach]}
+  shopping:      {label: Shopping,      categories: [shopping, market]}
+  entertainment: {label: Entertainment, categories: [entertainment, performing_arts]}
+  cities:        {label: Cities,        categories: [plaza, landmark, viewpoint, market]}
+  relaxation:    {label: Relaxation,    categories: [spa, park, beach]}
+  adventure:     {label: Adventure,     categories: [adventure, nature]}
+  family:        {label: Family,        categories: [family, entertainment, park]}
+  roadside:      {label: Roadside stops, categories: [landmark, viewpoint, nature, park]}
+default_styles: [sightseeing, museums]
+
+# Destination trips and road-trip stops are covered edge to edge by non-overlapping
+# "bubbles" (a hex grid of circles over the place's area). Each bubble gets one Nearby
+# Search for activities and one for meals; bubbles near each other become one day.
+# There is no cap on the number of bubbles: their size is fixed per place, and a bigger
+# area simply gets more of them.
+search:
+  # Bubble size grows with the place's own size, and so does the count: radius =
+  # reference_radius * (span / reference_span) ** exponent, span = side of a square of equal area.
+  # exponent 0 = same-size bubbles everywhere (only the count grows); 1 = same count everywhere
+  # (only the size grows); 0.5 grows both, so a place twice as wide gets ~1.4x larger bubbles
+  # and ~2x as many. Widening the area later (a buffer around the place) adds bubbles of the
+  # place's size instead of resizing them.
+  bubble_reference_span_km: 15   # roughly a large city's core (Barcelona's viewport is ~15.6 km)
+  bubble_reference_radius_km: 2.5
+  bubble_size_exponent: 0.5
+  min_bubble_radius_km: 1.0    # a tiny town still gets bubbles big enough to be worth a search
+  min_span_km: 4               # smallest area covered, even for a small town
+  default_span_km: 20          # area covered when Google gives no bounds (e.g. a stop given as lat/lng)
+  # Text searches that make sure a city's headline sights are in the pool even if
+  # they fall between bubbles. "{name}" is replaced with the stop's name.
+  landmark_queries:
+    - "top tourist attractions in {name}"
+    - "famous landmarks in {name}"
+  # Text searches for the food the place is known for. Results are "local picks" for meal
+  # scoring, and the cuisines they serve define the stop's local cuisine.
+  food_queries:
+    - "best local food in {name}"
+    - "traditional restaurants in {name}"
+  # When resolving what the user typed, prefer results of these types (a city, region or park)
+  # over businesses that share the name ("Barcelona" -> the city, not FC Barcelona's stadium).
+  area_types: [locality, postal_town, administrative_area_level_1, administrative_area_level_2,
+               administrative_area_level_3, colloquial_area, sublocality, neighborhood, country,
+               natural_feature, national_park, archipelago, island]
+  max_results_per_call: 20     # Places API hard limit
+  max_types_per_call: 50       # Nearby Search hard limit
+  max_radius_km: 50            # Nearby Search hard limit, so also the largest bubble
+  concurrency: 8
+  timeout_s: 8
+
+# A road trip is the drive: a corridor follows the whole route, and stops are spread along it.
+# Only the stopping spots the traveler lists between start and end get city-style planning; the
+# start and end get a little (origin_activities / destination_activities). See scheduling/road_trip.py.
+road_trip:
+  detour_km: 15                # default corridor half-width: how far off the route a stop may be (preferences.detourKm)
+  route_resolution_km: 2       # polyline is thinned to this spacing before projecting places onto it
+  max_drive_hours_per_day: 6   # preferences.maxDriveHoursPerDay overrides
+  min_drive_hours_per_day: 2.5 # spare days slow the drive down to this before going to stopping spots
+  min_days_per_stop: 1         # each stopping spot gets this many days if the trip has room
+  attractiveness_top_k: 10     # a stop's pull = sum of its top-k candidate scores
+  # How often to stop on driving days (preferences.stopFrequency): at most one stop per this many
+  # minutes of driving. A stretch with nothing scoring min_stop_score is driven straight through.
+  stop_every_min: {few: 180, some: 120, many: 75}
+  min_stop_score: 3.9
+  max_stop_min: 90             # a stop on a driving day is at most this long...
+  max_highlight_stop_min: 150  # ...unless it's a top sight (found by a "famous attractions" search)
+  detour_kmh: 60               # speed off the highway, to a stop and back
+  origin_activities: 1         # things to do in the starting city before setting off
+  origin_activity_options: 3   # its best this-many sights are tried in order, so a late opener doesn't cost it
+  destination_activities: 2    # things to do on arrival when the destination gets no days of its own
+  always_styles: [roadside]    # styles every road trip includes, whatever the traveler picked
+  # Text searches every route_query_every_km along the chosen route, so famous roadside stops and local
+  # food get the same "top sight" / "local pick" credit city places get.
+  route_query_every_km: 150
+  route_query_radius_km: 40
+  route_attraction_query: "famous roadside attractions and scenic stops"
+  route_food_query: "best local restaurants"
+  # Meals on driving days balance quality and timing: each spot is valued at its score minus this much
+  # per hour away from the middle of the meal window, and may be up to meal_flex_min outside the window.
+  meal_timing_penalty_per_hour: 0.6
+  meal_flex_min: 30
+  # Overnights: the drive is split into equal times, then each night moves to the best-served town
+  # (most and best hotels, found every lodging_every_km) within overnight_flex_min of driving.
+  lodging_every_km: 100
+  lodging_types: [lodging]
+  overnight_flex_min: 60
+  town_radius_km: 8            # places this close to an overnight count as in that town
+  # preferences.routeStyle = scenic: each leg's alternatives (and an avoid-highways route) are sampled for
+  # sights every scenic_probe_every_km and the one with the most to see wins, if it's at most
+  # scenic_max_extra_time slower than the fastest.
+  scenic_max_extra_time: 0.3
+  scenic_probe_every_km: 150
+
+travel:
+  detour_factor: 1.3           # straight-line km -> road km
+  walk_max_km: 1.5
+  walk_kmh: 4.5
+  city_drive_kmh: 30
+  round_to_min: 5
+
+limits:
+  max_trip_days: 30
+  max_stops: 10
