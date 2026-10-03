@@ -1,0 +1,81 @@
+"""The day-by-day plan: stored at trips/{tripId}/days/{YYYY-MM-DD}."""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import Optional
+
+from pydantic import Field
+
+from recommendation_system.schemas.common import CamelModel, DayKind, LatLngOut
+
+
+class Activity(CamelModel):
+    place_id: Optional[str] = None  # None for a placeholder (e.g. "Lunch on the road")
+    name: str
+    category: str
+    start_time: str  # "HH:MM"
+    end_time: str
+    is_meal: bool = False
+    travel_minutes_from_previous: int = 0
+    score: Optional[float] = None
+    reasons: list[str] = Field(default_factory=list)
+    location: Optional[LatLngOut] = None
+
+
+class SectionOut(CamelModel):
+    """The part of a stop an explore day covers: a section of its search bubbles (scheduling/regions.py)."""
+
+    bubbles: list[int] = Field(default_factory=list)  # bubble indices it covers, all or in part
+    places: int = 0  # eligible places in it
+    reach_km: float = 0.0  # from its center to its farthest edge
+
+
+class Day(CamelModel):
+    date: date
+    day_index: int
+    kind: DayKind
+    stop_index: Optional[int] = None
+    stop_name: str
+    drive_minutes: int = 0
+    activities: list[Activity] = Field(default_factory=list)
+    # Explore days: the main event the day is built around (its section's best place), and that section.
+    pillar_place_id: Optional[str] = None
+    pillar_name: Optional[str] = None
+    section: Optional[SectionOut] = None
+    # Driving days: the stretch of the route covered, in km from the trip's start.
+    route_from_km: Optional[float] = None
+    route_to_km: Optional[float] = None
+    overnight: Optional[str] = None  # the town the day ends in, when it ends out on the road
+
+
+class StopOut(CamelModel):
+    index: int
+    query: str
+    name: str
+    place_id: Optional[str] = None
+    location: LatLngOut
+    radius_km: float  # half-diagonal of the area searched around this stop
+    bubbles: int = 0  # how many search bubbles covered it
+    days: int = 0
+    attractiveness: float = 0.0
+
+
+class LegOut(CamelModel):
+    index: int
+    from_stop: int
+    to_stop: int
+    distance_km: float
+    duration_min: float
+    transit_days: int
+
+
+class LocationOptionOut(CamelModel):
+    place_id: str
+    name: str
+    description: str
+    types: list[str] = Field(default_factory=list)
+
+
+class LocationOptions(CamelModel):
+    items: list[LocationOptionOut]

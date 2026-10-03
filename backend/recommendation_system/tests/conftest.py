@@ -1,0 +1,45 @@
+import os
+
+# Must be set before app.main is imported (it reads settings for CORS at import time).
+os.environ.setdefault("GOOGLE_APPLICATION_CREDENTIALS", "unused-in-tests.json")
+os.environ.setdefault("FIREBASE_PROJECT_ID", "demo-waypoint")
+
+from typing import Iterator
+
+import httpx
+import pytest
+from google.auth.credentials import AnonymousCredentials
+from google.cloud import firestore
+
+from recommendation_system.config import RecommenderConfig, get_recommender_config
+from recommendation_system.tests.fakes.places import FakePlacesClient
+
+
+@pytest.fixture(autouse=True)
+def _no_live_http(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests never call real Google APIs: any request over a real transport fails loudly.
+    httpx.MockTransport (used to test response parsing) is unaffected. Live runs go through cli.py."""
+
+    async def blocked(self: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        raise RuntimeError(f"Live HTTP call blocked in tests: {request.method} {request.url}")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", blocked)
+    monkeypatch.setenv("GOOGLE_MAPS_API_KEY", "")
+
+
+@pytest.fixture
+def config() -> RecommenderConfig:
+    return get_recommender_config()
+
+
+@pytest.fixture
+def fake_client(config: RecommenderConfig) -> FakePlacesClient:
+    return FakePlacesClient(config)
+
+
+@pytest.fixture
+def emulator_db() -> Iterator[firestore.Client]:
+    """Real Firestore needs the emulator: firebase emulators:start --only firestore."""
+    if not os.environ.get("FIRESTORE_EMULATOR_HOST"):
+        pytest.skip("FIRESTORE_EMULATOR_HOST not set (start the Firestore emulator)")
+    yield firestore.Client(project="demo-waypoint", credentials=AnonymousCredentials())

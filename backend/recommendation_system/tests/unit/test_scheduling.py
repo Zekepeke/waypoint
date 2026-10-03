@@ -1,0 +1,330 @@
+import math
+from datetime import date
+from typing import Optional
+
+import pytest
+
+from app.errors import TripTooShort
+from recommendation_system.domain import Bubble, Candidate, LatLng, Place, ResolvedStop, RouteLeg, ScoredCandidate
+from recommendation_system.scheduling import PlanContext, allocate_days, plan_stay
+from recommendation_system.tests.fakes.places import opening_periods
+
+MONDAY = date(2026, 11, 2)
+TUESDAY = date(2026, 11, 3)
+STOP = ResolvedStop(0, "Barcelona", "Barcelona", None, LatLng(41.39, 2.17), 9.0)
+
+
+def ctx(config, pace: str = "moderate", max_drive: float = 6) -> PlanContext:
+    return PlanContext(config=config, activities_per_day=config.pace[pace].activities_per_day,
+                       max_drive_hours=max_drive)
+
+
+def scored(config, place_id: str, lat: float, lng: float, place_type: str = "tourist_attraction",
+           hours: str = "day", score: float = 4.0, rank: int = 1, bubble: int = 0) -> ScoredCandidate:
+    place = Place(id=place_id, name=place_id, location=LatLng(lat, lng), types=(place_type,), primary_type=place_type,
+                  opening_periods=opening_periods(hours))
+    cand = Candidate(place=place, category=config.category_of(place_type, (place_type,)), segment="stop:0",
+                     stop_index=0, bubble_index=bubble)
+    return ScoredCandidate(candidate=cand, score=score, breakdown={}, reasons=[], status="suggested", rank=rank)
+
+
+def meal_spots(config, lat: float = 41.39, lng: float = 2.171) -> list[ScoredCandidate]:
+    cafes = [scored(config, f"c{i}", lat, lng, "cafe", "cafe", rank=50 + i) for i in range(4)]
+    restaurants = [scored(config, f"r{i}", lat, lng, "restaurant", "restaurant", rank=60 + i) for i in range(8)]
+    return cafes + restaurants
+
+
+def test_opening_hours_handle_overnight_and_24h():
+    bar = Place(id="b", name="b", location=LatLng(0, 0), opening_periods=opening_periods("night"))
+    assert bar.is_open_for(1, 20 * 60, 22 * 60)
+    assert bar.is_open_for(6, 23 * 60, 23 * 60 + 59)  # Saturday night, closing Sunday 02:00
+    assert not bar.is_open_for(1, 10 * 60, 11 * 60)
+    park = Place(id="p", name="p", location=LatLng(0, 0), opening_periods=opening_periods("always"))
+    assert park.is_open_for(3, 0, 23 * 60)
+    unknown = Place(id="u", name="u", location=LatLng(0, 0))
+    assert unknown.is_open_for(3, 0, 60)
+
+
+@pytest.mark.parametrize("pace", ["relaxed", "moderate", "packed"])
+def test_pace_sets_activities_per_day_and_every_day_has_three_meals(config, pace):
+    items = [scored(config, f"a{i}", 41.39 + i * 0.002, 2.17, rank=i + 1) for i in range(12)]
+    [day] = plan_stay([TUESDAY], STOP, [], items, meal_spots(config), ctx(config, pace), 0)
+    visits = [a for a in day.activities if not a.is_meal]
+    meals = [a for a in day.activities if a.is_meal]
+    assert len(visits) == config.pace[pace].activities_per_day
+    assert [m.category for m in meals] == ["cafe", "restaurant", "restaurant"]  # breakfast, lunch, dinner
+    assert meals[0].start_time >= "07:30" and day.activities[0] == meals[0]  # day starts with breakfast
+    assert "12:00" <= meals[1].start_time <= "14:00"
+    assert "18:30" <= meals[2].start_time <= "20:30"
+    times = [a.start_time for a in day.activities]
+    assert times == sorted(times)
+
+
+def test_far_apart_parts_of_the_city_become_separate_days(config):
+    # Two bubbles 8 km apart, three good places in each: one area per day.
+    west = Bubble(0, 0, LatLng(41.39, 2.10), 2.0)
+    east = Bubble(1, 0, LatLng(41.39, 2.20), 2.0)
+    items = [scored(config, f"w{i}", 41.39, 2.10 + i * 0.002, rank=2 * i + 1, bubble=0) for i in range(3)]
+    items += [scored(config, f"e{i}", 41.39, 2.20 + i * 0.002, rank=2 * i + 2, bubble=1) for i in range(3)]
+    days = plan_stay([MONDAY, TUESDAY], STOP, [west, east], items, meal_spots(config), ctx(config, "relaxed"), 0)
+    visited = [{a.place_id[0] for a in d.activities if not a.is_meal} for d in days]
+    assert sorted(map(sorted, visited)) == [["e"], ["w"]]
+
+
+def _row_of_bubbles(start_index: int, first_lng: float, count: int) -> list[Bubble]:
+    """Neighboring 1 km bubbles along a line, ~1.7 km apart (0.02 deg of longitude at this latitude)."""
+    return [Bubble(start_index + i, 0, LatLng(41.39, first_lng + 0.02 * i), 1.0) for i in range(count)]
+
+
+def test_a_day_explores_a_zone_of_neighboring_bubbles_not_a_single_one(config):
+    old_town = _row_of_bubbles(0, 2.10, 4)
+    outskirts = _row_of_bubbles(4, 2.30, 4)  # ~10 km east
+    items = [scored(config, f"old{b.index}", b.center.lat, b.center.lng, score=4.5, rank=b.index + 1, bubble=b.index)
+             for b in old_town]
+    items += [scored(config, f"out{b.index}", b.center.lat, b.center.lng, score=4.0, rank=b.index + 1, bubble=b.index)
+              for b in outskirts]
+    [day] = plan_stay([TUESDAY], STOP, old_town + outskirts, items, meal_spots(config), ctx(config, "relaxed"), 0)
+    visits = [a.place_id for a in day.activities if not a.is_meal]
+    assert len(visits) == 3
+    assert all(v.startswith("old") for v in visits)  # the best part of the city, not split across both
+    assert len(set(visits)) == 3  # three different bubbles in one day
+
+
+def test_a_highlight_its_zone_cannot_hold_moves_to_the_neighboring_day(config):
+    dense = _row_of_bubbles(0, 2.10, 4)  # four highlights, but a relaxed day only holds three
+    quiet = _row_of_bubbles(4, 2.18, 4)  # right next door, nothing special
+    items = [scored(config, f"top{i}", b.center.lat, b.center.lng, score=4.9 - 0.1 * i, rank=i + 1, bubble=b.index)
+             for i, b in enumerate(dense)]
+    items += [scored(config, f"meh{i}", b.center.lat, b.center.lng, score=3.0, rank=10 + i, bubble=b.index)
+              for i, b in enumerate(quiet)]
+    days = plan_stay([MONDAY, TUESDAY], STOP, dense + quiet, items, meal_spots(config), ctx(config, "relaxed"), 0)
+    scheduled = {a.place_id for d in days for a in d.activities if not a.is_meal}
+    assert {"top0", "top1", "top2", "top3"} <= scheduled  # top3 (the edge bubble) went to the quiet day
+
+
+def test_place_closed_that_day_moves_to_a_day_it_is_open(config):
+    museum = scored(config, "museum", 41.39, 2.17, "museum", "museum", rank=1)  # closed Mondays
+    landmark = scored(config, "landmark", 41.391, 2.17, rank=2)
+    days = plan_stay([MONDAY, TUESDAY], STOP, [], [museum, landmark], [], ctx(config), 0)
+    by_day = {d.date: [a.place_id for a in d.activities] for d in days}
+    assert "museum" not in by_day[MONDAY]
+    assert "museum" in by_day[TUESDAY]
+    assert museum.scheduled_date == "2026-11-03"
+
+
+def test_place_that_never_fits_stays_suggested(config):
+    museum = scored(config, "museum", 41.39, 2.17, "museum", "museum")
+    [day] = plan_stay([MONDAY], STOP, [], [museum], [], ctx(config), 0)
+    assert all(a.is_meal for a in day.activities)
+    assert museum.status == "suggested"
+
+
+def test_slots_freed_by_unfittable_places_are_backfilled(config):
+    museums = [scored(config, f"m{i}", 41.39, 2.17 + i * 0.001, "museum", "museum", score=4.9, rank=i + 1)
+               for i in range(3)]  # all closed on Mondays
+    sights = [scored(config, f"s{i}", 41.39, 2.17 + i * 0.001, score=3.5, rank=10 + i) for i in range(3)]
+    [day] = plan_stay([MONDAY], STOP, [], museums + sights, [], ctx(config, "relaxed"), 0)
+    assert sorted(a.place_id for a in day.activities if not a.is_meal) == ["s0", "s1", "s2"]
+    assert all(m.status == "suggested" for m in museums)
+
+
+def test_spare_days_slow_the_drive_then_go_to_the_more_attractive_stop(config):
+    legs = [RouteLeg(500, 300), RouteLeg(400, 240)]  # 5h and 4h of driving
+    stays, stretches = allocate_days(10, [0, 1, 2], legs, [1], 2, {1: 30.0, 2: 10.0}, ctx(config))
+    assert [s.days for s in stretches] == [2, 1]  # the 5h stretch is split in two (2.5h a day), the 4h one can't be
+    assert stays[1] > stays[2] >= 1  # the rest goes where there's more to do
+    assert sum(stays.values()) + sum(s.days for s in stretches) == 10
+
+
+def test_a_long_drive_takes_several_days_and_spare_days_slow_it_down(config):
+    legs = [RouteLeg(1500, 13 * 60)]
+    stays, stretches = allocate_days(10, [0, 1], legs, [], 1, {1: 5.0}, ctx(config, max_drive=6))
+    assert stretches[0].days == 5  # 13h at 6h/day needs 3; spare days slow it to 2.6h/day
+    assert stays[1] == 5  # then the destination gets what's left
+
+
+def test_a_stopping_spot_that_does_not_fit_is_passed_through(config):
+    legs = [RouteLeg(500, 330), RouteLeg(500, 330)]  # 5.5h each: one day each
+    stays, stretches = allocate_days(2, [0, 1, 2], legs, [1], 2, {1: 30.0, 2: 1.0}, ctx(config, max_drive=6))
+    assert stays[1] == 0  # no room for a day there: 11h of driving needs both days
+    assert [s.days for s in stretches] == [2]  # one stretch straight through
+
+
+def test_trip_too_short_for_the_drive(config):
+    with pytest.raises(TripTooShort):
+        allocate_days(2, [0, 1], [RouteLeg(1500, 13 * 60)], [], 1, {1: 1.0}, ctx(config, max_drive=6))
+
+
+def test_fast_food_is_never_a_meal(config):
+    items = [scored(config, f"a{i}", 41.39 + i * 0.002, 2.17, rank=i + 1) for i in range(3)]
+    fast = [scored(config, f"mcd{i}", 41.39, 2.17, "fast_food_restaurant", "restaurant", rank=40 + i) for i in range(5)]
+    fast[0].place.types = ("fast_food_restaurant", "restaurant")
+    good = scored(config, "tapas", 41.395, 2.17, "spanish_restaurant", "restaurant", rank=90)
+    [day] = plan_stay([TUESDAY], STOP, [], items, fast + [good], ctx(config, "relaxed"), 0)
+    meal_ids = [a.place_id for a in day.activities if a.is_meal]
+    assert not any(pid and pid.startswith("mcd") for pid in meal_ids)
+    assert "tapas" in meal_ids
+
+
+def _spot(config, place_id: str, at: LatLng, north_km: float, east_km: float, score: float, rank: int,
+          bubble: int) -> ScoredCandidate:
+    from recommendation_system import geo
+    p = geo.offset_km(at, north_km, east_km)
+    return scored(config, place_id, p.lat, p.lng, score=score, rank=rank, bubble=bubble)
+
+
+def _corner_city(config, corners: int, radius_km: float, fillers: int):
+    """`corners` great spots evenly around a city center, each with a bubble of lesser places around it."""
+    from recommendation_system import geo
+    center = LatLng(41.39, 2.17)
+    bubbles, items = [], []
+    for i in range(corners):
+        angle = 2 * math.pi * i / corners
+        at = geo.offset_km(center, radius_km * math.cos(angle), radius_km * math.sin(angle))
+        bubbles.append(Bubble(i, 0, at, 1.0))
+        items.append(_spot(config, f"star{i}", at, 0, 0, 4.8 - 0.01 * i, i + 1, i))
+        items += [_spot(config, f"near{i}_{j}", at, 0.3 * math.cos(j), 0.3 * math.sin(j), 3.6 - 0.01 * j,
+                        100 + i * fillers + j, i) for j in range(fillers)]
+    return bubbles, items
+
+
+def _visits(day) -> list[str]:
+    return [a.place_id for a in day.activities if not a.is_meal]
+
+
+def test_five_great_spots_at_the_corners_each_anchor_a_day(config):
+    bubbles, items = _corner_city(config, corners=5, radius_km=6, fillers=6)
+    dates = [date(2026, 11, 2 + i) for i in range(5)]
+    days = plan_stay(dates, STOP, bubbles, items, meal_spots(config), ctx(config, "moderate"), 0)
+    for day in days:
+        stars = [v for v in _visits(day) if v.startswith("star")]
+        assert len(stars) == 1  # one corner per day: they're too far apart to share a day
+        corner = stars[0][4:]
+        assert all(v == stars[0] or v.startswith(f"near{corner}_") for v in _visits(day))  # built around it
+    assert {v for d in days for v in _visits(d) if v.startswith("star")} == {f"star{i}" for i in range(5)}
+
+
+def test_longer_trips_spend_several_days_around_each_pillar(config):
+    bubbles, items = _corner_city(config, corners=3, radius_km=6, fillers=8)
+    dates = [date(2026, 11, 2 + i) for i in range(6)]
+    days = plan_stay(dates, STOP, bubbles, items, meal_spots(config), ctx(config, "relaxed"), 0)
+    corner_of_day = []
+    for day in days:
+        corners = {v[4] if v.startswith("star") else v[4] for v in _visits(day)}
+        assert len(corners) == 1  # each day stays around one pillar
+        corner_of_day.append(corners.pop())
+    assert sorted(corner_of_day) == ["0", "0", "1", "1", "2", "2"]  # two days around each
+
+
+def test_each_day_is_one_section_built_around_its_best_place(config):
+    from recommendation_system.scheduling.regions import plan_day_zones
+    bubbles, items = _corner_city(config, corners=6, radius_km=6, fillers=6)
+    for days in (1, 3, 6):
+        zones = plan_day_zones(items, bubbles, days, 5, config)
+        assert len(zones) == days  # one section per day
+        section_ids = [{sc.place.id for sc in z.places} for z in zones]
+        assert sum(len(ids) for ids in section_ids) == len(items)  # sections split the places, no overlap
+        assert len(set().union(*section_ids)) == len(items)
+        for zone in zones:
+            assert zone.pillar is min(zone.places, key=lambda sc: sc.rank)  # the section's best place
+            assert zone.picks[0] is zone.pillar
+
+
+def test_rich_areas_split_into_more_sections_than_quiet_ones(config):
+    from recommendation_system.scheduling.regions import plan_day_zones
+    rich = _row_of_bubbles(0, 2.10, 4)    # old town: highlights in every bubble
+    quiet = _row_of_bubbles(4, 2.30, 4)   # suburbs ~10 km east: one modest place per bubble
+    items = [scored(config, f"rich{b.index}_{j}", b.center.lat, b.center.lng + 0.001 * j, score=4.8 - 0.01 * j,
+                    rank=b.index * 10 + j + 1, bubble=b.index) for b in rich for j in range(5)]
+    items += [scored(config, f"quiet{b.index}", b.center.lat, b.center.lng, score=2.8, rank=200 + b.index,
+                     bubble=b.index) for b in quiet]
+    zones = plan_day_zones(items, rich + quiet, 3, 3, config)
+    pillars = [z.pillar.place.id for z in zones]
+    assert sum(p.startswith("rich") for p in pillars) == 2  # the old town gets two days
+    assert sum(p.startswith("quiet") for p in pillars) == 1  # the suburbs share one
+
+
+def test_a_bubble_too_rich_for_one_day_is_split_so_its_districts_get_their_own_days(config):
+    from recommendation_system.scheduling.regions import plan_day_zones
+    center = Bubble(0, 0, LatLng(41.39, 2.17), 3.0)  # one big bubble holding two districts 2 km apart
+    old_town = [_spot(config, f"old{i}", center.center, -1.0, 0.1 * i, 4.9 - 0.01 * i, i + 1, 0) for i in range(5)]
+    district = [_spot(config, f"new{i}", center.center, 1.0, 0.1 * i, 4.8 - 0.01 * i, 10 + i, 0) for i in range(5)]
+    outskirts = Bubble(1, 0, LatLng(41.39, 2.26), 3.0)  # ~7.5 km east
+    quiet = [_spot(config, f"edge{i}", outskirts.center, 0, 0.1 * i, 3.0, 50 + i, 1) for i in range(4)]
+    zones = plan_day_zones(old_town + district + quiet, [center, outskirts], 3, 5, config)
+    pillars = sorted(z.pillar.place.id for z in zones)
+    assert pillars == ["edge0", "new0", "old0"]  # old town and the next district each anchor a day
+    old_day = next(z for z in zones if z.pillar.place.id == "old0")
+    assert {sc.place.id for sc in old_day.picks} == {f"old{i}" for i in range(5)}
+
+
+def test_days_report_their_pillar_and_section(config):
+    bubbles, items = _corner_city(config, corners=2, radius_km=6, fillers=4)
+    days = plan_stay([MONDAY, TUESDAY], STOP, bubbles, items, meal_spots(config), ctx(config, "relaxed"), 0)
+    for day in days:
+        assert day.pillar_place_id in _visits(day)
+        assert day.pillar_name == day.pillar_place_id  # the test places are named by id
+        assert day.section is not None and len(day.section.bubbles) == 1 and day.section.places == 5
+
+
+def test_a_city_on_the_way_fills_one_stop_not_the_whole_driving_day(config):
+    from recommendation_system.scheduling.road_trip import _choose_stops
+
+    def on_road(place_id: str, km: float, score: float, rank: int) -> ScoredCandidate:
+        sc = scored(config, place_id, 35.0, -101.0, score=score, rank=rank)
+        sc.candidate.segment, sc.candidate.along_route_km, sc.candidate.detour_km = "route", km, 2.0
+        return sc
+
+    city = [on_road(f"city{i}", 200 + i, 4.8 - 0.01 * i, i + 1) for i in range(10)]  # a town at km 200 with 10 great spots
+    roadside = [on_road(f"road{k}", km, 3.9, 20 + k) for k, km in enumerate([60, 330, 420])]  # good places elsewhere
+    stops = _choose_stops(city + roadside, lo=0, hi=450, minutes=360, every_min=120, taken=set())
+    names = [s.sc.place.id for s in stops]
+    assert len(names) == 3  # one stop per 2 hours of a 6-hour drive
+    assert sum(n.startswith("city") for n in names) == 1  # the town gets its best spot, not the day
+    assert [s.along_km for s in stops] == sorted(s.along_km for s in stops)
+
+
+def _road_place(config, place_id: str, km: float, score: float = 4.0, rank: int = 1, place_type: str = "tourist_attraction",
+                hours: str = "day", reviews: int = 500, address: Optional[str] = None) -> ScoredCandidate:
+    sc = scored(config, place_id, 35.0, -101.0, place_type, hours, score=score, rank=rank)
+    sc.candidate.segment, sc.candidate.along_route_km, sc.candidate.detour_km = "route", km, 1.0
+    sc.place.user_rating_count, sc.place.rating, sc.place.address = reviews, 4.3, address
+    return sc
+
+
+def test_overnights_move_to_the_best_served_town_within_reach(config):
+    from recommendation_system.scheduling.road_trip import Stretch, place_overnights
+
+    stretch = Stretch(0, 1, minutes=900, km_from=0, km_to=900, days=2)  # 15 h of driving, 1 min per km
+    lonely_motel = _road_place(config, "motel", 450, place_type="lodging", reviews=40, address="1 Hwy 287, Estelline, TX 79233, USA")
+    city = [_road_place(config, f"hotel{i}", 495 + i, place_type="lodging", reviews=2000,
+                        address=f"{i} I-40, Amarillo, TX 79101, USA") for i in range(6)]
+    far_city = [_road_place(config, f"far{i}", 700 + i, place_type="lodging", reviews=9000,
+                            address=f"{i} Main St, Tucumcari, NM 88401, USA") for i in range(6)]
+    [night] = place_overnights(stretch, [lonely_motel] + city + far_city, [], ctx(config, max_drive=9))
+    assert 495 <= night.km <= 501  # moved 45-50 min from the even split to the real town
+    assert night.name == "Amarillo"  # Tucumcari is bigger but 4 h past the split, beyond overnight_flex_min
+
+
+def test_road_meals_balance_quality_against_timing(config):
+    from recommendation_system.scheduling.road_trip import _pick_road_meal, _RouteDay
+
+    clock = _RouteDay(TUESDAY, 0, 400, 1.0, ctx(config))
+    eta = lambda km: 9 * 60 + km  # leave at 09:00, 1 minute per km
+    on_time_but_poor = _road_place(config, "gas station grill", 180, score=2.5, place_type="restaurant", hours="restaurant")
+    great_a_bit_late = _road_place(config, "big texan", 270, score=4.5, place_type="restaurant", hours="restaurant")
+    great_too_late = _road_place(config, "too late", 380, score=4.9, place_type="restaurant", hours="restaurant")
+    pick = _pick_road_meal("Lunch", config.meals.lunch, [on_time_but_poor, great_a_bit_late, great_too_late],
+                           0, 400, eta, clock)
+    assert pick is not None and pick.sc.place.id == "big texan"  # 13:30, half an hour off the ideal: worth it
+    # 15:20 is past the window even with meal_flex_min, however good the place.
+
+
+def test_stops_on_driving_days_are_kept_short_unless_a_top_sight(config):
+    from recommendation_system.scheduling.road_trip import _RouteDay
+
+    clock = _RouteDay(TUESDAY, 0, 400, 1.0, ctx(config))
+    trail = _road_place(config, "trailhead", 100, place_type="hiking_area")  # 150 min on a stay day
+    assert clock.visit_min(trail) == config.road_trip.max_stop_min
+    trail.candidate.landmark = True
+    assert clock.visit_min(trail) == min(150, config.road_trip.max_highlight_stop_min)
