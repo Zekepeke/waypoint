@@ -30,6 +30,10 @@ export type SwapSuggestion = {
   userRatingsTotal?: number | null;
   user_ratings_total?: number | null;
   types?: string[] | null;
+  startTime?: string | null;
+  endTime?: string | null;
+  timeWindow?: string | null;
+  timeSlot?: string | null;
 };
 
 export type TripLocation = {
@@ -52,7 +56,261 @@ export type TripLocation = {
   userRatingsTotal?: number | null;
   user_ratings_total?: number | null;
   suggestions?: SwapSuggestion[] | null;
+  dayNumber?: number | null;
+  dayTitle?: string | null;
+  dayDate?: string | null;
+  startTime?: string | null;
+  endTime?: string | null;
+  timeWindow?: string | null;
+  timeSlot?: string | null;
 };
+
+export type DayGroupedLocations = {
+  dayNumber: number;
+  dayTitle: string;
+  dayDate?: string | null;
+  locations: TripLocation[];
+  totalStops: number;
+};
+
+export function formatDisplayTime(t?: string | null): string {
+  if (!t) return "";
+  const parts = t.split(":");
+  if (parts.length < 2) return t;
+  const h = parseInt(parts[0], 10);
+  const m = parts[1].slice(0, 2);
+  if (isNaN(h)) return t;
+  const ampm = h >= 12 ? "PM" : "AM";
+  const h12 = h % 12 || 12;
+  return `${h12}:${m} ${ampm}`;
+}
+
+export function formatTimeWindow(
+  startTime?: string | null,
+  endTime?: string | null,
+  timeWindow?: string | null
+): string | null {
+  if (timeWindow) return timeWindow;
+  if (!startTime) return null;
+  const s = formatDisplayTime(startTime);
+  if (!endTime) return s;
+  const e = formatDisplayTime(endTime);
+  return `${s} – ${e}`;
+}
+
+const US_STATE_CODES = new Set([
+  "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA",
+  "HI", "ID", "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD",
+  "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ",
+  "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC",
+  "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY",
+  "DC", "PR", "VI", "GU", "AS", "MP",
+]);
+
+const CANADIAN_PROVINCES = new Set([
+  "AB", "BC", "MB", "NB", "NL", "NS", "NT", "NU", "ON", "PE", "QC", "SK", "YT",
+]);
+
+const AUSTRALIAN_STATES = new Set([
+  "NSW", "VIC", "QLD", "WA", "SA", "TAS", "ACT", "NT",
+]);
+
+const US_STATE_NAMES: Record<string, string> = {
+  alabama: "AL", alaska: "AK", arizona: "AZ", arkansas: "AR", california: "CA",
+  colorado: "CO", connecticut: "CT", delaware: "DE", florida: "FL", georgia: "GA",
+  hawaii: "HI", idaho: "ID", illinois: "IL", indiana: "IN", iowa: "IA",
+  kansas: "KS", kentucky: "KY", louisiana: "LA", maine: "ME", maryland: "MD",
+  massachusetts: "MA", michigan: "MI", minnesota: "MN", mississippi: "MS", missouri: "MO",
+  montana: "MT", nebraska: "NE", nevada: "NV", "new hampshire": "NH", "new jersey": "NJ",
+  "new mexico": "NM", "new york": "NY", "north carolina": "NC", "north dakota": "ND", ohio: "OH",
+  oklahoma: "OK", oregon: "OR", pennsylvania: "PA", "rhode island": "RI", "south carolina": "SC",
+  "south dakota": "SD", tennessee: "TN", texas: "TX", utah: "UT", vermont: "VT",
+  virginia: "VA", washington: "WA", "west virginia": "WV", wisconsin: "WI", wyoming: "WY",
+  "district of columbia": "DC", "puerto rico": "PR",
+};
+
+function extractUSState(str: string): { state: string; remainingText: string } | null {
+  if (!str) return null;
+  const codeMatch = str.match(/\b([A-Z]{2})\b(?:\s+\d{5}(?:-\d{4})?)?/);
+  if (codeMatch && US_STATE_CODES.has(codeMatch[1])) {
+    const state = codeMatch[1];
+    const remainingText = str.slice(0, codeMatch.index).trim();
+    return { state, remainingText };
+  }
+
+  const lower = str.toLowerCase();
+  for (const [name, code] of Object.entries(US_STATE_NAMES)) {
+    const idx = lower.indexOf(name);
+    if (idx !== -1) {
+      const remainingText = str.slice(0, idx).trim();
+      return { state: code, remainingText };
+    }
+  }
+
+  return null;
+}
+
+function isProvinceOrPostalOnly(str: string): boolean {
+  const trimmed = str.trim();
+  const caMatch = trimmed.match(/^([A-Z]{2})\b(?:\s+[A-Z\d]{3}\s*[A-Z\d]{3})?$/i);
+  if (caMatch && CANADIAN_PROVINCES.has(caMatch[1].toUpperCase())) {
+    return true;
+  }
+  const auMatch = trimmed.match(/^([A-Z]{2,3})\s+\d{4}$/i);
+  if (auMatch && AUSTRALIAN_STATES.has(auMatch[1].toUpperCase())) {
+    return true;
+  }
+  if (/^[A-Z0-9\s-]{3,10}$/i.test(trimmed) && /\d/.test(trimmed) && trimmed.length <= 10) {
+    return true;
+  }
+  return false;
+}
+
+function cleanInternationalCity(raw: string): string {
+  let cleaned = raw.trim();
+  cleaned = cleaned.replace(/^[A-Z]{1,2}-?\d{4,6}\s+/i, "");
+  cleaned = cleaned.replace(/^\d{4,6}\s+/, "");
+  cleaned = cleaned.replace(/\s+[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}$/i, "");
+  for (const auState of AUSTRALIAN_STATES) {
+    const reg = new RegExp(`\\s+${auState}\\s+\\d{4}$`, "i");
+    cleaned = cleaned.replace(reg, "");
+  }
+  for (const caProv of CANADIAN_PROVINCES) {
+    const reg = new RegExp(`\\s+${caProv}\\b.*$`, "i");
+    cleaned = cleaned.replace(reg, "");
+  }
+  cleaned = cleaned.replace(/\s+[\d-]{4,10}$/, "");
+  cleaned = cleaned.replace(/\s+[A-Z]{2}$/, "");
+  return cleaned.trim();
+}
+
+/**
+ * Shortens formatted addresses to:
+ * - Inside the US: "City, State" (e.g. "Chicago, IL", "Porter, IN")
+ * - Outside the US: "City, Country" (e.g. "Paris, France", "London, United Kingdom", "Tokyo, Japan")
+ */
+export function formatShortAddress(address?: string | null, placeName?: string | null): string {
+  if (!address) return "";
+  const trimmed = address.trim();
+  if (!trimmed) return "";
+
+  const parts = trimmed.split(",").map((p) => p.trim()).filter(Boolean);
+  if (parts.length === 0) return "";
+
+  // If first part is the place name itself, omit it to avoid mistaking it for city/country
+  if (placeName && parts.length > 1 && parts[0].toLowerCase() === placeName.toLowerCase()) {
+    parts.shift();
+  }
+
+  if (parts.length === 1) return parts[0];
+
+  const lastPart = parts[parts.length - 1];
+  const upperLast = lastPart.toUpperCase();
+  const isExplicitUS =
+    upperLast === "USA" ||
+    upperLast === "US" ||
+    upperLast === "UNITED STATES" ||
+    upperLast === "UNITED STATES OF AMERICA";
+
+  const secondToLast = parts.length >= 2 ? parts[parts.length - 2] : "";
+  const stateFromSecondToLast = extractUSState(secondToLast);
+  const stateFromLast = !isExplicitUS ? extractUSState(lastPart) : null;
+
+  if (isExplicitUS && stateFromSecondToLast) {
+    const state = stateFromSecondToLast.state;
+    let city = parts.length >= 3 ? parts[parts.length - 3] : stateFromSecondToLast.remainingText;
+    if (!city && stateFromSecondToLast.remainingText) {
+      city = stateFromSecondToLast.remainingText;
+    }
+    return city ? `${city}, ${state}` : state;
+  }
+
+  if (stateFromLast) {
+    const state = stateFromLast.state;
+    let city = parts.length >= 2 ? parts[parts.length - 2] : stateFromLast.remainingText;
+    if (!city && stateFromLast.remainingText) {
+      city = stateFromLast.remainingText;
+    }
+    return city ? `${city}, ${state}` : state;
+  }
+
+  if (stateFromSecondToLast) {
+    const state = stateFromSecondToLast.state;
+    const city = parts.length >= 3 ? parts[parts.length - 3] : stateFromSecondToLast.remainingText;
+    return city ? `${city}, ${state}` : state;
+  }
+
+  if (isExplicitUS) {
+    const city = parts.length >= 2 ? parts[parts.length - 2] : parts[0];
+    return `${city}, USA`;
+  }
+
+  // Outside the United States: City, Country
+  const country = lastPart;
+  let rawCity = parts.length >= 2 ? parts[parts.length - 2] : "";
+
+  if (isProvinceOrPostalOnly(rawCity) && parts.length >= 3) {
+    rawCity = parts[parts.length - 3];
+  }
+
+  let city = cleanInternationalCity(rawCity);
+  if (!city) {
+    city = rawCity;
+  }
+
+  return city ? `${city}, ${country}` : country;
+}
+
+export function groupLocationsByDay(locations: TripLocation[]): DayGroupedLocations[] {
+  if (!locations.length) return [];
+
+  const dayBuckets = new Map<number, { dayTitle?: string | null; dayDate?: string | null; items: TripLocation[] }>();
+  let currentDay = 1;
+
+  locations.forEach((loc) => {
+    let day = loc.dayNumber ?? null;
+    if (day == null) {
+      day = currentDay;
+    } else {
+      currentDay = day;
+    }
+
+    if (!dayBuckets.has(day)) {
+      dayBuckets.set(day, {
+        dayTitle: loc.dayTitle || `Day ${day}`,
+        dayDate: loc.dayDate,
+        items: [],
+      });
+    }
+
+    const bucket = dayBuckets.get(day)!;
+    if (!bucket.dayTitle && loc.dayTitle) bucket.dayTitle = loc.dayTitle;
+    if (!bucket.dayDate && loc.dayDate) bucket.dayDate = loc.dayDate;
+    bucket.items.push(loc);
+
+    if (loc.nights && loc.nights > 0 && loc.dayNumber == null) {
+      currentDay += loc.nights;
+    }
+  });
+
+  const result: DayGroupedLocations[] = [];
+  const sortedDayKeys = Array.from(dayBuckets.keys()).sort((a, b) => a - b);
+
+  for (const dayNum of sortedDayKeys) {
+    const bucket = dayBuckets.get(dayNum)!;
+    result.push({
+      dayNumber: dayNum,
+      dayTitle: bucket.dayTitle || `Day ${dayNum}`,
+      dayDate: bucket.dayDate,
+      locations: bucket.items,
+      totalStops: bucket.items.length,
+    });
+  }
+
+  return result;
+}
+
+export const groupLocationsByDayAndTime = groupLocationsByDay;
 
 export type TripMapRenderProps = {
   locations: TripLocation[];
@@ -88,85 +346,198 @@ const DEFAULT_SAMPLE_LOCATIONS: TripLocation[] = [
     id: "stop-1",
     placeId: "ChIJ7cv00DwsDogRAMDACa2m4K8",
     place_id: "ChIJ7cv00DwsDogRAMDACa2m4K8",
-    name: "Chicago, IL",
-    formattedAddress: "Chicago, IL, USA",
-    formatted_address: "Chicago, IL, USA",
-    latitude: 41.8781,
-    longitude: -87.6298,
+    name: "Millennium Park & Cloud Gate",
+    formattedAddress: "201 E Randolph St, Chicago, IL 60602, USA",
+    formatted_address: "201 E Randolph St, Chicago, IL 60602, USA",
+    latitude: 41.8826,
+    longitude: -87.6226,
     geometry: {
       location: {
-        lat: 41.8781,
-        lng: -87.6298,
+        lat: 41.8826,
+        lng: -87.6226,
       },
     },
     rating: 4.8,
     userRatingsTotal: 34200,
-    types: ["locality", "political"],
+    types: ["park", "tourist_attraction", "point_of_interest"],
     imageUrl:
       "https://images.unsplash.com/photo-1494522855154-9297ac14b55f?auto=format&fit=crop&w=400&q=80",
     description:
-      "Start of your Midwest road trip. Explore Millennium Park, the Art Institute, and deep-dish pizza.",
-    nights: 2,
-    type: "City exploration",
-    status: "Confirmed",
+      "Iconic public park featuring Anish Kapoor's Cloud Gate sculpture ('The Bean'), Lurie Garden, and Crown Fountain.",
+    nights: null,
+    type: "Landmark & Park",
+    status: "09:00 - 11:30",
+    dayNumber: 1,
+    dayTitle: "Day 1 · Chicago Kickoff",
+    dayDate: "Mon, Nov 2",
+    startTime: "09:00",
+    endTime: "11:30",
+    timeWindow: "09:00 AM – 11:30 AM",
+    timeSlot: "Morning Sightseeing",
     suggestions: [
       {
         id: "swap-1a",
         placeId: "ChIJISrkVfcaBYgR5ZpZ9d_452A",
         place_id: "ChIJISrkVfcaBYgR5ZpZ9d_452A",
-        name: "Milwaukee, WI",
-        formattedAddress: "Milwaukee, WI, USA",
-        formatted_address: "Milwaukee, WI, USA",
-        latitude: 43.0389,
-        longitude: -87.9065,
+        name: "Navy Pier",
+        formattedAddress: "600 E Grand Ave, Chicago, IL 60611, USA",
+        formatted_address: "600 E Grand Ave, Chicago, IL 60611, USA",
+        latitude: 41.8917,
+        longitude: -87.6043,
         geometry: {
           location: {
-            lat: 43.0389,
-            lng: -87.9065,
+            lat: 41.8917,
+            lng: -87.6043,
           },
         },
         rating: 4.6,
         userRatingsTotal: 12400,
-        types: ["locality", "political"],
+        types: ["tourist_attraction", "point_of_interest"],
         imageUrl:
           "https://images.unsplash.com/photo-1598971861713-54ad16a7e72e?auto=format&fit=crop&w=400&q=80",
-        description: "Great Lake views, historic Third Ward, and craft breweries.",
-        travelTime: "1h 30m away",
+        description: "Lakeside destination featuring the Centennial Wheel, boat tours, and lakefront skyline views.",
+        travelTime: "10m away",
         matchLabel: "Lakefront Alternative",
-      },
-      {
-        id: "swap-1b",
-        placeId: "ChIJ49_v0DwsDogRAMDACa2m4K9",
-        place_id: "ChIJ49_v0DwsDogRAMDACa2m4K9",
-        name: "Grand Rapids, MI",
-        formattedAddress: "Grand Rapids, MI, USA",
-        formatted_address: "Grand Rapids, MI, USA",
-        latitude: 42.9634,
-        longitude: -85.6681,
-        geometry: {
-          location: {
-            lat: 42.9634,
-            lng: -85.6681,
-          },
-        },
-        rating: 4.5,
-        userRatingsTotal: 8900,
-        types: ["locality", "political"],
-        imageUrl:
-          "https://images.unsplash.com/photo-1572978393527-32111d428784?auto=format&fit=crop&w=400&q=80",
-        description: "Famous for art prizes, museums, and outdoor gardens.",
-        travelTime: "2h 45m away",
-        matchLabel: "Arts & Culture",
+        timeWindow: "09:00 AM – 11:30 AM",
+        timeSlot: "Morning Alternative",
       },
     ],
   },
   {
     id: "stop-2",
+    placeId: "ChIJ_38r24TiTa4gR-99T9d_452C",
+    place_id: "ChIJ_38r24TiTa4gR-99T9d_452C",
+    name: "Art Institute of Chicago",
+    formattedAddress: "111 S Michigan Ave, Chicago, IL 60603, USA",
+    formatted_address: "111 S Michigan Ave, Chicago, IL 60603, USA",
+    latitude: 41.8796,
+    longitude: -87.6237,
+    geometry: {
+      location: {
+        lat: 41.8796,
+        lng: -87.6237,
+      },
+    },
+    rating: 4.9,
+    userRatingsTotal: 28500,
+    types: ["museum", "art_gallery", "point_of_interest"],
+    imageUrl:
+      "https://images.unsplash.com/photo-1572978393527-32111d428784?auto=format&fit=crop&w=400&q=80",
+    description:
+      "World-renowned encyclopedic art museum home to Impressionist masterpieces, American Gothic, and modern wings.",
+    nights: null,
+    type: "Museum & Arts",
+    status: "13:00 - 16:00",
+    dayNumber: 1,
+    dayTitle: "Day 1 · Chicago Kickoff",
+    dayDate: "Mon, Nov 2",
+    startTime: "13:00",
+    endTime: "16:00",
+    timeWindow: "01:00 PM – 04:00 PM",
+    timeSlot: "Afternoon Arts & Culture",
+    suggestions: [
+      {
+        id: "swap-2a",
+        placeId: "ChIJ49_v0DwsDogRAMDACa2m4K9",
+        place_id: "ChIJ49_v0DwsDogRAMDACa2m4K9",
+        name: "Field Museum of Natural History",
+        formattedAddress: "1400 S Lake Shore Dr, Chicago, IL 60605, USA",
+        formatted_address: "1400 S Lake Shore Dr, Chicago, IL 60605, USA",
+        latitude: 41.8663,
+        longitude: -87.617,
+        geometry: {
+          location: {
+            lat: 41.8663,
+            lng: -87.617,
+          },
+        },
+        rating: 4.7,
+        userRatingsTotal: 19800,
+        types: ["museum", "point_of_interest"],
+        imageUrl:
+          "https://images.unsplash.com/photo-1534438327276-14e5300c3a48?auto=format&fit=crop&w=400&q=80",
+        description: "World-class natural history exhibits, prehistoric dinosaurs, and ancient civilization collections.",
+        travelTime: "12m away",
+        matchLabel: "Museum Alternative",
+        timeWindow: "01:00 PM – 04:00 PM",
+      },
+    ],
+  },
+  {
+    id: "stop-3",
+    placeId: "ChIJ_49v0DwsDogRAMDACa2m4K0",
+    place_id: "ChIJ_49v0DwsDogRAMDACa2m4K0",
+    name: "Chicago Riverwalk & Deep Dish",
+    formattedAddress: "Chicago Riverwalk, Chicago, IL 60601, USA",
+    formatted_address: "Chicago Riverwalk, Chicago, IL 60601, USA",
+    latitude: 41.8869,
+    longitude: -87.6258,
+    geometry: {
+      location: {
+        lat: 41.8869,
+        lng: -87.6258,
+      },
+    },
+    rating: 4.7,
+    userRatingsTotal: 15400,
+    types: ["restaurant", "tourist_attraction", "point_of_interest"],
+    imageUrl:
+      "https://images.unsplash.com/photo-1513694203232-719a280e022f?auto=format&fit=crop&w=400&q=80",
+    description:
+      "Scenic pedestrian waterfront promenade lined with restaurants, lively outdoor bars, and famous architectural boat cruises.",
+    nights: 1,
+    type: "Dining & Nightlife",
+    status: "18:30 - 21:00",
+    dayNumber: 1,
+    dayTitle: "Day 1 · Chicago Kickoff",
+    dayDate: "Mon, Nov 2",
+    startTime: "18:30",
+    endTime: "21:00",
+    timeWindow: "06:30 PM – 09:00 PM",
+    timeSlot: "Evening Culinary & Stroll",
+    suggestions: [],
+  },
+  {
+    id: "stop-4",
+    placeId: "ChIJb_5V0U4BD4gR2m3P4ePZ4eC",
+    place_id: "ChIJb_5V0U4BD4gR2m3P4ePZ4eC",
+    name: "Indiana Dunes National Park",
+    formattedAddress: "1215 N State Road 49, Porter, IN 46304, USA",
+    formatted_address: "1215 N State Road 49, Porter, IN 46304, USA",
+    latitude: 41.6533,
+    longitude: -87.0524,
+    geometry: {
+      location: {
+        lat: 41.6533,
+        lng: -87.0524,
+      },
+    },
+    rating: 4.7,
+    userRatingsTotal: 11200,
+    types: ["national_park", "natural_feature"],
+    imageUrl:
+      "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=400&q=80",
+    description:
+      "Rugged sand dunes towering 200 feet above southern Lake Michigan with diverse wetland trails and beach vistas.",
+    nights: null,
+    type: "National Park",
+    status: "10:00 - 12:30",
+    dayNumber: 2,
+    dayTitle: "Day 2 · Lake Michigan to Crossroads",
+    dayDate: "Tue, Nov 3",
+    startTime: "10:00",
+    endTime: "12:30",
+    timeWindow: "10:00 AM – 12:30 PM",
+    timeSlot: "Morning Highway Detour",
+    suggestions: [],
+  },
+  {
+    id: "stop-5",
     placeId: "ChIJa9tNsAO1EmsRdpLZfqIY0kh",
     place_id: "ChIJa9tNsAO1EmsRdpLZfqIY0kh",
-    name: "Indianapolis, IN",
-    formattedAddress: "Indianapolis, IN, USA",
-    formatted_address: "Indianapolis, IN, USA",
+    name: "Indianapolis Monument Circle & Canal",
+    formattedAddress: "1 Monument Cir, Indianapolis, IN 46204, USA",
+    formatted_address: "1 Monument Cir, Indianapolis, IN 46204, USA",
     latitude: 39.7684,
     longitude: -86.1581,
     geometry: {
@@ -177,20 +548,27 @@ const DEFAULT_SAMPLE_LOCATIONS: TripLocation[] = [
     },
     rating: 4.6,
     userRatingsTotal: 18900,
-    types: ["locality", "political"],
+    types: ["locality", "political", "point_of_interest"],
     imageUrl:
       "https://images.unsplash.com/photo-1588668214407-6ea9a6d8c272?auto=format&fit=crop&w=400&q=80",
     description:
-      "The Crossroads of America. Visit White River State Park and Monument Circle.",
+      "The Crossroads of America. Visit White River State Park, the Soldiers and Sailors Monument, and vibrant downtown canal walk.",
     nights: 1,
-    type: "Stopover",
-    status: "Confirmed",
+    type: "City Stopover",
+    status: "15:30 - 19:00",
+    dayNumber: 2,
+    dayTitle: "Day 2 · Lake Michigan to Crossroads",
+    dayDate: "Tue, Nov 3",
+    startTime: "15:30",
+    endTime: "19:00",
+    timeWindow: "03:30 PM – 07:00 PM",
+    timeSlot: "Afternoon City Check-In",
     suggestions: [
       {
-        id: "swap-2a",
+        id: "swap-5a",
         placeId: "ChIJ_d9tNsAO1EmsRdpLZfqIY0k",
         place_id: "ChIJ_d9tNsAO1EmsRdpLZfqIY0k",
-        name: "Bloomington, IN",
+        name: "Bloomington & Indiana University",
         formattedAddress: "Bloomington, IN, USA",
         formatted_address: "Bloomington, IN, USA",
         latitude: 39.1653,
@@ -206,44 +584,85 @@ const DEFAULT_SAMPLE_LOCATIONS: TripLocation[] = [
         types: ["locality", "political"],
         imageUrl:
           "https://images.unsplash.com/photo-1541339907198-e08756dedf3f?auto=format&fit=crop&w=400&q=80",
-        description:
-          "Vibrant college town with limestone trails and international cuisine on 4th Street.",
-        travelTime: "1h away",
-        matchLabel: "College Town Vibe",
+        description: "Vibrant college town with historic limestone trails and global cuisine on 4th Street.",
+        travelTime: "50m south",
+        matchLabel: "College Town Alternative",
+        timeWindow: "03:30 PM – 07:00 PM",
       },
     ],
   },
   {
-    id: "stop-3",
-    placeId: "ChIJQ8r24TiTa4gR-99T9d_452A",
-    place_id: "ChIJQ8r24TiTa4gR-99T9d_452A",
-    name: "Louisville, KY",
-    formattedAddress: "Louisville, KY, USA",
-    formatted_address: "Louisville, KY, USA",
-    latitude: 38.2527,
-    longitude: -85.7585,
+    id: "stop-6",
+    placeId: "ChIJwX12z58KDogR8u4w9ePZ4eZ",
+    place_id: "ChIJwX12z58KDogR8u4w9ePZ4eZ",
+    name: "Brown County State Park & Bluffs",
+    formattedAddress: "Nashville, IN 47448, USA",
+    formatted_address: "Nashville, IN 47448, USA",
+    latitude: 39.1628,
+    longitude: -86.2239,
     geometry: {
       location: {
-        lat: 38.2527,
-        lng: -85.7585,
+        lat: 39.1628,
+        lng: -86.2239,
+      },
+    },
+    rating: 4.7,
+    userRatingsTotal: 8200,
+    types: ["park", "natural_feature"],
+    imageUrl:
+      "https://images.unsplash.com/photo-1448375240586-882707db888b?auto=format&fit=crop&w=400&q=80",
+    description:
+      "The 'Little Smokies' of Indiana. Rolling forested hills, scenic canyon overlooks, and historic wooden covered bridges.",
+    nights: null,
+    type: "Scenic Park",
+    status: "09:30 - 12:00",
+    dayNumber: 3,
+    dayTitle: "Day 3 · Hoosier Hills to Derby City",
+    dayDate: "Wed, Nov 4",
+    startTime: "09:30",
+    endTime: "12:00",
+    timeWindow: "09:30 AM – 12:00 PM",
+    timeSlot: "Morning Scenic Detour",
+    suggestions: [],
+  },
+  {
+    id: "stop-7",
+    placeId: "ChIJQ8r24TiTa4gR-99T9d_452A",
+    place_id: "ChIJQ8r24TiTa4gR-99T9d_452A",
+    name: "Louisville Slugger Museum & Waterfront",
+    formattedAddress: "800 W Main St, Louisville, KY 40202, USA",
+    formatted_address: "800 W Main St, Louisville, KY 40202, USA",
+    latitude: 38.2571,
+    longitude: -85.7634,
+    geometry: {
+      location: {
+        lat: 38.2571,
+        lng: -85.7634,
       },
     },
     rating: 4.7,
     userRatingsTotal: 14200,
-    types: ["locality", "political"],
+    types: ["museum", "tourist_attraction", "point_of_interest"],
     imageUrl:
       "https://images.unsplash.com/photo-1579783900882-c0d3dad7b119?auto=format&fit=crop&w=400&q=80",
     description:
-      "Home of the Kentucky Derby, Louisville Slugger Museum, and bourbon heritage.",
+      "Home of the Kentucky Derby, the world's biggest baseball bat, historic Whiskey Row, and Ohio River waterfront parks.",
     nights: 2,
-    type: "Culinary & Culture",
-    status: "Planning",
+    type: "Heritage & Culture",
+    status: "14:30 - 17:30",
+    dayNumber: 3,
+    dayTitle: "Day 3 · Hoosier Hills to Derby City",
+    dayDate: "Wed, Nov 4",
+    startTime: "14:30",
+    endTime: "17:30",
+    timeWindow: "02:30 PM – 05:30 PM",
+    timeSlot: "Afternoon Heritage Tour",
     suggestions: [
       {
-        id: "swap-3a",
+        id: "swap-7a",
         placeId: "ChIJ38r24TiTa4gR-99T9d_452B",
         place_id: "ChIJ38r24TiTa4gR-99T9d_452B",
-        name: "Lexington, KY",
+        name: "Lexington Bourbon & Horse Country",
         formattedAddress: "Lexington, KY, USA",
         formatted_address: "Lexington, KY, USA",
         latitude: 38.0406,
@@ -262,6 +681,7 @@ const DEFAULT_SAMPLE_LOCATIONS: TripLocation[] = [
         description: "Horse capital of the world with scenic rolling hills and distillery tours.",
         travelTime: "1h 15m away",
         matchLabel: "Scenic Countryside",
+        timeWindow: "02:30 PM – 05:30 PM",
       },
     ],
   },
@@ -478,10 +898,14 @@ export default function TripPlanningPage({
       router.push("/trips");
     });
 
+  const dayGroups = React.useMemo(() => groupLocationsByDayAndTime(locations), [locations]);
+
   const handleAddStop =
     onAddStop ??
     (() => {
       const newStopNumber = locations.length + 1;
+      const lastStop = locations[locations.length - 1];
+      const nextDay = lastStop?.dayNumber ? lastStop.dayNumber + 1 : 1;
       const newStop: TripLocation = {
         id: `stop-${Date.now()}`,
         name: `Stop ${newStopNumber}`,
@@ -489,6 +913,10 @@ export default function TripPlanningPage({
         nights: 1,
         type: "Stopover",
         status: "Planning",
+        dayNumber: nextDay,
+        dayTitle: `Day ${nextDay} · New Stop`,
+        timeWindow: "09:00 AM – 12:00 PM",
+        timeSlot: "Morning Stop",
         suggestions: [],
       };
       const next = [...locations, newStop];
@@ -552,6 +980,13 @@ export default function TripPlanningPage({
         status: selectedLocation.status,
         rating: suggestion.rating,
         userRatingsTotal: suggestion.userRatingsTotal,
+        dayNumber: selectedLocation.dayNumber,
+        dayTitle: selectedLocation.dayTitle,
+        dayDate: selectedLocation.dayDate,
+        startTime: suggestion.startTime ?? selectedLocation.startTime,
+        endTime: suggestion.endTime ?? selectedLocation.endTime,
+        timeWindow: suggestion.timeWindow ?? selectedLocation.timeWindow,
+        timeSlot: suggestion.timeSlot ?? selectedLocation.timeSlot,
         suggestions: [],
       };
       const nextLocations = locations.map((location) =>
@@ -583,6 +1018,8 @@ export default function TripPlanningPage({
       return;
     }
 
+    const lastStop = locations[locations.length - 1];
+    const newDay = lastStop?.dayNumber ? lastStop.dayNumber : 1;
     const newStop: TripLocation = {
       id: `stop-add-${Date.now()}`,
       placeId: suggestion.placeId || suggestion.place_id,
@@ -605,6 +1042,11 @@ export default function TripPlanningPage({
       status: "Planning",
       rating: suggestion.rating,
       userRatingsTotal: suggestion.userRatingsTotal,
+      dayNumber: newDay,
+      dayTitle: lastStop?.dayTitle || `Day ${newDay}`,
+      dayDate: lastStop?.dayDate,
+      timeWindow: suggestion.timeWindow || "+1h 30m visit",
+      timeSlot: suggestion.timeSlot || suggestion.matchLabel || "Suggested Detour",
       suggestions: [],
     };
 
@@ -749,7 +1191,7 @@ export default function TripPlanningPage({
                 )}
               </div>
             ) : !showDetails ? (
-              <div className="space-y-3">
+              <div className="space-y-4">
                 <div className="flex items-center justify-between mb-1">
                   <p className="text-xs text-muted">
                     {locations.length
@@ -764,96 +1206,169 @@ export default function TripPlanningPage({
                   </button>
                 </div>
 
-                {locations.map((location, index) => (
-                  <article
-                    key={location.id}
-                    onClick={() => selectLocation(location)}
-                    className="group rounded-xl border border-border bg-panel hover:border-amber/60 overflow-hidden cursor-pointer transition-all shadow-sm"
+                {dayGroups.map((dayGroup) => (
+                  <section
+                    key={`day-${dayGroup.dayNumber}`}
+                    className="rounded-xl border border-border/70 bg-surface/30 p-2 space-y-3"
                   >
-                    <div className="flex min-h-24">
-                      <div className="relative w-24 shrink-0 bg-surface overflow-hidden flex items-center justify-center">
-                        {location.imageUrl ? (
-                          <img
-                            src={location.imageUrl}
-                            alt={location.name}
-                            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                          />
-                        ) : (
-                          <svg
-                            width="24"
-                            height="24"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            className="text-muted"
-                          >
-                            <path d="M4 20V8l8-4 8 4v12M9 20v-6h6v6" />
-                          </svg>
-                        )}
-                        <span className="absolute top-2 left-2 w-6 h-6 rounded-full bg-panel text-ink flex items-center justify-center text-xs font-semibold shadow-sm">
-                          {index + 1}
+                    {/* Header for each day of the trip */}
+                    <div className="sticky top-0 z-10 bg-panel/95 backdrop-blur-md rounded-lg py-2 px-3 border border-border/80 flex items-center justify-between shadow-xs">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="w-6 h-6 rounded-md bg-amber text-white flex items-center justify-center text-xs font-bold shrink-0 shadow-xs">
+                          D{dayGroup.dayNumber}
                         </span>
-                      </div>
-
-                      <div className="min-w-0 flex-1 p-3 flex flex-col">
-                        <div className="flex items-start gap-2">
-                          <div className="min-w-0 flex-1">
-                            <p className="font-display font-semibold text-base leading-tight truncate">
-                              {location.name}
+                        <div className="min-w-0">
+                          <h2 className="font-display text-sm font-bold text-ink leading-tight truncate">
+                            {dayGroup.dayTitle}
+                          </h2>
+                          {dayGroup.dayDate && (
+                            <p className="text-[11px] text-muted truncate mt-0.5 font-medium">
+                              {dayGroup.dayDate}
                             </p>
-                            <div className="flex items-center gap-2 mt-1">
-                              <p className="text-xs text-muted">
-                                Stop {index + 1}
-                                {location.nights != null
-                                  ? ` · ${location.nights} ${
-                                      location.nights === 1 ? "night" : "nights"
-                                    }`
-                                  : ""}
-                              </p>
-                              {location.rating != null && (
-                                <span className="flex items-center gap-0.5 text-xs text-amber font-semibold">
-                                  ★ {location.rating.toFixed(1)}
-                                </span>
-                              )}
-                            </div>
-                            {location.formattedAddress && (
-                              <p className="text-[11px] text-muted truncate mt-0.5">
-                                {location.formattedAddress}
-                              </p>
-                            )}
-                          </div>
-
-                          <button
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              handleEditLocation(location);
-                            }}
-                            className="text-muted hover:text-ink bg-transparent border-0 p-0 cursor-pointer"
-                            aria-label={`Edit ${location.name}`}
-                          >
-                            <svg
-                              width="15"
-                              height="15"
-                              viewBox="0 0 20 20"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="1.5"
-                            >
-                              <path d="m13.5 3.5 3 3L7 16H4v-3L13.5 3.5Z" />
-                            </svg>
-                          </button>
+                          )}
                         </div>
-
-                        {location.type && (
-                          <div className="mt-auto pt-2">
-                            <span className="rounded bg-surface px-2 py-0.5 text-xs text-muted font-medium">
-                              {location.type}
-                            </span>
-                          </div>
-                        )}
                       </div>
+                      <span className="rounded-full bg-surface px-2.5 py-0.5 text-[11px] font-semibold text-muted shrink-0 border border-border/40">
+                        {dayGroup.totalStops} {dayGroup.totalStops === 1 ? "stop" : "stops"}
+                      </span>
                     </div>
-                  </article>
+
+                    {/* Activity tiles for this day (no time headers, title across top, picture bottom-left) */}
+                    <div className="space-y-3">
+                      {dayGroup.locations.map((location) => {
+                        const stopIndex = locations.findIndex((loc) => loc.id === location.id);
+                        const displayTimeWindow =
+                          location.timeWindow ||
+                          formatTimeWindow(location.startTime, location.endTime) ||
+                          (location.status && location.status.includes(":") ? location.status : null);
+                        const displayAddress = formatShortAddress(
+                          location.formattedAddress || location.formatted_address,
+                          location.name
+                        );
+
+                        return (
+                          <article
+                            key={location.id}
+                            onClick={() => selectLocation(location)}
+                            className="group rounded-xl border border-border bg-panel hover:border-amber/60 overflow-hidden cursor-pointer transition-all shadow-sm p-3.5 flex flex-col gap-2.5"
+                          >
+                            {/* Very top: Header with stop number badge, compact title font, and edit button */}
+                            <div className="flex items-start justify-between gap-2.5 pb-2 border-b border-border/50">
+                              <div className="flex items-center gap-2 min-w-0 flex-1">
+                                <span className="w-6 h-6 rounded-full bg-surface text-ink flex items-center justify-center text-xs font-bold shrink-0 border border-border/80 shadow-xs">
+                                  {stopIndex + 1}
+                                </span>
+                                <h3 className="font-display font-semibold text-sm text-ink leading-snug truncate group-hover:text-amber transition-colors">
+                                  {location.name}
+                                </h3>
+                              </div>
+
+                              <button
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  handleEditLocation(location);
+                                }}
+                                className="text-muted hover:text-ink bg-transparent border-0 p-1 cursor-pointer shrink-0 rounded hover:bg-surface transition-colors"
+                                aria-label={`Edit ${location.name}`}
+                              >
+                                <svg
+                                  width="15"
+                                  height="15"
+                                  viewBox="0 0 20 20"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="1.5"
+                                >
+                                  <path d="m13.5 3.5 3 3L7 16H4v-3L13.5 3.5Z" />
+                                </svg>
+                              </button>
+                            </div>
+
+                            {/* Below header: Picture on the bottom left, details on the right */}
+                            <div className="flex items-stretch gap-3 min-h-[92px]">
+                              {/* Bottom-left picture extending up to the header */}
+                              <div className="relative w-28 h-24 shrink-0 rounded-lg bg-surface overflow-hidden flex items-center justify-center border border-border/50">
+                                {location.imageUrl ? (
+                                  <img
+                                    src={location.imageUrl}
+                                    alt={location.name}
+                                    className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                                  />
+                                ) : (
+                                  <svg
+                                    width="24"
+                                    height="24"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    className="text-muted"
+                                  >
+                                    <path d="M4 20V8l8-4 8 4v12M9 20v-6h6v6" />
+                                  </svg>
+                                )}
+                              </div>
+
+                              {/* Right of picture: metadata and badges */}
+                              <div className="min-w-0 flex-1 flex flex-col justify-between py-0.5">
+                                <div>
+                                  <div className="flex items-center gap-2 flex-wrap text-xs text-muted">
+                                    {location.nights != null && location.nights > 0 && (
+                                      <span>
+                                        {location.nights} {location.nights === 1 ? "night" : "nights"} stay
+                                      </span>
+                                    )}
+                                    {location.rating != null && (
+                                      <span className="flex items-center gap-0.5 text-xs text-amber font-semibold">
+                                        ★ {location.rating.toFixed(1)}
+                                        {location.userRatingsTotal ? (
+                                          <span className="text-muted font-normal text-[11px]">
+                                            ({location.userRatingsTotal > 1000
+                                              ? `${(location.userRatingsTotal / 1000).toFixed(1)}k`
+                                              : location.userRatingsTotal})
+                                          </span>
+                                        ) : null}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {displayAddress && (
+                                    <p className="text-[11px] text-muted truncate mt-1">
+                                      {displayAddress}
+                                    </p>
+                                  )}
+                                </div>
+
+                                {/* Prominently show Time Window and Type Badges */}
+                                <div className="mt-auto pt-2 flex items-center gap-2 flex-wrap">
+                                  {displayTimeWindow && (
+                                    <span className="inline-flex items-center gap-1 rounded-md bg-amber/10 px-2 py-0.5 text-[11px] font-semibold text-amber border border-amber/20">
+                                      <svg
+                                        width="11"
+                                        height="11"
+                                        viewBox="0 0 16 16"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        strokeWidth="2"
+                                      >
+                                        <circle cx="8" cy="8" r="7" />
+                                        <path d="M8 4v4l2.5 2.5" />
+                                      </svg>
+                                      <span>{displayTimeWindow}</span>
+                                    </span>
+                                  )}
+                                  {location.type && (
+                                    <span className="rounded bg-surface px-2 py-0.5 text-[11px] text-muted font-medium border border-border/40">
+                                      {location.type}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  </section>
                 ))}
               </div>
             ) : selectedLocation ? (
@@ -906,9 +1421,42 @@ export default function TripPlanningPage({
 
                     {(selectedLocation.nights != null ||
                       selectedLocation.type ||
-                      selectedLocation.status) && (
-                      <div className="grid grid-cols-3 gap-2 mt-4 pt-3 border-t border-border">
-                        {selectedLocation.nights != null && (
+                      selectedLocation.status ||
+                      selectedLocation.timeWindow ||
+                      selectedLocation.startTime ||
+                      selectedLocation.dayNumber != null) && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-4 pt-3 border-t border-border">
+                        {selectedLocation.dayNumber != null && (
+                          <div>
+                            <p className="text-xs text-muted">Day</p>
+                            <p className="text-xs font-semibold mt-0.5">
+                              Day {selectedLocation.dayNumber}
+                            </p>
+                          </div>
+                        )}
+                        {(selectedLocation.timeWindow || selectedLocation.startTime) && (
+                          <div>
+                            <p className="text-xs text-muted">Time Window</p>
+                            <p className="text-xs font-semibold text-amber mt-0.5 flex items-center gap-1">
+                              <svg
+                                width="11"
+                                height="11"
+                                viewBox="0 0 16 16"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="2"
+                              >
+                                <circle cx="8" cy="8" r="7" />
+                                <path d="M8 4v4l2.5 2.5" />
+                              </svg>
+                              <span>
+                                {selectedLocation.timeWindow ||
+                                  formatTimeWindow(selectedLocation.startTime, selectedLocation.endTime)}
+                              </span>
+                            </p>
+                          </div>
+                        )}
+                        {selectedLocation.nights != null && selectedLocation.nights > 0 && (
                           <div>
                             <p className="text-xs text-muted">Stay</p>
                             <p className="text-xs font-semibold mt-0.5">
@@ -920,16 +1468,8 @@ export default function TripPlanningPage({
                         {selectedLocation.type && (
                           <div>
                             <p className="text-xs text-muted">Type</p>
-                            <p className="text-xs font-semibold mt-0.5">
+                            <p className="text-xs font-semibold mt-0.5 truncate">
                               {selectedLocation.type}
-                            </p>
-                          </div>
-                        )}
-                        {selectedLocation.status && (
-                          <div>
-                            <p className="text-xs text-muted">Status</p>
-                            <p className="text-xs font-semibold text-amber mt-0.5">
-                              {selectedLocation.status}
                             </p>
                           </div>
                         )}

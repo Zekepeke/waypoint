@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 
 from app.dependencies import get_places_service
-from app.schemas.places import PlaceSearchResult, RouteTravelTime, SwapSuggestion
+from app.schemas.places import MultiPointRouteRequest, PlaceSearchResult, RouteResult, RouteTravelTime, SwapSuggestion
 from app.services.places import PlacesService
 
 router = APIRouter(prefix="/places", tags=["places"])
@@ -60,3 +60,12 @@ async def compute_travel_time(
         dest_lat=req.dest_lat,
         dest_lng=req.dest_lng,
     )
+
+
+@router.post("/route", response_model=Optional[RouteResult])
+async def compute_multi_stop_route(
+    req: MultiPointRouteRequest,
+    places_service: PlacesService = Depends(get_places_service),
+) -> Optional[RouteResult]:
+    """Compute driving route, distance, duration, and polyline across multiple stops."""
+    return await places_service.calculate_multi_stop_route([(s.lat, s.lng) for s in req.stops])

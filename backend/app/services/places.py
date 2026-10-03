@@ -5,7 +5,8 @@ from typing import Optional
 
 import httpx
 
-from app.schemas.places import PlaceSearchResult, RouteTravelTime, SwapSuggestion
+from app.schemas.places import PlaceSearchResult, RouteResult, RouteTravelTime, SwapSuggestion
+from recommendation_system.geo import decode_polyline
 
 logger = logging.getLogger(__name__)
 
@@ -161,7 +162,7 @@ class PlacesService:
         headers = {
             "Content-Type": "application/json",
             "X-Goog-Api-Key": self.api_key,
-            "X-Goog-FieldMask": "routes.distanceMeters,routes.duration",
+            "X-Goog-FieldMask": "routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline",
         }
         body = {
             "origin": {
@@ -206,14 +207,104 @@ class PlacesService:
             miles = distance_meters * 0.000621371
             distance_text = f"{miles:.1f} mi"
 
+            encoded = (first_route.get("polyline") or {}).get("encodedPolyline")
+            points: list[dict[str, float]] = []
+            if encoded:
+                points = [{"lat": p.lat, "lng": p.lng} for p in decode_polyline(encoded)]
+
             return RouteTravelTime(
                 distance_meters=distance_meters,
                 duration_seconds=duration_seconds,
                 duration_text=duration_text,
                 distance_text=distance_text,
+                overview_polyline=encoded,
+                points=points,
             )
         except Exception as exc:
             logger.exception("PlacesService.calculate_route_travel_time error: %s", exc)
+            return None
+        finally:
+            if should_close:
+                await client.aclose()
+
+    async def calculate_multi_stop_route(
+        self,
+        stops: list[tuple[float, float]],
+    ) -> Optional[RouteResult]:
+        """Compute driving route, distance, duration, and polyline across multiple stops."""
+        if not self.is_configured() or len(stops) < 2:
+            return None
+
+        headers = {
+            "Content-Type": "application/json",
+            "X-Goog-Api-Key": self.api_key,
+            "X-Goog-FieldMask": "routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline",
+        }
+        body = {
+            "origin": {
+                "location": {
+                    "latLng": {"latitude": stops[0][0], "longitude": stops[0][1]}
+                }
+            },
+            "destination": {
+                "location": {
+                    "latLng": {"latitude": stops[-1][0], "longitude": stops[-1][1]}
+                }
+            },
+            "intermediates": [
+                {
+                    "location": {
+                        "latLng": {"latitude": s[0], "longitude": s[1]}
+                    }
+                }
+                for s in stops[1:-1]
+            ],
+            "travelMode": "DRIVE",
+        }
+
+        client = await self._get_client()
+        should_close = self._client is None
+        try:
+            res = await client.post(ROUTES_COMPUTE_URL, headers=headers, json=body)
+            if res.status_code != 200:
+                logger.error("Routes API computeRoutes failed with %d: %s", res.status_code, res.text)
+                return None
+
+            data = res.json()
+            routes = data.get("routes", [])
+            if not routes:
+                return None
+
+            first_route = routes[0]
+            distance_meters = first_route.get("distanceMeters", 0)
+            duration_raw = first_route.get("duration", "0s")
+            duration_seconds = int(duration_raw.rstrip("s")) if duration_raw.endswith("s") else 0
+
+            hours = duration_seconds // 3600
+            minutes = (duration_seconds % 3600) // 60
+            if hours > 0:
+                duration_text = f"{hours}h {minutes}m" if minutes > 0 else f"{hours}h"
+            else:
+                duration_text = f"{max(1, minutes)}m"
+
+            miles = distance_meters * 0.000621371
+            distance_text = f"{miles:.1f} mi"
+
+            encoded = (first_route.get("polyline") or {}).get("encodedPolyline")
+            points: list[dict[str, float]] = []
+            if encoded:
+                points = [{"lat": p.lat, "lng": p.lng} for p in decode_polyline(encoded)]
+
+            return RouteResult(
+                distance_meters=distance_meters,
+                duration_seconds=duration_seconds,
+                distance_text=distance_text,
+                duration_text=duration_text,
+                overview_polyline=encoded,
+                points=points,
+            )
+        except Exception as exc:
+            logger.exception("PlacesService.calculate_multi_stop_route error: %s", exc)
             return None
         finally:
             if should_close:

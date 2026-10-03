@@ -99,8 +99,16 @@ declare namespace google {
       labelOrigin?: Point;
     }
 
+    export enum SymbolPath {
+      BACK_CLOSED_ARROW = 0,
+      BACK_OPEN_ARROW = 1,
+      CIRCLE = 2,
+      FORWARD_CLOSED_ARROW = 3,
+      FORWARD_OPEN_ARROW = 4,
+    }
+
     export interface Symbol {
-      path: unknown;
+      path: SymbolPath | string | unknown;
       fillColor?: string;
       fillOpacity?: number;
       strokeColor?: string;
@@ -198,11 +206,18 @@ declare namespace google {
       setOptions(options: PolylineOptions): void;
     }
 
+    export interface PolylineIcon {
+      icon?: Symbol | Icon;
+      offset?: string;
+      repeat?: string;
+    }
+
     export interface PolylineOptions {
       path?: (LatLng | LatLngLiteral)[];
       strokeColor?: string;
       strokeOpacity?: number;
       strokeWeight?: number;
+      icons?: PolylineIcon[];
       map?: Map;
       zIndex?: number;
     }

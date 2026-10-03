@@ -9,7 +9,7 @@ import {
   getNormalizedCoords,
   loadGoogleMapsScript,
   saveMapViewport,
-  setCachedRoute,
+  setCachedRouteData,
 } from "@/lib/mapCache";
 
 export type TripMapProps = {
@@ -18,6 +18,9 @@ export type TripMapProps = {
   onSelectLocation?: (location: TripLocation) => void;
   tripId?: string;
   className?: string;
+  routePoints?: { lat: number; lng: number }[] | null;
+  routeDistance?: string | null;
+  routeDuration?: string | null;
 };
 
 const DEFAULT_CENTER = { lat: 39.8283, lng: -98.5795 }; // Geographic center of USA
@@ -28,6 +31,9 @@ export default function TripMap({
   onSelectLocation,
   tripId = "default-trip",
   className = "w-full h-full",
+  routePoints,
+  routeDistance,
+  routeDuration,
 }: TripMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<google.maps.Map | null>(null);
@@ -304,18 +310,44 @@ export default function TripMap({
     const cacheKey = generateRouteCacheKey(locations);
 
     // Helper: Render route polyline on map and auto-fit viewport
-    const renderPolyline = (points: { lat: number; lng: number }[]) => {
+    const renderPolyline = (points: { lat: number; lng: number }[], isDirectFallback = false) => {
       if (polylineRef.current) {
         polylineRef.current.setMap(null);
       }
       currentRoutePointsRef.current = points;
-      polylineRef.current = new window.google.maps.Polyline({
-        path: points,
-        strokeColor: "#f59e0b", // Amber brand color
-        strokeOpacity: 0.85,
-        strokeWeight: 5,
-        map,
-      });
+
+      if (isDirectFallback) {
+        // Dotted line for direct fallback between waypoints
+        const lineSymbol = {
+          path: window.google.maps.SymbolPath.CIRCLE,
+          fillOpacity: 1,
+          fillColor: "#f59e0b",
+          strokeColor: "#f59e0b",
+          strokeWeight: 1,
+          scale: 3,
+        };
+        polylineRef.current = new window.google.maps.Polyline({
+          path: points,
+          strokeOpacity: 0, // hide base solid line
+          icons: [
+            {
+              icon: lineSymbol,
+              offset: "0",
+              repeat: "16px",
+            },
+          ],
+          map,
+        });
+      } else {
+        // Solid line for routes calculated via Google Routes API or passed from backend
+        polylineRef.current = new window.google.maps.Polyline({
+          path: points,
+          strokeColor: "#f59e0b", // Amber brand color
+          strokeOpacity: 0.85,
+          strokeWeight: 5,
+          map,
+        });
+      }
 
       // Automatically frame all pins and the route line
       if (!selectedLocation) {
@@ -323,10 +355,23 @@ export default function TripMap({
       }
     };
 
-    // Step A: Check Cache First! (Zero network requests)
+    // Step A: Explicit route points provided via props (e.g. from backend two-tier response)
+    if (routePoints && routePoints.length > 0) {
+      renderPolyline(routePoints, false);
+      queueMicrotask(() => {
+        setIsFromCache(true);
+        setRouteInfo({
+          distance: routeDistance || undefined,
+          duration: routeDuration || undefined,
+        });
+      });
+      return;
+    }
+
+    // Step B: Check Cache First! (Zero network requests)
     const cachedRoute = getCachedRoute(cacheKey);
     if (cachedRoute && cachedRoute.points.length > 0) {
-      renderPolyline(cachedRoute.points);
+      renderPolyline(cachedRoute.points, false);
       queueMicrotask(() => {
         setIsFromCache(true);
         setRouteInfo({
@@ -337,54 +382,59 @@ export default function TripMap({
       return;
     }
 
-    // Step B: Cache miss -> Request driving route from Google Directions Service
+    // Step C: Cache miss -> Request driving route from backend API (never call Directions API from frontend)
     queueMicrotask(() => setIsFromCache(false));
 
-    const origin = validStops[0].coords;
-    const destination = validStops[validStops.length - 1].coords;
-    const waypoints: google.maps.DirectionsWaypoint[] = validStops
-      .slice(1, -1)
-      .map((item) => ({
-        location: item.coords,
-        stopover: true,
-      }));
+    const apiBaseUrl = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
+    let isCancelled = false;
 
-    const directionsService = new window.google.maps.DirectionsService();
-
-    directionsService.route(
-      {
-        origin,
-        destination,
-        waypoints,
-        travelMode: window.google.maps.TravelMode.DRIVING,
-      },
-      (result, status) => {
-        // Safe caching guard: Only cache when response exists, status is OK, and valid routes returned
-        if (
-          status === window.google.maps.DirectionsStatus.OK &&
-          result &&
-          Array.isArray(result.routes) &&
-          result.routes.length > 0 &&
-          result.routes[0].overview_polyline
-        ) {
-          // 1. Safely store in cache (sessionStorage + memory)
-          setCachedRoute(cacheKey, result);
-
-          // 2. Read back parsed points and draw polyline
-          const saved = getCachedRoute(cacheKey);
-          if (saved && saved.points.length > 0) {
-            renderPolyline(saved.points);
-            setRouteInfo({
-              distance: saved.totalDistance,
-              duration: saved.totalDuration,
-            });
-          }
+    fetch(`${apiBaseUrl}/places/route`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        stops: validStops.map((s) => s.coords),
+      }),
+    })
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return (await res.json()) as {
+          distanceText?: string;
+          durationText?: string;
+          overviewPolyline?: string;
+          points?: { lat: number; lng: number }[];
+        };
+      })
+      .then((data) => {
+        if (isCancelled) return;
+        if (data && data.points && data.points.length > 0) {
+          setCachedRouteData(cacheKey, {
+            points: data.points,
+            overviewPolyline: data.overviewPolyline,
+            totalDistance: data.distanceText,
+            totalDuration: data.durationText,
+          });
+          renderPolyline(data.points, false);
+          setRouteInfo({
+            distance: data.distanceText,
+            duration: data.durationText,
+          });
         } else {
-          console.warn("[TripMap] Directions request failed or returned empty:", status);
+          // Direct fallback connecting stops if backend returned no points (dotted line)
+          const directPoints = validStops.map((s) => s.coords);
+          renderPolyline(directPoints, true);
         }
-      }
-    );
-  }, [mapInstance, locations, selectedLocation, fitMapToRouteAndPins]);
+      })
+      .catch(() => {
+        if (isCancelled) return;
+        // Direct fallback connecting stops without calling Google Directions API (dotted line)
+        const directPoints = validStops.map((s) => s.coords);
+        renderPolyline(directPoints, true);
+      });
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [mapInstance, locations, selectedLocation, fitMapToRouteAndPins, routePoints, routeDistance, routeDuration]);
 
   // 5. Save Viewport State on Unmount
   useEffect(() => {

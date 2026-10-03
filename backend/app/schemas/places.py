@@ -62,3 +62,24 @@ class RouteTravelTime(_CamelModel):
     duration_seconds: int
     duration_text: str
     distance_text: str
+    overview_polyline: Optional[str] = None
+    points: list[dict[str, float]] = []
+
+
+class RouteStopInput(_CamelModel):
+    latitude: float
+    longitude: float
+    name: Optional[str] = None
+
+
+class MultiPointRouteRequest(_CamelModel):
+    stops: list[RouteStopInput]
+
+
+class RouteResult(_CamelModel):
+    distance_meters: int
+    duration_seconds: int
+    duration_text: str
+    distance_text: str
+    overview_polyline: Optional[str] = None
+    points: list[dict[str, float]] = []

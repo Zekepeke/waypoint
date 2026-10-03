@@ -1,0 +1,71 @@
+[
+  {
+    "id": "stop-0",
+    "placeId": "fake_chicago",
+    "place_id": "fake_chicago",
+    "name": "Chicago",
+    "formattedAddress": "Chicago, USA",
+    "formatted_address": "Chicago, USA",
+    "latitude": 41.8781,
+    "longitude": -87.6298,
+    "geometry": {
+      "location": {
+        "lat": 41.8781,
+        "lng": -87.6298
+      }
+    },
+    "nights": 0,
+    "type": "Pass Through Stop",
+    "status": "Confirmed",
+    "dayNumber": 1,
+    "dayTitle": "Day 1 \u00b7 Chicago",
+    "timeWindow": "Day stop / Highway detour",
+    "suggestions": []
+  },
+  {
+    "id": "stop-1",
+    "placeId": "fake_west_lafayette",
+    "place_id": "fake_west_lafayette",
+    "name": "West Lafayette",
+    "formattedAddress": "West Lafayette, USA",
+    "formatted_address": "West Lafayette, USA",
+    "latitude": 40.4259,
+    "longitude": -86.9081,
+    "geometry": {
+      "location": {
+        "lat": 40.4259,
+        "lng": -86.9081
+      }
+    },
+    "nights": 1,
+    "type": "City exploration",
+    "status": "Confirmed",
+    "dayNumber": 2,
+    "dayTitle": "Day 2 \u00b7 West Lafayette",
+    "timeWindow": "1 night stay",
+    "suggestions": []
+  },
+  {
+    "id": "stop-2",
+    "placeId": "fake_dallas",
+    "place_id": "fake_dallas",
+    "name": "Dallas",
+    "formattedAddress": "Dallas, USA",
+    "formatted_address": "Dallas, USA",
+    "latitude": 32.7767,
+    "longitude": -96.797,
+    "geometry": {
+      "location": {
+        "lat": 32.7767,
+        "lng": -96.797
+      }
+    },
+    "nights": 0,
+    "type": "Pass Through Stop",
+    "status": "Confirmed",
+    "dayNumber": 3,
+    "dayTitle": "Day 3 \u00b7 Dallas",
+    "timeWindow": "Day stop / Highway detour",
+    "suggestions": []
+  }
+]

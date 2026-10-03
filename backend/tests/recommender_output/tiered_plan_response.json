@@ -1,0 +1,1212 @@
+{
+  "tripId": "test-trip-midwest-101",
+  "title": "Chicago to Dallas Road Trip",
+  "tier1MainStops": [
+    {
+      "id": "stop-0",
+      "index": 0,
+      "name": "Chicago",
+      "query": "Chicago",
+      "placeId": "fake_chicago",
+      "stopType": "pass_through_stop",
+      "isOvernight": false,
+      "days": 0,
+      "overnightTown": null,
+      "location": {
+        "lat": 41.8781,
+        "lng": -87.6298
+      },
+      "latitude": 41.8781,
+      "longitude": -87.6298,
+      "formattedAddress": null,
+      "routingTargetName": "Chicago",
+      "routingTargetPlaceId": "fake_chicago",
+      "isPromotedFromActivity": true,
+      "activitiesCount": 0,
+      "daysSchedule": [],
+      "activities": [],
+      "suggestions": []
+    },
+    {
+      "id": "stop-1",
+      "index": 1,
+      "name": "West Lafayette",
+      "query": "West Lafayette",
+      "placeId": "fake_west_lafayette",
+      "stopType": "city_destination",
+      "isOvernight": true,
+      "days": 1,
+      "overnightTown": null,
+      "location": {
+        "lat": 40.4259,
+        "lng": -86.9081
+      },
+      "latitude": 40.4259,
+      "longitude": -86.9081,
+      "formattedAddress": null,
+      "routingTargetName": "West Lafayette",
+      "routingTargetPlaceId": "fake_west_lafayette",
+      "isPromotedFromActivity": false,
+      "activitiesCount": 8,
+      "daysSchedule": [
+        {
+          "date": "2026-11-03",
+          "dayIndex": 1,
+          "kind": "explore",
+          "stopIndex": 1,
+          "stopName": "West Lafayette",
+          "driveMinutes": 0,
+          "pillarName": "Modern Tourist Attraction 5",
+          "pillarPlaceId": "fake_2592602fa11e",
+          "activities": [
+            {
+              "id": "act-1-0",
+              "placeId": "fake_3ef677917315",
+              "name": "Golden Bakery 3",
+              "category": "cafe",
+              "startTime": "07:30",
+              "endTime": "08:15",
+              "isMeal": true,
+              "travelMinutesFromPrevious": 20,
+              "score": 2.631,
+              "reasons": [
+                "4.8\u2605 from 932 reviews"
+              ],
+              "location": {
+                "lat": 40.412270434804334,
+                "lng": -86.93723419571137
+              },
+              "latitude": 40.412270434804334,
+              "longitude": -86.93723419571137,
+              "isPillar": false,
+              "isMainRoutingLocation": false
+            },
+            {
+              "id": "act-1-1",
+              "placeId": "fake_2592602fa11e",
+              "name": "Modern Tourist Attraction 5",
+              "category": "landmark",
+              "startTime": "09:00",
+              "endTime": "10:00",
+              "isMeal": false,
+              "travelMinutesFromPrevious": 20,
+              "score": 3.85,
+              "reasons": [
+                "Matches your Sightseeing preference"
+              ],
+              "location": {
+                "lat": 40.40787540060103,
+                "lng": -86.92685098992625
+              },
+              "latitude": 40.40787540060103,
+              "longitude": -86.92685098992625,
+              "isPillar": true,
+              "isMainRoutingLocation": false
+            },
+            {
+              "id": "act-1-2",
+              "placeId": "fake_6a1d641d8351",
+              "name": "Upper Plaza 8",
+              "category": "plaza",
+              "startTime": "10:20",
+              "endTime": "10:50",
+              "isMeal": false,
+              "travelMinutesFromPrevious": 5,
+              "score": 3.404,
+              "reasons": [
+                "Matches your Sightseeing preference",
+                "4.8\u2605 from 4.8k reviews"
+              ],
+              "location": {
+                "lat": 40.39978312388484,
+                "lng": -86.91587009133193
+              },
+              "latitude": 40.39978312388484,
+              "longitude": -86.91587009133193,
+              "isPillar": false,
+              "isMainRoutingLocation": false
+            },
+            {
+              "id": "act-1-3",
+              "placeId": "fake_fe847c1d9d13",
+              "name": "Riverside Tourist Attraction 2",
+              "category": "landmark",
+              "startTime": "11:20",
+              "endTime": "12:20",
+              "isMeal": false,
+              "travelMinutesFromPrevious": 15,
+              "score": 3.425,
+              "reasons": [
+                "Matches your Sightseeing preference"
+              ],
+              "location": {
+                "lat": 40.42204798766812,
+                "lng": -86.87724961575768
+              },
+              "latitude": 40.42204798766812,
+              "longitude": -86.87724961575768,
+              "isPillar": false,
+              "isMainRoutingLocation": false
+            },
+            {
+              "id": "act-1-4",
+              "placeId": "fake_9334c50dc457",
+              "name": "Upper Restaurant 12",
+              "category": "restaurant",
+              "startTime": "12:25",
+              "endTime": "13:25",
+              "isMeal": true,
+              "travelMinutesFromPrevious": 5,
+              "score": 1.555,
+              "reasons": [
+                "4.3\u2605 from 109 reviews"
+              ],
+              "location": {
+                "lat": 40.43200676968858,
+                "lng": -86.87006442571602
+              },
+              "latitude": 40.43200676968858,
+              "longitude": -86.87006442571602,
+              "isPillar": false,
+              "isMainRoutingLocation": false
+            },
+            {
+              "id": "act-1-5",
+              "placeId": "fake_3b900f4b8b11",
+              "name": "Old Tourist Attraction 3",
+              "category": "landmark",
+              "startTime": "13:45",
+              "endTime": "14:45",
+              "isMeal": false,
+              "travelMinutesFromPrevious": 5,
+              "score": 3.716,
+              "reasons": [
+                "Matches your Sightseeing preference"
+              ],
+              "location": {
+                "lat": 40.443311762936425,
+                "lng": -86.86684851562512
+              },
+              "latitude": 40.443311762936425,
+              "longitude": -86.86684851562512,
+              "isPillar": false,
+              "isMainRoutingLocation": false
+            },
+            {
+              "id": "act-1-6",
+              "placeId": "fake_5628218a6b9a",
+              "name": "Old Observation Deck 8",
+              "category": "viewpoint",
+              "startTime": "15:10",
+              "endTime": "15:55",
+              "isMeal": false,
+              "travelMinutesFromPrevious": 10,
+              "score": 3.311,
+              "reasons": [
+                "Matches your Sightseeing preference"
+              ],
+              "location": {
+                "lat": 40.44386970267823,
+                "lng": -86.9037987276323
+              },
+              "latitude": 40.44386970267823,
+              "longitude": -86.9037987276323,
+              "isPillar": false,
+              "isMainRoutingLocation": false
+            },
+            {
+              "id": "act-1-7",
+              "placeId": "fake_c51d1af21536",
+              "name": "Harbor Restaurant 3",
+              "category": "restaurant",
+              "startTime": "18:30",
+              "endTime": "19:45",
+              "isMeal": true,
+              "travelMinutesFromPrevious": 20,
+              "score": 1.737,
+              "reasons": [
+                "4.5\u2605 from 889 reviews"
+              ],
+              "location": {
+                "lat": 40.4362604010386,
+                "lng": -86.91105792904376
+              },
+              "latitude": 40.4362604010386,
+              "longitude": -86.91105792904376,
+              "isPillar": false,
+              "isMainRoutingLocation": false
+            }
+          ]
+        }
+      ],
+      "activities": [
+        {
+          "id": "act-1-0",
+          "placeId": "fake_3ef677917315",
+          "name": "Golden Bakery 3",
+          "category": "cafe",
+          "startTime": "07:30",
+          "endTime": "08:15",
+          "isMeal": true,
+          "travelMinutesFromPrevious": 20,
+          "score": 2.631,
+          "reasons": [
+            "4.8\u2605 from 932 reviews"
+          ],
+          "location": {
+            "lat": 40.412270434804334,
+            "lng": -86.93723419571137
+          },
+          "latitude": 40.412270434804334,
+          "longitude": -86.93723419571137,
+          "isPillar": false,
+          "isMainRoutingLocation": false
+        },
+        {
+          "id": "act-1-1",
+          "placeId": "fake_2592602fa11e",
+          "name": "Modern Tourist Attraction 5",
+          "category": "landmark",
+          "startTime": "09:00",
+          "endTime": "10:00",
+          "isMeal": false,
+          "travelMinutesFromPrevious": 20,
+          "score": 3.85,
+          "reasons": [
+            "Matches your Sightseeing preference"
+          ],
+          "location": {
+            "lat": 40.40787540060103,
+            "lng": -86.92685098992625
+          },
+          "latitude": 40.40787540060103,
+          "longitude": -86.92685098992625,
+          "isPillar": true,
+          "isMainRoutingLocation": false
+        },
+        {
+          "id": "act-1-2",
+          "placeId": "fake_6a1d641d8351",
+          "name": "Upper Plaza 8",
+          "category": "plaza",
+          "startTime": "10:20",
+          "endTime": "10:50",
+          "isMeal": false,
+          "travelMinutesFromPrevious": 5,
+          "score": 3.404,
+          "reasons": [
+            "Matches your Sightseeing preference",
+            "4.8\u2605 from 4.8k reviews"
+          ],
+          "location": {
+            "lat": 40.39978312388484,
+            "lng": -86.91587009133193
+          },
+          "latitude": 40.39978312388484,
+          "longitude": -86.91587009133193,
+          "isPillar": false,
+          "isMainRoutingLocation": false
+        },
+        {
+          "id": "act-1-3",
+          "placeId": "fake_fe847c1d9d13",
+          "name": "Riverside Tourist Attraction 2",
+          "category": "landmark",
+          "startTime": "11:20",
+          "endTime": "12:20",
+          "isMeal": false,
+          "travelMinutesFromPrevious": 15,
+          "score": 3.425,
+          "reasons": [
+            "Matches your Sightseeing preference"
+          ],
+          "location": {
+            "lat": 40.42204798766812,
+            "lng": -86.87724961575768
+          },
+          "latitude": 40.42204798766812,
+          "longitude": -86.87724961575768,
+          "isPillar": false,
+          "isMainRoutingLocation": false
+        },
+        {
+          "id": "act-1-4",
+          "placeId": "fake_9334c50dc457",
+          "name": "Upper Restaurant 12",
+          "category": "restaurant",
+          "startTime": "12:25",
+          "endTime": "13:25",
+          "isMeal": true,
+          "travelMinutesFromPrevious": 5,
+          "score": 1.555,
+          "reasons": [
+            "4.3\u2605 from 109 reviews"
+          ],
+          "location": {
+            "lat": 40.43200676968858,
+            "lng": -86.87006442571602
+          },
+          "latitude": 40.43200676968858,
+          "longitude": -86.87006442571602,
+          "isPillar": false,
+          "isMainRoutingLocation": false
+        },
+        {
+          "id": "act-1-5",
+          "placeId": "fake_3b900f4b8b11",
+          "name": "Old Tourist Attraction 3",
+          "category": "landmark",
+          "startTime": "13:45",
+          "endTime": "14:45",
+          "isMeal": false,
+          "travelMinutesFromPrevious": 5,
+          "score": 3.716,
+          "reasons": [
+            "Matches your Sightseeing preference"
+          ],
+          "location": {
+            "lat": 40.443311762936425,
+            "lng": -86.86684851562512
+          },
+          "latitude": 40.443311762936425,
+          "longitude": -86.86684851562512,
+          "isPillar": false,
+          "isMainRoutingLocation": false
+        },
+        {
+          "id": "act-1-6",
+          "placeId": "fake_5628218a6b9a",
+          "name": "Old Observation Deck 8",
+          "category": "viewpoint",
+          "startTime": "15:10",
+          "endTime": "15:55",
+          "isMeal": false,
+          "travelMinutesFromPrevious": 10,
+          "score": 3.311,
+          "reasons": [
+            "Matches your Sightseeing preference"
+          ],
+          "location": {
+            "lat": 40.44386970267823,
+            "lng": -86.9037987276323
+          },
+          "latitude": 40.44386970267823,
+          "longitude": -86.9037987276323,
+          "isPillar": false,
+          "isMainRoutingLocation": false
+        },
+        {
+          "id": "act-1-7",
+          "placeId": "fake_c51d1af21536",
+          "name": "Harbor Restaurant 3",
+          "category": "restaurant",
+          "startTime": "18:30",
+          "endTime": "19:45",
+          "isMeal": true,
+          "travelMinutesFromPrevious": 20,
+          "score": 1.737,
+          "reasons": [
+            "4.5\u2605 from 889 reviews"
+          ],
+          "location": {
+            "lat": 40.4362604010386,
+            "lng": -86.91105792904376
+          },
+          "latitude": 40.4362604010386,
+          "longitude": -86.91105792904376,
+          "isPillar": false,
+          "isMainRoutingLocation": false
+        }
+      ],
+      "suggestions": []
+    },
+    {
+      "id": "stop-2",
+      "index": 2,
+      "name": "Dallas",
+      "query": "Dallas",
+      "placeId": "fake_dallas",
+      "stopType": "pass_through_stop",
+      "isOvernight": false,
+      "days": 0,
+      "overnightTown": null,
+      "location": {
+        "lat": 32.7767,
+        "lng": -96.797
+      },
+      "latitude": 32.7767,
+      "longitude": -96.797,
+      "formattedAddress": null,
+      "routingTargetName": "Dallas",
+      "routingTargetPlaceId": "fake_dallas",
+      "isPromotedFromActivity": true,
+      "activitiesCount": 0,
+      "daysSchedule": [],
+      "activities": [],
+      "suggestions": []
+    }
+  ],
+  "tier1RouteWaypoints": [
+    {
+      "stopId": "stop-0",
+      "name": "Chicago",
+      "placeId": "fake_chicago",
+      "location": {
+        "lat": 41.8781,
+        "lng": -87.6298
+      },
+      "latitude": 41.8781,
+      "longitude": -87.6298,
+      "waypointRole": "origin",
+      "legIndex": null,
+      "notes": null
+    },
+    {
+      "stopId": "stop-1",
+      "name": "West Lafayette",
+      "placeId": "fake_west_lafayette",
+      "location": {
+        "lat": 40.4259,
+        "lng": -86.9081
+      },
+      "latitude": 40.4259,
+      "longitude": -86.9081,
+      "waypointRole": "overnight_city",
+      "legIndex": null,
+      "notes": null
+    },
+    {
+      "stopId": "detour-1000",
+      "name": "Harbor Tourist Attraction 12",
+      "placeId": "fake_7ceec55157f0",
+      "location": {
+        "lat": 41.80866736355435,
+        "lng": -87.52535538245782
+      },
+      "latitude": 41.80866736355435,
+      "longitude": -87.52535538245782,
+      "waypointRole": "highway_detour",
+      "legIndex": null,
+      "notes": null
+    },
+    {
+      "stopId": "detour-1001",
+      "name": "Harbor Roadside Landmark 1",
+      "placeId": "fake_49439590338d",
+      "location": {
+        "lat": 41.25240475227406,
+        "lng": -87.44017624803486
+      },
+      "latitude": 41.25240475227406,
+      "longitude": -87.44017624803486,
+      "waypointRole": "highway_detour",
+      "legIndex": null,
+      "notes": null
+    },
+    {
+      "stopId": "detour-1002",
+      "name": "Historic Roadside Landmark 3",
+      "placeId": "fake_c8968e9f6f85",
+      "location": {
+        "lat": 40.15581625878021,
+        "lng": -87.3061663975429
+      },
+      "latitude": 40.15581625878021,
+      "longitude": -87.3061663975429,
+      "waypointRole": "highway_detour",
+      "legIndex": null,
+      "notes": null
+    },
+    {
+      "stopId": "detour-1003",
+      "name": "North Roadside Landmark 3",
+      "placeId": "fake_5093929ed0b6",
+      "location": {
+        "lat": 39.2470441174528,
+        "lng": -88.41567340320462
+      },
+      "latitude": 39.2470441174528,
+      "longitude": -88.41567340320462,
+      "waypointRole": "highway_detour",
+      "legIndex": null,
+      "notes": null
+    },
+    {
+      "stopId": "detour-1004",
+      "name": "Little Roadside Landmark 1",
+      "placeId": "fake_83e20d107835",
+      "location": {
+        "lat": 37.15887093916675,
+        "lng": -91.10652051083703
+      },
+      "latitude": 37.15887093916675,
+      "longitude": -91.10652051083703,
+      "waypointRole": "highway_detour",
+      "legIndex": null,
+      "notes": null
+    },
+    {
+      "stopId": "detour-1005",
+      "name": "Golden Roadside Landmark 1",
+      "placeId": "fake_4c588c4fdc00",
+      "location": {
+        "lat": 36.28144093174246,
+        "lng": -92.3454366070247
+      },
+      "latitude": 36.28144093174246,
+      "longitude": -92.3454366070247,
+      "waypointRole": "highway_detour",
+      "legIndex": null,
+      "notes": null
+    },
+    {
+      "stopId": "detour-1006",
+      "name": "Riverside Roadside Landmark 2",
+      "placeId": "fake_245ed25d887",
+      "location": {
+        "lat": 34.61788601920051,
+        "lng": -94.49454485215026
+      },
+      "latitude": 34.61788601920051,
+      "longitude": -94.49454485215026,
+      "waypointRole": "highway_detour",
+      "legIndex": null,
+      "notes": null
+    },
+    {
+      "stopId": "detour-1007",
+      "name": "Sunset Roadside Landmark 3",
+      "placeId": "fake_d0f26490a3f5",
+      "location": {
+        "lat": 33.45880114519093,
+        "lng": -95.75413927542755
+      },
+      "latitude": 33.45880114519093,
+      "longitude": -95.75413927542755,
+      "waypointRole": "highway_detour",
+      "legIndex": null,
+      "notes": null
+    },
+    {
+      "stopId": "stop-2",
+      "name": "Dallas",
+      "placeId": "fake_dallas",
+      "location": {
+        "lat": 32.7767,
+        "lng": -96.797
+      },
+      "latitude": 32.7767,
+      "longitude": -96.797,
+      "waypointRole": "destination",
+      "legIndex": null,
+      "notes": null
+    }
+  ],
+  "tier1Legs": [
+    {
+      "index": 0,
+      "fromStop": 0,
+      "toStop": 1,
+      "distanceKm": 224.1,
+      "durationMin": 149.4,
+      "transitDays": 1
+    },
+    {
+      "index": 1,
+      "fromStop": 1,
+      "toStop": 2,
+      "distanceKm": 1591.6,
+      "durationMin": 1061.1,
+      "transitDays": 3
+    }
+  ],
+  "unassignedSuggestions": [
+    {
+      "id": "fake_a6cd2e42d43a",
+      "placeId": "fake_a6cd2e42d43a",
+      "name": "Sunset Roadside Landmark 2",
+      "location": {
+        "lat": 37.25490471919369,
+        "lng": -90.95208987674775
+      },
+      "latitude": 37.25490471919369,
+      "longitude": -90.95208987674775,
+      "address": "2 Route 66",
+      "formattedAddress": "2 Route 66",
+      "summary": null,
+      "description": "One of the area's top sights",
+      "category": "landmark",
+      "rating": 4.5,
+      "userRatingCount": 24326,
+      "userRatingsTotal": 24326,
+      "detourKm": 3.422,
+      "travelTime": "+5m detour",
+      "matchLabel": "Landmark",
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.5\u2605 from 24.3k reviews"
+      ],
+      "stopIndex": null,
+      "segment": "route"
+    },
+    {
+      "id": "fake_5c0787ff3383",
+      "placeId": "fake_5c0787ff3383",
+      "name": "Grand Roadside Landmark 1",
+      "location": {
+        "lat": 39.04255169663237,
+        "lng": -88.5833549471185
+      },
+      "latitude": 39.04255169663237,
+      "longitude": -88.5833549471185,
+      "address": "1 Route 66",
+      "formattedAddress": "1 Route 66",
+      "summary": null,
+      "description": "One of the area's top sights",
+      "category": "landmark",
+      "rating": 4.5,
+      "userRatingCount": 27487,
+      "userRatingsTotal": 27487,
+      "detourKm": 6.895,
+      "travelTime": "+7m detour",
+      "matchLabel": "Landmark",
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.5\u2605 from 27.5k reviews"
+      ],
+      "stopIndex": null,
+      "segment": "route"
+    },
+    {
+      "id": "fake_69076ca557be",
+      "placeId": "fake_69076ca557be",
+      "name": "Golden Roadside Landmark 3",
+      "location": {
+        "lat": 34.578362664936506,
+        "lng": -94.5904802438086
+      },
+      "latitude": 34.578362664936506,
+      "longitude": -94.5904802438086,
+      "address": "3 Route 66",
+      "formattedAddress": "3 Route 66",
+      "summary": null,
+      "description": "One of the area's top sights",
+      "category": "landmark",
+      "rating": 4.6,
+      "userRatingCount": 17458,
+      "userRatingsTotal": 17458,
+      "detourKm": 7.69,
+      "travelTime": "+8m detour",
+      "matchLabel": "Landmark",
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.6\u2605 from 17.5k reviews"
+      ],
+      "stopIndex": null,
+      "segment": "route"
+    },
+    {
+      "id": "fake_92db0d3c1c45",
+      "placeId": "fake_92db0d3c1c45",
+      "name": "Historic Roadside Landmark 3",
+      "location": {
+        "lat": 38.03826994067325,
+        "lng": -89.96986859064974
+      },
+      "latitude": 38.03826994067325,
+      "longitude": -89.96986859064974,
+      "address": "3 Route 66",
+      "formattedAddress": "3 Route 66",
+      "summary": null,
+      "description": "One of the area's top sights",
+      "category": "landmark",
+      "rating": 4.6,
+      "userRatingCount": 5666,
+      "userRatingsTotal": 5666,
+      "detourKm": 1.532,
+      "travelTime": "+5m detour",
+      "matchLabel": "Landmark",
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.6\u2605 from 5.7k reviews"
+      ],
+      "stopIndex": null,
+      "segment": "route"
+    },
+    {
+      "id": "fake_e072fe1f42cf",
+      "placeId": "fake_e072fe1f42cf",
+      "name": "Sunset Roadside Landmark 3",
+      "location": {
+        "lat": 37.21118874547216,
+        "lng": -91.23584569939946
+      },
+      "latitude": 37.21118874547216,
+      "longitude": -91.23584569939946,
+      "address": "3 Route 66",
+      "formattedAddress": "3 Route 66",
+      "summary": null,
+      "description": "One of the area's top sights",
+      "category": "landmark",
+      "rating": 4.6,
+      "userRatingCount": 23010,
+      "userRatingsTotal": 23010,
+      "detourKm": 10.598,
+      "travelTime": "+11m detour",
+      "matchLabel": "Landmark",
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.6\u2605 from 23k reviews"
+      ],
+      "stopIndex": null,
+      "segment": "route"
+    },
+    {
+      "id": "fake_6fa68c614584",
+      "placeId": "fake_6fa68c614584",
+      "name": "Royal Roadside Landmark 1",
+      "location": {
+        "lat": 35.3620236845716,
+        "lng": -93.6056216150657
+      },
+      "latitude": 35.3620236845716,
+      "longitude": -93.6056216150657,
+      "address": "1 Route 66",
+      "formattedAddress": "1 Route 66",
+      "summary": null,
+      "description": "One of the area's top sights",
+      "category": "landmark",
+      "rating": 4.5,
+      "userRatingCount": 28441,
+      "userRatingsTotal": 28441,
+      "detourKm": 9.419,
+      "travelTime": "+9m detour",
+      "matchLabel": "Landmark",
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.5\u2605 from 28.4k reviews"
+      ],
+      "stopIndex": null,
+      "segment": "route"
+    },
+    {
+      "id": "fake_efc484ca9fd6",
+      "placeId": "fake_efc484ca9fd6",
+      "name": "Riverside Roadside Landmark 3",
+      "location": {
+        "lat": 35.272829376295725,
+        "lng": -93.4471273212495
+      },
+      "latitude": 35.272829376295725,
+      "longitude": -93.4471273212495,
+      "address": "3 Route 66",
+      "formattedAddress": "3 Route 66",
+      "summary": null,
+      "description": "One of the area's top sights",
+      "category": "landmark",
+      "rating": 4.4,
+      "userRatingCount": 18607,
+      "userRatingsTotal": 18607,
+      "detourKm": 7.672,
+      "travelTime": "+8m detour",
+      "matchLabel": "Landmark",
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.4\u2605 from 18.6k reviews"
+      ],
+      "stopIndex": null,
+      "segment": "route"
+    },
+    {
+      "id": "fake_66c845f0fd11",
+      "placeId": "fake_66c845f0fd11",
+      "name": "Upper Roadside Landmark 3",
+      "location": {
+        "lat": 36.175191633059555,
+        "lng": -92.22816513481781
+      },
+      "latitude": 36.175191633059555,
+      "longitude": -92.22816513481781,
+      "address": "3 Route 66",
+      "formattedAddress": "3 Route 66",
+      "summary": null,
+      "description": "One of the area's top sights",
+      "category": "landmark",
+      "rating": 4.8,
+      "userRatingCount": 11549,
+      "userRatingsTotal": 11549,
+      "detourKm": 10.884,
+      "travelTime": "+11m detour",
+      "matchLabel": "Landmark",
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.8\u2605 from 11.5k reviews"
+      ],
+      "stopIndex": null,
+      "segment": "route"
+    },
+    {
+      "id": "fake_e74b45f12f4f",
+      "placeId": "fake_e74b45f12f4f",
+      "name": "North Roadside Landmark 2",
+      "location": {
+        "lat": 40.13669401188166,
+        "lng": -87.37138190948752
+      },
+      "latitude": 40.13669401188166,
+      "longitude": -87.37138190948752,
+      "address": "2 Route 66",
+      "formattedAddress": "2 Route 66",
+      "summary": null,
+      "description": "One of the area's top sights",
+      "category": "landmark",
+      "rating": 4.4,
+      "userRatingCount": 10520,
+      "userRatingsTotal": 10520,
+      "detourKm": 5.405,
+      "travelTime": "+5m detour",
+      "matchLabel": "Landmark",
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.4\u2605 from 10.5k reviews"
+      ],
+      "stopIndex": null,
+      "segment": "route"
+    },
+    {
+      "id": "fake_1b71e4f1aa59",
+      "placeId": "fake_1b71e4f1aa59",
+      "name": "Old Roadside Landmark 2",
+      "location": {
+        "lat": 41.0938896449309,
+        "lng": -87.34527002256179
+      },
+      "latitude": 41.0938896449309,
+      "longitude": -87.34527002256179,
+      "address": "2 Route 66",
+      "formattedAddress": "2 Route 66",
+      "summary": null,
+      "description": "One of the area's top sights",
+      "category": "landmark",
+      "rating": 4.5,
+      "userRatingCount": 8475,
+      "userRatingsTotal": 8475,
+      "detourKm": 8.256,
+      "travelTime": "+8m detour",
+      "matchLabel": "Landmark",
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.5\u2605 from 8.5k reviews"
+      ],
+      "stopIndex": null,
+      "segment": "route"
+    },
+    {
+      "id": "fake_fa7ddcbc143",
+      "placeId": "fake_fa7ddcbc143",
+      "name": "Riverside Roadside Landmark 2",
+      "location": {
+        "lat": 36.14050747661666,
+        "lng": -92.20888072652939
+      },
+      "latitude": 36.14050747661666,
+      "longitude": -92.20888072652939,
+      "address": "2 Route 66",
+      "formattedAddress": "2 Route 66",
+      "summary": null,
+      "description": "One of the area's top sights",
+      "category": "landmark",
+      "rating": 4.8,
+      "userRatingCount": 7523,
+      "userRatingsTotal": 7523,
+      "detourKm": 14.869,
+      "travelTime": "+15m detour",
+      "matchLabel": "Landmark",
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.8\u2605 from 7.5k reviews"
+      ],
+      "stopIndex": null,
+      "segment": "route"
+    },
+    {
+      "id": "fake_7033d1173745",
+      "placeId": "fake_7033d1173745",
+      "name": "Little Roadside Landmark 3",
+      "location": {
+        "lat": 41.19977330116361,
+        "lng": -87.12797535483816
+      },
+      "latitude": 41.19977330116361,
+      "longitude": -87.12797535483816,
+      "address": "3 Route 66",
+      "formattedAddress": "3 Route 66",
+      "summary": null,
+      "description": "One of the area's top sights",
+      "category": "landmark",
+      "rating": 4.7,
+      "userRatingCount": 6546,
+      "userRatingsTotal": 6546,
+      "detourKm": 12.908,
+      "travelTime": "+13m detour",
+      "matchLabel": "Landmark",
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.7\u2605 from 6.5k reviews"
+      ],
+      "stopIndex": null,
+      "segment": "route"
+    },
+    {
+      "id": "fake_d930056658f1",
+      "placeId": "fake_d930056658f1",
+      "name": "Riverside Roadside Landmark 1",
+      "location": {
+        "lat": 38.288766659371724,
+        "lng": -89.78732365790508
+      },
+      "latitude": 38.288766659371724,
+      "longitude": -89.78732365790508,
+      "address": "1 Route 66",
+      "formattedAddress": "1 Route 66",
+      "summary": null,
+      "description": "One of the area's top sights",
+      "category": "landmark",
+      "rating": 4.7,
+      "userRatingCount": 2466,
+      "userRatingsTotal": 2466,
+      "detourKm": 7.127,
+      "travelTime": "+7m detour",
+      "matchLabel": "Landmark",
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.7\u2605 from 2.5k reviews"
+      ],
+      "stopIndex": null,
+      "segment": "route"
+    },
+    {
+      "id": "fake_fcf74f2c4d77",
+      "placeId": "fake_fcf74f2c4d77",
+      "name": "North Roadside Landmark 2",
+      "location": {
+        "lat": 38.168339528711876,
+        "lng": -89.95354587345697
+      },
+      "latitude": 38.168339528711876,
+      "longitude": -89.95354587345697,
+      "address": "2 Route 66",
+      "formattedAddress": "2 Route 66",
+      "summary": null,
+      "description": "One of the area's top sights",
+      "category": "landmark",
+      "rating": 4.7,
+      "userRatingCount": 2373,
+      "userRatingsTotal": 2373,
+      "detourKm": 7.778,
+      "travelTime": "+8m detour",
+      "matchLabel": "Landmark",
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.7\u2605 from 2.4k reviews"
+      ],
+      "stopIndex": null,
+      "segment": "route"
+    },
+    {
+      "id": "fake_42d321799769",
+      "placeId": "fake_42d321799769",
+      "name": "Historic Roadside Landmark 2",
+      "location": {
+        "lat": 39.14335164641075,
+        "lng": -88.39451075778322
+      },
+      "latitude": 39.14335164641075,
+      "longitude": -88.39451075778322,
+      "address": "2 Route 66",
+      "formattedAddress": "2 Route 66",
+      "summary": null,
+      "description": "One of the area's top sights",
+      "category": "landmark",
+      "rating": 4.5,
+      "userRatingCount": 5730,
+      "userRatingsTotal": 5730,
+      "detourKm": 10.455,
+      "travelTime": "+10m detour",
+      "matchLabel": "Landmark",
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.5\u2605 from 5.7k reviews"
+      ],
+      "stopIndex": null,
+      "segment": "route"
+    },
+    {
+      "id": "fake_e9e9aeac2b93",
+      "placeId": "fake_e9e9aeac2b93",
+      "name": "Blue Diner 3",
+      "location": {
+        "lat": 38.20380400160498,
+        "lng": -89.80114942625653
+      },
+      "latitude": 38.20380400160498,
+      "longitude": -89.80114942625653,
+      "address": "3 Route 66",
+      "formattedAddress": "3 Route 66",
+      "summary": null,
+      "description": "A top pick for local food",
+      "category": "restaurant",
+      "rating": 4.7,
+      "userRatingCount": 19891,
+      "userRatingsTotal": 19891,
+      "detourKm": 1.246,
+      "travelTime": "+5m detour",
+      "matchLabel": "Dining",
+      "reasons": [
+        "A top pick for local food",
+        "Local cuisine: American",
+        "4.7\u2605 from 19.9k reviews"
+      ],
+      "stopIndex": null,
+      "segment": "route"
+    },
+    {
+      "id": "fake_f471e230afa4",
+      "placeId": "fake_f471e230afa4",
+      "name": "Little Diner 1",
+      "location": {
+        "lat": 41.30975550131407,
+        "lng": -87.29137990335225
+      },
+      "latitude": 41.30975550131407,
+      "longitude": -87.29137990335225,
+      "address": "1 Route 66",
+      "formattedAddress": "1 Route 66",
+      "summary": null,
+      "description": "A top pick for local food",
+      "category": "restaurant",
+      "rating": 4.7,
+      "userRatingCount": 28366,
+      "userRatingsTotal": 28366,
+      "detourKm": 4.38,
+      "travelTime": "+5m detour",
+      "matchLabel": "Dining",
+      "reasons": [
+        "A top pick for local food",
+        "Local cuisine: American",
+        "4.7\u2605 from 28.4k reviews"
+      ],
+      "stopIndex": null,
+      "segment": "route"
+    },
+    {
+      "id": "fake_4c744e17a932",
+      "placeId": "fake_4c744e17a932",
+      "name": "Blue Diner 2",
+      "location": {
+        "lat": 40.13385921026691,
+        "lng": -87.51756699235062
+      },
+      "latitude": 40.13385921026691,
+      "longitude": -87.51756699235062,
+      "address": "2 Route 66",
+      "formattedAddress": "2 Route 66",
+      "summary": null,
+      "description": "A top pick for local food",
+      "category": "restaurant",
+      "rating": 4.8,
+      "userRatingCount": 5945,
+      "userRatingsTotal": 5945,
+      "detourKm": 14.022,
+      "travelTime": "+14m detour",
+      "matchLabel": "Dining",
+      "reasons": [
+        "A top pick for local food",
+        "Local cuisine: American",
+        "4.8\u2605 from 5.9k reviews"
+      ],
+      "stopIndex": null,
+      "segment": "route"
+    },
+    {
+      "id": "fake_487e242f19fb",
+      "placeId": "fake_487e242f19fb",
+      "name": "Secret Diner 2",
+      "location": {
+        "lat": 36.40871796670241,
+        "lng": -92.2839571083582
+      },
+      "latitude": 36.40871796670241,
+      "longitude": -92.2839571083582,
+      "address": "2 Route 66",
+      "formattedAddress": "2 Route 66",
+      "summary": null,
+      "description": "A top pick for local food",
+      "category": "restaurant",
+      "rating": 4.7,
+      "userRatingCount": 12698,
+      "userRatingsTotal": 12698,
+      "detourKm": 11.313,
+      "travelTime": "+11m detour",
+      "matchLabel": "Dining",
+      "reasons": [
+        "A top pick for local food",
+        "Local cuisine: American",
+        "4.7\u2605 from 12.7k reviews"
+      ],
+      "stopIndex": null,
+      "segment": "route"
+    },
+    {
+      "id": "fake_e3352f4d625",
+      "placeId": "fake_e3352f4d625",
+      "name": "Old Diner 2",
+      "location": {
+        "lat": 37.25384493654935,
+        "lng": -90.99063867910924
+      },
+      "latitude": 37.25384493654935,
+      "longitude": -90.99063867910924,
+      "address": "2 Route 66",
+      "formattedAddress": "2 Route 66",
+      "summary": null,
+      "description": "A top pick for local food",
+      "category": "restaurant",
+      "rating": 4.6,
+      "userRatingCount": 6787,
+      "userRatingsTotal": 6787,
+      "detourKm": 1.129,
+      "travelTime": "+5m detour",
+      "matchLabel": "Dining",
+      "reasons": [
+        "A top pick for local food",
+        "Local cuisine: American",
+        "4.6\u2605 from 6.8k reviews"
+      ],
+      "stopIndex": null,
+      "segment": "route"
+    }
+  ],
+  "counts": {
+    "total": 1678,
+    "scheduled": 16,
+    "suggested": 1072,
+    "belowThreshold": 590
+  },
+  "warnings": []
+}

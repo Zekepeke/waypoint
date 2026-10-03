@@ -137,7 +137,6 @@ export function loadGoogleMapsScript(apiKey: string): Promise<typeof google.maps
           // Explicitly import required libraries to populate constructors
           await Promise.all([
             window.google.maps.importLibrary("maps"),
-            window.google.maps.importLibrary("routes"),
             window.google.maps.importLibrary("marker"),
             window.google.maps.importLibrary("geometry"),
           ]);
@@ -243,6 +242,47 @@ export function getCachedRoute(cacheKey: string): CachedRoute | null {
   }
 
   return null;
+}
+
+/**
+ * Cache route data returned by the backend Routes API.
+ * Avoids any need for client-side Google Directions API calls.
+ */
+export function setCachedRouteData(
+  cacheKey: string,
+  data: {
+    overviewPolyline?: string;
+    points?: { lat: number; lng: number }[];
+    totalDistance?: string;
+    totalDuration?: string;
+  }
+): void {
+  if (!cacheKey) return;
+  const points =
+    data.points && data.points.length > 0
+      ? data.points
+      : data.overviewPolyline
+      ? decodePolyline(data.overviewPolyline)
+      : [];
+
+  if (points.length === 0) return;
+
+  const cachedRoute: CachedRoute = {
+    overviewPolyline: data.overviewPolyline || "",
+    points,
+    totalDistance: data.totalDistance,
+    totalDuration: data.totalDuration,
+    cachedAt: Date.now(),
+  };
+
+  memoryRouteCache.set(cacheKey, cachedRoute);
+  if (typeof window !== "undefined" && window.sessionStorage) {
+    try {
+      sessionStorage.setItem(STORAGE_PREFIX + cacheKey, JSON.stringify(cachedRoute));
+    } catch {
+      // Ignore quota errors
+    }
+  }
 }
 
 /**

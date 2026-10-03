@@ -1,0 +1,214 @@
+{
+  "Chicago": [],
+  "West Lafayette": [
+    {
+      "id": "act-1-0",
+      "placeId": "fake_3ef677917315",
+      "place_id": "fake_3ef677917315",
+      "name": "Golden Bakery 3",
+      "formattedAddress": "Golden Bakery 3, West Lafayette",
+      "formatted_address": "Golden Bakery 3, West Lafayette",
+      "latitude": 40.412270434804334,
+      "longitude": -86.93723419571137,
+      "geometry": {
+        "location": {
+          "lat": 40.412270434804334,
+          "lng": -86.93723419571137
+        }
+      },
+      "nights": null,
+      "type": "Cafe",
+      "status": "07:30 - 08:15",
+      "dayNumber": 2,
+      "dayTitle": "Day 2 \u00b7 West Lafayette",
+      "dayDate": "2026-11-03",
+      "startTime": "07:30",
+      "endTime": "08:15",
+      "timeWindow": "07:30 - 08:15",
+      "suggestions": []
+    },
+    {
+      "id": "act-1-1",
+      "placeId": "fake_2592602fa11e",
+      "place_id": "fake_2592602fa11e",
+      "name": "Modern Tourist Attraction 5",
+      "formattedAddress": "Modern Tourist Attraction 5, West Lafayette",
+      "formatted_address": "Modern Tourist Attraction 5, West Lafayette",
+      "latitude": 40.40787540060103,
+      "longitude": -86.92685098992625,
+      "geometry": {
+        "location": {
+          "lat": 40.40787540060103,
+          "lng": -86.92685098992625
+        }
+      },
+      "nights": null,
+      "type": "Landmark",
+      "status": "09:00 - 10:00",
+      "dayNumber": 2,
+      "dayTitle": "Day 2 \u00b7 West Lafayette",
+      "dayDate": "2026-11-03",
+      "startTime": "09:00",
+      "endTime": "10:00",
+      "timeWindow": "09:00 - 10:00",
+      "suggestions": []
+    },
+    {
+      "id": "act-1-2",
+      "placeId": "fake_6a1d641d8351",
+      "place_id": "fake_6a1d641d8351",
+      "name": "Upper Plaza 8",
+      "formattedAddress": "Upper Plaza 8, West Lafayette",
+      "formatted_address": "Upper Plaza 8, West Lafayette",
+      "latitude": 40.39978312388484,
+      "longitude": -86.91587009133193,
+      "geometry": {
+        "location": {
+          "lat": 40.39978312388484,
+          "lng": -86.91587009133193
+        }
+      },
+      "nights": null,
+      "type": "Plaza",
+      "status": "10:20 - 10:50",
+      "dayNumber": 2,
+      "dayTitle": "Day 2 \u00b7 West Lafayette",
+      "dayDate": "2026-11-03",
+      "startTime": "10:20",
+      "endTime": "10:50",
+      "timeWindow": "10:20 - 10:50",
+      "suggestions": []
+    },
+    {
+      "id": "act-1-3",
+      "placeId": "fake_fe847c1d9d13",
+      "place_id": "fake_fe847c1d9d13",
+      "name": "Riverside Tourist Attraction 2",
+      "formattedAddress": "Riverside Tourist Attraction 2, West Lafayette",
+      "formatted_address": "Riverside Tourist Attraction 2, West Lafayette",
+      "latitude": 40.42204798766812,
+      "longitude": -86.87724961575768,
+      "geometry": {
+        "location": {
+          "lat": 40.42204798766812,
+          "lng": -86.87724961575768
+        }
+      },
+      "nights": null,
+      "type": "Landmark",
+      "status": "11:20 - 12:20",
+      "dayNumber": 2,
+      "dayTitle": "Day 2 \u00b7 West Lafayette",
+      "dayDate": "2026-11-03",
+      "startTime": "11:20",
+      "endTime": "12:20",
+      "timeWindow": "11:20 - 12:20",
+      "suggestions": []
+    },
+    {
+      "id": "act-1-4",
+      "placeId": "fake_9334c50dc457",
+      "place_id": "fake_9334c50dc457",
+      "name": "Upper Restaurant 12",
+      "formattedAddress": "Upper Restaurant 12, West Lafayette",
+      "formatted_address": "Upper Restaurant 12, West Lafayette",
+      "latitude": 40.43200676968858,
+      "longitude": -86.87006442571602,
+      "geometry": {
+        "location": {
+          "lat": 40.43200676968858,
+          "lng": -86.87006442571602
+        }
+      },
+      "nights": null,
+      "type": "Dining",
+      "status": "12:25 - 13:25",
+      "dayNumber": 2,
+      "dayTitle": "Day 2 \u00b7 West Lafayette",
+      "dayDate": "2026-11-03",
+      "startTime": "12:25",
+      "endTime": "13:25",
+      "timeWindow": "12:25 - 13:25",
+      "suggestions": []
+    },
+    {
+      "id": "act-1-5",
+      "placeId": "fake_3b900f4b8b11",
+      "place_id": "fake_3b900f4b8b11",
+      "name": "Old Tourist Attraction 3",
+      "formattedAddress": "Old Tourist Attraction 3, West Lafayette",
+      "formatted_address": "Old Tourist Attraction 3, West Lafayette",
+      "latitude": 40.443311762936425,
+      "longitude": -86.86684851562512,
+      "geometry": {
+        "location": {
+          "lat": 40.443311762936425,
+          "lng": -86.86684851562512
+        }
+      },
+      "nights": null,
+      "type": "Landmark",
+      "status": "13:45 - 14:45",
+      "dayNumber": 2,
+      "dayTitle": "Day 2 \u00b7 West Lafayette",
+      "dayDate": "2026-11-03",
+      "startTime": "13:45",
+      "endTime": "14:45",
+      "timeWindow": "13:45 - 14:45",
+      "suggestions": []
+    },
+    {
+      "id": "act-1-6",
+      "placeId": "fake_5628218a6b9a",
+      "place_id": "fake_5628218a6b9a",
+      "name": "Old Observation Deck 8",
+      "formattedAddress": "Old Observation Deck 8, West Lafayette",
+      "formatted_address": "Old Observation Deck 8, West Lafayette",
+      "latitude": 40.44386970267823,
+      "longitude": -86.9037987276323,
+      "geometry": {
+        "location": {
+          "lat": 40.44386970267823,
+          "lng": -86.9037987276323
+        }
+      },
+      "nights": null,
+      "type": "Scenic View",
+      "status": "15:10 - 15:55",
+      "dayNumber": 2,
+      "dayTitle": "Day 2 \u00b7 West Lafayette",
+      "dayDate": "2026-11-03",
+      "startTime": "15:10",
+      "endTime": "15:55",
+      "timeWindow": "15:10 - 15:55",
+      "suggestions": []
+    },
+    {
+      "id": "act-1-7",
+      "placeId": "fake_c51d1af21536",
+      "place_id": "fake_c51d1af21536",
+      "name": "Harbor Restaurant 3",
+      "formattedAddress": "Harbor Restaurant 3, West Lafayette",
+      "formatted_address": "Harbor Restaurant 3, West Lafayette",
+      "latitude": 40.4362604010386,
+      "longitude": -86.91105792904376,
+      "geometry": {
+        "location": {
+          "lat": 40.4362604010386,
+          "lng": -86.91105792904376
+        }
+      },
+      "nights": null,
+      "type": "Dining",
+      "status": "18:30 - 19:45",
+      "dayNumber": 2,
+      "dayTitle": "Day 2 \u00b7 West Lafayette",
+      "dayDate": "2026-11-03",
+      "startTime": "18:30",
+      "endTime": "19:45",
+      "timeWindow": "18:30 - 19:45",
+      "suggestions": []
+    }
+  ],
+  "Dallas": []
+}

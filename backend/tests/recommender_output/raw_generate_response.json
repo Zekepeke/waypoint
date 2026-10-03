@@ -1,0 +1,3405 @@
+{
+  "tripId": "test-trip-midwest-101",
+  "generatedAt": "2026-11-02T08:00:00Z",
+  "configVersion": "2026-10-02.1",
+  "reusedSearchPool": false,
+  "placesRequests": 175,
+  "stops": [
+    {
+      "index": 0,
+      "query": "Chicago",
+      "name": "Chicago",
+      "placeId": "fake_chicago",
+      "location": {
+        "lat": 41.8781,
+        "lng": -87.6298
+      },
+      "radiusKm": 15.0,
+      "bubbles": 0,
+      "days": 0,
+      "attractiveness": 0.0
+    },
+    {
+      "index": 1,
+      "query": "West Lafayette",
+      "name": "West Lafayette",
+      "placeId": "fake_west_lafayette",
+      "location": {
+        "lat": 40.4259,
+        "lng": -86.9081
+      },
+      "radiusKm": 5.0,
+      "bubbles": 17,
+      "days": 1,
+      "attractiveness": 33.91
+    },
+    {
+      "index": 2,
+      "query": "Dallas",
+      "name": "Dallas",
+      "placeId": "fake_dallas",
+      "location": {
+        "lat": 32.7767,
+        "lng": -96.797
+      },
+      "radiusKm": 20.0,
+      "bubbles": 0,
+      "days": 0,
+      "attractiveness": 30.887
+    }
+  ],
+  "legs": [
+    {
+      "index": 0,
+      "fromStop": 0,
+      "toStop": 1,
+      "distanceKm": 224.1,
+      "durationMin": 149.4,
+      "transitDays": 1
+    },
+    {
+      "index": 1,
+      "fromStop": 1,
+      "toStop": 2,
+      "distanceKm": 1591.6,
+      "durationMin": 1061.1,
+      "transitDays": 3
+    }
+  ],
+  "days": [
+    {
+      "date": "2026-11-02",
+      "dayIndex": 0,
+      "kind": "transit",
+      "stopIndex": 1,
+      "stopName": "Chicago \u2192 West Lafayette",
+      "driveMinutes": 149,
+      "activities": [
+        {
+          "placeId": null,
+          "name": "Breakfast",
+          "category": "meal",
+          "startTime": "07:30",
+          "endTime": "08:15",
+          "isMeal": true,
+          "travelMinutesFromPrevious": 0,
+          "score": null,
+          "reasons": [],
+          "location": null
+        },
+        {
+          "placeId": "fake_7ceec55157f0",
+          "name": "Harbor Tourist Attraction 12",
+          "category": "landmark",
+          "startTime": "09:00",
+          "endTime": "10:00",
+          "isMeal": false,
+          "travelMinutesFromPrevious": 45,
+          "score": 3.537,
+          "reasons": [
+            "Matches your Sightseeing preference",
+            "4.7\u2605 from 118 reviews"
+          ],
+          "location": {
+            "lat": 41.80866736355435,
+            "lng": -87.52535538245782
+          }
+        },
+        {
+          "placeId": "fake_f471e230afa4",
+          "name": "Little Diner 1",
+          "category": "restaurant",
+          "startTime": "11:30",
+          "endTime": "12:30",
+          "isMeal": true,
+          "travelMinutesFromPrevious": 125,
+          "score": 4.425,
+          "reasons": [
+            "A top pick for local food",
+            "Local cuisine: American",
+            "4.7\u2605 from 28.4k reviews"
+          ],
+          "location": {
+            "lat": 41.30975550131407,
+            "lng": -87.29137990335225
+          }
+        },
+        {
+          "placeId": "fake_49439590338d",
+          "name": "Harbor Roadside Landmark 1",
+          "category": "landmark",
+          "startTime": "13:15",
+          "endTime": "14:15",
+          "isMeal": false,
+          "travelMinutesFromPrevious": 45,
+          "score": 4.759,
+          "reasons": [
+            "One of the area's top sights",
+            "Matches your Sightseeing preference",
+            "4.7\u2605 from 18.6k reviews"
+          ],
+          "location": {
+            "lat": 41.25240475227406,
+            "lng": -87.44017624803486
+          }
+        },
+        {
+          "placeId": "fake_8f039bea77dd",
+          "name": "Central Restaurant 12",
+          "category": "restaurant",
+          "startTime": "18:30",
+          "endTime": "19:45",
+          "isMeal": true,
+          "travelMinutesFromPrevious": 108,
+          "score": 1.86,
+          "reasons": [],
+          "location": {
+            "lat": 40.4376706399741,
+            "lng": -86.91582228491232
+          }
+        }
+      ],
+      "pillarPlaceId": null,
+      "pillarName": null,
+      "section": null,
+      "routeFromKm": 0.0,
+      "routeToKm": 224.1,
+      "overnight": null
+    },
+    {
+      "date": "2026-11-03",
+      "dayIndex": 1,
+      "kind": "explore",
+      "stopIndex": 1,
+      "stopName": "West Lafayette",
+      "driveMinutes": 0,
+      "activities": [
+        {
+          "placeId": "fake_3ef677917315",
+          "name": "Golden Bakery 3",
+          "category": "cafe",
+          "startTime": "07:30",
+          "endTime": "08:15",
+          "isMeal": true,
+          "travelMinutesFromPrevious": 20,
+          "score": 2.631,
+          "reasons": [
+            "4.8\u2605 from 932 reviews"
+          ],
+          "location": {
+            "lat": 40.412270434804334,
+            "lng": -86.93723419571137
+          }
+        },
+        {
+          "placeId": "fake_2592602fa11e",
+          "name": "Modern Tourist Attraction 5",
+          "category": "landmark",
+          "startTime": "09:00",
+          "endTime": "10:00",
+          "isMeal": false,
+          "travelMinutesFromPrevious": 20,
+          "score": 3.85,
+          "reasons": [
+            "Matches your Sightseeing preference"
+          ],
+          "location": {
+            "lat": 40.40787540060103,
+            "lng": -86.92685098992625
+          }
+        },
+        {
+          "placeId": "fake_6a1d641d8351",
+          "name": "Upper Plaza 8",
+          "category": "plaza",
+          "startTime": "10:20",
+          "endTime": "10:50",
+          "isMeal": false,
+          "travelMinutesFromPrevious": 5,
+          "score": 3.404,
+          "reasons": [
+            "Matches your Sightseeing preference",
+            "4.8\u2605 from 4.8k reviews"
+          ],
+          "location": {
+            "lat": 40.39978312388484,
+            "lng": -86.91587009133193
+          }
+        },
+        {
+          "placeId": "fake_fe847c1d9d13",
+          "name": "Riverside Tourist Attraction 2",
+          "category": "landmark",
+          "startTime": "11:20",
+          "endTime": "12:20",
+          "isMeal": false,
+          "travelMinutesFromPrevious": 15,
+          "score": 3.425,
+          "reasons": [
+            "Matches your Sightseeing preference"
+          ],
+          "location": {
+            "lat": 40.42204798766812,
+            "lng": -86.87724961575768
+          }
+        },
+        {
+          "placeId": "fake_9334c50dc457",
+          "name": "Upper Restaurant 12",
+          "category": "restaurant",
+          "startTime": "12:25",
+          "endTime": "13:25",
+          "isMeal": true,
+          "travelMinutesFromPrevious": 5,
+          "score": 1.555,
+          "reasons": [
+            "4.3\u2605 from 109 reviews"
+          ],
+          "location": {
+            "lat": 40.43200676968858,
+            "lng": -86.87006442571602
+          }
+        },
+        {
+          "placeId": "fake_3b900f4b8b11",
+          "name": "Old Tourist Attraction 3",
+          "category": "landmark",
+          "startTime": "13:45",
+          "endTime": "14:45",
+          "isMeal": false,
+          "travelMinutesFromPrevious": 5,
+          "score": 3.716,
+          "reasons": [
+            "Matches your Sightseeing preference"
+          ],
+          "location": {
+            "lat": 40.443311762936425,
+            "lng": -86.86684851562512
+          }
+        },
+        {
+          "placeId": "fake_5628218a6b9a",
+          "name": "Old Observation Deck 8",
+          "category": "viewpoint",
+          "startTime": "15:10",
+          "endTime": "15:55",
+          "isMeal": false,
+          "travelMinutesFromPrevious": 10,
+          "score": 3.311,
+          "reasons": [
+            "Matches your Sightseeing preference"
+          ],
+          "location": {
+            "lat": 40.44386970267823,
+            "lng": -86.9037987276323
+          }
+        },
+        {
+          "placeId": "fake_c51d1af21536",
+          "name": "Harbor Restaurant 3",
+          "category": "restaurant",
+          "startTime": "18:30",
+          "endTime": "19:45",
+          "isMeal": true,
+          "travelMinutesFromPrevious": 20,
+          "score": 1.737,
+          "reasons": [
+            "4.5\u2605 from 889 reviews"
+          ],
+          "location": {
+            "lat": 40.4362604010386,
+            "lng": -86.91105792904376
+          }
+        }
+      ],
+      "pillarPlaceId": "fake_2592602fa11e",
+      "pillarName": "Modern Tourist Attraction 5",
+      "section": {
+        "bubbles": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          8,
+          9,
+          11
+        ],
+        "places": 97,
+        "reachKm": 7.14
+      },
+      "routeFromKm": null,
+      "routeToKm": null,
+      "overnight": null
+    },
+    {
+      "date": "2026-11-04",
+      "dayIndex": 2,
+      "kind": "transit",
+      "stopIndex": null,
+      "stopName": "West Lafayette \u2192 Dallas",
+      "driveMinutes": 353,
+      "activities": [
+        {
+          "placeId": "fake_912a7d756d14",
+          "name": "Little Breakfast Restaurant 11",
+          "category": "cafe",
+          "startTime": "07:30",
+          "endTime": "08:15",
+          "isMeal": true,
+          "travelMinutesFromPrevious": 5,
+          "score": 2.448,
+          "reasons": [
+            "4.6\u2605 from 1.6k reviews"
+          ],
+          "location": {
+            "lat": 40.433188575575585,
+            "lng": -86.89636036732936
+          }
+        },
+        {
+          "placeId": "fake_c8968e9f6f85",
+          "name": "Historic Roadside Landmark 3",
+          "category": "landmark",
+          "startTime": "09:15",
+          "endTime": "10:15",
+          "isMeal": false,
+          "travelMinutesFromPrevious": 65,
+          "score": 4.778,
+          "reasons": [
+            "One of the area's top sights",
+            "Matches your Sightseeing preference",
+            "4.5\u2605 from 12.5k reviews"
+          ],
+          "location": {
+            "lat": 40.15581625878021,
+            "lng": -87.3061663975429
+          }
+        },
+        {
+          "placeId": "fake_4c744e17a932",
+          "name": "Blue Diner 2",
+          "category": "restaurant",
+          "startTime": "11:30",
+          "endTime": "12:30",
+          "isMeal": true,
+          "travelMinutesFromPrevious": 75,
+          "score": 4.422,
+          "reasons": [
+            "A top pick for local food",
+            "Local cuisine: American",
+            "4.8\u2605 from 5.9k reviews"
+          ],
+          "location": {
+            "lat": 40.13385921026691,
+            "lng": -87.51756699235062
+          }
+        },
+        {
+          "placeId": "fake_5093929ed0b6",
+          "name": "North Roadside Landmark 3",
+          "category": "landmark",
+          "startTime": "15:00",
+          "endTime": "16:00",
+          "isMeal": false,
+          "travelMinutesFromPrevious": 150,
+          "score": 4.872,
+          "reasons": [
+            "One of the area's top sights",
+            "Matches your Sightseeing preference",
+            "4.6\u2605 from 17.9k reviews"
+          ],
+          "location": {
+            "lat": 39.2470441174528,
+            "lng": -88.41567340320462
+          }
+        },
+        {
+          "placeId": null,
+          "name": "Dinner on the road",
+          "category": "meal",
+          "startTime": "18:50",
+          "endTime": "20:05",
+          "isMeal": true,
+          "travelMinutesFromPrevious": 170,
+          "score": null,
+          "reasons": [],
+          "location": null
+        },
+        {
+          "placeId": null,
+          "name": "Dinner",
+          "category": "meal",
+          "startTime": "20:35",
+          "endTime": "21:50",
+          "isMeal": true,
+          "travelMinutesFromPrevious": 29,
+          "score": null,
+          "reasons": [],
+          "location": null
+        }
+      ],
+      "pillarPlaceId": null,
+      "pillarName": null,
+      "section": null,
+      "routeFromKm": 224.1,
+      "routeToKm": 753.9,
+      "overnight": "Town 38.0/-90.0"
+    },
+    {
+      "date": "2026-11-05",
+      "dayIndex": 3,
+      "kind": "transit",
+      "stopIndex": null,
+      "stopName": "West Lafayette \u2192 Dallas",
+      "driveMinutes": 354,
+      "activities": [
+        {
+          "placeId": "fake_233b57f384ea",
+          "name": "Riverside Bakery 8",
+          "category": "cafe",
+          "startTime": "07:30",
+          "endTime": "08:15",
+          "isMeal": true,
+          "travelMinutesFromPrevious": 8,
+          "score": 2.635,
+          "reasons": [
+            "4.7\u2605 from 1.3k reviews"
+          ],
+          "location": {
+            "lat": 37.80829447601491,
+            "lng": -90.2723908711854
+          }
+        },
+        {
+          "placeId": "fake_83e20d107835",
+          "name": "Little Roadside Landmark 1",
+          "category": "landmark",
+          "startTime": "10:10",
+          "endTime": "11:10",
+          "isMeal": false,
+          "travelMinutesFromPrevious": 115,
+          "score": 4.849,
+          "reasons": [
+            "One of the area's top sights",
+            "Matches your Sightseeing preference",
+            "4.5\u2605 from 28.3k reviews"
+          ],
+          "location": {
+            "lat": 37.15887093916675,
+            "lng": -91.10652051083703
+          }
+        },
+        {
+          "placeId": "fake_487e242f19fb",
+          "name": "Secret Diner 2",
+          "category": "restaurant",
+          "startTime": "13:30",
+          "endTime": "14:30",
+          "isMeal": true,
+          "travelMinutesFromPrevious": 140,
+          "score": 4.307,
+          "reasons": [
+            "A top pick for local food",
+            "Local cuisine: American",
+            "4.7\u2605 from 12.7k reviews"
+          ],
+          "location": {
+            "lat": 36.40871796670241,
+            "lng": -92.2839571083582
+          }
+        },
+        {
+          "placeId": "fake_4c588c4fdc00",
+          "name": "Golden Roadside Landmark 1",
+          "category": "landmark",
+          "startTime": "15:25",
+          "endTime": "16:25",
+          "isMeal": false,
+          "travelMinutesFromPrevious": 55,
+          "score": 4.788,
+          "reasons": [
+            "One of the area's top sights",
+            "Matches your Sightseeing preference",
+            "4.7\u2605 from 11.7k reviews"
+          ],
+          "location": {
+            "lat": 36.28144093174246,
+            "lng": -92.3454366070247
+          }
+        },
+        {
+          "placeId": null,
+          "name": "Dinner on the road",
+          "category": "meal",
+          "startTime": "18:50",
+          "endTime": "20:05",
+          "isMeal": true,
+          "travelMinutesFromPrevious": 142,
+          "score": null,
+          "reasons": [],
+          "location": null
+        },
+        {
+          "placeId": null,
+          "name": "Dinner",
+          "category": "meal",
+          "startTime": "20:10",
+          "endTime": "21:25",
+          "isMeal": true,
+          "travelMinutesFromPrevious": 2,
+          "score": null,
+          "reasons": [],
+          "location": null
+        }
+      ],
+      "pillarPlaceId": null,
+      "pillarName": null,
+      "section": null,
+      "routeFromKm": 753.9,
+      "routeToKm": 1284.8,
+      "overnight": null
+    },
+    {
+      "date": "2026-11-06",
+      "dayIndex": 4,
+      "kind": "transit",
+      "stopIndex": 2,
+      "stopName": "West Lafayette \u2192 Dallas",
+      "driveMinutes": 354,
+      "activities": [
+        {
+          "placeId": "fake_5997e2be72fe",
+          "name": "Grand Bakery 12",
+          "category": "cafe",
+          "startTime": "07:30",
+          "endTime": "08:15",
+          "isMeal": true,
+          "travelMinutesFromPrevious": 10,
+          "score": 1.749,
+          "reasons": [],
+          "location": {
+            "lat": 35.30328828439139,
+            "lng": -93.49333774295583
+          }
+        },
+        {
+          "placeId": "fake_245ed25d887",
+          "name": "Riverside Roadside Landmark 2",
+          "category": "landmark",
+          "startTime": "10:20",
+          "endTime": "11:20",
+          "isMeal": false,
+          "travelMinutesFromPrevious": 125,
+          "score": 4.843,
+          "reasons": [
+            "One of the area's top sights",
+            "Matches your Sightseeing preference",
+            "4.7\u2605 from 20.2k reviews"
+          ],
+          "location": {
+            "lat": 34.61788601920051,
+            "lng": -94.49454485215026
+          }
+        },
+        {
+          "placeId": "fake_cea3fdeb138",
+          "name": "Riverside Diner 1",
+          "category": "restaurant",
+          "startTime": "13:55",
+          "endTime": "14:55",
+          "isMeal": true,
+          "travelMinutesFromPrevious": 155,
+          "score": 4.29,
+          "reasons": [
+            "A top pick for local food",
+            "Local cuisine: American",
+            "4.6\u2605 from 14.9k reviews"
+          ],
+          "location": {
+            "lat": 33.61806251802426,
+            "lng": -95.7472330361111
+          }
+        },
+        {
+          "placeId": "fake_d0f26490a3f5",
+          "name": "Sunset Roadside Landmark 3",
+          "category": "landmark",
+          "startTime": "15:45",
+          "endTime": "16:45",
+          "isMeal": false,
+          "travelMinutesFromPrevious": 50,
+          "score": 4.571,
+          "reasons": [
+            "One of the area's top sights",
+            "Matches your Sightseeing preference",
+            "4.7\u2605 from 3.3k reviews"
+          ],
+          "location": {
+            "lat": 33.45880114519093,
+            "lng": -95.75413927542755
+          }
+        },
+        {
+          "placeId": "fake_c34cf90c6208",
+          "name": "Harbor Restaurant 7",
+          "category": "restaurant",
+          "startTime": "21:15",
+          "endTime": "22:30",
+          "isMeal": true,
+          "travelMinutesFromPrevious": 146,
+          "score": 1.636,
+          "reasons": [
+            "4.4\u2605 from 8k reviews"
+          ],
+          "location": {
+            "lat": 32.834309517285604,
+            "lng": -96.73252733614636
+          }
+        }
+      ],
+      "pillarPlaceId": null,
+      "pillarName": null,
+      "section": null,
+      "routeFromKm": 1284.8,
+      "routeToKm": 1815.7,
+      "overnight": null
+    }
+  ],
+  "counts": {
+    "total": 1678,
+    "scheduled": 16,
+    "suggested": 1072,
+    "belowThreshold": 590
+  },
+  "suggestions": [
+    {
+      "placeId": "fake_a6cd2e42d43a",
+      "name": "Sunset Roadside Landmark 2",
+      "location": {
+        "lat": 37.25490471919369,
+        "lng": -90.95208987674775
+      },
+      "address": "2 Route 66",
+      "types": [
+        "tourist_attraction",
+        "point_of_interest",
+        "establishment"
+      ],
+      "primaryType": "tourist_attraction",
+      "category": "landmark",
+      "rating": 4.5,
+      "userRatingCount": 24326,
+      "priceLevel": null,
+      "website": null,
+      "summary": null,
+      "businessStatus": "OPERATIONAL",
+      "openingPeriods": [
+        {
+          "open": {
+            "day": 0,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 0,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 1,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 1,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 2,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 2,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 3,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 3,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 4,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 4,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 5,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 5,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 6,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 6,
+            "hour": 20,
+            "minute": 0
+          }
+        }
+      ],
+      "score": 4.818,
+      "scoreBreakdown": {
+        "style": 1.0,
+        "quality": 0.875,
+        "popularity": 1.0,
+        "prominence": 1.0,
+        "proximity": 0.772
+      },
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.5\u2605 from 24.3k reviews"
+      ],
+      "status": "suggested",
+      "rank": 4,
+      "segment": "route",
+      "stopIndex": null,
+      "legIndex": 1,
+      "alongRouteKm": 869.29,
+      "detourKm": 3.422,
+      "distanceFromCenterKm": null,
+      "areaRadiusKm": 15.0,
+      "bubbleIndex": null,
+      "landmark": true,
+      "localPick": false,
+      "scheduledDate": null,
+      "seen": false,
+      "fetchedAt": "2026-11-02T08:00:00Z"
+    },
+    {
+      "placeId": "fake_5c0787ff3383",
+      "name": "Grand Roadside Landmark 1",
+      "location": {
+        "lat": 39.04255169663237,
+        "lng": -88.5833549471185
+      },
+      "address": "1 Route 66",
+      "types": [
+        "tourist_attraction",
+        "point_of_interest",
+        "establishment"
+      ],
+      "primaryType": "tourist_attraction",
+      "category": "landmark",
+      "rating": 4.5,
+      "userRatingCount": 27487,
+      "priceLevel": null,
+      "website": null,
+      "summary": null,
+      "businessStatus": "OPERATIONAL",
+      "openingPeriods": [
+        {
+          "open": {
+            "day": 0,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 0,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 1,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 1,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 2,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 2,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 3,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 3,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 4,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 4,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 5,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 5,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 6,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 6,
+            "hour": 20,
+            "minute": 0
+          }
+        }
+      ],
+      "score": 4.76,
+      "scoreBreakdown": {
+        "style": 1.0,
+        "quality": 0.875,
+        "popularity": 1.0,
+        "prominence": 1.0,
+        "proximity": 0.54
+      },
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.5\u2605 from 27.5k reviews"
+      ],
+      "status": "suggested",
+      "rank": 7,
+      "segment": "route",
+      "stopIndex": null,
+      "legIndex": 1,
+      "alongRouteKm": 496.69,
+      "detourKm": 6.895,
+      "distanceFromCenterKm": null,
+      "areaRadiusKm": 15.0,
+      "bubbleIndex": null,
+      "landmark": true,
+      "localPick": false,
+      "scheduledDate": null,
+      "seen": false,
+      "fetchedAt": "2026-11-02T08:00:00Z"
+    },
+    {
+      "placeId": "fake_69076ca557be",
+      "name": "Golden Roadside Landmark 3",
+      "location": {
+        "lat": 34.578362664936506,
+        "lng": -94.5904802438086
+      },
+      "address": "3 Route 66",
+      "types": [
+        "tourist_attraction",
+        "point_of_interest",
+        "establishment"
+      ],
+      "primaryType": "tourist_attraction",
+      "category": "landmark",
+      "rating": 4.6,
+      "userRatingCount": 17458,
+      "priceLevel": null,
+      "website": null,
+      "summary": null,
+      "businessStatus": "OPERATIONAL",
+      "openingPeriods": [
+        {
+          "open": {
+            "day": 0,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 0,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 1,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 1,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 2,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 2,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 3,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 3,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 4,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 4,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 5,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 5,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 6,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 6,
+            "hour": 20,
+            "minute": 0
+          }
+        }
+      ],
+      "score": 4.758,
+      "scoreBreakdown": {
+        "style": 1.0,
+        "quality": 0.9,
+        "popularity": 0.986,
+        "prominence": 1.0,
+        "proximity": 0.487
+      },
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.6\u2605 from 17.5k reviews"
+      ],
+      "status": "suggested",
+      "rank": 9,
+      "segment": "route",
+      "stopIndex": null,
+      "legIndex": 1,
+      "alongRouteKm": 1444.17,
+      "detourKm": 7.69,
+      "distanceFromCenterKm": null,
+      "areaRadiusKm": 15.0,
+      "bubbleIndex": null,
+      "landmark": true,
+      "localPick": false,
+      "scheduledDate": null,
+      "seen": false,
+      "fetchedAt": "2026-11-02T08:00:00Z"
+    },
+    {
+      "placeId": "fake_92db0d3c1c45",
+      "name": "Historic Roadside Landmark 3",
+      "location": {
+        "lat": 38.03826994067325,
+        "lng": -89.96986859064974
+      },
+      "address": "3 Route 66",
+      "types": [
+        "tourist_attraction",
+        "point_of_interest",
+        "establishment"
+      ],
+      "primaryType": "tourist_attraction",
+      "category": "landmark",
+      "rating": 4.6,
+      "userRatingCount": 5666,
+      "priceLevel": null,
+      "website": null,
+      "summary": null,
+      "businessStatus": "OPERATIONAL",
+      "openingPeriods": [
+        {
+          "open": {
+            "day": 0,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 0,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 1,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 1,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 2,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 2,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 3,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 3,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 4,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 4,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 5,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 5,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 6,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 6,
+            "hour": 20,
+            "minute": 0
+          }
+        }
+      ],
+      "score": 4.746,
+      "scoreBreakdown": {
+        "style": 1.0,
+        "quality": 0.899,
+        "popularity": 0.873,
+        "prominence": 1.0,
+        "proximity": 0.898
+      },
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.6\u2605 from 5.7k reviews"
+      ],
+      "status": "suggested",
+      "rank": 10,
+      "segment": "route",
+      "stopIndex": null,
+      "legIndex": 1,
+      "alongRouteKm": 709.93,
+      "detourKm": 1.532,
+      "distanceFromCenterKm": null,
+      "areaRadiusKm": 15.0,
+      "bubbleIndex": null,
+      "landmark": true,
+      "localPick": false,
+      "scheduledDate": null,
+      "seen": false,
+      "fetchedAt": "2026-11-02T08:00:00Z"
+    },
+    {
+      "placeId": "fake_e072fe1f42cf",
+      "name": "Sunset Roadside Landmark 3",
+      "location": {
+        "lat": 37.21118874547216,
+        "lng": -91.23584569939946
+      },
+      "address": "3 Route 66",
+      "types": [
+        "tourist_attraction",
+        "point_of_interest",
+        "establishment"
+      ],
+      "primaryType": "tourist_attraction",
+      "category": "landmark",
+      "rating": 4.6,
+      "userRatingCount": 23010,
+      "priceLevel": null,
+      "website": null,
+      "summary": null,
+      "businessStatus": "OPERATIONAL",
+      "openingPeriods": [
+        {
+          "open": {
+            "day": 0,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 0,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 1,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 1,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 2,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 2,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 3,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 3,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 4,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 4,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 5,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 5,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 6,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 6,
+            "hour": 20,
+            "minute": 0
+          }
+        }
+      ],
+      "score": 4.723,
+      "scoreBreakdown": {
+        "style": 1.0,
+        "quality": 0.9,
+        "popularity": 1.0,
+        "prominence": 1.0,
+        "proximity": 0.293
+      },
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.6\u2605 from 23k reviews"
+      ],
+      "status": "suggested",
+      "rank": 11,
+      "segment": "route",
+      "stopIndex": null,
+      "legIndex": 1,
+      "alongRouteKm": 897.1,
+      "detourKm": 10.598,
+      "distanceFromCenterKm": null,
+      "areaRadiusKm": 15.0,
+      "bubbleIndex": null,
+      "landmark": true,
+      "localPick": false,
+      "scheduledDate": null,
+      "seen": false,
+      "fetchedAt": "2026-11-02T08:00:00Z"
+    },
+    {
+      "placeId": "fake_6fa68c614584",
+      "name": "Royal Roadside Landmark 1",
+      "location": {
+        "lat": 35.3620236845716,
+        "lng": -93.6056216150657
+      },
+      "address": "1 Route 66",
+      "types": [
+        "tourist_attraction",
+        "point_of_interest",
+        "establishment"
+      ],
+      "primaryType": "tourist_attraction",
+      "category": "landmark",
+      "rating": 4.5,
+      "userRatingCount": 28441,
+      "priceLevel": null,
+      "website": null,
+      "summary": null,
+      "businessStatus": "OPERATIONAL",
+      "openingPeriods": [
+        {
+          "open": {
+            "day": 0,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 0,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 1,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 1,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 2,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 2,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 3,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 3,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 4,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 4,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 5,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 5,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 6,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 6,
+            "hour": 20,
+            "minute": 0
+          }
+        }
+      ],
+      "score": 4.718,
+      "scoreBreakdown": {
+        "style": 1.0,
+        "quality": 0.875,
+        "popularity": 1.0,
+        "prominence": 1.0,
+        "proximity": 0.372
+      },
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.5\u2605 from 28.4k reviews"
+      ],
+      "status": "suggested",
+      "rank": 12,
+      "segment": "route",
+      "stopIndex": null,
+      "legIndex": 1,
+      "alongRouteKm": 1281.55,
+      "detourKm": 9.419,
+      "distanceFromCenterKm": null,
+      "areaRadiusKm": 15.0,
+      "bubbleIndex": null,
+      "landmark": true,
+      "localPick": false,
+      "scheduledDate": null,
+      "seen": false,
+      "fetchedAt": "2026-11-02T08:00:00Z"
+    },
+    {
+      "placeId": "fake_efc484ca9fd6",
+      "name": "Riverside Roadside Landmark 3",
+      "location": {
+        "lat": 35.272829376295725,
+        "lng": -93.4471273212495
+      },
+      "address": "3 Route 66",
+      "types": [
+        "tourist_attraction",
+        "point_of_interest",
+        "establishment"
+      ],
+      "primaryType": "tourist_attraction",
+      "category": "landmark",
+      "rating": 4.4,
+      "userRatingCount": 18607,
+      "priceLevel": null,
+      "website": null,
+      "summary": null,
+      "businessStatus": "OPERATIONAL",
+      "openingPeriods": [
+        {
+          "open": {
+            "day": 0,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 0,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 1,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 1,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 2,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 2,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 3,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 3,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 4,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 4,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 5,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 5,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 6,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 6,
+            "hour": 20,
+            "minute": 0
+          }
+        }
+      ],
+      "score": 4.715,
+      "scoreBreakdown": {
+        "style": 1.0,
+        "quality": 0.85,
+        "popularity": 0.993,
+        "prominence": 1.0,
+        "proximity": 0.489
+      },
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.4\u2605 from 18.6k reviews"
+      ],
+      "status": "suggested",
+      "rank": 13,
+      "segment": "route",
+      "stopIndex": null,
+      "legIndex": 1,
+      "alongRouteKm": 1276.86,
+      "detourKm": 7.672,
+      "distanceFromCenterKm": null,
+      "areaRadiusKm": 15.0,
+      "bubbleIndex": null,
+      "landmark": true,
+      "localPick": false,
+      "scheduledDate": null,
+      "seen": false,
+      "fetchedAt": "2026-11-02T08:00:00Z"
+    },
+    {
+      "placeId": "fake_66c845f0fd11",
+      "name": "Upper Roadside Landmark 3",
+      "location": {
+        "lat": 36.175191633059555,
+        "lng": -92.22816513481781
+      },
+      "address": "3 Route 66",
+      "types": [
+        "tourist_attraction",
+        "point_of_interest",
+        "establishment"
+      ],
+      "primaryType": "tourist_attraction",
+      "category": "landmark",
+      "rating": 4.8,
+      "userRatingCount": 11549,
+      "priceLevel": null,
+      "website": null,
+      "summary": null,
+      "businessStatus": "OPERATIONAL",
+      "openingPeriods": [
+        {
+          "open": {
+            "day": 0,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 0,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 1,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 1,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 2,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 2,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 3,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 3,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 4,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 4,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 5,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 5,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 6,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 6,
+            "hour": 20,
+            "minute": 0
+          }
+        }
+      ],
+      "score": 4.712,
+      "scoreBreakdown": {
+        "style": 1.0,
+        "quality": 0.949,
+        "popularity": 0.945,
+        "prominence": 1.0,
+        "proximity": 0.274
+      },
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.8\u2605 from 11.5k reviews"
+      ],
+      "status": "suggested",
+      "rank": 14,
+      "segment": "route",
+      "stopIndex": null,
+      "legIndex": 1,
+      "alongRouteKm": 1083.7,
+      "detourKm": 10.884,
+      "distanceFromCenterKm": null,
+      "areaRadiusKm": 15.0,
+      "bubbleIndex": null,
+      "landmark": true,
+      "localPick": false,
+      "scheduledDate": null,
+      "seen": false,
+      "fetchedAt": "2026-11-02T08:00:00Z"
+    },
+    {
+      "placeId": "fake_e74b45f12f4f",
+      "name": "North Roadside Landmark 2",
+      "location": {
+        "lat": 40.13669401188166,
+        "lng": -87.37138190948752
+      },
+      "address": "2 Route 66",
+      "types": [
+        "tourist_attraction",
+        "point_of_interest",
+        "establishment"
+      ],
+      "primaryType": "tourist_attraction",
+      "category": "landmark",
+      "rating": 4.4,
+      "userRatingCount": 10520,
+      "priceLevel": null,
+      "website": null,
+      "summary": null,
+      "businessStatus": "OPERATIONAL",
+      "openingPeriods": [
+        {
+          "open": {
+            "day": 0,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 0,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 1,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 1,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 2,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 2,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 3,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 3,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 4,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 4,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 5,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 5,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 6,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 6,
+            "hour": 20,
+            "minute": 0
+          }
+        }
+      ],
+      "score": 4.695,
+      "scoreBreakdown": {
+        "style": 1.0,
+        "quality": 0.85,
+        "popularity": 0.935,
+        "prominence": 1.0,
+        "proximity": 0.64
+      },
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.4\u2605 from 10.5k reviews"
+      ],
+      "status": "suggested",
+      "rank": 15,
+      "segment": "route",
+      "stopIndex": null,
+      "legIndex": 1,
+      "alongRouteKm": 289.55,
+      "detourKm": 5.405,
+      "distanceFromCenterKm": null,
+      "areaRadiusKm": 15.0,
+      "bubbleIndex": null,
+      "landmark": true,
+      "localPick": false,
+      "scheduledDate": null,
+      "seen": false,
+      "fetchedAt": "2026-11-02T08:00:00Z"
+    },
+    {
+      "placeId": "fake_1b71e4f1aa59",
+      "name": "Old Roadside Landmark 2",
+      "location": {
+        "lat": 41.0938896449309,
+        "lng": -87.34527002256179
+      },
+      "address": "2 Route 66",
+      "types": [
+        "tourist_attraction",
+        "point_of_interest",
+        "establishment"
+      ],
+      "primaryType": "tourist_attraction",
+      "category": "landmark",
+      "rating": 4.5,
+      "userRatingCount": 8475,
+      "priceLevel": null,
+      "website": null,
+      "summary": null,
+      "businessStatus": "OPERATIONAL",
+      "openingPeriods": [
+        {
+          "open": {
+            "day": 0,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 0,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 1,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 1,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 2,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 2,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 3,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 3,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 4,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 4,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 5,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 5,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 6,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 6,
+            "hour": 20,
+            "minute": 0
+          }
+        }
+      ],
+      "score": 4.65,
+      "scoreBreakdown": {
+        "style": 1.0,
+        "quality": 0.874,
+        "popularity": 0.913,
+        "prominence": 1.0,
+        "proximity": 0.45
+      },
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.5\u2605 from 8.5k reviews"
+      ],
+      "status": "suggested",
+      "rank": 16,
+      "segment": "route",
+      "stopIndex": null,
+      "legIndex": 0,
+      "alongRouteKm": 116.84,
+      "detourKm": 8.256,
+      "distanceFromCenterKm": null,
+      "areaRadiusKm": 15.0,
+      "bubbleIndex": null,
+      "landmark": true,
+      "localPick": false,
+      "scheduledDate": null,
+      "seen": false,
+      "fetchedAt": "2026-11-02T08:00:00Z"
+    },
+    {
+      "placeId": "fake_fa7ddcbc143",
+      "name": "Riverside Roadside Landmark 2",
+      "location": {
+        "lat": 36.14050747661666,
+        "lng": -92.20888072652939
+      },
+      "address": "2 Route 66",
+      "types": [
+        "tourist_attraction",
+        "point_of_interest",
+        "establishment"
+      ],
+      "primaryType": "tourist_attraction",
+      "category": "landmark",
+      "rating": 4.8,
+      "userRatingCount": 7523,
+      "priceLevel": null,
+      "website": null,
+      "summary": null,
+      "businessStatus": "OPERATIONAL",
+      "openingPeriods": [
+        {
+          "open": {
+            "day": 0,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 0,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 1,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 1,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 2,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 2,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 3,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 3,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 4,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 4,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 5,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 5,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 6,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 6,
+            "hour": 20,
+            "minute": 0
+          }
+        }
+      ],
+      "score": 4.602,
+      "scoreBreakdown": {
+        "style": 1.0,
+        "quality": 0.949,
+        "popularity": 0.901,
+        "prominence": 1.0,
+        "proximity": 0.009
+      },
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.8\u2605 from 7.5k reviews"
+      ],
+      "status": "suggested",
+      "rank": 17,
+      "segment": "route",
+      "stopIndex": null,
+      "legIndex": 1,
+      "alongRouteKm": 1085.53,
+      "detourKm": 14.869,
+      "distanceFromCenterKm": null,
+      "areaRadiusKm": 15.0,
+      "bubbleIndex": null,
+      "landmark": true,
+      "localPick": false,
+      "scheduledDate": null,
+      "seen": false,
+      "fetchedAt": "2026-11-02T08:00:00Z"
+    },
+    {
+      "placeId": "fake_7033d1173745",
+      "name": "Little Roadside Landmark 3",
+      "location": {
+        "lat": 41.19977330116361,
+        "lng": -87.12797535483816
+      },
+      "address": "3 Route 66",
+      "types": [
+        "tourist_attraction",
+        "point_of_interest",
+        "establishment"
+      ],
+      "primaryType": "tourist_attraction",
+      "category": "landmark",
+      "rating": 4.7,
+      "userRatingCount": 6546,
+      "priceLevel": null,
+      "website": null,
+      "summary": null,
+      "businessStatus": "OPERATIONAL",
+      "openingPeriods": [
+        {
+          "open": {
+            "day": 0,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 0,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 1,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 1,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 2,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 2,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 3,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 3,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 4,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 4,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 5,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 5,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 6,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 6,
+            "hour": 20,
+            "minute": 0
+          }
+        }
+      ],
+      "score": 4.596,
+      "scoreBreakdown": {
+        "style": 1.0,
+        "quality": 0.924,
+        "popularity": 0.887,
+        "prominence": 1.0,
+        "proximity": 0.139
+      },
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.7\u2605 from 6.5k reviews"
+      ],
+      "status": "suggested",
+      "rank": 18,
+      "segment": "route",
+      "stopIndex": null,
+      "legIndex": 0,
+      "alongRouteKm": 110.8,
+      "detourKm": 12.908,
+      "distanceFromCenterKm": null,
+      "areaRadiusKm": 15.0,
+      "bubbleIndex": null,
+      "landmark": true,
+      "localPick": false,
+      "scheduledDate": null,
+      "seen": false,
+      "fetchedAt": "2026-11-02T08:00:00Z"
+    },
+    {
+      "placeId": "fake_d930056658f1",
+      "name": "Riverside Roadside Landmark 1",
+      "location": {
+        "lat": 38.288766659371724,
+        "lng": -89.78732365790508
+      },
+      "address": "1 Route 66",
+      "types": [
+        "tourist_attraction",
+        "point_of_interest",
+        "establishment"
+      ],
+      "primaryType": "tourist_attraction",
+      "category": "landmark",
+      "rating": 4.7,
+      "userRatingCount": 2466,
+      "priceLevel": null,
+      "website": null,
+      "summary": null,
+      "businessStatus": "OPERATIONAL",
+      "openingPeriods": [
+        {
+          "open": {
+            "day": 0,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 0,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 1,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 1,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 2,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 2,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 3,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 3,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 4,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 4,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 5,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 5,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 6,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 6,
+            "hour": 20,
+            "minute": 0
+          }
+        }
+      ],
+      "score": 4.591,
+      "scoreBreakdown": {
+        "style": 1.0,
+        "quality": 0.922,
+        "popularity": 0.789,
+        "prominence": 1.0,
+        "proximity": 0.525
+      },
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.7\u2605 from 2.5k reviews"
+      ],
+      "status": "suggested",
+      "rank": 19,
+      "segment": "route",
+      "stopIndex": null,
+      "legIndex": 1,
+      "alongRouteKm": 669.77,
+      "detourKm": 7.127,
+      "distanceFromCenterKm": null,
+      "areaRadiusKm": 15.0,
+      "bubbleIndex": null,
+      "landmark": true,
+      "localPick": false,
+      "scheduledDate": null,
+      "seen": false,
+      "fetchedAt": "2026-11-02T08:00:00Z"
+    },
+    {
+      "placeId": "fake_fcf74f2c4d77",
+      "name": "North Roadside Landmark 2",
+      "location": {
+        "lat": 38.168339528711876,
+        "lng": -89.95354587345697
+      },
+      "address": "2 Route 66",
+      "types": [
+        "tourist_attraction",
+        "point_of_interest",
+        "establishment"
+      ],
+      "primaryType": "tourist_attraction",
+      "category": "landmark",
+      "rating": 4.7,
+      "userRatingCount": 2373,
+      "priceLevel": null,
+      "website": null,
+      "summary": null,
+      "businessStatus": "OPERATIONAL",
+      "openingPeriods": [
+        {
+          "open": {
+            "day": 0,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 0,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 1,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 1,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 2,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 2,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 3,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 3,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 4,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 4,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 5,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 5,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 6,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 6,
+            "hour": 20,
+            "minute": 0
+          }
+        }
+      ],
+      "score": 4.577,
+      "scoreBreakdown": {
+        "style": 1.0,
+        "quality": 0.921,
+        "popularity": 0.785,
+        "prominence": 1.0,
+        "proximity": 0.481
+      },
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.7\u2605 from 2.4k reviews"
+      ],
+      "status": "suggested",
+      "rank": 20,
+      "segment": "route",
+      "stopIndex": null,
+      "legIndex": 1,
+      "alongRouteKm": 695.43,
+      "detourKm": 7.778,
+      "distanceFromCenterKm": null,
+      "areaRadiusKm": 15.0,
+      "bubbleIndex": null,
+      "landmark": true,
+      "localPick": false,
+      "scheduledDate": null,
+      "seen": false,
+      "fetchedAt": "2026-11-02T08:00:00Z"
+    },
+    {
+      "placeId": "fake_42d321799769",
+      "name": "Historic Roadside Landmark 2",
+      "location": {
+        "lat": 39.14335164641075,
+        "lng": -88.39451075778322
+      },
+      "address": "2 Route 66",
+      "types": [
+        "tourist_attraction",
+        "point_of_interest",
+        "establishment"
+      ],
+      "primaryType": "tourist_attraction",
+      "category": "landmark",
+      "rating": 4.5,
+      "userRatingCount": 5730,
+      "priceLevel": null,
+      "website": null,
+      "summary": null,
+      "businessStatus": "OPERATIONAL",
+      "openingPeriods": [
+        {
+          "open": {
+            "day": 0,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 0,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 1,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 1,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 2,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 2,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 3,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 3,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 4,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 4,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 5,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 5,
+            "hour": 20,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 6,
+            "hour": 9,
+            "minute": 0
+          },
+          "close": {
+            "day": 6,
+            "hour": 20,
+            "minute": 0
+          }
+        }
+      ],
+      "score": 4.573,
+      "scoreBreakdown": {
+        "style": 1.0,
+        "quality": 0.874,
+        "popularity": 0.874,
+        "prominence": 1.0,
+        "proximity": 0.303
+      },
+      "reasons": [
+        "One of the area's top sights",
+        "Matches your Sightseeing preference",
+        "4.5\u2605 from 5.7k reviews"
+      ],
+      "status": "suggested",
+      "rank": 21,
+      "segment": "route",
+      "stopIndex": null,
+      "legIndex": 1,
+      "alongRouteKm": 471.44,
+      "detourKm": 10.455,
+      "distanceFromCenterKm": null,
+      "areaRadiusKm": 15.0,
+      "bubbleIndex": null,
+      "landmark": true,
+      "localPick": false,
+      "scheduledDate": null,
+      "seen": false,
+      "fetchedAt": "2026-11-02T08:00:00Z"
+    },
+    {
+      "placeId": "fake_e9e9aeac2b93",
+      "name": "Blue Diner 3",
+      "location": {
+        "lat": 38.20380400160498,
+        "lng": -89.80114942625653
+      },
+      "address": "3 Route 66",
+      "types": [
+        "american_restaurant",
+        "restaurant",
+        "establishment"
+      ],
+      "primaryType": "american_restaurant",
+      "category": "restaurant",
+      "rating": 4.7,
+      "userRatingCount": 19891,
+      "priceLevel": null,
+      "website": null,
+      "summary": null,
+      "businessStatus": "OPERATIONAL",
+      "openingPeriods": [
+        {
+          "open": {
+            "day": 0,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 0,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 1,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 1,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 2,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 2,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 3,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 3,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 4,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 4,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 5,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 5,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 6,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 6,
+            "hour": 23,
+            "minute": 0
+          }
+        }
+      ],
+      "score": 4.476,
+      "scoreBreakdown": {
+        "quality": 0.749,
+        "local_cuisine": 1.0,
+        "local_pick": 1.0,
+        "popularity": 1.0,
+        "independent": 1.0,
+        "proximity": 0.917
+      },
+      "reasons": [
+        "A top pick for local food",
+        "Local cuisine: American",
+        "4.7\u2605 from 19.9k reviews"
+      ],
+      "status": "suggested",
+      "rank": 23,
+      "segment": "route",
+      "stopIndex": null,
+      "legIndex": 1,
+      "alongRouteKm": 679.5,
+      "detourKm": 1.246,
+      "distanceFromCenterKm": null,
+      "areaRadiusKm": 15.0,
+      "bubbleIndex": null,
+      "landmark": false,
+      "localPick": true,
+      "scheduledDate": null,
+      "seen": false,
+      "fetchedAt": "2026-11-02T08:00:00Z"
+    },
+    {
+      "placeId": "fake_f471e230afa4",
+      "name": "Little Diner 1",
+      "location": {
+        "lat": 41.30975550131407,
+        "lng": -87.29137990335225
+      },
+      "address": "1 Route 66",
+      "types": [
+        "american_restaurant",
+        "restaurant",
+        "establishment"
+      ],
+      "primaryType": "american_restaurant",
+      "category": "restaurant",
+      "rating": 4.7,
+      "userRatingCount": 28366,
+      "priceLevel": null,
+      "website": null,
+      "summary": null,
+      "businessStatus": "OPERATIONAL",
+      "openingPeriods": [
+        {
+          "open": {
+            "day": 0,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 0,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 1,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 1,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 2,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 2,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 3,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 3,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 4,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 4,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 5,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 5,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 6,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 6,
+            "hour": 23,
+            "minute": 0
+          }
+        }
+      ],
+      "score": 4.425,
+      "scoreBreakdown": {
+        "quality": 0.749,
+        "local_cuisine": 1.0,
+        "local_pick": 1.0,
+        "popularity": 1.0,
+        "independent": 1.0,
+        "proximity": 0.708
+      },
+      "reasons": [
+        "A top pick for local food",
+        "Local cuisine: American",
+        "4.7\u2605 from 28.4k reviews"
+      ],
+      "status": "suggested",
+      "rank": 24,
+      "segment": "route",
+      "stopIndex": null,
+      "legIndex": 0,
+      "alongRouteKm": 89.7,
+      "detourKm": 4.38,
+      "distanceFromCenterKm": null,
+      "areaRadiusKm": 15.0,
+      "bubbleIndex": null,
+      "landmark": false,
+      "localPick": true,
+      "scheduledDate": null,
+      "seen": false,
+      "fetchedAt": "2026-11-02T08:00:00Z"
+    },
+    {
+      "placeId": "fake_4c744e17a932",
+      "name": "Blue Diner 2",
+      "location": {
+        "lat": 40.13385921026691,
+        "lng": -87.51756699235062
+      },
+      "address": "2 Route 66",
+      "types": [
+        "american_restaurant",
+        "restaurant",
+        "establishment"
+      ],
+      "primaryType": "american_restaurant",
+      "category": "restaurant",
+      "rating": 4.8,
+      "userRatingCount": 5945,
+      "priceLevel": null,
+      "website": null,
+      "summary": null,
+      "businessStatus": "OPERATIONAL",
+      "openingPeriods": [
+        {
+          "open": {
+            "day": 0,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 0,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 1,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 1,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 2,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 2,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 3,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 3,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 4,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 4,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 5,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 5,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 6,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 6,
+            "hour": 23,
+            "minute": 0
+          }
+        }
+      ],
+      "score": 4.422,
+      "scoreBreakdown": {
+        "quality": 0.828,
+        "local_cuisine": 1.0,
+        "local_pick": 1.0,
+        "popularity": 1.0,
+        "independent": 1.0,
+        "proximity": 0.065
+      },
+      "reasons": [
+        "A top pick for local food",
+        "Local cuisine: American",
+        "4.8\u2605 from 5.9k reviews"
+      ],
+      "status": "suggested",
+      "rank": 25,
+      "segment": "route",
+      "stopIndex": null,
+      "legIndex": 1,
+      "alongRouteKm": 301.2,
+      "detourKm": 14.022,
+      "distanceFromCenterKm": null,
+      "areaRadiusKm": 15.0,
+      "bubbleIndex": null,
+      "landmark": false,
+      "localPick": true,
+      "scheduledDate": null,
+      "seen": false,
+      "fetchedAt": "2026-11-02T08:00:00Z"
+    },
+    {
+      "placeId": "fake_487e242f19fb",
+      "name": "Secret Diner 2",
+      "location": {
+        "lat": 36.40871796670241,
+        "lng": -92.2839571083582
+      },
+      "address": "2 Route 66",
+      "types": [
+        "american_restaurant",
+        "restaurant",
+        "establishment"
+      ],
+      "primaryType": "american_restaurant",
+      "category": "restaurant",
+      "rating": 4.7,
+      "userRatingCount": 12698,
+      "priceLevel": null,
+      "website": null,
+      "summary": null,
+      "businessStatus": "OPERATIONAL",
+      "openingPeriods": [
+        {
+          "open": {
+            "day": 0,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 0,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 1,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 1,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 2,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 2,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 3,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 3,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 4,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 4,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 5,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 5,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 6,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 6,
+            "hour": 23,
+            "minute": 0
+          }
+        }
+      ],
+      "score": 4.307,
+      "scoreBreakdown": {
+        "quality": 0.748,
+        "local_cuisine": 1.0,
+        "local_pick": 1.0,
+        "popularity": 1.0,
+        "independent": 1.0,
+        "proximity": 0.246
+      },
+      "reasons": [
+        "A top pick for local food",
+        "Local cuisine: American",
+        "4.7\u2605 from 12.7k reviews"
+      ],
+      "status": "suggested",
+      "rank": 26,
+      "segment": "route",
+      "stopIndex": null,
+      "legIndex": 1,
+      "alongRouteKm": 1065.03,
+      "detourKm": 11.313,
+      "distanceFromCenterKm": null,
+      "areaRadiusKm": 15.0,
+      "bubbleIndex": null,
+      "landmark": false,
+      "localPick": true,
+      "scheduledDate": null,
+      "seen": false,
+      "fetchedAt": "2026-11-02T08:00:00Z"
+    },
+    {
+      "placeId": "fake_e3352f4d625",
+      "name": "Old Diner 2",
+      "location": {
+        "lat": 37.25384493654935,
+        "lng": -90.99063867910924
+      },
+      "address": "2 Route 66",
+      "types": [
+        "american_restaurant",
+        "restaurant",
+        "establishment"
+      ],
+      "primaryType": "american_restaurant",
+      "category": "restaurant",
+      "rating": 4.6,
+      "userRatingCount": 6787,
+      "priceLevel": null,
+      "website": null,
+      "summary": null,
+      "businessStatus": "OPERATIONAL",
+      "openingPeriods": [
+        {
+          "open": {
+            "day": 0,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 0,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 1,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 1,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 2,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 2,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 3,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 3,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 4,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 4,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 5,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 5,
+            "hour": 23,
+            "minute": 0
+          }
+        },
+        {
+          "open": {
+            "day": 6,
+            "hour": 11,
+            "minute": 0
+          },
+          "close": {
+            "day": 6,
+            "hour": 23,
+            "minute": 0
+          }
+        }
+      ],
+      "score": 4.307,
+      "scoreBreakdown": {
+        "quality": 0.663,
+        "local_cuisine": 1.0,
+        "local_pick": 1.0,
+        "popularity": 1.0,
+        "independent": 1.0,
+        "proximity": 0.925
+      },
+      "reasons": [
+        "A top pick for local food",
+        "Local cuisine: American",
+        "4.6\u2605 from 6.8k reviews"
+      ],
+      "status": "suggested",
+      "rank": 27,
+      "segment": "route",
+      "stopIndex": null,
+      "legIndex": 1,
+      "alongRouteKm": 872.58,
+      "detourKm": 1.129,
+      "distanceFromCenterKm": null,
+      "areaRadiusKm": 15.0,
+      "bubbleIndex": null,
+      "landmark": false,
+      "localPick": true,
+      "scheduledDate": null,
+      "seen": false,
+      "fetchedAt": "2026-11-02T08:00:00Z"
+    }
+  ],
+  "warnings": []
+}
