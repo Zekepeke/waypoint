@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import Depends
@@ -70,3 +71,28 @@ def require_profile(
     if profile is None:
         raise ProfileIncomplete()
     return profile
+
+
+GUEST_PROFILE = UserOut(
+    uid="guest",
+    username="guest",
+    email="guest@waypoint.local",
+    auth_provider="password",
+    photo_url=None,
+    created_at=datetime.fromtimestamp(1_700_000_000, tz=timezone.utc),
+)
+
+
+def optional_profile(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer),
+    db: FirestoreClient = Depends(get_db),
+) -> UserOut:
+    """Returns the authenticated profile if a token is passed, or GUEST_PROFILE if omitted."""
+    if credentials is None:
+        return GUEST_PROFILE
+    try:
+        caller = verify_token(credentials)
+        profile = users_repo.get_user(db, caller.uid)
+        return profile if profile is not None else GUEST_PROFILE
+    except Exception:
+        return GUEST_PROFILE
