@@ -6,7 +6,20 @@ import type { NextConfig } from "next";
 loadEnvConfig(path.resolve(process.cwd(), ".."), true, console, true);
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  async redirects() {
+    return [
+      {
+        source: "/tripPlanning",
+        destination: "/trip-planning",
+        permanent: true,
+      },
+      {
+        source: "/TripPlanning",
+        destination: "/trip-planning",
+        permanent: true,
+      },
+    ];
+  },
 };
 
 export default nextConfig;

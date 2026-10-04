@@ -1,0 +1,10 @@
+{
+  "ai-logger": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "test -f scripts/ai_log.py && python3 scripts/ai_log.py hook --tool antigravity || python3 ../scripts/ai_log.py hook --tool antigravity"
+      }
+    ]
+  }
+}
