@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Waypoint Style Guide</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300;0,9..144,400;0,9..144,600;1,9..144,300;1,9..144,400&family=Outfit:wght@300;400;500;600&display=swap" rel="stylesheet">
+<!-- tokens.css is derived from theme.css (theme.css uses Tailwind-only @theme) -->
+<link rel="stylesheet" href="./tokens.css">
+<style>
+  /* Page chrome only. Layout built from existing tokens; no new values. */
+  *, *::before, *::after { box-sizing: border-box; }
+  body { margin: 0; background: var(--color-background); color: var(--color-text-primary); font-family: var(--font-body); font-size: var(--font-size-body); line-height: var(--line-height-body); letter-spacing: var(--letter-spacing-body); }
+  h1, h2, h3, h4, p { margin: 0; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--font-size-caption); color: var(--color-text-secondary); }
+
+  .sg-nav { position: sticky; top: 0; z-index: 50; border-bottom: var(--border-hairline) solid var(--color-border); background: var(--color-nav-background); backdrop-filter: blur(12px); }
+  .sg-nav-inner { display: flex; align-items: center; gap: var(--space-6); min-height: 3.5rem; overflow-x: auto; }
+  .sg-nav a { color: var(--color-text-secondary); text-decoration: none; font-size: var(--font-size-body-sm); font-weight: var(--font-weight-medium); white-space: nowrap; padding-block: var(--space-2); border-bottom: 2px solid transparent; transition: color var(--duration-hover); }
+  .sg-nav a:hover { color: var(--color-text-primary); }
+  .sg-nav a[aria-current='true'] { color: var(--color-text-primary); border-bottom-color: var(--color-accent); }
+  .sg-nav a.is-pending { color: var(--color-text-placeholder); }
+  .sg-nav .sg-brand { font-family: var(--font-display); font-size: var(--font-size-h4); font-weight: var(--font-weight-semibold); color: var(--color-text-primary); margin-right: var(--space-2); }
+
+  .sg-hero { padding-block: var(--space-16) var(--space-8); }
+  .sg-hero p { max-width: var(--content-max); color: var(--color-text-secondary); margin-top: var(--space-4); }
+  section.wp-section { scroll-margin-top: 3.5rem; border-top: var(--border-hairline) solid var(--color-border); }
+  .sg-intro { max-width: var(--content-max); color: var(--color-text-secondary); margin-top: var(--space-3); }
+  .sg-block { margin-top: var(--space-10); }
+  .sg-block > h3 { margin-bottom: var(--space-4); }
+  .sg-note { margin-top: var(--space-4); padding: var(--space-4); border: var(--border-hairline) solid var(--color-border); border-left: 3px solid var(--color-warning); border-radius: var(--radius-sm); background: var(--color-warning-subtle); font-size: var(--font-size-body-sm); }
+  .sg-note strong { font-weight: var(--font-weight-semibold); }
+
+  .sg-swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: var(--grid-gutter); }
+  .sg-swatch { border: var(--border-hairline) solid var(--color-border); border-radius: var(--radius-md); overflow: hidden; background: var(--color-surface); }
+  .sg-chip { height: 4rem; border-bottom: var(--border-hairline) solid var(--color-border); }
+  .sg-swatch-meta { padding: var(--space-3); display: grid; gap: var(--space-1); }
+  .sg-swatch-meta b { font-size: var(--font-size-caption); font-weight: var(--font-weight-medium); word-break: break-all; }
+  .sg-hex { font-size: var(--font-size-caption); color: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
+
+  .sg-table-wrap { overflow-x: auto; border: var(--border-hairline) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
+  table.sg-table { width: 100%; border-collapse: collapse; font-size: var(--font-size-body-sm); }
+  .sg-table th { text-align: left; padding: var(--space-3) var(--space-4); border-bottom: var(--border-hairline) solid var(--color-border); background: var(--color-surface-muted); font-size: var(--font-size-label); font-weight: var(--font-weight-medium); letter-spacing: var(--letter-spacing-label); text-transform: uppercase; white-space: nowrap; }
+  .sg-table td { padding: var(--space-3) var(--space-4); border-bottom: var(--border-hairline) solid var(--color-border); vertical-align: middle; }
+  .sg-table tr:last-child td { border-bottom: 0; }
+  .sg-table td code { display: block; }
+  .sg-sample { display: inline-grid; place-items: center; min-width: 3.5rem; padding: var(--space-2) var(--space-3); border: var(--border-hairline) solid var(--color-border); border-radius: var(--radius-sm); font-weight: var(--font-weight-medium); }
+  .sg-ratio { font-variant-numeric: tabular-nums; font-weight: var(--font-weight-semibold); }
+  .sg-pass, .sg-fail { display: inline-flex; align-items: center; gap: var(--space-1); padding: var(--space-1) var(--space-2); border-radius: var(--radius-xs); font-size: var(--font-size-caption); font-weight: var(--font-weight-semibold); white-space: nowrap; }
+  .sg-pass { color: var(--color-success); background: var(--color-success-subtle); }
+  .sg-fail { color: var(--color-error); background: var(--color-error-subtle); }
+  .sg-summary { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-bottom: var(--space-4); }
+
+  .sg-type-row { display: grid; grid-template-columns: 12rem 1fr; gap: var(--space-6); align-items: baseline; padding-block: var(--space-5); border-bottom: var(--border-hairline) solid var(--color-border); }
+  .sg-type-row:last-child { border-bottom: 0; }
+  .sg-type-meta { display: grid; gap: var(--space-1); }
+  .sg-type-meta b { font-size: var(--font-size-body-sm); font-weight: var(--font-weight-medium); }
+  .sg-card { border: var(--border-hairline) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); padding: var(--space-6); }
+  .sg-form-label-demo { display: grid; gap: var(--space-2); max-width: 20rem; }
+
+  .sg-space-row { display: grid; grid-template-columns: 6rem 5rem 1fr; gap: var(--space-4); align-items: center; padding-block: var(--space-2); }
+  .sg-space-bar { height: var(--space-4); background: var(--color-accent); border-radius: var(--radius-xs); }
+  .sg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: var(--grid-gutter); }
+  .sg-demo { display: grid; gap: var(--space-3); justify-items: start; }
+  .sg-radius-box { width: 100%; height: 5rem; background: var(--color-surface); border: var(--border-hairline) solid var(--color-border); display: grid; place-items: center; font-size: var(--font-size-caption); color: var(--color-text-secondary); }
+  .sg-elev-box { width: 100%; height: 5rem; background: var(--color-surface); border-radius: var(--radius-md); display: grid; place-items: center; font-size: var(--font-size-caption); color: var(--color-text-secondary); }
+  .sg-elev-stage { padding: var(--space-6); background: var(--color-background); border: var(--border-hairline) solid var(--color-border); border-radius: var(--radius-md); }
+  .sg-motion { padding: var(--space-4); border: var(--border-hairline) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); cursor: default; }
+  .sg-track { position: relative; height: var(--space-8); margin-top: var(--space-4); background: var(--color-surface-muted); border-radius: var(--radius-sm); }
+  .sg-dot { position: absolute; top: var(--space-2); left: var(--space-2); width: var(--space-4); height: var(--space-4); border-radius: var(--radius-full); background: var(--color-accent); transition-property: left; transition-timing-function: var(--ease-standard); }
+  .sg-motion:hover .sg-dot { left: calc(100% - var(--space-4) - var(--space-2)); }
+  .sg-motion[data-ease='enter'] .sg-dot { transition-timing-function: var(--ease-enter); }
+  .sg-motion[data-dur='fast'] .sg-dot { transition-duration: var(--duration-fast); }
+  .sg-motion[data-dur='hover'] .sg-dot { transition-duration: var(--duration-hover); }
+  .sg-motion[data-dur='tab'] .sg-dot { transition-duration: var(--duration-tab); }
+  .sg-motion[data-dur='modal'] .sg-dot { transition-duration: var(--duration-modal); }
+  .sg-motion[data-dur='image'] .sg-dot { transition-duration: var(--duration-image); }
+  .sg-pending { padding: var(--space-8); border: var(--border-hairline) dashed var(--color-border); border-radius: var(--radius-md); color: var(--color-text-secondary); text-align: center; margin-top: var(--space-6); }
+
+  @media (max-width: 47.99rem) {
+    .sg-type-row { grid-template-columns: 1fr; gap: var(--space-2); }
+    .sg-space-row { grid-template-columns: 5rem 4rem 1fr; }
+  }
+</style>
+</head>
+<body>
+
+<nav class="sg-nav" aria-label="Style guide sections">
+  <div class="wp-container sg-nav-inner">
+    <span class="sg-brand">Waypoint</span>
+    <a href="#color">1 Color</a>
+    <a href="#typography">2 Typography</a>
+    <a href="#foundations">3 Spacing &amp; motion</a>
+    <a href="#components" class="is-pending">4 Components</a>
+    <a href="#planner" class="is-pending">5 Trip planner</a>
+    <a href="#responsive" class="is-pending">6 Responsive</a>
+  </div>
+</nav>
+
+<header class="wp-container sg-hero">
+  <div class="wp-eyebrow">Design system</div>
+  <h1 class="wp-display" style="margin-top: var(--space-4)">Waypoint <span class="wp-emphasis">style guide</span></h1>
+  <p class="wp-body-lg">A living reference rendered from <code>tokens.css</code>, which is derived from <code>theme.css</code>.
+    Hex values and contrast ratios on this page are read from the live tokens, so they change when the theme changes.
+    Sections 1-3 are up for token sign-off. Sections 4-6 follow after.</p>
+</header>
+
+<main>
+
+<!-- 1. COLOR -->
+<section id="color" class="wp-section">
+  <div class="wp-container">
+    <div class="wp-section-header">
+      <div>
+        <div class="wp-eyebrow">01</div>
+        <h2 class="wp-h2" style="margin-top: var(--space-3)">Color</h2>
+      </div>
+    </div>
+    <p class="sg-intro">Warm cream grounds, white surfaces, near-black ink. Gold is scarce: primary actions, prices, active states, and short emphasis.
+      Components reference semantic tokens, never the raw palette.</p>
+
+    <div class="sg-block"><h3 class="wp-h3">Raw palette</h3>
+      <div class="sg-swatches" data-swatches="palette-cream palette-white palette-warm-100 palette-warm-200 palette-warm-600 palette-warm-700 palette-ink palette-gold-100 palette-gold-700 palette-gold-800 palette-gold-900"></div>
+    </div>
+    <div class="sg-block"><h3 class="wp-h3">Surfaces and borders</h3>
+      <div class="sg-swatches" data-swatches="color-background color-surface color-surface-muted color-border"></div>
+    </div>
+    <div class="sg-block"><h3 class="wp-h3">Text</h3>
+      <div class="sg-swatches" data-swatches="color-text-primary color-text-secondary color-text-placeholder color-on-accent color-on-accent-muted"></div>
+    </div>
+    <div class="sg-block"><h3 class="wp-h3">Accent</h3>
+      <div class="sg-swatches" data-swatches="color-accent color-accent-hover color-accent-pressed color-accent-subtle"></div>
+    </div>
+    <div class="sg-block"><h3 class="wp-h3">Status</h3>
+      <div class="sg-swatches" data-swatches="color-success color-success-subtle color-warning color-warning-subtle color-error color-error-subtle color-info color-info-subtle"></div>
+    </div>
+    <div class="sg-block"><h3 class="wp-h3">Overlays and washes</h3>
+      <div class="sg-swatches" data-swatches="color-overlay color-nav-background color-photo-wash-start color-photo-wash-mid"></div>
+    </div>
+    <div class="sg-block"><h3 class="wp-h3">Third-party brand (Google OAuth button only)</h3>
+      <div class="sg-swatches" data-swatches="color-google-blue color-google-green color-google-yellow color-google-red"></div>
+    </div>
+
+    <div class="sg-block">
+      <h3 class="wp-h3">WCAG AA contrast</h3>
+      <p class="sg-intro" style="margin-bottom: var(--space-4)">Every text-on-background pair that <code>theme.css</code> and DESIGN.md actually use.
+        Normal text needs 4.5:1. Large text (18.66px bold or 24px regular and up) and UI components need 3:1.</p>
+      <div class="sg-summary" id="contrast-summary" aria-live="polite"></div>
+      <div class="sg-table-wrap">
+        <table class="sg-table" id="contrast-table">
+          <thead><tr><th>Sample</th><th>Foreground</th><th>Background</th><th>Where used</th><th>Ratio</th><th>AA text</th><th>AA large / UI</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="sg-note" id="contrast-note" hidden></div>
+    </div>
+  </div>
+</section>
+
+<!-- 2. TYPOGRAPHY -->
+<section id="typography" class="wp-section">
+  <div class="wp-container">
+    <div class="wp-section-header">
+      <div>
+        <div class="wp-eyebrow">02</div>
+        <h2 class="wp-h2" style="margin-top: var(--space-3)">Typography</h2>
+      </div>
+    </div>
+    <p class="sg-intro">Fraunces (light, display) carries editorial hierarchy. Outfit carries body and UI.</p>
+
+    <div class="sg-block sg-card">
+      <div class="sg-type-row"><div class="sg-type-meta"><b>Display</b><code>.wp-display</code><code>--font-size-display</code></div><div class="wp-display">Find your <span class="wp-emphasis">waypoint</span></div></div>
+      <div class="sg-type-row"><div class="sg-type-meta"><b>H1</b><code>.wp-h1</code><code>--font-size-h1</code></div><div class="wp-h1">Plan the trip you will remember</div></div>
+      <div class="sg-type-row"><div class="sg-type-meta"><b>H2</b><code>.wp-h2</code><code>--font-size-h2</code></div><div class="wp-h2">Trips from the community</div></div>
+      <div class="sg-type-row"><div class="sg-type-meta"><b>H3</b><code>.wp-h3</code><code>--font-size-h3</code></div><div class="wp-h3">Three days in Lisbon</div></div>
+      <div class="sg-type-row"><div class="sg-type-meta"><b>H4</b><code>.wp-h4</code><code>--font-size-h4</code></div><div class="wp-h4">Day one: Alfama and the river</div></div>
+      <div class="sg-type-row"><div class="sg-type-meta"><b>Body large</b><code>.wp-body-lg</code><code>--font-size-body-lg</code></div><div class="wp-body-lg">Build an itinerary stop by stop, then let the map suggest the detours worth taking.</div></div>
+      <div class="sg-type-row"><div class="sg-type-meta"><b>Body</b><code>.wp-body</code><code>--font-size-body</code></div><div class="wp-body">Build an itinerary stop by stop, then let the map suggest the detours worth taking.</div></div>
+      <div class="sg-type-row"><div class="sg-type-meta"><b>Body small</b><code>.wp-body-sm</code><code>--font-size-body-sm</code></div><div class="wp-body-sm">Build an itinerary stop by stop, then let the map suggest the detours worth taking.</div></div>
+      <div class="sg-type-row"><div class="sg-type-meta"><b>Caption</b><code>.wp-caption</code><code>--font-size-caption</code></div><div class="wp-caption">Updated 2 days ago - 6 stops - 4.2 km</div></div>
+    </div>
+
+    <div class="sg-block"><h3 class="wp-h3">Emphasis, eyebrow, and form label</h3>
+      <div class="sg-card">
+        <div class="sg-type-row"><div class="sg-type-meta"><b>Gold italic serif emphasis</b><code>.wp-emphasis</code></div><div class="wp-h1">Discover your next <span class="wp-emphasis">waypoint</span></div></div>
+        <div class="sg-type-row"><div class="sg-type-meta"><b>Eyebrow with hairline</b><code>.wp-eyebrow</code><code>--font-size-label</code> <code>--letter-spacing-eyebrow</code></div><div class="wp-eyebrow">Curated trips</div></div>
+        <div class="sg-type-row"><div class="sg-type-meta"><b>Uppercase form label</b><code>.wp-label</code><code>--letter-spacing-label</code></div>
+          <div class="sg-form-label-demo"><label class="wp-label" for="sg-dest">Destination</label><input id="sg-dest" class="wp-control" placeholder="Paris, Bali, anywhere..."></div></div>
+      </div>
+    </div>
+
+    <div class="sg-block"><h3 class="wp-h3">Weights</h3>
+      <div class="sg-card" style="display:grid;gap:var(--space-3)">
+        <p style="font-weight:var(--font-weight-light)">Light 300 <code>--font-weight-light</code></p>
+        <p style="font-weight:var(--font-weight-regular)">Regular 400 <code>--font-weight-regular</code></p>
+        <p style="font-weight:var(--font-weight-medium)">Medium 500 <code>--font-weight-medium</code></p>
+        <p style="font-weight:var(--font-weight-semibold)">Semibold 600 <code>--font-weight-semibold</code></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 3. SPACING, RADIUS, ELEVATION, MOTION -->
+<section id="foundations" class="wp-section">
+  <div class="wp-container">
+    <div class="wp-section-header">
+      <div>
+        <div class="wp-eyebrow">03</div>
+        <h2 class="wp-h2" style="margin-top: var(--space-3)">Spacing, radius, elevation, motion</h2>
+      </div>
+    </div>
+
+    <div class="sg-block"><h3 class="wp-h3">Spacing (4px base)</h3>
+      <div class="sg-card" id="space-scale"></div>
+      <div class="sg-table-wrap" style="margin-top:var(--space-4)"><table class="sg-table">
+        <thead><tr><th>Layout token</th><th>Value</th><th>Use</th></tr></thead>
+        <tbody>
+          <tr><td><code>--section-padding</code></td><td data-val="--section-padding"></td><td>Vertical padding of page sections (3rem below 768px)</td></tr>
+          <tr><td><code>--container-max</code></td><td data-val="--container-max"></td><td>Global content width via <code>.wp-container</code></td></tr>
+          <tr><td><code>--container-padding</code></td><td data-val="--container-padding"></td><td>Page gutters</td></tr>
+          <tr><td><code>--content-max</code></td><td data-val="--content-max"></td><td>Readable prose width</td></tr>
+          <tr><td><code>--card-min-width</code></td><td data-val="--card-min-width"></td><td>Minimum card width in responsive grids</td></tr>
+          <tr><td><code>--grid-gutter</code></td><td data-val="--grid-gutter"></td><td>Card and content grid gap</td></tr>
+          <tr><td><code>--control-height-sm / md / lg</code></td><td data-val="--control-height-sm"></td><td>Button and input heights (md and lg: <span data-val="--control-height-md"></span>, <span data-val="--control-height-lg"></span>)</td></tr>
+          <tr><td><code>--breakpoint-sm / md / lg / xl</code></td><td data-val="--breakpoint-sm"></td><td>640, 768, 1024, 1280px (<span data-val="--breakpoint-md"></span>, <span data-val="--breakpoint-lg"></span>, <span data-val="--breakpoint-xl"></span>)</td></tr>
+        </tbody></table></div>
+    </div>
+
+    <div class="sg-block"><h3 class="wp-h3">Radius</h3>
+      <div class="sg-grid">
+        <div class="sg-demo"><div class="sg-radius-box" style="border-radius:var(--radius-xs)">xs</div><code>--radius-xs</code><span class="wp-caption" data-val="--radius-xs"></span></div>
+        <div class="sg-demo"><div class="sg-radius-box" style="border-radius:var(--radius-sm)">sm</div><code>--radius-sm</code><span class="wp-caption">Controls, chips (<span data-val="--radius-sm"></span>)</span></div>
+        <div class="sg-demo"><div class="sg-radius-box" style="border-radius:var(--radius-md)">md</div><code>--radius-md</code><span class="wp-caption">Cards, panels, dialogs (<span data-val="--radius-md"></span>)</span></div>
+        <div class="sg-demo"><div class="sg-radius-box" style="border-radius:var(--radius-full)">full</div><code>--radius-full</code><span class="wp-caption">Avatars, map markers</span></div>
+      </div>
+    </div>
+
+    <div class="sg-block"><h3 class="wp-h3">Elevation</h3>
+      <p class="sg-intro" style="margin-bottom:var(--space-4)">Hairline borders and whitespace are the default. Shadows are for floating or hovered elements only.</p>
+      <div class="sg-elev-stage"><div class="sg-grid">
+        <div class="sg-demo"><div class="sg-elev-box" style="border:var(--border-hairline) solid var(--color-border)">none</div><code>--border-hairline</code><span class="wp-caption">Default structure</span></div>
+        <div class="sg-demo"><div class="sg-elev-box" style="box-shadow:var(--shadow-active)">active</div><code>--shadow-active</code><span class="wp-caption">Selected segment</span></div>
+        <div class="sg-demo"><div class="sg-elev-box" style="box-shadow:var(--shadow-soft)">soft</div><code>--shadow-soft</code><span class="wp-caption">Dropdowns, popovers, hover</span></div>
+        <div class="sg-demo"><div class="sg-elev-box" style="box-shadow:var(--shadow-floating)">floating</div><code>--shadow-floating</code><span class="wp-caption">Modal only</span></div>
+      </div></div>
+      <div class="sg-grid" style="margin-top:var(--space-6)">
+        <div class="sg-demo"><div class="wp-card" style="width:100%"><div class="wp-card-body"><b>Hover this card</b><p class="wp-meta">Border to accent, lift 3px, soft shadow.</p></div></div><code>.wp-card:hover</code></div>
+      </div>
+    </div>
+
+    <div class="sg-block"><h3 class="wp-h3">Motion (hover each to play)</h3>
+      <div class="sg-grid">
+        <div class="sg-motion" data-dur="fast"><b class="wp-body-sm">Fast</b><br><code>--duration-fast</code> <span class="wp-caption" data-val="--duration-fast"></span><div class="sg-track"><div class="sg-dot" style="transition-duration:var(--duration-fast)"></div></div></div>
+        <div class="sg-motion" data-dur="hover"><b class="wp-body-sm">Hover</b><br><code>--duration-hover</code> <span class="wp-caption" data-val="--duration-hover"></span><div class="sg-track"><div class="sg-dot"></div></div></div>
+        <div class="sg-motion" data-dur="tab"><b class="wp-body-sm">Tab / card</b><br><code>--duration-tab</code> <span class="wp-caption" data-val="--duration-tab"></span><div class="sg-track"><div class="sg-dot"></div></div></div>
+        <div class="sg-motion" data-dur="modal"><b class="wp-body-sm">Modal</b><br><code>--duration-modal</code> <span class="wp-caption" data-val="--duration-modal"></span><div class="sg-track"><div class="sg-dot"></div></div></div>
+        <div class="sg-motion" data-dur="image"><b class="wp-body-sm">Image zoom</b><br><code>--duration-image</code> <span class="wp-caption" data-val="--duration-image"></span><div class="sg-track"><div class="sg-dot"></div></div></div>
+      </div>
+      <div class="sg-grid" style="margin-top:var(--space-6)">
+        <div class="sg-motion" data-dur="modal" data-ease="standard"><b class="wp-body-sm">Standard ease</b><br><code>--ease-standard</code><div class="sg-track"><div class="sg-dot"></div></div></div>
+        <div class="sg-motion" data-dur="modal" data-ease="enter"><b class="wp-body-sm">Enter ease</b><br><code>--ease-enter</code><div class="sg-track"><div class="sg-dot"></div></div></div>
+      </div>
+      <div class="sg-block"><h3 class="wp-h3">Button hover and focus</h3>
+        <div style="display:flex;gap:var(--space-4);flex-wrap:wrap;align-items:center">
+          <button class="wp-button wp-button--primary">Hover me</button>
+          <button class="wp-button wp-button--secondary">Hover me</button>
+          <span class="wp-caption">Lifts 1px, color shifts over <code>--duration-hover</code>. Tab to see <code>--focus-ring</code>.</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 4-6 pending -->
+<section id="components" class="wp-section"><div class="wp-container">
+  <div class="wp-eyebrow">04</div><h2 class="wp-h2" style="margin-top:var(--space-3)">Components</h2>
+  <div class="sg-pending">Pending token sign-off.</div></div></section>
+<section id="planner" class="wp-section"><div class="wp-container">
+  <div class="wp-eyebrow">05</div><h2 class="wp-h2" style="margin-top:var(--space-3)">Trip planner</h2>
+  <div class="sg-pending">Pending token sign-off.</div></div></section>
+<section id="responsive" class="wp-section"><div class="wp-container">
+  <div class="wp-eyebrow">06</div><h2 class="wp-h2" style="margin-top:var(--space-3)">Responsive</h2>
+  <div class="sg-pending">Pending token sign-off.</div></div></section>
+
+</main>
+
+<script>
+(function () {
+  var root = document.documentElement;
+  var cs = getComputedStyle(root);
+  var probe = document.createElement('span');
+  probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none';
+  document.body.appendChild(probe);
+
+  function rgbOf(token) {
+    probe.style.color = 'var(--' + token + ')';
+    var m = getComputedStyle(probe).color.match(/[\d.]+/g).map(Number);
+    return { r: m[0], g: m[1], b: m[2], a: m.length > 3 ? m[3] : 1 };
+  }
+  function hex(c) {
+    var h = '#' + [c.r, c.g, c.b].map(function (v) { return Math.round(v).toString(16).padStart(2, '0'); }).join('');
+    return c.a < 1 ? h + ' @ ' + Math.round(c.a * 100) + '%' : h;
+  }
+  function lum(c) {
+    var f = [c.r, c.g, c.b].map(function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
+    return 0.2126 * f[0] + 0.7152 * f[1] + 0.0722 * f[2];
+  }
+  function ratio(a, b) { var x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); }
+
+  // Swatches
+  document.querySelectorAll('[data-swatches]').forEach(function (grid) {
+    grid.getAttribute('data-swatches').split(' ').forEach(function (t) {
+      var d = document.createElement('div');
+      d.className = 'sg-swatch';
+      d.innerHTML = '<div class="sg-chip" style="background:var(--' + t + ')"></div><div class="sg-swatch-meta"><b>--' + t + '</b><span class="sg-hex">' + hex(rgbOf(t)) + '</span></div>';
+      grid.appendChild(d);
+    });
+  });
+
+  // Contrast
+  var pairs = [
+    ['color-text-primary', 'color-background', 'Body copy, headings on page'],
+    ['color-text-primary', 'color-surface', 'Card and panel text, modal'],
+    ['color-text-primary', 'color-surface-muted', 'Dropdown hover, active segment label track'],
+    ['color-text-primary', 'color-accent-subtle', 'User chat bubble'],
+    ['color-text-secondary', 'color-background', 'Helper text, metadata on page'],
+    ['color-text-secondary', 'color-surface', 'Card metadata, inactive tabs'],
+    ['color-text-secondary', 'color-surface-muted', 'Inactive segments, image fallback, AI bubble'],
+    ['color-text-placeholder', 'color-background', 'Input placeholder, dashed utility button'],
+    ['color-text-placeholder', 'color-surface', 'Placeholder on white fields'],
+    ['color-accent', 'color-background', 'Eyebrow, ghost button, badge text'],
+    ['color-accent', 'color-surface', 'Suggested marker, price, links on cards'],
+    ['color-accent', 'color-accent-subtle', 'Active chip label'],
+    ['color-on-accent', 'color-accent', 'Primary button, avatar, numbered marker'],
+    ['color-on-accent', 'color-accent-hover', 'Primary button hover'],
+    ['color-on-accent', 'color-accent-pressed', 'Primary button pressed'],
+    ['color-on-accent', 'color-text-primary', 'Tooltip'],
+    ['color-error', 'color-background', 'Field error helper'],
+    ['color-error', 'color-surface', 'Error text, delete emphasis on cards'],
+    ['color-error', 'color-error-subtle', 'Error toast'],
+    ['color-success', 'color-success-subtle', 'Success toast'],
+    ['color-success', 'color-surface', 'Success text on cards'],
+    ['color-warning', 'color-warning-subtle', 'Warning toast'],
+    ['color-warning', 'color-surface', 'Warning text on cards'],
+    ['color-info', 'color-info-subtle', 'Info toast'],
+    ['color-info', 'color-surface', 'Info text on cards']
+  ];
+  var tbody = document.querySelector('#contrast-table tbody');
+  var fails = [], failsLarge = [];
+  pairs.forEach(function (p) {
+    var fg = rgbOf(p[0]), bg = rgbOf(p[1]), r = ratio(fg, bg);
+    var okText = r >= 4.5, okLarge = r >= 3;
+    if (!okText) fails.push(p);
+    if (!okLarge) failsLarge.push(p);
+    var tr = document.createElement('tr');
+    tr.innerHTML =
+      '<td><span class="sg-sample" style="color:var(--' + p[0] + ');background:var(--' + p[1] + ')">Aa</span></td>' +
+      '<td><code>--' + p[0] + '</code><span class="sg-hex">' + hex(fg) + '</span></td>' +
+      '<td><code>--' + p[1] + '</code><span class="sg-hex">' + hex(bg) + '</span></td>' +
+      '<td>' + p[2] + '</td>' +
+      '<td class="sg-ratio">' + r.toFixed(2) + ':1</td>' +
+      '<td><span class="' + (okText ? 'sg-pass' : 'sg-fail') + '">' + (okText ? '&#10003; Pass' : '&#10007; Fail') + '</span></td>' +
+      '<td><span class="' + (okLarge ? 'sg-pass' : 'sg-fail') + '">' + (okLarge ? '&#10003; Pass' : '&#10007; Fail') + '</span></td>';
+    tbody.appendChild(tr);
+  });
+  var sum = document.getElementById('contrast-summary');
+  sum.innerHTML = '<span class="sg-pass">&#10003; ' + (pairs.length - fails.length) + ' of ' + pairs.length + ' pass AA text</span>' +
+    (fails.length ? '<span class="sg-fail">&#10007; ' + fails.length + ' fail AA text</span>' : '');
+  if (fails.length) {
+    var note = document.getElementById('contrast-note');
+    note.hidden = false;
+    note.innerHTML = '<strong>Needs a token decision.</strong> ' + fails.length + ' pairs are below 4.5:1 for normal text: ' +
+      fails.map(function (p) { return '<code>' + p[0].replace('color-', '') + '</code> on <code>' + p[1].replace('color-', '') + '</code>'; }).join(', ') +
+      '. DESIGN.md says the accent was darkened so white text meets AA.';
+  }
+
+  // Spacing scale
+  var sp = document.getElementById('space-scale');
+  ['0','1','2','3','4','5','6','8','10','12','16','20'].forEach(function (n) {
+    var v = cs.getPropertyValue('--space-' + n).trim();
+    var px = n === '0' ? 0 : parseFloat(v) * 16;
+    var row = document.createElement('div');
+    row.className = 'sg-space-row';
+    row.innerHTML = '<code>--space-' + n + '</code><span class="wp-caption">' + v + ' / ' + px + 'px</span><div class="sg-space-bar" style="width:var(--space-' + n + ');min-width:1px"></div>';
+    sp.appendChild(row);
+  });
+
+  // Literal token values
+  document.querySelectorAll('[data-val]').forEach(function (el) { el.textContent = cs.getPropertyValue(el.getAttribute('data-val')).trim(); });
+
+  // Nav highlight
+  var links = [].slice.call(document.querySelectorAll('.sg-nav a'));
+  var io = new IntersectionObserver(function (es) {
+    es.forEach(function (e) {
+      if (e.isIntersecting) links.forEach(function (a) { a.setAttribute('aria-current', a.getAttribute('href') === '#' + e.target.id ? 'true' : 'false'); });
+    });
+  }, { rootMargin: '-30% 0px -60% 0px' });
+  document.querySelectorAll('main > section').forEach(function (s) { io.observe(s); });
+})();
+</script>
+</body>
+</html>
