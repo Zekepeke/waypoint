@@ -40,3 +40,24 @@ def list_user_trips(
 ) -> list[TripOut]:
     """List all trips that the caller owns or is a member of."""
     return trips_repo.list_user_trips(db, caller.uid)
+
+
+def delete_trip(
+    db: FirestoreClient,
+    caller: UserOut,
+    trip_id: str,
+) -> None:
+    """Delete a trip. Fails with 404 if not found, or 403 if user lacks access."""
+    trip = trips_repo.get_trip(db, trip_id)
+    if trip is None:
+        raise TripNotFound()
+
+    if caller.uid not in trip.trip_members:
+        raise TripAccessDenied()
+
+    member = trip.trip_members[caller.uid]
+    if member.role != "owner" and len(trip.trip_members) > 1:
+        raise TripAccessDenied()
+
+    trips_repo.delete_trip(db, trip_id)
+

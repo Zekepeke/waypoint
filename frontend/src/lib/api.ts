@@ -30,7 +30,12 @@ async function request<T>(path: string, init: RequestInit = {}, token?: string):
   if (token) headers.set("Authorization", `Bearer ${token}`);
 
   const res = await fetch(`${API_BASE_URL}${path}`, { ...init, headers });
-  if (res.ok) return (await res.json()) as T;
+  if (res.ok) {
+    if (res.status === 204 || res.headers.get("content-length") === "0") {
+      return undefined as T;
+    }
+    return (await res.json()) as T;
+  }
 
   let body: { error?: { code?: string; message?: string; field?: string | null } } = {};
   try {
@@ -139,4 +144,9 @@ export function listTrips(token?: string): Promise<TripResponse[]> {
 export function getTrip(id: string, token?: string): Promise<TripResponse> {
   return request<TripResponse>(`/trips/${encodeURIComponent(id)}`, { method: "GET" }, token);
 }
+
+export function deleteTrip(id: string, token?: string): Promise<void> {
+  return request<void>(`/trips/${encodeURIComponent(id)}`, { method: "DELETE" }, token);
+}
+
 

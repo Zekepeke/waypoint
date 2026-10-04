@@ -373,3 +373,101 @@ def test_get_private_trip_as_non_member_forbidden():
         assert res.status_code == 403
     finally:
         app.dependency_overrides.clear()
+
+
+def test_delete_trip_as_owner_success():
+    client = TestClient(app)
+    user = make_profile(uid="user-1")
+    app.dependency_overrides[dependencies.optional_profile] = lambda: user
+
+    mock_db = MagicMock()
+    mock_doc = MagicMock()
+    mock_doc.exists = True
+    mock_doc.to_dict.return_value = {
+        "id": "trip-del-1",
+        "name": "Trip to Delete",
+        "tripType": "destination",
+        "startDate": "2026-06-01",
+        "endDate": "2026-06-10",
+        "isRoundTrip": False,
+        "visibility": "private",
+        "destinationSummary": "Rome, Italy",
+        "preferences": {"budget": 1000},
+        "tripMembers": {
+            "user-1": {
+                "role": "owner",
+                "joinedAt": datetime.now(timezone.utc).isoformat(),
+                "sharingLocation": False,
+                "lastLatitude": None,
+                "lastLongitude": None,
+            }
+        },
+        "createdAt": datetime.now(timezone.utc),
+        "updatedAt": datetime.now(timezone.utc),
+    }
+    mock_db.collection.return_value.document.return_value.get.return_value = mock_doc
+    mock_batch = MagicMock()
+    mock_db.batch.return_value = mock_batch
+    app.dependency_overrides[get_db] = lambda: mock_db
+    try:
+        res = client.delete("/trips/trip-del-1")
+        assert res.status_code == 204
+        mock_batch.commit.assert_called_once()
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_delete_trip_as_non_member_forbidden():
+    client = TestClient(app)
+    user = make_profile(uid="intruder")
+    app.dependency_overrides[dependencies.optional_profile] = lambda: user
+
+    mock_db = MagicMock()
+    mock_doc = MagicMock()
+    mock_doc.exists = True
+    mock_doc.to_dict.return_value = {
+        "id": "trip-del-2",
+        "name": "Trip to Delete",
+        "tripType": "destination",
+        "startDate": "2026-06-01",
+        "endDate": "2026-06-10",
+        "isRoundTrip": False,
+        "visibility": "private",
+        "destinationSummary": "Rome, Italy",
+        "preferences": {"budget": 1000},
+        "tripMembers": {
+            "user-1": {
+                "role": "owner",
+                "joinedAt": datetime.now(timezone.utc).isoformat(),
+                "sharingLocation": False,
+                "lastLatitude": None,
+                "lastLongitude": None,
+            }
+        },
+        "createdAt": datetime.now(timezone.utc),
+        "updatedAt": datetime.now(timezone.utc),
+    }
+    mock_db.collection.return_value.document.return_value.get.return_value = mock_doc
+    app.dependency_overrides[get_db] = lambda: mock_db
+    try:
+        res = client.delete("/trips/trip-del-2")
+        assert res.status_code == 403
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_delete_trip_not_found():
+    client = TestClient(app)
+    user = make_profile(uid="user-1")
+    app.dependency_overrides[dependencies.optional_profile] = lambda: user
+
+    mock_db = MagicMock()
+    mock_doc = MagicMock()
+    mock_doc.exists = False
+    mock_db.collection.return_value.document.return_value.get.return_value = mock_doc
+    app.dependency_overrides[get_db] = lambda: mock_db
+    try:
+        res = client.delete("/trips/non-existent")
+        assert res.status_code == 404
+    finally:
+        app.dependency_overrides.clear()

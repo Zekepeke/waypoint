@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path
+from fastapi import APIRouter, Depends, Path, Response, status
 from google.cloud.firestore import Client as FirestoreClient
 
 from app.dependencies import optional_profile
@@ -64,3 +64,25 @@ def get_trip(
 ) -> TripOut:
     """Fetch details of a specific trip."""
     return trips_service.get_trip(db, caller, trip_id)
+
+
+@router.delete(
+    "/{trip_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+    responses={
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+def delete_trip(
+    trip_id: Annotated[str, Path()],
+    caller: UserOut = Depends(optional_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> Response:
+    """Delete a trip by ID."""
+    trips_service.delete_trip(db, caller, trip_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+

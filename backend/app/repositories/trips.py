@@ -120,3 +120,13 @@ def list_user_trips(db: FirestoreClient, user_uid: str) -> list[TripOut]:
         pass
 
     return trips
+
+
+def delete_trip(db: FirestoreClient, trip_id: str) -> None:
+    trip_ref = db.collection(TRIPS).document(trip_id)
+    members_ref = trip_ref.collection(MEMBERS)
+    batch = db.batch()
+    for m in members_ref.stream():
+        batch.delete(m.reference)
+    batch.delete(trip_ref)
+    batch.commit()

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { onAuthStateChanged } from "firebase/auth";
 
-import { listTrips, type TripResponse } from "@/lib/api";
+import { deleteTrip, listTrips, type TripResponse } from "@/lib/api";
 import { auth } from "@/lib/firebase";
 
 interface FeaturedTrip {
@@ -143,6 +143,50 @@ export default function TripsPage() {
   const [trips, setTrips] = useState<SavedTrip[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [activeTab, setActiveTab] = useState<"featured" | "my_trips">("featured");
+  const [tripToDelete, setTripToDelete] = useState<{ id: string; name: string } | null>(null);
+  const [isDeleting, setIsDeleting] = useState<boolean>(false);
+  const [deleteNotification, setDeleteNotification] = useState<string | null>(null);
+
+  async function handleConfirmDelete() {
+    if (!tripToDelete) return;
+    setIsDeleting(true);
+    const targetId = tripToDelete.id;
+    const targetName = tripToDelete.name;
+
+    try {
+      let token: string | undefined = undefined;
+      try {
+        if (auth.currentUser) {
+          token = await auth.currentUser.getIdToken();
+        }
+      } catch {
+        // guest or offline
+      }
+
+      await deleteTrip(targetId, token);
+    } catch (err) {
+      console.warn("Backend delete encountered an issue, proceeding with local removal:", err);
+    } finally {
+      setTrips((prev) => prev.filter((t) => t.id !== targetId));
+
+      if (typeof window !== "undefined") {
+        try {
+          const stored = JSON.parse(localStorage.getItem("waypoint_trips") || "[]");
+          const filtered = stored.filter((t: SavedTrip) => t.id !== targetId);
+          localStorage.setItem("waypoint_trips", JSON.stringify(filtered));
+        } catch {
+          // ignore parsing error
+        }
+      }
+
+      setIsDeleting(false);
+      setTripToDelete(null);
+      setDeleteNotification(`"${targetName}" was removed.`);
+      setTimeout(() => {
+        setDeleteNotification(null);
+      }, 3500);
+    }
+  }
 
   useEffect(() => {
     // 1. Initial hydration from localStorage for fast load
@@ -403,6 +447,26 @@ export default function TripsPage() {
                             {tag}
                           </span>
                         </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setTripToDelete({ id: trip.id, name: trip.name });
+                          }}
+                          aria-label={`Delete ${trip.name}`}
+                          title="Delete trip"
+                          className="absolute top-3.5 right-3.5 w-8 h-8 rounded-full bg-white/90 hover:bg-red-50 hover:text-red-600 text-stone-400 backdrop-blur-xs border border-stone-200/80 flex items-center justify-center transition-all shadow-2xs opacity-80 group-hover:opacity-100"
+                        >
+                          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              strokeWidth={1.8}
+                              d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
+                            />
+                          </svg>
+                        </button>
                       </div>
 
                       {/* Card Body */}
@@ -432,14 +496,30 @@ export default function TripsPage() {
                             : "Personalized itinerary with curated daily activities, pacing, and accommodations."}
                         </p>
 
-                        {/* Action Button */}
-                        <div className="mt-auto pt-6">
+                        {/* Action Buttons */}
+                        <div className="mt-auto pt-6 flex items-center gap-2">
                           <Link
                             href={`/plan?id=${trip.id}`}
-                            className="block w-full py-2.5 px-4 rounded-xl border border-stone-200 bg-white hover:bg-stone-50 text-xs sm:text-sm font-medium text-stone-700 transition-colors shadow-2xs text-center"
+                            className="flex-1 py-2.5 px-4 rounded-xl border border-stone-200 bg-white hover:bg-stone-50 text-xs sm:text-sm font-medium text-stone-700 transition-colors shadow-2xs text-center"
                           >
                             View itinerary
                           </Link>
+                          <button
+                            type="button"
+                            onClick={() => setTripToDelete({ id: trip.id, name: trip.name })}
+                            title="Delete trip"
+                            aria-label={`Delete ${trip.name}`}
+                            className="py-2.5 px-3 rounded-xl border border-stone-200 bg-white hover:bg-red-50 hover:border-red-200 hover:text-red-600 text-stone-400 transition-colors shadow-2xs shrink-0 flex items-center justify-center"
+                          >
+                            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                              <path
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                strokeWidth={1.8}
+                                d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
+                              />
+                            </svg>
+                          </button>
                         </div>
                       </div>
                     </div>
@@ -450,6 +530,57 @@ export default function TripsPage() {
           </div>
         )}
       </main>
+
+      {/* Toast Notification */}
+      {deleteNotification && (
+        <div className="fixed bottom-6 right-6 z-50 bg-stone-900 text-white text-xs sm:text-sm px-4 py-3 rounded-xl shadow-lg border border-stone-800 flex items-center gap-2.5 animate-in fade-in slide-in-from-bottom-2">
+          <span>🗑️</span>
+          <span>{deleteNotification}</span>
+        </div>
+      )}
+
+      {/* Confirmation Modal */}
+      {tripToDelete && (
+        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in">
+          <div className="bg-white rounded-2xl border border-stone-200 p-6 sm:p-7 max-w-md w-full shadow-xl animate-in zoom-in-95">
+            <div className="w-10 h-10 rounded-full bg-red-50 text-red-600 flex items-center justify-center mb-4">
+              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={2}
+                  d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
+                />
+              </svg>
+            </div>
+            <h3 className="font-serif text-xl font-normal text-stone-900 tracking-tight">
+              Delete trip?
+            </h3>
+            <p className="text-xs sm:text-sm text-stone-500 mt-2 leading-relaxed">
+              Are you sure you want to delete <span className="font-medium text-stone-800">“{tripToDelete.name}”</span>? This action will remove the itinerary from your saved trips.
+            </p>
+
+            <div className="mt-6 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setTripToDelete(null)}
+                disabled={isDeleting}
+                className="px-4 py-2 rounded-xl border border-stone-200 bg-white hover:bg-stone-50 text-xs sm:text-sm font-medium text-stone-700 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                disabled={isDeleting}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs sm:text-sm font-medium transition-colors shadow-xs flex items-center gap-1.5"
+              >
+                {isDeleting ? "Deleting..." : "Delete Trip"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
