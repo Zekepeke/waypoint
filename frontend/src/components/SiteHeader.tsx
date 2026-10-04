@@ -13,8 +13,8 @@ export default function SiteHeader() {
           <a className="site-nav-link" href="#groups">Group trips</a>
         </nav>
         <div className="site-nav-actions">
-          <Link className="wp-button wp-button--ghost" href={routes.login}>Log in</Link>
-          <Link className="wp-button wp-button--primary wp-button--sm" href={routes.createAccount}>Create account</Link>
+          <Link className="wp-button wp-button--ghost" href={routes.login} scroll={false}>Log in</Link>
+          <Link className="wp-button wp-button--primary wp-button--sm" href={routes.createAccount} scroll={false}>Create account</Link>
         </div>
       </div>
     </header>

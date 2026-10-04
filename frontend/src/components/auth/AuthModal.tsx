@@ -1,0 +1,63 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+
+import LoginForm from "@/components/auth/LoginForm";
+import RegisterForm from "@/components/auth/RegisterForm";
+import { routes } from "@/lib/routes";
+
+export type AuthMode = "login" | "register";
+
+const PATHS: Record<AuthMode, string> = { login: routes.login, register: routes.createAccount };
+
+export default function AuthModal({ initialMode }: { initialMode: AuthMode }) {
+  const router = useRouter();
+  const [mode, setMode] = useState<AuthMode>(initialMode);
+
+  function close() {
+    router.push(routes.landing, { scroll: false });
+  }
+
+  function switchTo(next: AuthMode) {
+    setMode(next);
+    // Keep the URL shareable without remounting the page behind the modal.
+    window.history.replaceState(null, "", PATHS[next]);
+  }
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") router.push(routes.landing, { scroll: false });
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [router]);
+
+  return (
+    <div
+      className="wp-modal-overlay"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) close();
+      }}
+    >
+      <div className="wp-modal" role="dialog" aria-modal="true" aria-label={mode === "login" ? "Log in" : "Create account"}>
+        <button type="button" className="wp-icon-button wp-modal-close" onClick={close} aria-label="Close">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+            <path d="M6 6l12 12M18 6L6 18" />
+          </svg>
+        </button>
+        <div className="wp-modal-body auth-body">
+          <div className="wp-tabs auth-tabs" role="tablist">
+            <button type="button" role="tab" className="wp-tab" aria-selected={mode === "login"} onClick={() => switchTo("login")}>
+              Log in
+            </button>
+            <button type="button" role="tab" className="wp-tab" aria-selected={mode === "register"} onClick={() => switchTo("register")}>
+              Create account
+            </button>
+          </div>
+          {mode === "login" ? <LoginForm key="login" /> : <RegisterForm key="register" />}
+        </div>
+      </div>
+    </div>
+  );
+}

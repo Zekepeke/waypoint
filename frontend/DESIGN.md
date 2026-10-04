@@ -212,6 +212,8 @@ State is driven by ARIA attributes, not extra classes.
 ### Overlays
 
 - `.wp-modal-overlay` is the fixed scrim (z-index 100) and `.wp-modal` is the dialog (max width 26.25rem) with `.wp-modal-body` (2rem padding).
+- `.wp-modal-close` positions a `.wp-icon-button` in the modal's top right corner.
+- `.wp-alert` is an inline error banner, and `.wp-alert--info` is the neutral variant.
 - `.wp-toast`, `.wp-tooltip`, and `.wp-dropdown` share a bordered, soft-shadow base.
   `.wp-dropdown-item` is a row inside a dropdown.
   `.wp-tooltip` is ink on white.
@@ -234,8 +236,9 @@ State is driven by ARIA attributes, not extra classes.
 
 ## Current adoption status
 
-The landing page (`src/app/page.tsx`, with `src/app/landing.css` for layout only) and the shared `SiteHeader` and `SiteFooter` components use `.wp-*` classes and tokens.
-Page-specific layout classes are prefixed `lp-`.
+The landing page (`LandingPage`, rendered by `src/app/page.tsx`, with `src/app/landing.css` for layout only) and the shared `SiteHeader` and `SiteFooter` components use `.wp-*` classes and tokens.
+Login and create account are one tabbed modal (`AuthModal`) over the landing page, served at `/login` and `/register`.
+Page-specific layout classes are prefixed `lp-` and `auth-`.
 Trip card artwork is a gradient placeholder until real photos exist.
 No other page uses `.wp-*` classes yet.
 `trips/page.tsx` and `trips/create/page.tsx` use Tailwind stone and red utilities plus hard-coded gold hex values (`#C6923B`, `#B3802F`, `#A27228`, `#FAF8F5`, `#FDF9F2`, `#EAE6DF`).

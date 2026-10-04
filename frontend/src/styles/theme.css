@@ -240,6 +240,9 @@
 
 .wp-modal-overlay { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: var(--space-4); background: var(--color-overlay); backdrop-filter: blur(4px); }
 .wp-modal { position: relative; width: min(100%, 26.25rem); max-height: calc(100vh - var(--space-8)); overflow: auto; border-radius: var(--radius-md); background: var(--color-surface); box-shadow: var(--shadow-floating); animation: waypoint-modal-in var(--duration-modal) var(--ease-enter); }
+.wp-modal-close { position: absolute; top: var(--space-4); right: var(--space-4); border-radius: var(--radius-full); background: var(--color-surface-muted); }
+.wp-alert { padding: var(--space-3); border: var(--border-hairline) solid var(--color-error); border-radius: var(--radius-sm); background: var(--color-error-subtle); color: var(--color-error); font-size: var(--font-size-body-sm); }
+.wp-alert--info { border-color: var(--color-info); background: var(--color-info-subtle); color: var(--color-text-primary); }
 .wp-modal-body { padding: var(--space-8); }
 .wp-icon-button { display: inline-grid; place-items: center; width: var(--control-height-sm); height: var(--control-height-sm); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-secondary); cursor: pointer; }
 .wp-icon-button:hover { color: var(--color-text-primary); background: var(--color-surface-muted); }

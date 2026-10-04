@@ -9,8 +9,8 @@ export default function ClosingCta() {
           Close the tabs. <span className="wp-emphasis">Open the road.</span>
         </h2>
         <div className="lp-cta-actions">
-          <Link className="wp-button wp-button--primary wp-button--lg" href={routes.createAccount}>Create account</Link>
-          <Link className="wp-button wp-button--secondary wp-button--lg" href={routes.login}>Log in</Link>
+          <Link className="wp-button wp-button--primary wp-button--lg" href={routes.createAccount} scroll={false}>Create account</Link>
+          <Link className="wp-button wp-button--secondary wp-button--lg" href={routes.login} scroll={false}>Log in</Link>
         </div>
       </div>
     </section>

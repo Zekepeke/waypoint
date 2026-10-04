@@ -80,3 +80,12 @@ html { scroll-behavior: smooth; }
   .lp-filters { justify-content: flex-start; max-width: none; }
   .lp-cta { padding-block: var(--space-12); }
 }
+
+/* Auth modal */
+.auth-body { padding: var(--space-6) var(--space-8) var(--space-8); }
+.auth-tabs .wp-tab { flex: none; padding-inline: 0; margin-right: var(--space-5); font-size: var(--font-size-body); }
+.auth-form { display: grid; gap: var(--space-4); margin-top: var(--space-5); }
+.auth-lede { color: var(--color-text-secondary); }
+.auth-submit { width: 100%; margin-top: var(--space-2); }
+.auth-link { padding: 0; border: 0; background: none; color: var(--color-accent); font: inherit; text-decoration: underline; cursor: pointer; }
+.auth-tabs { padding-right: var(--space-10); }
