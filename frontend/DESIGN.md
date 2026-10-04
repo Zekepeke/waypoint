@@ -113,7 +113,7 @@ Two families:
 | `--font-size-label` | `0.7rem` | `.wp-label`, `.wp-eyebrow`, `.wp-badge` |
 
 Headings `.wp-h1` to `.wp-h4` and `.wp-display` use weight 300 (light), except `.wp-h4` at 400.
-Other classes: `.wp-eyebrow` (gold uppercase label with a leading hairline), `.wp-label` (ink uppercase label), `.wp-emphasis` (gold italic Fraunces for a highlighted word inside a heading).
+Other classes: `.wp-eyebrow` (gold uppercase label, no leading rule), `.wp-label` (ink uppercase label), `.wp-emphasis` (gold italic Fraunces for a highlighted word inside a heading).
 
 ### Other typography tokens
 
@@ -184,10 +184,21 @@ State is driven by ARIA attributes, not extra classes.
 - `.wp-chip` is a filter or choice chip.
   Selected state is `aria-pressed="true"`.
 
+### Dropdown and search
+
+- `.wp-select` wraps a `.wp-control.wp-select-trigger` button and a `.wp-dropdown.wp-select-menu` listbox of `.wp-dropdown-item.wp-select-option` rows.
+  Selected row uses `aria-selected="true"`, and an optional `.wp-meta` shows a hint on the right.
+  Use the shared `Dropdown` component in `src/components/Dropdown.tsx` rather than a native `select`.
+- `.wp-search` is the pill search bar.
+  Each `.wp-search-segment` holds a `.wp-search-trigger` with a `.wp-search-label` over its value.
+  End the bar with a `.wp-search-submit` button.
+  It stacks vertically below 48rem.
+
 ### Cards and content
 
 - `.wp-card` is a bordered card that lifts and gains `--shadow-soft` on hover.
   Use `.wp-card-image` (12.5rem tall, image zooms on hover) and `.wp-card-body` (1.25rem padding) inside.
+- `.wp-card-chip` with `--start` or `--end` is a dark translucent pill pinned to the bottom of `.wp-card-image` (rating, duration).
 - `.wp-badge` is an uppercase tag.
   Inside `.wp-card` it is pinned to the image's top left.
 - `.wp-avatar` is a 1.75rem circle that works as an image or an initials fallback.
@@ -223,7 +234,10 @@ State is driven by ARIA attributes, not extra classes.
 
 ## Current adoption status
 
-No page uses `.wp-*` classes yet.
+The landing page (`src/app/page.tsx`, with `src/app/landing.css` for layout only) and the shared `SiteHeader` and `SiteFooter` components use `.wp-*` classes and tokens.
+Page-specific layout classes are prefixed `lp-`.
+Trip card artwork is a gradient placeholder until real photos exist.
+No other page uses `.wp-*` classes yet.
 `trips/page.tsx` and `trips/create/page.tsx` use Tailwind stone and red utilities plus hard-coded gold hex values (`#C6923B`, `#B3802F`, `#A27228`, `#FAF8F5`, `#FDF9F2`, `#EAE6DF`).
 `trip-planning/page.tsx` and `components/TripMap.tsx` use the legacy utilities (`bg-surface`, `text-muted`, `text-ink`, `text-amber`, `font-display`), which now resolve to the warm palette and Fraunces/Outfit.
 Those hard-coded colors do not match the tokens (for example `#C6923B` is lighter than `--color-accent` `#a66f18`), so migrating a page means replacing them, not keeping both.

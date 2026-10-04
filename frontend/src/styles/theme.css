@@ -158,8 +158,7 @@
 .wp-caption { font-size: var(--font-size-caption); line-height: var(--line-height-body); }
 .wp-emphasis { color: var(--color-accent); font-family: var(--font-display); font-style: italic; }
 
-.wp-eyebrow { display: flex; align-items: center; gap: var(--space-3); color: var(--color-accent); font-size: var(--font-size-label); font-weight: var(--font-weight-medium); letter-spacing: var(--letter-spacing-eyebrow); text-transform: uppercase; }
-.wp-eyebrow::before { content: ''; width: 1.75rem; height: var(--border-hairline); background: var(--color-accent); }
+.wp-eyebrow { display: block; color: var(--color-accent); font-size: var(--font-size-label); font-weight: var(--font-weight-medium); letter-spacing: var(--letter-spacing-eyebrow); text-transform: uppercase; }
 .wp-label { color: var(--color-text-primary); font-size: var(--font-size-label); font-weight: var(--font-weight-medium); letter-spacing: var(--letter-spacing-label); text-transform: uppercase; }
 
 .wp-button { min-height: var(--control-height-md); display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); border: var(--border-hairline) solid transparent; border-radius: var(--radius-sm); padding-inline: var(--space-4); font: var(--font-weight-semibold) var(--font-size-body-sm)/1 var(--font-body); cursor: pointer; transition: color var(--duration-hover), background var(--duration-hover), border-color var(--duration-hover), transform var(--duration-fast); }
@@ -199,6 +198,32 @@
 .wp-chip { padding: var(--space-2) var(--space-3); border: var(--border-hairline) solid var(--color-border); border-radius: var(--radius-xs); background: transparent; color: var(--color-text-secondary); font: var(--font-weight-medium) var(--font-size-body-sm)/1 var(--font-body); cursor: pointer; transition: all var(--duration-hover); }
 .wp-chip:hover { border-color: var(--color-accent); color: var(--color-text-primary); }
 .wp-chip[aria-pressed='true'] { border-color: var(--color-accent); background: var(--color-accent-subtle); color: var(--color-accent); }
+
+.wp-select { position: relative; }
+.wp-select-trigger { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); text-align: left; cursor: pointer; }
+.wp-select-trigger:hover, .wp-select-trigger[aria-expanded='true'] { border-color: var(--color-accent); }
+.wp-select-trigger[aria-expanded='true'] { box-shadow: var(--focus-ring); }
+.wp-select-value { display: inline-flex; align-items: baseline; gap: var(--space-2); min-width: 0; }
+.wp-select-chevron { flex: none; color: var(--color-text-secondary); transition: transform var(--duration-hover) var(--ease-standard); }
+.wp-select-trigger[aria-expanded='true'] .wp-select-chevron { transform: rotate(180deg); color: var(--color-accent); }
+.wp-select-menu { position: absolute; z-index: 20; top: calc(100% + var(--space-2)); left: 0; width: max(100%, 14rem); box-shadow: var(--shadow-floating); animation: waypoint-modal-in var(--duration-hover) var(--ease-enter); }
+.wp-select-option { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); font-size: var(--font-size-body-sm); }
+.wp-select-option[aria-selected='true'] { background: var(--color-accent-subtle); color: var(--color-accent); font-weight: var(--font-weight-medium); }
+.wp-select-option[aria-selected='true'] .wp-meta { color: var(--color-accent); }
+.wp-select-option:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.wp-search { display: flex; align-items: stretch; gap: var(--space-2); padding: var(--space-2); border: var(--border-hairline) solid var(--color-border); border-radius: var(--radius-full); background: var(--color-surface); box-shadow: var(--shadow-soft); text-align: left; }
+.wp-search-segment { flex: 1; min-width: 0; }
+.wp-search-segment + .wp-search-segment { border-left: var(--border-hairline) solid var(--color-border); }
+.wp-search-trigger { width: 100%; height: 100%; display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) var(--space-5); border: 0; border-radius: var(--radius-full); background: transparent; color: var(--color-text-primary); font: var(--font-weight-regular) var(--font-size-body)/1.3 var(--font-body); cursor: pointer; transition: background var(--duration-hover); }
+.wp-search-trigger:hover, .wp-search-trigger[aria-expanded='true'] { background: var(--color-background); }
+.wp-search-trigger:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.wp-search-text { display: grid; gap: var(--space-1); min-width: 0; }
+.wp-search-label { color: var(--color-text-secondary); }
+.wp-search .wp-select-menu { left: var(--space-2); }
+.wp-search-submit { flex: none; padding-inline: var(--space-8); border-radius: var(--radius-full); }
+.wp-card-chip { position: absolute; bottom: var(--space-3); padding: var(--space-1) var(--space-2); border-radius: var(--radius-full); background: var(--color-overlay); color: var(--color-on-accent); font-size: var(--font-size-caption); font-weight: var(--font-weight-medium); backdrop-filter: blur(4px); }
+.wp-card-chip--start { left: var(--space-3); }
+.wp-card-chip--end { right: var(--space-3); }
 
 .wp-card { overflow: hidden; border: var(--border-hairline) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); transition: border-color var(--duration-tab), transform var(--duration-tab), box-shadow var(--duration-tab); }
 .wp-card:hover { border-color: var(--color-accent); transform: translateY(-3px); box-shadow: var(--shadow-soft); }
@@ -245,5 +270,10 @@
 
 @media (max-width: 47.99rem) {
   :root { --section-padding: 3rem; --container-padding: 1rem; --grid-gutter: 1rem; }
+  .wp-search { flex-direction: column; border-radius: var(--radius-md); }
+  .wp-search-segment + .wp-search-segment { border-left: 0; border-top: var(--border-hairline) solid var(--color-border); }
+  .wp-search-trigger { border-radius: var(--radius-sm); }
+  .wp-search .wp-select-menu { left: 0; right: 0; width: auto; }
+  .wp-search-submit { padding-block: var(--space-3); border-radius: var(--radius-sm); }
   .wp-section-header { align-items: start; flex-direction: column; }
 }

@@ -1,0 +1,22 @@
+import Link from "next/link";
+import Logo from "@/components/Logo";
+import { routes } from "@/lib/routes";
+
+export default function SiteHeader() {
+  return (
+    <header className="wp-navbar">
+      <div className="wp-container wp-navbar-inner">
+        <Logo />
+        <nav className="site-nav" aria-label="Primary">
+          <a className="site-nav-link" href="#trips">Browse trips</a>
+          <a className="site-nav-link" href="#how">How it works</a>
+          <a className="site-nav-link" href="#groups">Group trips</a>
+        </nav>
+        <div className="site-nav-actions">
+          <Link className="wp-button wp-button--ghost" href={routes.login}>Log in</Link>
+          <Link className="wp-button wp-button--primary wp-button--sm" href={routes.createAccount}>Create account</Link>
+        </div>
+      </div>
+    </header>
+  );
+}
