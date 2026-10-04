@@ -62,6 +62,15 @@ class PlacesUnavailable(DomainError): ...
 class RecommendationsNotGenerated(DomainError): ...
 
 
+# ---- trips ----
+
+
+class TripNotFound(DomainError): ...
+
+
+class TripAccessDenied(DomainError): ...
+
+
 # (HTTP status, code, message, field)
 _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     MissingToken: (401, "MISSING_TOKEN", "Authentication is required.", None),
@@ -75,6 +84,8 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     TripTooShort: (422, "TRIP_TOO_SHORT", "This trip is too short to cover the driving between its stops. Add days or remove a stop.", None),
     PlacesUnavailable: (503, "PLACES_UNAVAILABLE", "We couldn't reach the places service. Please try again.", None),
     RecommendationsNotGenerated: (404, "NOT_GENERATED", "This trip has no recommendations yet. Generate a plan first.", None),
+    TripNotFound: (404, "TRIP_NOT_FOUND", "The requested trip was not found.", None),
+    TripAccessDenied: (403, "TRIP_ACCESS_DENIED", "You do not have access to this trip.", None),
 }
 
 # Transient Firestore failures are our fault, not the caller's.
@@ -98,14 +109,25 @@ def _domain_error_handler(_: Request, exc: Exception) -> JSONResponse:
 
 def _validation_error_handler(_: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, RequestValidationError)
-    for err in exc.errors():
-        if "username" in err["loc"]:
-            return _respond(
-                422,
-                "INVALID_USERNAME",
-                "Usernames are 3-20 characters: lowercase letters, numbers, and underscores, starting with a letter or number.",
-                "username",
-            )
+    errors = exc.errors()
+    if errors:
+        for err in errors:
+            loc = err.get("loc", ())
+            if "username" in loc:
+                return _respond(
+                    422,
+                    "INVALID_USERNAME",
+                    "Usernames are 3-20 characters: lowercase letters, numbers, and underscores, starting with a letter or number.",
+                    "username",
+                )
+        first = errors[0]
+        msg = str(first.get("msg", "The request is invalid."))
+        if msg.startswith("Value error, "):
+            msg = msg[len("Value error, "):]
+        loc_parts = [str(x) for x in first.get("loc", ()) if x not in ("body", "__root__")]
+        field = ".".join(loc_parts) if loc_parts else None
+        return _respond(422, "VALIDATION_ERROR", msg, field)
+
     return _respond(422, "VALIDATION_ERROR", "The request is invalid.")
 
 

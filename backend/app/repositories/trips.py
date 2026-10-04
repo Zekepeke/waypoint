@@ -1,0 +1,132 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Optional
+
+from google.cloud.firestore import Client as FirestoreClient
+
+from app.schemas.trips import TripCreate, TripOut
+from app.schemas.users import UserOut
+
+TRIPS = "trips"
+MEMBERS = "members"
+
+
+def _build_destination_summary(payload: TripCreate) -> str:
+    if payload.trip_type == "destination":
+        return payload.primary_destination or "Destination Trip"
+    return f"{payload.starting_city} → {payload.ending_city}"
+
+
+def create_trip(
+    db: FirestoreClient,
+    *,
+    caller: UserOut,
+    payload: TripCreate,
+) -> TripOut:
+    now = datetime.now(timezone.utc)
+    trip_ref = db.collection(TRIPS).document()
+    trip_id = trip_ref.id
+
+    destination_summary = _build_destination_summary(payload)
+
+    trip_data: dict[str, Any] = {
+        "id": trip_id,
+        "name": payload.name,
+        "tripType": payload.trip_type,
+        "startDate": payload.start_date.isoformat(),
+        "endDate": payload.end_date.isoformat(),
+        "isRoundTrip": payload.is_round_trip,
+        "visibility": payload.visibility,
+        "tripMembers": {
+            caller.uid: {
+                "role": "owner",
+                "joinedAt": now,
+                "sharingLocation": False,
+                "lastLatitude": None,
+                "lastLongitude": None,
+            }
+        },
+        "destinationSummary": destination_summary,
+        "primaryDestination": payload.primary_destination,
+        "additionalStops": payload.additional_stops,
+        "startingCity": payload.starting_city,
+        "endingCity": payload.ending_city,
+        "stopsAlongWay": payload.stops_along_way,
+        "preferences": payload.preferences.model_dump(by_alias=True, exclude_none=True),
+        "createdAt": now,
+        "updatedAt": now,
+        "shareLink": None,
+        "packingList": [],
+    }
+
+    member_data: dict[str, Any] = {
+        "userId": caller.uid,
+        "username": caller.username,
+        "role": "owner",
+        "joinedAt": now,
+        "sharingLocation": False,
+        "lastLatitude": None,
+        "lastLongitude": None,
+    }
+
+    # Batch write trip and initial owner membership
+    batch = db.batch()
+    batch.set(trip_ref, trip_data)
+    batch.set(trip_ref.collection(MEMBERS).document(caller.uid), member_data)
+    batch.commit()
+
+    return TripOut.model_validate(trip_data)
+
+
+def get_trip(db: FirestoreClient, trip_id: str) -> Optional[TripOut]:
+    snap = db.collection(TRIPS).document(trip_id).get()
+    if not snap.exists:
+        return None
+    data = snap.to_dict() or {}
+    return TripOut.model_validate({**data, "id": trip_id})
+
+
+def list_user_trips(db: FirestoreClient, user_uid: str) -> list[TripOut]:
+    trips: list[TripOut] = []
+    seen_ids: set[str] = set()
+
+    try:
+        query = db.collection(TRIPS).where(f"tripMembers.{user_uid}.role", ">=", "")
+        for snap in query.stream():
+            data = snap.to_dict() or {}
+            seen_ids.add(snap.id)
+            trips.append(TripOut.model_validate({**data, "id": snap.id}))
+    except Exception:
+        pass
+
+    try:
+        query_legacy = db.collection(TRIPS).where("memberUids", "array_contains", user_uid)
+        for snap in query_legacy.stream():
+            if snap.id not in seen_ids:
+                data = snap.to_dict() or {}
+                if "tripMembers" not in data:
+                    data["tripMembers"] = {
+                        user_uid: {
+                            "role": "owner",
+                            "joinedAt": data.get("createdAt", datetime.now(timezone.utc)),
+                            "sharingLocation": False,
+                            "lastLatitude": None,
+                            "lastLongitude": None,
+                        }
+                    }
+                trips.append(TripOut.model_validate({**data, "id": snap.id}))
+    except Exception:
+        pass
+
+    return trips
+
+
+def delete_trip(db: FirestoreClient, trip_id: str) -> None:
+    trip_ref = db.collection(TRIPS).document(trip_id)
+    members_ref = trip_ref.collection(MEMBERS)
+    batch = db.batch()
+    for m in members_ref.stream():
+        batch.delete(m.reference)
+    batch.delete(trip_ref)
+    batch.commit()
