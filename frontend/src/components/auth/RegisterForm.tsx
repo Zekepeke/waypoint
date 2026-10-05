@@ -1,12 +1,11 @@
 "use client";
 
 import { FirebaseError } from "firebase/app";
-import { createUserWithEmailAndPassword, signOut, type User } from "firebase/auth";
 import { useRouter } from "next/navigation";
 import { useRef, useState, type FormEvent } from "react";
 
 import { ApiError, createProfile, isUsernameAvailable } from "@/lib/api";
-import { auth } from "@/lib/firebase";
+import { useAuth } from "@/context/AuthContext";
 import { routes } from "@/lib/routes";
 import { normalizeUsername, USERNAME_HELP, USERNAME_PATTERN } from "@/lib/username";
 
@@ -18,6 +17,7 @@ const GENERIC_ERROR = "We couldn't create your account. Please try again.";
 
 export default function RegisterForm() {
   const router = useRouter();
+  const { createAccount, discardAccount, refreshProfile } = useAuth();
   const [email, setEmail] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -26,7 +26,7 @@ export default function RegisterForm() {
   const [busy, setBusy] = useState(false);
   // Set once the Firebase Auth user exists but the profile is not saved yet
   // (e.g. the username was taken). A retry must reuse this user, not create another.
-  const pendingUser = useRef<User | null>(null);
+  const hasPendingUser = useRef(false);
   const [awaitingUsername, setAwaitingUsername] = useState(false);
 
   function validate(): Errors {
@@ -45,16 +45,10 @@ export default function RegisterForm() {
   }
 
   async function discardPendingUser() {
-    const user = pendingUser.current;
-    pendingUser.current = null;
+    const pending = hasPendingUser.current;
+    hasPendingUser.current = false;
     setAwaitingUsername(false);
-    if (!user) return;
-    try {
-      await user.delete();
-    } catch {
-      // Best effort. An Auth user without a profile is inert and can finish signup at next login.
-      await signOut(auth).catch(() => undefined);
-    }
+    if (pending) await discardAccount();
   }
 
   async function onSubmit(event: FormEvent) {
@@ -66,21 +60,20 @@ export default function RegisterForm() {
     setBusy(true);
     const name = normalizeUsername(username);
     try {
-      let user = pendingUser.current;
-      if (!user) {
+      if (!hasPendingUser.current) {
         // Advisory pre-check so a taken name never creates an Auth user.
         if (!(await isUsernameAvailable(name))) {
           setErrors({ username: "That username is taken. Choose a different username." });
           return;
         }
-        const credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
-        user = credential.user;
-        pendingUser.current = user;
+        await createAccount(email.trim(), password);
+        hasPendingUser.current = true;
         setAwaitingUsername(false);
       }
 
-      await createProfile(name, await user.getIdToken());
-      pendingUser.current = null;
+      await createProfile(name);
+      hasPendingUser.current = false;
+      await refreshProfile();
       router.replace(routes.myTrips);
     } catch (err) {
       await handleError(err);
@@ -108,12 +101,13 @@ export default function RegisterForm() {
     if (err instanceof ApiError) {
       // Taken (race) or invalid username: keep the Auth user and let them pick another name.
       if (err.code === "USERNAME_TAKEN" || err.code === "INVALID_USERNAME") {
-        setAwaitingUsername(pendingUser.current !== null);
+        setAwaitingUsername(hasPendingUser.current);
         return setErrors({ username: err.message });
       }
       // The profile already exists for this account, so registration is effectively done.
       if (err.code === "USER_ALREADY_EXISTS") {
-        pendingUser.current = null;
+        hasPendingUser.current = false;
+        await refreshProfile();
         return router.replace(routes.myTrips);
       }
     }

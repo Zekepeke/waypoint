@@ -2,11 +2,10 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
-import { onAuthStateChanged, type User } from "firebase/auth";
+import { useState, type FormEvent, type KeyboardEvent } from "react";
 
 import { ApiError, createTrip, type TripCreatePayload } from "@/lib/api";
-import { auth } from "@/lib/firebase";
+import { useAuth } from "@/context/AuthContext";
 
 interface FieldErrors {
   name?: string;
@@ -67,16 +66,7 @@ export default function CreateTripPage() {
   const router = useRouter();
 
   // Authentication state
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [authLoading, setAuthLoading] = useState<boolean>(true);
-
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
-      setCurrentUser(user);
-      setAuthLoading(false);
-    });
-    return () => unsubscribe();
-  }, []);
+  const { firebaseUser: currentUser, loading: authLoading } = useAuth();
 
   // Wizard step: 1, 2, 3, or 4
   const [currentStep, setCurrentStep] = useState<number>(1);
@@ -264,8 +254,7 @@ export default function CreateTripPage() {
       return;
     }
 
-    const user = auth.currentUser;
-    if (!user) {
+    if (!currentUser) {
       setFieldErrors({
         general: "You must be logged in to create a trip. Please sign in or register to continue.",
       });
@@ -276,17 +265,6 @@ export default function CreateTripPage() {
     setIsSubmitting(true);
 
     try {
-      let token: string;
-      try {
-        token = await user.getIdToken();
-      } catch {
-        setFieldErrors({
-          general: "Authentication expired. Please log in again.",
-        });
-        setIsSubmitting(false);
-        return;
-      }
-
       const payload: TripCreatePayload = {
         name: tripName.trim(),
         tripType,
@@ -312,7 +290,7 @@ export default function CreateTripPage() {
         },
       };
 
-      const created = await createTrip(payload, token);
+      const created = await createTrip(payload);
       const tripId = created.id;
 
       // Save draft trip to localStorage for client-side persistence

@@ -1,11 +1,10 @@
 "use client";
 
 import { FirebaseError } from "firebase/app";
-import { signInWithEmailAndPassword } from "firebase/auth";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
-import { auth } from "@/lib/firebase";
+import { useAuth } from "@/context/AuthContext";
 import { routes } from "@/lib/routes";
 
 const GENERIC_ERROR = "We couldn't sign you in. Please try again.";
@@ -28,6 +27,7 @@ function messageFor(err: unknown): string {
 
 export default function LoginForm() {
   const router = useRouter();
+  const { login } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -42,7 +42,7 @@ export default function LoginForm() {
     setBusy(true);
     setError(null);
     try {
-      await signInWithEmailAndPassword(auth, email.trim(), password);
+      await login(email.trim(), password);
       router.replace(routes.myTrips);
     } catch (err) {
       setError(messageFor(err));

@@ -1,6 +1,12 @@
 "use client";
 
-import { onIdTokenChanged, signOut, type User as FirebaseUser } from "firebase/auth";
+import {
+  createUserWithEmailAndPassword,
+  onIdTokenChanged,
+  signInWithEmailAndPassword,
+  signOut,
+  type User as FirebaseUser,
+} from "firebase/auth";
 import {
   createContext,
   useCallback,
@@ -26,6 +32,11 @@ interface AuthState {
 
 interface AuthContextValue extends AuthState {
   getIdToken: () => Promise<string | null>;
+  login: (email: string, password: string) => Promise<void>;
+  /** Creates only the Firebase Auth account. The profile comes from createProfile() + refreshProfile(). */
+  createAccount: (email: string, password: string) => Promise<void>;
+  /** Deletes the signed-in Firebase account (best effort: signs out if deletion fails). */
+  discardAccount: () => Promise<void>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
 }
@@ -44,7 +55,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const fetchId = ++latestFetch.current;
     let profile: User | null = null;
     try {
-      profile = await getMe(await user.getIdToken());
+      profile = await getMe();
     } catch {
       // Backend unreachable or erroring: treat as "no profile loaded", not as "needs a profile".
       if (fetchId === latestFetch.current) {
@@ -85,6 +96,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const login = useCallback(async (email: string, password: string) => {
+    await signInWithEmailAndPassword(auth, email, password);
+  }, []);
+
+  const createAccount = useCallback(async (email: string, password: string) => {
+    await createUserWithEmailAndPassword(auth, email, password);
+  }, []);
+
+  const discardAccount = useCallback(async () => {
+    const user = auth.currentUser;
+    if (!user) return;
+    try {
+      await user.delete();
+    } catch {
+      // Best effort. An Auth user without a profile is inert and can finish signup at next login.
+      await signOut(auth).catch(() => undefined);
+    }
+  }, []);
+
   const logout = useCallback(async () => {
     await signOut(auth);
     latestFetch.current++;
@@ -98,8 +128,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [loadProfile]);
 
   const value = useMemo(
-    () => ({ ...state, getIdToken, logout, refreshProfile }),
-    [state, getIdToken, logout, refreshProfile],
+    () => ({ ...state, getIdToken, login, createAccount, discardAccount, logout, refreshProfile }),
+    [state, getIdToken, login, createAccount, discardAccount, logout, refreshProfile],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -1,11 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
-import { onAuthStateChanged } from "firebase/auth";
+import { useEffect, useRef, useState } from "react";
 
 import { deleteTrip, listTrips, type TripResponse } from "@/lib/api";
-import { auth } from "@/lib/firebase";
+import { useAuth } from "@/context/AuthContext";
 
 interface FeaturedTrip {
   id: string;
@@ -140,6 +139,8 @@ function getTripImage(destination: string, style?: string): string {
 }
 
 export default function TripsPage() {
+  const { firebaseUser, loading: authLoading } = useAuth();
+  const initialLocal = useRef<SavedTrip[]>([]);
   const [trips, setTrips] = useState<SavedTrip[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [activeTab, setActiveTab] = useState<"featured" | "my_trips">("featured");
@@ -154,16 +155,7 @@ export default function TripsPage() {
     const targetName = tripToDelete.name;
 
     try {
-      let token: string | undefined = undefined;
-      try {
-        if (auth.currentUser) {
-          token = await auth.currentUser.getIdToken();
-        }
-      } catch {
-        // guest or offline
-      }
-
-      await deleteTrip(targetId, token);
+      await deleteTrip(targetId);
     } catch (err) {
       console.warn("Backend delete encountered an issue, proceeding with local removal:", err);
     } finally {
@@ -190,14 +182,14 @@ export default function TripsPage() {
 
   useEffect(() => {
     // 1. Initial hydration from localStorage for fast load
-    let initialLocal: SavedTrip[] = [];
     try {
       const stored = localStorage.getItem("waypoint_trips");
       if (stored) {
-        initialLocal = JSON.parse(stored);
+        const local: SavedTrip[] = JSON.parse(stored);
+        initialLocal.current = local;
         queueMicrotask(() => {
-          setTrips(initialLocal);
-          if (initialLocal.length > 0) {
+          setTrips(local);
+          if (local.length > 0) {
             setActiveTab("my_trips");
           }
         });
@@ -205,13 +197,18 @@ export default function TripsPage() {
     } catch {
       // ignore parsing errors
     }
+  }, []);
 
-    // 2. Fetch from Firestore via backend API
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+  // 2. Fetch from Firestore via backend API once auth has settled, and again when the user changes
+  const userId = firebaseUser?.uid;
+  useEffect(() => {
+    if (authLoading) return;
+    let cancelled = false;
+    async function fetchTrips() {
       setLoading(true);
       try {
-        const token = user ? await user.getIdToken() : undefined;
-        const remoteTrips = await listTrips(token);
+        const remoteTrips = await listTrips();
+        if (cancelled) return;
 
         const mappedRemote: SavedTrip[] = remoteTrips.map((rt: TripResponse) => ({
           id: rt.id,
@@ -229,7 +226,7 @@ export default function TripsPage() {
 
         // Merge: prioritize Firestore documents, preserving local-only drafts
         const remoteIds = new Set(mappedRemote.map((t) => t.id));
-        const unsyncedDrafts = initialLocal.filter((lt) => !remoteIds.has(lt.id));
+        const unsyncedDrafts = initialLocal.current.filter((lt) => !remoteIds.has(lt.id));
         const combined = [...mappedRemote, ...unsyncedDrafts];
 
         setTrips(combined);
@@ -239,12 +236,14 @@ export default function TripsPage() {
       } catch (err) {
         console.warn("Could not fetch trips from Firestore, showing local drafts:", err);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
-    });
-
-    return () => unsubscribe();
-  }, []);
+    }
+    void fetchTrips();
+    return () => {
+      cancelled = true;
+    };
+  }, [authLoading, userId]);
 
   return (
     <div className="min-h-screen bg-[#FAF8F5] text-stone-900 antialiased font-sans selection:bg-[#C6923B]/20 selection:text-[#885d1e]">

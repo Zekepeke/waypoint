@@ -1,3 +1,5 @@
+import { auth } from "@/lib/firebase";
+
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
 
 export type AuthProvider = "password" | "google.com";
@@ -52,9 +54,19 @@ export class UnauthorizedError extends ApiError {
   }
 }
 
-async function request<T>(path: string, init: RequestInit = {}, token?: string): Promise<T> {
+/** The signed-in user's fresh ID token, read at request time. Null when signed out or the refresh fails. */
+async function currentToken(): Promise<string | null> {
+  try {
+    return (await auth.currentUser?.getIdToken()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body) headers.set("Content-Type", "application/json");
+  const token = await currentToken();
   if (token) headers.set("Authorization", `Bearer ${token}`);
 
   const res = await fetch(`${API_BASE_URL}${path}`, { ...init, headers });
@@ -77,19 +89,15 @@ async function request<T>(path: string, init: RequestInit = {}, token?: string):
   throw new ApiError(res.status, code, message, body.error?.field ?? null);
 }
 
-export async function createProfile(username: string, idToken: string): Promise<User> {
-  const res = await request<UserResponse>(
-    "/user",
-    { method: "POST", body: JSON.stringify({ username }) },
-    idToken,
-  );
+export async function createProfile(username: string): Promise<User> {
+  const res = await request<UserResponse>("/user", { method: "POST", body: JSON.stringify({ username }) });
   return toUser(res);
 }
 
 /** The caller's profile, or null when they are signed in but have not created one yet. */
-export async function getMe(idToken: string): Promise<User | null> {
+export async function getMe(): Promise<User | null> {
   try {
-    return toUser(await request<UserResponse>("/user/me", { method: "GET" }, idToken));
+    return toUser(await request<UserResponse>("/user/me", { method: "GET" }));
   } catch (err) {
     if (err instanceof ApiError && err.status === 404 && err.code === "PROFILE_INCOMPLETE") {
       return null;
@@ -169,27 +177,23 @@ export interface TripResponse {
   packingList: string[];
 }
 
-export function createTrip(payload: TripCreatePayload, token?: string): Promise<TripResponse> {
-  return request<TripResponse>(
-    "/trips",
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    },
-    token,
-  );
+export function createTrip(payload: TripCreatePayload): Promise<TripResponse> {
+  return request<TripResponse>("/trips", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }
 
-export function listTrips(token?: string): Promise<TripResponse[]> {
-  return request<TripResponse[]>("/trips", { method: "GET" }, token);
+export function listTrips(): Promise<TripResponse[]> {
+  return request<TripResponse[]>("/trips", { method: "GET" });
 }
 
-export function getTrip(id: string, token?: string): Promise<TripResponse> {
-  return request<TripResponse>(`/trips/${encodeURIComponent(id)}`, { method: "GET" }, token);
+export function getTrip(id: string): Promise<TripResponse> {
+  return request<TripResponse>(`/trips/${encodeURIComponent(id)}`, { method: "GET" });
 }
 
-export function deleteTrip(id: string, token?: string): Promise<void> {
-  return request<void>(`/trips/${encodeURIComponent(id)}`, { method: "DELETE" }, token);
+export function deleteTrip(id: string): Promise<void> {
+  return request<void>(`/trips/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
 
