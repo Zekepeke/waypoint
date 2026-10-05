@@ -6,7 +6,7 @@ import { useRef, useState, type FormEvent } from "react";
 
 import { ApiError, createProfile, isUsernameAvailable } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
-import { routes } from "@/lib/routes";
+import { postAuthDestination } from "@/lib/routes";
 import { normalizeUsername, USERNAME_HELP, USERNAME_PATTERN } from "@/lib/username";
 
 type Field = "email" | "username" | "password" | "confirm";
@@ -74,7 +74,7 @@ export default function RegisterForm() {
       await createProfile(name);
       hasPendingUser.current = false;
       await refreshProfile();
-      router.replace(routes.myTrips);
+      router.replace(postAuthDestination());
     } catch (err) {
       await handleError(err);
     } finally {
@@ -108,7 +108,7 @@ export default function RegisterForm() {
       if (err.code === "USER_ALREADY_EXISTS") {
         hasPendingUser.current = false;
         await refreshProfile();
-        return router.replace(routes.myTrips);
+        return router.replace(postAuthDestination());
       }
     }
 

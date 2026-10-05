@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
 import { useAuth } from "@/context/AuthContext";
-import { routes } from "@/lib/routes";
+import { postAuthDestination } from "@/lib/routes";
 
 const GENERIC_ERROR = "We couldn't sign you in. Please try again.";
 
@@ -43,7 +43,7 @@ export default function LoginForm() {
     setError(null);
     try {
       await login(email.trim(), password);
-      router.replace(routes.myTrips);
+      router.replace(postAuthDestination());
     } catch (err) {
       setError(messageFor(err));
     } finally {
