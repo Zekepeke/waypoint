@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path, Response, status
 from google.cloud.firestore import Client as FirestoreClient
 
-from app.dependencies import optional_profile
+from app.dependencies import optional_profile, require_profile
 from app.errors import ErrorResponse
 from app.firebase import get_db
 from app.schemas.trips import TripCreate, TripOut
@@ -20,16 +20,18 @@ router = APIRouter(prefix="/trips", tags=["trips"])
     response_model=TripOut,
     status_code=201,
     responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
         422: {"model": ErrorResponse},
         503: {"model": ErrorResponse},
     },
 )
 def create_trip(
     payload: TripCreate,
-    caller: UserOut = Depends(optional_profile),
+    caller: UserOut = Depends(require_profile),
     db: FirestoreClient = Depends(get_db),
 ) -> TripOut:
-    """Create a new trip (authorization optional for now)."""
+    """Create a new trip owned by the authenticated user."""
     return trips_service.create_trip(db, caller, payload)
 
 

@@ -21,43 +21,23 @@ def make_profile(uid: str = "uid-1", username: str = "jianing") -> UserOut:
     )
 
 
-def test_post_trip_without_token_creates_as_guest():
+def test_post_trip_without_token_is_401():
     client = TestClient(app)
-    mock_db = MagicMock()
-    mock_trip_ref = MagicMock()
-    mock_trip_ref.id = "trip-guest-001"
-    mock_db.collection.return_value.document.return_value = mock_trip_ref
-    mock_batch = MagicMock()
-    mock_db.batch.return_value = mock_batch
-
-    app.dependency_overrides[get_db] = lambda: mock_db
-    try:
-        res = client.post("/trips", json={
-            "name": "Summer in Spain",
-            "tripType": "destination",
-            "startDate": "2026-06-15",
-            "endDate": "2026-06-22",
-            "primaryDestination": "Barcelona, Spain",
-            "preferences": {"budget": 3000},
-        })
-        assert res.status_code == 201
-        data = res.json()
-        assert "ownerId" not in data
-        assert "ownerUsername" not in data
-        assert "guest" in data["tripMembers"]
-        guest_member = data["tripMembers"]["guest"]
-        assert guest_member["role"] == "owner"
-        assert guest_member["sharingLocation"] is False
-        assert guest_member["lastLatitude"] is None
-        assert guest_member["lastLongitude"] is None
-        assert "joinedAt" in guest_member
-    finally:
-        app.dependency_overrides.clear()
+    res = client.post("/trips", json={
+        "name": "Summer in Spain",
+        "tripType": "destination",
+        "startDate": "2026-06-15",
+        "endDate": "2026-06-22",
+        "primaryDestination": "Barcelona, Spain",
+        "preferences": {"budget": 3000},
+    })
+    assert res.status_code == 401
+    assert res.json()["error"]["code"] == "MISSING_TOKEN"
 
 
 def test_missing_budget_is_422():
     client = TestClient(app)
-    app.dependency_overrides[dependencies.optional_profile] = lambda: make_profile()
+    app.dependency_overrides[dependencies.require_profile] = lambda: make_profile()
     app.dependency_overrides[get_db] = lambda: MagicMock()
     try:
         res = client.post("/trips", json={
@@ -76,7 +56,7 @@ def test_missing_budget_is_422():
 
 def test_missing_name_is_422():
     client = TestClient(app)
-    app.dependency_overrides[dependencies.optional_profile] = lambda: make_profile()
+    app.dependency_overrides[dependencies.require_profile] = lambda: make_profile()
     app.dependency_overrides[get_db] = lambda: MagicMock()
     try:
         res = client.post("/trips", json={
@@ -94,7 +74,7 @@ def test_missing_name_is_422():
 
 def test_invalid_dates_is_422():
     client = TestClient(app)
-    app.dependency_overrides[dependencies.optional_profile] = lambda: make_profile()
+    app.dependency_overrides[dependencies.require_profile] = lambda: make_profile()
     app.dependency_overrides[get_db] = lambda: MagicMock()
     try:
         res = client.post("/trips", json={
@@ -111,7 +91,7 @@ def test_invalid_dates_is_422():
 
 def test_destination_trip_without_destination_is_422():
     client = TestClient(app)
-    app.dependency_overrides[dependencies.optional_profile] = lambda: make_profile()
+    app.dependency_overrides[dependencies.require_profile] = lambda: make_profile()
     app.dependency_overrides[get_db] = lambda: MagicMock()
     try:
         res = client.post("/trips", json={
@@ -127,7 +107,7 @@ def test_destination_trip_without_destination_is_422():
 
 def test_road_trip_without_cities_is_422():
     client = TestClient(app)
-    app.dependency_overrides[dependencies.optional_profile] = lambda: make_profile()
+    app.dependency_overrides[dependencies.require_profile] = lambda: make_profile()
     app.dependency_overrides[get_db] = lambda: MagicMock()
     try:
         res = client.post("/trips", json={
@@ -144,7 +124,7 @@ def test_road_trip_without_cities_is_422():
 def test_create_destination_trip_success():
     client = TestClient(app)
     user = make_profile()
-    app.dependency_overrides[dependencies.optional_profile] = lambda: user
+    app.dependency_overrides[dependencies.require_profile] = lambda: user
 
     # Mock Firestore db
     mock_db = MagicMock()
@@ -199,7 +179,7 @@ def test_create_destination_trip_success():
 def test_create_road_trip_success():
     client = TestClient(app)
     user = make_profile()
-    app.dependency_overrides[dependencies.optional_profile] = lambda: user
+    app.dependency_overrides[dependencies.require_profile] = lambda: user
 
     mock_db = MagicMock()
     mock_trip_ref = MagicMock()
@@ -247,7 +227,8 @@ def test_create_road_trip_success():
 def test_trip_preferences_fields():
     client = TestClient(app)
     user = make_profile(uid="user-pref-1", username="traveler")
-    app.dependency_overrides[dependencies.optional_profile] = lambda: user
+    app.dependency_overrides[dependencies.require_profile] = lambda: user
+
 
     mock_db = MagicMock()
     mock_trip_ref = MagicMock()
