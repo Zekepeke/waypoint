@@ -6,6 +6,7 @@ import { useState, type FormEvent, type KeyboardEvent } from "react";
 
 import { ApiError, createTrip, type TripCreatePayload } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
+import UserMenu from "@/components/auth/UserMenu";
 
 interface FieldErrors {
   name?: string;
@@ -479,6 +480,7 @@ export default function CreateTripPage() {
               })}
             </div>
           </div>
+          <UserMenu className="self-end md:self-auto" usernameClassName="hidden sm:inline text-xs sm:text-sm text-stone-600" buttonClassName="px-3 py-2 rounded-xl border border-stone-200 text-stone-700 hover:bg-stone-100 font-medium text-xs sm:text-sm transition-all" />
         </div>
       </header>
 
