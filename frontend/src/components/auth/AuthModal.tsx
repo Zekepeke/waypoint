@@ -28,8 +28,8 @@ export default function AuthModal({ initialMode }: { initialMode: AuthMode }) {
 
   function switchTo(next: AuthMode) {
     setMode(next);
-    // Keep the URL shareable without remounting the page behind the modal.
-    window.history.replaceState(null, "", PATHS[next]);
+    // Keep the URL shareable without remounting the page behind the modal; keep ?next= so it survives the toggle.
+    window.history.replaceState(null, "", PATHS[next] + window.location.search);
   }
 
   useEffect(() => {
