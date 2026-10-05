@@ -1,9 +1,12 @@
 "use client";
 /* eslint-disable @next/next/no-img-element */
 
-import React, { useState, type ReactNode } from "react";
-import { useRouter } from "next/navigation";
+import React, { useState, useEffect, Suspense, type ReactNode } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import TripMap from "@/components/TripMap";
+import { getTrip, getTripPlan, generateTripPlan, getTripRoute, type TripRouteResult } from "@/lib/api";
+import { auth } from "@/lib/firebase";
+import { adaptPlanToTripLocations } from "@/lib/tripAdapter";
 
 export type GooglePlacesGeometry = {
   location: {
@@ -73,7 +76,7 @@ export type DayGroupedLocations = {
   totalStops: number;
 };
 
-export function formatDisplayTime(t?: string | null): string {
+function formatDisplayTime(t?: string | null): string {
   if (!t) return "";
   const parts = t.split(":");
   if (parts.length < 2) return t;
@@ -85,7 +88,7 @@ export function formatDisplayTime(t?: string | null): string {
   return `${h12}:${m} ${ampm}`;
 }
 
-export function formatTimeWindow(
+function formatTimeWindow(
   startTime?: string | null,
   endTime?: string | null,
   timeWindow?: string | null
@@ -189,7 +192,7 @@ function cleanInternationalCity(raw: string): string {
  * - Inside the US: "City, State" (e.g. "Chicago, IL", "Porter, IN")
  * - Outside the US: "City, Country" (e.g. "Paris, France", "London, United Kingdom", "Tokyo, Japan")
  */
-export function formatShortAddress(address?: string | null, placeName?: string | null): string {
+function formatShortAddress(address?: string | null, placeName?: string | null): string {
   if (!address) return "";
   const trimmed = address.trim();
   if (!trimmed) return "";
@@ -261,7 +264,7 @@ export function formatShortAddress(address?: string | null, placeName?: string |
   return city ? `${city}, ${country}` : country;
 }
 
-export function groupLocationsByDay(locations: TripLocation[]): DayGroupedLocations[] {
+function groupLocationsByDay(locations: TripLocation[]): DayGroupedLocations[] {
   if (!locations.length) return [];
 
   const dayBuckets = new Map<number, { dayTitle?: string | null; dayDate?: string | null; items: TripLocation[] }>();
@@ -310,7 +313,7 @@ export function groupLocationsByDay(locations: TripLocation[]): DayGroupedLocati
   return result;
 }
 
-export const groupLocationsByDayAndTime = groupLocationsByDay;
+const groupLocationsByDayAndTime = groupLocationsByDay;
 
 export type TripMapRenderProps = {
   locations: TripLocation[];
@@ -822,7 +825,7 @@ const DEFAULT_ADDITIONAL_STOPS: SwapSuggestion[] = [
   },
 ];
 
-export default function TripPlanningPage({
+function TripPlanningContent({
   locations: incomingLocations,
   isLoading = false,
   error = null,
@@ -840,16 +843,27 @@ export default function TripPlanningPage({
   additionalSuggestions: incomingAdditionalSuggestions,
   onAddSuggestedStop,
   renderMap,
-}: TripPlanningPageProps) {
+}: TripPlanningPageProps = {}) {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const tripId = searchParams.get("id");
 
   // If no incoming locations are passed via props (default Next.js page visit), use sample stops
   const [locations, setLocations] = useState<TripLocation[]>(
     incomingLocations ?? DEFAULT_SAMPLE_LOCATIONS
   );
-  const [additionalStops] = useState<SwapSuggestion[]>(
+  const [additionalStops, setAdditionalStops] = useState<SwapSuggestion[]>(
     incomingAdditionalSuggestions ?? DEFAULT_ADDITIONAL_STOPS
   );
+  const [currentTripTitle, setCurrentTripTitle] = useState<string>(
+    tripTitle ?? "Midwest Scenic Road Trip"
+  );
+  const [currentSaveStatus, setCurrentSaveStatus] = useState<string>(
+    saveStatus ?? "Saved to cloud"
+  );
+  const [pageLoading, setPageLoading] = useState<boolean>(false);
+  const [pageError, setPageError] = useState<string | null>(null);
+
   const [isAddStopsOpen, setIsAddStopsOpen] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showDetails, setShowDetails] = useState(false);
@@ -858,6 +872,97 @@ export default function TripPlanningPage({
   const [suggestionsError, setSuggestionsError] = useState<string | null>(null);
   const [swappingId, setSwappingId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
+  const [routeData, setRouteData] = useState<TripRouteResult | null>(null);
+
+  const activeLoading = isLoading || pageLoading;
+  const activeError = error || pageError;
+
+  // Load real trip and recommendation plan dynamically if ?id=tripId is in URL
+  useEffect(() => {
+    if (!tripId) return;
+
+    let isMounted = true;
+    async function loadTripAndPlan() {
+      setPageLoading(true);
+      setPageError(null);
+
+      try {
+        let token: string | undefined = undefined;
+        try {
+          if (auth.currentUser) {
+            token = await auth.currentUser.getIdToken();
+          }
+        } catch {
+          // guest or unauthenticated
+        }
+
+        const trip = await getTrip(tripId!, token);
+        if (!isMounted) return;
+
+        if (trip?.name) {
+          setCurrentTripTitle(trip.name);
+        }
+
+        let plan = await getTripPlan(tripId!, token);
+        if (!isMounted) return;
+
+        // If not generated or empty, trigger on-demand generation
+        if (
+          plan.status === "not_generated" ||
+          !plan.days ||
+          plan.days.length === 0
+        ) {
+          try {
+            await generateTripPlan(tripId!, undefined, token);
+            plan = await getTripPlan(tripId!, token);
+          } catch (genErr) {
+            console.warn("Could not generate on-demand recommendations:", genErr);
+          }
+        }
+
+        if (!isMounted) return;
+
+        const adapted = adaptPlanToTripLocations(plan, trip);
+        if (adapted.locations.length > 0) {
+          setLocations(adapted.locations);
+          onLocationsChange?.(adapted.locations);
+        }
+        if (adapted.additionalStops.length > 0) {
+          setAdditionalStops(adapted.additionalStops);
+        }
+
+        // Fetch route calculated by backend via Google Routes API
+        try {
+          const route = await getTripRoute(tripId!, token);
+          if (isMounted && route) {
+            setRouteData(route);
+          }
+        } catch (routeErr) {
+          console.warn("Could not fetch route from backend for trip:", routeErr);
+        }
+
+        setCurrentSaveStatus("Saved to cloud");
+      } catch (err: unknown) {
+        if (!isMounted) return;
+        console.error("Error loading trip data:", err);
+        setPageError(
+          err instanceof Error
+            ? err.message
+            : "Failed to load itinerary. Showing baseline preview."
+        );
+      } finally {
+        if (isMounted) {
+          setPageLoading(false);
+        }
+      }
+    }
+
+    loadTripAndPlan();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [tripId, onLocationsChange]);
 
   const selectedLocation =
     locations.find((location) => location.id === selectedId) ?? null;
@@ -1091,21 +1196,21 @@ export default function TripPlanningPage({
           </div>
           <div className="min-w-0">
             <p className="font-display font-semibold leading-none truncate">
-              {tripTitle || "Waypoint"}
+              {currentTripTitle || "Waypoint"}
             </p>
             <p className="text-xs text-muted mt-1 truncate">Trip planning workspace</p>
           </div>
         </div>
 
         <div className="ml-auto hidden md:flex items-center gap-2 text-xs text-muted">
-          {!isLoading && (
+          {!activeLoading && (
             <span className="rounded-full bg-surface px-3 py-1.5 font-medium">
               {locations.length} {locations.length === 1 ? "stop" : "stops"}
             </span>
           )}
-          {saveStatus && (
+          {currentSaveStatus && (
             <span className="rounded-full bg-amber/10 text-amber font-medium px-3 py-1.5">
-              {saveStatus}
+              {currentSaveStatus}
             </span>
           )}
         </div>
@@ -1171,16 +1276,16 @@ export default function TripPlanningPage({
           )}
 
           <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
-            {isLoading ? (
+            {activeLoading ? (
               <div className="space-y-3" aria-label="Loading trip locations">
                 {[0, 1, 2].map((item) => (
                   <div key={item} className="h-28 rounded-md bg-surface animate-pulse" />
                 ))}
               </div>
-            ) : error ? (
+            ) : activeError ? (
               <div className="rounded-md border border-border bg-surface p-5 text-center">
                 <p className="text-sm font-semibold">Trip locations could not be loaded</p>
-                <p className="text-xs text-muted mt-2">{error}</p>
+                <p className="text-xs text-muted mt-2">{activeError}</p>
                 {onRetryLocations && (
                   <button
                     onClick={onRetryLocations}
@@ -1603,6 +1708,10 @@ export default function TripPlanningPage({
               locations={locations}
               selectedLocation={selectedLocation}
               onSelectLocation={selectLocation}
+              tripId={tripId ?? undefined}
+              routePoints={routeData?.points}
+              routeDistance={routeData?.distanceText}
+              routeDuration={routeData?.durationText}
             />
           )}
 
@@ -1796,5 +1905,20 @@ export default function TripPlanningPage({
         </section>
       </main>
     </div>
+  );
+}
+
+export default function TripPlanningPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="h-screen w-screen flex flex-col items-center justify-center bg-ground text-ink">
+          <div className="w-8 h-8 border-4 border-amber border-t-transparent rounded-full animate-spin mb-4" />
+          <p className="text-sm font-semibold text-muted">Loading your itinerary workspace...</p>
+        </div>
+      }
+    >
+      <TripPlanningContent />
+    </Suspense>
   );
 }

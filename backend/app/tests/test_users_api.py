@@ -4,7 +4,7 @@ import pytest
 from google.api_core import exceptions as gcp_exceptions
 
 from app.routers import users as users_router
-from tests.conftest import make_user
+from app.tests.conftest import make_user
 
 
 # ---- no emulator needed -------------------------------------------------

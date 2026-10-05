@@ -471,3 +471,269 @@ def test_delete_trip_not_found():
         assert res.status_code == 404
     finally:
         app.dependency_overrides.clear()
+
+
+def test_post_trip_with_place_ids_stores_and_returns_place_ids():
+    client = TestClient(app)
+    user = make_profile(uid="user-place-1")
+    app.dependency_overrides[dependencies.optional_profile] = lambda: user
+
+    mock_db = MagicMock()
+    mock_trip_ref = MagicMock()
+    mock_trip_ref.id = "trip-places-123"
+    mock_db.collection.return_value.document.return_value = mock_trip_ref
+    mock_batch = MagicMock()
+    mock_db.batch.return_value = mock_batch
+    app.dependency_overrides[get_db] = lambda: mock_db
+
+    try:
+        payload = {
+            "name": "Barcelona Journey",
+            "tripType": "destination",
+            "startDate": "2026-07-01",
+            "endDate": "2026-07-08",
+            "primaryDestination": "Barcelona, Spain",
+            "primaryDestinationPlaceId": "ChIJ5TCOcRaYpBIRCmZHTz37sEQ",
+            "additionalStops": ["Girona"],
+            "additionalStopPlaceIds": ["ChIJ17m25hUeuxIRq73T6zN52-Q"],
+            "verifiedStops": [
+                {
+                    "place_id": "ChIJ5TCOcRaYpBIRCmZHTz37sEQ",
+                    "name": "Barcelona",
+                    "description": "Barcelona, Spain",
+                    "types": ["locality", "political"],
+                }
+            ],
+            "preferences": {"budget": 2500, "pace": "moderate"},
+        }
+        res = client.post("/trips", json=payload)
+        assert res.status_code == 201
+        data = res.json()
+        assert data["primaryDestinationPlaceId"] == "ChIJ5TCOcRaYpBIRCmZHTz37sEQ"
+        assert data["additionalStopPlaceIds"] == ["ChIJ17m25hUeuxIRq73T6zN52-Q"]
+        assert len(data["verifiedStops"]) == 1
+        assert data["verifiedStops"][0]["placeId"] == "ChIJ5TCOcRaYpBIRCmZHTz37sEQ"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_locations_autocomplete_endpoint_with_auth():
+    client = TestClient(app)
+    user = make_profile(uid="user-auto-1")
+    app.dependency_overrides[dependencies.require_profile] = lambda: user
+
+    try:
+        res = client.get("/locations/autocomplete", params={"q": "Barc"})
+        assert res.status_code == 200
+        data = res.json()
+        assert "items" in data
+        assert any(item["name"] == "Barcelona" for item in data["items"])
+        assert any("placeId" in item for item in data["items"])
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_create_trip_with_public_and_sharing_fields():
+    client = TestClient(app)
+    user = make_profile(uid="user-sharing-1")
+    app.dependency_overrides[dependencies.optional_profile] = lambda: user
+
+    mock_db = MagicMock()
+    mock_trip_ref = MagicMock()
+    mock_trip_ref.id = "trip-shared-001"
+    mock_db.collection.return_value.document.return_value = mock_trip_ref
+    mock_batch = MagicMock()
+    mock_db.batch.return_value = mock_batch
+    app.dependency_overrides[get_db] = lambda: mock_db
+
+    try:
+        payload = {
+            "name": "Public Shared Trip",
+            "tripType": "destination",
+            "startDate": "2026-08-01",
+            "endDate": "2026-08-07",
+            "primaryDestination": "Rome, Italy",
+            "isPublic": True,
+            "sharedUserIds": ["user-friend-1", "user-friend-2"],
+            "isSharedOnHomepage": True,
+            "preferences": {"budget": 2000},
+        }
+        res = client.post("/trips", json=payload)
+        assert res.status_code == 201
+        data = res.json()
+        assert data["isPublic"] is True
+        assert data["visibility"] == "public"
+        assert data["sharedUserIds"] == ["user-friend-1", "user-friend-2"]
+        assert data["isSharedOnHomepage"] is True
+        assert "user-friend-1" in data["tripMembers"]
+        assert "user-friend-2" in data["tripMembers"]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_get_trip_plan_endpoint(monkeypatch):
+    from recommendation_system.schemas import TripPlanResponse
+
+    client = TestClient(app)
+    user = make_profile(uid="user-plan-1")
+    app.dependency_overrides[dependencies.optional_profile] = lambda: user
+    app.dependency_overrides[get_db] = lambda: MagicMock()
+
+    mock_trip = MagicMock()
+    mock_trip.is_public = True
+    mock_trip.visibility = "public"
+    mock_trip.trip_members = {user.uid: MagicMock()}
+    mock_trip.shared_user_ids = []
+
+    monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, tid: mock_trip)
+    monkeypatch.setattr(
+        "recommendation_system.api.service.get_plan_for_trip",
+        lambda db, tid: TripPlanResponse(
+            trip_id="trip-plan-123",
+            status="complete",
+            days=[],
+            legs=[],
+            stops=[],
+            suggestions=[],
+        ),
+    )
+
+    try:
+        res = client.get("/trips/trip-plan-123/plan")
+        assert res.status_code == 200
+        data = res.json()
+        assert data["tripId"] == "trip-plan-123"
+        assert data["status"] == "complete"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_get_trip_route_endpoints_and_access(monkeypatch):
+    import json
+    import httpx
+    from app.services.places import PlacesService
+    from app.schemas.trips import PlaceItem, TripOut
+
+    client = TestClient(app)
+    owner = make_profile(uid="route-owner-1")
+    stranger = make_profile(uid="stranger-1")
+    app.dependency_overrides[dependencies.optional_profile] = lambda: owner
+    app.dependency_overrides[get_db] = lambda: MagicMock()
+
+    mock_trip = MagicMock()
+    mock_trip.id = "trip-route-001"
+    mock_trip.name = "Midwest Route Trip"
+    mock_trip.trip_type = "road_trip"
+    mock_trip.visibility = "private"
+    mock_trip.is_public = False
+    mock_trip.shared_user_ids = []
+    mock_trip.stops = [
+        PlaceItem(place_id="place-chicago", name="Chicago, IL"),
+        PlaceItem(place_id="place-southbend", name="South Bend, IN"),
+        PlaceItem(place_id="place-detroit", name="Detroit, MI"),
+    ]
+    mock_trip.trip_members = {owner.uid: MagicMock(role="owner")}
+
+    monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, tid: mock_trip if tid == "trip-route-001" else None)
+    monkeypatch.setattr(
+        "recommendation_system.storage.repository.load_latest",
+        lambda db, tid: {
+            "status": "complete",
+            "stops": [
+                {"name": "Chicago, IL", "placeId": "place-chicago", "location": {"lat": 41.8781, "lng": -87.6298}},
+                {"name": "South Bend, IN", "placeId": "place-southbend", "location": {"lat": 41.6764, "lng": -86.2520}},
+                {"name": "Detroit, MI", "placeId": "place-detroit", "location": {"lat": 42.3314, "lng": -83.0458}},
+            ],
+        },
+    )
+
+    mock_routes_resp = {
+        "routes": [
+            {
+                "distanceMeters": 456000,
+                "duration": "16200s",
+                "polyline": {"encodedPolyline": "_p~iF~ps|U_ulLnnqC_mqNvxq`@"},
+            }
+        ]
+    }
+
+    async def mock_handler(request: httpx.Request) -> httpx.Response:
+        assert "computeRoutes" in str(request.url)
+        assert request.headers["X-Goog-Api-Key"] == "fake-google-key"
+        body = json.loads(request.content)
+        assert "origin" in body
+        assert "destination" in body
+        assert len(body.get("intermediates", [])) == 1
+        return httpx.Response(200, json=mock_routes_resp)
+
+    transport = httpx.MockTransport(mock_handler)
+    mock_places_service = PlacesService(api_key="fake-google-key", client=httpx.AsyncClient(transport=transport))
+    app.dependency_overrides[dependencies.get_places_service] = lambda: mock_places_service
+
+    try:
+        # 1. Test GET /trips/{trip_id}/route (path param)
+        res_path = client.get("/trips/trip-route-001/route")
+        assert res_path.status_code == 200
+        data_path = res_path.json()
+        assert data_path["tripId"] == "trip-route-001"
+        assert data_path["distanceMeters"] == 456000
+        assert data_path["durationSeconds"] == 16200
+        assert data_path["durationText"] == "4h 30m"
+        assert len(data_path["stops"]) == 3
+        assert len(data_path["points"]) > 0
+
+        # 2. Test GET /trips/route?trip_id={trip_id} (query param)
+        res_query = client.get("/trips/route?trip_id=trip-route-001")
+        assert res_query.status_code == 200
+        data_query = res_query.json()
+        assert data_query["tripId"] == "trip-route-001"
+        assert data_query["distanceMeters"] == 456000
+
+        # 3. Test GET /places/route?trip_id={trip_id} (query param)
+        res_places = client.get("/places/route?trip_id=trip-route-001")
+        assert res_places.status_code == 200
+        data_places = res_places.json()
+        assert data_places["tripId"] == "trip-route-001"
+        assert data_places["distanceMeters"] == 456000
+
+        # 4. Test 403 access denied for unauthorized stranger on private trip
+        app.dependency_overrides[dependencies.optional_profile] = lambda: stranger
+        res_denied = client.get("/trips/trip-route-001/route")
+        assert res_denied.status_code == 403
+        assert res_denied.json()["error"]["code"] == "TRIP_ACCESS_DENIED"
+
+        # 5. Test 404 for nonexistent trip
+        res_404 = client.get("/trips/nonexistent-trip-id/route")
+        assert res_404.status_code == 404
+        assert res_404.json()["error"]["code"] == "TRIP_NOT_FOUND"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_get_trip_route_requires_at_least_two_stops(monkeypatch):
+    from app.schemas.trips import PlaceItem, TripOut
+
+    client = TestClient(app)
+    owner = make_profile(uid="single-stop-owner")
+    app.dependency_overrides[dependencies.optional_profile] = lambda: owner
+    app.dependency_overrides[get_db] = lambda: MagicMock()
+
+    mock_trip = MagicMock()
+    mock_trip.id = "single-stop-trip"
+    mock_trip.name = "Single Stop Trip"
+    mock_trip.trip_type = "destination"
+    mock_trip.visibility = "public"
+    mock_trip.is_public = True
+    mock_trip.shared_user_ids = []
+    mock_trip.stops = [PlaceItem(place_id="p1", name="Only One Stop")]
+    mock_trip.trip_members = {owner.uid: MagicMock(role="owner")}
+
+    monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, tid: mock_trip)
+    monkeypatch.setattr("recommendation_system.storage.repository.load_latest", lambda db, tid: None)
+
+    try:
+        res = client.get("/trips/single-stop-trip/route")
+        assert res.status_code == 422
+        assert res.json()["error"]["code"] == "ROUTE_NOT_COMPUTABLE"
+    finally:
+        app.dependency_overrides.clear()

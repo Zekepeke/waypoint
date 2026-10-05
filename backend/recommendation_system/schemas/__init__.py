@@ -21,7 +21,7 @@ from recommendation_system.schemas.itinerary import (
 )
 from recommendation_system.schemas.recommendation import Recommendation
 from recommendation_system.schemas.request import GenerateRequest, StopInput, TripPreferences
-from recommendation_system.schemas.responses import Counts, GenerateResponse, RecommendationList
+from recommendation_system.schemas.responses import Counts, GenerateResponse, RecommendationList, TripPlanResponse
 
 __all__ = [
     "Activity",
@@ -44,6 +44,7 @@ __all__ = [
     "StopInput",
     "StopOut",
     "TripId",
+    "TripPlanResponse",
     "TripPreferences",
     "TripType",
 ]

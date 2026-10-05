@@ -2,15 +2,17 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Response, status
+from fastapi import APIRouter, Depends, Path, Query, Response, status
 from google.cloud.firestore import Client as FirestoreClient
 
-from app.dependencies import optional_profile
+from app.dependencies import get_places_service, optional_profile
 from app.errors import ErrorResponse
 from app.firebase import get_db
+from app.schemas.places import TripRouteResult
 from app.schemas.trips import TripCreate, TripOut
 from app.schemas.users import UserOut
 from app.services import trips as trips_service
+from app.services.places import PlacesService
 
 router = APIRouter(prefix="/trips", tags=["trips"])
 
@@ -49,6 +51,26 @@ def list_trips(
 
 
 @router.get(
+    "/route",
+    response_model=TripRouteResult,
+    responses={
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def get_trip_route_query(
+    trip_id: Annotated[str, Query(description="The user's trip ID to calculate route for")],
+    caller: UserOut = Depends(optional_profile),
+    db: FirestoreClient = Depends(get_db),
+    places_service: PlacesService = Depends(get_places_service),
+) -> TripRouteResult:
+    """Fetch driving route between stops for a trip via Google Routes API using trip_id query parameter."""
+    return await trips_service.get_trip_route(db, caller, trip_id, places_service)
+
+
+@router.get(
     "/{trip_id}",
     response_model=TripOut,
     responses={
@@ -64,6 +86,27 @@ def get_trip(
 ) -> TripOut:
     """Fetch details of a specific trip."""
     return trips_service.get_trip(db, caller, trip_id)
+
+
+@router.get(
+    "/{trip_id}/route",
+    response_model=TripRouteResult,
+    responses={
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def get_trip_route_path(
+    trip_id: Annotated[str, Path(description="The user's trip ID to calculate route for")],
+    caller: UserOut = Depends(optional_profile),
+    db: FirestoreClient = Depends(get_db),
+    places_service: PlacesService = Depends(get_places_service),
+) -> TripRouteResult:
+    """Fetch driving route between stops for a trip via Google Routes API using trip_id path parameter."""
+    return await trips_service.get_trip_route(db, caller, trip_id, places_service)
+
 
 
 @router.delete(

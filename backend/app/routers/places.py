@@ -3,10 +3,22 @@ from __future__ import annotations
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
+from google.cloud.firestore import Client as FirestoreClient
 from pydantic import BaseModel
 
-from app.dependencies import get_places_service
-from app.schemas.places import MultiPointRouteRequest, PlaceSearchResult, RouteResult, RouteTravelTime, SwapSuggestion
+from app.dependencies import get_places_service, optional_profile
+from app.errors import ErrorResponse
+from app.firebase import get_db
+from app.schemas.places import (
+    MultiPointRouteRequest,
+    PlaceSearchResult,
+    RouteResult,
+    RouteTravelTime,
+    SwapSuggestion,
+    TripRouteResult,
+)
+from app.schemas.users import UserOut
+from app.services import trips as trips_service
 from app.services.places import PlacesService
 
 router = APIRouter(prefix="/places", tags=["places"])
@@ -69,3 +81,24 @@ async def compute_multi_stop_route(
 ) -> Optional[RouteResult]:
     """Compute driving route, distance, duration, and polyline across multiple stops."""
     return await places_service.calculate_multi_stop_route([(s.lat, s.lng) for s in req.stops])
+
+
+@router.get(
+    "/route",
+    response_model=TripRouteResult,
+    responses={
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def get_places_trip_route(
+    trip_id: str = Query(..., description="The user's trip ID to calculate route for"),
+    caller: UserOut = Depends(optional_profile),
+    db: FirestoreClient = Depends(get_db),
+    places_service: PlacesService = Depends(get_places_service),
+) -> TripRouteResult:
+    """Get the driving route from Google Routes API using the user's trip ID."""
+    return await trips_service.get_trip_route(db, caller, trip_id, places_service)
+

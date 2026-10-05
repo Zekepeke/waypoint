@@ -97,3 +97,11 @@ def optional_profile(
         return profile if profile is not None else GUEST_PROFILE
     except Exception:
         return GUEST_PROFILE
+
+
+def get_places_service(
+    settings: Settings = Depends(get_settings),
+) -> "PlacesService":
+    from app.services.places import PlacesService
+    return PlacesService(api_key=settings.google_maps_api_key)
+
