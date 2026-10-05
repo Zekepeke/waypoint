@@ -3,6 +3,7 @@ from __future__ import annotations
 from google.cloud.firestore import Client as FirestoreClient
 
 from app.dependencies import AuthenticatedUser
+from app.errors import ProfileNotFound
 from app.repositories import users as users_repo
 from app.schemas.users import UserCreate, UserOut
 
@@ -23,3 +24,10 @@ def register_user(
 
 def is_username_available(db: FirestoreClient, username: str) -> bool:
     return not users_repo.username_exists(db, username)
+
+
+def get_profile(db: FirestoreClient, caller: AuthenticatedUser) -> UserOut:
+    profile = users_repo.get_user(db, caller.uid)
+    if profile is None:
+        raise ProfileNotFound()
+    return profile

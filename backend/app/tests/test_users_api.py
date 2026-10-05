@@ -60,6 +60,77 @@ def test_firestore_outage_is_503(monkeypatch):
     assert res.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
 
 
+# ---- GET /user/me (no emulator: the repository lookup is stubbed) ------
+
+def _get_me(monkeypatch, profile, *, as_user=True):
+    from datetime import datetime, timezone
+
+    from fastapi.testclient import TestClient
+
+    from app import dependencies
+    from app.firebase import get_db
+    from app.main import app
+    from app.schemas.users import UserOut
+
+    monkeypatch.setattr(
+        users_router.users_service.users_repo,
+        "get_user",
+        lambda db, uid: UserOut(
+            uid=uid, username="ryan_s", email="uid-1@example.com", auth_provider="password",
+            photo_url=None, created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        ) if profile else None,
+    )
+    app.dependency_overrides[get_db] = lambda: None
+    if as_user:
+        app.dependency_overrides[dependencies.verify_token] = lambda: make_user()
+    try:
+        return TestClient(app).get("/user/me")
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_get_me_returns_profile(monkeypatch):
+    res = _get_me(monkeypatch, profile=True)
+    assert res.status_code == 200
+    body = res.json()
+    assert body["uid"] == "uid-1"
+    assert body["username"] == "ryan_s"
+    assert body["authProvider"] == "password"
+
+
+def test_get_me_without_profile_is_404_profile_incomplete(monkeypatch):
+    res = _get_me(monkeypatch, profile=False)
+    assert res.status_code == 404
+    assert res.json()["error"]["code"] == "PROFILE_INCOMPLETE"
+
+
+def test_get_me_without_token_is_401(monkeypatch):
+    res = _get_me(monkeypatch, profile=True, as_user=False)
+    assert res.status_code == 401
+    assert res.json()["error"]["code"] == "MISSING_TOKEN"
+
+
+def test_get_me_with_invalid_token_is_401(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import dependencies
+    from app.firebase import get_db
+    from app.main import app
+
+    def reject(*a, **k):
+        raise dependencies.auth.InvalidIdTokenError("bad")
+
+    monkeypatch.setattr(dependencies.auth, "verify_id_token", reject)
+    monkeypatch.setattr(dependencies, "init_app", lambda: None)
+    app.dependency_overrides[get_db] = lambda: None
+    try:
+        res = TestClient(app).get("/user/me", headers={"Authorization": "Bearer nope"})
+    finally:
+        app.dependency_overrides.clear()
+    assert res.status_code == 401
+    assert res.json()["error"]["code"] == "INVALID_TOKEN"
+
+
 # ---- Firestore emulator -------------------------------------------------
 
 def test_register_creates_profile_and_reservation(api, emulator_db, unique_uid, unique_name):

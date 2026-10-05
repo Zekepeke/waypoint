@@ -67,7 +67,7 @@ def require_profile(
     caller: AuthenticatedUser = Depends(verify_token),
     db: FirestoreClient = Depends(get_db),
 ) -> UserOut:
-    """Valid token AND a users/{uid} doc. Guards every route except POST /user and GET /user."""
+    """Valid token AND a users/{uid} doc. Guards every route except POST /user and GET /user/me."""
     profile = users_repo.get_user(db, caller.uid)
     if profile is None:
         raise ProfileIncomplete()
