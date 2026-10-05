@@ -2,13 +2,33 @@ const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8
 
 export type AuthProvider = "password" | "google.com";
 
-export interface UserProfile {
+/** The app profile from the class diagram. Separate from the Firebase Auth user. */
+export interface User {
+  userId: string;
+  username: string;
+  email: string;
+  profilePictureUrl: string | null;
+  authProvider: AuthProvider;
+}
+
+/** Wire shape of the backend's UserOut. */
+interface UserResponse {
   uid: string;
   username: string;
   email: string;
   authProvider: AuthProvider;
   photoUrl: string | null;
   createdAt: string;
+}
+
+function toUser(res: UserResponse): User {
+  return {
+    userId: res.uid,
+    username: res.username,
+    email: res.email,
+    profilePictureUrl: res.photoUrl,
+    authProvider: res.authProvider,
+  };
 }
 
 /** The backend's error envelope: {"error": {"code", "message", "field"?}}. */
@@ -21,6 +41,14 @@ export class ApiError extends Error {
   ) {
     super(message);
     this.name = "ApiError";
+  }
+}
+
+/** The backend rejected the request's token (401): missing, invalid or expired. */
+export class UnauthorizedError extends ApiError {
+  constructor(code: string, message: string) {
+    super(401, code, message);
+    this.name = "UnauthorizedError";
   }
 }
 
@@ -43,16 +71,31 @@ async function request<T>(path: string, init: RequestInit = {}, token?: string):
   } catch {
     // Non-JSON error (e.g. a proxy 502): fall through to the generic error below.
   }
-  throw new ApiError(
-    res.status,
-    body.error?.code ?? "INTERNAL_ERROR",
-    body.error?.message ?? "Something went wrong. Please try again.",
-    body.error?.field ?? null,
-  );
+  const code = body.error?.code ?? "INTERNAL_ERROR";
+  const message = body.error?.message ?? "Something went wrong. Please try again.";
+  if (res.status === 401) throw new UnauthorizedError(code, message);
+  throw new ApiError(res.status, code, message, body.error?.field ?? null);
 }
 
-export function createProfile(username: string, idToken: string): Promise<UserProfile> {
-  return request<UserProfile>("/user", { method: "POST", body: JSON.stringify({ username }) }, idToken);
+export async function createProfile(username: string, idToken: string): Promise<User> {
+  const res = await request<UserResponse>(
+    "/user",
+    { method: "POST", body: JSON.stringify({ username }) },
+    idToken,
+  );
+  return toUser(res);
+}
+
+/** The caller's profile, or null when they are signed in but have not created one yet. */
+export async function getMe(idToken: string): Promise<User | null> {
+  try {
+    return toUser(await request<UserResponse>("/user/me", { method: "GET" }, idToken));
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404 && err.code === "PROFILE_INCOMPLETE") {
+      return null;
+    }
+    throw err;
+  }
 }
 
 export async function isUsernameAvailable(username: string): Promise<boolean> {
