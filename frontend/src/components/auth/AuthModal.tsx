@@ -5,7 +5,8 @@ import { useEffect, useState } from "react";
 
 import LoginForm from "@/components/auth/LoginForm";
 import RegisterForm from "@/components/auth/RegisterForm";
-import { routes } from "@/lib/routes";
+import { useAuth } from "@/context/AuthContext";
+import { postAuthDestination, routes } from "@/lib/routes";
 
 export type AuthMode = "login" | "register";
 
@@ -13,7 +14,13 @@ const PATHS: Record<AuthMode, string> = { login: routes.login, register: routes.
 
 export default function AuthModal({ initialMode }: { initialMode: AuthMode }) {
   const router = useRouter();
+  const { firebaseUser, profile } = useAuth();
   const [mode, setMode] = useState<AuthMode>(initialMode);
+
+  // Already signed in with a profile: nothing to do here. Uses the same target as the forms so they never race.
+  useEffect(() => {
+    if (firebaseUser && profile) router.replace(postAuthDestination());
+  }, [firebaseUser, profile, router]);
 
   function close() {
     router.push(routes.landing, { scroll: false });
@@ -21,8 +28,8 @@ export default function AuthModal({ initialMode }: { initialMode: AuthMode }) {
 
   function switchTo(next: AuthMode) {
     setMode(next);
-    // Keep the URL shareable without remounting the page behind the modal.
-    window.history.replaceState(null, "", PATHS[next]);
+    // Keep the URL shareable without remounting the page behind the modal; keep ?next= so it survives the toggle.
+    window.history.replaceState(null, "", PATHS[next] + window.location.search);
   }
 
   useEffect(() => {

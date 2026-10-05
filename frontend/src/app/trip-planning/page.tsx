@@ -4,6 +4,7 @@
 import React, { useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import TripMap from "@/components/TripMap";
+import UserMenu from "@/components/auth/UserMenu";
 
 export type GooglePlacesGeometry = {
   location: {
@@ -1116,6 +1117,7 @@ export default function TripPlanningPage({
         >
           Share
         </button>
+        <UserMenu usernameClassName="hidden sm:inline text-xs text-muted" buttonClassName="rounded border border-border bg-panel px-3 py-1.5 text-sm text-muted hover:border-amber hover:text-ink transition-colors cursor-pointer" />
       </header>
 
       {/* Main Workspace */}

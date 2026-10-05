@@ -4,6 +4,20 @@ export const routes = {
   createAccount: "/register",
   login: "/login",
   myTrips: "/trips",
+  completeProfile: "/complete-profile",
   // Trip Preview (read only) is not built yet.
   tripPreview: (id: string) => `#${id}`,
 } as const;
+
+/** Returns `next` only if it is a same-origin relative path ("/x", never "//host" or "/\host"). */
+export function safeNextPath(next: string | null | undefined): string | null {
+  if (!next || !next.startsWith("/") || next.startsWith("//") || next.startsWith("/\\")) return null;
+  // Reject control characters that browsers strip, which could turn "/\t/host" into "//host".
+  if (/[\u0000-\u001f]/.test(next)) return null;
+  return next;
+}
+
+/** Where to send the user after signing in: the `next` query param when safe, else My Trips. Client-only. */
+export function postAuthDestination(): string {
+  return safeNextPath(new URLSearchParams(window.location.search).get("next")) ?? routes.myTrips;
+}

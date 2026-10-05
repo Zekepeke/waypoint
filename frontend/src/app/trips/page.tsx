@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { deleteTrip, listTrips, type TripResponse } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
+import UserMenu from "@/components/auth/UserMenu";
 
 interface FeaturedTrip {
   id: string;
@@ -262,6 +263,7 @@ export default function TripsPage() {
               <span>+</span>
               <span>Plan a Trip</span>
             </Link>
+            <UserMenu usernameClassName="text-xs sm:text-sm text-stone-600" buttonClassName="px-3 py-2 rounded-xl border border-stone-200 text-stone-700 hover:bg-stone-100 font-medium text-xs sm:text-sm transition-all" />
           </div>
         </div>
       </header>
