@@ -33,6 +33,8 @@ export default function LoginForm() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Separate from busy so the popup never drives the email form's "Signing in" state.
+  const [googleBusy, setGoogleBusy] = useState(false);
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
@@ -53,7 +55,7 @@ export default function LoginForm() {
   }
 
   async function onGoogle() {
-    setBusy(true);
+    setGoogleBusy(true);
     setError(null);
     try {
       const status = await loginWithGoogle();
@@ -62,7 +64,7 @@ export default function LoginForm() {
     } catch (err) {
       setError(googleErrorMessage(err));
     } finally {
-      setBusy(false);
+      setGoogleBusy(false);
     }
   }
 
@@ -71,21 +73,21 @@ export default function LoginForm() {
       <p className="wp-body-sm auth-lede">Welcome back. Pick up where you left off.</p>
       {error && <p role="alert" className="wp-alert">{error}</p>}
 
-      <GoogleSignInButton onClick={onGoogle} disabled={busy} />
+      <GoogleSignInButton onClick={onGoogle} disabled={busy || googleBusy} loading={googleBusy} />
 
       <div className="wp-field">
         <label htmlFor="login-email" className="wp-label">Email address</label>
         <input id="login-email" type="email" autoComplete="email" autoFocus className="wp-control" placeholder="you@example.com"
-          value={email} disabled={busy} onChange={(e) => setEmail(e.target.value)} aria-invalid={error ? true : undefined} />
+          value={email} disabled={busy || googleBusy} onChange={(e) => setEmail(e.target.value)} aria-invalid={error ? true : undefined} />
       </div>
 
       <div className="wp-field">
         <label htmlFor="login-password" className="wp-label">Password</label>
         <input id="login-password" type="password" autoComplete="current-password" className="wp-control"
-          value={password} disabled={busy} onChange={(e) => setPassword(e.target.value)} aria-invalid={error ? true : undefined} />
+          value={password} disabled={busy || googleBusy} onChange={(e) => setPassword(e.target.value)} aria-invalid={error ? true : undefined} />
       </div>
 
-      <button type="submit" disabled={busy} className="wp-button wp-button--primary wp-button--lg auth-submit">
+      <button type="submit" disabled={busy || googleBusy} className="wp-button wp-button--primary wp-button--lg auth-submit">
         {busy ? <><span className="wp-spinner" aria-hidden="true" />Signing in</> : "Sign in"}
       </button>
     </form>

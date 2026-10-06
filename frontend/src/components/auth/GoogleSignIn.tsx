@@ -19,12 +19,12 @@ export function googleErrorMessage(err: unknown): string {
   return GOOGLE_GENERIC_ERROR;
 }
 
-export default function GoogleSignInButton({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) {
+export default function GoogleSignInButton({ onClick, disabled, loading }: { onClick: () => void; disabled?: boolean; loading?: boolean }) {
   return (
     <>
       <button type="button" onClick={onClick} disabled={disabled} className="wp-button wp-button--google wp-button--lg auth-submit">
-        <GoogleLogo />
-        Continue with Google
+        {loading ? <span className="wp-spinner" aria-hidden="true" /> : <GoogleLogo />}
+        {loading ? "Waiting for Google" : "Continue with Google"}
       </button>
       <p className="auth-or" aria-hidden="true"><span>or</span></p>
     </>
