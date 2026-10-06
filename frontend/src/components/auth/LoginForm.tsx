@@ -4,8 +4,9 @@ import { FirebaseError } from "firebase/app";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
+import GoogleSignInButton, { GOOGLE_GENERIC_ERROR, googleErrorMessage } from "@/components/auth/GoogleSignIn";
 import { useAuth } from "@/context/AuthContext";
-import { postAuthDestination } from "@/lib/routes";
+import { completeProfileDestination, postAuthDestination } from "@/lib/routes";
 
 const GENERIC_ERROR = "We couldn't sign you in. Please try again.";
 
@@ -27,7 +28,7 @@ function messageFor(err: unknown): string {
 
 export default function LoginForm() {
   const router = useRouter();
-  const { login } = useAuth();
+  const { login, loginWithGoogle } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -51,10 +52,26 @@ export default function LoginForm() {
     }
   }
 
+  async function onGoogle() {
+    setBusy(true);
+    setError(null);
+    try {
+      const status = await loginWithGoogle();
+      if (status === "error") setError(GOOGLE_GENERIC_ERROR);
+      else router.replace(status === "needsProfile" ? completeProfileDestination() : postAuthDestination());
+    } catch (err) {
+      setError(googleErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <form onSubmit={onSubmit} noValidate className="auth-form">
       <p className="wp-body-sm auth-lede">Welcome back. Pick up where you left off.</p>
       {error && <p role="alert" className="wp-alert">{error}</p>}
+
+      <GoogleSignInButton onClick={onGoogle} disabled={busy} />
 
       <div className="wp-field">
         <label htmlFor="login-email" className="wp-label">Email address</label>

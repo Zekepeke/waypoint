@@ -88,4 +88,6 @@ html { scroll-behavior: smooth; }
 .auth-lede { color: var(--color-text-secondary); }
 .auth-submit { width: 100%; margin-top: var(--space-2); }
 .auth-link { padding: 0; border: 0; background: none; color: var(--color-accent); font: inherit; text-decoration: underline; cursor: pointer; }
+.auth-or { display: flex; align-items: center; gap: var(--space-3); margin: 0; color: var(--color-text-placeholder); font-size: var(--font-size-caption); }
+.auth-or::before, .auth-or::after { content: ""; flex: 1; height: 1px; background: var(--color-border); }
 .auth-tabs { padding-right: var(--space-10); }

@@ -2,8 +2,10 @@
 
 import {
   createUserWithEmailAndPassword,
+  GoogleAuthProvider,
   onIdTokenChanged,
   signInWithEmailAndPassword,
+  signInWithPopup,
   signOut,
   type User as FirebaseUser,
 } from "firebase/auth";
@@ -30,9 +32,14 @@ interface AuthState {
   needsProfile: boolean;
 }
 
+/** Outcome of a profile fetch: "error" means the backend could not say either way. */
+export type ProfileStatus = "ready" | "needsProfile" | "error";
+
 interface AuthContextValue extends AuthState {
   getIdToken: () => Promise<string | null>;
   login: (email: string, password: string) => Promise<void>;
+  /** Google popup sign-in. Resolves once the profile lookup settles, so callers can route on it. */
+  loginWithGoogle: () => Promise<ProfileStatus>;
   /** Creates only the Firebase Auth account. The profile comes from createProfile() + refreshProfile(). */
   createAccount: (email: string, password: string) => Promise<void>;
   /** Deletes the signed-in Firebase account (best effort: signs out if deletion fails). */
@@ -51,7 +58,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const latestFetch = useRef(0);
   const profileUid = useRef<string | null>(null);
 
-  const loadProfile = useCallback(async (user: FirebaseUser) => {
+  const loadProfile = useCallback(async (user: FirebaseUser): Promise<ProfileStatus> => {
     const fetchId = ++latestFetch.current;
     let profile: User | null = null;
     try {
@@ -61,11 +68,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (fetchId === latestFetch.current) {
         setState({ firebaseUser: user, profile: null, loading: false, needsProfile: false });
       }
-      return;
+      return "error";
     }
     if (fetchId === latestFetch.current) {
       setState({ firebaseUser: user, profile, loading: false, needsProfile: profile === null });
     }
+    return profile === null ? "needsProfile" : "ready";
   }, []);
 
   useEffect(() => {
@@ -100,6 +108,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await signInWithEmailAndPassword(auth, email, password);
   }, []);
 
+  const loginWithGoogle = useCallback(async () => {
+    const { user } = await signInWithPopup(auth, new GoogleAuthProvider());
+    // The token listener also fetches the profile; loadProfile's latest-wins guard keeps the two consistent.
+    profileUid.current = user.uid;
+    return loadProfile(user);
+  }, [loadProfile]);
+
   const createAccount = useCallback(async (email: string, password: string) => {
     await createUserWithEmailAndPassword(auth, email, password);
   }, []);
@@ -128,8 +143,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [loadProfile]);
 
   const value = useMemo(
-    () => ({ ...state, getIdToken, login, createAccount, discardAccount, logout, refreshProfile }),
-    [state, getIdToken, login, createAccount, discardAccount, logout, refreshProfile],
+    () => ({ ...state, getIdToken, login, loginWithGoogle, createAccount, discardAccount, logout, refreshProfile }),
+    [state, getIdToken, login, loginWithGoogle, createAccount, discardAccount, logout, refreshProfile],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

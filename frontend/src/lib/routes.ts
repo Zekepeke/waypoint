@@ -21,3 +21,9 @@ export function safeNextPath(next: string | null | undefined): string | null {
 export function postAuthDestination(): string {
   return safeNextPath(new URLSearchParams(window.location.search).get("next")) ?? routes.myTrips;
 }
+
+/** The username screen, carrying a safe `next` through so the original destination survives. Client-only. */
+export function completeProfileDestination(): string {
+  const next = safeNextPath(new URLSearchParams(window.location.search).get("next"));
+  return next ? `${routes.completeProfile}?next=${encodeURIComponent(next)}` : routes.completeProfile;
+}

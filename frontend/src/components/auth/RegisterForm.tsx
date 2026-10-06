@@ -5,8 +5,9 @@ import { useRouter } from "next/navigation";
 import { useRef, useState, type FormEvent } from "react";
 
 import { ApiError, createProfile, isUsernameAvailable } from "@/lib/api";
+import GoogleSignInButton, { GOOGLE_GENERIC_ERROR, googleErrorMessage } from "@/components/auth/GoogleSignIn";
 import { useAuth } from "@/context/AuthContext";
-import { postAuthDestination } from "@/lib/routes";
+import { completeProfileDestination, postAuthDestination } from "@/lib/routes";
 import { normalizeUsername, USERNAME_HELP, USERNAME_PATTERN } from "@/lib/username";
 
 type Field = "email" | "username" | "password" | "confirm";
@@ -17,7 +18,7 @@ const GENERIC_ERROR = "We couldn't create your account. Please try again.";
 
 export default function RegisterForm() {
   const router = useRouter();
-  const { createAccount, discardAccount, refreshProfile } = useAuth();
+  const { createAccount, discardAccount, loginWithGoogle, refreshProfile } = useAuth();
   const [email, setEmail] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -82,6 +83,20 @@ export default function RegisterForm() {
     }
   }
 
+  async function onGoogle() {
+    setBusy(true);
+    setErrors({});
+    try {
+      const status = await loginWithGoogle();
+      if (status === "error") setErrors({ form: GOOGLE_GENERIC_ERROR });
+      else router.replace(status === "needsProfile" ? completeProfileDestination() : postAuthDestination());
+    } catch (err) {
+      setErrors({ form: googleErrorMessage(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleError(err: unknown) {
     if (err instanceof FirebaseError) {
       switch (err.code) {
@@ -125,6 +140,8 @@ export default function RegisterForm() {
       <p className="wp-body-sm auth-lede">Plan your next trip in minutes.</p>
 
       {errors.form && <p role="alert" className="wp-alert">{errors.form}</p>}
+
+      {!awaitingUsername && <GoogleSignInButton onClick={onGoogle} disabled={busy} />}
 
       {awaitingUsername && (
         <p role="status" className="wp-alert wp-alert--info">
