@@ -4,6 +4,13 @@ const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8
 
 export type AuthProvider = "password" | "google.com";
 
+const AUTH_PROVIDER_LABELS: Record<AuthProvider, string> = { password: "Email", "google.com": "Google" };
+
+/** Human-readable name for how the user signs in. */
+export function authProviderLabel(provider: AuthProvider): string {
+  return AUTH_PROVIDER_LABELS[provider];
+}
+
 /** The app profile from the class diagram. Separate from the Firebase Auth user. */
 export interface User {
   userId: string;
