@@ -4,9 +4,18 @@
 import React, { useState, useEffect, Suspense, type ReactNode } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import TripMap from "@/components/TripMap";
-import { getTrip, getTripPlan, generateTripPlan, getTripRoute, type TripRouteResult } from "@/lib/api";
+import {
+  getTrip,
+  getTripPlan,
+  generateTripPlan,
+  getTripRoute,
+  type TripRouteResult,
+  type PlanDayWeather,
+  type PlanActivityWeather,
+} from "@/lib/api";
 import { auth } from "@/lib/firebase";
 import { adaptPlanToTripLocations } from "@/lib/tripAdapter";
+import { DayWeatherTile, ActivityWeatherTile } from "@/components/WeatherTile";
 
 export type GooglePlacesGeometry = {
   location: {
@@ -66,12 +75,15 @@ export type TripLocation = {
   endTime?: string | null;
   timeWindow?: string | null;
   timeSlot?: string | null;
+  weather?: PlanActivityWeather | null;
+  dayWeather?: PlanDayWeather | null;
 };
 
 export type DayGroupedLocations = {
   dayNumber: number;
   dayTitle: string;
   dayDate?: string | null;
+  dayWeather?: PlanDayWeather | null;
   locations: TripLocation[];
   totalStops: number;
 };
@@ -267,7 +279,15 @@ function formatShortAddress(address?: string | null, placeName?: string | null):
 function groupLocationsByDay(locations: TripLocation[]): DayGroupedLocations[] {
   if (!locations.length) return [];
 
-  const dayBuckets = new Map<number, { dayTitle?: string | null; dayDate?: string | null; items: TripLocation[] }>();
+  const dayBuckets = new Map<
+    number,
+    {
+      dayTitle?: string | null;
+      dayDate?: string | null;
+      dayWeather?: PlanDayWeather | null;
+      items: TripLocation[];
+    }
+  >();
   let currentDay = 1;
 
   locations.forEach((loc) => {
@@ -282,6 +302,7 @@ function groupLocationsByDay(locations: TripLocation[]): DayGroupedLocations[] {
       dayBuckets.set(day, {
         dayTitle: loc.dayTitle || `Day ${day}`,
         dayDate: loc.dayDate,
+        dayWeather: loc.dayWeather,
         items: [],
       });
     }
@@ -289,6 +310,7 @@ function groupLocationsByDay(locations: TripLocation[]): DayGroupedLocations[] {
     const bucket = dayBuckets.get(day)!;
     if (!bucket.dayTitle && loc.dayTitle) bucket.dayTitle = loc.dayTitle;
     if (!bucket.dayDate && loc.dayDate) bucket.dayDate = loc.dayDate;
+    if (!bucket.dayWeather && loc.dayWeather) bucket.dayWeather = loc.dayWeather;
     bucket.items.push(loc);
 
     if (loc.nights && loc.nights > 0 && loc.dayNumber == null) {
@@ -305,6 +327,7 @@ function groupLocationsByDay(locations: TripLocation[]): DayGroupedLocations[] {
       dayNumber: dayNum,
       dayTitle: bucket.dayTitle || `Day ${dayNum}`,
       dayDate: bucket.dayDate,
+      dayWeather: bucket.dayWeather,
       locations: bucket.items,
       totalStops: bucket.items.length,
     });
@@ -342,6 +365,7 @@ export type TripPlanningPageProps = {
   additionalSuggestions?: SwapSuggestion[] | null;
   onAddSuggestedStop?: (stop: SwapSuggestion) => void;
   renderMap?: (props: TripMapRenderProps) => ReactNode;
+  tripType?: "destination" | "road_trip" | string | null;
 };
 
 const DEFAULT_SAMPLE_LOCATIONS: TripLocation[] = [
@@ -843,6 +867,7 @@ function TripPlanningContent({
   additionalSuggestions: incomingAdditionalSuggestions,
   onAddSuggestedStop,
   renderMap,
+  tripType: incomingTripType = "road_trip",
 }: TripPlanningPageProps = {}) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -858,6 +883,7 @@ function TripPlanningContent({
   const [currentTripTitle, setCurrentTripTitle] = useState<string>(
     tripTitle ?? "Midwest Scenic Road Trip"
   );
+  const [tripType, setTripType] = useState<string>(incomingTripType ?? "road_trip");
   const [currentSaveStatus, setCurrentSaveStatus] = useState<string>(
     saveStatus ?? "Saved to cloud"
   );
@@ -901,6 +927,9 @@ function TripPlanningContent({
 
         if (trip?.name) {
           setCurrentTripTitle(trip.name);
+        }
+        if (trip?.tripType) {
+          setTripType(trip.tripType);
         }
 
         let plan = await getTripPlan(tripId!, token);
@@ -1333,9 +1362,17 @@ function TripPlanningContent({
                           )}
                         </div>
                       </div>
-                      <span className="rounded-full bg-surface px-2.5 py-0.5 text-[11px] font-semibold text-muted shrink-0 border border-border/40">
-                        {dayGroup.totalStops} {dayGroup.totalStops === 1 ? "stop" : "stops"}
-                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {dayGroup.dayWeather && (
+                          <DayWeatherTile
+                            weather={dayGroup.dayWeather}
+                            variant="compact"
+                          />
+                        )}
+                        <span className="rounded-full bg-surface px-2.5 py-0.5 text-[11px] font-semibold text-muted shrink-0 border border-border/40">
+                          {dayGroup.totalStops} {dayGroup.totalStops === 1 ? "stop" : "stops"}
+                        </span>
+                      </div>
                     </div>
 
                     {/* Activity tiles for this day (no time headers, title across top, picture bottom-left) */}
@@ -1366,6 +1403,12 @@ function TripPlanningContent({
                                 <h3 className="font-display font-semibold text-sm text-ink leading-snug truncate group-hover:text-amber transition-colors">
                                   {location.name}
                                 </h3>
+                                {location.weather && (
+                                  <ActivityWeatherTile
+                                    weather={location.weather}
+                                    variant="pill"
+                                  />
+                                )}
                               </div>
 
                               <button
@@ -1712,6 +1755,7 @@ function TripPlanningContent({
               routePoints={routeData?.points}
               routeDistance={routeData?.distanceText}
               routeDuration={routeData?.durationText}
+              tripType={tripType}
             />
           )}
 
@@ -1870,7 +1914,14 @@ function TripPlanningContent({
                     <React.Fragment key={location.id}>
                       {index > 0 && <div className="w-4 md:w-6 h-px bg-amber/50" />}
                       <button
-                        onClick={() => selectLocation(location)}
+                        onClick={() => {
+                          if (selectedId === location.id) {
+                            setSelectedId(null);
+                            setShowDetails(false);
+                          } else {
+                            selectLocation(location);
+                          }
+                        }}
                         className="flex items-center gap-1.5 bg-transparent border-0 px-2 py-1 cursor-pointer group rounded-lg hover:bg-surface transition-colors"
                       >
                         <span

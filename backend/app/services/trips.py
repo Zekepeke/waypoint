@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, Optional
 
 from google.cloud.firestore import Client as FirestoreClient
 
-from app.errors import RouteNotComputable, TripAccessDenied, TripNotFound
+from app.errors import RouteNotComputable, RouteNotDrivable, TripAccessDenied, TripNotFound
 from app.repositories import trips as trips_repo
 from app.schemas.places import TripRouteResult, TripRouteStop
 from app.schemas.trips import TripCreate, TripOut
@@ -135,6 +135,12 @@ async def get_trip_route(
     if len(stop_coords) < 2:
         raise RouteNotComputable()
 
+    # Check if stops cross oceans without drivable bridges (e.g. USA to England)
+    for i in range(len(stop_coords) - 1):
+        c1, c2 = stop_coords[i], stop_coords[i + 1]
+        if (c1[1] < -50 and c2[1] > -20) or (c2[1] < -50 and c1[1] > -20):
+            raise RouteNotDrivable()
+
     # 3. Call Google Routes API via PlacesService
     route_result = await places_service.calculate_multi_stop_route(stop_coords)
     if route_result is not None:
@@ -148,6 +154,9 @@ async def get_trip_route(
             overview_polyline=route_result.overview_polyline,
             points=route_result.points,
         )
+
+    if places_service.is_configured():
+        raise RouteNotDrivable()
 
     # 4. Fallback calculation if Places API is offline/unconfigured (e.g. test environment)
     from recommendation_system.domain import LatLng

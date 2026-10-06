@@ -118,6 +118,30 @@ export async function fetchLocationAutocomplete(
   }
 }
 
+export async function fetchLocationPhoto(
+  query: string,
+  lat?: number,
+  lng?: number,
+  token?: string
+): Promise<string | null> {
+  if (!query || query.trim().length === 0) return null;
+  try {
+    let path = `/locations/photo?query=${encodeURIComponent(query.trim())}`;
+    if (lat !== undefined && lng !== undefined) {
+      path += `&lat=${lat}&lng=${lng}`;
+    }
+    const res = await request<{ imageUrl: string | null }>(
+      path,
+      { method: "GET" },
+      token
+    );
+    return res.imageUrl;
+  } catch (err) {
+    console.warn("Location photo fetch failed:", err);
+    return null;
+  }
+}
+
 export interface TripCreatePayload {
   name: string;
   tripType: TripType;
@@ -187,6 +211,42 @@ export interface TripResponse {
   packingList: string[];
 }
 
+export interface PlanActivityWeather {
+  temperature?: number | null;
+  precipitationLikelihood?: number | null;
+  condition?: string | null;
+  time?: string | null;
+  temperatureUnit?: string;
+}
+
+export interface PlanDayWeather {
+  maxTemperature?: number | null;
+  minTemperature?: number | null;
+  precipitationLikelihood?: number | null;
+  sunrise?: string | null;
+  sunset?: string | null;
+  condition?: string | null;
+  temperatureUnit?: string;
+}
+
+export interface PlanWaypointWeather {
+  name?: string | null;
+  location: { lat: number; lng: number };
+  temperature?: number | null;
+  precipitationLikelihood?: number | null;
+  condition?: string | null;
+  time?: string | null;
+}
+
+export interface PlanTransitWeather {
+  summary?: string | null;
+  condition?: string | null;
+  maxTemperature?: number | null;
+  minTemperature?: number | null;
+  precipitationLikelihood?: number | null;
+  waypoints?: PlanWaypointWeather[];
+}
+
 export interface PlanActivity {
   placeId?: string | null;
   name: string;
@@ -198,6 +258,8 @@ export interface PlanActivity {
   score?: number | null;
   reasons?: string[];
   location?: { lat: number; lng: number } | null;
+  weather?: PlanActivityWeather | null;
+  imageUrl?: string | null;
 }
 
 export interface PlanDay {
@@ -210,6 +272,9 @@ export interface PlanDay {
   activities: PlanActivity[];
   pillarPlaceId?: string | null;
   pillarName?: string | null;
+  weather?: PlanDayWeather | null;
+  transitWeather?: PlanTransitWeather | null;
+  imageUrl?: string | null;
 }
 
 export interface PlanLeg {
@@ -228,6 +293,7 @@ export interface PlanStop {
   radiusKm: number;
   bubbles?: number;
   days?: number;
+  imageUrl?: string | null;
 }
 
 export interface PlanSuggestion {
@@ -242,6 +308,7 @@ export interface PlanSuggestion {
   priceLevel?: number | null;
   types?: string[];
   reasons?: string[];
+  imageUrl?: string | null;
 }
 
 export interface TripPlanResponse {

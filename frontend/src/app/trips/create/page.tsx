@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { onAuthStateChanged, type User } from "firebase/auth";
 
 import { ApiError, createTrip, generateTripPlan, type TripCreatePayload } from "@/lib/api";
@@ -70,6 +70,26 @@ const STYLE_OPTIONS = [
   { label: "Roadside Attractions", value: "roadside" },
 ];
 
+const AIRLINE_OPTIONS = [
+  { label: "No Preference / Any Airline", value: "" },
+  { label: "Delta Air Lines", value: "Delta Air Lines" },
+  { label: "United Airlines", value: "United Airlines" },
+  { label: "American Airlines", value: "American Airlines" },
+  { label: "Southwest Airlines", value: "Southwest Airlines" },
+  { label: "Alaska Airlines", value: "Alaska Airlines" },
+  { label: "JetBlue Airways", value: "JetBlue Airways" },
+  { label: "Spirit Airlines", value: "Spirit Airlines" },
+  { label: "British Airways", value: "British Airways" },
+  { label: "Air France", value: "Air France" },
+  { label: "Lufthansa", value: "Lufthansa" },
+  { label: "Emirates", value: "Emirates" },
+  { label: "Qatar Airways", value: "Qatar Airways" },
+  { label: "Air Canada", value: "Air Canada" },
+  { label: "ANA (All Nippon Airways)", value: "ANA" },
+  { label: "Singapore Airlines", value: "Singapore Airlines" },
+  { label: "Qantas", value: "Qantas" },
+];
+
 export default function CreateTripPage() {
   const router = useRouter();
 
@@ -96,12 +116,14 @@ export default function CreateTripPage() {
   // Destination Trip fields (Verified Google Places)
   const [primaryDestination, setPrimaryDestination] = useState<VerifiedPlace | null>(null);
   const [additionalStops, setAdditionalStops] = useState<VerifiedPlace[]>([]);
+  const [preferredAirline, setPreferredAirline] = useState<string>("");
 
   // Road Trip fields (Verified Google Places)
   const [startingCity, setStartingCity] = useState<VerifiedPlace | null>(null);
   const [endingCity, setEndingCity] = useState<VerifiedPlace | null>(null);
   const [stopsAlongWay, setStopsAlongWay] = useState<VerifiedPlace[]>([]);
   const [detourKm, setDetourKm] = useState<string>("15");
+  const [dailyDrivingDistance, setDailyDrivingDistance] = useState<string>("300");
 
   const [departureDate, setDepartureDate] = useState<string>("");
   const [returnDate, setReturnDate] = useState<string>("");
@@ -152,6 +174,9 @@ export default function CreateTripPage() {
       if (!primaryDestination?.placeId) {
         errors.primaryDestination = "Please choose a verified primary destination from Google Places.";
       }
+      if (!startingCity?.placeId) {
+        errors.startingCity = "Please choose a verified departure city / start location from Google Places.";
+      }
     } else {
       if (!startingCity?.placeId) {
         errors.startingCity = "Please choose a verified starting city from Google Places.";
@@ -159,6 +184,24 @@ export default function CreateTripPage() {
       if (!isRoundTrip && !endingCity?.placeId) {
         errors.endingCity = "Please choose a verified ending city (or turn on Round Trip).";
       }
+
+      const finalEnd = isRoundTrip ? startingCity : endingCity;
+      if (startingCity && finalEnd && startingCity.placeId !== finalEnd.placeId) {
+        const sDesc = (startingCity.description || startingCity.name || "").toLowerCase();
+        const eDesc = (finalEnd.description || finalEnd.name || "").toLowerCase();
+
+        const isNorthAmerica = (text: string) =>
+          text.includes("usa") || text.includes("united states") || text.includes("canada") || text.includes("mexico");
+        const isEuropeOrOverseas = (text: string) =>
+          text.includes("uk") || text.includes("england") || text.includes("united kingdom") ||
+          text.includes("spain") || text.includes("france") || text.includes("germany") || text.includes("italy") ||
+          text.includes("japan") || text.includes("australia") || text.includes("europe") || text.includes("asia");
+
+        if ((isNorthAmerica(sDesc) && isEuropeOrOverseas(eDesc)) || (isEuropeOrOverseas(sDesc) && isNorthAmerica(eDesc))) {
+          errors.endingCity = `No drivable route found between ${startingCity.name} and ${finalEnd.name}. Driving between these locations is not possible.`;
+        }
+      }
+
       if (detourKm) {
         const val = parseFloat(detourKm);
         if (isNaN(val) || val < 1 || val > 50) {
@@ -310,12 +353,10 @@ export default function CreateTripPage() {
           tripType === "destination" && additionalStops.length > 0
             ? additionalStops.map((s) => s.placeId)
             : undefined,
-        startingCity:
-          tripType === "road_trip"
-            ? (startingCity?.description || startingCity?.name)
-            : undefined,
-        startingCityPlaceId:
-          tripType === "road_trip" ? startingCity?.placeId : undefined,
+        startingCity: startingCity
+          ? (startingCity.description || startingCity.name)
+          : undefined,
+        startingCityPlaceId: startingCity ? startingCity.placeId : undefined,
         endingCity:
           tripType === "road_trip"
             ? (finalEndingCity?.description || finalEndingCity?.name)
@@ -335,11 +376,17 @@ export default function CreateTripPage() {
           pace: pacing,
           tripStyles: tripStyle ? [tripStyle] : [],
           styles: tripStyle ? [tripStyle] : [],
-          roundTrip: isRoundTrip,
+          roundTrip: tripType === "road_trip" ? isRoundTrip : false,
           detourKm: tripType === "road_trip" ? parsedDetourKm : undefined,
           maxOffPathMiles:
             tripType === "road_trip"
               ? Math.round(parsedDetourKm / 1.60934)
+              : undefined,
+          preferredAirline:
+            tripType === "destination" && preferredAirline ? preferredAirline : undefined,
+          dailyDrivingDistance:
+            tripType === "road_trip" && dailyDrivingDistance
+              ? parseFloat(dailyDrivingDistance)
               : undefined,
         },
       };
@@ -350,8 +397,23 @@ export default function CreateTripPage() {
       // Approach A: Generate recommendations on-demand and store to database
       try {
         await generateTripPlan(tripId, undefined, token);
-      } catch (genErr) {
-        console.warn("Recommendation generation on-demand notice:", genErr);
+      } catch (genErr: unknown) {
+        console.error("Trip plan generation error:", genErr);
+        const errMsg =
+          genErr instanceof Error
+            ? genErr.message
+            : typeof genErr === "object" && genErr !== null && "message" in genErr
+            ? String((genErr as { message: unknown }).message)
+            : "No drivable route found between these stops. Driving between these locations is not possible.";
+        setFieldErrors({
+          general: errMsg,
+          endingCity: errMsg,
+          startingCity: errMsg,
+        });
+        setIsSubmitting(false);
+        setCurrentStep(1);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        return;
       }
 
       // Save draft trip to localStorage for client-side persistence
@@ -367,8 +429,8 @@ export default function CreateTripPage() {
         name: tripName.trim(),
         type: tripType,
         destination: destinationSummary,
-        roundTrip: isRoundTrip,
-        isRoundTrip,
+        roundTrip: tripType === "road_trip" ? isRoundTrip : false,
+        isRoundTrip: tripType === "road_trip" ? isRoundTrip : false,
         isPublic,
         isSharedOnHomepage,
         sharedUserIds: parsedSharedUserIds,
@@ -379,8 +441,8 @@ export default function CreateTripPage() {
           tripType === "destination" ? additionalStops.map((s) => s.name) : undefined,
         additionalStopPlaceIds:
           tripType === "destination" ? additionalStops.map((s) => s.placeId) : undefined,
-        startingCity: tripType === "road_trip" ? startingCity?.name : undefined,
-        startingCityPlaceId: tripType === "road_trip" ? startingCity?.placeId : undefined,
+        startingCity: startingCity?.name,
+        startingCityPlaceId: startingCity?.placeId,
         endingCity: tripType === "road_trip" ? finalEndingCity?.name : undefined,
         endingCityPlaceId: tripType === "road_trip" ? finalEndingCity?.placeId : undefined,
         stopsAlongWay:
@@ -392,6 +454,8 @@ export default function CreateTripPage() {
           tripType === "road_trip"
             ? Math.round(parsedDetourKm / 1.60934)
             : undefined,
+        preferredAirline: tripType === "destination" ? preferredAirline : undefined,
+        dailyDrivingDistance: tripType === "road_trip" ? dailyDrivingDistance : undefined,
         departureDate,
         returnDate,
         style: tripStyle,
@@ -619,6 +683,7 @@ export default function CreateTripPage() {
                     type="button"
                     onClick={() => {
                       setTripType("destination");
+                      setIsRoundTrip(false);
                       setFieldErrors({});
                     }}
                     className={`flex items-center justify-center gap-2.5 py-3 px-4 rounded-xl border text-sm font-medium transition-all ${tripType === "destination"
@@ -691,24 +756,63 @@ export default function CreateTripPage() {
                 )}
               </div>
 
-              {/* Destination Trip: Primary Destination & Additional Stops */}
+              {/* Destination Trip: Departure City, Primary Destination, Airline & Additional Stops */}
               {tripType === "destination" ? (
                 <div className="space-y-5">
-                  <LocationPicker
-                    id="primary-destination"
-                    label="Primary Destination"
-                    required
-                    value={primaryDestination}
-                    onChange={(place) => {
-                      setPrimaryDestination(place);
-                      if (fieldErrors.primaryDestination) {
-                        setFieldErrors((prev) => ({ ...prev, primaryDestination: undefined, general: undefined }));
-                      }
-                    }}
-                    placeholder="e.g. Barcelona, Tokyo, Paris (press Enter to search)"
-                    error={fieldErrors.primaryDestination}
-                    helperText="Type destination and press Enter (or click Search) to find verified places."
-                  />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <LocationPicker
+                      id="starting-city-dest"
+                      label="Starting City"
+                      required
+                      value={startingCity}
+                      onChange={(place) => {
+                        setStartingCity(place);
+                        if (fieldErrors.startingCity) {
+                          setFieldErrors((prev) => ({ ...prev, startingCity: undefined, general: undefined }));
+                        }
+                      }}
+                      placeholder="e.g. New York, NY (press Enter to search)"
+                      error={fieldErrors.startingCity}
+                      helperText="Departure city (used for flight route & travel planning)"
+                    />
+
+                    <LocationPicker
+                      id="primary-destination"
+                      label="Destination"
+                      required
+                      value={primaryDestination}
+                      onChange={(place) => {
+                        setPrimaryDestination(place);
+                        if (fieldErrors.primaryDestination) {
+                          setFieldErrors((prev) => ({ ...prev, primaryDestination: undefined, general: undefined }));
+                        }
+                      }}
+                      placeholder="e.g. Barcelona, Spain (press Enter to search)"
+                      error={fieldErrors.primaryDestination}
+                      helperText="Primary destination for stay, sights & activities"
+                    />
+                  </div>
+
+                  {/* Preferred Airline Selection (Destination trips only) */}
+                  <div>
+                    <label className="block text-[11px] font-semibold text-stone-500 uppercase tracking-wider mb-2">
+                      Preferred Airline
+                    </label>
+                    <select
+                      value={preferredAirline}
+                      onChange={(e) => setPreferredAirline(e.target.value)}
+                      className="w-full rounded-lg border border-stone-300 bg-white px-3.5 py-2.5 text-sm text-stone-900 focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20 focus:outline-none transition-all"
+                    >
+                      {AIRLINE_OPTIONS.map((airline) => (
+                        <option key={airline.value} value={airline.value}>
+                          {airline.label}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="mt-1 text-[11px] text-stone-400">
+                      Specify an airline preference for flight discovery and booking.
+                    </p>
+                  </div>
 
                   <LocationMultiPicker
                     label="Additional Stops"
@@ -721,7 +825,7 @@ export default function CreateTripPage() {
                   />
                 </div>
               ) : (
-                /* Road Trip: Starting City, Ending City & Stops Along The Way */
+                /* Road Trip: Starting City, Ending City, Stops Along The Way, Detour & Daily Driving */
                 <div className="space-y-5">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <LocationPicker
@@ -768,15 +872,15 @@ export default function CreateTripPage() {
                     }
                   />
 
-                  {/* Max Detour Distance (Kilometers) */}
+                  {/* Detour Distance (Kilometers) */}
                   <div className="p-3.5 rounded-xl border border-stone-200 bg-stone-50/50 space-y-2.5">
                     <div className="flex items-center justify-between">
                       <div>
                         <div className="text-xs sm:text-sm font-medium text-stone-800">
-                          Max Detour Distance
+                          Detour Distance
                         </div>
                         <div className="text-[11px] text-stone-500 mt-0.5 leading-snug">
-                          Corridor distance along your route for stops and attractions
+                          Maximum detour corridor along your route for stops and attractions
                         </div>
                       </div>
                       <span className="text-xs font-semibold text-[#C6923B] bg-white px-2.5 py-1 rounded-md border border-stone-200">
@@ -833,42 +937,87 @@ export default function CreateTripPage() {
                       <span>50 km (broad search)</span>
                     </div>
                   </div>
+
+                  {/* Daily Driving Distance (Miles, Road Trip only) */}
+                  <div className="p-3.5 rounded-xl border border-stone-200 bg-stone-50/50 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="text-xs sm:text-sm font-medium text-stone-800">
+                          Daily Driving Distance
+                        </div>
+                        <div className="text-[11px] text-stone-500 mt-0.5 leading-snug">
+                          Target driving distance per day between stops
+                        </div>
+                      </div>
+                      <span className="text-xs font-semibold text-[#C6923B] bg-white px-2.5 py-1 rounded-md border border-stone-200">
+                        {dailyDrivingDistance ? `${dailyDrivingDistance} miles` : "300 miles"}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3 pt-1">
+                      <input
+                        type="range"
+                        min="50"
+                        max="800"
+                        step="25"
+                        value={dailyDrivingDistance || "300"}
+                        onChange={(e) => setDailyDrivingDistance(e.target.value)}
+                        className="flex-1 accent-[#C6923B] h-1.5 bg-stone-200 rounded-lg cursor-pointer"
+                      />
+                      <div className="relative w-24 shrink-0">
+                        <input
+                          type="number"
+                          min="50"
+                          max="1500"
+                          value={dailyDrivingDistance}
+                          onChange={(e) => setDailyDrivingDistance(e.target.value)}
+                          placeholder="300"
+                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-center text-xs font-medium text-stone-900 focus:outline-none focus:border-[#C6923B] focus:ring-1 focus:ring-[#C6923B]"
+                        />
+                        <span className="absolute right-2 top-1.5 text-[10px] text-stone-400 pointer-events-none">mi</span>
+                      </div>
+                    </div>
+                    <div className="flex justify-between text-[10px] text-stone-400 px-0.5">
+                      <span>100 mi (relaxed)</span>
+                      <span>300 mi (standard)</span>
+                      <span>600+ mi (endurance)</span>
+                    </div>
+                  </div>
                 </div>
               )}
 
-              {/* Round Trip Toggle */}
-              <div className="flex items-center justify-between p-3.5 rounded-xl border border-stone-200 bg-stone-50/50">
-                <div>
-                  <div className="text-xs sm:text-sm font-medium text-stone-800">Round Trip</div>
-                  <div className="text-[11px] text-stone-500 mt-0.5 leading-snug">
-                    {tripType === "road_trip"
-                      ? "End your road trip back in your starting city"
-                      : "Return to your starting destination"}
+              {/* Round Trip Toggle (Road Trip Only) */}
+              {tripType === "road_trip" && (
+                <div className="flex items-center justify-between p-3.5 rounded-xl border border-stone-200 bg-stone-50/50">
+                  <div>
+                    <div className="text-xs sm:text-sm font-medium text-stone-800">Round Trip</div>
+                    <div className="text-[11px] text-stone-500 mt-0.5 leading-snug">
+                      End your road trip back in your starting city
+                    </div>
                   </div>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={isRoundTrip}
-                  onClick={() => {
-                    const next = !isRoundTrip;
-                    setIsRoundTrip(next);
-                    if (next && tripType === "road_trip" && startingCity && !endingCity) {
-                      setEndingCity(startingCity);
-                      if (fieldErrors.endingCity) {
-                        setFieldErrors((prev) => ({ ...prev, endingCity: undefined, general: undefined }));
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={isRoundTrip}
+                    onClick={() => {
+                      const next = !isRoundTrip;
+                      setIsRoundTrip(next);
+                      if (next && startingCity && !endingCity) {
+                        setEndingCity(startingCity);
+                        if (fieldErrors.endingCity) {
+                          setFieldErrors((prev) => ({ ...prev, endingCity: undefined, general: undefined }));
+                        }
                       }
-                    }
-                  }}
-                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${isRoundTrip ? "bg-[#C6923B]" : "bg-stone-300"
-                    }`}
-                >
-                  <span
-                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs ring-0 transition duration-200 ease-in-out ${isRoundTrip ? "translate-x-5" : "translate-x-0"
+                    }}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${isRoundTrip ? "bg-[#C6923B]" : "bg-stone-300"
                       }`}
-                  />
-                </button>
-              </div>
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs ring-0 transition duration-200 ease-in-out ${isRoundTrip ? "translate-x-5" : "translate-x-0"
+                        }`}
+                    />
+                  </button>
+                </div>
+              )}
 
               {/* Departure & Return Dates */}
               <div>
@@ -1171,6 +1320,22 @@ export default function CreateTripPage() {
                   {tripType === "destination" ? (
                     <>
                       <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
+                        <span className="text-stone-400 font-medium">Departure City</span>
+                        <div className="text-stone-900">
+                          {startingCity ? (
+                            <div>
+                              <span className="font-semibold">{startingCity.name}</span>
+                              <span className="text-xs text-stone-500 block">
+                                {startingCity.description}
+                              </span>
+                            </div>
+                          ) : (
+                            "—"
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
                         <span className="text-stone-400 font-medium">Destination</span>
                         <div className="text-stone-900">
                           {primaryDestination ? (
@@ -1187,6 +1352,13 @@ export default function CreateTripPage() {
                             "—"
                           )}
                         </div>
+                      </div>
+
+                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
+                        <span className="text-stone-400 font-medium">Preferred Airline</span>
+                        <span className="text-stone-900">
+                          {preferredAirline || "No Preference"}
+                        </span>
                       </div>
 
                       <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
@@ -1281,10 +1453,22 @@ export default function CreateTripPage() {
                       </div>
 
                       <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                        <span className="text-stone-400 font-medium">Max Detour</span>
+                        <span className="text-stone-400 font-medium">Detour Distance</span>
                         <span className="text-stone-900">
                           {detourKm ? `${detourKm} km` : "15 km (default)"}
                         </span>
+                      </div>
+
+                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
+                        <span className="text-stone-400 font-medium">Daily Driving</span>
+                        <span className="text-stone-900">
+                          {dailyDrivingDistance ? `${dailyDrivingDistance} miles` : "300 miles (default)"}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
+                        <span className="text-stone-400 font-medium">Round Trip</span>
+                        <span className="text-stone-900">{isRoundTrip ? "Yes" : "No"}</span>
                       </div>
                     </>
                   )}
@@ -1292,11 +1476,6 @@ export default function CreateTripPage() {
                   <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
                     <span className="text-stone-400 font-medium">Dates</span>
                     <span className="text-stone-900">{formatDatesDisplay()}</span>
-                  </div>
-
-                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                    <span className="text-stone-400 font-medium">Round Trip</span>
-                    <span className="text-stone-900">{isRoundTrip ? "Yes" : "No"}</span>
                   </div>
 
                   <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">

@@ -230,7 +230,7 @@ export function mapPlanSuggestionToSwap(
     geometry: sug.location
       ? { location: { lat: sug.location.lat, lng: sug.location.lng } }
       : null,
-    imageUrl: getImageForCategory(sug.category),
+    imageUrl: sug.imageUrl || getImageForCategory(sug.category),
     description:
       sug.reasons && sug.reasons.length > 0
         ? sug.reasons.join(" • ")
@@ -288,7 +288,7 @@ export function adaptPlanToTripLocations(
             geometry: act.location
               ? { location: { lat: act.location.lat, lng: act.location.lng } }
               : null,
-            imageUrl: getImageForCategory(act.category),
+            imageUrl: act.imageUrl || getImageForCategory(act.category),
             description:
               act.reasons && act.reasons.length > 0
                 ? act.reasons.join(" • ")
@@ -307,6 +307,8 @@ export function adaptPlanToTripLocations(
             endTime: act.endTime,
             timeWindow,
             timeSlot: `${act.category} · ${day.stopName}`,
+            weather: act.weather,
+            dayWeather: day.weather,
           };
           locations.push(loc);
         });
@@ -318,9 +320,10 @@ export function adaptPlanToTripLocations(
           dayNumber: dayNum,
           dayTitle,
           dayDate: dayDateFormatted,
+          dayWeather: day.weather,
           timeWindow: "09:00 AM – 06:00 PM",
           status: "Planning",
-          imageUrl: getImageForCategory("sightseeing"),
+          imageUrl: day.imageUrl || getImageForCategory("sightseeing"),
           suggestions: [],
         });
       }

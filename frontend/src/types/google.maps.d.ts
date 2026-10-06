@@ -12,6 +12,14 @@ declare namespace google {
       getCenter(): LatLng | undefined;
       getZoom(): number | undefined;
       fitBounds(bounds: LatLngBounds | LatLngBoundsLiteral, padding?: number | Padding): void;
+      addListener(eventName: string, handler: (...args: unknown[]) => void): MapsEventListener;
+    }
+
+    export namespace event {
+      export function addListener(instance: unknown, eventName: string, handler: (...args: unknown[]) => void): MapsEventListener;
+      export function addListenerOnce(instance: unknown, eventName: string, handler: (...args: unknown[]) => void): MapsEventListener;
+      export function removeListener(listener: MapsEventListener): void;
+      export function clearListeners(instance: unknown, eventName: string): void;
     }
 
     export interface MapOptions {
@@ -220,6 +228,45 @@ declare namespace google {
       icons?: PolylineIcon[];
       map?: Map;
       zIndex?: number;
+      geodesic?: boolean;
+    }
+
+    export class InfoWindow {
+      constructor(opts?: InfoWindowOptions);
+      open(map: Map, anchor?: unknown): void;
+      close(): void;
+      setContent(content: string | Node): void;
+    }
+
+    export interface InfoWindowOptions {
+      content?: string | Node;
+      position?: LatLng | LatLngLiteral;
+      zIndex?: number;
+    }
+
+    export class Geocoder {
+      geocode(
+        request: GeocoderRequest,
+        callback?: (results: GeocoderResult[] | null, status: string) => void
+      ): Promise<GeocoderResponse>;
+    }
+
+    export interface GeocoderRequest {
+      address?: string;
+      location?: LatLng | LatLngLiteral;
+      placeId?: string;
+    }
+
+    export interface GeocoderResponse {
+      results: GeocoderResult[];
+    }
+
+    export interface GeocoderResult {
+      geometry: {
+        location: LatLng;
+      };
+      formatted_address?: string;
+      place_id?: string;
     }
 
     export namespace geometry {

@@ -20,9 +20,15 @@ PHOTO_URL_TEMPLATE = (
 class PlacesService:
     """Service wrapping Google Places API and Routes API for Waypoint itinerary building."""
 
-    def __init__(self, api_key: str, client: Optional[httpx.AsyncClient] = None) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        client: Optional[httpx.AsyncClient] = None,
+        wikipedia_service: Optional[Any] = None,
+    ) -> None:
         self.api_key = api_key
         self._client = client
+        self.wikipedia_service = wikipedia_service
 
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is not None:
@@ -76,6 +82,12 @@ class PlacesService:
                     if photo_ref
                     else None
                 )
+                if not image_url and self.wikipedia_service:
+                    try:
+                        loc = (lat, lng) if lat is not None and lng is not None else None
+                        image_url = await self.wikipedia_service.get_photo_url(query=name, location=loc)
+                    except Exception:
+                        pass
 
                 results.append(
                     PlaceSearchResult(

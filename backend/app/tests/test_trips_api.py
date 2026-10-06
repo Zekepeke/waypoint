@@ -457,6 +457,7 @@ def test_delete_trip_not_found():
 def test_post_trip_with_place_ids_stores_and_returns_place_ids():
     client = TestClient(app)
     user = make_profile(uid="user-place-1")
+    app.dependency_overrides[dependencies.require_profile] = lambda: user
     app.dependency_overrides[dependencies.optional_profile] = lambda: user
 
     mock_db = MagicMock()
@@ -517,6 +518,7 @@ def test_locations_autocomplete_endpoint_with_auth():
 def test_create_trip_with_public_and_sharing_fields():
     client = TestClient(app)
     user = make_profile(uid="user-sharing-1")
+    app.dependency_overrides[dependencies.require_profile] = lambda: user
     app.dependency_overrides[dependencies.optional_profile] = lambda: user
 
     mock_db = MagicMock()

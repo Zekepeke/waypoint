@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, Query
 
-from app.dependencies import require_profile
+from app.dependencies import get_wikipedia_service, require_profile
 from app.errors import ErrorResponse, PlacesUnavailable
 from app.schemas.users import UserOut
+from app.services.wikipedia import WikipediaService
 from recommendation_system.api.dependencies import get_places_client
 from recommendation_system.domain.trip import LocationOption
 from recommendation_system.places import PlacesClient
@@ -67,3 +68,21 @@ async def autocomplete(
         LocationOptionOut(place_id=o.place_id, name=o.name, description=o.description, types=o.types)
         for o in options
     ])
+
+
+@router.get(
+    "/photo",
+    response_model=dict[str, Optional[str]],
+    responses={503: {"model": ErrorResponse}},
+)
+async def get_location_photo(
+    query: Annotated[str, Query(min_length=1, max_length=200, description="Name of the location, attraction, or city")],
+    lat: Annotated[Optional[float], Query(description="Latitude for coordinate-based geosearch")] = None,
+    lng: Annotated[Optional[float], Query(description="Longitude for coordinate-based geosearch")] = None,
+    wikipedia_service: WikipediaService = Depends(get_wikipedia_service),
+) -> dict[str, Optional[str]]:
+    """Look up an open-access Wikipedia photo for a location or attraction."""
+    loc = (lat, lng) if lat is not None and lng is not None else None
+    url = await wikipedia_service.get_photo_url(query=query, location=loc)
+    return {"imageUrl": url}
+

@@ -99,9 +99,24 @@ def optional_profile(
         return GUEST_PROFILE
 
 
+def get_wikipedia_service() -> "WikipediaService":
+    from app.services.wikipedia import WikipediaService
+    return WikipediaService()
+
+
 def get_places_service(
     settings: Settings = Depends(get_settings),
+    wikipedia_service: "WikipediaService" = Depends(get_wikipedia_service),
 ) -> "PlacesService":
     from app.services.places import PlacesService
-    return PlacesService(api_key=settings.google_maps_api_key)
+    return PlacesService(api_key=settings.google_maps_api_key, wikipedia_service=wikipedia_service)
+
+
+def get_weather_service(
+    settings: Settings = Depends(get_settings),
+) -> "WeatherService":
+    from app.services.weather import WeatherService
+    return WeatherService(api_key=settings.google_maps_api_key)
+
+
 

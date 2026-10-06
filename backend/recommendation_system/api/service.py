@@ -10,6 +10,8 @@ from google.cloud.firestore import Client as FirestoreClient
 from starlette.concurrency import run_in_threadpool
 
 from app.errors import RecommendationsNotGenerated
+from app.services.weather import WeatherService
+from app.services.wikipedia import WikipediaService
 from recommendation_system import engine
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import Bubble, LatLng, ResolvedStop, RouteLeg, SearchPool
@@ -197,6 +199,8 @@ async def generate_for_trip(
     request: GenerateRequest,
     client: PlacesClient,
     config: RecommenderConfig,
+    weather_service: Optional[WeatherService] = None,
+    wikipedia_service: Optional[WikipediaService] = None,
     now: Optional[datetime] = None,
 ) -> GenerateResponse:
     now = now or datetime.now(timezone.utc)
@@ -207,13 +211,29 @@ async def generate_for_trip(
     try:
         result = await engine.generate(request, client, config, pool=pool, now=now)
     except Exception as exc:
-        # If external Places API is unavailable or offline, build a fallback itinerary
-        # but do not swallow client validation errors (like LocationNotFound or LocationNotAnArea)
-        from app.errors import LocationNotAnArea, LocationNotFound
-        if isinstance(exc, (LocationNotFound, LocationNotAnArea)):
+        from app.errors import LocationNotAnArea, LocationNotFound, RouteNotComputable, RouteNotDrivable
+        if isinstance(exc, (LocationNotFound, LocationNotAnArea, RouteNotDrivable, RouteNotComputable)):
             raise
         logger.warning("Places API generation encountered error, falling back to baseline: %r", exc)
         result = _build_fallback_result(request, config, now)
+
+    if weather_service is not None and weather_service.is_configured():
+        try:
+            await weather_service.enrich_days(
+                days=result.days,
+                stops=result.stops,
+                is_road_trip=(request.trip_type == "road_trip"),
+                today=now.date(),
+            )
+        except Exception as w_exc:
+            logger.warning("Weather enrichment failed: %s", w_exc)
+
+    if wikipedia_service is not None:
+        try:
+            await wikipedia_service.enrich_days(days=result.days, stops=result.stops)
+            await wikipedia_service.enrich_recommendations(result.recommendations)
+        except Exception as wiki_exc:
+            logger.warning("Wikipedia photo enrichment failed: %s", wiki_exc)
 
     await run_in_threadpool(
         repo.save_generation, db, trip_id,
@@ -240,11 +260,52 @@ def list_recommendations(
     return RecommendationList(trip_id=trip_id, generated_at=latest["generatedAt"], items=recs[:limit])
 
 
-def get_plan_for_trip(db: FirestoreClient, trip_id: str) -> TripPlanResponse:
+async def get_plan_for_trip(
+    db: FirestoreClient,
+    trip_id: str,
+    weather_service: Optional[WeatherService] = None,
+    wikipedia_service: Optional[WikipediaService] = None,
+) -> TripPlanResponse:
     latest = repo.load_latest(db, trip_id)
     days = repo.load_days(db, trip_id)
     recs = repo.load_recommendations(db, trip_id)
     suggestions = [r for r in recs if r.status == "suggested"]
+
+    raw_stops = latest.get("stops", []) if latest else []
+    raw_legs = latest.get("legs", []) if latest else []
+    stops = [StopOut.model_validate(s) for s in raw_stops]
+    legs = [LegOut.model_validate(l) for l in raw_legs]
+
+    if days and weather_service is not None and weather_service.is_configured():
+        today = datetime.now(timezone.utc).date()
+        needs_weather = any(
+            d.weather is None and (0 <= (d.date - today).days <= 10)
+            for d in days
+        )
+        if needs_weather:
+            try:
+                is_road = bool(latest and latest.get("request", {}).get("tripType") == "road_trip")
+                await weather_service.enrich_days(
+                    days=days,
+                    stops=stops,
+                    is_road_trip=is_road,
+                    today=today,
+                )
+            except Exception as w_exc:
+                logger.warning("Weather enrichment on get_plan failed: %s", w_exc)
+
+    if days and wikipedia_service is not None:
+        missing_photos = any(
+            any(act.image_url is None for act in d.activities)
+            for d in days
+        )
+        if missing_photos:
+            try:
+                await wikipedia_service.enrich_days(days=days, stops=stops)
+                if suggestions:
+                    await wikipedia_service.enrich_recommendations(suggestions)
+            except Exception as wiki_exc:
+                logger.warning("Wikipedia photo enrichment on get_plan failed: %s", wiki_exc)
 
     if latest is None:
         if not days:
@@ -255,11 +316,6 @@ def get_plan_for_trip(db: FirestoreClient, trip_id: str) -> TripPlanResponse:
             days=days,
             suggestions=suggestions,
         )
-
-    raw_stops = latest.get("stops", [])
-    raw_legs = latest.get("legs", [])
-    stops = [StopOut.model_validate(s) for s in raw_stops]
-    legs = [LegOut.model_validate(l) for l in raw_legs]
 
     return TripPlanResponse(
         trip_id=trip_id,

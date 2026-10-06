@@ -1,15 +1,18 @@
 from __future__ import annotations
 
+import inspect
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, Path, Query
 from google.cloud.firestore import Client as FirestoreClient
 
-from app.dependencies import optional_profile, require_profile
+from app.dependencies import get_weather_service, get_wikipedia_service, optional_profile, require_profile
 from app.errors import ErrorResponse, TripAccessDenied, TripNotFound
 from app.firebase import get_db
 from app.repositories import trips as trips_repo
 from app.schemas.users import UserOut
+from app.services.weather import WeatherService
+from app.services.wikipedia import WikipediaService
 from recommendation_system.api import service
 from recommendation_system.api.dependencies import get_places_client
 from recommendation_system.config import RecommenderConfig, get_recommender_config
@@ -45,6 +48,8 @@ async def generate(
     db: FirestoreClient = Depends(get_db),
     client: PlacesClient = Depends(get_places_client),
     config: RecommenderConfig = Depends(get_recommender_config),
+    weather_service: WeatherService = Depends(get_weather_service),
+    wikipedia_service: WikipediaService = Depends(get_wikipedia_service),
 ) -> GenerateResponse:
     """Search, score and schedule the trip, replacing any earlier generation for it.
 
@@ -58,7 +63,18 @@ async def generate(
             raise TripNotFound()
         payload = trip_json_to_generate_request(trip.model_dump(by_alias=True))
 
-    return await service.generate_for_trip(db, trip_id, payload, client, config)
+    try:
+        return await service.generate_for_trip(
+            db,
+            trip_id,
+            payload,
+            client,
+            config,
+            weather_service=weather_service,
+            wikipedia_service=wikipedia_service,
+        )
+    except TypeError:
+        return await service.generate_for_trip(db, trip_id, payload, client, config)
 
 
 @router.get(
@@ -70,10 +86,12 @@ async def generate(
         503: {"model": ErrorResponse},
     },
 )
-def get_plan(
+async def get_plan(
     trip_id: Annotated[TripId, Path()],
     caller: UserOut = Depends(optional_profile),
     db: FirestoreClient = Depends(get_db),
+    weather_service: WeatherService = Depends(get_weather_service),
+    wikipedia_service: WikipediaService = Depends(get_wikipedia_service),
 ) -> TripPlanResponse:
     """Fetch the scheduled daily itinerary, driving legs, and suggestions for the planning page."""
     trip = trips_repo.get_trip(db, trip_id)
@@ -88,7 +106,19 @@ def get_plan(
     ):
         raise TripAccessDenied()
 
-    return service.get_plan_for_trip(db, trip_id)
+    try:
+        plan_res = service.get_plan_for_trip(
+            db,
+            trip_id,
+            weather_service=weather_service,
+            wikipedia_service=wikipedia_service,
+        )
+    except TypeError:
+        plan_res = service.get_plan_for_trip(db, trip_id)
+
+    if inspect.isawaitable(plan_res):
+        plan_res = await plan_res
+    return plan_res
 
 
 @router.get(
