@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
+import { onAuthStateChanged, type User } from "firebase/auth";
 
 import { ApiError, createTrip, generateTripPlan, type TripCreatePayload } from "@/lib/api";
 import { auth } from "@/lib/firebase";
@@ -72,8 +73,21 @@ const STYLE_OPTIONS = [
 export default function CreateTripPage() {
   const router = useRouter();
 
+  // Authentication state
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(true);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setCurrentUser(user);
+      setAuthLoading(false);
+    });
+    return () => unsubscribe();
+  }, []);
+
   // Wizard step: 1, 2, 3, or 4
   const [currentStep, setCurrentStep] = useState<number>(1);
+
 
   // Step 1: Trip Basics
   const [tripType, setTripType] = useState<TripType>("destination");
@@ -220,16 +234,27 @@ export default function CreateTripPage() {
       return;
     }
 
+    const user = auth.currentUser;
+    if (!user) {
+      setFieldErrors({
+        general: "You must be logged in to create a trip. Please sign in or register to continue.",
+      });
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+
     setIsSubmitting(true);
 
     try {
-      let token: string | undefined = undefined;
+      let token: string;
       try {
-        if (auth.currentUser) {
-          token = await auth.currentUser.getIdToken();
-        }
+        token = await user.getIdToken();
       } catch {
-        // no token available, backend handles as guest
+        setFieldErrors({
+          general: "Authentication expired. Please log in again.",
+        });
+        setIsSubmitting(false);
+        return;
       }
 
       const finalEndingCity =
@@ -395,13 +420,20 @@ export default function CreateTripPage() {
       let errorField: string | undefined = undefined;
 
       if (err instanceof ApiError) {
-        errorMsg = err.message;
+        if (err.status === 401 || err.code === "MISSING_TOKEN" || err.code === "INVALID_TOKEN") {
+          errorMsg = "You must be logged in to create a trip. Please sign in and try again.";
+        } else if (err.status === 403 || err.code === "PROFILE_INCOMPLETE") {
+          errorMsg = "Your profile is incomplete. Please finish signing up.";
+        } else {
+          errorMsg = err.message;
+        }
         if (err.field) {
           errorField = err.field;
         }
       } else if (err instanceof Error) {
         errorMsg = err.message;
       }
+
 
       const nextErrors: FieldErrors = { general: errorMsg };
       if (errorField) {
@@ -527,6 +559,43 @@ export default function CreateTripPage() {
       {/* Main Content Area */}
       <main className="flex-1 max-w-3xl w-full mx-auto px-4 py-8 sm:py-12 flex flex-col justify-center">
         <div className="bg-white rounded-2xl border border-[#EAE6DF] shadow-xs p-6 sm:p-10 transition-all">
+          {/* Unauthenticated Alert Banner */}
+          {!authLoading && !currentUser && (
+            <div className="mb-6 p-4 rounded-xl border border-amber-200 bg-amber-50/70 text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in shadow-xs">
+              <div className="flex items-center gap-2.5">
+                <svg className="w-5 h-5 text-[#C6923B] shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                </svg>
+                <div>
+                  <p className="text-sm font-semibold text-stone-900">Sign in required to save</p>
+                  <p className="text-xs text-stone-600">You must be logged in to create and save a trip to your account.</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <Link
+                  href="/login"
+                  className="inline-flex items-center justify-center px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-[#C6923B] text-white hover:bg-[#b08133] transition-colors shadow-xs"
+                >
+                  Log In
+                </Link>
+                <Link
+                  href="/register"
+                  className="inline-flex items-center justify-center px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-stone-300 bg-white text-stone-700 hover:bg-stone-50 transition-colors"
+                >
+                  Sign Up
+                </Link>
+              </div>
+            </div>
+          )}
+
+          {/* General Form Error */}
+          {fieldErrors.general && (
+            <div className="mb-6 p-3.5 bg-red-50 border border-red-200 text-red-800 text-xs sm:text-sm rounded-xl flex items-center gap-2 animate-in fade-in">
+              <span>⚠️</span>
+              <span className="font-medium">{fieldErrors.general}</span>
+            </div>
+          )}
+
           {/* STEP 1: TRIP BASICS */}
           {currentStep === 1 && (
             <div className="space-y-7 animate-in fade-in duration-200">
@@ -539,12 +608,6 @@ export default function CreateTripPage() {
                 </p>
               </div>
 
-              {fieldErrors.general && (
-                <div className="p-3.5 bg-red-50 border border-red-200 text-red-800 text-xs sm:text-sm rounded-xl flex items-center gap-2 animate-in fade-in">
-                  <span>⚠️</span>
-                  <span className="font-medium">{fieldErrors.general}</span>
-                </div>
-              )}
 
               {/* Trip Type */}
               <div>
@@ -1084,13 +1147,6 @@ export default function CreateTripPage() {
                 </p>
               </div>
 
-              {fieldErrors.general && (
-                <div className="p-3.5 bg-red-50 border border-red-200 text-red-800 text-xs sm:text-sm rounded-xl flex items-center gap-2 animate-in fade-in">
-                  <span>⚠️</span>
-                  <span className="font-medium">{fieldErrors.general}</span>
-                </div>
-              )}
-
               {/* Summary Card with Golden Banner */}
               <div className="rounded-xl border border-stone-200/90 overflow-hidden bg-white shadow-xs">
                 {/* Golden Ochre Banner */}
@@ -1365,6 +1421,7 @@ export default function CreateTripPage() {
               )}
             </div>
           )}
+
 
           {/* Card Footer Across All Steps */}
           <div className="mt-10 pt-6 border-t border-stone-100 flex items-center justify-between">
