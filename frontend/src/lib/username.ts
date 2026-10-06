@@ -7,3 +7,10 @@ export const USERNAME_HELP =
 export function normalizeUsername(raw: string): string {
   return raw.trim().toLowerCase();
 }
+
+export const USERNAME_TAKEN_MESSAGE = "That username is taken. Choose a different username.";
+
+/** Returns the normalized username's format error, or null when it is valid. */
+export function usernameFormatError(raw: string): string | null {
+  return USERNAME_PATTERN.test(normalizeUsername(raw)) ? null : USERNAME_HELP;
+}

@@ -8,7 +8,7 @@ import { ApiError, createProfile, isUsernameAvailable } from "@/lib/api";
 import GoogleSignInButton, { GOOGLE_GENERIC_ERROR, googleErrorMessage } from "@/components/auth/GoogleSignIn";
 import { useAuth } from "@/context/AuthContext";
 import { completeProfileDestination, postAuthDestination } from "@/lib/routes";
-import { normalizeUsername, USERNAME_HELP, USERNAME_PATTERN } from "@/lib/username";
+import { normalizeUsername, USERNAME_HELP, USERNAME_TAKEN_MESSAGE, usernameFormatError } from "@/lib/username";
 
 type Field = "email" | "username" | "password" | "confirm";
 type Errors = Partial<Record<Field | "form", string>>;
@@ -39,9 +39,8 @@ export default function RegisterForm() {
         next.confirm = "Passwords do not match.";
       }
     }
-    if (!USERNAME_PATTERN.test(normalizeUsername(username))) {
-      next.username = USERNAME_HELP;
-    }
+    const usernameError = usernameFormatError(username);
+    if (usernameError) next.username = usernameError;
     return next;
   }
 
@@ -64,7 +63,7 @@ export default function RegisterForm() {
       if (!hasPendingUser.current) {
         // Advisory pre-check so a taken name never creates an Auth user.
         if (!(await isUsernameAvailable(name))) {
-          setErrors({ username: "That username is taken. Choose a different username." });
+          setErrors({ username: USERNAME_TAKEN_MESSAGE });
           return;
         }
         await createAccount(email.trim(), password);
