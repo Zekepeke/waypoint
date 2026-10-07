@@ -4,7 +4,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, type ReactNode } from "react";
 
 import { useAuth } from "@/context/AuthContext";
-import { routes } from "@/lib/routes";
+import { completeProfileDestination, routes } from "@/lib/routes";
 
 /**
  * Client-side route guard (Firebase auth lives in the browser, so there is no middleware).
@@ -21,7 +21,7 @@ export default function RequireAuth({ children }: { children: ReactNode }) {
       const next = encodeURIComponent(pathname + window.location.search);
       router.replace(`${routes.login}?next=${next}`);
     } else if (needsProfile) {
-      router.replace(routes.completeProfile);
+      router.replace(completeProfileDestination(pathname + window.location.search));
     }
   }, [loading, firebaseUser, needsProfile, pathname, router]);
 

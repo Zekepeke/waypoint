@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import LoginForm from "@/components/auth/LoginForm";
 import RegisterForm from "@/components/auth/RegisterForm";
 import { useAuth } from "@/context/AuthContext";
-import { postAuthDestination, routes } from "@/lib/routes";
+import { completeProfileDestination, postAuthDestination, routes } from "@/lib/routes";
 
 export type AuthMode = "login" | "register";
 
@@ -14,13 +14,18 @@ const PATHS: Record<AuthMode, string> = { login: routes.login, register: routes.
 
 export default function AuthModal({ initialMode }: { initialMode: AuthMode }) {
   const router = useRouter();
-  const { firebaseUser, profile } = useAuth();
+  const { firebaseUser, profile, needsProfile } = useAuth();
   const [mode, setMode] = useState<AuthMode>(initialMode);
 
   // Already signed in with a profile: nothing to do here. Uses the same target as the forms so they never race.
+  // Signed in without one goes finish signup, but only on the login tab: during email registration the
+  // profile-less user is expected and RegisterForm is still creating the profile. /complete-profile never
+  // redirects a signed-in user back here, so this cannot loop.
   useEffect(() => {
-    if (firebaseUser && profile) router.replace(postAuthDestination());
-  }, [firebaseUser, profile, router]);
+    if (!firebaseUser) return;
+    if (profile) router.replace(postAuthDestination());
+    else if (needsProfile && mode === "login") router.replace(completeProfileDestination());
+  }, [firebaseUser, profile, needsProfile, mode, router]);
 
   function close() {
     router.push(routes.landing, { scroll: false });

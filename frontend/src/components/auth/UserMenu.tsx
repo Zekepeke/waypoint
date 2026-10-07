@@ -3,7 +3,9 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import GoogleLogo from "@/components/auth/GoogleLogo";
 import { useAuth } from "@/context/AuthContext";
+import { authProviderLabel } from "@/lib/api";
 import { routes } from "@/lib/routes";
 
 interface UserMenuProps {
@@ -33,7 +35,16 @@ export default function UserMenu({ className, usernameClassName, buttonClassName
 
   return (
     <div className={`flex items-center gap-3${className ? ` ${className}` : ""}`}>
-      {profile && <span className={usernameClassName}>{profile.username}</span>}
+      {profile && (
+        <span
+          className={`inline-flex items-center gap-1.5${usernameClassName ? ` ${usernameClassName}` : ""}`}
+          title={`Signed in with ${authProviderLabel(profile.authProvider)}`}
+        >
+          {profile.authProvider === "google.com" && <GoogleLogo size={14} />}
+          {profile.username}
+          <span className="sr-only">{`Signed in with ${authProviderLabel(profile.authProvider)}`}</span>
+        </span>
+      )}
       <button type="button" className={buttonClassName} disabled={loggingOut} onClick={() => void onLogout()}>
         Log out
       </button>
