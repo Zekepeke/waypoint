@@ -10,12 +10,14 @@ import {
   generateTripPlan,
   getTripRoute,
   type TripRouteResult,
+  type TripResponse,
   type PlanDayWeather,
   type PlanActivityWeather,
 } from "@/lib/api";
 import { auth } from "@/lib/firebase";
 import { adaptPlanToTripLocations } from "@/lib/tripAdapter";
 import { DayWeatherTile, ActivityWeatherTile } from "@/components/WeatherTile";
+import UserMenu from "@/components/auth/UserMenu";
 
 export type GooglePlacesGeometry = {
   location: {
@@ -899,6 +901,41 @@ function TripPlanningContent({
   const [swappingId, setSwappingId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [routeData, setRouteData] = useState<TripRouteResult | null>(null);
+  const [loadedTrip, setLoadedTrip] = useState<TripResponse | null>(() => {
+    if (typeof window === "undefined") return null;
+    try {
+      const stored = JSON.parse(localStorage.getItem("waypoint_trips") || "[]");
+      if (stored.length > 0) {
+        const latest = stored[0];
+        return {
+          id: latest.id || "draft",
+          name: latest.name || "My Trip",
+          tripType: latest.type || "road_trip",
+          startDate: latest.departureDate || "",
+          endDate: latest.returnDate || "",
+          isRoundTrip: latest.isRoundTrip || false,
+          visibility: "private",
+          destinationSummary: latest.destination || "",
+          additionalStops: latest.additionalStops || [],
+          stopsAlongWay: latest.stopsAlongWay || [],
+          startingCity: latest.startingCity,
+          primaryDestination: latest.primaryDestination,
+          preferences: {
+            preferredAirline: latest.preferredAirline,
+            dailyDrivingDistance: latest.dailyDrivingDistance ? parseFloat(latest.dailyDrivingDistance) : undefined,
+          },
+          tripMembers: {},
+          createdAt: latest.createdAt || new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          shareLink: null,
+          packingList: [],
+        };
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return null;
+  });
 
   const activeLoading = isLoading || pageLoading;
   const activeError = error || pageError;
@@ -925,6 +962,7 @@ function TripPlanningContent({
         const trip = await getTrip(tripId!, token);
         if (!isMounted) return;
 
+        setLoadedTrip(trip);
         if (trip?.name) {
           setCurrentTripTitle(trip.name);
         }
@@ -1250,6 +1288,7 @@ function TripPlanningContent({
         >
           Share
         </button>
+        <UserMenu usernameClassName="hidden sm:inline text-xs text-muted" buttonClassName="rounded border border-border bg-panel px-3 py-1.5 text-sm text-muted hover:border-amber hover:text-ink transition-colors cursor-pointer" />
       </header>
 
       {/* Main Workspace */}
@@ -1756,6 +1795,9 @@ function TripPlanningContent({
               routeDistance={routeData?.distanceText}
               routeDuration={routeData?.durationText}
               tripType={tripType}
+              startCityName={loadedTrip?.startingCity}
+              destinationCityName={loadedTrip?.primaryDestination}
+              preferredAirline={loadedTrip?.preferences?.preferredAirline}
             />
           )}
 

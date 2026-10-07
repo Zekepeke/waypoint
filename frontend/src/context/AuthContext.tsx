@@ -1,0 +1,142 @@
+"use client";
+
+import {
+  createUserWithEmailAndPassword,
+  onIdTokenChanged,
+  signInWithEmailAndPassword,
+  signOut,
+  type User as FirebaseUser,
+} from "firebase/auth";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+
+import { getMe, type User } from "@/lib/api";
+import { auth } from "@/lib/firebase";
+
+interface AuthState {
+  firebaseUser: FirebaseUser | null;
+  profile: User | null;
+  /** True until both the Firebase auth state and the profile fetch have settled. */
+  loading: boolean;
+  /** Signed in to Firebase, but no profile doc exists yet. */
+  needsProfile: boolean;
+}
+
+interface AuthContextValue extends AuthState {
+  getIdToken: () => Promise<string | null>;
+  login: (email: string, password: string) => Promise<void>;
+  /** Creates only the Firebase Auth account. The profile comes from createProfile() + refreshProfile(). */
+  createAccount: (email: string, password: string) => Promise<void>;
+  /** Deletes the signed-in Firebase account (best effort: signs out if deletion fails). */
+  discardAccount: () => Promise<void>;
+  logout: () => Promise<void>;
+  refreshProfile: () => Promise<void>;
+}
+
+const AuthContext = createContext<AuthContextValue | null>(null);
+
+const INITIAL_STATE: AuthState = { firebaseUser: null, profile: null, loading: true, needsProfile: false };
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [state, setState] = useState<AuthState>(INITIAL_STATE);
+  // Only the most recent profile fetch may write state, so a slow response never overwrites a newer one.
+  const latestFetch = useRef(0);
+  const profileUid = useRef<string | null>(null);
+
+  const loadProfile = useCallback(async (user: FirebaseUser) => {
+    const fetchId = ++latestFetch.current;
+    let profile: User | null = null;
+    try {
+      profile = await getMe();
+    } catch {
+      // Backend unreachable or erroring: treat as "no profile loaded", not as "needs a profile".
+      if (fetchId === latestFetch.current) {
+        setState({ firebaseUser: user, profile: null, loading: false, needsProfile: false });
+      }
+      return;
+    }
+    if (fetchId === latestFetch.current) {
+      setState({ firebaseUser: user, profile, loading: false, needsProfile: profile === null });
+    }
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = onIdTokenChanged(auth, (user) => {
+      if (!user) {
+        latestFetch.current++;
+        profileUid.current = null;
+        setState({ firebaseUser: null, profile: null, loading: false, needsProfile: false });
+        return;
+      }
+      // This also fires on hourly token refreshes: keep the user fresh but don't refetch the profile.
+      if (profileUid.current === user.uid) {
+        setState((prev) => ({ ...prev, firebaseUser: user }));
+        return;
+      }
+      profileUid.current = user.uid;
+      setState((prev) => ({ ...prev, firebaseUser: user, loading: true }));
+      void loadProfile(user);
+    });
+    return unsubscribe;
+  }, [loadProfile]);
+
+  const getIdToken = useCallback(async () => {
+    try {
+      return (await auth.currentUser?.getIdToken()) ?? null;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const login = useCallback(async (email: string, password: string) => {
+    await signInWithEmailAndPassword(auth, email, password);
+  }, []);
+
+  const createAccount = useCallback(async (email: string, password: string) => {
+    await createUserWithEmailAndPassword(auth, email, password);
+  }, []);
+
+  const discardAccount = useCallback(async () => {
+    const user = auth.currentUser;
+    if (!user) return;
+    try {
+      await user.delete();
+    } catch {
+      // Best effort. An Auth user without a profile is inert and can finish signup at next login.
+      await signOut(auth).catch(() => undefined);
+    }
+  }, []);
+
+  const logout = useCallback(async () => {
+    await signOut(auth);
+    latestFetch.current++;
+    profileUid.current = null;
+    setState({ firebaseUser: null, profile: null, loading: false, needsProfile: false });
+  }, []);
+
+  const refreshProfile = useCallback(async () => {
+    const user = auth.currentUser;
+    if (user) await loadProfile(user);
+  }, [loadProfile]);
+
+  const value = useMemo(
+    () => ({ ...state, getIdToken, login, createAccount, discardAccount, logout, refreshProfile }),
+    [state, getIdToken, login, createAccount, discardAccount, logout, refreshProfile],
+  );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
+
+export function useAuth(): AuthContextValue {
+  const ctx = useContext(AuthContext);
+  if (!ctx) throw new Error("useAuth must be used inside <AuthProvider>.");
+  return ctx;
+}

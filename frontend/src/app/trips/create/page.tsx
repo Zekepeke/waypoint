@@ -2,8 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
-import { onAuthStateChanged, type User } from "firebase/auth";
+import { useState, type FormEvent } from "react";
 
 import { ApiError, createTrip, generateTripPlan, type TripCreatePayload } from "@/lib/api";
 import { auth } from "@/lib/firebase";
@@ -13,6 +12,8 @@ import {
   type VerifiedPlace,
 } from "@/components/LocationPicker";
 import { buildRecommenderStops } from "@/lib/tripAdapter";
+import { useAuth } from "@/context/AuthContext";
+import UserMenu from "@/components/auth/UserMenu";
 
 interface FieldErrors {
   name?: string;
@@ -94,16 +95,7 @@ export default function CreateTripPage() {
   const router = useRouter();
 
   // Authentication state
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [authLoading, setAuthLoading] = useState<boolean>(true);
-
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
-      setCurrentUser(user);
-      setAuthLoading(false);
-    });
-    return () => unsubscribe();
-  }, []);
+  const { firebaseUser: currentUser, loading: authLoading } = useAuth();
 
   // Wizard step: 1, 2, 3, or 4
   const [currentStep, setCurrentStep] = useState<number>(1);
@@ -277,7 +269,7 @@ export default function CreateTripPage() {
       return;
     }
 
-    const user = auth.currentUser;
+    const user = currentUser ?? auth.currentUser;
     if (!user) {
       setFieldErrors({
         general: "You must be logged in to create a trip. Please sign in or register to continue.",
@@ -617,6 +609,7 @@ export default function CreateTripPage() {
               })}
             </div>
           </div>
+          <UserMenu className="self-end md:self-auto" usernameClassName="hidden sm:inline text-xs sm:text-sm text-stone-600" buttonClassName="px-3 py-2 rounded-xl border border-stone-200 text-stone-700 hover:bg-stone-100 font-medium text-xs sm:text-sm transition-all" />
         </div>
       </header>
 

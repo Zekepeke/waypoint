@@ -34,3 +34,20 @@ def create_user(
     if not created:
         response.status_code = 200
     return user
+
+
+@router.get(
+    "/user/me",
+    response_model=UserOut,
+    responses={
+        401: {"model": ErrorResponse},
+        404: {"model": ErrorResponse, "description": "Signed in, but no profile yet (PROFILE_INCOMPLETE)."},
+        503: {"model": ErrorResponse},
+    },
+)
+def get_me(
+    caller: AuthenticatedUser = Depends(verify_token),
+    db: FirestoreClient = Depends(get_db),
+) -> UserOut:
+    """The caller's own profile. Uses verify_token, not require_profile, so a missing profile is a 404."""
+    return users_service.get_profile(db, caller)
