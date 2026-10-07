@@ -46,6 +46,8 @@ def list_user_trips(
     caller: UserOut,
 ) -> list[TripOut]:
     """List all trips that the caller owns or is a member of."""
+    if not caller.uid or caller.uid == "guest":
+        return []
     return trips_repo.list_user_trips(db, caller.uid)
 
 

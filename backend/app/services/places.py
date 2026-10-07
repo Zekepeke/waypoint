@@ -82,7 +82,7 @@ class PlacesService:
                     if photo_ref
                     else None
                 )
-                if not image_url and self.wikipedia_service:
+                if not image_url and self.wikipedia_service and getattr(self.wikipedia_service, "enabled", False):
                     try:
                         loc = (lat, lng) if lat is not None and lng is not None else None
                         image_url = await self.wikipedia_service.get_photo_url(query=name, location=loc)

@@ -95,6 +95,7 @@ const FEATURED_TRIPS: FeaturedTrip[] = [
 
 interface SavedTrip {
   id: string;
+  userId?: string;
   name: string;
   type: "destination" | "road_trip";
   destination: string;
@@ -144,7 +145,7 @@ export default function TripsPage() {
   const initialLocal = useRef<SavedTrip[]>([]);
   const [trips, setTrips] = useState<SavedTrip[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
-  const [activeTab, setActiveTab] = useState<"featured" | "my_trips">("featured");
+  const [activeTab, setActiveTab] = useState<"featured" | "my_trips">("my_trips");
   const [tripToDelete, setTripToDelete] = useState<{ id: string; name: string } | null>(null);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
   const [deleteNotification, setDeleteNotification] = useState<string | null>(null);
@@ -181,53 +182,64 @@ export default function TripsPage() {
     }
   }
 
-  useEffect(() => {
-    // 1. Initial hydration from localStorage for fast load
-    try {
-      const stored = localStorage.getItem("waypoint_trips");
-      if (stored) {
-        const local: SavedTrip[] = JSON.parse(stored);
-        initialLocal.current = local;
-        queueMicrotask(() => {
-          setTrips(local);
-          if (local.length > 0) {
-            setActiveTab("my_trips");
-          }
-        });
-      }
-    } catch {
-      // ignore parsing errors
-    }
-  }, []);
-
-  // 2. Fetch from Firestore via backend API once auth has settled, and again when the user changes
   const userId = firebaseUser?.uid;
+
+  // Fetch from Firestore via backend API once auth has settled, and again when the user changes
   useEffect(() => {
-    if (authLoading) return;
+    if (authLoading || !userId) return;
     let cancelled = false;
+    const currentUid = userId;
+
     async function fetchTrips() {
       setLoading(true);
+
+      // Read local drafts strictly scoped to this authenticated user
+      let userLocalDrafts: SavedTrip[] = [];
+      try {
+        const stored = localStorage.getItem("waypoint_trips");
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if (Array.isArray(parsed)) {
+            userLocalDrafts = parsed.filter(
+              (t: SavedTrip) => t.userId && t.userId === currentUid
+            );
+            initialLocal.current = userLocalDrafts;
+          }
+        }
+      } catch {
+        // ignore parsing errors
+      }
+
       try {
         const remoteTrips = await listTrips();
         if (cancelled) return;
 
-        const mappedRemote: SavedTrip[] = remoteTrips.map((rt: TripResponse) => ({
+        // Authorization check: ensure caller is owner, member, or shared user
+        const accessibleTrips = remoteTrips.filter((rt: TripResponse) => {
+          if (rt.tripMembers && currentUid in rt.tripMembers) return true;
+          if (rt.sharedUserIds && rt.sharedUserIds.includes(currentUid)) return true;
+          if (rt.isPublic || rt.visibility === "public") return true;
+          return false;
+        });
+
+        const mappedRemote: SavedTrip[] = accessibleTrips.map((rt: TripResponse) => ({
           id: rt.id,
+          userId: currentUid,
           name: rt.name,
           type: rt.tripType,
           destination: rt.destinationSummary,
           departureDate: rt.startDate,
           returnDate: rt.endDate,
-          budget: rt.preferences.budget,
-          style: rt.preferences.tripStyles?.[0],
-          pacing: rt.preferences.pace,
+          budget: rt.preferences?.budget,
+          style: rt.preferences?.tripStyles?.[0],
+          pacing: rt.preferences?.pace,
           isRoundTrip: rt.isRoundTrip,
           createdAt: rt.createdAt,
         }));
 
-        // Merge: prioritize Firestore documents, preserving local-only drafts
+        // Merge: prioritize Firestore documents, preserving local-only drafts ONLY for this user
         const remoteIds = new Set(mappedRemote.map((t) => t.id));
-        const unsyncedDrafts = initialLocal.current.filter((lt) => !remoteIds.has(lt.id));
+        const unsyncedDrafts = userLocalDrafts.filter((lt) => !remoteIds.has(lt.id));
         const combined = [...mappedRemote, ...unsyncedDrafts];
 
         setTrips(combined);
@@ -236,15 +248,52 @@ export default function TripsPage() {
         }
       } catch (err) {
         console.warn("Could not fetch trips from Firestore, showing local drafts:", err);
+        if (!cancelled && userLocalDrafts.length > 0) {
+          setTrips(userLocalDrafts);
+          setActiveTab("my_trips");
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
     }
+
     void fetchTrips();
     return () => {
       cancelled = true;
     };
   }, [authLoading, userId]);
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-[#FAF8F5] flex items-center justify-center p-6 select-none">
+        <div className="flex flex-col items-center gap-3">
+          <div className="w-8 h-8 rounded-full border-2 border-[#C6923B] border-t-transparent animate-spin" />
+          <p className="text-sm font-medium text-stone-600">Verifying account access...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!firebaseUser) {
+    return (
+      <div className="min-h-screen bg-[#FAF8F5] flex items-center justify-center p-6 text-center select-none">
+        <div className="max-w-md w-full rounded-2xl border border-stone-200 bg-white p-8 shadow-sm">
+          <h2 className="font-serif text-2xl font-normal text-stone-900">Sign in to view your trips</h2>
+          <p className="text-xs sm:text-sm text-stone-500 mt-2">
+            You must be signed in to access and manage your itineraries.
+          </p>
+          <div className="mt-6 flex justify-center">
+            <Link
+              href="/login"
+              className="px-5 py-2.5 rounded-xl bg-[#C6923B] hover:bg-[#B3802F] text-white text-sm font-medium transition-colors shadow-xs"
+            >
+              Sign In
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#FAF8F5] text-stone-900 antialiased font-sans selection:bg-[#C6923B]/20 selection:text-[#885d1e]">

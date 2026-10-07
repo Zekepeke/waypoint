@@ -41,11 +41,12 @@ def create_trip(
     "",
     response_model=list[TripOut],
     responses={
+        401: {"model": ErrorResponse},
         503: {"model": ErrorResponse},
     },
 )
 def list_trips(
-    caller: UserOut = Depends(optional_profile),
+    caller: UserOut = Depends(require_profile),
     db: FirestoreClient = Depends(get_db),
 ) -> list[TripOut]:
     """List all trips that the caller owns or belongs to."""

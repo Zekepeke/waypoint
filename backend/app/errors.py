@@ -77,6 +77,9 @@ class TripAccessDenied(DomainError): ...
 class RouteNotComputable(DomainError): ...
 
 
+class RouteNotDrivable(DomainError): ...
+
+
 # (HTTP status, code, message, field)
 _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     MissingToken: (401, "MISSING_TOKEN", "Authentication is required.", None),
@@ -95,6 +98,7 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     TripNotFound: (404, "TRIP_NOT_FOUND", "The requested trip was not found.", None),
     TripAccessDenied: (403, "TRIP_ACCESS_DENIED", "You do not have access to this trip.", None),
     RouteNotComputable: (422, "ROUTE_NOT_COMPUTABLE", "At least two stops with valid locations are required to compute a driving route.", "stops"),
+    RouteNotDrivable: (422, "ROUTE_NOT_DRIVABLE", "No drivable route found between these stops. Driving between these locations is not possible.", "stops"),
 }
 
 # Transient Firestore failures are our fault, not the caller's.

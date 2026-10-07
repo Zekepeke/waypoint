@@ -15,8 +15,17 @@ from recommendation_system.schemas import (
 
 
 @pytest.mark.anyio
-async def test_wikipedia_service_empty_query():
+async def test_wikipedia_service_disabled_by_default():
     service = WikipediaService()
+    assert not service.enabled
+    assert not service.is_enabled()
+    assert await service.get_photo_url("Space Needle") is None
+    assert await service.get_photo_url("") is None
+
+
+@pytest.mark.anyio
+async def test_wikipedia_service_empty_query():
+    service = WikipediaService(enabled=True)
     url = await service.get_photo_url("")
     assert url is None
 
@@ -54,7 +63,7 @@ async def test_wikipedia_service_search_success():
 
     transport = httpx.MockTransport(mock_handler)
     async with httpx.AsyncClient(transport=transport) as client:
-        service = WikipediaService(client=client)
+        service = WikipediaService(client=client, enabled=True)
 
         photo_url = await service.get_photo_url("Space Needle")
         assert photo_url == "https://upload.wikimedia.org/wikipedia/commons/thumb/space_needle.jpg"
@@ -95,7 +104,7 @@ async def test_wikipedia_service_geosearch_fallback():
 
     transport = httpx.MockTransport(mock_handler)
     async with httpx.AsyncClient(transport=transport) as client:
-        service = WikipediaService(client=client)
+        service = WikipediaService(client=client, enabled=True)
         photo_url = await service.get_photo_url("Local Cafe", location=(47.6205, -122.3493))
         assert photo_url == "https://upload.wikimedia.org/wikipedia/commons/thumb/seattle_center.jpg"
 
@@ -120,7 +129,7 @@ async def test_wikipedia_service_rest_summary_fallback():
 
     transport = httpx.MockTransport(mock_handler)
     async with httpx.AsyncClient(transport=transport) as client:
-        service = WikipediaService(client=client)
+        service = WikipediaService(client=client, enabled=True)
         photo_url = await service.get_photo_url("Pike Place Market")
         assert photo_url == "https://upload.wikimedia.org/wikipedia/commons/thumb/pike_place.jpg"
 
@@ -144,7 +153,7 @@ async def test_wikipedia_service_enrich_activities_and_days():
 
     transport = httpx.MockTransport(mock_handler)
     async with httpx.AsyncClient(transport=transport) as client:
-        service = WikipediaService(client=client)
+        service = WikipediaService(client=client, enabled=True)
 
         act1 = Activity(
             place_id="act-1",
@@ -207,7 +216,7 @@ async def test_wikipedia_service_enrich_recommendations():
 
     transport = httpx.MockTransport(mock_handler)
     async with httpx.AsyncClient(transport=transport) as client:
-        service = WikipediaService(client=client)
+        service = WikipediaService(client=client, enabled=True)
 
         rec = Recommendation(
             place_id="rec-1",
@@ -234,7 +243,7 @@ async def test_wikipedia_service_error_handling():
 
     transport = httpx.MockTransport(mock_handler)
     async with httpx.AsyncClient(transport=transport) as client:
-        service = WikipediaService(client=client)
+        service = WikipediaService(client=client, enabled=True)
         # Should not raise exception
         photo_url = await service.get_photo_url("Eiffel Tower")
         assert photo_url is None
@@ -245,3 +254,10 @@ def test_locations_photo_api_endpoint():
     # Fast test without external network: empty query should fail validation
     res = client.get("/locations/photo?query=")
     assert res.status_code == 422
+
+
+def test_locations_photo_api_disabled_by_default():
+    client = TestClient(app)
+    res = client.get("/locations/photo?query=Paris")
+    assert res.status_code == 200
+    assert res.json() == {"imageUrl": None}

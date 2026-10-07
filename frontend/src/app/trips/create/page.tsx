@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useState, type FormEvent } from "react";
 
 import { ApiError, createTrip, generateTripPlan, type TripCreatePayload } from "@/lib/api";
 import { auth } from "@/lib/firebase";
@@ -91,37 +91,216 @@ const AIRLINE_OPTIONS = [
   { label: "Qantas", value: "Qantas" },
 ];
 
-export default function CreateTripPage() {
+const POPULAR_DESTINATIONS: Record<string, VerifiedPlace> = {
+  europe: {
+    placeId: "ChIJD7fiBh9u5kcRYJSMaMOCCwQ",
+    name: "Paris",
+    description: "Paris, France",
+  },
+  paris: {
+    placeId: "ChIJD7fiBh9u5kcRYJSMaMOCCwQ",
+    name: "Paris",
+    description: "Paris, France",
+  },
+  london: {
+    placeId: "ChIJdd4hrwug2EcRmSrV3Vo6llI",
+    name: "London",
+    description: "London, UK",
+  },
+  barcelona: {
+    placeId: "ChIJ5TCOcRaYpBIRCmZHTz37sEQ",
+    name: "Barcelona",
+    description: "Barcelona, Spain",
+  },
+  rome: {
+    placeId: "ChIJu46S-ZZhLxMROG5lkwZ3D7k",
+    name: "Rome",
+    description: "Rome, Italy",
+  },
+  asia: {
+    placeId: "ChIJPTacEpBQGGARdoioedMrBw0",
+    name: "Tokyo",
+    description: "Tokyo, Japan",
+  },
+  tokyo: {
+    placeId: "ChIJPTacEpBQGGARdoioedMrBw0",
+    name: "Tokyo",
+    description: "Tokyo, Japan",
+  },
+  "north-america": {
+    placeId: "ChIJOwg_06VPwokRYv534QaPC8g",
+    name: "New York",
+    description: "New York, NY, USA",
+  },
+  newyork: {
+    placeId: "ChIJOwg_06VPwokRYv534QaPC8g",
+    name: "New York",
+    description: "New York, NY, USA",
+  },
+  chicago: {
+    placeId: "ChIJ7cv00DwsDogRAMDACa2m4K8",
+    name: "Chicago",
+    description: "Chicago, IL, USA",
+  },
+  "san-francisco": {
+    placeId: "ChIJIQBpAG2ahYAR_6128GcTUEo",
+    name: "San Francisco",
+    description: "San Francisco, CA, USA",
+  },
+  "los-angeles": {
+    placeId: "ChIJE9on3F3HwoAR9AhGJW_fL-I",
+    name: "Los Angeles",
+    description: "Los Angeles, CA, USA",
+  },
+};
+
+const DEFAULT_DEPARTURE_LOCATION: VerifiedPlace = {
+  placeId: "ChIJOwg_06VPwokRYv534QaPC8g",
+  name: "New York",
+  description: "New York, NY, USA",
+};
+
+const DEFAULT_ROAD_TRIP_STOPS = {
+  start: {
+    placeId: "ChIJIQBpAG2ahYAR_6128GcTUEo",
+    name: "San Francisco",
+    description: "San Francisco, CA, USA",
+  },
+  end: {
+    placeId: "ChIJE9on3F3HwoAR9AhGJW_fL-I",
+    name: "Los Angeles",
+    description: "Los Angeles, CA, USA",
+  },
+};
+
+function computeDefaultDates(
+  durationParam?: string | null,
+  startDateParam?: string | null,
+  endDateParam?: string | null
+): { start: string; end: string } {
+  if (startDateParam && endDateParam) {
+    return { start: startDateParam, end: endDateParam };
+  }
+
+  const start = new Date();
+  start.setDate(start.getDate() + 14);
+  const end = new Date(start);
+
+  let days = 7;
+  if (durationParam === "weekend") days = 3;
+  else if (durationParam === "short") days = 5;
+  else if (durationParam === "week") days = 7;
+  else if (durationParam === "extended") days = 10;
+  else if (durationParam && !isNaN(Number(durationParam))) days = Number(durationParam);
+
+  end.setDate(start.getDate() + days);
+
+  return {
+    start: startDateParam || (durationParam ? start.toISOString().split("T")[0] : ""),
+    end: endDateParam || (durationParam ? end.toISOString().split("T")[0] : ""),
+  };
+}
+
+function computeDefaultStyle(styleParam?: string | null): string {
+  if (!styleParam || styleParam === "all") return "";
+  const normalized = styleParam.toLowerCase();
+  const mapping: Record<string, string> = {
+    city: "sightseeing",
+    road: "roadside",
+    outdoors: "nature",
+    food: "food",
+    sightseeing: "sightseeing",
+    museums: "museums",
+    nature: "nature",
+    beaches: "beaches",
+    relaxation: "relaxation",
+    nightlife: "nightlife",
+    adventure: "adventure",
+    shopping: "shopping",
+  };
+  return mapping[normalized] || "";
+}
+
+function computeDefaultTripName(
+  nameParam?: string | null,
+  destParam?: string | null,
+  regionParam?: string | null,
+  isRoadTrip?: boolean
+): string {
+  if (nameParam) return nameParam;
+  const target = destParam && destParam !== "all" ? destParam : (regionParam && regionParam !== "all" ? regionParam : null);
+  if (!target) return "";
+  const cleanTarget = target === "europe" ? "Europe" : target === "asia" ? "Asia" : target === "north-america" ? "North America" : target;
+  return isRoadTrip ? `Road Trip to ${cleanTarget}` : `Trip to ${cleanTarget}`;
+}
+
+function CreateTripForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
 
   // Authentication state
   const { firebaseUser: currentUser, loading: authLoading } = useAuth();
 
+  const paramRegion = searchParams.get("region") || "";
+  const paramDestination = searchParams.get("destination") || "";
+  const paramStyle = searchParams.get("style") || "";
+  const paramDuration = searchParams.get("duration") || "";
+  const paramTripType = searchParams.get("tripType") || "";
+  const paramStartDate = searchParams.get("startDate") || "";
+  const paramEndDate = searchParams.get("endDate") || "";
+  const paramName = searchParams.get("name") || "";
+  const paramBudget = searchParams.get("budget") || "";
+
+  const isRoad = paramTripType === "road_trip" || paramTripType === "road" || paramStyle === "road";
+  const initialDates = computeDefaultDates(paramDuration, paramStartDate, paramEndDate);
+
   // Wizard step: 1, 2, 3, or 4
   const [currentStep, setCurrentStep] = useState<number>(1);
 
-
   // Step 1: Trip Basics
-  const [tripType, setTripType] = useState<TripType>("destination");
-  const [tripName, setTripName] = useState<string>("");
+  const [tripType, setTripType] = useState<TripType>(isRoad ? "road_trip" : "destination");
+  const [tripName, setTripName] = useState<string>(() =>
+    computeDefaultTripName(paramName, paramDestination, paramRegion, isRoad)
+  );
 
   // Destination Trip fields (Verified Google Places)
-  const [primaryDestination, setPrimaryDestination] = useState<VerifiedPlace | null>(null);
+  const [primaryDestination, setPrimaryDestination] = useState<VerifiedPlace | null>(() => {
+    if (isRoad) return null;
+    const key = (paramDestination || paramRegion || "").toLowerCase().replace(/[^a-z0-9]/g, "-");
+    for (const [k, place] of Object.entries(POPULAR_DESTINATIONS)) {
+      if (key.includes(k) || k.includes(key)) return place;
+    }
+    if (paramDestination && paramDestination !== "all" && paramDestination !== "Everywhere") {
+      return {
+        placeId: searchParams.get("placeId") || `custom_${paramDestination}`,
+        name: paramDestination,
+        description: paramDestination,
+      };
+    }
+    return null;
+  });
   const [additionalStops, setAdditionalStops] = useState<VerifiedPlace[]>([]);
   const [preferredAirline, setPreferredAirline] = useState<string>("");
 
   // Road Trip fields (Verified Google Places)
-  const [startingCity, setStartingCity] = useState<VerifiedPlace | null>(null);
-  const [endingCity, setEndingCity] = useState<VerifiedPlace | null>(null);
+  const [startingCity, setStartingCity] = useState<VerifiedPlace | null>(() => {
+    if (isRoad) return DEFAULT_ROAD_TRIP_STOPS.start;
+    if (paramDestination || paramRegion) return DEFAULT_DEPARTURE_LOCATION;
+    return null;
+  });
+  const [endingCity, setEndingCity] = useState<VerifiedPlace | null>(() => {
+    if (isRoad) return DEFAULT_ROAD_TRIP_STOPS.end;
+    return null;
+  });
   const [stopsAlongWay, setStopsAlongWay] = useState<VerifiedPlace[]>([]);
   const [detourKm, setDetourKm] = useState<string>("15");
   const [dailyDrivingDistance, setDailyDrivingDistance] = useState<string>("300");
 
-  const [departureDate, setDepartureDate] = useState<string>("");
-  const [returnDate, setReturnDate] = useState<string>("");
+  const [departureDate, setDepartureDate] = useState<string>(initialDates.start);
+  const [returnDate, setReturnDate] = useState<string>(initialDates.end);
   const [isRoundTrip, setIsRoundTrip] = useState<boolean>(false);
-  const [tripStyle, setTripStyle] = useState<string>("");
-  const [budget, setBudget] = useState<string>("");
+  const [tripStyle, setTripStyle] = useState<string>(() => computeDefaultStyle(paramStyle));
+  const [budget, setBudget] = useState<string>(paramBudget || "");
   const [pacing, setPacing] = useState<Pacing>("moderate");
 
   // Sharing & Visibility
@@ -418,6 +597,7 @@ export default function CreateTripPage() {
 
       const draftTrip = {
         id: tripId,
+        userId: user.uid,
         name: tripName.trim(),
         type: tripType,
         destination: destinationSummary,
@@ -1664,5 +1844,22 @@ export default function CreateTripPage() {
         </div>
       </main>
     </div>
+  );
+}
+
+export default function CreateTripPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-[#FAF8F5] flex items-center justify-center p-6 select-none">
+          <div className="flex flex-col items-center gap-3">
+            <div className="w-8 h-8 rounded-full border-2 border-[#C6923B] border-t-transparent animate-spin" />
+            <p className="text-sm font-medium text-stone-600">Loading trip builder...</p>
+          </div>
+        </div>
+      }
+    >
+      <CreateTripForm />
+    </Suspense>
   );
 }

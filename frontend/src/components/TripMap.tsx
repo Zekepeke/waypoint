@@ -130,9 +130,13 @@ export default function TripMap({
     return getRoadTripClusters(locations, tripType, routeDistance);
   }, [locations, tripType, routeDistance]);
 
+  const hasMapData =
+    locations.length > 0 ||
+    Boolean(startCityName || destinationCityName || startCoords || destinationCoords);
+
   // React state for the initialized map instance ensures effects run immediately on mount
   const [mapInstance, setMapInstance] = useState<google.maps.Map | null>(null);
-  const [loading, setLoading] = useState(Boolean(apiKey));
+  const [loading, setLoading] = useState(Boolean(apiKey && hasMapData));
   const [error, setError] = useState<string | null>(null);
   const [isFromCache, setIsFromCache] = useState(false);
   const [routeInfo, setRouteInfo] = useState<{ distance?: string; duration?: string } | null>(null);
@@ -194,7 +198,7 @@ export default function TripMap({
 
   // 1. Initialize Google Map with auth listener for RefererNotAllowedMapError
   useEffect(() => {
-    if (!apiKey) return;
+    if (!apiKey || !hasMapData) return;
 
     let isMounted = true;
 
@@ -267,7 +271,7 @@ export default function TripMap({
     return () => {
       isMounted = false;
     };
-  }, [apiKey, tripId]);
+  }, [apiKey, tripId, hasMapData]);
 
   // 2. Render Custom Numbered Markers, Combined Road Trip Clusters & Sync Selection
   // When in large overview mode on road trips, nearby pins within scaled radius combine to a single pin
@@ -488,8 +492,8 @@ export default function TripMap({
           item.coords !== null
       );
 
-    // If fewer than 2 stops, remove polyline
-    if (validStops.length < 2) {
+    // If destination trip or fewer than 2 stops, remove polyline and skip driving route
+    if (tripType === "destination" || validStops.length < 2) {
       if (polylineRef.current) {
         polylineRef.current.setMap(null);
         polylineRef.current = null;
@@ -629,7 +633,7 @@ export default function TripMap({
     return () => {
       isCancelled = true;
     };
-  }, [mapInstance, locations, selectedLocation, fitMapToRouteAndPins, routePoints, routeDistance, routeDuration]);
+  }, [mapInstance, locations, selectedLocation, fitMapToRouteAndPins, routePoints, routeDistance, routeDuration, tripType]);
 
   // 5. Save Viewport State on Unmount
   useEffect(() => {
@@ -829,6 +833,22 @@ export default function TripMap({
     selectedLocation,
     fitMapToRouteAndPins,
   ]);
+
+  if (!hasMapData) {
+    return (
+      <div className={`flex flex-col items-center justify-center bg-surface text-muted p-6 text-center select-none ${className}`}>
+        <div className="w-12 h-12 rounded-full bg-border/40 flex items-center justify-center mb-3 text-muted">
+          <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7" />
+          </svg>
+        </div>
+        <p className="text-sm font-semibold text-ink">No map data</p>
+        <p className="text-xs text-muted mt-1 max-w-xs">
+          Your route and stop locations will appear here once loaded.
+        </p>
+      </div>
+    );
+  }
 
   // Fallback: If no API key configured in .env
   if (!apiKey) {

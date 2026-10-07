@@ -228,7 +228,7 @@ async def generate_for_trip(
         except Exception as w_exc:
             logger.warning("Weather enrichment failed: %s", w_exc)
 
-    if wikipedia_service is not None:
+    if wikipedia_service is not None and getattr(wikipedia_service, "enabled", False):
         try:
             await wikipedia_service.enrich_days(days=result.days, stops=result.stops)
             await wikipedia_service.enrich_recommendations(result.recommendations)
@@ -294,7 +294,7 @@ async def get_plan_for_trip(
             except Exception as w_exc:
                 logger.warning("Weather enrichment on get_plan failed: %s", w_exc)
 
-    if days and wikipedia_service is not None:
+    if days and wikipedia_service is not None and getattr(wikipedia_service, "enabled", False):
         missing_photos = any(
             any(act.image_url is None for act in d.activities)
             for d in days

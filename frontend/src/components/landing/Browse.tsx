@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import Dropdown, { type DropdownOption } from "@/components/Dropdown";
 import TripCard from "@/components/landing/TripCard";
@@ -37,6 +39,7 @@ const CHECK = (
 );
 
 export default function Browse() {
+  const router = useRouter();
   const [region, setRegion] = useState("all");
   const [style, setStyle] = useState<StyleFilter>("all");
   const [duration, setDuration] = useState("all");
@@ -47,6 +50,35 @@ export default function Browse() {
       (style === "all" || t.style === style) &&
       (duration === "all" || durationBucket(t.days) === duration),
   );
+
+  function getCreateTripUrl(): string {
+    const params = new URLSearchParams();
+    if (region && region !== "all") {
+      params.set("region", region);
+      const regionNames: Record<string, string> = {
+        europe: "Europe",
+        asia: "Asia",
+        "north-america": "North America",
+      };
+      params.set("destination", regionNames[region] ?? region);
+    }
+    if (style && style !== "all") {
+      params.set("style", style);
+      if (style === "road") {
+        params.set("tripType", "road_trip");
+      }
+    }
+    if (duration && duration !== "all") {
+      params.set("duration", duration);
+    }
+    const qs = params.toString();
+    return qs ? `/trips/create?${qs}` : "/trips/create";
+  }
+
+  function handleFind(e: React.FormEvent) {
+    e.preventDefault();
+    router.push(getCreateTripUrl());
+  }
 
   return (
     <>
@@ -59,7 +91,7 @@ export default function Browse() {
             Skip forty hours of research. Describe where you want to go and Waypoint builds an editable day-by-day itinerary from real places, with routes, stops, and a plan your whole crew can shape.
           </p>
 
-          <form className="wp-search lp-search" onSubmit={(e) => e.preventDefault()} aria-label="Find a trip">
+          <form className="wp-search lp-search" onSubmit={handleFind} aria-label="Find a trip">
             <Dropdown variant="search" label="Destination" options={REGIONS} value={region} onChange={setRegion} />
             <Dropdown
               variant="search"
@@ -69,12 +101,12 @@ export default function Browse() {
               onChange={(v) => setStyle(v as StyleFilter)}
             />
             <Dropdown variant="search" label="Duration" options={DURATIONS} value={duration} onChange={setDuration} />
-            <a className="wp-button wp-button--primary wp-button--lg wp-search-submit" href="#trips">
+            <Link className="wp-button wp-button--primary wp-button--lg wp-search-submit" href={getCreateTripUrl()}>
               Find
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M5 12h14M13 6l6 6-6 6" />
               </svg>
-            </a>
+            </Link>
           </form>
 
           <ul className="lp-trust">

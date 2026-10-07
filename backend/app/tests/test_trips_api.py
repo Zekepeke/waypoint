@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from unittest.mock import MagicMock
 
 import pytest
@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from app import dependencies
 from app.firebase import get_db
 from app.main import app
+from app.schemas.trips import TripMember, TripOut, TripPreferencesOut
 from app.schemas.users import UserOut
 
 
@@ -718,5 +719,56 @@ def test_get_trip_route_requires_at_least_two_stops(monkeypatch):
         res = client.get("/trips/single-stop-trip/route")
         assert res.status_code == 422
         assert res.json()["error"]["code"] == "ROUTE_NOT_COMPUTABLE"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_list_trips_without_token_is_401():
+    client = TestClient(app)
+    res = client.get("/trips")
+    assert res.status_code == 401
+    assert res.json()["error"]["code"] == "MISSING_TOKEN"
+
+
+def test_list_trips_returns_user_trips(monkeypatch):
+    client = TestClient(app)
+    caller = make_profile(uid="user-123")
+    app.dependency_overrides[dependencies.require_profile] = lambda: caller
+    app.dependency_overrides[get_db] = lambda: MagicMock()
+
+    now = datetime.now(timezone.utc)
+    mock_trip = TripOut(
+        id="trip-user-123",
+        name="My Paris Trip",
+        trip_type="destination",
+        start_date=date(2026, 7, 1),
+        end_date=date(2026, 7, 10),
+        is_round_trip=False,
+        round_trip=False,
+        visibility="private",
+        is_public=False,
+        shared_user_ids=[],
+        is_shared_on_homepage=False,
+        destination_summary="Paris, France",
+        primary_destination="Paris, France",
+        preferences=TripPreferencesOut(
+            budget=2500,
+            pace="moderate",
+            trip_styles=["cultural"],
+        ),
+        trip_members={caller.uid: TripMember(role="owner", joined_at=now)},
+        created_at=now,
+        updated_at=now,
+    )
+
+    monkeypatch.setattr("app.repositories.trips.list_user_trips", lambda db, uid: [mock_trip] if uid == "user-123" else [])
+
+    try:
+        res = client.get("/trips")
+        assert res.status_code == 200
+        data = res.json()
+        assert len(data) == 1
+        assert data[0]["id"] == "trip-user-123"
+        assert data[0]["name"] == "My Paris Trip"
     finally:
         app.dependency_overrides.clear()

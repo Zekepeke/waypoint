@@ -99,9 +99,11 @@ def optional_profile(
         return GUEST_PROFILE
 
 
-def get_wikipedia_service() -> "WikipediaService":
+def get_wikipedia_service(
+    settings: Settings = Depends(get_settings),
+) -> "WikipediaService":
     from app.services.wikipedia import WikipediaService
-    return WikipediaService()
+    return WikipediaService(enabled=getattr(settings, "enable_wikipedia_photos", False))
 
 
 def get_places_service(
