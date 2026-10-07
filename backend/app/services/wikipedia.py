@@ -23,10 +23,16 @@ class WikipediaService:
         self,
         client: Optional[httpx.AsyncClient] = None,
         user_agent: str = DEFAULT_USER_AGENT,
+        enabled: bool = False,
     ) -> None:
         self._client = client
         self.user_agent = user_agent
+        self.enabled = enabled
         self._cache: dict[str, Optional[str]] = {}
+
+    def is_enabled(self) -> bool:
+        """Return True if Wikipedia photo collection is enabled."""
+        return self.enabled
 
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is not None:
@@ -45,6 +51,8 @@ class WikipediaService:
         location: Optional[tuple[float, float]] = None,
     ) -> Optional[str]:
         """Fetch a thumbnail photo URL from Wikipedia for a given query or coordinate pair."""
+        if not self.enabled:
+            return None
         cleaned = query.strip()
         if not cleaned:
             return None
@@ -162,6 +170,9 @@ class WikipediaService:
         context_city: Optional[str] = None,
     ) -> None:
         """Enrich a list of itinerary activities with Wikipedia photo URLs in-place."""
+        if not self.enabled:
+            return
+
         for act in activities:
             if act.image_url:
                 continue
@@ -182,6 +193,9 @@ class WikipediaService:
         stops: Optional[list[StopOut]] = None,
     ) -> list[Day]:
         """Enrich an itinerary's days, activities, and stops with Wikipedia photos concurrently."""
+        if not self.enabled:
+            return days
+
         tasks: list[asyncio.Future[Any]] = []
 
         for d in days:
@@ -215,6 +229,9 @@ class WikipediaService:
         recommendations: list[Recommendation],
     ) -> list[Recommendation]:
         """Enrich a list of recommendations/swap suggestions with Wikipedia photos."""
+        if not self.enabled:
+            return recommendations
+
         tasks = []
         for rec in recommendations:
             async def _enrich_rec(target_rec: Recommendation) -> None:
