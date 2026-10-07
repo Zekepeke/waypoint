@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     frontend_origin: str = "http://localhost:3000"
     google_maps_api_key: str = ""
     gemini_api_key: str = ""
+    enable_wikipedia_photos: bool = False
 
     model_config = SettingsConfigDict(
         env_file=ENV_FILE,

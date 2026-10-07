@@ -82,6 +82,8 @@ async def get_location_photo(
     wikipedia_service: WikipediaService = Depends(get_wikipedia_service),
 ) -> dict[str, Optional[str]]:
     """Look up an open-access Wikipedia photo for a location or attraction."""
+    if not getattr(wikipedia_service, "enabled", False):
+        return {"imageUrl": None}
     loc = (lat, lng) if lat is not None and lng is not None else None
     url = await wikipedia_service.get_photo_url(query=query, location=loc)
     return {"imageUrl": url}
