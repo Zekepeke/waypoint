@@ -8,7 +8,7 @@ from typing import Any, Optional
 
 import httpx
 
-from app.errors import PlacesUnavailable
+from app.errors import PlacesUnavailable, RouteNotDrivable
 from recommendation_system.config import RecommenderConfig, get_recommender_config, get_recommender_settings
 from recommendation_system.domain import LatLng, LocationOption, Place, ResolvedStop, Route, RouteLeg
 from recommendation_system.geo import decode_polyline, haversine_km
@@ -155,7 +155,7 @@ class GooglePlacesClient:
         data = await self._post(ROUTES_URL, body, ROUTE_FIELD_MASK)
         routes = [r for r in (_parse_route(raw) for raw in data.get("routes") or []) if r is not None]
         if not routes or len(routes[0].legs) != len(stops) - 1:
-            raise PlacesUnavailable()
+            raise RouteNotDrivable()
         return routes[0]
 
     async def compute_leg_routes(

@@ -11,6 +11,7 @@ import {
   saveMapViewport,
   setCachedRouteData,
 } from "@/lib/mapCache";
+import { getRoadTripClusters } from "@/lib/mapClustering";
 
 export type TripMapProps = {
   locations: TripLocation[];
@@ -21,7 +22,67 @@ export type TripMapProps = {
   routePoints?: { lat: number; lng: number }[] | null;
   routeDistance?: string | null;
   routeDuration?: string | null;
+  tripType?: "destination" | "road_trip" | string;
+  startCityName?: string | null;
+  destinationCityName?: string | null;
+  preferredAirline?: string | null;
+  startCoords?: { lat: number; lng: number } | null;
+  destinationCoords?: { lat: number; lng: number } | null;
 };
+
+// Known airport and major city coordinates used for instant mock flight paths and geocoding fallbacks
+const KNOWN_AIRPORT_OR_CITY_COORDS: Record<string, { lat: number; lng: number; code?: string }> = {
+  "new york": { lat: 40.7128, lng: -74.006, code: "JFK" },
+  jfk: { lat: 40.6413, lng: -73.7781, code: "JFK" },
+  chicago: { lat: 41.8781, lng: -87.6298, code: "ORD" },
+  ord: { lat: 41.9742, lng: -87.9073, code: "ORD" },
+  "los angeles": { lat: 34.0522, lng: -118.2437, code: "LAX" },
+  lax: { lat: 33.9416, lng: -118.4085, code: "LAX" },
+  "san francisco": { lat: 37.7749, lng: -122.4194, code: "SFO" },
+  sfo: { lat: 37.6213, lng: -122.379, code: "SFO" },
+  london: { lat: 51.5074, lng: -0.1278, code: "LHR" },
+  lhr: { lat: 51.47, lng: -0.4543, code: "LHR" },
+  paris: { lat: 48.8566, lng: 2.3522, code: "CDG" },
+  cdg: { lat: 49.0097, lng: 2.5479, code: "CDG" },
+  tokyo: { lat: 35.6762, lng: 139.6503, code: "HND" },
+  hnd: { lat: 35.5494, lng: 139.7798, code: "HND" },
+  nrt: { lat: 35.772, lng: 140.3929, code: "NRT" },
+  barcelona: { lat: 41.3879, lng: 2.1699, code: "BCN" },
+  bcn: { lat: 41.2974, lng: 2.0833, code: "BCN" },
+  madrid: { lat: 40.4168, lng: -3.7038, code: "MAD" },
+  mad: { lat: 40.4839, lng: -3.568, code: "MAD" },
+  rome: { lat: 41.9028, lng: 12.4964, code: "FCO" },
+  fco: { lat: 41.8003, lng: 12.2389, code: "FCO" },
+  miami: { lat: 25.7617, lng: -80.1918, code: "MIA" },
+  mia: { lat: 25.7959, lng: -80.287, code: "MIA" },
+  seattle: { lat: 47.6062, lng: -122.3321, code: "SEA" },
+  sea: { lat: 47.4502, lng: -122.3088, code: "SEA" },
+  atlanta: { lat: 33.749, lng: -84.388, code: "ATL" },
+  atl: { lat: 33.6407, lng: -84.4277, code: "ATL" },
+  boston: { lat: 42.3601, lng: -71.0589, code: "BOS" },
+  bos: { lat: 42.3656, lng: -71.0096, code: "BOS" },
+  dallas: { lat: 32.7767, lng: -96.797, code: "DFW" },
+  dfw: { lat: 32.8998, lng: -97.0403, code: "DFW" },
+  denver: { lat: 39.7392, lng: -104.9903, code: "DEN" },
+  den: { lat: 39.8561, lng: -104.6737, code: "DEN" },
+  austin: { lat: 30.2672, lng: -97.7431, code: "AUS" },
+  aus: { lat: 30.1975, lng: -97.6664, code: "AUS" },
+  toronto: { lat: 43.6532, lng: -79.3832, code: "YYZ" },
+  yyz: { lat: 43.6777, lng: -79.6248, code: "YYZ" },
+  sydney: { lat: -33.8688, lng: 151.2093, code: "SYD" },
+  syd: { lat: -33.9399, lng: 151.1753, code: "SYD" },
+};
+
+function lookupKnownAirportOrCityCoords(query?: string | null): { lat: number; lng: number } | null {
+  if (!query) return null;
+  const qLower = query.toLowerCase().trim();
+  for (const [key, val] of Object.entries(KNOWN_AIRPORT_OR_CITY_COORDS)) {
+    if (qLower.includes(key) || key.includes(qLower)) {
+      return { lat: val.lat, lng: val.lng };
+    }
+  }
+  return null;
+}
 
 const DEFAULT_CENTER = { lat: 39.8283, lng: -98.5795 }; // Geographic center of USA
 
@@ -34,18 +95,48 @@ export default function TripMap({
   routePoints,
   routeDistance,
   routeDuration,
+  tripType = "road_trip",
+  startCityName,
+  destinationCityName,
+  preferredAirline,
+  startCoords,
+  destinationCoords,
 }: TripMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<google.maps.Map | null>(null);
   const polylineRef = useRef<google.maps.Polyline | null>(null);
   const markersRef = useRef<google.maps.Marker[]>([]);
   const currentRoutePointsRef = useRef<{ lat: number; lng: number }[] | null>(null);
+  const flightPolylineRef = useRef<google.maps.Polyline | null>(null);
+  const flightMarkersRef = useRef<google.maps.Marker[]>([]);
+  const flightEndpointsRef = useRef<{ start: { lat: number; lng: number }; dest: { lat: number; lng: number } } | null>(null);
+  const [flightActive, setFlightActive] = useState<boolean>(false);
 
   const apiKey = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
 
+  // Track map viewport zoom level to combine/expand clusters dynamically
+  const [zoomLevel, setZoomLevel] = useState<number>(() => {
+    const saved = getMapViewport(tripId);
+    return saved?.zoom ?? 5;
+  });
+
+  // Calculate connected-component pin clusters dynamically scaled by road trip span
+  const {
+    isRoadTrip,
+    clusters,
+    combiningRadiusMiles,
+    combinedClustersCount,
+  } = React.useMemo(() => {
+    return getRoadTripClusters(locations, tripType, routeDistance);
+  }, [locations, tripType, routeDistance]);
+
+  const hasMapData =
+    locations.length > 0 ||
+    Boolean(startCityName || destinationCityName || startCoords || destinationCoords);
+
   // React state for the initialized map instance ensures effects run immediately on mount
   const [mapInstance, setMapInstance] = useState<google.maps.Map | null>(null);
-  const [loading, setLoading] = useState(Boolean(apiKey));
+  const [loading, setLoading] = useState(Boolean(apiKey && hasMapData));
   const [error, setError] = useState<string | null>(null);
   const [isFromCache, setIsFromCache] = useState(false);
   const [routeInfo, setRouteInfo] = useState<{ distance?: string; duration?: string } | null>(null);
@@ -60,6 +151,13 @@ export default function TripMap({
 
       const bounds = new window.google.maps.LatLngBounds();
       let hasCoordinates = false;
+
+      // 0. Include flight endpoints if destination trip
+      if (flightEndpointsRef.current) {
+        bounds.extend(flightEndpointsRef.current.start);
+        bounds.extend(flightEndpointsRef.current.dest);
+        hasCoordinates = true;
+      }
 
       // 1. Include all stop pin positions
       locations.forEach((loc) => {
@@ -100,7 +198,7 @@ export default function TripMap({
 
   // 1. Initialize Google Map with auth listener for RefererNotAllowedMapError
   useEffect(() => {
-    if (!apiKey) return;
+    if (!apiKey || !hasMapData) return;
 
     let isMounted = true;
 
@@ -153,6 +251,13 @@ export default function TripMap({
 
           mapRef.current = map;
           setMapInstance(map);
+
+          map.addListener("zoom_changed", () => {
+            const z = map.getZoom();
+            if (z != null) {
+              setZoomLevel(z);
+            }
+          });
         }
 
         setLoading(false);
@@ -166,10 +271,10 @@ export default function TripMap({
     return () => {
       isMounted = false;
     };
-  }, [apiKey, tripId]);
+  }, [apiKey, tripId, hasMapData]);
 
-  // 2. Render Custom Numbered Markers & Sync Selection
-  // Re-runs immediately when mapInstance is set so pins appear without needing user clicks
+  // 2. Render Custom Numbered Markers, Combined Road Trip Clusters & Sync Selection
+  // When in large overview mode on road trips, nearby pins within scaled radius combine to a single pin
   useEffect(() => {
     const map = mapInstance ?? mapRef.current;
     if (!map || typeof window === "undefined" || !window.google?.maps) return;
@@ -181,87 +286,178 @@ export default function TripMap({
     const bounds = new window.google.maps.LatLngBounds();
     let validLocationsCount = 0;
 
-    locations.forEach((loc, index) => {
-      const pos = getNormalizedCoords(loc);
-      if (!pos) return;
+    // Zoom threshold: at zoom < 12, large road trip overview combines close pins into 1
+    const OVERVIEW_ZOOM_THRESHOLD = 12;
+    const isOverview = zoomLevel < OVERVIEW_ZOOM_THRESHOLD;
 
-      bounds.extend(pos);
-      validLocationsCount++;
+    clusters.forEach((cluster) => {
+      // Road trip cluster in overview: combine into a single pin
+      if (isRoadTrip && cluster.isCluster && isOverview) {
+        cluster.stops.forEach((s) => {
+          bounds.extend(s.coords);
+          validLocationsCount++;
+        });
 
-      const hasSelection = Boolean(selectedLocation);
-      const isSelected = selectedLocation?.id === loc.id;
+        const isAnyInClusterSelected = selectedLocation
+          ? cluster.stops.some((s) => s.loc.id === selectedLocation.id)
+          : false;
 
-      // Styling:
-      // When a pin IS selected:
-      //   - Selected pin: vibrant brand amber (#d97706), prominent scale (1.6), white border, high zIndex (100)
-      //   - Other pins: grayed out slate (#94a3b8), reduced opacity (0.75), smaller scale (1.15), low zIndex (1)
-      // When NO pin is selected:
-      //   - All pins: normal brand amber (#f59e0b), standard scale (1.3), full opacity
-      let pinFillColor = "#f59e0b";
-      let pinFillOpacity = 1;
-      let pinStrokeColor = "#ffffff";
-      let pinStrokeWeight = 2;
-      let pinScale = 1.3;
-      let pinZIndex = 10;
-      let labelColor = "#ffffff";
+        let clusterFillColor = "#f59e0b";
+        let clusterFillOpacity = 1;
+        const clusterStrokeColor = "#ffffff";
+        let clusterStrokeWeight = 3;
+        let clusterScale = 1.6;
+        let clusterZIndex = 30;
 
-      if (hasSelection) {
-        if (isSelected) {
-          pinFillColor = "#d97706"; // Vibrant active amber
-          pinFillOpacity = 1;
-          pinStrokeColor = "#ffffff";
-          pinStrokeWeight = 2.5;
-          pinScale = 1.6;
-          pinZIndex = 100;
-          labelColor = "#ffffff";
-        } else {
-          // Grayed out inactive pins
-          pinFillColor = "#94a3b8"; // Slate gray
-          pinFillOpacity = 0.75;
-          pinStrokeColor = "#e2e8f0";
-          pinStrokeWeight = 1.5;
-          pinScale = 1.15;
-          pinZIndex = 1;
-          labelColor = "#f8fafc";
+        if (selectedLocation) {
+          if (isAnyInClusterSelected) {
+            clusterFillColor = "#d97706";
+            clusterStrokeWeight = 3.5;
+            clusterScale = 1.8;
+            clusterZIndex = 110;
+          } else {
+            clusterFillColor = "#94a3b8";
+            clusterFillOpacity = 0.75;
+            clusterScale = 1.3;
+            clusterZIndex = 1;
+          }
         }
+
+        const firstNum = cluster.stops[0].originalIndex + 1;
+        const lastNum = cluster.stops[cluster.stops.length - 1].originalIndex + 1;
+        const isConsecutive = lastNum - firstNum + 1 === cluster.stops.length;
+        const labelText =
+          isConsecutive && cluster.stops.length <= 4
+            ? `${firstNum}–${lastNum}`
+            : `${cluster.stops.length}`;
+
+        const clusterMarker = new window.google.maps.Marker({
+          position: cluster.centroid,
+          map,
+          title: `${cluster.stops.length} combined stops: ${cluster.stops
+            .map((s) => s.loc.name)
+            .join(" · ")} (Click to zoom into destination)`,
+          zIndex: clusterZIndex,
+          label: {
+            text: labelText,
+            color: "#ffffff",
+            fontWeight: "bold",
+            fontSize: labelText.length > 2 ? "10px" : "12px",
+          },
+          icon: {
+            path: "M12 0C7.03 0 3 4.03 3 9c0 5.25 7.15 13.9 8.21 15.16a1 1 0 0 0 1.58 0C13.85 22.9 21 14.25 21 9c0-4.97-4.03-9-9-9Z",
+            fillColor: clusterFillColor,
+            fillOpacity: clusterFillOpacity,
+            strokeColor: clusterStrokeColor,
+            strokeWeight: clusterStrokeWeight,
+            scale: clusterScale,
+            anchor: new window.google.maps.Point(12, 24),
+            labelOrigin: new window.google.maps.Point(12, 9),
+          },
+        });
+
+        clusterMarker.addListener("click", () => {
+          // Zoom smoothly into destination to reveal the individual stops
+          const clusterBounds = new window.google.maps.LatLngBounds();
+          cluster.stops.forEach((s) => clusterBounds.extend(s.coords));
+          map.fitBounds(clusterBounds, { top: 60, bottom: 60, left: 60, right: 60 });
+
+          window.google.maps.event.addListenerOnce(map, "idle", () => {
+            if ((map.getZoom() ?? 0) > 15) {
+              map.setZoom(15);
+            }
+          });
+
+          onSelectLocation?.(cluster.stops[0].loc);
+        });
+
+        markersRef.current.push(clusterMarker);
+      } else {
+        // Individual pins (single stop or unclustered when zoomed into destination)
+        cluster.stops.forEach((stopItem) => {
+          const pos = stopItem.coords;
+          const loc = stopItem.loc;
+          const originalIndex = stopItem.originalIndex;
+
+          bounds.extend(pos);
+          validLocationsCount++;
+
+          const hasSelection = Boolean(selectedLocation);
+          const isSelected = selectedLocation?.id === loc.id;
+
+          let pinFillColor = "#f59e0b";
+          let pinFillOpacity = 1;
+          let pinStrokeColor = "#ffffff";
+          let pinStrokeWeight = 2;
+          let pinScale = 1.3;
+          let pinZIndex = 10;
+          let labelColor = "#ffffff";
+
+          if (hasSelection) {
+            if (isSelected) {
+              pinFillColor = "#d97706";
+              pinFillOpacity = 1;
+              pinStrokeColor = "#ffffff";
+              pinStrokeWeight = 2.5;
+              pinScale = 1.6;
+              pinZIndex = 100;
+              labelColor = "#ffffff";
+            } else {
+              pinFillColor = "#94a3b8";
+              pinFillOpacity = 0.75;
+              pinStrokeColor = "#e2e8f0";
+              pinStrokeWeight = 1.5;
+              pinScale = 1.15;
+              pinZIndex = 1;
+              labelColor = "#f8fafc";
+            }
+          }
+
+          const marker = new window.google.maps.Marker({
+            position: pos,
+            map,
+            title: loc.name,
+            zIndex: pinZIndex,
+            label: {
+              text: String(originalIndex + 1),
+              color: labelColor,
+              fontWeight: "bold",
+              fontSize: isSelected ? "13px" : "11px",
+            },
+            icon: {
+              path: "M12 0C7.03 0 3 4.03 3 9c0 5.25 7.15 13.9 8.21 15.16a1 1 0 0 0 1.58 0C13.85 22.9 21 14.25 21 9c0-4.97-4.03-9-9-9Z",
+              fillColor: pinFillColor,
+              fillOpacity: pinFillOpacity,
+              strokeColor: pinStrokeColor,
+              strokeWeight: pinStrokeWeight,
+              scale: pinScale,
+              anchor: new window.google.maps.Point(12, 24),
+              labelOrigin: new window.google.maps.Point(12, 9),
+            },
+          });
+
+          marker.addListener("click", () => {
+            onSelectLocation?.(loc);
+          });
+
+          markersRef.current.push(marker);
+        });
       }
-
-      // Create SVG marker pin with stop sequence number
-      const marker = new window.google.maps.Marker({
-        position: pos,
-        map,
-        title: loc.name,
-        zIndex: pinZIndex,
-        label: {
-          text: String(index + 1),
-          color: labelColor,
-          fontWeight: "bold",
-          fontSize: isSelected ? "13px" : "11px",
-        },
-        icon: {
-          path: "M12 0C7.03 0 3 4.03 3 9c0 5.25 7.15 13.9 8.21 15.16a1 1 0 0 0 1.58 0C13.85 22.9 21 14.25 21 9c0-4.97-4.03-9-9-9Z",
-          fillColor: pinFillColor,
-          fillOpacity: pinFillOpacity,
-          strokeColor: pinStrokeColor,
-          strokeWeight: pinStrokeWeight,
-          scale: pinScale,
-          anchor: new window.google.maps.Point(12, 24),
-          labelOrigin: new window.google.maps.Point(12, 9),
-        },
-      });
-
-      marker.addListener("click", () => {
-        onSelectLocation?.(loc);
-      });
-
-      markersRef.current.push(marker);
     });
 
     // Auto-frame map to encompass all stops if bounds not empty
     if (validLocationsCount > 0 && !selectedLocation) {
       fitMapToRouteAndPins();
     }
-  }, [mapInstance, locations, onSelectLocation, selectedLocation, fitMapToRouteAndPins]);
+  }, [
+    mapInstance,
+    clusters,
+    isRoadTrip,
+    zoomLevel,
+    selectedLocation,
+    onSelectLocation,
+    fitMapToRouteAndPins,
+  ]);
 
   // 3. Pan to selected location when clicked, or re-fit route when deselected
   useEffect(() => {
@@ -272,6 +468,9 @@ export default function TripMap({
       const coords = getNormalizedCoords(selectedLocation);
       if (coords) {
         map.panTo(coords);
+        if ((map.getZoom() ?? 0) < 12) {
+          map.setZoom(13);
+        }
       }
     } else {
       // When deselected, automatically re-frame the full trip
@@ -293,8 +492,8 @@ export default function TripMap({
           item.coords !== null
       );
 
-    // If fewer than 2 stops, remove polyline
-    if (validStops.length < 2) {
+    // If destination trip or fewer than 2 stops, remove polyline and skip driving route
+    if (tripType === "destination" || validStops.length < 2) {
       if (polylineRef.current) {
         polylineRef.current.setMap(null);
         polylineRef.current = null;
@@ -434,7 +633,7 @@ export default function TripMap({
     return () => {
       isCancelled = true;
     };
-  }, [mapInstance, locations, selectedLocation, fitMapToRouteAndPins, routePoints, routeDistance, routeDuration]);
+  }, [mapInstance, locations, selectedLocation, fitMapToRouteAndPins, routePoints, routeDistance, routeDuration, tripType]);
 
   // 5. Save Viewport State on Unmount
   useEffect(() => {
@@ -449,6 +648,207 @@ export default function TripMap({
       }
     };
   }, [mapInstance, tripId]);
+
+  // 6. Draw Mock Flight Path for Destination Trips (departure location -> primary destination)
+  useEffect(() => {
+    const map = mapInstance ?? mapRef.current;
+    if (!map || typeof window === "undefined" || !window.google?.maps) return;
+
+    // Clean up previous flight polyline & markers
+    if (flightPolylineRef.current) {
+      flightPolylineRef.current.setMap(null);
+      flightPolylineRef.current = null;
+    }
+    flightMarkersRef.current.forEach((m) => m.setMap(null));
+    flightMarkersRef.current = [];
+    flightEndpointsRef.current = null;
+
+    if (tripType !== "destination") {
+      queueMicrotask(() => setFlightActive(false));
+      return;
+    }
+
+    if (!startCityName && !startCoords) {
+      queueMicrotask(() => setFlightActive(false));
+      return;
+    }
+
+    let isCancelled = false;
+
+    async function setupFlightPath() {
+      if (!map || typeof window === "undefined" || !window.google?.maps) return;
+
+      // 1. Resolve destination coords (from props, locations list, or destinationCityName)
+      let resolvedDestCoords: { lat: number; lng: number } | null = destinationCoords ?? null;
+      if (!resolvedDestCoords && locations.length > 0) {
+        resolvedDestCoords = getNormalizedCoords(locations[0]);
+      }
+      if (!resolvedDestCoords && destinationCityName) {
+        resolvedDestCoords = lookupKnownAirportOrCityCoords(destinationCityName);
+        if (!resolvedDestCoords && window.google?.maps?.Geocoder) {
+          try {
+            const geocoder = new window.google.maps.Geocoder();
+            const res = await geocoder.geocode({ address: destinationCityName });
+            if (res.results?.[0]?.geometry?.location) {
+              resolvedDestCoords = {
+                lat: res.results[0].geometry.location.lat(),
+                lng: res.results[0].geometry.location.lng(),
+              };
+            }
+          } catch {
+            // Geocoder failure ignored
+          }
+        }
+      }
+
+      // 2. Resolve departure coords (from props, known airport dictionary, or Google geocoder)
+      let resolvedStartCoords: { lat: number; lng: number } | null = startCoords ?? null;
+      if (!resolvedStartCoords && startCityName) {
+        resolvedStartCoords = lookupKnownAirportOrCityCoords(startCityName);
+        if (!resolvedStartCoords && window.google?.maps?.Geocoder) {
+          try {
+            const geocoder = new window.google.maps.Geocoder();
+            const res = await geocoder.geocode({ address: startCityName });
+            if (res.results?.[0]?.geometry?.location) {
+              resolvedStartCoords = {
+                lat: res.results[0].geometry.location.lat(),
+                lng: res.results[0].geometry.location.lng(),
+              };
+            }
+          } catch {
+            // Geocoder failure ignored
+          }
+        }
+      }
+
+      if (isCancelled || !resolvedStartCoords || !resolvedDestCoords) return;
+
+      flightEndpointsRef.current = {
+        start: resolvedStartCoords,
+        dest: resolvedDestCoords,
+      };
+
+      // Dotted geodesic flight line (curved great-circle arc over Earth)
+      // Future-proof: Easily transitions to real airport IATA coordinate pairs
+      const flightLineSymbol = {
+        path: window.google.maps.SymbolPath.CIRCLE,
+        fillOpacity: 1,
+        fillColor: "#0284c7", // Sky Blue
+        strokeColor: "#0284c7",
+        strokeWeight: 1,
+        scale: 3,
+      };
+
+      const flightPolyline = new window.google.maps.Polyline({
+        path: [resolvedStartCoords, resolvedDestCoords],
+        geodesic: true, // Curves along great circle
+        strokeOpacity: 0, // Transparent baseline
+        icons: [
+          {
+            icon: flightLineSymbol,
+            offset: "0",
+            repeat: "14px",
+          },
+        ],
+        map,
+      });
+      flightPolylineRef.current = flightPolyline;
+
+      // Departure marker at starting location
+      const departureMarker = new window.google.maps.Marker({
+        position: resolvedStartCoords,
+        map,
+        title: `🛫 Departure: ${startCityName || "Start Location"}${preferredAirline ? ` · ${preferredAirline}` : ""}`,
+        zIndex: 120,
+        label: {
+          text: "🛫",
+          fontSize: "14px",
+        },
+        icon: {
+          path: "M12 0C7.03 0 3 4.03 3 9c0 5.25 7.15 13.9 8.21 15.16a1 1 0 0 0 1.58 0C13.85 22.9 21 14.25 21 9c0-4.97-4.03-9-9-9Z",
+          fillColor: "#0284c7",
+          fillOpacity: 1,
+          strokeColor: "#ffffff",
+          strokeWeight: 2,
+          scale: 1.4,
+          anchor: new window.google.maps.Point(12, 24),
+          labelOrigin: new window.google.maps.Point(12, 9),
+        },
+      });
+
+      const infoWindow = new window.google.maps.InfoWindow({
+        content: `
+          <div style="font-family: inherit; padding: 4px; font-size: 12px; line-height: 1.4;">
+            <div style="font-weight: 700; color: #0284c7;">
+              🛫 Departure Point
+            </div>
+            <div style="font-size: 13px; font-weight: 600; margin-top: 2px; color: #0f172a;">
+              ${startCityName || "Start Location"}
+            </div>
+            <div style="font-size: 11px; color: #64748b; margin-top: 3px;">
+              Flight to: ${destinationCityName || locations[0]?.name || "Destination"}
+            </div>
+            ${preferredAirline ? `<div style="font-size: 11px; color: #0284c7; margin-top: 2px; font-weight: 500;">Airline: ${preferredAirline}</div>` : ""}
+            <div style="font-size: 10px; color: #94a3b8; margin-top: 4px; font-style: italic;">
+              Mock flight path · Real airport IATA routing coming soon
+            </div>
+          </div>
+        `,
+      });
+
+      departureMarker.addListener("click", () => {
+        infoWindow.open(map, departureMarker);
+      });
+
+      flightMarkersRef.current.push(departureMarker);
+      queueMicrotask(() => setFlightActive(true));
+
+      // Auto-fit to show entire flight corridor
+      if (!selectedLocation) {
+        fitMapToRouteAndPins();
+      }
+    }
+
+    setupFlightPath();
+
+    return () => {
+      isCancelled = true;
+      queueMicrotask(() => setFlightActive(false));
+      if (flightPolylineRef.current) {
+        flightPolylineRef.current.setMap(null);
+        flightPolylineRef.current = null;
+      }
+      flightMarkersRef.current.forEach((m) => m.setMap(null));
+      flightMarkersRef.current = [];
+    };
+  }, [
+    mapInstance,
+    tripType,
+    startCityName,
+    destinationCityName,
+    preferredAirline,
+    startCoords,
+    destinationCoords,
+    locations,
+    selectedLocation,
+    fitMapToRouteAndPins,
+  ]);
+
+  if (!hasMapData) {
+    return (
+      <div className={`flex flex-col items-center justify-center bg-surface text-muted p-6 text-center select-none ${className}`}>
+        <div className="w-12 h-12 rounded-full bg-border/40 flex items-center justify-center mb-3 text-muted">
+          <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7" />
+          </svg>
+        </div>
+        <p className="text-sm font-semibold text-ink">No map data</p>
+        <p className="text-xs text-muted mt-1 max-w-xs">
+          Your route and stop locations will appear here once loaded.
+        </p>
+      </div>
+    );
+  }
 
   // Fallback: If no API key configured in .env
   if (!apiKey) {
@@ -472,6 +872,11 @@ export default function TripMap({
           <div className="mt-6 pt-6 border-t border-border text-left">
             <p className="text-xs font-semibold text-muted uppercase tracking-wider mb-3">
               Route Coordinates ({locations.length} stops)
+              {isRoadTrip && combinedClustersCount > 0 && (
+                <span className="ml-2 text-amber text-[10px] lowercase font-normal">
+                  ({combinedClustersCount} destination cluster{combinedClustersCount > 1 ? "s" : ""} combined on overview)
+                </span>
+              )}
             </p>
             <div className="space-y-2">
               {locations.map((loc, idx) => {
@@ -547,14 +952,36 @@ export default function TripMap({
         </div>
       )}
 
-      {/* Route Badge & Cache Status */}
+      {/* Route Badge, Flight Badge & Cache Status */}
       {!loading && !error && (
-        <div className="absolute top-3 left-3 flex items-center gap-2 z-10">
+        <div className="absolute top-3 left-3 flex items-center gap-2 z-10 flex-wrap">
+          {tripType === "destination" && flightActive && (
+            <div className="bg-panel/90 backdrop-blur border border-sky-300 dark:border-sky-800 px-3 py-1 rounded-full shadow-sm text-[11px] font-medium text-sky-700 dark:text-sky-300 flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-sky-500 animate-pulse" />
+              <span>
+                🛫 Flight: {startCityName?.split(",")[0]} → {destinationCityName?.split(",")[0] || locations[0]?.name?.split(",")[0] || "Destination"}
+              </span>
+              {preferredAirline && (
+                <>
+                  <span className="text-muted">•</span>
+                  <span className="font-semibold text-ink">{preferredAirline}</span>
+                </>
+              )}
+            </div>
+          )}
           {routeInfo && (
             <div className="bg-panel/90 backdrop-blur border border-border px-3 py-1 rounded-full shadow-sm text-[11px] font-medium text-ink">
               {routeInfo.distance && <span>{routeInfo.distance}</span>}
               {routeInfo.distance && routeInfo.duration && <span className="mx-1 text-muted">•</span>}
               {routeInfo.duration && <span className="text-muted">{routeInfo.duration} drive</span>}
+            </div>
+          )}
+          {isRoadTrip && combinedClustersCount > 0 && zoomLevel < 12 && (
+            <div className="bg-panel/90 backdrop-blur border border-border px-2.5 py-1 rounded-full shadow-sm text-[10px] font-medium text-muted flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-amber" />
+              <span>
+                {combinedClustersCount} destination cluster{combinedClustersCount > 1 ? "s" : ""} combined ({combiningRadiusMiles.toFixed(0)}mi radius)
+              </span>
             </div>
           )}
           {isFromCache && (

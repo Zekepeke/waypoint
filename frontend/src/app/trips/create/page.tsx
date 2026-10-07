@@ -1,10 +1,17 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useState, type FormEvent, type KeyboardEvent } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useState, type FormEvent } from "react";
 
-import { ApiError, createTrip, type TripCreatePayload } from "@/lib/api";
+import { ApiError, createTrip, generateTripPlan, type TripCreatePayload } from "@/lib/api";
+import { auth } from "@/lib/firebase";
+import {
+  LocationPicker,
+  LocationMultiPicker,
+  type VerifiedPlace,
+} from "@/components/LocationPicker";
+import { buildRecommenderStops } from "@/lib/tripAdapter";
 import { useAuth } from "@/context/AuthContext";
 import UserMenu from "@/components/auth/UserMenu";
 
@@ -16,6 +23,7 @@ interface FieldErrors {
   departureDate?: string;
   returnDate?: string;
   budget?: string;
+  detourKm?: string;
   maxOffPathMiles?: string;
   general?: string;
 }
@@ -51,50 +59,254 @@ const ACTIVITY_OPTIONS = [
 
 const STYLE_OPTIONS = [
   { label: "Choose vibe", value: "" },
-  { label: "Sightseeing", value: "Sightseeing" },
-  { label: "Culture & Museums", value: "Culture & Museums" },
-  { label: "Food & Dining", value: "Food & Dining" },
-  { label: "Nature & Outdoors", value: "Nature & Outdoors" },
-  { label: "Beaches & Coast", value: "Beaches & Coast" },
-  { label: "Relaxation & Wellness", value: "Relaxation & Wellness" },
-  { label: "Nightlife & Social", value: "Nightlife & Social" },
-  { label: "Adventure & Sports", value: "Adventure & Sports" },
-  { label: "Shopping & Markets", value: "Shopping & Markets" },
-  { label: "Roadside Attractions", value: "Roadside Attractions" },
+  { label: "Sightseeing", value: "sightseeing" },
+  { label: "Culture & Museums", value: "museums" },
+  { label: "Food & Dining", value: "food" },
+  { label: "Nature & Outdoors", value: "nature" },
+  { label: "Beaches & Coast", value: "beaches" },
+  { label: "Relaxation & Wellness", value: "relaxation" },
+  { label: "Nightlife & Social", value: "nightlife" },
+  { label: "Adventure & Sports", value: "adventure" },
+  { label: "Shopping & Markets", value: "shopping" },
+  { label: "Roadside Attractions", value: "roadside" },
 ];
 
-export default function CreateTripPage() {
+const AIRLINE_OPTIONS = [
+  { label: "No Preference / Any Airline", value: "" },
+  { label: "Delta Air Lines", value: "Delta Air Lines" },
+  { label: "United Airlines", value: "United Airlines" },
+  { label: "American Airlines", value: "American Airlines" },
+  { label: "Southwest Airlines", value: "Southwest Airlines" },
+  { label: "Alaska Airlines", value: "Alaska Airlines" },
+  { label: "JetBlue Airways", value: "JetBlue Airways" },
+  { label: "Spirit Airlines", value: "Spirit Airlines" },
+  { label: "British Airways", value: "British Airways" },
+  { label: "Air France", value: "Air France" },
+  { label: "Lufthansa", value: "Lufthansa" },
+  { label: "Emirates", value: "Emirates" },
+  { label: "Qatar Airways", value: "Qatar Airways" },
+  { label: "Air Canada", value: "Air Canada" },
+  { label: "ANA (All Nippon Airways)", value: "ANA" },
+  { label: "Singapore Airlines", value: "Singapore Airlines" },
+  { label: "Qantas", value: "Qantas" },
+];
+
+const POPULAR_DESTINATIONS: Record<string, VerifiedPlace> = {
+  europe: {
+    placeId: "ChIJD7fiBh9u5kcRYJSMaMOCCwQ",
+    name: "Paris",
+    description: "Paris, France",
+  },
+  paris: {
+    placeId: "ChIJD7fiBh9u5kcRYJSMaMOCCwQ",
+    name: "Paris",
+    description: "Paris, France",
+  },
+  london: {
+    placeId: "ChIJdd4hrwug2EcRmSrV3Vo6llI",
+    name: "London",
+    description: "London, UK",
+  },
+  barcelona: {
+    placeId: "ChIJ5TCOcRaYpBIRCmZHTz37sEQ",
+    name: "Barcelona",
+    description: "Barcelona, Spain",
+  },
+  rome: {
+    placeId: "ChIJu46S-ZZhLxMROG5lkwZ3D7k",
+    name: "Rome",
+    description: "Rome, Italy",
+  },
+  asia: {
+    placeId: "ChIJPTacEpBQGGARdoioedMrBw0",
+    name: "Tokyo",
+    description: "Tokyo, Japan",
+  },
+  tokyo: {
+    placeId: "ChIJPTacEpBQGGARdoioedMrBw0",
+    name: "Tokyo",
+    description: "Tokyo, Japan",
+  },
+  "north-america": {
+    placeId: "ChIJOwg_06VPwokRYv534QaPC8g",
+    name: "New York",
+    description: "New York, NY, USA",
+  },
+  newyork: {
+    placeId: "ChIJOwg_06VPwokRYv534QaPC8g",
+    name: "New York",
+    description: "New York, NY, USA",
+  },
+  chicago: {
+    placeId: "ChIJ7cv00DwsDogRAMDACa2m4K8",
+    name: "Chicago",
+    description: "Chicago, IL, USA",
+  },
+  "san-francisco": {
+    placeId: "ChIJIQBpAG2ahYAR_6128GcTUEo",
+    name: "San Francisco",
+    description: "San Francisco, CA, USA",
+  },
+  "los-angeles": {
+    placeId: "ChIJE9on3F3HwoAR9AhGJW_fL-I",
+    name: "Los Angeles",
+    description: "Los Angeles, CA, USA",
+  },
+};
+
+const DEFAULT_DEPARTURE_LOCATION: VerifiedPlace = {
+  placeId: "ChIJOwg_06VPwokRYv534QaPC8g",
+  name: "New York",
+  description: "New York, NY, USA",
+};
+
+const DEFAULT_ROAD_TRIP_STOPS = {
+  start: {
+    placeId: "ChIJIQBpAG2ahYAR_6128GcTUEo",
+    name: "San Francisco",
+    description: "San Francisco, CA, USA",
+  },
+  end: {
+    placeId: "ChIJE9on3F3HwoAR9AhGJW_fL-I",
+    name: "Los Angeles",
+    description: "Los Angeles, CA, USA",
+  },
+};
+
+function computeDefaultDates(
+  durationParam?: string | null,
+  startDateParam?: string | null,
+  endDateParam?: string | null
+): { start: string; end: string } {
+  if (startDateParam && endDateParam) {
+    return { start: startDateParam, end: endDateParam };
+  }
+
+  const start = new Date();
+  start.setDate(start.getDate() + 14);
+  const end = new Date(start);
+
+  let days = 7;
+  if (durationParam === "weekend") days = 3;
+  else if (durationParam === "short") days = 5;
+  else if (durationParam === "week") days = 7;
+  else if (durationParam === "extended") days = 10;
+  else if (durationParam && !isNaN(Number(durationParam))) days = Number(durationParam);
+
+  end.setDate(start.getDate() + days);
+
+  return {
+    start: startDateParam || (durationParam ? start.toISOString().split("T")[0] : ""),
+    end: endDateParam || (durationParam ? end.toISOString().split("T")[0] : ""),
+  };
+}
+
+function computeDefaultStyle(styleParam?: string | null): string {
+  if (!styleParam || styleParam === "all") return "";
+  const normalized = styleParam.toLowerCase();
+  const mapping: Record<string, string> = {
+    city: "sightseeing",
+    road: "roadside",
+    outdoors: "nature",
+    food: "food",
+    sightseeing: "sightseeing",
+    museums: "museums",
+    nature: "nature",
+    beaches: "beaches",
+    relaxation: "relaxation",
+    nightlife: "nightlife",
+    adventure: "adventure",
+    shopping: "shopping",
+  };
+  return mapping[normalized] || "";
+}
+
+function computeDefaultTripName(
+  nameParam?: string | null,
+  destParam?: string | null,
+  regionParam?: string | null,
+  isRoadTrip?: boolean
+): string {
+  if (nameParam) return nameParam;
+  const target = destParam && destParam !== "all" ? destParam : (regionParam && regionParam !== "all" ? regionParam : null);
+  if (!target) return "";
+  const cleanTarget = target === "europe" ? "Europe" : target === "asia" ? "Asia" : target === "north-america" ? "North America" : target;
+  return isRoadTrip ? `Road Trip to ${cleanTarget}` : `Trip to ${cleanTarget}`;
+}
+
+function CreateTripForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
 
   // Authentication state
   const { firebaseUser: currentUser, loading: authLoading } = useAuth();
 
+  const paramRegion = searchParams.get("region") || "";
+  const paramDestination = searchParams.get("destination") || "";
+  const paramStyle = searchParams.get("style") || "";
+  const paramDuration = searchParams.get("duration") || "";
+  const paramTripType = searchParams.get("tripType") || "";
+  const paramStartDate = searchParams.get("startDate") || "";
+  const paramEndDate = searchParams.get("endDate") || "";
+  const paramName = searchParams.get("name") || "";
+  const paramBudget = searchParams.get("budget") || "";
+
+  const isRoad = paramTripType === "road_trip" || paramTripType === "road" || paramStyle === "road";
+  const initialDates = computeDefaultDates(paramDuration, paramStartDate, paramEndDate);
+
   // Wizard step: 1, 2, 3, or 4
   const [currentStep, setCurrentStep] = useState<number>(1);
 
-
   // Step 1: Trip Basics
-  const [tripType, setTripType] = useState<TripType>("destination");
-  const [tripName, setTripName] = useState<string>("");
+  const [tripType, setTripType] = useState<TripType>(isRoad ? "road_trip" : "destination");
+  const [tripName, setTripName] = useState<string>(() =>
+    computeDefaultTripName(paramName, paramDestination, paramRegion, isRoad)
+  );
 
-  // Destination Trip fields
-  const [primaryDestination, setPrimaryDestination] = useState<string>("");
-  const [stopInputText, setStopInputText] = useState<string>("");
-  const [additionalStops, setAdditionalStops] = useState<string[]>([]);
+  // Destination Trip fields (Verified Google Places)
+  const [primaryDestination, setPrimaryDestination] = useState<VerifiedPlace | null>(() => {
+    if (isRoad) return null;
+    const key = (paramDestination || paramRegion || "").toLowerCase().replace(/[^a-z0-9]/g, "-");
+    for (const [k, place] of Object.entries(POPULAR_DESTINATIONS)) {
+      if (key.includes(k) || k.includes(key)) return place;
+    }
+    if (paramDestination && paramDestination !== "all" && paramDestination !== "Everywhere") {
+      return {
+        placeId: searchParams.get("placeId") || `custom_${paramDestination}`,
+        name: paramDestination,
+        description: paramDestination,
+      };
+    }
+    return null;
+  });
+  const [additionalStops, setAdditionalStops] = useState<VerifiedPlace[]>([]);
+  const [preferredAirline, setPreferredAirline] = useState<string>("");
 
-  // Road Trip fields
-  const [startingCity, setStartingCity] = useState<string>("");
-  const [endingCity, setEndingCity] = useState<string>("");
-  const [roadTripStopText, setRoadTripStopText] = useState<string>("");
-  const [stopsAlongWay, setStopsAlongWay] = useState<string[]>([]);
-  const [maxOffPathMiles, setMaxOffPathMiles] = useState<string>("15");
+  // Road Trip fields (Verified Google Places)
+  const [startingCity, setStartingCity] = useState<VerifiedPlace | null>(() => {
+    if (isRoad) return DEFAULT_ROAD_TRIP_STOPS.start;
+    if (paramDestination || paramRegion) return DEFAULT_DEPARTURE_LOCATION;
+    return null;
+  });
+  const [endingCity, setEndingCity] = useState<VerifiedPlace | null>(() => {
+    if (isRoad) return DEFAULT_ROAD_TRIP_STOPS.end;
+    return null;
+  });
+  const [stopsAlongWay, setStopsAlongWay] = useState<VerifiedPlace[]>([]);
+  const [detourKm, setDetourKm] = useState<string>("15");
+  const [dailyDrivingDistance, setDailyDrivingDistance] = useState<string>("300");
 
-  const [departureDate, setDepartureDate] = useState<string>("");
-  const [returnDate, setReturnDate] = useState<string>("");
+  const [departureDate, setDepartureDate] = useState<string>(initialDates.start);
+  const [returnDate, setReturnDate] = useState<string>(initialDates.end);
   const [isRoundTrip, setIsRoundTrip] = useState<boolean>(false);
-  const [tripStyle, setTripStyle] = useState<string>("");
-  const [budget, setBudget] = useState<string>("");
+  const [tripStyle, setTripStyle] = useState<string>(() => computeDefaultStyle(paramStyle));
+  const [budget, setBudget] = useState<string>(paramBudget || "");
   const [pacing, setPacing] = useState<Pacing>("moderate");
+
+  // Sharing & Visibility
+  const [isPublic, setIsPublic] = useState<boolean>(false);
+  const [isSharedOnHomepage, setIsSharedOnHomepage] = useState<boolean>(false);
+  const [sharedUserIdsText, setSharedUserIdsText] = useState<string>("");
 
   // Step 2: Accommodation
   const [selectedAccommodations, setSelectedAccommodations] = useState<string[]>([]);
@@ -108,46 +320,6 @@ export default function CreateTripPage() {
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [submitSuccess, setSubmitSuccess] = useState<boolean>(false);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
-
-  // Helpers for destination trip additional stops
-  function handleAddStop() {
-    const trimmed = stopInputText.trim();
-    if (trimmed && !additionalStops.includes(trimmed)) {
-      setAdditionalStops((prev) => [...prev, trimmed]);
-      setStopInputText("");
-    }
-  }
-
-  function handleStopKeyDown(e: KeyboardEvent<HTMLInputElement>) {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      handleAddStop();
-    }
-  }
-
-  function handleRemoveStop(stopToRemove: string) {
-    setAdditionalStops((prev) => prev.filter((stop) => stop !== stopToRemove));
-  }
-
-  // Helpers for road trip stops along the way
-  function handleAddRoadTripStop() {
-    const trimmed = roadTripStopText.trim();
-    if (trimmed && !stopsAlongWay.includes(trimmed)) {
-      setStopsAlongWay((prev) => [...prev, trimmed]);
-      setRoadTripStopText("");
-    }
-  }
-
-  function handleRoadTripStopKeyDown(e: KeyboardEvent<HTMLInputElement>) {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      handleAddRoadTripStop();
-    }
-  }
-
-  function handleRemoveRoadTripStop(stopToRemove: string) {
-    setStopsAlongWay((prev) => prev.filter((stop) => stop !== stopToRemove));
-  }
 
   // Toggle multi-select tags
   function toggleAccommodation(item: string) {
@@ -170,20 +342,41 @@ export default function CreateTripPage() {
     }
 
     if (tripType === "destination") {
-      if (!primaryDestination.trim()) {
-        errors.primaryDestination = "Primary destination is required.";
+      if (!primaryDestination?.placeId) {
+        errors.primaryDestination = "Please choose a verified primary destination from Google Places.";
+      }
+      if (!startingCity?.placeId) {
+        errors.startingCity = "Please choose a verified departure city / start location from Google Places.";
       }
     } else {
-      if (!startingCity.trim()) {
-        errors.startingCity = "Starting city is required for a road trip.";
+      if (!startingCity?.placeId) {
+        errors.startingCity = "Please choose a verified starting city from Google Places.";
       }
-      if (!isRoundTrip && !endingCity.trim()) {
-        errors.endingCity = "Ending city is required (or turn on Round Trip).";
+      if (!isRoundTrip && !endingCity?.placeId) {
+        errors.endingCity = "Please choose a verified ending city (or turn on Round Trip).";
       }
-      if (maxOffPathMiles) {
-        const val = parseFloat(maxOffPathMiles);
+
+      const finalEnd = isRoundTrip ? startingCity : endingCity;
+      if (startingCity && finalEnd && startingCity.placeId !== finalEnd.placeId) {
+        const sDesc = (startingCity.description || startingCity.name || "").toLowerCase();
+        const eDesc = (finalEnd.description || finalEnd.name || "").toLowerCase();
+
+        const isNorthAmerica = (text: string) =>
+          text.includes("usa") || text.includes("united states") || text.includes("canada") || text.includes("mexico");
+        const isEuropeOrOverseas = (text: string) =>
+          text.includes("uk") || text.includes("england") || text.includes("united kingdom") ||
+          text.includes("spain") || text.includes("france") || text.includes("germany") || text.includes("italy") ||
+          text.includes("japan") || text.includes("australia") || text.includes("europe") || text.includes("asia");
+
+        if ((isNorthAmerica(sDesc) && isEuropeOrOverseas(eDesc)) || (isEuropeOrOverseas(sDesc) && isNorthAmerica(eDesc))) {
+          errors.endingCity = `No drivable route found between ${startingCity.name} and ${finalEnd.name}. Driving between these locations is not possible.`;
+        }
+      }
+
+      if (detourKm) {
+        const val = parseFloat(detourKm);
         if (isNaN(val) || val < 1 || val > 50) {
-          errors.maxOffPathMiles = "Max off-path distance must be between 1 and 50 miles.";
+          errors.detourKm = "Max detour corridor distance must be between 1 and 50 km.";
         }
       }
     }
@@ -255,7 +448,8 @@ export default function CreateTripPage() {
       return;
     }
 
-    if (!currentUser) {
+    const user = currentUser ?? auth.currentUser;
+    if (!user) {
       setFieldErrors({
         general: "You must be logged in to create a trip. Please sign in or register to continue.",
       });
@@ -266,63 +460,178 @@ export default function CreateTripPage() {
     setIsSubmitting(true);
 
     try {
+      let token: string;
+      try {
+        token = await user.getIdToken();
+      } catch {
+        setFieldErrors({
+          general: "Authentication expired. Please log in again.",
+        });
+        setIsSubmitting(false);
+        return;
+      }
+
+      const finalEndingCity =
+        tripType === "road_trip" && isRoundTrip && !endingCity?.placeId
+          ? startingCity
+          : endingCity;
+
+      const recommenderStops = buildRecommenderStops({
+        tripType,
+        roundTrip: isRoundTrip,
+        primaryDestination: primaryDestination?.name,
+        primaryDestinationPlaceId: primaryDestination?.placeId,
+        startingCity: startingCity?.name,
+        startingCityPlaceId: startingCity?.placeId,
+        endingCity: finalEndingCity?.name,
+        endingCityPlaceId: finalEndingCity?.placeId,
+        stopsAlongWay: stopsAlongWay.map((s) => s.name),
+        stopsAlongWayPlaceIds: stopsAlongWay.map((s) => s.placeId),
+      });
+
+      const parsedDetourKm = detourKm
+        ? Math.min(50, Math.max(1, parseFloat(detourKm)))
+        : 15;
+
+      const parsedSharedUserIds = sharedUserIdsText
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+
       const payload: TripCreatePayload = {
         name: tripName.trim(),
         tripType,
         startDate: departureDate,
         endDate: returnDate,
+        roundTrip: isRoundTrip,
         isRoundTrip,
-        primaryDestination: tripType === "destination" ? (primaryDestination.trim() || undefined) : undefined,
-        additionalStops: tripType === "destination" ? additionalStops : undefined,
-        startingCity: tripType === "road_trip" ? (startingCity.trim() || undefined) : undefined,
+        isPublic,
+        visibility: isPublic ? "public" : "private",
+        isSharedOnHomepage,
+        sharedUserIds: parsedSharedUserIds,
+        stops: recommenderStops,
+        primaryDestination:
+          tripType === "destination"
+            ? (primaryDestination?.description || primaryDestination?.name)
+            : undefined,
+        primaryDestinationPlaceId:
+          tripType === "destination" ? primaryDestination?.placeId : undefined,
+        additionalStops:
+          tripType === "destination" && additionalStops.length > 0
+            ? additionalStops.map((s) => s.description || s.name)
+            : undefined,
+        additionalStopPlaceIds:
+          tripType === "destination" && additionalStops.length > 0
+            ? additionalStops.map((s) => s.placeId)
+            : undefined,
+        startingCity: startingCity
+          ? (startingCity.description || startingCity.name)
+          : undefined,
+        startingCityPlaceId: startingCity ? startingCity.placeId : undefined,
         endingCity:
           tripType === "road_trip"
-            ? (isRoundTrip && !endingCity.trim() ? startingCity.trim() : endingCity.trim() || undefined)
+            ? (finalEndingCity?.description || finalEndingCity?.name)
             : undefined,
-        stopsAlongWay: tripType === "road_trip" ? stopsAlongWay : undefined,
+        endingCityPlaceId:
+          tripType === "road_trip" ? finalEndingCity?.placeId : undefined,
+        stopsAlongWay:
+          tripType === "road_trip" && stopsAlongWay.length > 0
+            ? stopsAlongWay.map((s) => s.description || s.name)
+            : undefined,
+        stopsAlongWayPlaceIds:
+          tripType === "road_trip" && stopsAlongWay.length > 0
+            ? stopsAlongWay.map((s) => s.placeId)
+            : undefined,
         preferences: {
           budget: budget ? parseFloat(budget.replace(/[^0-9.]/g, "")) : undefined,
           pace: pacing,
           tripStyles: tripStyle ? [tripStyle] : [],
+          styles: tripStyle ? [tripStyle] : [],
+          roundTrip: tripType === "road_trip" ? isRoundTrip : false,
+          detourKm: tripType === "road_trip" ? parsedDetourKm : undefined,
           maxOffPathMiles:
-            tripType === "road_trip" && maxOffPathMiles
-              ? Math.min(50, Math.max(1, parseFloat(maxOffPathMiles)))
+            tripType === "road_trip"
+              ? Math.round(parsedDetourKm / 1.60934)
+              : undefined,
+          preferredAirline:
+            tripType === "destination" && preferredAirline ? preferredAirline : undefined,
+          dailyDrivingDistance:
+            tripType === "road_trip" && dailyDrivingDistance
+              ? parseFloat(dailyDrivingDistance)
               : undefined,
         },
       };
 
-      const created = await createTrip(payload);
+      const created = await createTrip(payload, token);
       const tripId = created.id;
+
+      // Approach A: Generate recommendations on-demand and store to database
+      try {
+        await generateTripPlan(tripId, undefined, token);
+      } catch (genErr: unknown) {
+        console.error("Trip plan generation error:", genErr);
+        const errMsg =
+          genErr instanceof Error
+            ? genErr.message
+            : typeof genErr === "object" && genErr !== null && "message" in genErr
+            ? String((genErr as { message: unknown }).message)
+            : "No drivable route found between these stops. Driving between these locations is not possible.";
+        setFieldErrors({
+          general: errMsg,
+          endingCity: errMsg,
+          startingCity: errMsg,
+        });
+        setIsSubmitting(false);
+        setCurrentStep(1);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        return;
+      }
 
       // Save draft trip to localStorage for client-side persistence
       const destinationSummary =
         tripType === "destination"
-          ? primaryDestination
-          : startingCity && endingCity
-            ? `${startingCity} → ${endingCity}`
-            : startingCity || endingCity;
+          ? (primaryDestination?.name || "")
+          : startingCity && finalEndingCity
+            ? `${startingCity.name} → ${finalEndingCity.name}`
+            : (startingCity?.name || finalEndingCity?.name || "");
 
       const draftTrip = {
         id: tripId,
+        userId: user.uid,
         name: tripName.trim(),
         type: tripType,
         destination: destinationSummary,
-        isRoundTrip,
-        primaryDestination: tripType === "destination" ? primaryDestination : undefined,
-        additionalStops: tripType === "destination" ? additionalStops : undefined,
-        startingCity: tripType === "road_trip" ? startingCity : undefined,
-        endingCity:
-          tripType === "road_trip"
-            ? (isRoundTrip && !endingCity.trim() ? startingCity.trim() : endingCity.trim())
-            : undefined,
-        stopsAlongWay: tripType === "road_trip" ? stopsAlongWay : undefined,
+        roundTrip: tripType === "road_trip" ? isRoundTrip : false,
+        isRoundTrip: tripType === "road_trip" ? isRoundTrip : false,
+        isPublic,
+        isSharedOnHomepage,
+        sharedUserIds: parsedSharedUserIds,
+        stops: recommenderStops,
+        primaryDestination: tripType === "destination" ? primaryDestination?.name : undefined,
+        primaryDestinationPlaceId: tripType === "destination" ? primaryDestination?.placeId : undefined,
+        additionalStops:
+          tripType === "destination" ? additionalStops.map((s) => s.name) : undefined,
+        additionalStopPlaceIds:
+          tripType === "destination" ? additionalStops.map((s) => s.placeId) : undefined,
+        startingCity: startingCity?.name,
+        startingCityPlaceId: startingCity?.placeId,
+        endingCity: tripType === "road_trip" ? finalEndingCity?.name : undefined,
+        endingCityPlaceId: tripType === "road_trip" ? finalEndingCity?.placeId : undefined,
+        stopsAlongWay:
+          tripType === "road_trip" ? stopsAlongWay.map((s) => s.name) : undefined,
+        stopsAlongWayPlaceIds:
+          tripType === "road_trip" ? stopsAlongWay.map((s) => s.placeId) : undefined,
+        detourKm: tripType === "road_trip" ? parsedDetourKm : undefined,
         maxOffPathMiles:
-          tripType === "road_trip" && maxOffPathMiles
-            ? Math.min(50, Math.max(1, parseFloat(maxOffPathMiles)))
+          tripType === "road_trip"
+            ? Math.round(parsedDetourKm / 1.60934)
             : undefined,
+        preferredAirline: tripType === "destination" ? preferredAirline : undefined,
+        dailyDrivingDistance: tripType === "road_trip" ? dailyDrivingDistance : undefined,
         departureDate,
         returnDate,
         style: tripStyle,
+        styles: tripStyle ? [tripStyle] : [],
         budget,
         pacing,
         accommodation: selectedAccommodations,
@@ -339,8 +648,8 @@ export default function CreateTripPage() {
 
       setSubmitSuccess(true);
       setTimeout(() => {
-        router.push("/trips");
-      }, 1200);
+        router.push(`/trip-planning?id=${tripId}`);
+      }, 700);
     } catch (err: unknown) {
       setIsSubmitting(false);
       let errorMsg = "Failed to create trip. Please check your fields and try again.";
@@ -366,7 +675,7 @@ export default function CreateTripPage() {
       if (errorField) {
         (nextErrors as Record<string, string>)[errorField] = errorMsg;
         if (
-          ["name", "primaryDestination", "startingCity", "endingCity", "departureDate", "returnDate", "budget", "maxOffPathMiles"].includes(
+          ["name", "primaryDestination", "startingCity", "endingCity", "departureDate", "returnDate", "budget", "detourKm", "maxOffPathMiles"].includes(
             errorField
           )
         ) {
@@ -547,6 +856,7 @@ export default function CreateTripPage() {
                     type="button"
                     onClick={() => {
                       setTripType("destination");
+                      setIsRoundTrip(false);
                       setFieldErrors({});
                     }}
                     className={`flex items-center justify-center gap-2.5 py-3 px-4 rounded-xl border text-sm font-medium transition-all ${tripType === "destination"
@@ -619,198 +929,135 @@ export default function CreateTripPage() {
                 )}
               </div>
 
-              {/* Destination Trip: Primary Destination & Additional Stops */}
+              {/* Destination Trip: Departure City, Primary Destination, Airline & Additional Stops */}
               {tripType === "destination" ? (
-                <>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-stone-500 uppercase tracking-wider mb-2">
-                      Primary Destination
-                    </label>
-                    <input
-                      type="text"
+                <div className="space-y-5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <LocationPicker
+                      id="starting-city-dest"
+                      label="Starting City"
+                      required
+                      value={startingCity}
+                      onChange={(place) => {
+                        setStartingCity(place);
+                        if (fieldErrors.startingCity) {
+                          setFieldErrors((prev) => ({ ...prev, startingCity: undefined, general: undefined }));
+                        }
+                      }}
+                      placeholder="e.g. New York, NY (press Enter to search)"
+                      error={fieldErrors.startingCity}
+                      helperText="Departure city (used for flight route & travel planning)"
+                    />
+
+                    <LocationPicker
+                      id="primary-destination"
+                      label="Destination"
+                      required
                       value={primaryDestination}
-                      onChange={(e) => {
-                        setPrimaryDestination(e.target.value);
+                      onChange={(place) => {
+                        setPrimaryDestination(place);
                         if (fieldErrors.primaryDestination) {
                           setFieldErrors((prev) => ({ ...prev, primaryDestination: undefined, general: undefined }));
                         }
                       }}
-                      placeholder="e.g. Barcelona, Spain"
-                      className={`w-full rounded-lg border bg-white px-3.5 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none transition-all ${
-                        fieldErrors.primaryDestination
-                          ? "border-red-500 ring-2 ring-red-500/20"
-                          : "border-stone-300 focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20"
-                      }`}
+                      placeholder="e.g. Barcelona, Spain (press Enter to search)"
+                      error={fieldErrors.primaryDestination}
+                      helperText="Primary destination for stay, sights & activities"
                     />
-                    {fieldErrors.primaryDestination && (
-                      <p className="text-xs text-red-600 mt-1.5 flex items-center gap-1 font-medium">
-                        <span>⚠️</span>
-                        <span>{fieldErrors.primaryDestination}</span>
-                      </p>
-                    )}
                   </div>
 
+                  {/* Preferred Airline Selection (Destination trips only) */}
                   <div>
                     <label className="block text-[11px] font-semibold text-stone-500 uppercase tracking-wider mb-2">
-                      Additional Stops <span className="text-stone-400 font-normal">— optional</span>
+                      Preferred Airline
                     </label>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={stopInputText}
-                        onChange={(e) => setStopInputText(e.target.value)}
-                        onKeyDown={handleStopKeyDown}
-                        placeholder="Add a place and press Enter"
-                        className="flex-1 rounded-lg border border-stone-300 bg-white px-3.5 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20 transition-all"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleAddStop}
-                        aria-label="Add stop"
-                        className="w-10 h-10 rounded-lg bg-[#C6923B] hover:bg-[#B3802F] text-white flex items-center justify-center font-bold text-lg transition-colors shrink-0 shadow-xs"
-                      >
-                        +
-                      </button>
-                    </div>
-                    {additionalStops.length > 0 && (
-                      <div className="flex flex-wrap gap-2 mt-2.5">
-                        {additionalStops.map((stop) => (
-                          <span
-                            key={stop}
-                            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-[#FDF9F2] text-[#A27228] border border-[#C6923B]/30"
-                          >
-                            {stop}
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveStop(stop)}
-                              className="hover:text-stone-900 text-stone-400 ml-0.5"
-                              aria-label={`Remove ${stop}`}
-                            >
-                              ×
-                            </button>
-                          </span>
-                        ))}
-                      </div>
-                    )}
+                    <select
+                      value={preferredAirline}
+                      onChange={(e) => setPreferredAirline(e.target.value)}
+                      className="w-full rounded-lg border border-stone-300 bg-white px-3.5 py-2.5 text-sm text-stone-900 focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20 focus:outline-none transition-all"
+                    >
+                      {AIRLINE_OPTIONS.map((airline) => (
+                        <option key={airline.value} value={airline.value}>
+                          {airline.label}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="mt-1 text-[11px] text-stone-400">
+                      Specify an airline preference for flight discovery and booking.
+                    </p>
                   </div>
-                </>
+
+                  <LocationMultiPicker
+                    label="Additional Stops"
+                    placeholder="Search another stop (press Enter)..."
+                    places={additionalStops}
+                    onAddPlace={(place) => setAdditionalStops((prev) => [...prev, place])}
+                    onRemovePlace={(placeId) =>
+                      setAdditionalStops((prev) => prev.filter((p) => p.placeId !== placeId))
+                    }
+                  />
+                </div>
               ) : (
-                /* Road Trip: Starting City, Ending City & Stops Along The Way */
-                <>
+                /* Road Trip: Starting City, Ending City, Stops Along The Way, Detour & Daily Driving */
+                <div className="space-y-5">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-stone-500 uppercase tracking-wider mb-2">
-                        Starting City
-                      </label>
-                      <input
-                        type="text"
-                        value={startingCity}
-                        onChange={(e) => {
-                          setStartingCity(e.target.value);
-                          if (fieldErrors.startingCity) {
-                            setFieldErrors((prev) => ({ ...prev, startingCity: undefined, general: undefined }));
-                          }
-                        }}
-                        placeholder="e.g. Nashville, TN"
-                        className={`w-full rounded-lg border bg-white px-3.5 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none transition-all ${
-                          fieldErrors.startingCity
-                            ? "border-red-500 ring-2 ring-red-500/20"
-                            : "border-stone-300 focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20"
-                        }`}
-                      />
-                      {fieldErrors.startingCity && (
-                        <p className="text-xs text-red-600 mt-1.5 flex items-center gap-1 font-medium">
-                          <span>⚠️</span>
-                          <span>{fieldErrors.startingCity}</span>
-                        </p>
-                      )}
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-stone-500 uppercase tracking-wider mb-2">
-                        Ending City
-                      </label>
-                      <input
-                        type="text"
-                        value={endingCity}
-                        onChange={(e) => {
-                          setEndingCity(e.target.value);
-                          if (fieldErrors.endingCity) {
-                            setFieldErrors((prev) => ({ ...prev, endingCity: undefined, general: undefined }));
-                          }
-                        }}
-                        placeholder="e.g. New Orleans, LA"
-                        className={`w-full rounded-lg border bg-white px-3.5 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none transition-all ${
-                          fieldErrors.endingCity
-                            ? "border-red-500 ring-2 ring-red-500/20"
-                            : "border-stone-300 focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20"
-                        }`}
-                      />
-                      {fieldErrors.endingCity && (
-                        <p className="text-xs text-red-600 mt-1.5 flex items-center gap-1 font-medium">
-                          <span>⚠️</span>
-                          <span>{fieldErrors.endingCity}</span>
-                        </p>
-                      )}
-                    </div>
+                    <LocationPicker
+                      id="starting-city"
+                      label="Starting City"
+                      required
+                      value={startingCity}
+                      onChange={(place) => {
+                        setStartingCity(place);
+                        if (fieldErrors.startingCity) {
+                          setFieldErrors((prev) => ({ ...prev, startingCity: undefined, general: undefined }));
+                        }
+                      }}
+                      placeholder="e.g. Nashville, TN (press Enter to search)"
+                      error={fieldErrors.startingCity}
+                      helperText="Type starting city and press Enter to search Google Places"
+                    />
+
+                    <LocationPicker
+                      id="ending-city"
+                      label="Ending City"
+                      required={!isRoundTrip}
+                      disabled={isRoundTrip}
+                      value={isRoundTrip ? startingCity : endingCity}
+                      onChange={(place) => {
+                        setEndingCity(place);
+                        if (fieldErrors.endingCity) {
+                          setFieldErrors((prev) => ({ ...prev, endingCity: undefined, general: undefined }));
+                        }
+                      }}
+                      placeholder={isRoundTrip ? "Same as starting city (Round Trip)" : "e.g. New Orleans, LA (press Enter to search)"}
+                      error={fieldErrors.endingCity}
+                      helperText={isRoundTrip ? "Automatic for round trips" : "Type ending city and press Enter to search Google Places"}
+                    />
                   </div>
 
-                  <div>
-                    <label className="block text-[11px] font-semibold text-stone-500 uppercase tracking-wider mb-2">
-                      Stops Along the Way <span className="text-stone-400 font-normal">— optional</span>
-                    </label>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={roadTripStopText}
-                        onChange={(e) => setRoadTripStopText(e.target.value)}
-                        onKeyDown={handleRoadTripStopKeyDown}
-                        placeholder="Add a stop and press Enter"
-                        className="flex-1 rounded-lg border border-stone-300 bg-white px-3.5 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20 transition-all"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleAddRoadTripStop}
-                        aria-label="Add stop along the way"
-                        className="w-10 h-10 rounded-lg bg-[#C6923B] hover:bg-[#B3802F] text-white flex items-center justify-center font-bold text-lg transition-colors shrink-0 shadow-xs"
-                      >
-                        +
-                      </button>
-                    </div>
-                    {stopsAlongWay.length > 0 && (
-                      <div className="flex flex-wrap gap-2 mt-2.5">
-                        {stopsAlongWay.map((stop) => (
-                          <span
-                            key={stop}
-                            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-[#FDF9F2] text-[#A27228] border border-[#C6923B]/30"
-                          >
-                            {stop}
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveRoadTripStop(stop)}
-                              className="hover:text-stone-900 text-stone-400 ml-0.5"
-                              aria-label={`Remove ${stop}`}
-                            >
-                              ×
-                            </button>
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+                  <LocationMultiPicker
+                    label="Stops Along the Way"
+                    placeholder="Search waypoint or attraction (press Enter)..."
+                    places={stopsAlongWay}
+                    onAddPlace={(place) => setStopsAlongWay((prev) => [...prev, place])}
+                    onRemovePlace={(placeId) =>
+                      setStopsAlongWay((prev) => prev.filter((p) => p.placeId !== placeId))
+                    }
+                  />
 
-                  {/* Max Off-Path Distance */}
+                  {/* Detour Distance (Kilometers) */}
                   <div className="p-3.5 rounded-xl border border-stone-200 bg-stone-50/50 space-y-2.5">
                     <div className="flex items-center justify-between">
                       <div>
                         <div className="text-xs sm:text-sm font-medium text-stone-800">
-                          Max Off-Path Detour
+                          Detour Distance
                         </div>
                         <div className="text-[11px] text-stone-500 mt-0.5 leading-snug">
-                          Allowed detour distance off your route for stops and attractions
+                          Maximum detour corridor along your route for stops and attractions
                         </div>
                       </div>
                       <span className="text-xs font-semibold text-[#C6923B] bg-white px-2.5 py-1 rounded-md border border-stone-200">
-                        {maxOffPathMiles ? `${maxOffPathMiles} mi` : "15 mi"}
+                        {detourKm ? `${detourKm} km` : "15 km"}
                       </span>
                     </div>
                     <div className="flex items-center gap-3 pt-1">
@@ -819,11 +1066,11 @@ export default function CreateTripPage() {
                         min="1"
                         max="50"
                         step="1"
-                        value={maxOffPathMiles || "15"}
+                        value={detourKm || "15"}
                         onChange={(e) => {
-                          setMaxOffPathMiles(e.target.value);
-                          if (fieldErrors.maxOffPathMiles) {
-                            setFieldErrors((prev) => ({ ...prev, maxOffPathMiles: undefined, general: undefined }));
+                          setDetourKm(e.target.value);
+                          if (fieldErrors.detourKm) {
+                            setFieldErrors((prev) => ({ ...prev, detourKm: undefined, general: undefined }));
                           }
                         }}
                         className="flex-1 accent-[#C6923B] h-1.5 bg-stone-200 rounded-lg cursor-pointer"
@@ -833,72 +1080,117 @@ export default function CreateTripPage() {
                           type="number"
                           min="1"
                           max="50"
-                          value={maxOffPathMiles}
+                          value={detourKm}
                           onChange={(e) => {
                             const val = e.target.value;
-                            setMaxOffPathMiles(val);
-                            if (fieldErrors.maxOffPathMiles) {
-                              setFieldErrors((prev) => ({ ...prev, maxOffPathMiles: undefined, general: undefined }));
+                            setDetourKm(val);
+                            if (fieldErrors.detourKm) {
+                              setFieldErrors((prev) => ({ ...prev, detourKm: undefined, general: undefined }));
                             }
                           }}
                           placeholder="15"
                           className={`w-full rounded-lg border bg-white px-2.5 py-1 text-center text-xs font-medium text-stone-900 focus:outline-none transition-all ${
-                            fieldErrors.maxOffPathMiles
+                            fieldErrors.detourKm
                               ? "border-red-500 ring-2 ring-red-500/20"
                               : "border-stone-300 focus:border-[#C6923B] focus:ring-1 focus:ring-[#C6923B]"
                           }`}
                         />
-                        <span className="absolute right-2 top-1.5 text-[10px] text-stone-400 pointer-events-none">mi</span>
+                        <span className="absolute right-2 top-1.5 text-[10px] text-stone-400 pointer-events-none">km</span>
                       </div>
                     </div>
-                    {fieldErrors.maxOffPathMiles && (
+                    {fieldErrors.detourKm && (
                       <p className="text-xs text-red-600 mt-1 flex items-center gap-1 font-medium">
                         <span>⚠️</span>
-                        <span>{fieldErrors.maxOffPathMiles}</span>
+                        <span>{fieldErrors.detourKm}</span>
                       </p>
                     )}
                     <div className="flex justify-between text-[10px] text-stone-400 px-0.5">
-                      <span>1 mi (tight corridor)</span>
-                      <span>25 mi</span>
-                      <span>50 mi (broad search)</span>
+                      <span>1 km (tight corridor)</span>
+                      <span>15 km (default)</span>
+                      <span>50 km (broad search)</span>
                     </div>
                   </div>
-                </>
-              )}
 
-              {/* Round Trip Toggle */}
-              <div className="flex items-center justify-between p-3.5 rounded-xl border border-stone-200 bg-stone-50/50">
-                <div>
-                  <div className="text-xs sm:text-sm font-medium text-stone-800">Round Trip</div>
-                  <div className="text-[11px] text-stone-500 mt-0.5 leading-snug">
-                    {tripType === "road_trip"
-                      ? "End your road trip back in your starting city"
-                      : "Return to your starting destination"}
+                  {/* Daily Driving Distance (Miles, Road Trip only) */}
+                  <div className="p-3.5 rounded-xl border border-stone-200 bg-stone-50/50 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="text-xs sm:text-sm font-medium text-stone-800">
+                          Daily Driving Distance
+                        </div>
+                        <div className="text-[11px] text-stone-500 mt-0.5 leading-snug">
+                          Target driving distance per day between stops
+                        </div>
+                      </div>
+                      <span className="text-xs font-semibold text-[#C6923B] bg-white px-2.5 py-1 rounded-md border border-stone-200">
+                        {dailyDrivingDistance ? `${dailyDrivingDistance} miles` : "300 miles"}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3 pt-1">
+                      <input
+                        type="range"
+                        min="50"
+                        max="800"
+                        step="25"
+                        value={dailyDrivingDistance || "300"}
+                        onChange={(e) => setDailyDrivingDistance(e.target.value)}
+                        className="flex-1 accent-[#C6923B] h-1.5 bg-stone-200 rounded-lg cursor-pointer"
+                      />
+                      <div className="relative w-24 shrink-0">
+                        <input
+                          type="number"
+                          min="50"
+                          max="1500"
+                          value={dailyDrivingDistance}
+                          onChange={(e) => setDailyDrivingDistance(e.target.value)}
+                          placeholder="300"
+                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-center text-xs font-medium text-stone-900 focus:outline-none focus:border-[#C6923B] focus:ring-1 focus:ring-[#C6923B]"
+                        />
+                        <span className="absolute right-2 top-1.5 text-[10px] text-stone-400 pointer-events-none">mi</span>
+                      </div>
+                    </div>
+                    <div className="flex justify-between text-[10px] text-stone-400 px-0.5">
+                      <span>100 mi (relaxed)</span>
+                      <span>300 mi (standard)</span>
+                      <span>600+ mi (endurance)</span>
+                    </div>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={isRoundTrip}
-                  onClick={() => {
-                    const next = !isRoundTrip;
-                    setIsRoundTrip(next);
-                    if (next && tripType === "road_trip" && startingCity && !endingCity) {
-                      setEndingCity(startingCity);
-                      if (fieldErrors.endingCity) {
-                        setFieldErrors((prev) => ({ ...prev, endingCity: undefined, general: undefined }));
+              )}
+
+              {/* Round Trip Toggle (Road Trip Only) */}
+              {tripType === "road_trip" && (
+                <div className="flex items-center justify-between p-3.5 rounded-xl border border-stone-200 bg-stone-50/50">
+                  <div>
+                    <div className="text-xs sm:text-sm font-medium text-stone-800">Round Trip</div>
+                    <div className="text-[11px] text-stone-500 mt-0.5 leading-snug">
+                      End your road trip back in your starting city
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={isRoundTrip}
+                    onClick={() => {
+                      const next = !isRoundTrip;
+                      setIsRoundTrip(next);
+                      if (next && startingCity && !endingCity) {
+                        setEndingCity(startingCity);
+                        if (fieldErrors.endingCity) {
+                          setFieldErrors((prev) => ({ ...prev, endingCity: undefined, general: undefined }));
+                        }
                       }
-                    }
-                  }}
-                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${isRoundTrip ? "bg-[#C6923B]" : "bg-stone-300"
-                    }`}
-                >
-                  <span
-                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs ring-0 transition duration-200 ease-in-out ${isRoundTrip ? "translate-x-5" : "translate-x-0"
+                    }}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${isRoundTrip ? "bg-[#C6923B]" : "bg-stone-300"
                       }`}
-                  />
-                </button>
-              </div>
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs ring-0 transition duration-200 ease-in-out ${isRoundTrip ? "translate-x-5" : "translate-x-0"
+                        }`}
+                    />
+                  </button>
+                </div>
+              )}
 
               {/* Departure & Return Dates */}
               <div>
@@ -1201,41 +1493,155 @@ export default function CreateTripPage() {
                   {tripType === "destination" ? (
                     <>
                       <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
+                        <span className="text-stone-400 font-medium">Departure City</span>
+                        <div className="text-stone-900">
+                          {startingCity ? (
+                            <div>
+                              <span className="font-semibold">{startingCity.name}</span>
+                              <span className="text-xs text-stone-500 block">
+                                {startingCity.description}
+                              </span>
+                            </div>
+                          ) : (
+                            "—"
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
                         <span className="text-stone-400 font-medium">Destination</span>
-                        <span className="text-stone-900">{primaryDestination || "—"}</span>
+                        <div className="text-stone-900">
+                          {primaryDestination ? (
+                            <div>
+                              <span className="font-semibold">{primaryDestination.name}</span>
+                              <span className="text-xs text-stone-500 block">
+                                {primaryDestination.description}
+                              </span>
+                              <span className="text-[10px] text-stone-400 font-mono mt-0.5 inline-block">
+                                Place ID: {primaryDestination.placeId}
+                              </span>
+                            </div>
+                          ) : (
+                            "—"
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
+                        <span className="text-stone-400 font-medium">Preferred Airline</span>
+                        <span className="text-stone-900">
+                          {preferredAirline || "No Preference"}
+                        </span>
                       </div>
 
                       <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
                         <span className="text-stone-400 font-medium">Additional Stops</span>
-                        <span className="text-stone-900">
-                          {additionalStops.length > 0 ? additionalStops.join(", ") : "—"}
-                        </span>
+                        <div className="text-stone-900">
+                          {additionalStops.length > 0 ? (
+                            <div className="flex flex-wrap gap-1.5">
+                              {additionalStops.map((stop) => (
+                                <span
+                                  key={stop.placeId}
+                                  className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs bg-stone-100 text-stone-800 border border-stone-200"
+                                >
+                                  {stop.name}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            "—"
+                          )}
+                        </div>
                       </div>
                     </>
                   ) : (
                     <>
                       <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
                         <span className="text-stone-400 font-medium">Starting City</span>
-                        <span className="text-stone-900">{startingCity || "—"}</span>
+                        <div className="text-stone-900">
+                          {startingCity ? (
+                            <div>
+                              <span className="font-semibold">{startingCity.name}</span>
+                              <span className="text-xs text-stone-500 block">
+                                {startingCity.description}
+                              </span>
+                              <span className="text-[10px] text-stone-400 font-mono mt-0.5 inline-block">
+                                Place ID: {startingCity.placeId}
+                              </span>
+                            </div>
+                          ) : (
+                            "—"
+                          )}
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
                         <span className="text-stone-400 font-medium">Ending City</span>
-                        <span className="text-stone-900">{endingCity || "—"}</span>
+                        <div className="text-stone-900">
+                          {isRoundTrip ? (
+                            startingCity ? (
+                              <div>
+                                <span className="font-semibold">{startingCity.name}</span>
+                                <span className="text-xs text-[#A27228] font-medium block">
+                                  Round trip back to starting city
+                                </span>
+                              </div>
+                            ) : (
+                              "—"
+                            )
+                          ) : endingCity ? (
+                            <div>
+                              <span className="font-semibold">{endingCity.name}</span>
+                              <span className="text-xs text-stone-500 block">
+                                {endingCity.description}
+                              </span>
+                              <span className="text-[10px] text-stone-400 font-mono mt-0.5 inline-block">
+                                Place ID: {endingCity.placeId}
+                              </span>
+                            </div>
+                          ) : (
+                            "—"
+                          )}
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
                         <span className="text-stone-400 font-medium">Stops Along the Way</span>
+                        <div className="text-stone-900">
+                          {stopsAlongWay.length > 0 ? (
+                            <div className="flex flex-wrap gap-1.5">
+                              {stopsAlongWay.map((stop) => (
+                                <span
+                                  key={stop.placeId}
+                                  className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs bg-stone-100 text-stone-800 border border-stone-200"
+                                >
+                                  {stop.name}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            "—"
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
+                        <span className="text-stone-400 font-medium">Detour Distance</span>
                         <span className="text-stone-900">
-                          {stopsAlongWay.length > 0 ? stopsAlongWay.join(", ") : "—"}
+                          {detourKm ? `${detourKm} km` : "15 km (default)"}
                         </span>
                       </div>
 
                       <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                        <span className="text-stone-400 font-medium">Max Detour</span>
+                        <span className="text-stone-400 font-medium">Daily Driving</span>
                         <span className="text-stone-900">
-                          {maxOffPathMiles ? `${maxOffPathMiles} miles` : "15 miles (default)"}
+                          {dailyDrivingDistance ? `${dailyDrivingDistance} miles` : "300 miles (default)"}
                         </span>
+                      </div>
+
+                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
+                        <span className="text-stone-400 font-medium">Round Trip</span>
+                        <span className="text-stone-900">{isRoundTrip ? "Yes" : "No"}</span>
                       </div>
                     </>
                   )}
@@ -1246,13 +1652,10 @@ export default function CreateTripPage() {
                   </div>
 
                   <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                    <span className="text-stone-400 font-medium">Round Trip</span>
-                    <span className="text-stone-900">{isRoundTrip ? "Yes" : "No"}</span>
-                  </div>
-
-                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
                     <span className="text-stone-400 font-medium">Style</span>
-                    <span className="text-stone-900">{tripStyle || "—"}</span>
+                    <span className="text-stone-900">
+                      {STYLE_OPTIONS.find((opt) => opt.value === tripStyle)?.label || tripStyle || "—"}
+                    </span>
                   </div>
 
                   <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
@@ -1281,9 +1684,91 @@ export default function CreateTripPage() {
                 </div>
               </div>
 
+              {/* Sharing & Privacy Settings */}
+              <div className="mt-6 rounded-xl border border-stone-200 bg-stone-50/60 p-4 space-y-4">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-stone-500">
+                  Sharing & Collaboration Settings
+                </h4>
+
+                {/* Public Trip Toggle */}
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-xs sm:text-sm font-semibold text-stone-800">
+                      Public Trip
+                    </div>
+                    <div className="text-[11px] text-stone-500 mt-0.5">
+                      Allow anyone with the link to view your itinerary.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={isPublic}
+                    onClick={() => setIsPublic(!isPublic)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                      isPublic ? "bg-[#C6923B]" : "bg-stone-300"
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs ring-0 transition duration-200 ease-in-out ${
+                        isPublic ? "translate-x-5" : "translate-x-0"
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* Homepage Share Toggle */}
+                <div className="flex items-center justify-between pt-3 border-t border-stone-200/70">
+                  <div>
+                    <div className="text-xs sm:text-sm font-semibold text-stone-800">
+                      Feature on Homepage
+                    </div>
+                    <div className="text-[11px] text-stone-500 mt-0.5">
+                      Permit this trip to be featured in future community showcases on the homepage.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={isSharedOnHomepage}
+                    onClick={() => setIsSharedOnHomepage(!isSharedOnHomepage)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                      isSharedOnHomepage ? "bg-[#C6923B]" : "bg-stone-300"
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs ring-0 transition duration-200 ease-in-out ${
+                        isSharedOnHomepage ? "translate-x-5" : "translate-x-0"
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* Collaborator User IDs */}
+                <div className="pt-3 border-t border-stone-200/70">
+                  <label className="block text-xs font-semibold text-stone-800 mb-1">
+                    Collaborator User IDs (Optional)
+                  </label>
+                  <p className="text-[11px] text-stone-500 mb-2">
+                    Add other users to this trip by their user ID (comma-separated).
+                  </p>
+                  <input
+                    type="text"
+                    value={sharedUserIdsText}
+                    onChange={(e) => setSharedUserIdsText(e.target.value)}
+                    placeholder="e.g. user_123, user_456"
+                    className="w-full rounded-lg border border-stone-300 bg-white px-3.5 py-2 text-xs text-stone-900 placeholder:text-stone-400 focus:border-[#C6923B] focus:outline-none focus:ring-1 focus:ring-[#C6923B]"
+                  />
+                </div>
+              </div>
+
               {submitSuccess && (
-                <div className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm rounded-lg text-center animate-in fade-in">
-                  Trip plan saved! Redirecting to your trips...
+                <div className="mt-4 p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm rounded-lg text-center animate-in fade-in flex items-center justify-center gap-2">
+                  <svg className="animate-spin h-4 w-4 text-emerald-600" fill="none" viewBox="0 0 24 24">
+                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" />
+                  </svg>
+                  <span>Trip created! Generating recommendations & opening your itinerary map...</span>
                 </div>
               )}
             </div>
@@ -1359,5 +1844,22 @@ export default function CreateTripPage() {
         </div>
       </main>
     </div>
+  );
+}
+
+export default function CreateTripPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-[#FAF8F5] flex items-center justify-center p-6 select-none">
+          <div className="flex flex-col items-center gap-3">
+            <div className="w-8 h-8 rounded-full border-2 border-[#C6923B] border-t-transparent animate-spin" />
+            <p className="text-sm font-medium text-stone-600">Loading trip builder...</p>
+          </div>
+        </div>
+      }
+    >
+      <CreateTripForm />
+    </Suspense>
   );
 }

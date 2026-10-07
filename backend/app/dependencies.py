@@ -97,3 +97,28 @@ def optional_profile(
         return profile if profile is not None else GUEST_PROFILE
     except Exception:
         return GUEST_PROFILE
+
+
+def get_wikipedia_service(
+    settings: Settings = Depends(get_settings),
+) -> "WikipediaService":
+    from app.services.wikipedia import WikipediaService
+    return WikipediaService(enabled=getattr(settings, "enable_wikipedia_photos", False))
+
+
+def get_places_service(
+    settings: Settings = Depends(get_settings),
+    wikipedia_service: "WikipediaService" = Depends(get_wikipedia_service),
+) -> "PlacesService":
+    from app.services.places import PlacesService
+    return PlacesService(api_key=settings.google_maps_api_key, wikipedia_service=wikipedia_service)
+
+
+def get_weather_service(
+    settings: Settings = Depends(get_settings),
+) -> "WeatherService":
+    from app.services.weather import WeatherService
+    return WeatherService(api_key=settings.google_maps_api_key)
+
+
+

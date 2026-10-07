@@ -1,0 +1,206 @@
+// Geographic clustering and pin combining utilities for road trips on Waypoint maps
+
+import type { TripLocation } from "@/app/trip-planning/page";
+import { getNormalizedCoords } from "./mapCache";
+
+export type ClusteredStop = {
+  loc: TripLocation;
+  coords: { lat: number; lng: number };
+  originalIndex: number;
+};
+
+export type PinCluster = {
+  id: string;
+  isCluster: boolean;
+  stops: ClusteredStop[];
+  centroid: { lat: number; lng: number };
+  radiusMiles: number;
+};
+
+/**
+ * Calculate Great-Circle distance in miles between two latitude/longitude points.
+ */
+export function haversineMiles(
+  c1: { lat: number; lng: number },
+  c2: { lat: number; lng: number }
+): number {
+  const R = 3958.8; // Radius of Earth in miles
+  const dLat = ((c2.lat - c1.lat) * Math.PI) / 180;
+  const dLng = ((c2.lng - c1.lng) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos((c1.lat * Math.PI) / 180) *
+      Math.cos((c2.lat * Math.PI) / 180) *
+      Math.sin(dLng / 2) *
+      Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return R * c;
+}
+
+/**
+ * Compute the geographic span (maximum pairwise distance in miles) of a trip.
+ */
+export function calculateTripSpanMiles(
+  coords: { lat: number; lng: number }[]
+): number {
+  if (coords.length < 2) return 0;
+  let maxSpan = 0;
+  for (let i = 0; i < coords.length; i++) {
+    for (let j = i + 1; j < coords.length; j++) {
+      const d = haversineMiles(coords[i], coords[j]);
+      if (d > maxSpan) maxSpan = d;
+    }
+  }
+  return maxSpan;
+}
+
+/**
+ * Determine the pin-combining radius in miles, dynamically scaled by trip size.
+ *
+ * For road trips:
+ * - Smaller trips (<150 mi): combines within 4–8 miles.
+ * - Typical large road trips (~250–350 mi): combines within ~10 miles (per user specification).
+ * - Very large road trips (500–1000+ mi): scales smoothly up to 25 miles.
+ */
+export function getCombiningRadiusMiles(spanMiles: number): number {
+  if (spanMiles <= 0) return 10;
+  if (spanMiles < 150) {
+    return Math.max(4, Math.min(8, spanMiles * 0.04));
+  }
+  // For large road trips: ~10 mi at ~300 mi span (300 * 0.033 ≈ 10)
+  return Math.max(8, Math.min(25, spanMiles * 0.033));
+}
+
+/**
+ * Group road trip stops into connected components based on the scaled radius.
+ *
+ * Pins that can connect to another pin directly or transitively within `radiusMiles`
+ * combine into a single cluster. This prevents road trip overviews from showing
+ * many overlapping pins at destination hubs or intermediate cities.
+ */
+export function clusterRoadTripPins(
+  stops: ClusteredStop[],
+  radiusMiles: number
+): PinCluster[] {
+  if (stops.length === 0) return [];
+
+  const visited = new Set<number>();
+  const clusters: PinCluster[] = [];
+
+  for (let i = 0; i < stops.length; i++) {
+    if (visited.has(i)) continue;
+
+    // Transitive Breadth-First Search (BFS) to gather all reachable stops
+    const queue = [i];
+    visited.add(i);
+    const component: ClusteredStop[] = [];
+
+    while (queue.length > 0) {
+      const curr = queue.shift()!;
+      component.push(stops[curr]);
+
+      for (let j = 0; j < stops.length; j++) {
+        if (!visited.has(j)) {
+          const dist = haversineMiles(stops[curr].coords, stops[j].coords);
+          if (dist <= radiusMiles) {
+            visited.add(j);
+            queue.push(j);
+          }
+        }
+      }
+    }
+
+    // Preserve the original chronological order of stops in the cluster
+    component.sort((a, b) => a.originalIndex - b.originalIndex);
+
+    // Compute geographic centroid for the combined marker position
+    const sumLat = component.reduce((acc, s) => acc + s.coords.lat, 0);
+    const sumLng = component.reduce((acc, s) => acc + s.coords.lng, 0);
+    const centroid = {
+      lat: sumLat / component.length,
+      lng: sumLng / component.length,
+    };
+
+    const firstIdx = component[0].originalIndex;
+    const lastIdx = component[component.length - 1].originalIndex;
+    const clusterId =
+      component.length > 1
+        ? `cluster-${firstIdx}-${lastIdx}`
+        : `pin-${component[0].loc.id}`;
+
+    clusters.push({
+      id: clusterId,
+      isCluster: component.length > 1,
+      stops: component,
+      centroid,
+      radiusMiles,
+    });
+  }
+
+  return clusters;
+}
+
+/**
+ * Filter valid stops and compute clusters for a road trip.
+ * Returns empty array if not a road trip.
+ */
+export function getRoadTripClusters(
+  locations: TripLocation[],
+  tripType: string | undefined | null,
+  routeDistanceText?: string | null
+): {
+  isRoadTrip: boolean;
+  clusters: PinCluster[];
+  combiningRadiusMiles: number;
+  tripSpanMiles: number;
+  combinedClustersCount: number;
+} {
+  const isRoadTrip = tripType === "road_trip" || (!tripType && locations.length > 2);
+
+  const validStops: ClusteredStop[] = [];
+  locations.forEach((loc, idx) => {
+    const coords = getNormalizedCoords(loc);
+    if (coords) {
+      validStops.push({ loc, coords, originalIndex: idx });
+    }
+  });
+
+  if (!isRoadTrip || validStops.length < 2) {
+    return {
+      isRoadTrip,
+      clusters: validStops.map((s) => ({
+        id: `pin-${s.loc.id}`,
+        isCluster: false,
+        stops: [s],
+        centroid: s.coords,
+        radiusMiles: 0,
+      })),
+      combiningRadiusMiles: 0,
+      tripSpanMiles: 0,
+      combinedClustersCount: 0,
+    };
+  }
+
+  // Calculate span from coordinates
+  let spanMiles = calculateTripSpanMiles(validStops.map((s) => s.coords));
+
+  // If route distance text is provided (e.g. "345 mi"), factor it in
+  if (routeDistanceText) {
+    const parsed = parseFloat(routeDistanceText.replace(/,/g, ""));
+    if (!isNaN(parsed) && parsed > 0) {
+      spanMiles = Math.max(spanMiles, parsed * 0.7);
+    }
+  }
+
+  const combiningRadiusMiles = getCombiningRadiusMiles(spanMiles);
+  const clusters = clusterRoadTripPins(validStops, combiningRadiusMiles);
+  const combinedClustersCount = clusters.filter((c) => c.isCluster).length;
+
+  return {
+    isRoadTrip: true,
+    clusters,
+    combiningRadiusMiles,
+    tripSpanMiles: spanMiles,
+    combinedClustersCount,
+  };
+}

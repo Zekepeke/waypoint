@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
@@ -13,10 +14,11 @@ interface UserMenuProps {
   className?: string;
   usernameClassName?: string;
   buttonClassName?: string;
+  myTripsClassName?: string;
 }
 
 /** Username plus a Log out button. Renders nothing while auth is loading or when signed out. */
-export default function UserMenu({ className, usernameClassName, buttonClassName }: UserMenuProps) {
+export default function UserMenu({ className, usernameClassName, buttonClassName, myTripsClassName }: UserMenuProps) {
   const router = useRouter();
   const { firebaseUser, profile, loading, logout } = useAuth();
   const [loggingOut, setLoggingOut] = useState(false);
@@ -35,6 +37,12 @@ export default function UserMenu({ className, usernameClassName, buttonClassName
 
   return (
     <div className={`flex items-center gap-3${className ? ` ${className}` : ""}`}>
+      <Link
+        href={routes.myTrips}
+        className={myTripsClassName ?? buttonClassName ?? "text-xs sm:text-sm font-medium text-stone-700 hover:text-stone-900"}
+      >
+        My Trips
+      </Link>
       {profile && (
         <span
           className={`inline-flex items-center gap-1.5${usernameClassName ? ` ${usernameClassName}` : ""}`}

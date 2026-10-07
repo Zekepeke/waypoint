@@ -20,9 +20,15 @@ PHOTO_URL_TEMPLATE = (
 class PlacesService:
     """Service wrapping Google Places API and Routes API for Waypoint itinerary building."""
 
-    def __init__(self, api_key: str, client: Optional[httpx.AsyncClient] = None) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        client: Optional[httpx.AsyncClient] = None,
+        wikipedia_service: Optional[Any] = None,
+    ) -> None:
         self.api_key = api_key
         self._client = client
+        self.wikipedia_service = wikipedia_service
 
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is not None:
@@ -76,6 +82,12 @@ class PlacesService:
                     if photo_ref
                     else None
                 )
+                if not image_url and self.wikipedia_service and getattr(self.wikipedia_service, "enabled", False):
+                    try:
+                        loc = (lat, lng) if lat is not None and lng is not None else None
+                        image_url = await self.wikipedia_service.get_photo_url(query=name, location=loc)
+                    except Exception:
+                        pass
 
                 results.append(
                     PlaceSearchResult(
@@ -93,6 +105,43 @@ class PlacesService:
         except Exception as exc:
             logger.exception("PlacesService.search_places error: %s", exc)
             return []
+        finally:
+            if should_close:
+                await client.aclose()
+
+    async def get_place_location(self, place_id: str) -> Optional[tuple[float, float]]:
+        """Get (latitude, longitude) coordinates for a Google Place ID."""
+        if not self.is_configured() or not place_id:
+            return None
+        headers = {
+            "X-Goog-Api-Key": self.api_key,
+            "X-Goog-FieldMask": "location",
+        }
+        client = await self._get_client()
+        should_close = self._client is None
+        try:
+            res = await client.get(f"https://places.googleapis.com/v1/places/{place_id}", headers=headers)
+            if res.status_code == 200:
+                loc = res.json().get("location", {})
+                lat = loc.get("latitude")
+                lng = loc.get("longitude")
+                if lat is not None and lng is not None:
+                    return (float(lat), float(lng))
+            # Fallback to legacy Place Details
+            res_legacy = await client.get(
+                "https://maps.googleapis.com/maps/api/place/details/json",
+                params={"place_id": place_id, "fields": "geometry", "key": self.api_key},
+            )
+            if res_legacy.status_code == 200:
+                geom = res_legacy.json().get("result", {}).get("geometry", {}).get("location", {})
+                lat = geom.get("lat")
+                lng = geom.get("lng")
+                if lat is not None and lng is not None:
+                    return (float(lat), float(lng))
+            return None
+        except Exception as exc:
+            logger.warning("PlacesService.get_place_location error: %s", exc)
+            return None
         finally:
             if should_close:
                 await client.aclose()

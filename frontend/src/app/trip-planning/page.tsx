@@ -1,9 +1,23 @@
 "use client";
 /* eslint-disable @next/next/no-img-element */
 
-import React, { useState, type ReactNode } from "react";
-import { useRouter } from "next/navigation";
+import React, { useState, useEffect, Suspense, type ReactNode } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import TripMap from "@/components/TripMap";
+import {
+  getTrip,
+  getTripPlan,
+  generateTripPlan,
+  getTripRoute,
+  type TripRouteResult,
+  type TripResponse,
+  type TripType,
+  type PlanDayWeather,
+  type PlanActivityWeather,
+} from "@/lib/api";
+import { auth } from "@/lib/firebase";
+import { adaptPlanToTripLocations } from "@/lib/tripAdapter";
+import { DayWeatherTile, ActivityWeatherTile } from "@/components/WeatherTile";
 import UserMenu from "@/components/auth/UserMenu";
 
 export type GooglePlacesGeometry = {
@@ -64,17 +78,20 @@ export type TripLocation = {
   endTime?: string | null;
   timeWindow?: string | null;
   timeSlot?: string | null;
+  weather?: PlanActivityWeather | null;
+  dayWeather?: PlanDayWeather | null;
 };
 
 export type DayGroupedLocations = {
   dayNumber: number;
   dayTitle: string;
   dayDate?: string | null;
+  dayWeather?: PlanDayWeather | null;
   locations: TripLocation[];
   totalStops: number;
 };
 
-export function formatDisplayTime(t?: string | null): string {
+function formatDisplayTime(t?: string | null): string {
   if (!t) return "";
   const parts = t.split(":");
   if (parts.length < 2) return t;
@@ -86,7 +103,7 @@ export function formatDisplayTime(t?: string | null): string {
   return `${h12}:${m} ${ampm}`;
 }
 
-export function formatTimeWindow(
+function formatTimeWindow(
   startTime?: string | null,
   endTime?: string | null,
   timeWindow?: string | null
@@ -190,7 +207,7 @@ function cleanInternationalCity(raw: string): string {
  * - Inside the US: "City, State" (e.g. "Chicago, IL", "Porter, IN")
  * - Outside the US: "City, Country" (e.g. "Paris, France", "London, United Kingdom", "Tokyo, Japan")
  */
-export function formatShortAddress(address?: string | null, placeName?: string | null): string {
+function formatShortAddress(address?: string | null, placeName?: string | null): string {
   if (!address) return "";
   const trimmed = address.trim();
   if (!trimmed) return "";
@@ -262,10 +279,18 @@ export function formatShortAddress(address?: string | null, placeName?: string |
   return city ? `${city}, ${country}` : country;
 }
 
-export function groupLocationsByDay(locations: TripLocation[]): DayGroupedLocations[] {
+function groupLocationsByDay(locations: TripLocation[]): DayGroupedLocations[] {
   if (!locations.length) return [];
 
-  const dayBuckets = new Map<number, { dayTitle?: string | null; dayDate?: string | null; items: TripLocation[] }>();
+  const dayBuckets = new Map<
+    number,
+    {
+      dayTitle?: string | null;
+      dayDate?: string | null;
+      dayWeather?: PlanDayWeather | null;
+      items: TripLocation[];
+    }
+  >();
   let currentDay = 1;
 
   locations.forEach((loc) => {
@@ -280,6 +305,7 @@ export function groupLocationsByDay(locations: TripLocation[]): DayGroupedLocati
       dayBuckets.set(day, {
         dayTitle: loc.dayTitle || `Day ${day}`,
         dayDate: loc.dayDate,
+        dayWeather: loc.dayWeather,
         items: [],
       });
     }
@@ -287,6 +313,7 @@ export function groupLocationsByDay(locations: TripLocation[]): DayGroupedLocati
     const bucket = dayBuckets.get(day)!;
     if (!bucket.dayTitle && loc.dayTitle) bucket.dayTitle = loc.dayTitle;
     if (!bucket.dayDate && loc.dayDate) bucket.dayDate = loc.dayDate;
+    if (!bucket.dayWeather && loc.dayWeather) bucket.dayWeather = loc.dayWeather;
     bucket.items.push(loc);
 
     if (loc.nights && loc.nights > 0 && loc.dayNumber == null) {
@@ -303,6 +330,7 @@ export function groupLocationsByDay(locations: TripLocation[]): DayGroupedLocati
       dayNumber: dayNum,
       dayTitle: bucket.dayTitle || `Day ${dayNum}`,
       dayDate: bucket.dayDate,
+      dayWeather: bucket.dayWeather,
       locations: bucket.items,
       totalStops: bucket.items.length,
     });
@@ -311,7 +339,7 @@ export function groupLocationsByDay(locations: TripLocation[]): DayGroupedLocati
   return result;
 }
 
-export const groupLocationsByDayAndTime = groupLocationsByDay;
+const groupLocationsByDayAndTime = groupLocationsByDay;
 
 export type TripMapRenderProps = {
   locations: TripLocation[];
@@ -340,494 +368,14 @@ export type TripPlanningPageProps = {
   additionalSuggestions?: SwapSuggestion[] | null;
   onAddSuggestedStop?: (stop: SwapSuggestion) => void;
   renderMap?: (props: TripMapRenderProps) => ReactNode;
+  tripType?: "destination" | "road_trip" | string | null;
 };
 
-const DEFAULT_SAMPLE_LOCATIONS: TripLocation[] = [
-  {
-    id: "stop-1",
-    placeId: "ChIJ7cv00DwsDogRAMDACa2m4K8",
-    place_id: "ChIJ7cv00DwsDogRAMDACa2m4K8",
-    name: "Millennium Park & Cloud Gate",
-    formattedAddress: "201 E Randolph St, Chicago, IL 60602, USA",
-    formatted_address: "201 E Randolph St, Chicago, IL 60602, USA",
-    latitude: 41.8826,
-    longitude: -87.6226,
-    geometry: {
-      location: {
-        lat: 41.8826,
-        lng: -87.6226,
-      },
-    },
-    rating: 4.8,
-    userRatingsTotal: 34200,
-    types: ["park", "tourist_attraction", "point_of_interest"],
-    imageUrl:
-      "https://images.unsplash.com/photo-1494522855154-9297ac14b55f?auto=format&fit=crop&w=400&q=80",
-    description:
-      "Iconic public park featuring Anish Kapoor's Cloud Gate sculpture ('The Bean'), Lurie Garden, and Crown Fountain.",
-    nights: null,
-    type: "Landmark & Park",
-    status: "09:00 - 11:30",
-    dayNumber: 1,
-    dayTitle: "Day 1 · Chicago Kickoff",
-    dayDate: "Mon, Nov 2",
-    startTime: "09:00",
-    endTime: "11:30",
-    timeWindow: "09:00 AM – 11:30 AM",
-    timeSlot: "Morning Sightseeing",
-    suggestions: [
-      {
-        id: "swap-1a",
-        placeId: "ChIJISrkVfcaBYgR5ZpZ9d_452A",
-        place_id: "ChIJISrkVfcaBYgR5ZpZ9d_452A",
-        name: "Navy Pier",
-        formattedAddress: "600 E Grand Ave, Chicago, IL 60611, USA",
-        formatted_address: "600 E Grand Ave, Chicago, IL 60611, USA",
-        latitude: 41.8917,
-        longitude: -87.6043,
-        geometry: {
-          location: {
-            lat: 41.8917,
-            lng: -87.6043,
-          },
-        },
-        rating: 4.6,
-        userRatingsTotal: 12400,
-        types: ["tourist_attraction", "point_of_interest"],
-        imageUrl:
-          "https://images.unsplash.com/photo-1598971861713-54ad16a7e72e?auto=format&fit=crop&w=400&q=80",
-        description: "Lakeside destination featuring the Centennial Wheel, boat tours, and lakefront skyline views.",
-        travelTime: "10m away",
-        matchLabel: "Lakefront Alternative",
-        timeWindow: "09:00 AM – 11:30 AM",
-        timeSlot: "Morning Alternative",
-      },
-    ],
-  },
-  {
-    id: "stop-2",
-    placeId: "ChIJ_38r24TiTa4gR-99T9d_452C",
-    place_id: "ChIJ_38r24TiTa4gR-99T9d_452C",
-    name: "Art Institute of Chicago",
-    formattedAddress: "111 S Michigan Ave, Chicago, IL 60603, USA",
-    formatted_address: "111 S Michigan Ave, Chicago, IL 60603, USA",
-    latitude: 41.8796,
-    longitude: -87.6237,
-    geometry: {
-      location: {
-        lat: 41.8796,
-        lng: -87.6237,
-      },
-    },
-    rating: 4.9,
-    userRatingsTotal: 28500,
-    types: ["museum", "art_gallery", "point_of_interest"],
-    imageUrl:
-      "https://images.unsplash.com/photo-1572978393527-32111d428784?auto=format&fit=crop&w=400&q=80",
-    description:
-      "World-renowned encyclopedic art museum home to Impressionist masterpieces, American Gothic, and modern wings.",
-    nights: null,
-    type: "Museum & Arts",
-    status: "13:00 - 16:00",
-    dayNumber: 1,
-    dayTitle: "Day 1 · Chicago Kickoff",
-    dayDate: "Mon, Nov 2",
-    startTime: "13:00",
-    endTime: "16:00",
-    timeWindow: "01:00 PM – 04:00 PM",
-    timeSlot: "Afternoon Arts & Culture",
-    suggestions: [
-      {
-        id: "swap-2a",
-        placeId: "ChIJ49_v0DwsDogRAMDACa2m4K9",
-        place_id: "ChIJ49_v0DwsDogRAMDACa2m4K9",
-        name: "Field Museum of Natural History",
-        formattedAddress: "1400 S Lake Shore Dr, Chicago, IL 60605, USA",
-        formatted_address: "1400 S Lake Shore Dr, Chicago, IL 60605, USA",
-        latitude: 41.8663,
-        longitude: -87.617,
-        geometry: {
-          location: {
-            lat: 41.8663,
-            lng: -87.617,
-          },
-        },
-        rating: 4.7,
-        userRatingsTotal: 19800,
-        types: ["museum", "point_of_interest"],
-        imageUrl:
-          "https://images.unsplash.com/photo-1534438327276-14e5300c3a48?auto=format&fit=crop&w=400&q=80",
-        description: "World-class natural history exhibits, prehistoric dinosaurs, and ancient civilization collections.",
-        travelTime: "12m away",
-        matchLabel: "Museum Alternative",
-        timeWindow: "01:00 PM – 04:00 PM",
-      },
-    ],
-  },
-  {
-    id: "stop-3",
-    placeId: "ChIJ_49v0DwsDogRAMDACa2m4K0",
-    place_id: "ChIJ_49v0DwsDogRAMDACa2m4K0",
-    name: "Chicago Riverwalk & Deep Dish",
-    formattedAddress: "Chicago Riverwalk, Chicago, IL 60601, USA",
-    formatted_address: "Chicago Riverwalk, Chicago, IL 60601, USA",
-    latitude: 41.8869,
-    longitude: -87.6258,
-    geometry: {
-      location: {
-        lat: 41.8869,
-        lng: -87.6258,
-      },
-    },
-    rating: 4.7,
-    userRatingsTotal: 15400,
-    types: ["restaurant", "tourist_attraction", "point_of_interest"],
-    imageUrl:
-      "https://images.unsplash.com/photo-1513694203232-719a280e022f?auto=format&fit=crop&w=400&q=80",
-    description:
-      "Scenic pedestrian waterfront promenade lined with restaurants, lively outdoor bars, and famous architectural boat cruises.",
-    nights: 1,
-    type: "Dining & Nightlife",
-    status: "18:30 - 21:00",
-    dayNumber: 1,
-    dayTitle: "Day 1 · Chicago Kickoff",
-    dayDate: "Mon, Nov 2",
-    startTime: "18:30",
-    endTime: "21:00",
-    timeWindow: "06:30 PM – 09:00 PM",
-    timeSlot: "Evening Culinary & Stroll",
-    suggestions: [],
-  },
-  {
-    id: "stop-4",
-    placeId: "ChIJb_5V0U4BD4gR2m3P4ePZ4eC",
-    place_id: "ChIJb_5V0U4BD4gR2m3P4ePZ4eC",
-    name: "Indiana Dunes National Park",
-    formattedAddress: "1215 N State Road 49, Porter, IN 46304, USA",
-    formatted_address: "1215 N State Road 49, Porter, IN 46304, USA",
-    latitude: 41.6533,
-    longitude: -87.0524,
-    geometry: {
-      location: {
-        lat: 41.6533,
-        lng: -87.0524,
-      },
-    },
-    rating: 4.7,
-    userRatingsTotal: 11200,
-    types: ["national_park", "natural_feature"],
-    imageUrl:
-      "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=400&q=80",
-    description:
-      "Rugged sand dunes towering 200 feet above southern Lake Michigan with diverse wetland trails and beach vistas.",
-    nights: null,
-    type: "National Park",
-    status: "10:00 - 12:30",
-    dayNumber: 2,
-    dayTitle: "Day 2 · Lake Michigan to Crossroads",
-    dayDate: "Tue, Nov 3",
-    startTime: "10:00",
-    endTime: "12:30",
-    timeWindow: "10:00 AM – 12:30 PM",
-    timeSlot: "Morning Highway Detour",
-    suggestions: [],
-  },
-  {
-    id: "stop-5",
-    placeId: "ChIJa9tNsAO1EmsRdpLZfqIY0kh",
-    place_id: "ChIJa9tNsAO1EmsRdpLZfqIY0kh",
-    name: "Indianapolis Monument Circle & Canal",
-    formattedAddress: "1 Monument Cir, Indianapolis, IN 46204, USA",
-    formatted_address: "1 Monument Cir, Indianapolis, IN 46204, USA",
-    latitude: 39.7684,
-    longitude: -86.1581,
-    geometry: {
-      location: {
-        lat: 39.7684,
-        lng: -86.1581,
-      },
-    },
-    rating: 4.6,
-    userRatingsTotal: 18900,
-    types: ["locality", "political", "point_of_interest"],
-    imageUrl:
-      "https://images.unsplash.com/photo-1588668214407-6ea9a6d8c272?auto=format&fit=crop&w=400&q=80",
-    description:
-      "The Crossroads of America. Visit White River State Park, the Soldiers and Sailors Monument, and vibrant downtown canal walk.",
-    nights: 1,
-    type: "City Stopover",
-    status: "15:30 - 19:00",
-    dayNumber: 2,
-    dayTitle: "Day 2 · Lake Michigan to Crossroads",
-    dayDate: "Tue, Nov 3",
-    startTime: "15:30",
-    endTime: "19:00",
-    timeWindow: "03:30 PM – 07:00 PM",
-    timeSlot: "Afternoon City Check-In",
-    suggestions: [
-      {
-        id: "swap-5a",
-        placeId: "ChIJ_d9tNsAO1EmsRdpLZfqIY0k",
-        place_id: "ChIJ_d9tNsAO1EmsRdpLZfqIY0k",
-        name: "Bloomington & Indiana University",
-        formattedAddress: "Bloomington, IN, USA",
-        formatted_address: "Bloomington, IN, USA",
-        latitude: 39.1653,
-        longitude: -86.5264,
-        geometry: {
-          location: {
-            lat: 39.1653,
-            lng: -86.5264,
-          },
-        },
-        rating: 4.7,
-        userRatingsTotal: 6700,
-        types: ["locality", "political"],
-        imageUrl:
-          "https://images.unsplash.com/photo-1541339907198-e08756dedf3f?auto=format&fit=crop&w=400&q=80",
-        description: "Vibrant college town with historic limestone trails and global cuisine on 4th Street.",
-        travelTime: "50m south",
-        matchLabel: "College Town Alternative",
-        timeWindow: "03:30 PM – 07:00 PM",
-      },
-    ],
-  },
-  {
-    id: "stop-6",
-    placeId: "ChIJwX12z58KDogR8u4w9ePZ4eZ",
-    place_id: "ChIJwX12z58KDogR8u4w9ePZ4eZ",
-    name: "Brown County State Park & Bluffs",
-    formattedAddress: "Nashville, IN 47448, USA",
-    formatted_address: "Nashville, IN 47448, USA",
-    latitude: 39.1628,
-    longitude: -86.2239,
-    geometry: {
-      location: {
-        lat: 39.1628,
-        lng: -86.2239,
-      },
-    },
-    rating: 4.7,
-    userRatingsTotal: 8200,
-    types: ["park", "natural_feature"],
-    imageUrl:
-      "https://images.unsplash.com/photo-1448375240586-882707db888b?auto=format&fit=crop&w=400&q=80",
-    description:
-      "The 'Little Smokies' of Indiana. Rolling forested hills, scenic canyon overlooks, and historic wooden covered bridges.",
-    nights: null,
-    type: "Scenic Park",
-    status: "09:30 - 12:00",
-    dayNumber: 3,
-    dayTitle: "Day 3 · Hoosier Hills to Derby City",
-    dayDate: "Wed, Nov 4",
-    startTime: "09:30",
-    endTime: "12:00",
-    timeWindow: "09:30 AM – 12:00 PM",
-    timeSlot: "Morning Scenic Detour",
-    suggestions: [],
-  },
-  {
-    id: "stop-7",
-    placeId: "ChIJQ8r24TiTa4gR-99T9d_452A",
-    place_id: "ChIJQ8r24TiTa4gR-99T9d_452A",
-    name: "Louisville Slugger Museum & Waterfront",
-    formattedAddress: "800 W Main St, Louisville, KY 40202, USA",
-    formatted_address: "800 W Main St, Louisville, KY 40202, USA",
-    latitude: 38.2571,
-    longitude: -85.7634,
-    geometry: {
-      location: {
-        lat: 38.2571,
-        lng: -85.7634,
-      },
-    },
-    rating: 4.7,
-    userRatingsTotal: 14200,
-    types: ["museum", "tourist_attraction", "point_of_interest"],
-    imageUrl:
-      "https://images.unsplash.com/photo-1579783900882-c0d3dad7b119?auto=format&fit=crop&w=400&q=80",
-    description:
-      "Home of the Kentucky Derby, the world's biggest baseball bat, historic Whiskey Row, and Ohio River waterfront parks.",
-    nights: 2,
-    type: "Heritage & Culture",
-    status: "14:30 - 17:30",
-    dayNumber: 3,
-    dayTitle: "Day 3 · Hoosier Hills to Derby City",
-    dayDate: "Wed, Nov 4",
-    startTime: "14:30",
-    endTime: "17:30",
-    timeWindow: "02:30 PM – 05:30 PM",
-    timeSlot: "Afternoon Heritage Tour",
-    suggestions: [
-      {
-        id: "swap-7a",
-        placeId: "ChIJ38r24TiTa4gR-99T9d_452B",
-        place_id: "ChIJ38r24TiTa4gR-99T9d_452B",
-        name: "Lexington Bourbon & Horse Country",
-        formattedAddress: "Lexington, KY, USA",
-        formatted_address: "Lexington, KY, USA",
-        latitude: 38.0406,
-        longitude: -84.5037,
-        geometry: {
-          location: {
-            lat: 38.0406,
-            lng: -84.5037,
-          },
-        },
-        rating: 4.6,
-        userRatingsTotal: 11300,
-        types: ["locality", "political"],
-        imageUrl:
-          "https://images.unsplash.com/photo-1534438327276-14e5300c3a48?auto=format&fit=crop&w=400&q=80",
-        description: "Horse capital of the world with scenic rolling hills and distillery tours.",
-        travelTime: "1h 15m away",
-        matchLabel: "Scenic Countryside",
-        timeWindow: "02:30 PM – 05:30 PM",
-      },
-    ],
-  },
-];
-
-const DEFAULT_ADDITIONAL_STOPS: SwapSuggestion[] = [
-  {
-    id: "add-1",
-    placeId: "ChIJn1L6-5cKD4gR5q1M_aPZ4eY",
-    place_id: "ChIJn1L6-5cKD4gR5q1M_aPZ4eY",
-    name: "Starved Rock State Park, IL",
-    formattedAddress: "Oglesby, IL 61348, USA",
-    formatted_address: "Oglesby, IL 61348, USA",
-    latitude: 41.3211,
-    longitude: -88.9934,
-    geometry: {
-      location: { lat: 41.3211, lng: -88.9934 },
-    },
-    rating: 4.8,
-    userRatingsTotal: 14500,
-    types: ["park", "natural_feature", "point_of_interest"],
-    imageUrl:
-      "https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=400&q=80",
-    description:
-      "Dramatic St. Peter sandstone canyons, seasonal waterfalls, and bluff trails overlooking the Illinois River.",
-    travelTime: "+30m detour",
-    matchLabel: "Scenic Detour",
-  },
-  {
-    id: "add-2",
-    placeId: "ChIJwX12z58KDogR8u4w9ePZ4eZ",
-    place_id: "ChIJwX12z58KDogR8u4w9ePZ4eZ",
-    name: "Brown County State Park, IN",
-    formattedAddress: "Nashville, IN 47448, USA",
-    formatted_address: "Nashville, IN 47448, USA",
-    latitude: 39.1628,
-    longitude: -86.2239,
-    geometry: {
-      location: { lat: 39.1628, lng: -86.2239 },
-    },
-    rating: 4.7,
-    userRatingsTotal: 8200,
-    types: ["park", "natural_feature"],
-    imageUrl:
-      "https://images.unsplash.com/photo-1448375240586-882707db888b?auto=format&fit=crop&w=400&q=80",
-    description:
-      "Rugged scenic hills, expansive forest vistas, and historic covered bridges near artsy Nashville, Indiana.",
-    travelTime: "+20m from route",
-    matchLabel: "State Park",
-  },
-  {
-    id: "add-3",
-    placeId: "ChIJ3bL1u2kKDogRq2vW5ePZ4eA",
-    place_id: "ChIJ3bL1u2kKDogRq2vW5ePZ4eA",
-    name: "Columbus Architecture Tour, IN",
-    formattedAddress: "Columbus, IN 47201, USA",
-    formatted_address: "Columbus, IN 47201, USA",
-    latitude: 39.2014,
-    longitude: -85.9214,
-    geometry: {
-      location: { lat: 39.2014, lng: -85.9214 },
-    },
-    rating: 4.6,
-    userRatingsTotal: 4300,
-    types: ["tourist_attraction", "point_of_interest"],
-    imageUrl:
-      "https://images.unsplash.com/photo-1513694203232-719a280e022f?auto=format&fit=crop&w=400&q=80",
-    description:
-      "An architectural mecca featuring modern landmarks by I.M. Pei, Saarinen, and world-class public sculptures.",
-    travelTime: "+15m along I-65",
-    matchLabel: "Arts & Architecture",
-  },
-  {
-    id: "add-4",
-    placeId: "ChIJx0T3e91dDogR1m4q7ePZ4eB",
-    place_id: "ChIJx0T3e91dDogR1m4q7ePZ4eB",
-    name: "Mammoth Cave National Park, KY",
-    formattedAddress: "Mammoth Cave, KY 42259, USA",
-    formatted_address: "Mammoth Cave, KY 42259, USA",
-    latitude: 37.187,
-    longitude: -86.1005,
-    geometry: {
-      location: { lat: 37.187, lng: -86.1005 },
-    },
-    rating: 4.8,
-    userRatingsTotal: 19800,
-    types: ["national_park", "natural_feature"],
-    imageUrl:
-      "https://images.unsplash.com/photo-1518709268805-4e9042af9f23?auto=format&fit=crop&w=400&q=80",
-    description:
-      "The world's longest known cave system with vast subterranean limestone chambers, underground rivers, and hiking.",
-    travelTime: "1h south of Louisville",
-    matchLabel: "National Park",
-  },
-  {
-    id: "add-5",
-    placeId: "ChIJb_5V0U4BD4gR2m3P4ePZ4eC",
-    place_id: "ChIJb_5V0U4BD4gR2m3P4ePZ4eC",
-    name: "Indiana Dunes National Park, IN",
-    formattedAddress: "Porter, IN 46304, USA",
-    formatted_address: "Porter, IN 46304, USA",
-    latitude: 41.6533,
-    longitude: -87.0524,
-    geometry: {
-      location: { lat: 41.6533, lng: -87.0524 },
-    },
-    rating: 4.7,
-    userRatingsTotal: 11200,
-    types: ["national_park", "natural_feature"],
-    imageUrl:
-      "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=400&q=80",
-    description:
-      "Rugged dunes rising nearly 200 feet above Lake Michigan with diverse wetlands, quiet beaches, and hiking trails.",
-    travelTime: "+25m along I-94",
-    matchLabel: "Lakefront Park",
-  },
-  {
-    id: "add-6",
-    placeId: "ChIJ_3L2d10LDogR4t5X7ePZ4eD",
-    place_id: "ChIJ_3L2d10LDogR4t5X7ePZ4eD",
-    name: "Garden of the Gods, IL",
-    formattedAddress: "Herod, IL 62947, USA",
-    formatted_address: "Herod, IL 62947, USA",
-    latitude: 37.6042,
-    longitude: -88.3847,
-    geometry: {
-      location: { lat: 37.6042, lng: -88.3847 },
-    },
-    rating: 4.9,
-    userRatingsTotal: 7800,
-    types: ["park", "natural_feature", "tourist_attraction"],
-    imageUrl:
-      "https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=400&q=80",
-    description:
-      "Spectacular dramatic sandstone rock formations and panoramic cliff-top views of Shawnee National Forest.",
-    travelTime: "1h 45m detour",
-    matchLabel: "Scenic Bluffs",
-  },
-];
-
-export default function TripPlanningPage({
+function TripPlanningContent({
   locations: incomingLocations,
   isLoading = false,
   error = null,
-  tripTitle = "Midwest Scenic Road Trip",
+  tripTitle = "Trip Itinerary",
   saveStatus = "Saved to cloud",
   onBack,
   onRetryLocations,
@@ -841,16 +389,30 @@ export default function TripPlanningPage({
   additionalSuggestions: incomingAdditionalSuggestions,
   onAddSuggestedStop,
   renderMap,
-}: TripPlanningPageProps) {
+  tripType: incomingTripType = "road_trip",
+}: TripPlanningPageProps = {}) {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const tripId = searchParams.get("id");
 
-  // If no incoming locations are passed via props (default Next.js page visit), use sample stops
+  // Real itinerary locations and suggested stops; default empty until loaded from backend API
   const [locations, setLocations] = useState<TripLocation[]>(
-    incomingLocations ?? DEFAULT_SAMPLE_LOCATIONS
+    incomingLocations ?? []
   );
-  const [additionalStops] = useState<SwapSuggestion[]>(
-    incomingAdditionalSuggestions ?? DEFAULT_ADDITIONAL_STOPS
+  const [additionalStops, setAdditionalStops] = useState<SwapSuggestion[]>(
+    incomingAdditionalSuggestions ?? []
   );
+  const [currentTripTitle, setCurrentTripTitle] = useState<string>(
+    tripTitle ?? "Trip Itinerary"
+  );
+  const [tripType, setTripType] = useState<string>(incomingTripType ?? "road_trip");
+  const [currentSaveStatus, setCurrentSaveStatus] = useState<string>(
+    saveStatus ?? "Saved to cloud"
+  );
+  // Do not complete mapping API calls until data is returned from backend API
+  const [pageLoading, setPageLoading] = useState<boolean>(Boolean(tripId));
+  const [pageError, setPageError] = useState<string | null>(null);
+
   const [isAddStopsOpen, setIsAddStopsOpen] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showDetails, setShowDetails] = useState(false);
@@ -859,6 +421,159 @@ export default function TripPlanningPage({
   const [suggestionsError, setSuggestionsError] = useState<string | null>(null);
   const [swappingId, setSwappingId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
+  const [routeData, setRouteData] = useState<TripRouteResult | null>(null);
+  const [loadedTrip, setLoadedTrip] = useState<TripResponse | null>(() => {
+    if (typeof window === "undefined" || !tripId) return null;
+    try {
+      const stored = JSON.parse(localStorage.getItem("waypoint_trips") || "[]");
+      if (Array.isArray(stored)) {
+        interface StoredTripDraft {
+          id?: string;
+          name?: string;
+          type?: string;
+          departureDate?: string;
+          returnDate?: string;
+          isRoundTrip?: boolean;
+          destination?: string;
+          additionalStops?: string[];
+          stopsAlongWay?: string[];
+          startingCity?: string;
+          primaryDestination?: string;
+          preferredAirline?: string;
+          dailyDrivingDistance?: string | number;
+          createdAt?: string;
+        }
+        const found = stored.find(
+          (item: unknown): item is StoredTripDraft =>
+            typeof item === "object" && item !== null && (item as StoredTripDraft).id === tripId
+        );
+        if (found) {
+          return {
+            id: found.id || "draft",
+            name: found.name || "My Trip",
+            tripType: (found.type === "destination" ? "destination" : "road_trip") as TripType,
+            startDate: found.departureDate || "",
+            endDate: found.returnDate || "",
+            isRoundTrip: found.isRoundTrip || false,
+            visibility: "private",
+            destinationSummary: found.destination || "",
+            additionalStops: found.additionalStops || [],
+            stopsAlongWay: found.stopsAlongWay || [],
+            startingCity: found.startingCity,
+            primaryDestination: found.primaryDestination,
+            preferences: {
+              preferredAirline: found.preferredAirline,
+              dailyDrivingDistance: found.dailyDrivingDistance != null ? Number(found.dailyDrivingDistance) : undefined,
+            },
+            tripMembers: {},
+            createdAt: found.createdAt || new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            shareLink: null,
+            packingList: [],
+          };
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return null;
+  });
+
+  const activeLoading = isLoading || pageLoading;
+  const activeError = error || pageError;
+
+  // Load real trip and recommendation plan dynamically if ?id=tripId is in URL
+  useEffect(() => {
+    if (!tripId) return;
+
+    let isMounted = true;
+    async function loadTripAndPlan() {
+      setPageLoading(true);
+      setPageError(null);
+
+      try {
+        let token: string | undefined = undefined;
+        try {
+          if (auth.currentUser) {
+            token = await auth.currentUser.getIdToken();
+          }
+        } catch {
+          // guest or unauthenticated
+        }
+
+        const trip = await getTrip(tripId!, token);
+        if (!isMounted) return;
+
+        setLoadedTrip(trip);
+        if (trip?.name) {
+          setCurrentTripTitle(trip.name);
+        }
+        if (trip?.tripType) {
+          setTripType(trip.tripType);
+        }
+
+        let plan = await getTripPlan(tripId!, token);
+        if (!isMounted) return;
+
+        // If not generated or empty, trigger on-demand generation
+        if (
+          plan.status === "not_generated" ||
+          !plan.days ||
+          plan.days.length === 0
+        ) {
+          try {
+            await generateTripPlan(tripId!, undefined, token);
+            plan = await getTripPlan(tripId!, token);
+          } catch (genErr) {
+            console.warn("Could not generate on-demand recommendations:", genErr);
+          }
+        }
+
+        if (!isMounted) return;
+
+        const adapted = adaptPlanToTripLocations(plan, trip);
+        if (adapted.locations.length > 0) {
+          setLocations(adapted.locations);
+          onLocationsChange?.(adapted.locations);
+        }
+        if (adapted.additionalStops.length > 0) {
+          setAdditionalStops(adapted.additionalStops);
+        }
+
+        // Only fetch driving route from backend Google Routes API for road trips with multiple stops
+        if (trip?.tripType !== "destination" && adapted.locations.length >= 2) {
+          try {
+            const route = await getTripRoute(tripId!, token);
+            if (isMounted && route) {
+              setRouteData(route);
+            }
+          } catch (routeErr) {
+            console.warn("Could not fetch route from backend for trip:", routeErr);
+          }
+        }
+
+        setCurrentSaveStatus("Saved to cloud");
+      } catch (err: unknown) {
+        if (!isMounted) return;
+        console.error("Error loading trip data:", err);
+        setPageError(
+          err instanceof Error
+            ? err.message
+            : "Failed to load itinerary. Showing baseline preview."
+        );
+      } finally {
+        if (isMounted) {
+          setPageLoading(false);
+        }
+      }
+    }
+
+    loadTripAndPlan();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [tripId, onLocationsChange]);
 
   const selectedLocation =
     locations.find((location) => location.id === selectedId) ?? null;
@@ -1092,21 +807,21 @@ export default function TripPlanningPage({
           </div>
           <div className="min-w-0">
             <p className="font-display font-semibold leading-none truncate">
-              {tripTitle || "Waypoint"}
+              {currentTripTitle || "Waypoint"}
             </p>
             <p className="text-xs text-muted mt-1 truncate">Trip planning workspace</p>
           </div>
         </div>
 
         <div className="ml-auto hidden md:flex items-center gap-2 text-xs text-muted">
-          {!isLoading && (
+          {!activeLoading && (
             <span className="rounded-full bg-surface px-3 py-1.5 font-medium">
               {locations.length} {locations.length === 1 ? "stop" : "stops"}
             </span>
           )}
-          {saveStatus && (
+          {currentSaveStatus && (
             <span className="rounded-full bg-amber/10 text-amber font-medium px-3 py-1.5">
-              {saveStatus}
+              {currentSaveStatus}
             </span>
           )}
         </div>
@@ -1173,16 +888,16 @@ export default function TripPlanningPage({
           )}
 
           <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
-            {isLoading ? (
+            {activeLoading ? (
               <div className="space-y-3" aria-label="Loading trip locations">
                 {[0, 1, 2].map((item) => (
                   <div key={item} className="h-28 rounded-md bg-surface animate-pulse" />
                 ))}
               </div>
-            ) : error ? (
+            ) : activeError ? (
               <div className="rounded-md border border-border bg-surface p-5 text-center">
                 <p className="text-sm font-semibold">Trip locations could not be loaded</p>
-                <p className="text-xs text-muted mt-2">{error}</p>
+                <p className="text-xs text-muted mt-2">{activeError}</p>
                 {onRetryLocations && (
                   <button
                     onClick={onRetryLocations}
@@ -1208,11 +923,19 @@ export default function TripPlanningPage({
                   </button>
                 </div>
 
-                {dayGroups.map((dayGroup) => (
-                  <section
-                    key={`day-${dayGroup.dayNumber}`}
-                    className="rounded-xl border border-border/70 bg-surface/30 p-2 space-y-3"
-                  >
+                {locations.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-border p-8 text-center bg-surface/30 my-4">
+                    <p className="text-sm font-semibold text-ink">No itinerary stops yet</p>
+                    <p className="text-xs text-muted mt-1 max-w-xs mx-auto">
+                      Use &quot;+ Add stop&quot; above to create custom stops, or build a trip from the create page.
+                    </p>
+                  </div>
+                ) : (
+                  dayGroups.map((dayGroup) => (
+                    <section
+                      key={`day-${dayGroup.dayNumber}`}
+                      className="rounded-xl border border-border/70 bg-surface/30 p-2 space-y-3"
+                    >
                     {/* Header for each day of the trip */}
                     <div className="sticky top-0 z-10 bg-panel/95 backdrop-blur-md rounded-lg py-2 px-3 border border-border/80 flex items-center justify-between shadow-xs">
                       <div className="flex items-center gap-2.5 min-w-0">
@@ -1230,9 +953,17 @@ export default function TripPlanningPage({
                           )}
                         </div>
                       </div>
-                      <span className="rounded-full bg-surface px-2.5 py-0.5 text-[11px] font-semibold text-muted shrink-0 border border-border/40">
-                        {dayGroup.totalStops} {dayGroup.totalStops === 1 ? "stop" : "stops"}
-                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {dayGroup.dayWeather && (
+                          <DayWeatherTile
+                            weather={dayGroup.dayWeather}
+                            variant="compact"
+                          />
+                        )}
+                        <span className="rounded-full bg-surface px-2.5 py-0.5 text-[11px] font-semibold text-muted shrink-0 border border-border/40">
+                          {dayGroup.totalStops} {dayGroup.totalStops === 1 ? "stop" : "stops"}
+                        </span>
+                      </div>
                     </div>
 
                     {/* Activity tiles for this day (no time headers, title across top, picture bottom-left) */}
@@ -1263,6 +994,12 @@ export default function TripPlanningPage({
                                 <h3 className="font-display font-semibold text-sm text-ink leading-snug truncate group-hover:text-amber transition-colors">
                                   {location.name}
                                 </h3>
+                                {location.weather && (
+                                  <ActivityWeatherTile
+                                    weather={location.weather}
+                                    variant="pill"
+                                  />
+                                )}
                               </div>
 
                               <button
@@ -1371,7 +1108,7 @@ export default function TripPlanningPage({
                       })}
                     </div>
                   </section>
-                ))}
+                )))}
               </div>
             ) : selectedLocation ? (
               <div className="space-y-4">
@@ -1600,16 +1337,45 @@ export default function TripPlanningPage({
         >
           {renderMap ? (
             renderMap({ locations, selectedLocation, onSelectLocation: selectLocation })
+          ) : activeLoading ? (
+            <div className="w-full h-full flex flex-col items-center justify-center bg-surface text-muted p-6 text-center select-none">
+              <div className="w-8 h-8 rounded-full border-2 border-amber border-t-transparent animate-spin mb-3 shadow-xs" />
+              <p className="text-sm font-semibold text-ink">Loading trip itinerary & route...</p>
+              <p className="text-xs text-muted mt-1 max-w-xs">
+                Preparing locations and calculating routes before initializing the map.
+              </p>
+            </div>
+          ) : locations.length === 0 && !loadedTrip?.startingCity && !loadedTrip?.primaryDestination ? (
+            <div className="w-full h-full flex flex-col items-center justify-center bg-surface text-muted p-6 text-center select-none">
+              <div className="w-12 h-12 rounded-full bg-border/40 flex items-center justify-center mb-3 text-muted">
+                <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7" />
+                </svg>
+              </div>
+              <p className="text-sm font-semibold text-ink">No map data available</p>
+              <p className="text-xs text-muted mt-1 max-w-xs">
+                Add stops to your itinerary to view route points and attractions on the map.
+              </p>
+            </div>
           ) : (
             <TripMap
               locations={locations}
               selectedLocation={selectedLocation}
               onSelectLocation={selectLocation}
+              tripId={tripId ?? undefined}
+              routePoints={routeData?.points}
+              routeDistance={routeData?.distanceText}
+              routeDuration={routeData?.durationText}
+              tripType={tripType}
+              startCityName={loadedTrip?.startingCity}
+              destinationCityName={loadedTrip?.primaryDestination}
+              preferredAirline={loadedTrip?.preferences?.preferredAirline}
             />
           )}
 
           {/* Right-Side Collapsible Additional Suggested Stops Tile */}
-          <div className="absolute top-4 right-4 z-20 flex flex-col items-end">
+          {additionalStops.length > 0 && (
+            <div className="absolute top-4 right-4 z-20 flex flex-col items-end">
             {isAddStopsOpen ? (
               <div className="w-80 sm:w-96 rounded-2xl border border-border bg-panel/95 backdrop-blur-md shadow-xl overflow-hidden flex flex-col max-h-[calc(100vh-170px)] transition-all animate-in fade-in zoom-in-95 duration-150">
                 {/* Tile Header */}
@@ -1753,6 +1519,7 @@ export default function TripPlanningPage({
               </button>
             )}
           </div>
+          )}
 
           {/* Bottom Floating Route Breadcrumb */}
           {!!locations.length && (
@@ -1763,7 +1530,14 @@ export default function TripPlanningPage({
                     <React.Fragment key={location.id}>
                       {index > 0 && <div className="w-4 md:w-6 h-px bg-amber/50" />}
                       <button
-                        onClick={() => selectLocation(location)}
+                        onClick={() => {
+                          if (selectedId === location.id) {
+                            setSelectedId(null);
+                            setShowDetails(false);
+                          } else {
+                            selectLocation(location);
+                          }
+                        }}
                         className="flex items-center gap-1.5 bg-transparent border-0 px-2 py-1 cursor-pointer group rounded-lg hover:bg-surface transition-colors"
                       >
                         <span
@@ -1798,5 +1572,20 @@ export default function TripPlanningPage({
         </section>
       </main>
     </div>
+  );
+}
+
+export default function TripPlanningPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="h-screen w-screen flex flex-col items-center justify-center bg-ground text-ink">
+          <div className="w-8 h-8 border-4 border-amber border-t-transparent rounded-full animate-spin mb-4" />
+          <p className="text-sm font-semibold text-muted">Loading your itinerary workspace...</p>
+        </div>
+      }
+    >
+      <TripPlanningContent />
+    </Suspense>
   );
 }

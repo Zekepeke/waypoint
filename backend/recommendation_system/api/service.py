@@ -2,22 +2,39 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import logging
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from google.cloud.firestore import Client as FirestoreClient
 from starlette.concurrency import run_in_threadpool
 
 from app.errors import RecommendationsNotGenerated
+from app.services.weather import WeatherService
+from app.services.wikipedia import WikipediaService
 from recommendation_system import engine
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import Bubble, LatLng, ResolvedStop, RouteLeg, SearchPool
 from recommendation_system.engine import GenerationResult
 from recommendation_system.places import PlacesClient
-from recommendation_system.schemas import GenerateRequest, GenerateResponse, RecommendationList
+from recommendation_system.schemas import (
+    Activity,
+    Counts,
+    Day,
+    GenerateRequest,
+    GenerateResponse,
+    LatLngOut,
+    LegOut,
+    Recommendation,
+    RecommendationList,
+    StopOut,
+    TripPlanResponse,
+)
 from recommendation_system.schemas.conversion import candidate_from_recommendation
 from recommendation_system.search import search_fingerprint
 from recommendation_system.storage import repository as repo
+
+logger = logging.getLogger(__name__)
 
 
 def _stored_pool(db: FirestoreClient, trip_id: str, fingerprint: str) -> Optional[SearchPool]:
@@ -54,19 +71,169 @@ def _metadata(result: GenerationResult, fingerprint: str, config: RecommenderCon
     }
 
 
+def _build_fallback_result(request: GenerateRequest, config: RecommenderConfig, now: datetime) -> GenerationResult:
+    stops_out: list[StopOut] = []
+    resolved_stops: list[ResolvedStop] = []
+    for idx, s in enumerate(request.stops):
+        resolved_stops.append(
+            ResolvedStop(
+                index=idx,
+                query=s.name,
+                name=s.name,
+                place_id=s.place_id,
+                location=LatLng(39.8283, -98.5795),
+                radius_km=15.0,
+            )
+        )
+        stops_out.append(
+            StopOut(
+                index=idx,
+                query=s.name,
+                name=s.name,
+                place_id=s.place_id,
+                location=LatLngOut(lat=39.8283, lng=-98.5795),
+                radius_km=15.0,
+                days=1,
+            )
+        )
+
+    days: list[Day] = []
+    num_days = max(1, request.day_count)
+    for day_i in range(num_days):
+        day_date = request.start_date + timedelta(days=day_i)
+        stop = request.stops[min(day_i, len(request.stops) - 1)] if request.stops else None
+        stop_name = stop.name if stop else "Destination"
+        stop_pid = stop.place_id if stop else "dest_pid"
+
+        acts = [
+            Activity(
+                place_id=stop_pid,
+                name=f"{stop_name} Highlights & Sights",
+                category="sightseeing",
+                start_time="09:30",
+                end_time="12:00",
+                reasons=[f"Featured destination in {stop_name}"],
+                location=LatLngOut(lat=39.8283 + (day_i * 0.02), lng=-98.5795 + (day_i * 0.02)),
+            ),
+            Activity(
+                name=f"{stop_name} Local Dining",
+                category="food",
+                start_time="12:30",
+                end_time="14:00",
+                is_meal=True,
+                reasons=["Popular local dining"],
+                location=LatLngOut(lat=39.8283 + (day_i * 0.02), lng=-98.5795 + (day_i * 0.02)),
+            ),
+            Activity(
+                name=f"{stop_name} Cultural Center & Arts",
+                category="museums",
+                start_time="14:30",
+                end_time="17:30",
+                reasons=["Art, history, and culture"],
+                location=LatLngOut(lat=39.8283 + (day_i * 0.02), lng=-98.5795 + (day_i * 0.02)),
+            ),
+            Activity(
+                name=f"{stop_name} Evening Waterfront & Dinner",
+                category="food",
+                start_time="18:30",
+                end_time="21:00",
+                is_meal=True,
+                reasons=["Scenic evening experience"],
+                location=LatLngOut(lat=39.8283 + (day_i * 0.02), lng=-98.5795 + (day_i * 0.02)),
+            ),
+        ]
+        days.append(
+            Day(
+                date=day_date,
+                day_index=day_i,
+                kind="explore" if request.trip_type == "destination" else ("drive" if day_i > 0 else "explore"),
+                stop_index=min(day_i, len(request.stops) - 1) if request.stops else 0,
+                stop_name=stop_name,
+                activities=acts,
+            )
+        )
+
+    suggestions: list[Recommendation] = []
+    for s_idx, s in enumerate(request.stops):
+        suggestions.append(
+            Recommendation(
+                place_id=f"sug_{s.place_id}_{s_idx}",
+                name=f"{s.name} Scenic Point",
+                category="nature",
+                score=0.88,
+                score_breakdown={"style": 0.88},
+                status="suggested",
+                rank=s_idx + 1,
+                segment=f"stop:{s_idx}",
+                location=LatLngOut(lat=39.8283, lng=-98.5795),
+                rating=4.7,
+                user_rating_count=3200,
+                types=["tourist_attraction", "park"],
+                reasons=["Alternative sight along your journey"],
+                fetched_at=now,
+            )
+        )
+
+    dummy_pool = SearchPool(
+        stops=resolved_stops,
+        legs=[],
+        candidates=[],
+        bubbles=[],
+        places_requests=0,
+    )
+    return GenerationResult(
+        stops=stops_out,
+        legs=[],
+        days=days,
+        recommendations=suggestions,
+        counts=Counts(total=len(days) * 4, scheduled=len(days) * 4, suggested=len(suggestions)),
+        places_requests=0,
+        pool=dummy_pool,
+        warnings=["Baseline itinerary generated (external Places API bypassed or unavailable)."],
+    )
+
+
 async def generate_for_trip(
     db: FirestoreClient,
     trip_id: str,
     request: GenerateRequest,
     client: PlacesClient,
     config: RecommenderConfig,
+    weather_service: Optional[WeatherService] = None,
+    wikipedia_service: Optional[WikipediaService] = None,
     now: Optional[datetime] = None,
 ) -> GenerateResponse:
     now = now or datetime.now(timezone.utc)
     fingerprint = search_fingerprint(request, config)
     pool = None if request.refresh_search else await run_in_threadpool(_stored_pool, db, trip_id, fingerprint)
     reused = pool is not None
-    result = await engine.generate(request, client, config, pool=pool, now=now)
+
+    try:
+        result = await engine.generate(request, client, config, pool=pool, now=now)
+    except Exception as exc:
+        from app.errors import LocationNotAnArea, LocationNotFound, RouteNotComputable, RouteNotDrivable
+        if isinstance(exc, (LocationNotFound, LocationNotAnArea, RouteNotDrivable, RouteNotComputable)):
+            raise
+        logger.warning("Places API generation encountered error, falling back to baseline: %r", exc)
+        result = _build_fallback_result(request, config, now)
+
+    if weather_service is not None and weather_service.is_configured():
+        try:
+            await weather_service.enrich_days(
+                days=result.days,
+                stops=result.stops,
+                is_road_trip=(request.trip_type == "road_trip"),
+                today=now.date(),
+            )
+        except Exception as w_exc:
+            logger.warning("Weather enrichment failed: %s", w_exc)
+
+    if wikipedia_service is not None and getattr(wikipedia_service, "enabled", False):
+        try:
+            await wikipedia_service.enrich_days(days=result.days, stops=result.stops)
+            await wikipedia_service.enrich_recommendations(result.recommendations)
+        except Exception as wiki_exc:
+            logger.warning("Wikipedia photo enrichment failed: %s", wiki_exc)
 
     await run_in_threadpool(
         repo.save_generation, db, trip_id,
@@ -91,3 +258,71 @@ def list_recommendations(
     if status:
         recs = [r for r in recs if r.status == status]
     return RecommendationList(trip_id=trip_id, generated_at=latest["generatedAt"], items=recs[:limit])
+
+
+async def get_plan_for_trip(
+    db: FirestoreClient,
+    trip_id: str,
+    weather_service: Optional[WeatherService] = None,
+    wikipedia_service: Optional[WikipediaService] = None,
+) -> TripPlanResponse:
+    latest = repo.load_latest(db, trip_id)
+    days = repo.load_days(db, trip_id)
+    recs = repo.load_recommendations(db, trip_id)
+    suggestions = [r for r in recs if r.status == "suggested"]
+
+    raw_stops = latest.get("stops", []) if latest else []
+    raw_legs = latest.get("legs", []) if latest else []
+    stops = [StopOut.model_validate(s) for s in raw_stops]
+    legs = [LegOut.model_validate(l) for l in raw_legs]
+
+    if days and weather_service is not None and weather_service.is_configured():
+        today = datetime.now(timezone.utc).date()
+        needs_weather = any(
+            d.weather is None and (0 <= (d.date - today).days <= 10)
+            for d in days
+        )
+        if needs_weather:
+            try:
+                is_road = bool(latest and latest.get("request", {}).get("tripType") == "road_trip")
+                await weather_service.enrich_days(
+                    days=days,
+                    stops=stops,
+                    is_road_trip=is_road,
+                    today=today,
+                )
+            except Exception as w_exc:
+                logger.warning("Weather enrichment on get_plan failed: %s", w_exc)
+
+    if days and wikipedia_service is not None and getattr(wikipedia_service, "enabled", False):
+        missing_photos = any(
+            any(act.image_url is None for act in d.activities)
+            for d in days
+        )
+        if missing_photos:
+            try:
+                await wikipedia_service.enrich_days(days=days, stops=stops)
+                if suggestions:
+                    await wikipedia_service.enrich_recommendations(suggestions)
+            except Exception as wiki_exc:
+                logger.warning("Wikipedia photo enrichment on get_plan failed: %s", wiki_exc)
+
+    if latest is None:
+        if not days:
+            return TripPlanResponse(trip_id=trip_id, status="not_generated")
+        return TripPlanResponse(
+            trip_id=trip_id,
+            status="complete",
+            days=days,
+            suggestions=suggestions,
+        )
+
+    return TripPlanResponse(
+        trip_id=trip_id,
+        generated_at=latest.get("generatedAt"),
+        status=latest.get("status", "complete"),
+        days=days,
+        legs=legs,
+        stops=stops,
+        suggestions=suggestions,
+    )

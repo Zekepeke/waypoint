@@ -46,3 +46,4 @@ class Recommendation(CamelModel):
     scheduled_date: Optional[date] = None
     seen: bool = False
     fetched_at: datetime
+    image_url: Optional[str] = None

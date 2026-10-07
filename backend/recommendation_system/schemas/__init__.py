@@ -12,23 +12,29 @@ from recommendation_system.schemas.common import (
 )
 from recommendation_system.schemas.itinerary import (
     Activity,
+    ActivityWeather,
     Day,
+    DayWeather,
     LegOut,
     LocationOptionOut,
     LocationOptions,
     SectionOut,
     StopOut,
+    TransitWeather,
+    WaypointWeather,
 )
 from recommendation_system.schemas.recommendation import Recommendation
 from recommendation_system.schemas.request import GenerateRequest, StopInput, TripPreferences
-from recommendation_system.schemas.responses import Counts, GenerateResponse, RecommendationList
+from recommendation_system.schemas.responses import Counts, GenerateResponse, RecommendationList, TripPlanResponse
 
 __all__ = [
     "Activity",
+    "ActivityWeather",
     "CamelModel",
     "Counts",
     "Day",
     "DayKind",
+    "DayWeather",
     "GenerateRequest",
     "GenerateResponse",
     "LatLngOut",
@@ -43,7 +49,10 @@ __all__ = [
     "SectionOut",
     "StopInput",
     "StopOut",
+    "TransitWeather",
     "TripId",
+    "TripPlanResponse",
     "TripPreferences",
     "TripType",
+    "WaypointWeather",
 ]

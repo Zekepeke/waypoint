@@ -70,10 +70,10 @@ async function currentToken(): Promise<string | null> {
   }
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function request<T>(path: string, init: RequestInit = {}, explicitToken?: string): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body) headers.set("Content-Type", "application/json");
-  const token = await currentToken();
+  const token = explicitToken ?? (await currentToken());
   if (token) headers.set("Authorization", `Bearer ${token}`);
 
   const res = await fetch(`${API_BASE_URL}${path}`, { ...init, headers });
@@ -124,9 +124,15 @@ export type TripType = "destination" | "road_trip";
 export type Pace = "relaxed" | "moderate" | "packed";
 export type Visibility = "private" | "link" | "public";
 
+export interface StopInput {
+  placeId: string;
+  name: string;
+}
+
 export interface TripPreferencesPayload {
   budget?: number;
   pace?: Pace;
+  styles?: string[];
   tripStyles?: string[];
   maxOffPathMiles?: number;
   preferredAirline?: string | null;
@@ -134,9 +140,65 @@ export interface TripPreferencesPayload {
   suggestHotels?: boolean;
   suggestTransport?: boolean;
   maxDriveHoursPerDay?: number;
+  dailyDrivingDistance?: number;
   stopFrequency?: "few" | "some" | "many";
   detourKm?: number;
+  roundTrip?: boolean;
+  isRoundTrip?: boolean;
   routeStyle?: "fastest" | "scenic";
+}
+
+export interface LocationOptionItem {
+  placeId: string;
+  name: string;
+  description: string;
+  types?: string[];
+}
+
+export interface LocationOptionsResponse {
+  items: LocationOptionItem[];
+}
+
+export async function fetchLocationAutocomplete(
+  query: string,
+  token?: string
+): Promise<LocationOptionItem[]> {
+  if (!query || query.trim().length < 2) return [];
+  try {
+    const res = await request<LocationOptionsResponse>(
+      `/locations/autocomplete?q=${encodeURIComponent(query.trim())}`,
+      { method: "GET" },
+      token
+    );
+    return res.items ?? [];
+  } catch (err) {
+    console.warn("Location autocomplete request failed:", err);
+    return [];
+  }
+}
+
+export async function fetchLocationPhoto(
+  query: string,
+  lat?: number,
+  lng?: number,
+  token?: string
+): Promise<string | null> {
+  if (!query || query.trim().length === 0) return null;
+  try {
+    let path = `/locations/photo?query=${encodeURIComponent(query.trim())}`;
+    if (lat !== undefined && lng !== undefined) {
+      path += `&lat=${lat}&lng=${lng}`;
+    }
+    const res = await request<{ imageUrl: string | null }>(
+      path,
+      { method: "GET" },
+      token
+    );
+    return res.imageUrl;
+  } catch (err) {
+    console.warn("Location photo fetch failed:", err);
+    return null;
+  }
 }
 
 export interface TripCreatePayload {
@@ -145,12 +207,26 @@ export interface TripCreatePayload {
   startDate: string;
   endDate: string;
   isRoundTrip?: boolean;
+  roundTrip?: boolean;
   visibility?: Visibility;
+  isPublic?: boolean;
+  sharedUserIds?: string[];
+  isSharedOnHomepage?: boolean;
+
+  stops?: StopInput[];
+
   primaryDestination?: string;
+  primaryDestinationPlaceId?: string;
   additionalStops?: string[];
+  additionalStopPlaceIds?: string[];
+
   startingCity?: string;
+  startingCityPlaceId?: string;
   endingCity?: string;
+  endingCityPlaceId?: string;
   stopsAlongWay?: string[];
+  stopsAlongWayPlaceIds?: string[];
+
   preferences?: TripPreferencesPayload;
 }
 
@@ -169,13 +245,23 @@ export interface TripResponse {
   startDate: string;
   endDate: string;
   isRoundTrip: boolean;
+  roundTrip?: boolean;
   visibility: Visibility;
+  isPublic?: boolean;
+  sharedUserIds?: string[];
+  isSharedOnHomepage?: boolean;
   destinationSummary: string;
+  stops?: StopInput[];
   primaryDestination?: string | null;
+  primaryDestinationPlaceId?: string | null;
   additionalStops: string[];
+  additionalStopPlaceIds?: string[];
   startingCity?: string | null;
+  startingCityPlaceId?: string | null;
   endingCity?: string | null;
+  endingCityPlaceId?: string | null;
   stopsAlongWay: string[];
+  stopsAlongWayPlaceIds?: string[];
   preferences: TripPreferencesPayload;
   tripMembers: Record<string, TripMember>;
   createdAt: string;
@@ -183,24 +269,200 @@ export interface TripResponse {
   shareLink: string | null;
   packingList: string[];
 }
-
-export function createTrip(payload: TripCreatePayload): Promise<TripResponse> {
-  return request<TripResponse>("/trips", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
+export interface PlanActivityWeather {
+  temperature?: number | null;
+  precipitationLikelihood?: number | null;
+  condition?: string | null;
+  time?: string | null;
+  temperatureUnit?: string;
 }
 
-export function listTrips(): Promise<TripResponse[]> {
-  return request<TripResponse[]>("/trips", { method: "GET" });
+export interface PlanDayWeather {
+  maxTemperature?: number | null;
+  minTemperature?: number | null;
+  precipitationLikelihood?: number | null;
+  sunrise?: string | null;
+  sunset?: string | null;
+  condition?: string | null;
+  temperatureUnit?: string;
 }
 
-export function getTrip(id: string): Promise<TripResponse> {
-  return request<TripResponse>(`/trips/${encodeURIComponent(id)}`, { method: "GET" });
+export interface PlanWaypointWeather {
+  name?: string | null;
+  location: { lat: number; lng: number };
+  temperature?: number | null;
+  precipitationLikelihood?: number | null;
+  condition?: string | null;
+  time?: string | null;
 }
 
-export function deleteTrip(id: string): Promise<void> {
-  return request<void>(`/trips/${encodeURIComponent(id)}`, { method: "DELETE" });
+export interface PlanTransitWeather {
+  summary?: string | null;
+  condition?: string | null;
+  maxTemperature?: number | null;
+  minTemperature?: number | null;
+  precipitationLikelihood?: number | null;
+  waypoints?: PlanWaypointWeather[];
+}
+
+export interface PlanActivity {
+  placeId?: string | null;
+  name: string;
+  category: string;
+  startTime: string;
+  endTime: string;
+  isMeal?: boolean;
+  travelMinutesFromPrevious?: number;
+  score?: number | null;
+  reasons?: string[];
+  location?: { lat: number; lng: number } | null;
+  weather?: PlanActivityWeather | null;
+  imageUrl?: string | null;
+}
+
+export interface PlanDay {
+  date: string;
+  dayIndex: number;
+  kind: string;
+  stopIndex?: number | null;
+  stopName: string;
+  driveMinutes?: number;
+  activities: PlanActivity[];
+  pillarPlaceId?: string | null;
+  pillarName?: string | null;
+  weather?: PlanDayWeather | null;
+  transitWeather?: PlanTransitWeather | null;
+  imageUrl?: string | null;
+}
+
+export interface PlanLeg {
+  originIndex: number;
+  destinationIndex: number;
+  distanceKm: number;
+  durationMin: number;
+}
+
+export interface PlanStop {
+  index: number;
+  query: string;
+  name: string;
+  placeId?: string | null;
+  location: { lat: number; lng: number };
+  radiusKm: number;
+  bubbles?: number;
+  days?: number;
+  imageUrl?: string | null;
+}
+
+export interface PlanSuggestion {
+  placeId: string;
+  name: string;
+  location: { lat: number; lng: number };
+  category: string;
+  score: number;
+  rating?: number | null;
+  userRatingCount?: number | null;
+  userRatingsTotal?: number | null;
+  priceLevel?: number | null;
+  types?: string[];
+  reasons?: string[];
+  imageUrl?: string | null;
+}
+
+export interface TripPlanResponse {
+  tripId: string;
+  generatedAt?: string | null;
+  status: "complete" | "writing" | "not_generated" | string;
+  days: PlanDay[];
+  legs: PlanLeg[];
+  stops: PlanStop[];
+  suggestions: PlanSuggestion[];
+  warnings?: string[];
+}
+
+export interface GenerateResponse {
+  tripId: string;
+  generatedAt: string;
+  configVersion?: string;
+  reusedSearchPool?: boolean;
+  placesRequests?: number;
+  stops: PlanStop[];
+  legs: PlanLeg[];
+  days: PlanDay[];
+  suggestions: PlanSuggestion[];
+  warnings?: string[];
+}
+
+export function createTrip(payload: TripCreatePayload, token?: string): Promise<TripResponse> {
+  return request<TripResponse>(
+    "/trips",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    token,
+  );
+}
+
+export function listTrips(token?: string): Promise<TripResponse[]> {
+  return request<TripResponse[]>("/trips", { method: "GET" }, token);
+}
+
+export function getTrip(id: string, token?: string): Promise<TripResponse> {
+  return request<TripResponse>(`/trips/${encodeURIComponent(id)}`, { method: "GET" }, token);
+}
+
+export function deleteTrip(id: string, token?: string): Promise<void> {
+  return request<void>(`/trips/${encodeURIComponent(id)}`, { method: "DELETE" }, token);
+}
+
+export function generateTripPlan(
+  tripId: string,
+  payload?: Record<string, unknown>,
+  token?: string
+): Promise<GenerateResponse> {
+  return request<GenerateResponse>(
+    `/trips/${encodeURIComponent(tripId)}/generate`,
+    {
+      method: "POST",
+      body: payload ? JSON.stringify(payload) : undefined,
+    },
+    token,
+  );
+}
+
+export function getTripPlan(tripId: string, token?: string): Promise<TripPlanResponse> {
+  return request<TripPlanResponse>(
+    `/trips/${encodeURIComponent(tripId)}/plan`,
+    { method: "GET" },
+    token,
+  );
+}
+
+export interface TripRouteStop {
+  name: string;
+  placeId?: string | null;
+  latitude: number;
+  longitude: number;
+}
+
+export interface TripRouteResult {
+  tripId: string;
+  distanceMeters: number;
+  durationSeconds: number;
+  durationText: string;
+  distanceText: string;
+  overviewPolyline?: string | null;
+  points: { lat: number; lng: number }[];
+  stops: TripRouteStop[];
+}
+
+export function getTripRoute(tripId: string, token?: string): Promise<TripRouteResult> {
+  return request<TripRouteResult>(
+    `/trips/${encodeURIComponent(tripId)}/route`,
+    { method: "GET" },
+    token,
+  );
 }
 
 

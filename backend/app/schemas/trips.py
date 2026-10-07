@@ -20,6 +20,7 @@ class _CamelModel(BaseModel):
 class TripPreferencesInput(_CamelModel):
     budget: Optional[float] = Field(default=None, ge=0)
     pace: Pace = "moderate"
+    styles: list[str] = Field(default_factory=list)
     trip_styles: list[str] = Field(default_factory=list)
     max_off_path_miles: Optional[float] = Field(default=None, gt=0, le=50)
     preferred_airline: Optional[str] = None
@@ -31,10 +32,19 @@ class TripPreferencesInput(_CamelModel):
     detour_km: Optional[float] = Field(default=None, gt=0, le=50)
     route_style: RouteStyle = "fastest"
 
+    @model_validator(mode="after")
+    def _sync_styles(self) -> "TripPreferencesInput":
+        if self.styles and not self.trip_styles:
+            self.trip_styles = self.styles
+        elif self.trip_styles and not self.styles:
+            self.styles = self.trip_styles
+        return self
+
 
 class TripPreferencesOut(_CamelModel):
     budget: Optional[float] = None
     pace: Pace = "moderate"
+    styles: list[str] = Field(default_factory=list)
     trip_styles: list[str] = Field(default_factory=list)
     max_off_path_miles: Optional[float] = None
     preferred_airline: Optional[str] = None
@@ -48,22 +58,44 @@ class TripPreferencesOut(_CamelModel):
 
 
 
+class PlaceItem(_CamelModel):
+    place_id: str
+    name: str
+    description: Optional[str] = None
+    types: list[str] = Field(default_factory=list)
+
+
 class TripCreate(_CamelModel):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
     trip_type: TripType
     start_date: date
     end_date: date
     is_round_trip: bool = False
+    round_trip: Optional[bool] = None
     visibility: Visibility = "private"
+    is_public: bool = False
+    shared_user_ids: list[str] = Field(default_factory=list)
+    is_shared_on_homepage: bool = False
+
+    # Stops array (matches recommendation system StopInput)
+    stops: list[PlaceItem] = Field(default_factory=list)
 
     # Destination Trip inputs
     primary_destination: Optional[str] = None
+    primary_destination_place_id: Optional[str] = None
     additional_stops: list[str] = Field(default_factory=list)
+    additional_stop_place_ids: list[str] = Field(default_factory=list)
 
     # Road Trip inputs
     starting_city: Optional[str] = None
+    starting_city_place_id: Optional[str] = None
     ending_city: Optional[str] = None
+    ending_city_place_id: Optional[str] = None
     stops_along_way: list[str] = Field(default_factory=list)
+    stops_along_way_place_ids: list[str] = Field(default_factory=list)
+
+    # Verified structured stops
+    verified_stops: list[PlaceItem] = Field(default_factory=list)
 
     preferences: TripPreferencesInput = Field(default_factory=TripPreferencesInput)
 
@@ -75,14 +107,45 @@ class TripCreate(_CamelModel):
             raise ValueError("endDate must be on or after startDate")
         if self.preferences.budget is None or self.preferences.budget <= 0:
             raise ValueError("Budget is required and must be greater than 0")
+
+        if self.round_trip is not None:
+            self.is_round_trip = self.round_trip
+        else:
+            self.round_trip = self.is_round_trip
+
+        if self.is_public:
+            self.visibility = "public"
+        elif self.visibility == "public":
+            self.is_public = True
+
         if self.trip_type == "destination":
             if not self.primary_destination:
                 raise ValueError("primaryDestination is required for a destination trip")
+            if not self.stops and self.primary_destination:
+                pid = self.primary_destination_place_id or "dest_place_id"
+                self.stops = [PlaceItem(place_id=pid, name=self.primary_destination)]
         elif self.trip_type == "road_trip":
             if self.is_round_trip and not self.ending_city and self.starting_city:
                 self.ending_city = self.starting_city
+                if not self.ending_city_place_id and self.starting_city_place_id:
+                    self.ending_city_place_id = self.starting_city_place_id
             if not self.starting_city or not self.ending_city:
                 raise ValueError("startingCity and endingCity are required for a road trip")
+            if not self.stops and self.starting_city and self.ending_city:
+                stops_list = [
+                    PlaceItem(place_id=self.starting_city_place_id or "start_city_id", name=self.starting_city)
+                ]
+                for idx, w_name in enumerate(self.stops_along_way):
+                    pid = (
+                        self.stops_along_way_place_ids[idx]
+                        if idx < len(self.stops_along_way_place_ids)
+                        else f"waypoint_{idx + 1}"
+                    )
+                    stops_list.append(PlaceItem(place_id=pid, name=w_name))
+                stops_list.append(
+                    PlaceItem(place_id=self.ending_city_place_id or "end_city_id", name=self.ending_city)
+                )
+                self.stops = stops_list
         return self
 
 
@@ -101,15 +164,27 @@ class TripOut(_CamelModel):
     start_date: date
     end_date: date
     is_round_trip: bool
+    round_trip: bool = False
     visibility: Visibility
+    is_public: bool = False
+    shared_user_ids: list[str] = Field(default_factory=list)
+    is_shared_on_homepage: bool = False
     destination_summary: str
 
+    stops: list[PlaceItem] = Field(default_factory=list)
     primary_destination: Optional[str] = None
+    primary_destination_place_id: Optional[str] = None
     additional_stops: list[str] = Field(default_factory=list)
+    additional_stop_place_ids: list[str] = Field(default_factory=list)
 
     starting_city: Optional[str] = None
+    starting_city_place_id: Optional[str] = None
     ending_city: Optional[str] = None
+    ending_city_place_id: Optional[str] = None
     stops_along_way: list[str] = Field(default_factory=list)
+    stops_along_way_place_ids: list[str] = Field(default_factory=list)
+
+    verified_stops: list[PlaceItem] = Field(default_factory=list)
 
     preferences: TripPreferencesOut
     trip_members: dict[str, TripMember] = Field(default_factory=dict)

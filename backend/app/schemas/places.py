@@ -83,3 +83,16 @@ class RouteResult(_CamelModel):
     distance_text: str
     overview_polyline: Optional[str] = None
     points: list[dict[str, float]] = []
+
+
+class TripRouteStop(_CamelModel):
+    name: str
+    place_id: Optional[str] = None
+    latitude: float
+    longitude: float
+
+
+class TripRouteResult(RouteResult):
+    trip_id: str
+    stops: list[TripRouteStop] = []
+

@@ -10,6 +10,42 @@ from pydantic import Field
 from recommendation_system.schemas.common import CamelModel, DayKind, LatLngOut
 
 
+class ActivityWeather(CamelModel):
+    temperature: Optional[float] = None
+    precipitation_likelihood: Optional[float] = None
+    condition: Optional[str] = None
+    time: Optional[str] = None
+    temperature_unit: str = "FAHRENHEIT"
+
+
+class DayWeather(CamelModel):
+    max_temperature: Optional[float] = None
+    min_temperature: Optional[float] = None
+    precipitation_likelihood: Optional[float] = None
+    sunrise: Optional[str] = None
+    sunset: Optional[str] = None
+    condition: Optional[str] = None
+    temperature_unit: str = "FAHRENHEIT"
+
+
+class WaypointWeather(CamelModel):
+    name: Optional[str] = None
+    location: LatLngOut
+    temperature: Optional[float] = None
+    precipitation_likelihood: Optional[float] = None
+    condition: Optional[str] = None
+    time: Optional[str] = None
+
+
+class TransitWeather(CamelModel):
+    summary: Optional[str] = None
+    condition: Optional[str] = None
+    max_temperature: Optional[float] = None
+    min_temperature: Optional[float] = None
+    precipitation_likelihood: Optional[float] = None
+    waypoints: list[WaypointWeather] = Field(default_factory=list)
+
+
 class Activity(CamelModel):
     place_id: Optional[str] = None  # None for a placeholder (e.g. "Lunch on the road")
     name: str
@@ -21,6 +57,8 @@ class Activity(CamelModel):
     score: Optional[float] = None
     reasons: list[str] = Field(default_factory=list)
     location: Optional[LatLngOut] = None
+    weather: Optional[ActivityWeather] = None
+    image_url: Optional[str] = None
 
 
 class SectionOut(CamelModel):
@@ -47,6 +85,9 @@ class Day(CamelModel):
     route_from_km: Optional[float] = None
     route_to_km: Optional[float] = None
     overnight: Optional[str] = None  # the town the day ends in, when it ends out on the road
+    weather: Optional[DayWeather] = None
+    transit_weather: Optional[TransitWeather] = None
+    image_url: Optional[str] = None
 
 
 class StopOut(CamelModel):
@@ -59,6 +100,7 @@ class StopOut(CamelModel):
     bubbles: int = 0  # how many search bubbles covered it
     days: int = 0
     attractiveness: float = 0.0
+    image_url: Optional[str] = None
 
 
 class LegOut(CamelModel):

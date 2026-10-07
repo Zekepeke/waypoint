@@ -37,7 +37,11 @@ def create_trip(
         "startDate": payload.start_date.isoformat(),
         "endDate": payload.end_date.isoformat(),
         "isRoundTrip": payload.is_round_trip,
+        "roundTrip": payload.round_trip if payload.round_trip is not None else payload.is_round_trip,
         "visibility": payload.visibility,
+        "isPublic": payload.is_public,
+        "sharedUserIds": payload.shared_user_ids,
+        "isSharedOnHomepage": payload.is_shared_on_homepage,
         "tripMembers": {
             caller.uid: {
                 "role": "owner",
@@ -45,14 +49,32 @@ def create_trip(
                 "sharingLocation": False,
                 "lastLatitude": None,
                 "lastLongitude": None,
-            }
+            },
+            **{
+                uid: {
+                    "role": "viewer",
+                    "joinedAt": now,
+                    "sharingLocation": False,
+                    "lastLatitude": None,
+                    "lastLongitude": None,
+                }
+                for uid in payload.shared_user_ids
+                if uid != caller.uid
+            },
         },
         "destinationSummary": destination_summary,
+        "stops": [s.model_dump(by_alias=True) for s in payload.stops],
         "primaryDestination": payload.primary_destination,
+        "primaryDestinationPlaceId": payload.primary_destination_place_id,
         "additionalStops": payload.additional_stops,
+        "additionalStopPlaceIds": payload.additional_stop_place_ids,
         "startingCity": payload.starting_city,
+        "startingCityPlaceId": payload.starting_city_place_id,
         "endingCity": payload.ending_city,
+        "endingCityPlaceId": payload.ending_city_place_id,
         "stopsAlongWay": payload.stops_along_way,
+        "stopsAlongWayPlaceIds": payload.stops_along_way_place_ids,
+        "verifiedStops": [s.model_dump(by_alias=True) for s in payload.verified_stops],
         "preferences": payload.preferences.model_dump(by_alias=True, exclude_none=True),
         "createdAt": now,
         "updatedAt": now,
@@ -74,6 +96,20 @@ def create_trip(
     batch = db.batch()
     batch.set(trip_ref, trip_data)
     batch.set(trip_ref.collection(MEMBERS).document(caller.uid), member_data)
+    for uid in payload.shared_user_ids:
+        if uid != caller.uid:
+            batch.set(
+                trip_ref.collection(MEMBERS).document(uid),
+                {
+                    "userId": uid,
+                    "username": uid,
+                    "role": "viewer",
+                    "joinedAt": now,
+                    "sharingLocation": False,
+                    "lastLatitude": None,
+                    "lastLongitude": None,
+                },
+            )
     batch.commit()
 
     return TripOut.model_validate(trip_data)

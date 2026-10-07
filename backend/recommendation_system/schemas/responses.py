@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Optional
 
 from pydantic import Field
 
@@ -34,3 +35,17 @@ class RecommendationList(CamelModel):
     trip_id: str
     generated_at: datetime
     items: list[Recommendation]
+
+
+class TripPlanResponse(CamelModel):
+    trip_id: str
+    generated_at: Optional[datetime] = None
+    status: str = "not_generated"
+    days: list[Day] = Field(default_factory=list)
+    legs: list[LegOut] = Field(default_factory=list)
+    stops: list[StopOut] = Field(default_factory=list)
+    suggestions: list[Recommendation] = Field(default_factory=list)
+
+
+TripPlanResponse.model_rebuild()
+
