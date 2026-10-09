@@ -15,6 +15,7 @@ export type PinCluster = {
   stops: ClusteredStop[];
   centroid: { lat: number; lng: number };
   radiusMiles: number;
+  radiusMeters?: number;
 };
 
 /**
@@ -121,6 +122,15 @@ export function clusterRoadTripPins(
       lng: sumLng / component.length,
     };
 
+    const maxDistMiles = Math.max(
+      ...component.map((s) => haversineMiles(centroid, s.coords))
+    );
+    // Convert to meters with a minimum buffer of 450m
+    const radiusMeters = Math.max(
+      450,
+      Math.min(3500, Math.round(maxDistMiles * 1609.34 * 1.3))
+    );
+
     const firstIdx = component[0].originalIndex;
     const lastIdx = component[component.length - 1].originalIndex;
     const clusterId =
@@ -134,6 +144,7 @@ export function clusterRoadTripPins(
       stops: component,
       centroid,
       radiusMiles,
+      radiusMeters,
     });
   }
 
@@ -141,21 +152,32 @@ export function clusterRoadTripPins(
 }
 
 /**
- * Filter valid stops and compute clusters for a road trip.
- * Returns empty array if not a road trip.
+ * Determine the density clustering radius in miles for a destination trip inside a city.
  */
-export function getRoadTripClusters(
+export function getDestinationDensityRadiusMiles(spanMiles: number): number {
+  if (spanMiles <= 0) return 0.8;
+  if (spanMiles < 3) return Math.max(0.4, spanMiles * 0.28);
+  if (spanMiles < 12) return Math.max(0.7, Math.min(1.6, spanMiles * 0.15));
+  return Math.max(1.2, Math.min(2.5, spanMiles * 0.08));
+}
+
+/**
+ * Filter valid stops and compute clusters for both destination and road trips.
+ */
+export function getTripClusters(
   locations: TripLocation[],
   tripType: string | undefined | null,
   routeDistanceText?: string | null
 ): {
   isRoadTrip: boolean;
+  isDestinationTrip: boolean;
   clusters: PinCluster[];
   combiningRadiusMiles: number;
   tripSpanMiles: number;
   combinedClustersCount: number;
 } {
-  const isRoadTrip = tripType === "road_trip" || (!tripType && locations.length > 2);
+  const isDestinationTrip = tripType === "destination";
+  const isRoadTrip = !isDestinationTrip && (tripType === "road_trip" || (!tripType && locations.length > 2));
 
   const validStops: ClusteredStop[] = [];
   locations.forEach((loc, idx) => {
@@ -165,15 +187,17 @@ export function getRoadTripClusters(
     }
   });
 
-  if (!isRoadTrip || validStops.length < 2) {
+  if (validStops.length < 2) {
     return {
       isRoadTrip,
+      isDestinationTrip,
       clusters: validStops.map((s) => ({
         id: `pin-${s.loc.id}`,
         isCluster: false,
         stops: [s],
         centroid: s.coords,
         radiusMiles: 0,
+        radiusMeters: 0,
       })),
       combiningRadiusMiles: 0,
       tripSpanMiles: 0,
@@ -182,25 +206,45 @@ export function getRoadTripClusters(
   }
 
   // Calculate span from coordinates
-  let spanMiles = calculateTripSpanMiles(validStops.map((s) => s.coords));
+  const spanMiles = calculateTripSpanMiles(validStops.map((s) => s.coords));
 
-  // If route distance text is provided (e.g. "345 mi"), factor it in
+  // Destination trip within a city/metropolitan area
+  if (isDestinationTrip) {
+    const densityRadiusMiles = getDestinationDensityRadiusMiles(spanMiles);
+    const clusters = clusterRoadTripPins(validStops, densityRadiusMiles);
+    const combinedClustersCount = clusters.filter((c) => c.isCluster).length;
+
+    return {
+      isRoadTrip: false,
+      isDestinationTrip: true,
+      clusters,
+      combiningRadiusMiles: densityRadiusMiles,
+      tripSpanMiles: spanMiles,
+      combinedClustersCount,
+    };
+  }
+
+  // Road trip across regions/states
+  let roadTripSpan = spanMiles;
   if (routeDistanceText) {
     const parsed = parseFloat(routeDistanceText.replace(/,/g, ""));
     if (!isNaN(parsed) && parsed > 0) {
-      spanMiles = Math.max(spanMiles, parsed * 0.7);
+      roadTripSpan = Math.max(roadTripSpan, parsed * 0.7);
     }
   }
 
-  const combiningRadiusMiles = getCombiningRadiusMiles(spanMiles);
+  const combiningRadiusMiles = getCombiningRadiusMiles(roadTripSpan);
   const clusters = clusterRoadTripPins(validStops, combiningRadiusMiles);
   const combinedClustersCount = clusters.filter((c) => c.isCluster).length;
 
   return {
     isRoadTrip: true,
+    isDestinationTrip: false,
     clusters,
     combiningRadiusMiles,
-    tripSpanMiles: spanMiles,
+    tripSpanMiles: roadTripSpan,
     combinedClustersCount,
   };
 }
+
+export const getRoadTripClusters = getTripClusters;

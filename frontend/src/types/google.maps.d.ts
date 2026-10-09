@@ -36,6 +36,7 @@ declare namespace google {
       mapTypeControl?: boolean;
       streetViewControl?: boolean;
       fullscreenControl?: boolean;
+      gestureHandling?: string;
       styles?: MapTypeStyle[];
     }
 
@@ -229,6 +230,30 @@ declare namespace google {
       map?: Map;
       zIndex?: number;
       geodesic?: boolean;
+    }
+
+    export class Circle {
+      constructor(opts?: CircleOptions);
+      setMap(map: Map | null): void;
+      setCenter(center: LatLng | LatLngLiteral): void;
+      setRadius(radius: number): void;
+      setOptions(options: CircleOptions): void;
+      getCenter(): LatLng | undefined;
+      getRadius(): number;
+      addListener(eventName: string, handler: (...args: unknown[]) => void): MapsEventListener;
+    }
+
+    export interface CircleOptions {
+      center?: LatLng | LatLngLiteral;
+      radius?: number;
+      fillColor?: string;
+      fillOpacity?: number;
+      strokeColor?: string;
+      strokeOpacity?: number;
+      strokeWeight?: number;
+      map?: Map;
+      zIndex?: number;
+      clickable?: boolean;
     }
 
     export class InfoWindow {

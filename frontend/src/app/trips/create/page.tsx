@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState, type FormEvent } from "react";
 
-import { ApiError, createTrip, generateTripPlan, type TripCreatePayload } from "@/lib/api";
+import { ApiError, createTrip, type TripCreatePayload } from "@/lib/api";
 import { auth } from "@/lib/firebase";
 import {
   LocationPicker,
@@ -154,25 +154,6 @@ const POPULAR_DESTINATIONS: Record<string, VerifiedPlace> = {
   },
 };
 
-const DEFAULT_DEPARTURE_LOCATION: VerifiedPlace = {
-  placeId: "ChIJOwg_06VPwokRYv534QaPC8g",
-  name: "New York",
-  description: "New York, NY, USA",
-};
-
-const DEFAULT_ROAD_TRIP_STOPS = {
-  start: {
-    placeId: "ChIJIQBpAG2ahYAR_6128GcTUEo",
-    name: "San Francisco",
-    description: "San Francisco, CA, USA",
-  },
-  end: {
-    placeId: "ChIJE9on3F3HwoAR9AhGJW_fL-I",
-    name: "Los Angeles",
-    description: "Los Angeles, CA, USA",
-  },
-};
-
 function computeDefaultDates(
   durationParam?: string | null,
   startDateParam?: string | null,
@@ -263,35 +244,29 @@ function CreateTripForm() {
     computeDefaultTripName(paramName, paramDestination, paramRegion, isRoad)
   );
 
-  // Destination Trip fields (Verified Google Places)
+  // Destination Trip fields (Verified Google Places) - default to null (empty) unless an explicit query is provided
   const [primaryDestination, setPrimaryDestination] = useState<VerifiedPlace | null>(() => {
     if (isRoad) return null;
-    const key = (paramDestination || paramRegion || "").toLowerCase().replace(/[^a-z0-9]/g, "-");
+    const destQuery = (paramDestination || paramRegion || "").trim();
+    if (!destQuery || destQuery.toLowerCase() === "all" || destQuery.toLowerCase() === "everywhere") {
+      return null;
+    }
+    const key = destQuery.toLowerCase().replace(/[^a-z0-9]/g, "-");
     for (const [k, place] of Object.entries(POPULAR_DESTINATIONS)) {
       if (key.includes(k) || k.includes(key)) return place;
     }
-    if (paramDestination && paramDestination !== "all" && paramDestination !== "Everywhere") {
-      return {
-        placeId: searchParams.get("placeId") || `custom_${paramDestination}`,
-        name: paramDestination,
-        description: paramDestination,
-      };
-    }
-    return null;
+    return {
+      placeId: searchParams.get("placeId") || `custom_${destQuery}`,
+      name: destQuery,
+      description: destQuery,
+    };
   });
   const [additionalStops, setAdditionalStops] = useState<VerifiedPlace[]>([]);
   const [preferredAirline, setPreferredAirline] = useState<string>("");
 
-  // Road Trip fields (Verified Google Places)
-  const [startingCity, setStartingCity] = useState<VerifiedPlace | null>(() => {
-    if (isRoad) return DEFAULT_ROAD_TRIP_STOPS.start;
-    if (paramDestination || paramRegion) return DEFAULT_DEPARTURE_LOCATION;
-    return null;
-  });
-  const [endingCity, setEndingCity] = useState<VerifiedPlace | null>(() => {
-    if (isRoad) return DEFAULT_ROAD_TRIP_STOPS.end;
-    return null;
-  });
+  // Road Trip fields (Verified Google Places) - default to null (empty)
+  const [startingCity, setStartingCity] = useState<VerifiedPlace | null>(null);
+  const [endingCity, setEndingCity] = useState<VerifiedPlace | null>(null);
   const [stopsAlongWay, setStopsAlongWay] = useState<VerifiedPlace[]>([]);
   const [detourKm, setDetourKm] = useState<string>("15");
   const [dailyDrivingDistance, setDailyDrivingDistance] = useState<string>("300");
@@ -302,11 +277,6 @@ function CreateTripForm() {
   const [tripStyle, setTripStyle] = useState<string>(() => computeDefaultStyle(paramStyle));
   const [budget, setBudget] = useState<string>(paramBudget || "");
   const [pacing, setPacing] = useState<Pacing>("moderate");
-
-  // Sharing & Visibility
-  const [isPublic, setIsPublic] = useState<boolean>(false);
-  const [isSharedOnHomepage, setIsSharedOnHomepage] = useState<boolean>(false);
-  const [sharedUserIdsText, setSharedUserIdsText] = useState<string>("");
 
   // Step 2: Accommodation
   const [selectedAccommodations, setSelectedAccommodations] = useState<string[]>([]);
@@ -493,11 +463,6 @@ function CreateTripForm() {
         ? Math.min(50, Math.max(1, parseFloat(detourKm)))
         : 15;
 
-      const parsedSharedUserIds = sharedUserIdsText
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
-
       const payload: TripCreatePayload = {
         name: tripName.trim(),
         tripType,
@@ -505,10 +470,10 @@ function CreateTripForm() {
         endDate: returnDate,
         roundTrip: isRoundTrip,
         isRoundTrip,
-        isPublic,
-        visibility: isPublic ? "public" : "private",
-        isSharedOnHomepage,
-        sharedUserIds: parsedSharedUserIds,
+        isPublic: false,
+        visibility: "private",
+        isSharedOnHomepage: false,
+        sharedUserIds: [],
         stops: recommenderStops,
         primaryDestination:
           tripType === "destination"
@@ -565,28 +530,6 @@ function CreateTripForm() {
       const created = await createTrip(payload, token);
       const tripId = created.id;
 
-      // Approach A: Generate recommendations on-demand and store to database
-      try {
-        await generateTripPlan(tripId, undefined, token);
-      } catch (genErr: unknown) {
-        console.error("Trip plan generation error:", genErr);
-        const errMsg =
-          genErr instanceof Error
-            ? genErr.message
-            : typeof genErr === "object" && genErr !== null && "message" in genErr
-            ? String((genErr as { message: unknown }).message)
-            : "No drivable route found between these stops. Driving between these locations is not possible.";
-        setFieldErrors({
-          general: errMsg,
-          endingCity: errMsg,
-          startingCity: errMsg,
-        });
-        setIsSubmitting(false);
-        setCurrentStep(1);
-        window.scrollTo({ top: 0, behavior: "smooth" });
-        return;
-      }
-
       // Save draft trip to localStorage for client-side persistence
       const destinationSummary =
         tripType === "destination"
@@ -603,9 +546,9 @@ function CreateTripForm() {
         destination: destinationSummary,
         roundTrip: tripType === "road_trip" ? isRoundTrip : false,
         isRoundTrip: tripType === "road_trip" ? isRoundTrip : false,
-        isPublic,
-        isSharedOnHomepage,
-        sharedUserIds: parsedSharedUserIds,
+        isPublic: false,
+        isSharedOnHomepage: false,
+        sharedUserIds: [],
         stops: recommenderStops,
         primaryDestination: tripType === "destination" ? primaryDestination?.name : undefined,
         primaryDestinationPlaceId: tripType === "destination" ? primaryDestination?.placeId : undefined,
@@ -647,9 +590,8 @@ function CreateTripForm() {
       }
 
       setSubmitSuccess(true);
-      setTimeout(() => {
-        router.push(`/trip-planning?id=${tripId}`);
-      }, 700);
+      // Navigate to dedicated loading screen page with progress bar to generate recommendations
+      router.push(`/trips/loading?id=${encodeURIComponent(tripId)}`);
     } catch (err: unknown) {
       setIsSubmitting(false);
       let errorMsg = "Failed to create trip. Please check your fields and try again.";
@@ -1517,9 +1459,6 @@ function CreateTripForm() {
                               <span className="text-xs text-stone-500 block">
                                 {primaryDestination.description}
                               </span>
-                              <span className="text-[10px] text-stone-400 font-mono mt-0.5 inline-block">
-                                Place ID: {primaryDestination.placeId}
-                              </span>
                             </div>
                           ) : (
                             "—"
@@ -1565,9 +1504,6 @@ function CreateTripForm() {
                               <span className="text-xs text-stone-500 block">
                                 {startingCity.description}
                               </span>
-                              <span className="text-[10px] text-stone-400 font-mono mt-0.5 inline-block">
-                                Place ID: {startingCity.placeId}
-                              </span>
                             </div>
                           ) : (
                             "—"
@@ -1594,9 +1530,6 @@ function CreateTripForm() {
                               <span className="font-semibold">{endingCity.name}</span>
                               <span className="text-xs text-stone-500 block">
                                 {endingCity.description}
-                              </span>
-                              <span className="text-[10px] text-stone-400 font-mono mt-0.5 inline-block">
-                                Place ID: {endingCity.placeId}
                               </span>
                             </div>
                           ) : (
@@ -1681,84 +1614,6 @@ function CreateTripForm() {
                       {selectedActivities.length > 0 ? selectedActivities.join(", ") : "—"}
                     </span>
                   </div>
-                </div>
-              </div>
-
-              {/* Sharing & Privacy Settings */}
-              <div className="mt-6 rounded-xl border border-stone-200 bg-stone-50/60 p-4 space-y-4">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-stone-500">
-                  Sharing & Collaboration Settings
-                </h4>
-
-                {/* Public Trip Toggle */}
-                <div className="flex items-center justify-between">
-                  <div>
-                    <div className="text-xs sm:text-sm font-semibold text-stone-800">
-                      Public Trip
-                    </div>
-                    <div className="text-[11px] text-stone-500 mt-0.5">
-                      Allow anyone with the link to view your itinerary.
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={isPublic}
-                    onClick={() => setIsPublic(!isPublic)}
-                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                      isPublic ? "bg-[#C6923B]" : "bg-stone-300"
-                    }`}
-                  >
-                    <span
-                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs ring-0 transition duration-200 ease-in-out ${
-                        isPublic ? "translate-x-5" : "translate-x-0"
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                {/* Homepage Share Toggle */}
-                <div className="flex items-center justify-between pt-3 border-t border-stone-200/70">
-                  <div>
-                    <div className="text-xs sm:text-sm font-semibold text-stone-800">
-                      Feature on Homepage
-                    </div>
-                    <div className="text-[11px] text-stone-500 mt-0.5">
-                      Permit this trip to be featured in future community showcases on the homepage.
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={isSharedOnHomepage}
-                    onClick={() => setIsSharedOnHomepage(!isSharedOnHomepage)}
-                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                      isSharedOnHomepage ? "bg-[#C6923B]" : "bg-stone-300"
-                    }`}
-                  >
-                    <span
-                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs ring-0 transition duration-200 ease-in-out ${
-                        isSharedOnHomepage ? "translate-x-5" : "translate-x-0"
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                {/* Collaborator User IDs */}
-                <div className="pt-3 border-t border-stone-200/70">
-                  <label className="block text-xs font-semibold text-stone-800 mb-1">
-                    Collaborator User IDs (Optional)
-                  </label>
-                  <p className="text-[11px] text-stone-500 mb-2">
-                    Add other users to this trip by their user ID (comma-separated).
-                  </p>
-                  <input
-                    type="text"
-                    value={sharedUserIdsText}
-                    onChange={(e) => setSharedUserIdsText(e.target.value)}
-                    placeholder="e.g. user_123, user_456"
-                    className="w-full rounded-lg border border-stone-300 bg-white px-3.5 py-2 text-xs text-stone-900 placeholder:text-stone-400 focus:border-[#C6923B] focus:outline-none focus:ring-1 focus:ring-[#C6923B]"
-                  />
                 </div>
               </div>
 

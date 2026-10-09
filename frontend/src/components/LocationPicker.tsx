@@ -190,12 +190,6 @@ export function LocationPicker({
               <p className="text-xs text-stone-600 truncate mt-0.5">
                 {value.description}
               </p>
-              <p className="text-[10px] text-stone-500 font-mono mt-1 flex items-center gap-1">
-                <span>Place ID:</span>
-                <span className="bg-stone-200/70 px-1 py-0.2 rounded text-stone-700 select-all" title={value.placeId}>
-                  {value.placeId}
-                </span>
-              </p>
             </div>
           </div>
 
@@ -330,14 +324,9 @@ export function LocationPicker({
                         </svg>
                       </div>
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <p className="text-sm font-semibold text-stone-900 truncate">
-                            {item.name}
-                          </p>
-                          <span className="text-[10px] text-stone-400 font-mono shrink-0">
-                            ID: {item.placeId.slice(0, 10)}…
-                          </span>
-                        </div>
+                        <p className="text-sm font-semibold text-stone-900 truncate">
+                          {item.name}
+                        </p>
                         <p className="text-xs text-stone-500 truncate mt-0.5">
                           {item.description}
                         </p>
@@ -442,9 +431,6 @@ export function LocationMultiPicker({
             >
               <span className="truncate max-w-[200px]" title={place.description}>
                 📍 {place.name}
-              </span>
-              <span className="text-[10px] text-[#A27228]/70 font-mono">
-                ID: {place.placeId.slice(0, 6)}…
               </span>
               <button
                 type="button"

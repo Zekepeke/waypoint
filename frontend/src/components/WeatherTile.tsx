@@ -191,13 +191,13 @@ export function WeatherConditionIcon({
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-function formatTemp(degrees?: number | null, unit: "F" | "C" = "F"): string {
+export function formatTemp(degrees?: number | null, unit: "F" | "C" = "F"): string {
   if (degrees == null || isNaN(degrees)) return "--°";
   const val = unit === "C" ? Math.round(((degrees - 32) * 5) / 9) : Math.round(degrees);
   return `${val}°${unit}`;
 }
 
-function formatPrecip(precip?: number | null): string {
+export function formatPrecip(precip?: number | null): string {
   if (precip == null || isNaN(precip)) return "0%";
   return `${Math.round(precip)}%`;
 }
