@@ -395,12 +395,15 @@ function CalendarPageContent() {
   const [loading, setLoading] = useState<boolean>(Boolean(tripId));
   const [error, setError] = useState<string | null>(null);
 
-  // View state
-  const [viewMode, setViewMode] = useState<"day" | "full">("day");
+  // View state: 'day' (detailed daily timeline), 'full' (all days multi-column overview), 'month' (classic monthly calendar grid)
+  const [viewMode, setViewMode] = useState<"day" | "full" | "month">("day");
   const [selectedDayNumber, setSelectedDayNumber] = useState<number>(1);
   const [selectedItem, setSelectedItem] = useState<
     CalendarActivityItem | CalendarMealItem | null
   >(null);
+
+  // Month grid view state: year and month index (0-11)
+  const [gridMonthDate, setGridMonthDate] = useState<Date>(() => new Date());
 
   const [calendarDays, setCalendarDays] = useState<CalendarDayData[]>([]);
 
@@ -478,10 +481,23 @@ function CalendarPageContent() {
           console.warn("Could not load plan:", planErr);
         }
 
-        if (!isMounted) return;
         if (plan?.days && plan.days.length > 0) {
           const structured = buildCalendarDaysFromPlan(plan.days);
           setCalendarDays(structured);
+          // Sync gridMonthDate to the trip's starting month if valid
+          if (structured[0]?.dateStr) {
+            const dateParts = structured[0].dateStr.split("-");
+            if (dateParts.length === 3) {
+              const parsedFirstDay = new Date(
+                parseInt(dateParts[0], 10),
+                parseInt(dateParts[1], 10) - 1,
+                1
+              );
+              if (!isNaN(parsedFirstDay.getTime())) {
+                setGridMonthDate(parsedFirstDay);
+              }
+            }
+          }
         } else {
           setCalendarDays([]);
         }
@@ -604,6 +620,20 @@ function CalendarPageContent() {
                 <rect x="11" y="3" width="4" height="10" rx="1" fill="none" stroke="currentColor" strokeWidth="1.5" />
               </svg>
               <span>Full Trip View</span>
+            </button>
+            <button
+              onClick={() => setViewMode("month")}
+              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-all cursor-pointer border-0 ${
+                viewMode === "month"
+                  ? "bg-panel text-ink shadow-xs font-semibold"
+                  : "bg-transparent text-muted hover:text-ink"
+              }`}
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor">
+                <rect x="2" y="2" width="12" height="12" rx="2" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                <path d="M2 6h12M6 2v12M10 2v12M2 10h12" stroke="currentColor" strokeWidth="1.2" />
+              </svg>
+              <span>Month Calendar</span>
             </button>
           </div>
 
@@ -1086,6 +1116,246 @@ function CalendarPageContent() {
             </div>
           </div>
         )}
+
+        {/* ---------------- MONTH CALENDAR GRID VIEW ---------------- */}
+        {viewMode === "month" && (() => {
+          const year = gridMonthDate.getFullYear();
+          const month = gridMonthDate.getMonth();
+          const monthTitle = gridMonthDate.toLocaleDateString("en-US", {
+            month: "long",
+            year: "numeric",
+          });
+
+          // Days in this month
+          const firstDayOfMonth = new Date(year, month, 1);
+          const startDayOfWeek = firstDayOfMonth.getDay(); // 0 is Sunday
+          const daysInCurrentMonth = new Date(year, month + 1, 0).getDate();
+
+          // Map trip days by YYYY-MM-DD
+          const tripDaysByDateStr = new Map<string, CalendarDayData>();
+          calendarDays.forEach((d) => {
+            if (d.dateStr) {
+              tripDaysByDateStr.set(d.dateStr, d);
+            }
+          });
+
+          // Build grid cells (35 or 42 cells)
+          const cells: {
+            dayNumber: number;
+            dateStr: string;
+            isCurrentMonth: boolean;
+            tripDay?: CalendarDayData;
+          }[] = [];
+
+          // Previous month padding
+          const prevMonthDays = new Date(year, month, 0).getDate();
+          for (let i = startDayOfWeek - 1; i >= 0; i--) {
+            const pDay = prevMonthDays - i;
+            const pMonth = month === 0 ? 12 : month;
+            const pYear = month === 0 ? year - 1 : year;
+            const pMonthStr = String(pMonth).padStart(2, "0");
+            const pDayStr = String(pDay).padStart(2, "0");
+            const pDateStr = `${pYear}-${pMonthStr}-${pDayStr}`;
+            cells.push({
+              dayNumber: pDay,
+              dateStr: pDateStr,
+              isCurrentMonth: false,
+              tripDay: tripDaysByDateStr.get(pDateStr),
+            });
+          }
+
+          // Current month days
+          for (let d = 1; d <= daysInCurrentMonth; d++) {
+            const mStr = String(month + 1).padStart(2, "0");
+            const dStr = String(d).padStart(2, "0");
+            const dateStr = `${year}-${mStr}-${dStr}`;
+            cells.push({
+              dayNumber: d,
+              dateStr,
+              isCurrentMonth: true,
+              tripDay: tripDaysByDateStr.get(dateStr),
+            });
+          }
+
+          // Next month padding to fill out 35 or 42 cells
+          const totalCellsNeeded = cells.length > 35 ? 42 : 35;
+          const remaining = totalCellsNeeded - cells.length;
+          for (let n = 1; n <= remaining; n++) {
+            const nMonth = month + 2 > 12 ? 1 : month + 2;
+            const nYear = month + 2 > 12 ? year + 1 : year;
+            const nMonthStr = String(nMonth).padStart(2, "0");
+            const nDayStr = String(n).padStart(2, "0");
+            const dateStr = `${nYear}-${nMonthStr}-${nDayStr}`;
+            cells.push({
+              dayNumber: n,
+              dateStr,
+              isCurrentMonth: false,
+              tripDay: tripDaysByDateStr.get(dateStr),
+            });
+          }
+
+          return (
+            <div className="flex flex-col gap-6">
+              {/* Month Navigation Banner */}
+              <div className="bg-panel rounded-xl border border-border p-4 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <span className="w-10 h-10 rounded-xl bg-amber/10 border border-amber/20 text-amber flex items-center justify-center text-lg font-bold">
+                    🗓️
+                  </span>
+                  <div>
+                    <h2 className="font-display text-lg font-bold text-ink">
+                      {monthTitle}
+                    </h2>
+                    <p className="text-xs text-muted">
+                      Select any scheduled day to open its timeline or click an activity directly.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Prev / Next Month Buttons */}
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() =>
+                      setGridMonthDate(new Date(year, month - 1, 1))
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border text-xs font-semibold bg-panel hover:bg-surface-muted transition-colors cursor-pointer text-muted hover:text-ink"
+                  >
+                    ← Prev Month
+                  </button>
+                  <button
+                    onClick={() => {
+                      if (calendarDays[0]?.dateStr) {
+                        const parts = calendarDays[0].dateStr.split("-");
+                        if (parts.length === 3) {
+                          setGridMonthDate(
+                            new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, 1)
+                          );
+                        }
+                      } else {
+                        setGridMonthDate(new Date());
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-border text-xs font-semibold bg-surface-muted hover:bg-surface-muted/80 text-muted transition-colors cursor-pointer"
+                  >
+                    Jump to Trip
+                  </button>
+                  <button
+                    onClick={() =>
+                      setGridMonthDate(new Date(year, month + 1, 1))
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border text-xs font-semibold bg-panel hover:bg-surface-muted transition-colors cursor-pointer text-muted hover:text-ink"
+                  >
+                    Next Month →
+                  </button>
+                </div>
+              </div>
+
+              {/* Month Grid Card */}
+              <div className="bg-panel rounded-xl border border-border shadow-xs overflow-hidden">
+                {/* Weekday Column Headers */}
+                <div className="grid grid-cols-7 border-b border-border bg-surface-muted/60 text-center py-2.5 text-xs font-bold text-muted uppercase tracking-wider">
+                  <div>Sun</div>
+                  <div>Mon</div>
+                  <div>Tue</div>
+                  <div>Wed</div>
+                  <div>Thu</div>
+                  <div>Fri</div>
+                  <div>Sat</div>
+                </div>
+
+                {/* Day Grid Cells */}
+                <div className="grid grid-cols-7 divide-x divide-y divide-border/60">
+                  {cells.map((cell, idx) => {
+                    const hasTrip = Boolean(cell.tripDay);
+                    const isSelected = cell.tripDay?.dayNumber === selectedDayNumber;
+
+                    return (
+                      <div
+                        key={idx}
+                        className={`min-h-[115px] sm:min-h-[135px] p-2 flex flex-col transition-colors ${
+                          !cell.isCurrentMonth
+                            ? "bg-surface-muted/20 text-muted/40"
+                            : hasTrip
+                            ? "bg-panel hover:bg-surface-muted/40"
+                            : "bg-panel text-ink"
+                        } ${isSelected ? "ring-2 ring-inset ring-amber/70" : ""}`}
+                      >
+                        {/* Day Cell Header */}
+                        <div className="flex items-center justify-between gap-1 mb-1.5">
+                          <span
+                            className={`text-xs font-bold w-6 h-6 rounded-full flex items-center justify-center ${
+                              hasTrip
+                                ? "bg-amber text-white shadow-xs"
+                                : cell.isCurrentMonth
+                                ? "text-ink font-semibold"
+                                : "text-muted/40"
+                            }`}
+                          >
+                            {cell.dayNumber}
+                          </span>
+
+                          {cell.tripDay && (
+                            <button
+                              onClick={() => {
+                                setSelectedDayNumber(cell.tripDay!.dayNumber);
+                                setViewMode("day");
+                              }}
+                              className="text-[10px] font-bold text-amber hover:underline bg-transparent border-0 cursor-pointer p-0 shrink-0 truncate max-w-[80px]"
+                              title={`Jump to Day ${cell.tripDay.dayNumber}: ${cell.tripDay.stopName}`}
+                            >
+                              Day {cell.tripDay.dayNumber} →
+                            </button>
+                          )}
+                        </div>
+
+                        {/* Activities for this day */}
+                        {cell.tripDay ? (
+                          <div className="space-y-1 flex-1 overflow-y-auto">
+                            <div className="text-[10px] font-semibold text-muted truncate">
+                              📍 {cell.tripDay.stopName}
+                            </div>
+                            {cell.tripDay.items
+                              .filter((it) => it.type !== "transit")
+                              .slice(0, 3)
+                              .map((item) => (
+                                <div
+                                  key={item.id}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSelectedItem(item);
+                                  }}
+                                  className={`px-1.5 py-0.5 rounded text-[10px] truncate cursor-pointer transition-colors ${
+                                    item.type === "meal"
+                                      ? "bg-amber/10 text-amber font-medium hover:bg-amber/20"
+                                      : "bg-surface-muted text-ink hover:bg-amber hover:text-white"
+                                  }`}
+                                  title={`${item.name} (${formatTime(item.startTime)})`}
+                                >
+                                  {item.type === "meal" ? "🍽️ " : ""}
+                                  {item.name}
+                                </div>
+                              ))}
+                            {cell.tripDay.items.filter((it) => it.type !== "transit").length > 3 && (
+                              <button
+                                onClick={() => {
+                                  setSelectedDayNumber(cell.tripDay!.dayNumber);
+                                  setViewMode("day");
+                                }}
+                                className="text-[10px] font-semibold text-muted hover:text-amber bg-transparent border-0 cursor-pointer p-0 text-left block"
+                              >
+                                +{cell.tripDay.items.filter((it) => it.type !== "transit").length - 3} more
+                              </button>
+                            )}
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
           </>
         )}
       </main>
