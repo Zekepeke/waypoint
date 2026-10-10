@@ -80,6 +80,8 @@ def to_activity(sc: ScoredCandidate, start: int, end: int, travel: int, is_meal:
         score=sc.score,
         reasons=sc.reasons,
         location=LatLngOut(lat=sc.place.location.lat, lng=sc.place.location.lng),
+        rating=sc.place.rating,
+        user_rating_count=sc.place.user_rating_count,
     )
 
 

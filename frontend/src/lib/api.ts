@@ -318,6 +318,9 @@ export interface PlanActivity {
   location?: { lat: number; lng: number } | null;
   weather?: PlanActivityWeather | null;
   imageUrl?: string | null;
+  rating?: number | null;
+  userRatingCount?: number;
+  user_rating_count?: number;
 }
 
 export interface PlanDay {

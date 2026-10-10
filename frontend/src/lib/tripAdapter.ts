@@ -213,11 +213,55 @@ function formatDisplayTimeOnly(t?: string | null): string {
   return `${h12}:${m} ${ampm}`;
 }
 
+export function parseRatingInfo(
+  explicitRating?: number | null,
+  explicitCount?: number | null,
+  reasons?: string[]
+): { rating: number | null; userRatingsTotal: number | null; filteredReasons: string[] } {
+  let rating = (explicitRating !== undefined && explicitRating !== null && explicitRating > 0) ? explicitRating : null;
+  let userRatingsTotal = (explicitCount !== undefined && explicitCount !== null && explicitCount > 0) ? explicitCount : null;
+  const filteredReasons: string[] = [];
+
+  const ratingRegex = /([\d.]+)★\s+from\s+([\d.]+[kK]?)\s+reviews/i;
+
+  if (reasons) {
+    for (const r of reasons) {
+      const match = r.match(ratingRegex);
+      if (match) {
+        if (rating == null) {
+          const parsedR = parseFloat(match[1]);
+          if (!isNaN(parsedR)) rating = parsedR;
+        }
+        if (userRatingsTotal == null || userRatingsTotal <= 0) {
+          const rawCount = match[2].toLowerCase();
+          if (rawCount.endsWith("k")) {
+            const countNum = parseFloat(rawCount.replace("k", ""));
+            if (!isNaN(countNum)) userRatingsTotal = Math.round(countNum * 1000);
+          } else {
+            const countNum = parseInt(rawCount, 10);
+            if (!isNaN(countNum)) userRatingsTotal = countNum;
+          }
+        }
+        continue;
+      }
+      filteredReasons.push(r);
+    }
+  }
+
+  return { rating, userRatingsTotal, filteredReasons };
+}
+
 export function mapPlanSuggestionToSwap(
   sug: PlanSuggestion,
   index: number
 ): SwapSuggestion {
   const pid = sug.placeId || `sug-${index + 1}`;
+  const { rating, userRatingsTotal, filteredReasons } = parseRatingInfo(
+    sug.rating,
+    sug.userRatingsTotal ?? sug.userRatingCount,
+    sug.reasons
+  );
+
   return {
     id: `swap-sug-${pid}`,
     placeId: sug.placeId,
@@ -232,8 +276,8 @@ export function mapPlanSuggestionToSwap(
       : null,
     imageUrl: sug.imageUrl || getImageForCategory(sug.category),
     description:
-      sug.reasons && sug.reasons.length > 0
-        ? sug.reasons.join(" • ")
+      filteredReasons.length > 0
+        ? filteredReasons.join(" • ")
         : `Recommended ${sug.category} highlight`,
     travelTime: (sug as { detourKm?: number }).detourKm
       ? `+${Math.round((sug as { detourKm?: number }).detourKm!)} km detour`
@@ -241,8 +285,8 @@ export function mapPlanSuggestionToSwap(
     matchLabel: sug.category
       ? `${sug.category.charAt(0).toUpperCase() + sug.category.slice(1)} Alternative`
       : "Recommended Stop",
-    rating: sug.rating ?? 4.7,
-    userRatingsTotal: sug.userRatingsTotal ?? sug.userRatingCount ?? 1500,
+    rating,
+    userRatingsTotal,
     types: sug.types ?? [sug.category],
     timeWindow: "01:00 PM – 03:00 PM",
   };
@@ -276,6 +320,12 @@ export function adaptPlanToTripLocations(
             .filter((s) => s.types?.includes(act.category) || s.placeId !== act.placeId)
             .slice(0, 2);
 
+          const { rating, userRatingsTotal, filteredReasons } = parseRatingInfo(
+            act.rating,
+            act.userRatingCount ?? act.user_rating_count,
+            act.reasons
+          );
+
           const loc: TripLocation = {
             id: `loc-${actId}`,
             placeId: act.placeId ?? null,
@@ -290,15 +340,15 @@ export function adaptPlanToTripLocations(
               : null,
             imageUrl: act.imageUrl || getImageForCategory(act.category),
             description:
-              act.reasons && act.reasons.length > 0
-                ? act.reasons.join(" • ")
+              filteredReasons.length > 0
+                ? filteredReasons.join(" • ")
                 : `${act.category.charAt(0).toUpperCase() + act.category.slice(1)} in ${day.stopName}`,
             nights: actIdx === day.activities.length - 1 ? 1 : null,
             type: act.category.charAt(0).toUpperCase() + act.category.slice(1),
             types: [act.category],
             status: `${act.startTime || "09:00"} - ${act.endTime || "12:00"}`,
-            rating: 4.8,
-            userRatingsTotal: 3400,
+            rating,
+            userRatingsTotal,
             suggestions: relatedSuggestions,
             dayNumber: dayNum,
             dayTitle,

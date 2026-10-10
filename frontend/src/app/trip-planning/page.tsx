@@ -611,7 +611,11 @@ function TripPlanningContent({
   const handleViewCalendar =
     onViewCalendar ??
     (() => {
-      router.push("/trips");
+      if (tripId) {
+        router.push(`/calendar?id=${encodeURIComponent(tripId)}`);
+      } else {
+        router.push("/calendar");
+      }
     });
 
   const dayGroups = React.useMemo(() => groupLocationsByDayAndTime(locations), [locations]);

@@ -59,6 +59,8 @@ class Activity(CamelModel):
     location: Optional[LatLngOut] = None
     weather: Optional[ActivityWeather] = None
     image_url: Optional[str] = None
+    rating: Optional[float] = None
+    user_rating_count: int = 0
 
 
 class SectionOut(CamelModel):
