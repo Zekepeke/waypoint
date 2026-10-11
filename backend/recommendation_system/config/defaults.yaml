@@ -3,7 +3,7 @@
 # file with the same shape to override without touching this one.
 # Bump `version` when you change behavior: it is stored with every generation.
 
-version: "2026-10-11.1"  # open data: OSM (Geoapify) + Wikipedia, 5 s budget, no Google; must-visits
+version: "2026-10-11.2"  # open data: OSM (Geoapify) + Wikipedia, 5 s budget, no Google; must-visits; budget
 
 # Open data has no star ratings or review counts, so fame comes from Wikipedia instead: `notability` is
 # how many Wikipedia language editions cover a place (Wikidata sitelinks; Sagrada Familia ~110, a
@@ -287,6 +287,121 @@ must_visit:
   # or a bare key for any value. A building tagged as something to see (building=church) is still offered.
   excluded_tags: [highway, railway, public_transport, landuse, office, place=house, building=apartments,
                   building=residential, building=house, building=detached, building=dormitory]
+
+# What the trip costs one traveler, and fitting the plan to their budget (preferences.budgetUsd). Open data has no
+# prices, so costs are estimates: a typical price per kind of place (USD where prices are like the US), scaled by
+# the country's price level, unless OpenStreetMap says otherwise (fee=no: free; charge=15 EUR: that). Hotels aren't
+# planned yet, so they're not counted. See budget/ in the package.
+budget:
+  # Price level relative to the US (1.0), per ISO country code: roughly what a meal or a ticket costs there.
+  price_index: {us: 1.0, ca: 0.9, mx: 0.5, gb: 1.05, ie: 1.05, fr: 0.95, de: 0.9, it: 0.85, es: 0.75, pt: 0.65,
+                nl: 0.95, be: 0.9, ch: 1.4, at: 0.9, dk: 1.15, "no": 1.2, se: 1.0, fi: 1.0, is: 1.3, gr: 0.7,
+                tr: 0.45, cz: 0.65, pl: 0.55, hu: 0.55, hr: 0.65, jp: 0.8, kr: 0.8, cn: 0.6, tw: 0.65, hk: 0.95,
+                sg: 1.05, th: 0.45, vn: 0.35, id: 0.4, my: 0.45, ph: 0.45, in: 0.3, ae: 0.9, il: 1.05, eg: 0.3,
+                ma: 0.4, za: 0.5, au: 1.0, nz: 0.95, br: 0.5, ar: 0.45, cl: 0.6, pe: 0.5, co: 0.45, cr: 0.7}
+  default_price_index: 0.8
+  # Entry for one person by category: `price` normally (scaled by price_index), `famous_price` for places covered
+  # by at least famous_notability Wikipedia editions. Famous tickets are NOT scaled: the Sagrada Familia or the
+  # Colosseum cost what a US icon does. Churches default to free (St Peter's, most cathedrals); one that charges
+  # needs OSM's fee/charge tag to say so.
+  activity_prices:
+    landmark:        {price: 0,  famous_price: 25}
+    viewpoint:       {price: 0,  famous_price: 25}
+    plaza:           {price: 0}
+    museum:          {price: 18, famous_price: 28}
+    art:             {price: 8,  famous_price: 25}
+    performing_arts: {price: 60}
+    park:            {price: 0}
+    nature:          {price: 0,  famous_price: 20}
+    beach:           {price: 0}
+    market:          {price: 0}    # free to walk in; food bought there is a meal
+    nightlife:       {price: 30}
+    shopping:        {price: 25}
+    entertainment:   {price: 60}
+    family:          {price: 35}
+    spa:             {price: 70}
+    adventure:       {price: 60}
+    worship:         {price: 0}
+    lodging:         {price: 0}
+    other:           {price: 10}
+  # A place's primary type, when listed, beats its category (castles charge where most landmarks don't).
+  type_prices:
+    # Castles, palaces and ruins charge; monuments, arches and memorials (also historical_landmark) don't.
+    historical_landmark: {price: 0, famous_price: 25}
+    botanical_garden:    {price: 10}
+    planetarium:         {price: 20}
+    zoo:                 {price: 35}
+    aquarium:            {price: 35}
+    amusement_park:      {price: 75}
+    water_park:          {price: 50}
+    casino:              {price: 40}
+    ski_resort:          {price: 110}
+    national_park:       {price: 0, famous_price: 35}
+  famous_notability: 40
+  # What a place's one-line description (Wikipedia's) says it is, beating its category: outdoor monuments are free
+  # to see however famous (the Arch of Constantine, Trevi Fountain), and a "museum" typed as a landmark (the
+  # Sixth Floor Museum) charges like one. Whole words, case-insensitive; free first. OSM fee/charge still wins.
+  free_kinds: [fountain, arch, triumphal arch, column, obelisk, monument, memorial, statue, square, plaza, piazza,
+               street, avenue, bridge, gate, park, garden, sculpture, artwork, painting, mural, viewpoint]
+  paid_kinds: {museum: 22, gallery: 15, aquarium: 35, zoo: 35, observation deck: 25, theme park: 75}
+  paid_price: 12               # OSM says fee=yes but no amount, for a kind of place that's usually free
+  # One meal for one person, by meal, then scaled by what the spot is (first matching type wins) and whether
+  # it's famous or a chain. The planner can only save on food by picking cheaper spots, so these spread out.
+  meal_prices: {breakfast: 12, lunch: 18, dinner: 30}
+  meal_type_multipliers:
+    fine_dining_restaurant: 2.5
+    steak_house: 1.6
+    sushi_restaurant: 1.4
+    seafood_restaurant: 1.3
+    french_restaurant: 1.3
+    japanese_restaurant: 1.2
+    italian_restaurant: 1.0
+    tapas_restaurant: 0.9
+    spanish_restaurant: 1.0
+    indian_restaurant: 0.85
+    chinese_restaurant: 0.8
+    thai_restaurant: 0.8
+    vietnamese_restaurant: 0.7
+    mexican_restaurant: 0.75
+    pizza_restaurant: 0.7
+    burger_restaurant: 0.7
+    noodle_restaurant: 0.65
+    ramen_restaurant: 0.65
+    kebab_restaurant: 0.5
+    fast_food_restaurant: 0.5
+    food_court: 0.55
+    cafe: 0.75
+    bakery: 0.55
+  famous_meal_multiplier: 1.4  # a restaurant with a Wikipedia article
+  chain_meal_multiplier: 0.85  # an OSM brand
+  placeholder_meal_multiplier: 0.8  # "Lunch on the road": a roadside stop, not a sit-down meal
+  # Getting there. Destination trips fly from the departure city (round trip, economy): base + per km of the
+  # great-circle distance one way. Closer than flight_min_km: by train, bus or car instead, ground_usd_per_km
+  # each way. Road trips pay fuel for every km driven. Getting around a destination: local_transit_per_day,
+  # scaled by the price index.
+  flight_base_usd: 150
+  flight_usd_per_km: 0.12
+  flight_min_km: 300
+  ground_usd_per_km: 0.15
+  fuel_usd_per_km: 0.10
+  local_transit_per_day: 12
+  # Fitting: when the plan costs more than the budget, it's planned again with expensive places scoring lower,
+  # a step stronger each time (score minus strength * cost / price_reference_usd, at most cost_penalty_cap of
+  # it), until it fits. Scores of a city's top sights sit within a few tenths of each other, so the steps start
+  # tiny: the first plan that fits is the one that gave up the least (a few dollars over shouldn't cost the
+  # Colosseum). Must-visits are never penalized. Nothing fits: the regular plan is kept, and the response says
+  # what the cheapest version costs (design doc: suggest a budget increase or cheaper choices).
+  fit_strengths: [0.03, 0.06, 0.1, 0.15, 0.25, 0.4, 0.7, 1.2, 2.0, 3.5]
+  price_reference_usd: 30
+  cost_penalty_cap: 1.5
+  # Below this per day, a budget isn't one a trip can be planned around (rejected when the trip is created).
+  min_per_day_usd: 25
+  # OSM charge tags give an amount in a currency: USD per unit.
+  usd_per_currency: {usd: 1.0, eur: 1.08, gbp: 1.27, chf: 1.12, jpy: 0.0067, cad: 0.73, aud: 0.66, nzd: 0.6,
+                     mxn: 0.055, dkk: 0.145, sek: 0.095, nok: 0.093, czk: 0.043, pln: 0.25, huf: 0.0027,
+                     try: 0.03, krw: 0.00073, cny: 0.14, hkd: 0.128, sgd: 0.74, thb: 0.028, inr: 0.012,
+                     brl: 0.18, isk: 0.0072, ils: 0.27, aed: 0.27, zar: 0.055}
+  currency_symbols: {"$": usd, "€": eur, "£": gbp, "¥": jpy, "₩": krw, "₹": inr, "฿": thb}
 
 # How open data maps onto Waypoint's place types. Editing these changes what is found, never code.
 sources:

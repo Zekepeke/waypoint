@@ -399,9 +399,12 @@ export default function TripMap({
       return;
     }
     map.touchZoomRotate.disableRotation();
-    map.addControl(new mapboxgl.NavigationControl({ showCompass: false }), "bottom-right");
+    // The map's own controls keep to the right edge (fullscreen, then zoom; the scale above the attribution), and
+    // the bottom strip holds only the logo and attribution: the planning page lays its overlays (suggested stops,
+    // the route strip) around them, so nothing covers a control.
     map.addControl(new mapboxgl.FullscreenControl(), "top-right");
-    map.addControl(new mapboxgl.ScaleControl({ unit: "imperial" }), "bottom-left");
+    map.addControl(new mapboxgl.NavigationControl({ showCompass: false }), "top-right");
+    map.addControl(new mapboxgl.ScaleControl({ unit: "imperial" }), "bottom-right");
     mapRef.current = map;
 
     map.on("load", () => {

@@ -62,6 +62,9 @@ class TripPreferences(CamelModel):
     max_drive_hours_per_day: Optional[float] = Field(default=None, gt=0, le=16)
     stop_frequency: StopFrequency = "some"  # how often to stop on driving days
     route_style: RouteStyle = "fastest"  # "scenic": the route with the most to see, if not much slower
+    # What one traveler means to spend on the trip, USD: getting there (flight or fuel), food and activities
+    # (hotels aren't planned yet). The plan is fitted to it (budget/fit.py). None: planned without a budget.
+    budget_usd: Optional[float] = Field(default=None, gt=0, le=1_000_000)
 
     @field_validator("styles")
     @classmethod
@@ -81,6 +84,9 @@ class GenerateRequest(CamelModel):
     round_trip: bool = False
     preferences: TripPreferences = Field(default_factory=TripPreferences)
     must_visit: list[MustVisitInput] = Field(default_factory=list)
+    # Destination trips: the city the traveler flies from, picked like a stop. Only used to price the flight;
+    # never searched.
+    departure: Optional[StopInput] = None
     refresh_search: bool = False
 
     @field_validator("must_visit")

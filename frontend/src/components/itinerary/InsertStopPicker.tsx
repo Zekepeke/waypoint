@@ -114,6 +114,7 @@ export default function InsertStopPicker({ label, options, onPick, onClose }: In
                     lat={coords?.lat}
                     lng={coords?.lng}
                     imageUrl={option.imageUrl}
+                    stored={option}
                     className="w-12 h-12 shrink-0 rounded-md"
                     showCredit={false}
                   />

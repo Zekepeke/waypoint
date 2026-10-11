@@ -81,6 +81,18 @@ def description(raw: dict[str, Any]) -> Optional[str]:
     return found if found and len(found.split()) >= 3 else None
 
 
+FREE_FEES = {"no", "free", "donation", "donations", "voluntary", "0"}
+
+
+def fee(raw: dict[str, Any]) -> Optional[bool]:
+    """OSM's fee tag: True when entry is charged, False when it's free (or by donation), None when untagged.
+    Mappers also write conditions ("yes @ (Su off)") and amounts ("10 EUR"), which count as charged."""
+    value = (text(raw.get("fee")) or "").strip().lower()
+    if not value:
+        return None
+    return value not in FREE_FEES
+
+
 def parse_place(feature: dict[str, Any], config: RecommenderConfig, allow_untyped: bool = False) -> Optional[Place]:
     """A Geoapify Places feature -> Place, or None if it maps to no Waypoint type (memorial plaques,
     drinking fountains, unnamed things). With allow_untyped (a place the traveler asked for by name), an
@@ -114,6 +126,8 @@ def parse_place(feature: dict[str, Any], config: RecommenderConfig, allow_untype
         website=text(raw.get("website"), raw.get("contact:website"), props.get("website")),
         phone=text(raw.get("phone"), raw.get("contact:phone")),
         opening_hours=hours,
+        fee=fee(raw),
+        charge=text(raw.get("charge"), raw.get("fee:amount")),
         summary=description(raw),
         address=street_address(text(props.get("formatted")), name),
         wikidata=wikidata if wikidata and re.fullmatch(r"Q\d+", wikidata) else None,

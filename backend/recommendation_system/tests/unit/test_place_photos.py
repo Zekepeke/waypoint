@@ -138,3 +138,73 @@ def test_place_photo_endpoint(monkeypatch):
         assert client.get("/locations/place-photo", params={"name": "x", "lat": 95, "lng": 2}).status_code == 422
     finally:
         app.dependency_overrides.clear()
+
+
+def test_place_photos_batch_answers_in_order_and_survives_a_failure(monkeypatch):
+    from app import dependencies
+    from app.main import app
+    from recommendation_system.api.dependencies import get_photo_finder
+
+    class FakeFinder:
+        async def find(self, name: str, location: LatLng):
+            if name == "Broken":
+                raise RuntimeError("Commons down")
+            if name == "El Xampanyet":
+                return PlacePhoto("https://img/x.jpg", "wikimedia", "Herodot", "https://c/x")
+            return None
+
+    app.dependency_overrides[get_photo_finder] = lambda: FakeFinder()
+    app.dependency_overrides[dependencies.optional_profile] = lambda: dependencies.GUEST_PROFILE
+    try:
+        client = TestClient(app)
+        places = [{"name": n, "lat": 41.38, "lng": 2.18} for n in ("Les Truites", "Broken", "El Xampanyet")]
+        res = client.post("/locations/place-photos", json={"places": places})
+        assert res.status_code == 200, res.text
+        assert [p["imageUrl"] for p in res.json()["photos"]] == [None, None, "https://img/x.jpg"]
+        too_many = [{"name": f"P{i}", "lat": 41.38, "lng": 2.18} for i in range(13)]
+        assert client.post("/locations/place-photos", json={"places": too_many}).status_code == 422
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_place_photos_with_a_trip_are_stored_on_its_places(monkeypatch):
+    from app import dependencies
+    from app.main import app
+    from recommendation_system.api import locations
+    from recommendation_system.api.dependencies import get_photo_finder
+
+    class FakeFinder:
+        async def find(self, name: str, location: LatLng):
+            return PlacePhoto("https://img/x.jpg", "mapillary", "Someone", "https://c/x") if name == "Bar Omar" else None
+
+    class Trip:
+        is_public, visibility, shared_user_ids = False, "private", []
+
+        def __init__(self, members):
+            self.trip_members = members
+
+    stored: list = []
+    monkeypatch.setattr(locations, "get_db", lambda: None)
+    monkeypatch.setattr(locations.repo, "save_place_photos", lambda db, trip_id, photos: stored.append((trip_id, photos)))
+    app.dependency_overrides[get_photo_finder] = lambda: FakeFinder()
+    app.dependency_overrides[dependencies.optional_profile] = lambda: dependencies.GUEST_PROFILE
+    places = [{"name": "Bar Omar", "lat": 41.39, "lng": 2.14, "placeId": "osm_N1"},
+              {"name": "Les Truites", "lat": 41.38, "lng": 2.18, "placeId": "osm_N2"},
+              {"name": "No id", "lat": 41.38, "lng": 2.18}]
+    try:
+        client = TestClient(app)
+        guest = dependencies.GUEST_PROFILE.uid
+        monkeypatch.setattr(locations.trips_repo, "get_trip", lambda db, trip_id: Trip({guest: object()}))
+        assert client.post("/locations/place-photos", json={"places": places, "tripId": "trip-1"}).status_code == 200
+        assert len(stored) == 1
+        trip_id, photos = stored[0]
+        assert trip_id == "trip-1" and set(photos) == {"osm_N1", "osm_N2"}
+        assert photos["osm_N1"]["imageUrl"] == "https://img/x.jpg" and photos["osm_N1"]["photoChecked"]
+        assert photos["osm_N2"] == {"imageUrl": None, "imageCredit": None, "imageCreditUrl": None, "photoChecked": True}
+
+        # Someone who can't see the trip doesn't write to it.
+        monkeypatch.setattr(locations.trips_repo, "get_trip", lambda db, trip_id: Trip({}))
+        assert client.post("/locations/place-photos", json={"places": places, "tripId": "trip-1"}).status_code == 200
+        assert len(stored) == 1
+    finally:
+        app.dependency_overrides.clear()

@@ -2,16 +2,27 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
-from recommendation_system import search
+from recommendation_system import budget, search
 from recommendation_system.config import RecommenderConfig
-from recommendation_system.domain import ScoredCandidate, SearchPool
+from recommendation_system.domain import Place, ResolvedStop, ScoredCandidate, SearchPool
 from recommendation_system.places import PlacesClient
 from recommendation_system.scheduling import PlanContext, plan_road_trip, plan_stay
-from recommendation_system.schemas import Counts, Day, GenerateRequest, LatLngOut, LegOut, Recommendation, StopOut
+from recommendation_system.schemas import (
+    BudgetSummary,
+    Counts,
+    Day,
+    GenerateRequest,
+    LatLngOut,
+    LegOut,
+    Recommendation,
+    StopOut,
+    TransportCost,
+)
 from recommendation_system.schemas.conversion import to_recommendation
 from recommendation_system.scoring import eligible, score_candidates
 
@@ -26,6 +37,8 @@ class GenerationResult:
     places_requests: int
     pool: SearchPool  # what was searched, kept so it can be stored and re-planned later
     warnings: list[str] = field(default_factory=list)
+    budget: Optional[BudgetSummary] = None  # what the plan costs one traveler, against their budget
+    transit_per_day: float = 0.0  # getting around a destination each day, kept to re-add the plan up after edits
 
     def suggestions(self, limit: int) -> list[Recommendation]:
         return [r for r in self.recommendations if r.status == "suggested"][:limit]
@@ -55,19 +68,56 @@ async def generate(
     pool: Optional[SearchPool] = None,
     now: Optional[datetime] = None,
 ) -> GenerationResult:
-    """Full pipeline. Pass `pool` to re-plan from a stored search (no Places calls)."""
+    """Full pipeline. Pass `pool` to re-plan from a stored search (no Places calls). The departure city, which
+    only prices the flight, is looked up alongside the search."""
+    departure = budget.resolve_departure(request, client, config)
     if pool is None:
-        pool = await search.build_pool(request, client, config)
-    return plan(request, pool, config, now)
+        pool, resolved = await asyncio.gather(search.build_pool(request, client, config), departure)
+    else:
+        resolved = await departure
+    return plan(request, pool, config, now, resolved)
 
 
 def plan(
-    request: GenerateRequest, pool: SearchPool, config: RecommenderConfig, now: Optional[datetime] = None
+    request: GenerateRequest, pool: SearchPool, config: RecommenderConfig, now: Optional[datetime] = None,
+    departure: Optional[ResolvedStop] = None,
 ) -> GenerationResult:
+    """Plan the trip, then fit it to the budget: while it costs more than preferences.budgetUsd, plan again
+    with expensive places scoring lower, a step stronger each time (budget.fit_strengths). Each pass is pure
+    CPU (tens of ms). When even the cheapest plan doesn't fit, the trip isn't cut down on the traveler's behalf
+    (design doc: suggest a budget increase or cheaper choices): the regular plan is kept, and the response says
+    what the cheapest version would cost."""
     now = now or datetime.now(timezone.utc)
+    transport = budget.transport_cost(request, pool, departure, config)
+    transit = budget.local_transit_per_day(request, pool, config)
+    limit = request.preferences.budget_usd
+
+    result = _plan_once(request, pool, config, now, transport, transit, strength=0.0)
+    if limit is None or result.budget is None or result.budget.total_usd <= limit:
+        return result
+    cheapest = result.budget.total_usd
+    for strength in config.budget.fit_strengths:
+        attempt = _plan_once(request, pool, config, now, transport, transit, strength)
+        if attempt.budget is None:
+            continue
+        if attempt.budget.total_usd <= limit:
+            return attempt
+        cheapest = min(cheapest, attempt.budget.total_usd)
+    result.budget = budget.summarize(result.days, transport, limit, transit, cheapest_plan_usd=cheapest)
+    return result
+
+
+def _plan_once(
+    request: GenerateRequest, pool: SearchPool, config: RecommenderConfig, now: datetime,
+    transport: TransportCost, transit: float, strength: float,
+) -> GenerationResult:
     ctx = PlanContext.for_request(request, config)
     warnings = list(pool.warnings)
     scored = score_candidates(pool.candidates, search.effective_styles(request, config), config)
+    costs = {sc.place.id: budget.place_cost(sc.place, sc.category, config) for sc in scored}
+    if strength > 0:
+        protected = frozenset(budget.headline_sights(scored, request.day_count, config))
+        budget.apply_price_penalty(scored, costs, strength, config, protected)
     segments = _Segments(scored, ctx)
 
     dates = [request.start_date + timedelta(days=i) for i in range(request.day_count)]
@@ -88,15 +138,38 @@ def plan(
         if sc.candidate.must_visit and sc.status != "scheduled" and sc.place.id not in ctx.used_meals:
             warnings.append(f"Couldn't fit {sc.place.name} into your plan: it isn't open while you're nearby. "
                             "Try other dates or a slower pace.")
+    if strength > 0:
+        budget.note_free_places(scored, costs, config)
+    _price_days(days, scored, pool, config)
     counts = Counts(total=len(scored))
     for sc in scored:
         setattr(counts, sc.status, getattr(counts, sc.status) + 1)
     stops = [
         StopOut(index=s.index, query=s.query, name=s.name, place_id=s.place_id,
                 location=LatLngOut(lat=s.location.lat, lng=s.location.lng), radius_km=round(s.radius_km, 2),
-                bubbles=s.bubble_count, days=stop_days.get(s.index, 0), attractiveness=attractiveness.get(s.index, 0.0))
+                bubbles=s.bubble_count, days=stop_days.get(s.index, 0), attractiveness=attractiveness.get(s.index, 0.0),
+                country_code=s.country_code)
         for s in pool.stops
     ]
-    return GenerationResult(stops=stops, legs=legs, days=days,
-                            recommendations=[to_recommendation(sc, now) for sc in scored],
-                            counts=counts, places_requests=pool.places_requests, pool=pool, warnings=warnings)
+    recommendations = []
+    for sc in scored:
+        rec = to_recommendation(sc, now)
+        cost = costs[sc.place.id]
+        rec.estimated_cost_usd, rec.cost_note = cost.usd, cost.note
+        recommendations.append(rec)
+    summary = budget.summarize(days, transport, request.preferences.budget_usd, transit, fitted=strength > 0)
+    return GenerationResult(stops=stops, legs=legs, days=days, recommendations=recommendations,
+                            counts=counts, places_requests=pool.places_requests, pool=pool, warnings=warnings,
+                            budget=summary, transit_per_day=transit)
+
+
+def _price_days(days: list[Day], scored: list[ScoredCandidate], pool: SearchPool, config: RecommenderConfig) -> None:
+    """Every visit's estimated cost. Placeholder meals are priced in the country of the day's stop."""
+    places: dict[str, Place] = {sc.place.id: sc.place for sc in scored}
+    countries = {s.index: s.country_code for s in pool.stops}
+    fallback = pool.stops[0].country_code if pool.stops else None
+    for day in days:
+        country = countries.get(day.stop_index) if day.stop_index is not None else None
+        for activity in day.activities:
+            place = places.get(activity.place_id) if activity.place_id else None
+            budget.price_activity(activity, place, country or fallback, config)

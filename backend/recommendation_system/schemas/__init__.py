@@ -1,5 +1,6 @@
 """API request/response bodies and the shapes stored in Firestore (camelCase on the wire)."""
 
+from recommendation_system.schemas.budget import BudgetSummary, DayCost, TransportCost
 from recommendation_system.schemas.common import (
     CamelModel,
     DayKind,
@@ -30,6 +31,8 @@ from recommendation_system.schemas.responses import Counts, GenerateResponse, Re
 __all__ = [
     "Activity",
     "ActivityWeather",
+    "BudgetSummary",
+    "DayCost",
     "CamelModel",
     "Counts",
     "Day",
@@ -51,6 +54,7 @@ __all__ = [
     "StopInput",
     "StopOut",
     "TransitWeather",
+    "TransportCost",
     "TripId",
     "TripPlanResponse",
     "TripPreferences",

@@ -14,10 +14,12 @@ from datetime import date
 from typing import Optional
 
 from app.errors import PlanEditInvalid
+from recommendation_system.budget import meal_cost, meal_kind_at
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import LatLng
 from recommendation_system.scheduling.timing import travel_minutes
 from recommendation_system.schemas import Activity, Day, LatLngOut, Recommendation
+from recommendation_system.schemas.conversion import candidate_from_recommendation
 from recommendation_system.schemas.plan_edit import PlanEditRequest
 
 
@@ -36,6 +38,9 @@ def activity_from_recommendation(rec: Recommendation, config: RecommenderConfig)
         rating=rec.rating,
         user_rating_count=rec.user_rating_count,
         image_url=rec.image_url,
+        image_credit=rec.image_credit,
+        image_credit_url=rec.image_credit_url,
+        photo_checked=rec.photo_checked,
         must_visit=rec.must_visit,
         types=list(rec.types),
         primary_type=rec.primary_type,
@@ -46,7 +51,17 @@ def activity_from_recommendation(rec: Recommendation, config: RecommenderConfig)
         summary=rec.summary,
         about=rec.about,
         wikipedia_url=rec.wikipedia_url,
+        estimated_cost_usd=rec.estimated_cost_usd,
+        cost_note=rec.cost_note,
     )
+
+
+def _repriced(visit: Activity, rec: Optional[Recommendation], config: RecommenderConfig) -> Activity:
+    """A meal spot costs what the meal it's now at costs (dinner more than breakfast). Entry doesn't change."""
+    if not visit.is_meal or rec is None or rec.estimated_cost_usd is None:
+        return visit
+    cost = meal_cost(candidate_from_recommendation(rec).place, meal_kind_at(visit.start_time), rec.country_code, config)
+    return visit.model_copy(update={"estimated_cost_usd": cost.usd, "cost_note": cost.note})
 
 
 def _point(location: Optional[LatLngOut]) -> Optional[LatLng]:
@@ -92,13 +107,13 @@ def apply_plan_edits(
                 raise PlanEditInvalid(f"{visit.name} starts before the visit ahead of it. Visits must be in time order.")
             here, there = _point(visits[-1].location) if visits else None, _point(base.location)
             unchanged_slot = was_on == day.date and base.start_time == visit.start_time
-            visits.append(base.model_copy(update={
+            visits.append(_repriced(base.model_copy(update={
                 "start_time": visit.start_time,
                 "end_time": visit.end_time,
                 "travel_minutes_from_previous": travel_minutes(here, there, config) if here and there else 0,
                 # An hourly forecast is for the visit's old time; it's filled in again for the new one.
                 "weather": base.weather if unchanged_slot else None,
-            }))
+            }), scored.get(visit.place_id) if visit.place_id else None, config))
         kept_pillar = any(v.place_id == day.pillar_place_id for v in visits)
         edited.append(day.model_copy(update={
             "activities": visits,

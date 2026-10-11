@@ -30,6 +30,10 @@ trip is built around. A place's area is cut to `search.max_span_km` around its o
 otherwise reaches islands 1,000 km south). Measured live (3-day trips, Oct 2026): Barcelona 2.5 s, NYC
 2.7–3.2 s, London 3.3–3.8 s, Rome 3.7 s, Tokyo 3.7 s, all 30–42 requests; Dallas → Durango 4.7 s, 120 requests.
 Repeat searches are served from a process-wide cache for a day (`places/opendata.py`, `places/cache.py`).
+End to end, `POST /generate` also adds weather (one batched Open-Meteo request per kind, capped at
+`WEATHER_BUDGET_S`; the plan page fills in any it missed) and place details side by side, then writes to
+Firestore in parallel batches. Measured live with a departure city and budget (Oct 11 2026, before the Firestore
+write): Barcelona 4 days 5.8 s, Dallas → Durango 3 days 6.0 s; re-planning from a stored search ~0.6 s.
 
 **Free-tier ceilings.** Geoapify's 3,000 credits/day is the binding one: a city trip costs roughly
 60–100 credits (a category search costs 1 credit per 20 results), a long road trip ~200, so about 25–40
@@ -145,6 +149,30 @@ stops) the traveler wants no matter what, sent as `mustVisit: [{placeId, name}]`
   day that drives past it, see it in the starting city on day 1, or on arrival. Anything still impossible
   (closed the whole time) is reported in `warnings`. `Activity.mustVisit` marks them in the plan.
 
+**Budget** (`budget/`, story 14). `preferences.budgetUsd` is what one traveler means to spend on getting there,
+food and activities (hotels aren't planned yet, so they're never counted). Open data has no prices, so every cost
+is an estimate (all numbers in `defaults.yaml` → `budget:`):
+- *Places:* OSM's `fee=no` is free and a `charge` tag ("15 EUR") is used as listed; otherwise a typical price for
+  the kind of place: what its Wikipedia description says it is first (`free_kinds`: fountains, arches, squares and
+  monuments are free however famous; `paid_kinds`: a "museum" charges), then `type_prices` / `activity_prices`,
+  scaled by the country's `price_index`. Famous places (`famous_notability` editions) get an unscaled
+  `famous_price` (icons charge icon prices everywhere). Churches are free unless OSM tags a fee. Meals: the meal's typical price (`meal_prices`, by start time) scaled by what the spot is
+  (`meal_type_multipliers`), fame and chains. Every `Activity` and `Recommendation` carries `estimatedCostUsd`
+  and a `costNote` saying how it was estimated.
+- *Getting there:* destination trips fly from `departure` (the trip's departure city, one cached place lookup run
+  alongside the search): a round-trip fare from the great-circle distance, or train/bus/car under
+  `flight_min_km`; plus `local_transit_per_day`. Road trips pay `fuel_usd_per_km` for the whole drive.
+- *Fitting:* the budget is a limit only: under it the plan is exactly the no-budget plan. Over it, the plan is
+  made again with expensive places scoring lower (`fit_strengths`, tiny steps first so the first plan that fits
+  is the least changed; tens of ms per pass, no API calls). Must-visits and the trip's headline sights (its best
+  activity per day) are never penalized, so a budget a little short never costs the Colosseum. If even the cheapest plan doesn't fit, the regular plan is kept and the
+  response says what the cheapest version costs (Design Document: suggest a budget increase or cheaper choices,
+  don't cut the trip for the traveler). A budget isn't part of the search fingerprint: changing it only re-plans.
+- *Response:* `budget` on the generate and plan responses (`schemas/budget.py`): total, transport, food,
+  tickets, transit, per day, status (`within` / `over` / `no_budget`) and a message. `GET /plan` adds the plan up
+  again from its visits, so the traveler's own edits show. Trips can't be created with less than
+  `min_per_day_usd` a day.
+
 ## Layout
 
 | Folder | What's in it |
@@ -155,6 +183,7 @@ stops) the traveler wants no matter what, sent as `mustVisit: [{placeId, name}]`
 | `places/` | `PlacesClient` interface and the open-data implementation: Geoapify (OSM), Wikipedia/Wikidata, Mapbox, and the OSM opening-hours parser. |
 | `search/` | `destination.py` (bubble grid over the city) and `road_trip.py` (a corridor along the whole route + bubbles at stopping spots). |
 | `scoring/` | `components.py` (each 0-1 signal), `scorer.py` (combine + status + rank), `reasons.py`, `selection.py` (top N with variety). |
+| `budget/` | `pricing.py` (each place's cost), `transport.py` (flight or fuel), `fit.py` (steering toward cheaper places), `summary.py` (the total against the budget). |
 | `scheduling/` | `stay.py` (days at a place), `regions.py` (one section per day, built around its pillar), `road_trip.py` (road-trip day split and driving days), `day_clock.py` (timeline + meals). |
 | `schemas/` | API bodies and Firestore shapes (camelCase). |
 | `storage/` | `repository.py`: the only code that touches Firestore. |

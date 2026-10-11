@@ -229,6 +229,11 @@ export function visitFromSuggestion(suggestion: SwapSuggestion): TripLocation {
     phone: suggestion.phone,
     openingHours: suggestion.openingHours,
     wikipediaUrl: suggestion.wikipediaUrl,
+    estimatedCostUsd: suggestion.estimatedCostUsd,
+    costNote: suggestion.costNote,
+    imageCredit: suggestion.imageCredit,
+    imageCreditUrl: suggestion.imageCreditUrl,
+    photoChecked: suggestion.photoChecked,
   };
 }
 
@@ -263,6 +268,11 @@ export function suggestionFromVisit(loc: TripLocation): SwapSuggestion | null {
     phone: loc.phone,
     openingHours: loc.openingHours,
     wikipediaUrl: loc.wikipediaUrl,
+    estimatedCostUsd: loc.estimatedCostUsd,
+    costNote: loc.costNote,
+    imageCredit: loc.imageCredit,
+    imageCreditUrl: loc.imageCreditUrl,
+    photoChecked: loc.photoChecked,
   };
 }
 

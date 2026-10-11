@@ -2,7 +2,7 @@
 
 /* eslint-disable @next/next/no-img-element */
 
-import { useEffect, useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { fetchPlacePhoto, peekPlacePhoto, type PlacePhoto } from "@/lib/api";
 
 const MAPBOX_TOKEN = process.env.NEXT_PUBLIC_MAPBOX_TOKEN || "";
@@ -35,6 +35,14 @@ export interface PlaceImageProps {
   showCredit?: boolean;
   /** Where the credit sits, so it stays clear of text laid over the image. */
   creditPosition?: "bottom-right" | "top-left";
+  /** What the trip already stored for this place: its id (so a photo found now is stored too), the credit of a
+   * stored photo, and whether one was looked for (none found: the map shows at once, with no lookup). */
+  stored?: {
+    placeId?: string | null;
+    imageCredit?: string | null;
+    imageCreditUrl?: string | null;
+    photoChecked?: boolean;
+  };
 }
 
 type Shown = { url: string; credit: string | null; creditUrl: string | null };
@@ -42,8 +50,9 @@ type Shown = { url: string; credit: string | null; creditUrl: string | null };
 /**
  * Every place gets an accurate image: its own Wikipedia image, else a real photo of it found by the backend
  * (Wikimedia Commons, else a Mapillary street-level photo facing it), else a map of the exact spot. An image
- * that fails to load falls through to the next. The photo is looked up as soon as the card mounts (pages also
- * prefetch a whole plan's photos with prefetchPlacePhotos), and one already found shows on the first render, so
+ * that fails to load falls through to the next. The photo is looked up once the card is on (or near) the screen,
+ * through a batched queue that never crowds out other requests (pages also prefetch their plan's photos with
+ * prefetchPlacePhotos), and one already found shows on the first render, so
  * these load like Wikipedia images do; while it's being looked up the frame shows a quiet placeholder rather than
  * spending a map load.
  */
@@ -56,30 +65,54 @@ export default function PlaceImage({
   imgClassName = "",
   showCredit = true,
   creditPosition = "bottom-right",
+  stored,
 }: PlaceImageProps) {
   const hasCoords = lat != null && lng != null && Number.isFinite(lat) && Number.isFinite(lng);
   // undefined: not looked up yet. A photo another card (or the page's prefetch) already found shows at once.
   const [found, setFound] = useState<PlacePhoto | null | undefined>(() =>
-    hasCoords ? peekPlacePhoto(name, lat as number, lng as number) : undefined
+    stored?.photoChecked ? null : hasCoords ? peekPlacePhoto(name, lat as number, lng as number) : undefined
   );
   const [broken, setBroken] = useState<ReadonlySet<string>>(() => new Set());
   const ownImage = imageUrl && !broken.has(imageUrl) ? imageUrl : null;
+  // Only cards on screen (or about to be) ask for their photo: a list of hundreds mounts all at once.
+  const frameRef = useRef<HTMLDivElement | null>(null);
+  const [near, setNear] = useState(() => typeof IntersectionObserver === "undefined");
 
   useEffect(() => {
-    if (ownImage || !hasCoords || found !== undefined) return;
+    const frame = frameRef.current;
+    if (near || !frame) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setNear(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "600px" }
+    );
+    observer.observe(frame);
+    return () => observer.disconnect();
+  }, [near]);
+
+  useEffect(() => {
+    if (ownImage || !hasCoords || found !== undefined || !near) return;
     let cancelled = false;
-    fetchPlacePhoto(name, lat as number, lng as number).then((photo) => {
+    fetchPlacePhoto(name, lat as number, lng as number, "visible", stored?.placeId ?? null).then((photo) => {
       if (!cancelled) setFound(photo);
     });
     return () => {
       cancelled = true;
     };
-  }, [ownImage, hasCoords, found, name, lat, lng]);
+  }, [ownImage, hasCoords, found, near, name, lat, lng, stored?.placeId]);
 
   const mapUrl = hasCoords ? staticMapUrl(lat as number, lng as number) : null;
   let shown: Shown | null = null;
   if (ownImage) {
-    shown = { url: ownImage, credit: isWikimedia(ownImage) ? "Wikimedia Commons" : null, creditUrl: null };
+    shown = {
+      url: ownImage,
+      credit: stored?.imageCredit ?? (isWikimedia(ownImage) ? "Wikimedia Commons" : null),
+      creditUrl: stored?.imageCreditUrl ?? null,
+    };
   } else if (found?.imageUrl && !broken.has(found.imageUrl)) {
     shown = { url: found.imageUrl, credit: found.credit, creditUrl: found.creditUrl };
   } else if (found !== undefined || !hasCoords) {
@@ -96,7 +129,7 @@ export default function PlaceImage({
   }
 
   return (
-    <div className={`relative overflow-hidden bg-surface ${className}`}>
+    <div ref={frameRef} className={`relative overflow-hidden bg-surface ${className}`}>
       {shown ? (
         <>
           <img

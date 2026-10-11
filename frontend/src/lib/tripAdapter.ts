@@ -292,6 +292,11 @@ export function mapPlanSuggestionToSwap(
     phone: sug.phone ?? null,
     openingHours: sug.openingHours ?? null,
     wikipediaUrl: sug.wikipediaUrl ?? null,
+    estimatedCostUsd: sug.estimatedCostUsd ?? null,
+    costNote: sug.costNote ?? null,
+    imageCredit: sug.imageCredit ?? null,
+    imageCreditUrl: sug.imageCreditUrl ?? null,
+    photoChecked: Boolean(sug.photoChecked),
   };
 }
 
@@ -467,6 +472,11 @@ export function adaptPlanToTripLocations(
           phone: act.phone ?? null,
           openingHours: act.openingHours ?? null,
           wikipediaUrl: act.wikipediaUrl ?? null,
+          estimatedCostUsd: act.estimatedCostUsd ?? null,
+          costNote: act.costNote ?? null,
+          imageCredit: act.imageCredit ?? null,
+          imageCreditUrl: act.imageCreditUrl ?? null,
+          photoChecked: Boolean(act.photoChecked),
         };
         locations.push(loc);
       });

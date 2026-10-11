@@ -9,12 +9,17 @@ import {
   getTripPlan,
   generateTripPlan,
   getTripRoute,
+  cancelPlacePhotoLookups,
   prefetchPlacePhotos,
+  setPhotoTrip,
   savePlanDays,
   toStoredMustVisit,
+  updateTripBudget,
   updateTripMustVisit,
   type MustVisitPlace,
   type MustVisitTripContext,
+  type BudgetSummary,
+  type PlanDayEdit,
   type TripRouteResult,
   type TripResponse,
   type TripType,
@@ -53,6 +58,7 @@ import { useAuth } from "@/context/AuthContext";
 import { DayWeatherTile, ActivityWeatherTile } from "@/components/WeatherTile";
 import PlaceImage from "@/components/PlaceImage";
 import PlaceFacts from "@/components/PlaceFacts";
+import BudgetTracker, { CostBadge } from "@/components/itinerary/BudgetTracker";
 import { getNormalizedCoords } from "@/lib/mapCache";
 import UserMenu from "@/components/auth/UserMenu";
 
@@ -81,6 +87,13 @@ export type PlaceInfo = {
   phone?: string | null;
   openingHours?: string | null;
   wikipediaUrl?: string | null;
+  /** One traveler's estimated cost in USD (0 = free), and how it was estimated. */
+  estimatedCostUsd?: number | null;
+  costNote?: string | null;
+  /** A photo found for the card earlier, stored with the trip, and whether one was looked for (none: show a map). */
+  imageCredit?: string | null;
+  imageCreditUrl?: string | null;
+  photoChecked?: boolean;
 };
 
 export type SwapSuggestion = PlaceInfo & {
@@ -437,6 +450,18 @@ export type TripPlanningPageProps = {
   tripType?: "destination" | "road_trip" | string | null;
 };
 
+/** Fades the route strip's ends out where more stops are scrolled out of sight that way. */
+function crumbMask(edges: { left: boolean; right: boolean }): React.CSSProperties {
+  if (!edges.left && !edges.right) return {};
+  const mask = `linear-gradient(to right, ${edges.left ? "transparent, black 2.5rem" : "black"}, ${
+    edges.right ? "black calc(100% - 2.5rem), transparent" : "black"
+  })`;
+  return { maskImage: mask, WebkitMaskImage: mask };
+}
+
+/** Suggestions whose photos load with the plan; the rest load as their cards are scrolled to. */
+const PREFETCHED_SUGGESTIONS = 24;
+
 function TripPlanningContent({
   locations: incomingLocations,
   isLoading = false,
@@ -502,17 +527,44 @@ function TripPlanningContent({
   const saveTimer = useRef<number | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const saveChain = useRef<Promise<void>>(Promise.resolve());
+  const pendingSave = useRef<PlanDayEdit[] | null>(null);
+  // The route strip over the map: which of its ends have more stops scrolled out of sight.
+  const crumbRef = useRef<HTMLDivElement | null>(null);
+  const [crumbEdges, setCrumbEdges] = useState({ left: false, right: false });
+  const updateCrumbEdges = React.useCallback(() => {
+    const strip = crumbRef.current;
+    if (!strip) return;
+    const left = strip.scrollLeft > 2;
+    const right = strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 2;
+    setCrumbEdges((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, []);
+  // Whether the traveler has rearranged the generated plan: re-planning would replace that.
+  const [editedByHand, setEditedByHand] = useState(false);
 
-  // Look up every place's photo as soon as the plan (or a new set of suggestions) arrives, so cards load
-  // their photo up front instead of when they're first shown.
+  // Look up the photos of the plan's visits and the top suggestions as soon as they arrive, so those cards paint at
+  // once; every other card looks its photo up when scrolled to. Leaving the page drops whatever is still queued.
   useEffect(() => {
     prefetchPlacePhotos(
-      [...locations, ...additionalStops, ...suggestions].map((place) => {
+      [...locations, ...suggestions, ...additionalStops.slice(0, PREFETCHED_SUGGESTIONS)].map((place) => {
         const coords = getNormalizedCoords(place);
-        return { name: place.name, lat: coords?.lat, lng: coords?.lng, imageUrl: place.imageUrl };
+        return {
+          name: place.name,
+          lat: coords?.lat,
+          lng: coords?.lng,
+          imageUrl: place.imageUrl,
+          placeId: place.placeId,
+          photoChecked: place.photoChecked,
+        };
       })
     );
   }, [locations, additionalStops, suggestions]);
+  useEffect(() => {
+    setPhotoTrip(tripId);
+    return () => {
+      cancelPlacePhotoLookups();
+      setPhotoTrip(null);
+    };
+  }, [tripId]);
 
   // While something is dragged, scroll the itinerary when the pointer nears (or passes) its top or bottom edge,
   // faster the closer it gets, so a stop can be carried to any day, not just the ones on screen. Browsers don't
@@ -557,6 +609,8 @@ function TripPlanningContent({
     };
   }, [isDragging]);
   const [routeData, setRouteData] = useState<TripRouteResult | null>(null);
+  // What the generated plan costs against the trip's budget; the tracker adds up edits on top of it.
+  const [planBudget, setPlanBudget] = useState<BudgetSummary | null>(null);
   const [loadedTrip, setLoadedTrip] = useState<TripResponse | null>(() => {
     if (typeof window === "undefined" || !tripId) return null;
     try {
@@ -620,6 +674,8 @@ function TripPlanningContent({
   // Must-visit places (story 19): editable by the trip's owner and editors, replanned on every change.
   const { firebaseUser } = useAuth();
   const [isMustVisitOpen, setIsMustVisitOpen] = useState(false);
+  // A search handed over from the suggestions panel when it had no match (story 15).
+  const [mustVisitQuery, setMustVisitQuery] = useState<string | null>(null);
   const [mustVisitSaving, setMustVisitSaving] = useState(false);
   const [mustVisitError, setMustVisitError] = useState<string | null>(null);
   const savedMustVisit = loadedTrip?.mustVisit ?? [];
@@ -648,10 +704,12 @@ function TripPlanningContent({
       const generated = await generateTripPlan(tripId, undefined, token);
       const plan = await getTripPlan(tripId, token);
       const adapted = adaptPlanToTripLocations(plan, updated);
+      setPlanBudget(plan.budget ?? null);
       setLocations(adapted.locations);
       onLocationsChange?.(adapted.locations);
       setAdditionalStops(adapted.additionalStops);
       setPlanDays(adapted.days);
+      setEditedByHand(false);
       setSelectedId(null);
       setShowDetails(false);
       const unfit = (generated.warnings ?? []).filter((w) => w.toLowerCase().includes("must-visit") || w.startsWith("Couldn't fit"));
@@ -663,6 +721,32 @@ function TripPlanningContent({
       setCurrentSaveStatus("Not saved");
     } finally {
       setMustVisitSaving(false);
+    }
+  }
+
+  /** Story 14: change the budget and re-plan to fit it. Only re-plans (the search is reused), so it's quick. */
+  async function handleBudgetChange(budgetUsd: number) {
+    if (!tripId) return;
+    await flushPlanSave();
+    setCurrentSaveStatus("Replanning…");
+    try {
+      const token = (await firebaseUser?.getIdToken()) ?? undefined;
+      const updated = await updateTripBudget(tripId, budgetUsd, token);
+      setLoadedTrip(updated);
+      await generateTripPlan(tripId, undefined, token);
+      const plan = await getTripPlan(tripId, token);
+      const adapted = adaptPlanToTripLocations(plan, updated);
+      setPlanBudget(plan.budget ?? null);
+      setLocations(adapted.locations);
+      onLocationsChange?.(adapted.locations);
+      setAdditionalStops(adapted.additionalStops);
+      setPlanDays(adapted.days);
+      setEditedByHand(false);
+      setCurrentSaveStatus("Saved to cloud");
+      flash(plan.budget?.message ?? "Itinerary replanned for your new budget.", 4500);
+    } catch (err) {
+      setCurrentSaveStatus("Not saved");
+      throw err instanceof ApiError ? new Error(err.message) : err;
     }
   }
 
@@ -716,6 +800,7 @@ function TripPlanningContent({
         if (!isMounted) return;
 
         const adapted = adaptPlanToTripLocations(plan, trip);
+        setPlanBudget(plan.budget ?? null);
         setPlanDays(adapted.days);
         if (adapted.locations.length > 0) {
           setLocations(adapted.locations);
@@ -762,6 +847,18 @@ function TripPlanningContent({
 
   const selectedLocation =
     locations.find((location) => location.id === selectedId) ?? null;
+
+  // Keep the route strip's ends in step with its size, and the selected stop scrolled into view on it.
+  useEffect(() => {
+    updateCrumbEdges();
+    window.addEventListener("resize", updateCrumbEdges);
+    return () => window.removeEventListener("resize", updateCrumbEdges);
+  }, [locations, updateCrumbEdges]);
+  useEffect(() => {
+    if (!selectedId) return;
+    const stop = crumbRef.current?.querySelector<HTMLElement>(`[data-crumb-id="${CSS.escape(selectedId)}"]`);
+    stop?.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
+  }, [selectedId]);
   const selectedIndex = selectedLocation
     ? locations.findIndex((location) => location.id === selectedLocation.id)
     : -1;
@@ -796,11 +893,10 @@ function TripPlanningContent({
   const handleViewCalendar =
     onViewCalendar ??
     (() => {
-      if (tripId) {
-        router.push(`/calendar?id=${encodeURIComponent(tripId)}`);
-      } else {
-        router.push("/calendar");
-      }
+      // The calendar reads the saved plan: store the latest edit first so it shows there.
+      void flushPlanSave().finally(() => {
+        router.push(tripId ? `/calendar?id=${encodeURIComponent(tripId)}` : "/calendar");
+      });
     });
 
   // Owners and editors can rearrange the plan (and a preview without a saved trip is the viewer's own).
@@ -827,29 +923,58 @@ function TripPlanningContent({
     window.setTimeout(() => setNotice(""), ms);
   }
 
-  /** Save the edited plan a moment after the last change, one save at a time so they land in order. */
-  function schedulePlanSave(next: TripLocation[]) {
-    if (!tripId || !canEditMustVisit || planDaysState.length === 0) return;
-    const days = toPlanEdit(next, planDaysState);
-    setCurrentSaveStatus("Unsaved changes");
-    if (saveTimer.current != null) window.clearTimeout(saveTimer.current);
-    saveTimer.current = window.setTimeout(() => {
-      saveTimer.current = null;
-      saveChain.current = saveChain.current.then(async () => {
-        setCurrentSaveStatus("Saving…");
-        try {
-          const token = (await firebaseUser?.getIdToken()) ?? undefined;
-          await savePlanDays(tripId, days, token);
-          setCurrentSaveStatus(saveTimer.current == null ? "Saved to cloud" : "Unsaved changes");
-        } catch (err) {
-          setCurrentSaveStatus("Not saved");
-          flash(
-            err instanceof ApiError ? err.message : "Couldn't save your changes. Check your connection and try again.",
-            5000
+  /** Save one version of the plan, one save at a time so they land in order. */
+  function runPlanSave(days: PlanDayEdit[]): Promise<void> {
+    if (!tripId) return saveChain.current;
+    saveChain.current = saveChain.current.then(async () => {
+      setCurrentSaveStatus("Saving…");
+      try {
+        const token = (await firebaseUser?.getIdToken()) ?? undefined;
+        const saved = await savePlanDays(tripId, days, token);
+        // A meal moved to another time of day costs what that meal costs: take the server's new estimate.
+        const mealCosts = new Map(
+          saved.flatMap((day) => day.activities)
+            .filter((a) => a.isMeal && a.placeId && a.estimatedCostUsd != null)
+            .map((a) => [a.placeId as string, { estimatedCostUsd: a.estimatedCostUsd, costNote: a.costNote }])
+        );
+        if (mealCosts.size > 0) {
+          setLocations((current) =>
+            current.map((loc) => {
+              const cost = loc.isMeal && loc.placeId ? mealCosts.get(loc.placeId) : undefined;
+              return cost && cost.estimatedCostUsd !== loc.estimatedCostUsd ? { ...loc, ...cost } : loc;
+            })
           );
         }
-      });
-    }, 700);
+        setCurrentSaveStatus(saveTimer.current == null ? "Saved to cloud" : "Unsaved changes");
+      } catch (err) {
+        setCurrentSaveStatus("Not saved");
+        flash(
+          err instanceof ApiError ? err.message : "Couldn't save your changes. Check your connection and try again.",
+          5000
+        );
+      }
+    });
+    return saveChain.current;
+  }
+
+  /** Save the edited plan a moment after the last change (the change shows at once; it's stored well within half
+   * a second of the last edit), so a quick run of edits is one save. */
+  function schedulePlanSave(next: TripLocation[]) {
+    if (!tripId || !canEditMustVisit || planDaysState.length === 0) return;
+    pendingSave.current = toPlanEdit(next, planDaysState);
+    setEditedByHand(true);
+    setCurrentSaveStatus("Unsaved changes");
+    if (saveTimer.current != null) window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(() => void flushPlanSave(), 300);
+  }
+
+  /** Save any edit still waiting for its timer now, e.g. before leaving for the calendar. */
+  function flushPlanSave(): Promise<void> {
+    if (saveTimer.current != null) window.clearTimeout(saveTimer.current);
+    saveTimer.current = null;
+    const days = pendingSave.current;
+    pendingSave.current = null;
+    return days ? runPlanSave(days) : saveChain.current;
   }
 
   /** Apply an edit to the itinerary, say what happened, and save it. */
@@ -1417,6 +1542,8 @@ function TripPlanningContent({
                     {isMustVisitOpen && (
                       <div className="mt-3">
                         <MustVisitPicker
+                          key={mustVisitQuery ?? ""}
+                          initialQuery={mustVisitQuery ?? undefined}
                           id="trip-must-visit"
                           context={mustVisitContext}
                           value={savedMustVisit}
@@ -1433,6 +1560,15 @@ function TripPlanningContent({
                       </div>
                     )}
                   </section>
+                )}
+
+                {planBudget && (
+                  <BudgetTracker
+                    summary={planBudget}
+                    visits={locations}
+                    onChangeBudget={canEditMustVisit ? handleBudgetChange : undefined}
+                    hasEdits={editedByHand}
+                  />
                 )}
 
                 <div className="flex items-center justify-between mb-1">
@@ -1644,6 +1780,7 @@ function TripPlanningContent({
                                 lat={getNormalizedCoords(location)?.lat}
                                 lng={getNormalizedCoords(location)?.lng}
                                 imageUrl={location.imageUrl}
+                                stored={location}
                                 className="w-28 h-24 shrink-0 rounded-lg border border-border/50"
                                 imgClassName="transition-transform duration-300 group-hover:scale-105"
                               />
@@ -1720,6 +1857,7 @@ function TripPlanningContent({
                                       {location.type}
                                     </span>
                                   )}
+                                  <CostBadge visit={location} />
                                   {location.weather && (
                                     <ActivityWeatherTile weather={location.weather} variant="pill" />
                                   )}
@@ -1754,6 +1892,7 @@ function TripPlanningContent({
                       lat={getNormalizedCoords(selectedLocation)?.lat}
                       lng={getNormalizedCoords(selectedLocation)?.lng}
                       imageUrl={selectedLocation.imageUrl}
+                      stored={selectedLocation}
                       className="h-40 w-full"
                     />
                     <span className="absolute top-2 left-2 rounded bg-panel/95 px-2 py-1 text-xs font-semibold text-amber shadow-sm">
@@ -1770,6 +1909,12 @@ function TripPlanningContent({
                         {selectedLocation.description && (
                           <p className="text-xs text-muted mt-1.5 leading-relaxed">
                             {selectedLocation.description}
+                          </p>
+                        )}
+                        {selectedLocation.estimatedCostUsd != null && (
+                          <p className="text-xs text-muted mt-1.5 flex items-center gap-1.5">
+                            <CostBadge visit={selectedLocation} />
+                            <span>{selectedLocation.costNote ?? "Estimated cost for one traveler"}</span>
                           </p>
                         )}
                       </div>
@@ -1930,6 +2075,7 @@ function TripPlanningContent({
                         lat={getNormalizedCoords(suggestion)?.lat}
                         lng={getNormalizedCoords(suggestion)?.lng}
                         imageUrl={suggestion.imageUrl}
+                        stored={suggestion}
                         className="w-24 shrink-0 self-stretch"
                         imgClassName="transition-transform duration-300 group-hover:scale-105"
                         showCredit={false}
@@ -1952,6 +2098,7 @@ function TripPlanningContent({
                                   {suggestion.travelTime}
                                 </span>
                               )}
+                              <CostBadge visit={suggestion} />
                               {suggestion.rating != null && (
                                 <span className="text-xs text-amber font-semibold flex items-center gap-0.5">
                                   ★ {suggestion.rating.toFixed(1)}
@@ -2081,9 +2228,11 @@ function TripPlanningContent({
 
           {/* Right-Side Collapsible Additional Suggested Stops Tile */}
           {additionalStops.length > 0 && (
-            <div className="absolute top-4 right-4 z-20 flex flex-col items-end">
+            // Left of the map's control column (fullscreen, zoom) on the right edge, and above the route strip:
+            // the open panel can grow down to it, never over it. Clicks on the empty space reach the map.
+            <div className="absolute top-4 right-14 bottom-36 z-20 flex flex-col items-end pointer-events-none [&>*]:pointer-events-auto">
             {isAddStopsOpen ? (
-              <div className="w-80 sm:w-96 rounded-2xl border border-border bg-panel/95 backdrop-blur-md shadow-xl overflow-hidden flex flex-col max-h-[calc(100vh-170px)] transition-all animate-in fade-in zoom-in-95 duration-150">
+              <div className="w-80 sm:w-96 rounded-2xl border border-border bg-panel/95 backdrop-blur-md shadow-xl overflow-hidden flex flex-col max-h-full transition-all animate-in fade-in zoom-in-95 duration-150">
                 {/* Tile Header */}
                 <div className="p-3.5 border-b border-border flex items-center justify-between bg-surface/50">
                   <div className="min-w-0 pr-2">
@@ -2130,6 +2279,7 @@ function TripPlanningContent({
                         lat={getNormalizedCoords(viewingStop)?.lat}
                         lng={getNormalizedCoords(viewingStop)?.lng}
                         imageUrl={viewingStop.imageUrl}
+                        stored={viewingStop}
                         className="h-40 w-full"
                       />
                       <button
@@ -2151,6 +2301,7 @@ function TripPlanningContent({
                           )}
                           {viewingStop.matchLabel && <span className="font-semibold text-amber">{viewingStop.matchLabel}</span>}
                           {viewingStop.travelTime && <span className="text-muted">{viewingStop.travelTime}</span>}
+                          <CostBadge visit={viewingStop} />
                           {viewingStop.rating != null && (
                             <span className="text-amber font-semibold">★ {viewingStop.rating.toFixed(1)}</span>
                           )}
@@ -2246,9 +2397,23 @@ function TripPlanningContent({
                     {/* Suggested Stops List (scrollable) */}
                     <div className="p-3 overflow-y-auto space-y-2.5 max-h-[486px] min-h-0">
                       {shownStops.length === 0 && (
-                        <p className="text-xs text-muted text-center py-6">
-                          No suggestions match &quot;{stopQuery.trim()}&quot;.
-                        </p>
+                        <div className="text-xs text-muted text-center py-6 space-y-2">
+                          <p>No suggestions match &quot;{stopQuery.trim()}&quot;.</p>
+                          {mustVisitContext && canEditMustVisit && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMustVisitQuery(stopQuery.trim());
+                                setIsMustVisitOpen(true);
+                                setShowDetails(false);
+                                listRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+                              }}
+                              className="font-semibold text-amber bg-transparent border-0 p-0 cursor-pointer hover:underline"
+                            >
+                              Search every place on your trip for &quot;{stopQuery.trim()}&quot;
+                            </button>
+                          )}
+                        </div>
                       )}
                       {shownStops.map((suggestion) => {
                         const isAdded = isPlanned(locations, suggestion);
@@ -2272,6 +2437,7 @@ function TripPlanningContent({
                               lat={getNormalizedCoords(suggestion)?.lat}
                               lng={getNormalizedCoords(suggestion)?.lng}
                               imageUrl={suggestion.imageUrl}
+                              stored={suggestion}
                               className="w-24 h-full shrink-0"
                               imgClassName="transition-transform duration-300 group-hover:scale-105"
                               showCredit={false}
@@ -2298,6 +2464,7 @@ function TripPlanningContent({
                                       {suggestion.travelTime}
                                     </span>
                                   )}
+                                  <CostBadge visit={suggestion} className="shrink-0" />
                                   {suggestion.rating != null && (
                                     <span className="text-amber font-semibold flex items-center gap-0.5 shrink-0 ml-auto">
                                       ★ {suggestion.rating.toFixed(1)}
@@ -2358,13 +2525,27 @@ function TripPlanningContent({
 
           {/* Bottom Floating Route Breadcrumb */}
           {!!locations.length && (
-            <div className="absolute bottom-4 left-4 right-4 z-20 flex justify-center pointer-events-none">
-              <div className="max-w-full overflow-x-auto rounded-xl border border-border bg-panel/95 shadow-md backdrop-blur px-3 py-1.5 pointer-events-auto">
+            // Above the map's logo, attribution and scale bar along the bottom edge.
+            <div className="absolute bottom-16 left-4 right-4 z-20 flex justify-center pointer-events-none">
+              <div className="max-w-full rounded-xl border border-border bg-panel/95 shadow-md backdrop-blur py-1.5 pointer-events-auto">
+                {/* Scrolls sideways without a scrollbar over the stops: by trackpad, touch or the mouse wheel, with
+                    the edges fading out while there's more that way. */}
+                <div
+                  ref={crumbRef}
+                  onScroll={updateCrumbEdges}
+                  onWheel={(event) => {
+                    const strip = crumbRef.current;
+                    if (strip && Math.abs(event.deltaY) > Math.abs(event.deltaX)) strip.scrollLeft += event.deltaY;
+                  }}
+                  className="overflow-x-auto px-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                  style={crumbMask(crumbEdges)}
+                >
                 <div className="flex items-center min-w-max gap-1">
                   {locations.map((location, index) => (
                     <React.Fragment key={location.id}>
                       {index > 0 && <div className="w-4 md:w-6 h-px bg-amber/50" />}
                       <button
+                        data-crumb-id={location.id}
                         onClick={() => {
                           if (selectedId === location.id) {
                             setSelectedId(null);
@@ -2400,6 +2581,7 @@ function TripPlanningContent({
                       </button>
                     </React.Fragment>
                   ))}
+                </div>
                 </div>
               </div>
             </div>

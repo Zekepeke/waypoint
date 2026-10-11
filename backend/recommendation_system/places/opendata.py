@@ -31,6 +31,7 @@ PARK_TAGS = ("nature_reserve", "national_park", "protected_area")
 # on every hit since generation fills in fields as sightings merge.
 SEARCH_CACHE_TTL_S = 24 * 3600
 _search_cache: TTLCache[list[Place]] = TTLCache(SEARCH_CACHE_TTL_S, max_items=2000)
+_area_cache: TTLCache[list[ResolvedStop]] = TTLCache(SEARCH_CACHE_TTL_S, max_items=500)  # stops, departure cities
 
 
 def _copies(places: list[Place]) -> list[Place]:
@@ -121,7 +122,19 @@ class OpenDataPlacesClient:
         return list(options)
 
     async def place_area(self, place_id: str, index: int, query: str) -> Optional[ResolvedStop]:
-        return await self.geoapify.place_area(place_id, index, query)
+        """Cached for a day like other lookups, so re-planning (or pricing a departure city) costs no credits."""
+        key = ("area", self._config.version, place_id)
+        if (hit := _area_cache.get(key)) is not None:
+            found = hit[0] if hit else None
+        else:
+            found = await self.geoapify.place_area(place_id, 0, "")
+            _area_cache.put(key, [found] if found else [])
+        if found is None:
+            return None
+        # A copy per caller: search widens a stop's area and counts its bubbles on the object.
+        stop = copy.deepcopy(found)
+        stop.index, stop.query, stop.name = index, query, query or stop.name
+        return stop
 
     async def place_details(self, place_id: str) -> Optional[Place]:
         key = ("details", self._config.version, place_id)

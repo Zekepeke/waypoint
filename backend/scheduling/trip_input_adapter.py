@@ -205,6 +205,30 @@ def extract_must_visit(data: dict[str, Any]) -> list[MustVisitInput]:
     return places
 
 
+def extract_departure(data: dict[str, Any]) -> Optional[StopInput]:
+    """A destination trip's departure city (startingCity + its place ID), which prices the flight; None when it
+    wasn't picked from the location search (a typed name can't be located reliably)."""
+    if (data.get("tripType") or data.get("trip_type")) != "destination":
+        return None
+    pid = data.get("startingCityPlaceId") or data.get("starting_city_place_id")
+    name = data.get("startingCity") or data.get("starting_city")
+    if not pid or not name:
+        return None
+    return StopInput(place_id=str(pid), name=str(name).split(",")[0].strip())
+
+
+def _budget_usd(prefs: dict[str, Any], data: dict[str, Any]) -> Optional[float]:
+    """The trip's budget as a positive number of dollars, or None ("$4,500" from older drafts included)."""
+    raw = prefs.get("budgetUsd", prefs.get("budget", data.get("budget")))
+    if isinstance(raw, str):
+        raw = raw.replace("$", "").replace(",", "").strip() or None
+    try:
+        value = float(raw) if raw is not None else None
+    except (TypeError, ValueError):
+        return None
+    return value if value is not None and 0 < value <= 1_000_000 else None
+
+
 def extract_stops_as_dict_array(trip_data: Union[dict[str, Any], str, Path]) -> list[dict[str, str]]:
     """Returns the stops in the canonical [{'placeId': '...', 'name': '...'}] array format."""
     stop_inputs = extract_stops_from_trip_json(trip_data)
@@ -269,6 +293,7 @@ def trip_json_to_generate_request(trip_data: Union[dict[str, Any], str, Path]) -
         max_drive_hours_per_day=prefs.get("maxDriveHoursPerDay") or prefs.get("max_drive_hours_per_day"),
         stop_frequency=prefs.get("stopFrequency") or prefs.get("stop_frequency") or "some",
         route_style=prefs.get("routeStyle") or prefs.get("route_style") or "fastest",
+        budget_usd=_budget_usd(prefs, data),
     )
 
     return GenerateRequest(
@@ -279,6 +304,7 @@ def trip_json_to_generate_request(trip_data: Union[dict[str, Any], str, Path]) -
         stops=stops,
         preferences=trip_preferences,
         must_visit=extract_must_visit(data),
+        departure=extract_departure({**data, "tripType": trip_type}),
     )
 
 

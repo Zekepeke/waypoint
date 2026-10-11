@@ -90,3 +90,26 @@ class PlacePhotoOut(CamelModel):
     source: Optional[str] = None  # "wikimedia" | "mapillary"
     credit: Optional[str] = None  # shown with the photo, as its CC BY-SA license requires
     credit_url: Optional[str] = None
+
+
+MAX_PHOTOS_PER_BATCH = 12
+
+
+class PhotoPlace(CamelModel):
+    name: str = Field(min_length=1, max_length=200)
+    place_id: Optional[PlaceId] = None  # with the request's tripId: the found photo is stored on that place
+    lat: float = Field(ge=-90, le=90)
+    lng: float = Field(ge=-180, le=180)
+
+
+class PlacePhotosRequest(CamelModel):
+    """POST /locations/place-photos: several cards' photos in one request, so a plan's photos don't take every
+    connection the browser has to the backend."""
+
+    places: list[PhotoPlace] = Field(min_length=1, max_length=MAX_PHOTOS_PER_BATCH)
+    # The trip the places are on: what's found is stored with it, so it opens with its photos next time.
+    trip_id: Optional[str] = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
+
+
+class PlacePhotosResponse(CamelModel):
+    photos: list[PlacePhotoOut]  # in the order asked for

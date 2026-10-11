@@ -186,6 +186,16 @@ const DEFAULT_ROAD_TRIP_STOPS = {
   },
 };
 
+/** Least a budget can be per day of the trip (backend: budget.min_per_day_usd), so it's one a trip can be planned around. */
+const MIN_BUDGET_PER_DAY_USD = 25;
+
+/** Days in the trip, both ends included; null until both dates are set and in order. */
+function tripDayCount(start: string, end: string): number | null {
+  if (!start || !end) return null;
+  const days = Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000) + 1;
+  return Number.isFinite(days) && days >= 1 ? days : null;
+}
+
 function computeDefaultDates(
   durationParam?: string | null,
   startDateParam?: string | null,
@@ -482,8 +492,13 @@ function CreateTripForm() {
     } else {
       const cleaned = budget.replace(/[^0-9.]/g, "");
       const num = parseFloat(cleaned);
+      const days = tripDayCount(departureDate, returnDate);
       if (isNaN(num) || num <= 0) {
         errors.budget = "Please enter a valid budget greater than $0.";
+      } else if (days != null && num < MIN_BUDGET_PER_DAY_USD * days) {
+        errors.budget = `A budget of $${Math.round(num).toLocaleString("en-US")} is too low to plan ${days} day${
+          days === 1 ? "" : "s"
+        } around. Enter at least $${(MIN_BUDGET_PER_DAY_USD * days).toLocaleString("en-US")}.`;
       }
     }
 
@@ -1345,10 +1360,15 @@ function CreateTripForm() {
                       }`}
                     />
                   </div>
-                  {fieldErrors.budget && (
+                  {fieldErrors.budget ? (
                     <p className="text-xs text-red-600 mt-1.5 flex items-center gap-1 font-medium">
                       <span>⚠️</span>
                       <span>{fieldErrors.budget}</span>
+                    </p>
+                  ) : (
+                    <p className="text-[11px] text-stone-500 mt-1.5 leading-snug">
+                      For one traveler: {tripType === "road_trip" ? "fuel" : "your flight"}, food and activities. We
+                      plan around it, picking cheaper places when needed. Hotels aren&apos;t included yet.
                     </p>
                   )}
                 </div>
