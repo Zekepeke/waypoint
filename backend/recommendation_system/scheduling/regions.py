@@ -96,13 +96,32 @@ def _worth(cell: _Cell, threshold: float) -> float:
     return sum(max(0.0, sc.score - threshold) for sc in cell.places) + 0.01 * len(cell.places)
 
 
+def _worth_cutoff(activities: list[ScoredCandidate], days: int, per_day: int, config: RecommenderConfig) -> float:
+    """The score a place must beat to count toward a section's worth: the scoring threshold, or the score of
+    the trip's (2 * days * per_day)th best place if higher. A day is earned by places that could make the
+    trip, not by an outskirt full of filler (a big city has hundreds of places just above the threshold)."""
+    ranked = sorted((sc.score for sc in activities), reverse=True)
+    depth = 2 * days * per_day
+    return max(config.scoring.threshold, ranked[depth - 1] if len(ranked) >= depth else 0.0)
+
+
 def _sections(cells: list[_Cell], days: int, threshold: float) -> list[list[_Cell]]:
-    """Exactly min(days, len(cells)) groups of neighboring cells, balanced by worth."""
-    labels = geo.value_balanced_clusters([c.center for c in cells], [_worth(c, threshold) for c in cells], days)
+    """Exactly min(days, len(cells)) groups of neighboring cells, balanced by worth.
+
+    Only cells with a place above the threshold shape the groups (when there are enough of them): an outskirt
+    of filler joins the nearest group as backup instead of becoming a day of its own."""
+    worthy = [c for c in cells if any(sc.score > threshold for sc in c.places)]
+    shaping = worthy if len(worthy) >= days else cells
+    labels = geo.value_balanced_clusters([c.center for c in shaping], [_worth(c, threshold) for c in shaping], days)
     groups: dict[int, list[_Cell]] = {}
-    for cell, label in zip(cells, labels):
+    for cell, label in zip(shaping, labels):
         groups.setdefault(label, []).append(cell)
-    return list(groups.values())
+    sections = list(groups.values())
+    for cell in cells:
+        if not any(cell is c for c in shaping):
+            nearest = min(sections, key=lambda g: min(geo.haversine_km(cell.center, c.center) for c in g))
+            nearest.append(cell)
+    return sections
 
 
 def _day(section: list[_Cell], min_cells: float, per_day: int, config: RecommenderConfig) -> DayZone:
@@ -167,7 +186,7 @@ def plan_day_zones(
 ) -> list[DayZone]:
     """Exactly `days` sections, best pillar first; each with its pillar and up to per_day picks."""
     days = max(1, days)
-    threshold = config.scoring.threshold
+    threshold = _worth_cutoff(activities, days, per_day, config)
     cells = _bubble_cells(activities, bubbles)
     if len(cells) < days:  # too few bubbles for a section per day: group places instead
         cells = _place_cells(activities)

@@ -489,12 +489,15 @@ def _drive_day(day: date, lo: float, hi: float, rate: float, stops: list[_Stop],
 
 def _fit_day(day: date, lo: float, hi: float, rate: float, stops: list[_Stop], pools: Pools, ends: _Ends,
              ctx: PlanContext) -> _RouteDay:
-    """Plans the day, dropping its weakest stop until it ends by bedtime."""
+    """Plans the day, dropping its weakest optional stop until it ends by bedtime and every forced stop (a
+    stopping spot with no days of its own) made it in."""
     stops = list(stops)
     while True:
         clock = _drive_day(day, lo, hi, rate, stops, pools, ends, ctx)
         optional = [s for s in stops if not s.forced]
-        if clock.t <= ctx.sleep or not optional:
+        placed = {id(sc) for sc in clock.placed}
+        forced_in = all(id(s.sc) in placed for s in stops if s.forced)
+        if (clock.t <= ctx.sleep and forced_in) or not optional:
             return clock
         stops.remove(min(optional, key=lambda s: (s.sc.score, -s.sc.rank)))
 

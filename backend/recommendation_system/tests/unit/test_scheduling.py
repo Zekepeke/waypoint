@@ -231,17 +231,32 @@ def test_each_day_is_one_section_built_around_its_best_place(config):
 
 
 def test_rich_areas_split_into_more_sections_than_quiet_ones(config):
+    """When the old town can't fill every day, it gets most of them and the suburbs share one."""
     from recommendation_system.scheduling.regions import plan_day_zones
-    rich = _row_of_bubbles(0, 2.10, 4)    # old town: highlights in every bubble
+    rich = _row_of_bubbles(0, 2.10, 4)    # old town: highlights in every bubble, about two days' worth
     quiet = _row_of_bubbles(4, 2.30, 4)   # suburbs ~10 km east: one modest place per bubble
     items = [scored(config, f"rich{b.index}_{j}", b.center.lat, b.center.lng + 0.001 * j, score=4.8 - 0.01 * j,
-                    rank=b.index * 10 + j + 1, bubble=b.index) for b in rich for j in range(5)]
+                    rank=b.index * 10 + j + 1, bubble=b.index) for b in rich for j in range(2)]
     items += [scored(config, f"quiet{b.index}", b.center.lat, b.center.lng, score=2.8, rank=200 + b.index,
                      bubble=b.index) for b in quiet]
     zones = plan_day_zones(items, rich + quiet, 3, 3, config)
     pillars = [z.pillar.place.id for z in zones]
     assert sum(p.startswith("rich") for p in pillars) == 2  # the old town gets two days
     assert sum(p.startswith("quiet") for p in pillars) == 1  # the suburbs share one
+
+
+def test_an_outskirt_full_of_filler_does_not_earn_a_day_over_a_rich_center(config):
+    """A big city has hundreds of places just above the threshold. A far bubble full of them must not
+    outweigh a center full of highlights: only places that could make the trip count toward a day."""
+    from recommendation_system.scheduling.regions import plan_day_zones
+    rich = _row_of_bubbles(0, 2.10, 3)    # center: highlights in every bubble
+    filler = _row_of_bubbles(3, 2.40, 1)  # ~25 km out: 60 places a little over the threshold
+    items = [scored(config, f"rich{b.index}_{j}", b.center.lat, b.center.lng + 0.001 * j, score=4.7 - 0.01 * j,
+                    rank=b.index * 10 + j + 1, bubble=b.index) for b in rich for j in range(6)]
+    items += [scored(config, f"filler{j}", filler[0].center.lat, filler[0].center.lng + 0.0001 * j,
+                     score=config.scoring.threshold + 0.6, rank=100 + j, bubble=filler[0].index) for j in range(60)]
+    zones = plan_day_zones(items, rich + filler, 3, 4, config)
+    assert all(z.pillar.place.id.startswith("rich") for z in zones)
 
 
 def test_a_bubble_too_rich_for_one_day_is_split_so_its_districts_get_their_own_days(config):
