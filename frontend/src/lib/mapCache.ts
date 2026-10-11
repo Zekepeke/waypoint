@@ -1,4 +1,4 @@
-// Multi-tier caching system for Google Maps JavaScript SDK and driving route directions
+// Multi-tier caching for driving routes (computed by the backend) and the map viewport
 
 export type LocationCoordinateInput = {
   id?: string;
@@ -30,7 +30,6 @@ export type CachedRoute = {
   cachedAt: number;
 };
 
-let googleMapsScriptPromise: Promise<typeof google.maps> | null = null;
 const memoryRouteCache = new Map<string, CachedRoute>();
 
 const STORAGE_PREFIX = "waypoint_route_v2_";
@@ -38,7 +37,7 @@ const VIEWPORT_PREFIX = "waypoint_map_viewport_";
 
 /**
  * Extract normalized latitude and longitude numbers from either top-level fields
- * or Google Places geometry.location (supports functions and literal numbers).
+ * or a nested geometry.location (supports functions and literal numbers).
  */
 export function getNormalizedCoords(
   loc: LocationCoordinateInput
@@ -111,91 +110,8 @@ export function decodePolyline(encoded: string): { lat: number; lng: number }[] 
 }
 
 /**
- * Load the Google Maps JavaScript SDK using modern async loading pattern with callback.
- * Caches the loaded promise globally so subsequent calls resolve in 0ms.
- */
-export function loadGoogleMapsScript(apiKey: string): Promise<typeof google.maps> {
-  if (typeof window === "undefined") {
-    return Promise.reject(new Error("Cannot load Google Maps on the server."));
-  }
-
-  // If already loaded and Map constructor is ready, resolve immediately
-  if (typeof window.google?.maps?.Map === "function") {
-    return Promise.resolve(window.google.maps);
-  }
-
-  if (googleMapsScriptPromise) {
-    return googleMapsScriptPromise;
-  }
-
-  googleMapsScriptPromise = new Promise((resolve, reject) => {
-    const callbackName = "__waypoint_google_maps_callback__";
-
-    const finalize = async () => {
-      try {
-        if (window.google?.maps?.importLibrary) {
-          // Explicitly import required libraries to populate constructors
-          await Promise.all([
-            window.google.maps.importLibrary("maps"),
-            window.google.maps.importLibrary("marker"),
-            window.google.maps.importLibrary("geometry"),
-          ]);
-        }
-
-        if (typeof window.google?.maps?.Map === "function") {
-          resolve(window.google.maps);
-        } else {
-          reject(new Error("Google Maps Map constructor is not available."));
-        }
-      } catch (err) {
-        googleMapsScriptPromise = null;
-        reject(err);
-      } finally {
-        delete (window as unknown as Record<string, unknown>)[callbackName];
-      }
-    };
-
-    (window as unknown as Record<string, unknown>)[callbackName] = finalize;
-
-    const existingScript = document.querySelector<HTMLScriptElement>(
-      'script[src*="maps.googleapis.com/maps/api/js"]'
-    );
-    if (existingScript) {
-      if (typeof window.google?.maps?.Map === "function") {
-        resolve(window.google.maps);
-        return;
-      }
-      existingScript.addEventListener("load", finalize);
-      existingScript.addEventListener("error", (err) => {
-        googleMapsScriptPromise = null;
-        reject(err);
-      });
-      return;
-    }
-
-    const script = document.createElement("script");
-    // Only load geometry and marker libraries (no Places library on frontend)
-    script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(
-      apiKey
-    )}&libraries=geometry,marker&loading=async&callback=${callbackName}`;
-    script.async = true;
-    script.defer = true;
-
-    script.onerror = (error) => {
-      googleMapsScriptPromise = null;
-      delete (window as unknown as Record<string, unknown>)[callbackName];
-      reject(new Error(`Failed to load Google Maps SDK: ${error}`));
-    };
-
-    document.head.appendChild(script);
-  });
-
-  return googleMapsScriptPromise;
-}
-
-/**
  * Generate a deterministic cache key from an ordered sequence of trip stops.
- * Works with both custom stop IDs and Google Places place_id values.
+ * Works with both custom stop IDs and place ids.
  */
 export function generateRouteCacheKey(locations: LocationCoordinateInput[]): string {
   const points = locations
@@ -245,8 +161,8 @@ export function getCachedRoute(cacheKey: string): CachedRoute | null {
 }
 
 /**
- * Cache route data returned by the backend Routes API.
- * Avoids any need for client-side Google Directions API calls.
+ * Cache route data returned by the backend (Mapbox Directions / Geoapify routing).
+ * Routing keys stay server-side; the browser never calls a routing API.
  */
 export function setCachedRouteData(
   cacheKey: string,
@@ -281,91 +197,6 @@ export function setCachedRouteData(
       sessionStorage.setItem(STORAGE_PREFIX + cacheKey, JSON.stringify(cachedRoute));
     } catch {
       // Ignore quota errors
-    }
-  }
-}
-
-/**
- * Safely cache a route calculation result in both memory and sessionStorage
- * only when a valid, successful response exists.
- */
-export function setCachedRoute(
-  cacheKey: string,
-  result: google.maps.DirectionsResult
-): void {
-  // Guard: Only cache if valid response with routes exists
-  if (!cacheKey || !result || !Array.isArray(result.routes) || result.routes.length === 0) {
-    return;
-  }
-
-  const route = result.routes[0];
-  if (!route || !route.overview_polyline) {
-    return;
-  }
-
-  const points = decodePolyline(route.overview_polyline);
-  if (points.length === 0) {
-    return;
-  }
-
-  // Calculate total distance and duration safely from legs
-  let totalDistanceMeters = 0;
-  let totalDurationSeconds = 0;
-  if (Array.isArray(route.legs)) {
-    for (const leg of route.legs) {
-      if (leg.distance?.value) totalDistanceMeters += leg.distance.value;
-      if (leg.duration?.value) totalDurationSeconds += leg.duration.value;
-    }
-  }
-
-  const totalDistance =
-    totalDistanceMeters > 0
-      ? `${(totalDistanceMeters / 1609.34).toFixed(0)} mi`
-      : undefined;
-
-  const totalDuration =
-    totalDurationSeconds > 0
-      ? `${Math.floor(totalDurationSeconds / 3600)}h ${Math.round(
-          (totalDurationSeconds % 3600) / 60
-        )}m`
-      : undefined;
-
-  let bounds: CachedRoute["bounds"] = undefined;
-  if (route.bounds) {
-    try {
-      const ne = typeof route.bounds.getCenter === "function" ? undefined : undefined;
-      void ne;
-      // Extract numeric bounds values
-      bounds = {
-        north: Math.max(...points.map((p) => p.lat)),
-        south: Math.min(...points.map((p) => p.lat)),
-        east: Math.max(...points.map((p) => p.lng)),
-        west: Math.min(...points.map((p) => p.lng)),
-      };
-    } catch {
-      // Ignore bounds failure
-    }
-  }
-
-  const payload: CachedRoute = {
-    overviewPolyline: route.overview_polyline,
-    points,
-    totalDistance,
-    totalDuration,
-    summary: route.summary || "",
-    bounds,
-    cachedAt: Date.now(),
-  };
-
-  // Save to memory
-  memoryRouteCache.set(cacheKey, payload);
-
-  // Save to sessionStorage
-  if (typeof window !== "undefined" && window.sessionStorage) {
-    try {
-      sessionStorage.setItem(STORAGE_PREFIX + cacheKey, JSON.stringify(payload));
-    } catch {
-      // SessionStorage full or restricted; memory cache still works
     }
   }
 }
