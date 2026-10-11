@@ -324,11 +324,9 @@ export function LocationPicker({
                         </svg>
                       </div>
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <p className="text-sm font-semibold text-stone-900 truncate">
-                            {item.name}
-                          </p>
-                        </div>
+                        <p className="text-sm font-semibold text-stone-900 truncate">
+                          {item.name}
+                        </p>
                         <p className="text-xs text-stone-500 truncate mt-0.5">
                           {item.description}
                         </p>

@@ -24,7 +24,7 @@ from recommendation_system.schemas.itinerary import (
     WaypointWeather,
 )
 from recommendation_system.schemas.recommendation import Recommendation
-from recommendation_system.schemas.request import GenerateRequest, StopInput, TripPreferences
+from recommendation_system.schemas.request import GenerateRequest, MustVisitInput, StopInput, TripPreferences
 from recommendation_system.schemas.responses import Counts, GenerateResponse, RecommendationList, TripPlanResponse
 
 __all__ = [
@@ -41,6 +41,7 @@ __all__ = [
     "LegOut",
     "LocationOptionOut",
     "LocationOptions",
+    "MustVisitInput",
     "Pace",
     "PlaceId",
     "Recommendation",

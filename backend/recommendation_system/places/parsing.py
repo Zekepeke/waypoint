@@ -67,9 +67,10 @@ def cuisines(raw: dict[str, Any], categories: list[str]) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def parse_place(feature: dict[str, Any], config: RecommenderConfig) -> Optional[Place]:
+def parse_place(feature: dict[str, Any], config: RecommenderConfig, allow_untyped: bool = False) -> Optional[Place]:
     """A Geoapify Places feature -> Place, or None if it maps to no Waypoint type (memorial plaques,
-    drinking fountains, unnamed things)."""
+    drinking fountains, unnamed things). With allow_untyped (a place the traveler asked for by name), an
+    untyped place is kept, typed "other" by the scheduler."""
     props = feature.get("properties") or {}
     raw = (props.get("datasource") or {}).get("raw") or {}
     name = text(props.get("name"), raw.get("name"))
@@ -78,11 +79,11 @@ def parse_place(feature: dict[str, Any], config: RecommenderConfig) -> Optional[
     categories = list(props.get("categories") or [])
     wikidata = text(raw.get("wikidata"), (props.get("wiki_and_media") or {}).get("wikidata"))
     types, primary = classify(categories, bool(wikidata), config)
-    if not primary:
+    if not primary and not allow_untyped:
         return None
     periods = parse_opening_hours(text(raw.get("opening_hours")))
     served = cuisines(raw, categories)
-    if primary in CUISINE_TYPES and served:
+    if primary is not None and primary in CUISINE_TYPES and served:
         cuisine_types = [f"{c}_restaurant" for c in served]
         types = list(dict.fromkeys(cuisine_types + types))
         primary = cuisine_types[0]
@@ -110,6 +111,16 @@ def parse_bbox(bbox: Optional[list[float]]) -> Optional[tuple[LatLng, LatLng]]:
         return None
     west, south, east, north = bbox
     return LatLng(south, west), LatLng(north, east)
+
+
+def matches_any(categories: list[str], parents: list[str]) -> bool:
+    """Whether any category is one of `parents` or under one ("populated_place.city" under "populated_place")."""
+    return any(_matches(c, p) for c in categories for p in parents)
+
+
+def rect_filter(bounds: tuple[LatLng, LatLng]) -> str:
+    low, high = bounds
+    return f"rect:{low.lng},{low.lat},{high.lng},{high.lat}"
 
 
 def circle_filter(center: LatLng, radius_km: float) -> str:

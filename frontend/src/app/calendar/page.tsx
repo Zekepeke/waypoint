@@ -1,5 +1,4 @@
 "use client";
-/* eslint-disable @next/next/no-img-element */
 
 import React, { Suspense, useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -13,7 +12,7 @@ import {
   type PlanDay,
   type PlanActivity,
 } from "@/lib/api";
-import { getImageForCategory } from "@/lib/tripAdapter";
+import PlaceImage from "@/components/PlaceImage";
 
 // Types for Calendar Timeline
 export type CalendarItemType = "activity" | "meal" | "transit";
@@ -55,6 +54,8 @@ export interface CalendarMealItem {
   formattedAddress?: string | null;
   description?: string | null;
   imageUrl?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
   rating?: number | null;
   userRatingsTotal?: number | null;
   travelMinutesFromPrevious?: number;
@@ -300,7 +301,9 @@ function buildCalendarDaysFromPlan(days: PlanDay[]): CalendarDayData[] {
           placeId: act.placeId,
           formattedAddress: act.location ? `${act.name}, ${day.stopName}` : day.stopName,
           description: filteredReasons.length > 0 ? filteredReasons.join(" • ") : `Recommended ${mealType.toLowerCase()} stop in ${day.stopName}.`,
-          imageUrl: act.imageUrl || getImageForCategory("food"),
+          imageUrl: act.imageUrl || null, // PlaceImage finds a photo of the place itself, or maps it
+          latitude: act.location?.lat,
+          longitude: act.location?.lng,
           rating,
           userRatingsTotal,
           travelMinutesFromPrevious: transitMin,
@@ -324,7 +327,7 @@ function buildCalendarDaysFromPlan(days: PlanDay[]): CalendarDayData[] {
               ? filteredReasons.join(" • ")
               : `Highlights and curated sights in ${day.stopName}.`,
           reasons: filteredReasons,
-          imageUrl: act.imageUrl || getImageForCategory(act.category),
+          imageUrl: act.imageUrl || null,
           rating,
           userRatingsTotal,
           travelMinutesFromPrevious: transitMin,
@@ -357,7 +360,7 @@ function buildCalendarDaysFromPlan(days: PlanDay[]): CalendarDayData[] {
         durationMinutes: 75,
         formattedAddress: day.stopName,
         description: `Local dining and cuisine break in ${day.stopName}.`,
-        imageUrl: getImageForCategory("food"),
+        imageUrl: null, // not a real place yet: no picture rather than someone else's restaurant
       };
       items.splice(midIndex, 0, lunchItem);
       totalMeals++;
@@ -879,11 +882,14 @@ function CalendarPageContent() {
                             </div>
 
                             <div className="flex items-start gap-3 mt-3">
-                              {item.imageUrl && (
-                                <img
-                                  src={item.imageUrl}
-                                  alt={item.name}
-                                  className="w-14 h-14 rounded-lg object-cover border border-amber/20 shrink-0"
+                              {(item.imageUrl || item.latitude != null) && (
+                                <PlaceImage
+                                  name={item.name}
+                                  lat={item.latitude}
+                                  lng={item.longitude}
+                                  imageUrl={item.imageUrl}
+                                  className="w-14 h-14 rounded-lg border border-amber/20 shrink-0"
+                                  showCredit={false}
                                 />
                               )}
                               <div className="min-w-0">
@@ -936,11 +942,14 @@ function CalendarPageContent() {
                           </div>
 
                           <div className="flex items-start gap-3 mt-3">
-                            {item.imageUrl && (
-                              <img
-                                src={item.imageUrl}
-                                alt={item.name}
-                                className="w-16 h-16 rounded-lg object-cover border border-border shrink-0"
+                            {(item.imageUrl || item.latitude != null) && (
+                              <PlaceImage
+                                name={item.name}
+                                lat={item.latitude}
+                                lng={item.longitude}
+                                imageUrl={item.imageUrl}
+                                className="w-16 h-16 rounded-lg border border-border shrink-0"
+                                showCredit={false}
                               />
                             )}
                             <div className="min-w-0 flex-1">
@@ -1381,10 +1390,14 @@ function CalendarPageContent() {
 
             {/* Header Image */}
             <div className="relative h-48 sm:h-56 w-full bg-surface-muted overflow-hidden">
-              <img
-                src={selectedItem.imageUrl || getImageForCategory("sightseeing")}
-                alt={selectedItem.name}
-                className="w-full h-full object-cover"
+              <PlaceImage
+                key={selectedItem.id}
+                name={selectedItem.name}
+                lat={selectedItem.latitude}
+                lng={selectedItem.longitude}
+                imageUrl={selectedItem.imageUrl}
+                className="w-full h-full"
+                creditPosition="top-left"
               />
               <div className="absolute inset-0 bg-gradient-to-t from-ink/80 via-ink/20 to-transparent" />
               <div className="absolute bottom-4 left-4 right-4 text-white">

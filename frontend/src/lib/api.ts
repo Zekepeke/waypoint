@@ -177,6 +177,34 @@ export async function fetchLocationAutocomplete(
   }
 }
 
+/** A real photo of a specific place, with the credit its license requires; all nulls when there's none. */
+export interface PlacePhoto {
+  imageUrl: string | null;
+  source: "wikimedia" | "mapillary" | null;
+  credit: string | null;
+  creditUrl: string | null;
+}
+
+const placePhotoRequests = new Map<string, Promise<PlacePhoto | null>>();
+
+/**
+ * Photo for a plan card (Wikimedia Commons, else a Mapillary street-level photo). Shared by every card asking
+ * about the same place; a failed request is forgotten so a later card can try again. Null on any failure.
+ */
+export function fetchPlacePhoto(name: string, lat: number, lng: number): Promise<PlacePhoto | null> {
+  const key = `${name.trim().toLowerCase()}|${lat.toFixed(4)},${lng.toFixed(4)}`;
+  const pending = placePhotoRequests.get(key);
+  if (pending) return pending;
+  const params = new URLSearchParams({ name: name.trim(), lat: String(lat), lng: String(lng) });
+  const lookup = request<PlacePhoto>(`/locations/place-photo?${params}`).catch((err: unknown) => {
+    console.warn("Place photo lookup failed:", err);
+    placePhotoRequests.delete(key);
+    return null;
+  });
+  placePhotoRequests.set(key, lookup);
+  return lookup;
+}
+
 export async function fetchLocationPhoto(
   query: string,
   lat?: number,
@@ -234,6 +262,117 @@ export async function computeDrivingRoute(
   return request<DrivingRoute | null>("/places/route", { method: "POST", body: JSON.stringify({ stops }) });
 }
 
+/** A specific place the trip must include (story 19), picked from searchMustVisitPlaces. */
+export interface MustVisitPlace {
+  placeId: string;
+  name: string;
+  address?: string | null;
+  location?: { lat: number; lng: number } | null;
+  types?: string[];
+  primaryType?: string | null;
+  addedBy?: string | null;
+  /** Where it sits on the trip, e.g. "In Barcelona" (shown in the picker; not stored by the backend). */
+  hint?: string | null;
+}
+
+/** A must-visit as the backend stores it (the picker-only `hint` left out). */
+export function toStoredMustVisit(place: MustVisitPlace): MustVisitPlace {
+  return {
+    placeId: place.placeId,
+    name: place.name,
+    address: place.address ?? null,
+    location: place.location ?? null,
+    types: place.types ?? [],
+    primaryType: place.primaryType ?? null,
+    addedBy: place.addedBy ?? null,
+  };
+}
+
+/** The trip a must-visit search is for: the same stops generation will use. */
+export interface MustVisitTripContext {
+  tripType: TripType;
+  stops: StopInput[];
+  roundTrip?: boolean;
+  detourKm?: number;
+}
+
+export interface MustVisitOption {
+  placeId: string;
+  name: string;
+  address?: string | null;
+  location: { lat: number; lng: number };
+  types: string[];
+  primaryType?: string | null;
+  hint: string;
+}
+
+export interface MustVisitOutside {
+  placeId: string;
+  name: string;
+  address?: string | null;
+  reason: string;
+}
+
+export interface MustVisitSearchResult {
+  items: MustVisitOption[];
+  outside: MustVisitOutside[];
+}
+
+export interface MustVisitCheck {
+  placeId: string;
+  ok: boolean;
+  hint?: string | null;
+  reason?: string | null;
+}
+
+/** Most must-visit places a trip can hold (backend: must_visit.max_places). */
+export const MAX_MUST_VISIT = 15;
+
+/** Places matching `query` on this trip, plus matches elsewhere with why they don't fit. */
+export function searchMustVisitPlaces(
+  context: MustVisitTripContext,
+  query: string,
+  token?: string,
+): Promise<MustVisitSearchResult> {
+  return request<MustVisitSearchResult>(
+    "/locations/must-visit/search",
+    { method: "POST", body: JSON.stringify({ ...context, q: query.trim() }) },
+    token,
+  );
+}
+
+/**
+ * Re-check picked must-visits against the trip, e.g. after the destination changed. Free: the backend
+ * classifies the coordinates the picks already carry (places without them can't be checked and are skipped).
+ */
+export async function validateMustVisitPlaces(
+  context: MustVisitTripContext,
+  places: MustVisitPlace[],
+  token?: string,
+): Promise<MustVisitCheck[]> {
+  const located = places.flatMap((p) => (p.location ? [{ placeId: p.placeId, location: p.location }] : []));
+  if (located.length === 0) return [];
+  const res = await request<{ results: MustVisitCheck[] }>(
+    "/locations/must-visit/validate",
+    { method: "POST", body: JSON.stringify({ ...context, places: located }) },
+    token,
+  );
+  return res.results;
+}
+
+/** Replace a saved trip's must-visit places (each is re-checked by the backend). Regenerate afterwards. */
+export function updateTripMustVisit(
+  tripId: string,
+  mustVisit: MustVisitPlace[],
+  token?: string,
+): Promise<TripResponse> {
+  return request<TripResponse>(
+    `/trips/${encodeURIComponent(tripId)}/must-visit`,
+    { method: "PUT", body: JSON.stringify({ mustVisit }) },
+    token,
+  );
+}
+
 export interface TripCreatePayload {
   name: string;
   tripType: TripType;
@@ -259,6 +398,8 @@ export interface TripCreatePayload {
   endingCityPlaceId?: string;
   stopsAlongWay?: string[];
   stopsAlongWayPlaceIds?: string[];
+
+  mustVisit?: MustVisitPlace[];
 
   preferences?: TripPreferencesPayload;
 }
@@ -295,6 +436,7 @@ export interface TripResponse {
   endingCityPlaceId?: string | null;
   stopsAlongWay: string[];
   stopsAlongWayPlaceIds?: string[];
+  mustVisit?: MustVisitPlace[];
   preferences: TripPreferencesPayload;
   tripMembers: Record<string, TripMember>;
   createdAt: string;
@@ -354,6 +496,7 @@ export interface PlanActivity {
   rating?: number | null;
   userRatingCount?: number;
   user_rating_count?: number;
+  mustVisit?: boolean;
 }
 
 export interface PlanDay {

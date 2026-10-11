@@ -11,8 +11,11 @@
    schedule.bubbles_per_day_zone, with enough places to choose from) give the day's picks: the pillar
    and the best places around it. The rest of the section, nearest the pillar first, is the day's
    backup pool.
-4. A top place no day picked (its section had more highlights than one day holds) replaces the
-   weakest non-pillar pick of the nearest day whose section reaches it.
+4. Must-visits are pinned: each joins the picks of the day whose section holds it (or the nearest
+   day), replacing that day's weakest pick if it's full, and spilling to the next-nearest day when one
+   day already has a full day of must-visits. Nothing ever swaps a must-visit out.
+5. A top place no day picked (its section had more highlights than one day holds) replaces the
+   weakest pick (never the pillar or a must-visit) of the nearest day whose section reaches it.
 """
 
 from __future__ import annotations
@@ -165,7 +168,7 @@ def _rescue(zones: list[DayZone], activities: list[ScoredCandidate], days: int, 
             if len(zone.picks) < per_day:
                 zone.picks.append(sc)
             else:
-                swappable = [p for p in zone.picks if p is not zone.pillar]
+                swappable = [p for p in zone.picks if p is not zone.pillar and not p.candidate.must_visit]
                 weakest = min(swappable, key=lambda p: (p.score, -p.rank), default=None)
                 if weakest is None or sc.score <= weakest.score:
                     continue
@@ -173,6 +176,26 @@ def _rescue(zones: list[DayZone], activities: list[ScoredCandidate], days: int, 
                 picked.discard(id(weakest))
             picked.add(id(sc))
             break
+
+
+def _pin_must_visits(zones: list[DayZone], activities: list[ScoredCandidate], per_day: int) -> None:
+    """Every must-visit ends up in some day's picks: its own section's day if that day has room for
+    another must-visit, else the nearest day that does (or, with must-visits everywhere, its own day)."""
+    active = [z for z in zones if z.center is not None]
+    picked = {id(sc) for z in zones for sc in z.picks}
+    for sc in sorted((a for a in activities if a.candidate.must_visit), key=lambda a: a.rank):
+        if id(sc) in picked or not active:
+            continue
+        here = sc.place.location
+        home = next((z for z in active if any(p is sc for p in z.places)), None)
+        by_distance = sorted(active, key=lambda z: (z is not home, geo.haversine_km(here, z.center)))  # type: ignore[arg-type]
+        zone = next((z for z in by_distance if sum(p.candidate.must_visit for p in z.picks) < per_day), by_distance[0])
+        if len(zone.picks) >= per_day:
+            swappable = [p for p in zone.picks if p is not zone.pillar and not p.candidate.must_visit]
+            if swappable:
+                zone.picks.remove(min(swappable, key=lambda p: (p.score, -p.rank)))
+        zone.picks.append(sc)
+        picked.add(id(sc))
 
 
 def zone_slack_km(bubbles: list[Bubble]) -> float:
@@ -197,5 +220,6 @@ def plan_day_zones(
     zones = [_day(section, config.schedule.bubbles_per_day_zone, per_day, config)
              for section in _sections(cells, days, threshold)]
     zones.sort(key=lambda z: z.pillar.rank if z.pillar else math.inf)
+    _pin_must_visits(zones, activities, per_day)
     _rescue(zones, activities, days, per_day, zone_slack_km(bubbles))
     return zones + [DayZone() for _ in range(days - len(zones))]

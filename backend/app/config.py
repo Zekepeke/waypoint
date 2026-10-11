@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     enable_wikipedia_photos: bool = False
     # Per-user limits on endpoints that spend shared third-party quota (app/rate_limit.py).
     places_requests_per_minute: int = 60
+    # Place photos for plan cards (free sources, but a plan shows dozens of cards at once).
+    photo_requests_per_minute: int = 300
     generations_per_hour: int = 30
 
     model_config = SettingsConfigDict(

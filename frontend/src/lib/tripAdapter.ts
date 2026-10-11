@@ -135,34 +135,6 @@ export function buildRecommenderStops(trip: MinimalTripPlaces): StopInput[] {
 import type { TripPlanResponse, TripResponse, PlanSuggestion } from "./api";
 import type { TripLocation, SwapSuggestion } from "@/app/trip-planning/page";
 
-const CATEGORY_IMAGES: Record<string, string> = {
-  nature: "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=400&q=80",
-  parks: "https://images.unsplash.com/photo-1448375240586-882707db888b?auto=format&fit=crop&w=400&q=80",
-  beaches: "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=400&q=80",
-  museums: "https://images.unsplash.com/photo-1572978393527-32111d428784?auto=format&fit=crop&w=400&q=80",
-  art: "https://images.unsplash.com/photo-1534438327276-14e5300c3a48?auto=format&fit=crop&w=400&q=80",
-  culture: "https://images.unsplash.com/photo-1579783900882-c0d3dad7b119?auto=format&fit=crop&w=400&q=80",
-  food: "https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?auto=format&fit=crop&w=400&q=80",
-  dining: "https://images.unsplash.com/photo-1555396273-367ea4eb4db5?auto=format&fit=crop&w=400&q=80",
-  sightseeing: "https://images.unsplash.com/photo-1477959858617-67f30bc75b82?auto=format&fit=crop&w=400&q=80",
-  landmarks: "https://images.unsplash.com/photo-1513694203232-719a280e022f?auto=format&fit=crop&w=400&q=80",
-  roadside: "https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?auto=format&fit=crop&w=400&q=80",
-  nightlife: "https://images.unsplash.com/photo-1514525253161-7a46d19cd819?auto=format&fit=crop&w=400&q=80",
-  adventure: "https://images.unsplash.com/photo-1519904981063-b0cf448d479e?auto=format&fit=crop&w=400&q=80",
-  shopping: "https://images.unsplash.com/photo-1441986300917-64674bd600d8?auto=format&fit=crop&w=400&q=80",
-  relaxation: "https://images.unsplash.com/photo-1540555700478-4be289fbecef?auto=format&fit=crop&w=400&q=80",
-  cities: "https://images.unsplash.com/photo-1480714378408-67cf0d13bc1b?auto=format&fit=crop&w=400&q=80",
-};
-
-export function getImageForCategory(category?: string | null): string {
-  if (!category) return CATEGORY_IMAGES.sightseeing;
-  const lower = category.toLowerCase();
-  for (const [key, url] of Object.entries(CATEGORY_IMAGES)) {
-    if (lower.includes(key)) return url;
-  }
-  return CATEGORY_IMAGES.sightseeing;
-}
-
 export function formatPlanDate(dateStr?: string | null): string | null {
   if (!dateStr) return null;
   try {
@@ -274,7 +246,7 @@ export function mapPlanSuggestionToSwap(
     geometry: sug.location
       ? { location: { lat: sug.location.lat, lng: sug.location.lng } }
       : null,
-    imageUrl: sug.imageUrl || getImageForCategory(sug.category),
+    imageUrl: sug.imageUrl || null, // PlaceImage finds a photo of the place itself, or maps it
     description:
       filteredReasons.length > 0
         ? filteredReasons.join(" • ")
@@ -338,7 +310,7 @@ export function adaptPlanToTripLocations(
             geometry: act.location
               ? { location: { lat: act.location.lat, lng: act.location.lng } }
               : null,
-            imageUrl: act.imageUrl || getImageForCategory(act.category),
+            imageUrl: act.imageUrl || null, // PlaceImage finds a photo of the place itself, or maps it
             description:
               filteredReasons.length > 0
                 ? filteredReasons.join(" • ")
@@ -359,6 +331,7 @@ export function adaptPlanToTripLocations(
             timeSlot: `${act.category} · ${day.stopName}`,
             weather: act.weather,
             dayWeather: day.weather,
+            mustVisit: Boolean(act.mustVisit),
           };
           locations.push(loc);
         });
@@ -373,7 +346,7 @@ export function adaptPlanToTripLocations(
           dayWeather: day.weather,
           timeWindow: "09:00 AM – 06:00 PM",
           status: "Planning",
-          imageUrl: day.imageUrl || getImageForCategory("sightseeing"),
+          imageUrl: day.imageUrl || null,
           suggestions: [],
         });
       }
@@ -417,7 +390,7 @@ export function adaptPlanToTripLocations(
           timeSlot: `Stop ${dayNum}`,
           type: "Destination Stop",
           status: "Scheduled",
-          imageUrl: getImageForCategory("sightseeing"),
+          imageUrl: null,
           suggestions: [],
         };
       });

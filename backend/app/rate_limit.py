@@ -49,6 +49,7 @@ class SlidingWindow:
 
 
 places_window = SlidingWindow(60.0)
+photos_window = SlidingWindow(60.0)
 generation_window = SlidingWindow(3600.0)
 
 
@@ -74,6 +75,17 @@ def limit_places_optional(
 ) -> UserOut:
     """Same limit for routes guests may call (a shared trip's route), counted per IP for guests."""
     places_window.hit(_client_key(request, caller), settings.places_requests_per_minute)
+    return caller
+
+
+def limit_photos_optional(
+    request: Request,
+    caller: UserOut = Depends(optional_profile),
+    settings: Settings = Depends(get_settings),
+) -> UserOut:
+    """At most PHOTO_REQUESTS_PER_MINUTE place-photo lookups a minute, per user or (for guests viewing a shared
+    trip) per IP. Higher than the places limit: a plan's cards each ask for one."""
+    photos_window.hit(_client_key(request, caller), settings.photo_requests_per_minute)
     return caller
 
 

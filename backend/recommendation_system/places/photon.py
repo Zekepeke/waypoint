@@ -18,7 +18,7 @@ import httpx
 
 from app.errors import PlacesUnavailable
 from recommendation_system.config import RecommenderConfig
-from recommendation_system.domain import LocationOption
+from recommendation_system.domain import LatLng, LocationOption, Place
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +36,14 @@ def parse_osm_place_id(place_id: str) -> Optional[tuple[str, int]]:
     return (match.group(1).lower(), int(match.group(2))) if match else None
 
 
+def _address(props: dict[str, Any]) -> Optional[str]:
+    street = " ".join(str(p) for p in (props.get("housenumber"), props.get("street")) if p)
+    parts = [street, props.get("city") or props.get("town") or props.get("village"), props.get("state"),
+             props.get("country")]
+    joined = ", ".join(str(p) for p in parts if p and str(p) != str(props.get("name")))
+    return joined or None
+
+
 class PhotonClient:
     def __init__(self, http: httpx.AsyncClient, config: RecommenderConfig, user_agent: str) -> None:
         self._http = http
@@ -49,10 +57,10 @@ class PhotonClient:
         allowed = self._config.search.photon_area_tags
         return tag in allowed or str(props.get("osm_key")) in allowed
 
-    async def autocomplete(self, text: str) -> list[LocationOption]:
+    async def _features(self, params: dict[str, Any]) -> list[dict[str, Any]]:
         self.request_count += 1
         try:
-            res = await self._http.get(PHOTON_URL, params={"q": text, "limit": 15, "lang": "en"},
+            res = await self._http.get(PHOTON_URL, params={"limit": 15, "lang": "en", **params},
                                        headers=self._headers, timeout=self._config.search.autocomplete_timeout_s)
         except httpx.HTTPError as exc:
             logger.warning("Photon request failed: %r", exc)
@@ -60,9 +68,51 @@ class PhotonClient:
         if res.status_code != 200:
             logger.warning("Photon returned %s: %s", res.status_code, res.text[:200])
             raise PlacesUnavailable()
+        return list(res.json().get("features") or [])
+
+    async def search_places(
+        self, query: str, bounds: Optional[tuple[LatLng, LatLng]], near: Optional[LatLng] = None,
+    ) -> list[Place]:
+        """Places of any kind named like `query`, inside `bounds` (southwest, northeast) when given, else
+        ranked toward `near`. Towns and regions come back flagged `area` (must_visit.settlement_tags)."""
+        params: dict[str, Any] = {"q": query}
+        if bounds is not None:
+            low, high = bounds
+            params["bbox"] = f"{low.lng},{low.lat},{high.lng},{high.lat}"
+        elif near is not None:
+            params.update(lat=near.lat, lon=near.lng)
+        settlement = set(self._config.must_visit.settlement_tags)
+        excluded = set(self._config.must_visit.excluded_tags)
+        places: list[Place] = []
+        seen: set[str] = set()
+        for feature in await self._features(params):
+            props = feature.get("properties") or {}
+            coords = (feature.get("geometry") or {}).get("coordinates") or []
+            if not props.get("osm_id") or not props.get("osm_type") or not props.get("name") or len(coords) < 2:
+                continue
+            place_id = osm_place_id(props["osm_type"], props["osm_id"])
+            if place_id in seen:
+                continue
+            seen.add(place_id)
+            key, value = str(props.get("osm_key")), str(props.get("osm_value"))
+            if key in excluded or f"{key}={value}" in excluded:  # a street, a station, someone's home
+                continue
+            places.append(Place(
+                id=place_id,
+                name=str(props["name"]),
+                location=LatLng(float(coords[1]), float(coords[0])),
+                types=(f"{key}.{value}",),
+                primary_type=value,
+                address=_address(props),
+                country_code=(str(props.get("countrycode") or "")).lower() or None,
+                area=f"{key}={value}" in settlement or key in settlement,
+            ))
+        return places
+
+    async def autocomplete(self, text: str) -> list[LocationOption]:
         options: list[LocationOption] = []
         seen: set[str] = set()
-        for feature in res.json().get("features") or []:
+        for feature in await self._features({"q": text}):
             props = feature.get("properties") or {}
             if not props.get("osm_id") or not props.get("osm_type") or not props.get("name"):
                 continue

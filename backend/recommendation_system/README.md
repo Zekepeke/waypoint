@@ -120,6 +120,28 @@ runs 07:00–23:00 with breakfast, lunch and dinner planned automatically.
   something to do in the starting city (the first of its best few that's open); the last day ends with a
   couple of things at the destination.
 
+**Must-visits** (`search/must_visit.py`). Specific places (sights, restaurants, parks; not towns, which are
+stops) the traveler wants no matter what, sent as `mustVisit: [{placeId, name}]`.
+- *Picking:* `POST /locations/must-visit/search` asks Photon (free, no key; Geoapify geocoding if it's down)
+  for places named like the query inside the trip's box, and only offers ones on the trip, with room that
+  scales with the trip: a destination's bounds plus a buffer proportional to its size
+  (`must_visit.destination_buffer`: 2.5 km for a small town, 12.5 km for Los Angeles), or for a road trip a
+  stop or a band around the fastest route proportional to the drive's length (`must_visit.road_trip_off_route`:
+  15 km for a 200 km hop, ~55 km for Dallas -> Durango, at most 150 km; never tighter than `detourKm`).
+  Matches elsewhere come back in `outside` with the reason. Picks are stored by their OSM id
+  (`osm_N42`). `/must-visit/validate` re-checks picks after the stops change from their coordinates alone
+  (no lookups). Both endpoints share the per-user place-lookup rate limit.
+- *Search:* each is loaded by id (Geoapify place details: 1 credit, cached for a day, run alongside the stops'
+  own lookups) and checked the same way before any searching (a 422 naming the place if it's off the trip),
+  then added to the pool flagged `mustVisit`, merging with search's own copy when it has one (same Wikidata
+  id). The search area itself never grows. A scenic route that would leave one out falls back to the fastest.
+  The list is part of the search fingerprint.
+- *Plan:* a must-visit is always eligible, whatever its score or style. Destination days pin it to its
+  section's day (over the pace if need be, dropping that day's weakest other places when it can't be
+  timed); a must-visit restaurant is pinned to one of a day's meals. Road trips make it a forced stop on the
+  day that drives past it, see it in the starting city on day 1, or on arrival. Anything still impossible
+  (closed the whole time) is reported in `warnings`. `Activity.mustVisit` marks them in the plan.
+
 ## Layout
 
 | Folder | What's in it |

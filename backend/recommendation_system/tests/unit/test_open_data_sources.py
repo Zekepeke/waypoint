@@ -502,3 +502,83 @@ def test_an_unsupported_geoapify_category_is_dropped_not_fatal(config):
     places = asyncio.run(_client(config, handler).search_nearby(LatLng(41.38, 2.17), 2.5, ["museum", "ski_resort"]))
     assert [p.name for p in places] == ["Museu Picasso"]
     assert asked == ["entertainment.museum,ski", "entertainment.museum"]
+
+
+# --- must-visit lookups: Photon search in a box, Geoapify details by OSM id ---
+
+def _photon_poi(osm: str, name: str, key: str, value: str, lon: float, lat: float) -> dict[str, Any]:
+    return {"geometry": {"type": "Point", "coordinates": [lon, lat]},
+            "properties": {"osm_type": osm[0], "osm_id": int(osm[1:]), "osm_key": key, "osm_value": value,
+                           "name": name, "street": "Carrer de Mallorca", "housenumber": "401", "city": "Barcelona",
+                           "country": "Spain", "countrycode": "ES"}}
+
+
+def test_must_visit_search_asks_photon_inside_the_trip_box(config):
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"features": [
+            _photon_poi("W23762981", "Sagrada Família", "tourism", "attraction", 2.1744, 41.4036),
+            _photon_poi("W23762981", "Sagrada Família", "building", "church", 2.1744, 41.4036),  # same element
+            _photon_poi("R347950", "Barcelona", "place", "city", 2.1774, 41.3828),
+            _photon_poi("N3397396652", "Sagrada Família", "railway", "station", 2.1752, 41.4035),  # not a visit
+            _photon_poi("W1", "Sagrada Família Apartments", "building", "apartments", 2.17, 41.40),  # nor this
+        ]})
+
+    client = _client(config, handler)
+    box = (LatLng(41.31, 2.05), LatLng(41.47, 2.23))
+    places = asyncio.run(client.search_places("sagrada", box))
+    assert seen[0].url.host == "photon.komoot.io" and seen[0].url.params["bbox"] == "2.05,41.31,2.23,41.47"
+    assert [(p.id, p.area) for p in places] == [("osm_W23762981", False), ("osm_R347950", True)]
+    sagrada = places[0]
+    assert sagrada.location == LatLng(41.4036, 2.1744) and sagrada.primary_type == "attraction"
+    assert sagrada.address == "401 Carrer de Mallorca, Barcelona, Spain"
+    assert client.geoapify.request_count == 0  # free: no Geoapify credit spent
+
+    # Without a box, the search is ranked toward the trip instead.
+    asyncio.run(client.search_places("eiffel", None, near=LatLng(41.38, 2.17)))
+    assert "bbox" not in seen[-1].url.params and seen[-1].url.params["lat"] == "41.38"
+
+
+def test_must_visit_search_falls_back_to_geoapify_geocoding(config):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "photon.komoot.io":
+            return httpx.Response(503)
+        assert request.url.path == "/v1/geocode/search"
+        assert request.url.params["filter"] == "rect:2.05,41.31,2.23,41.47"
+        return httpx.Response(200, json={"features": [
+            {"properties": {"name": "Sagrada Família", "lat": 41.4036, "lon": 2.1744, "result_type": "amenity",
+                            "category": "tourism.sights.place_of_worship", "formatted": "Sagrada Família, Barcelona",
+                            "place_id": "51sag", "datasource": {"raw": {"osm_type": "w", "osm_id": 23762981}}}},
+            {"properties": {"name": "Barcelona", "lat": 41.38, "lon": 2.17, "result_type": "city", "place_id": "51bcn"}},
+        ]})
+
+    places = asyncio.run(_client(config, handler).search_places("sagrada", (LatLng(41.31, 2.05), LatLng(41.47, 2.23))))
+    assert [(p.id, p.area) for p in places] == [("osm_W23762981", False), ("51bcn", True)]
+
+
+def test_must_visit_details_load_any_named_place_by_its_osm_id(config):
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        params = request.url.params
+        if params.get("osm_id") == "1":  # gone from OSM
+            return httpx.Response(404)
+        if params.get("osm_id") == "347950":
+            return httpx.Response(200, json={"features": [{"properties": {
+                "name": "Barcelona", "lat": 41.38, "lon": 2.17, "categories": ["administrative", "populated_place"]}}]})
+        # A bookshop: OSM categories Waypoint plans nothing for, but the traveler asked for it.
+        return httpx.Response(200, json={"features": [_feature("Llibreria Petita", ["commercial.hobby.model"],
+                                                              opening_hours="Mo-Sa 10:00-14:00")]})
+
+    client = _client(config, handler)
+    shop = asyncio.run(client.place_details("osm_N42"))
+    assert seen[0].url.path == "/v2/place-details" and seen[0].url.params["osm_type"] == "n"
+    assert shop is not None and shop.id == "osm_N42" and shop.name == "Llibreria Petita" and not shop.area
+    assert shop.opening_periods  # OSM hours, for scheduling it while it's open
+    assert asyncio.run(client.place_details("osm_N42")) is not None and len(seen) == 1  # cached
+    city = asyncio.run(client.place_details("osm_R347950"))
+    assert city is not None and city.area  # a town: a stop, not a must-visit
+    assert asyncio.run(client.place_details("osm_N1")) is None

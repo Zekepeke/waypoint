@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, BeforeValidator, model_validator
+from pydantic import BaseModel, BeforeValidator, Field, model_validator
 
 
 def _parse_clock(value: object) -> object:
@@ -238,6 +238,33 @@ class LimitsConfig(BaseModel):
     max_stops: int
 
 
+class ScaledDistance(BaseModel):
+    """ratio * a size (km), kept within [min_km, max_km]."""
+
+    ratio: float = Field(ge=0)
+    min_km: float = Field(ge=0)
+    max_km: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> "ScaledDistance":
+        if self.min_km > self.max_km:
+            raise ValueError("min_km must not exceed max_km")
+        return self
+
+    def of(self, size_km: float) -> float:
+        return min(self.max_km, max(self.min_km, self.ratio * size_km))
+
+
+class MustVisitConfig(BaseModel):
+    max_places: int = Field(gt=0)
+    destination_buffer: ScaledDistance
+    road_trip_off_route: ScaledDistance
+    search_results: int = Field(gt=0, le=20)
+    settlement_tags: list[str]  # Photon / OSM key=value
+    settlement_categories: list[str]  # Geoapify categories (matched as parents)
+    excluded_tags: list[str]  # search results never offered (OSM key=value, or a bare key)
+
+
 class RecommenderConfig(BaseModel):
     version: str
     scoring: ScoringConfig
@@ -256,6 +283,7 @@ class RecommenderConfig(BaseModel):
     sources: SourcesConfig
     travel: TravelConfig
     limits: LimitsConfig
+    must_visit: MustVisitConfig
 
     @model_validator(mode="after")
     def _check_references(self) -> "RecommenderConfig":

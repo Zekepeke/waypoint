@@ -212,6 +212,20 @@ class CandidateCollector:
             candidate.landmark = landmark
             self._by_id[place.id] = candidate
 
+    def add_must_visit(self, place: Place, locate: Optional[Callable[[Place], Optional[Candidate]]] = None) -> Optional[Candidate]:
+        """Add a place the traveler must visit, flagged, even if OSM marks it closed. `locate` replaces the
+        collector's own (e.g. a road trip's wider allowance off the route). None if it isn't on the trip."""
+        existing = self._by_id.get(place.id)
+        if existing is not None:  # search found it too: one candidate, with what both sightings know
+            existing.place.merge(place)
+            existing.must_visit = True
+            return existing
+        candidate = (locate or self._locate)(place)
+        if candidate is not None:
+            candidate.must_visit = True
+            self._by_id[place.id] = candidate
+        return candidate
+
     def add_all(self, batches: list[tuple[SearchArea, list[Place]]]) -> None:
         for area, places in batches:
             for place in places:
@@ -228,16 +242,19 @@ class CandidateCollector:
 
 
 def stop_locator(
-    stop: ResolvedStop, bubbles: list[Bubble], config: RecommenderConfig
+    stop: ResolvedStop, bubbles: list[Bubble], config: RecommenderConfig,
+    bounds: Optional[tuple[LatLng, LatLng]] = None,
 ) -> Callable[[Place], Optional[Candidate]]:
     """Places inside the stop's area, tagged with their bubble; anything outside is dropped.
 
     The area is the covered rectangle (the place's own bounds plus any buffer), so a neighboring town
-    that an edge bubble or a landmark search reached is left out. Without bounds, a circle of radius_km."""
+    that an edge bubble or a landmark search reached is left out. Without bounds, a circle of radius_km.
+    `bounds` replaces the area (must-visits may sit a little past it)."""
+    area = bounds or stop.area_bounds
 
     def locate(place: Place) -> Optional[Candidate]:
         distance = geo.haversine_km(stop.location, place.location)
-        outside = (not geo.within(stop.area_bounds, place.location) if stop.area_bounds is not None
+        outside = (not geo.within(area, place.location) if area is not None
                    else distance > stop.radius_km)
         if outside:
             return None

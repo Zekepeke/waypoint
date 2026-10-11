@@ -14,7 +14,7 @@ For full detail, read the docs in `docs/` rather than relying on this summary:
 - Frontend: Next.js (App Router) + TypeScript, Tailwind CSS
 - Backend: Python + FastAPI
 - Auth & DB: Firebase Authentication + Cloud Firestore
-- Place & route data (open data, no Google Maps Platform): OpenStreetMap via Geoapify (geocoding, places, fallback routing), Wikipedia/Wikidata (landmarks, fame, photos), Mapbox Directions (routing), Open-Meteo (weather); MapLibre GL + OpenFreeMap tiles for the map. Firebase is the only Google service in use.
+- Place & route data (open data, no Google Maps Platform): OpenStreetMap via Geoapify (geocoding, places, fallback routing), Wikipedia/Wikidata (landmarks, fame, photos), place photos for plan cards from Wikimedia Commons and Mapillary street-level imagery (`MAPILLARY_ACCESS_TOKEN`, optional) with a Mapbox Static map of the spot when neither has one (`backend/recommendation_system/places/photos.py`, `frontend/src/components/PlaceImage.tsx`; both photo sources are CC BY-SA, so photos show their credit), Mapbox Directions (routing), Open-Meteo (weather); Mapbox GL JS (Mapbox Standard style) for the trip map, with its own URL-restricted public token `NEXT_PUBLIC_MAPBOX_TOKEN` (the one key the browser holds; place and routing keys stay on the backend). Firebase is the only Google service in use.
 - Other external APIs (planned per the Design Document): an LLM assistant (provider TBD; the Design Document named Gemini, since dropped with the move off Google APIs), Duffel (flights/hotels)
 - Hosting: Vercel (frontend), same FastAPI backend deployed alongside it
 

@@ -61,6 +61,7 @@ class Activity(CamelModel):
     image_url: Optional[str] = None
     rating: Optional[float] = None
     user_rating_count: int = 0
+    must_visit: bool = False  # on the traveler's must-visit list: always kept in the plan
 
 
 class SectionOut(CamelModel):

@@ -805,3 +805,38 @@ def test_post_places_route_takes_the_frontend_stop_shape():
         assert body["points"][0] == {"lat": 41.8781, "lng": -87.6298}
     finally:
         app.dependency_overrides.clear()
+
+
+def test_create_trip_stores_must_visit_places_with_who_added_them():
+    client = TestClient(app)
+    user = make_profile()
+    app.dependency_overrides[dependencies.require_profile] = lambda: user
+    mock_db = MagicMock()
+    mock_db.collection.return_value.document.return_value.id = "trip-mv"
+    mock_batch = MagicMock()
+    mock_db.batch.return_value = mock_batch
+    app.dependency_overrides[get_db] = lambda: mock_db
+    try:
+        payload = {
+            "name": "Barcelona",
+            "tripType": "destination",
+            "startDate": "2026-06-15",
+            "endDate": "2026-06-17",
+            "primaryDestination": "Barcelona, Spain",
+            "primaryDestinationPlaceId": "osm_R347950",
+            "mustVisit": [{"placeId": "osm_W23762981", "name": "Sagrada Família",
+                           "address": "C/ de Mallorca, 401, Barcelona", "location": {"lat": 41.4036, "lng": 2.1744}}],
+            "preferences": {"budget": 1000},
+        }
+        res = client.post("/trips", json=payload)
+        assert res.status_code == 201, res.text
+        stored = mock_batch.set.call_args_list[0].args[1]["mustVisit"]
+        assert stored == [{"placeId": "osm_W23762981", "name": "Sagrada Família",
+                           "address": "C/ de Mallorca, 401, Barcelona", "location": {"lat": 41.4036, "lng": 2.1744},
+                           "types": [], "addedBy": user.uid}]
+        assert res.json()["mustVisit"][0]["addedBy"] == user.uid
+
+        bad = {**payload, "mustVisit": [{"placeId": "has spaces", "name": "x"}]}
+        assert client.post("/trips", json=bad).status_code == 422
+    finally:
+        app.dependency_overrides.clear()

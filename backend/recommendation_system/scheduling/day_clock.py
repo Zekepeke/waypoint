@@ -21,21 +21,31 @@ from recommendation_system.schemas import Activity
 
 
 class DayClock:
-    def __init__(self, day: date, ctx: PlanContext, meal_pool: Optional[list[ScoredCandidate]]) -> None:
+    def __init__(
+        self, day: date, ctx: PlanContext, meal_pool: Optional[list[ScoredCandidate]],
+        pinned_meals: Optional[list[ScoredCandidate]] = None,
+    ) -> None:
         self.day = day
         self.t = ctx.wake
         self.location: Optional[LatLng] = None
         self.ctx = ctx
         self.meal_pool = meal_pool  # None = feasibility check / on the road: placeholder meals
+        self.pinned_meals = pinned_meals or []  # must-visit restaurants/cafes: eaten at the first meal they're open for
         self.pending = list(ctx.meal_windows())
         self.activities: list[Activity] = []
         self.has_stop = False
 
     def _pick_spot(self, window: MealWindow, start: int) -> Optional[ScoredCandidate]:
-        """Best-ranked open spot of the right kind within meal_search_km, else the nearest one."""
+        """A must-visit pinned to today if it's open, else the best-ranked open spot of the right kind within
+        meal_search_km, else the nearest one."""
+        wday = sunday_weekday(self.day)
+        if self.meal_pool is not None:
+            for sc in self.pinned_meals:
+                if (sc.category in window.categories and sc.place.id not in self.ctx.used_meals
+                        and sc.place.is_open_for(wday, start, start + window.duration_min)):
+                    return sc
         if not self.meal_pool:
             return None
-        wday = sunday_weekday(self.day)
         avoid = set(self.ctx.config.meals.avoid_types)
         options = [
             sc for sc in self.meal_pool

@@ -83,6 +83,7 @@ def to_activity(sc: ScoredCandidate, start: int, end: int, travel: int, is_meal:
         rating=sc.place.rating,  # None with open data (no ratings source yet)
         user_rating_count=sc.place.user_rating_count,
         image_url=sc.place.image_url,  # Wikimedia Commons photo, when Wikipedia has one
+        must_visit=sc.candidate.must_visit,
     )
 
 

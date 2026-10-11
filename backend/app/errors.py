@@ -23,7 +23,13 @@ class ErrorResponse(BaseModel):
 
 
 class DomainError(Exception):
-    """Base class for errors that map to a fixed (status, code, message)."""
+    """Base class for errors that map to a fixed (status, code, message).
+
+    Pass a message to replace the default one for this instance, e.g. to name the place at fault."""
+
+    def __init__(self, message: Optional[str] = None) -> None:
+        super().__init__(message or "")
+        self.message = message
 
 
 class MissingToken(DomainError): ...
@@ -65,6 +71,18 @@ class PlacesUnavailable(DomainError): ...
 class RecommendationsNotGenerated(DomainError): ...
 
 
+class MustVisitNotFound(DomainError): ...
+
+
+class MustVisitOutsideTrip(DomainError): ...
+
+
+class MustVisitIsArea(DomainError): ...
+
+
+class MustVisitTooMany(DomainError): ...
+
+
 # ---- trips ----
 
 
@@ -97,6 +115,10 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     LocationNotAnArea: (422, "LOCATION_NOT_AN_AREA", "Each stop must be a city, region or park picked from the location search.", "stops"),
     TripTooShort: (422, "TRIP_TOO_SHORT", "This trip is too short to cover the driving between its stops. Add days or remove a stop.", None),
     PlacesUnavailable: (503, "PLACES_UNAVAILABLE", "We couldn't reach the places service. Please try again.", None),
+    MustVisitNotFound: (422, "MUST_VISIT_NOT_FOUND", "We couldn't find one of your must-visit places.", "mustVisit"),
+    MustVisitOutsideTrip: (422, "MUST_VISIT_OUTSIDE_TRIP", "One of your must-visit places isn't on this trip.", "mustVisit"),
+    MustVisitIsArea: (422, "MUST_VISIT_IS_AREA", "Must-visit places are specific places like sights or restaurants. Add towns and cities as stops instead.", "mustVisit"),
+    MustVisitTooMany: (422, "MUST_VISIT_TOO_MANY", "That's more must-visit places than a trip can hold.", "mustVisit"),
     RecommendationsNotGenerated: (404, "NOT_GENERATED", "This trip has no recommendations yet. Generate a plan first.", None),
     TripNotFound: (404, "TRIP_NOT_FOUND", "The requested trip was not found.", None),
     TripAccessDenied: (403, "TRIP_ACCESS_DENIED", "You do not have access to this trip.", None),
@@ -121,7 +143,7 @@ def _respond(status: int, code: str, message: str, field: Optional[str] = None) 
 
 def _domain_error_handler(_: Request, exc: Exception) -> JSONResponse:
     status, code, message, field = _ERRORS[type(exc)]  # type: ignore[index]
-    return _respond(status, code, message, field)
+    return _respond(status, code, getattr(exc, "message", None) or message, field)
 
 
 def _validation_error_handler(_: Request, exc: Exception) -> JSONResponse:

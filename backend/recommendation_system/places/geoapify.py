@@ -16,7 +16,15 @@ from app.errors import PlacesUnavailable, RouteNotDrivable
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import LatLng, LocationOption, Place, ResolvedStop, Route, RouteLeg
 from recommendation_system.geo import haversine_km
-from recommendation_system.places.parsing import circle_filter, parse_bbox, parse_place
+from recommendation_system.places.parsing import (
+    circle_filter,
+    matches_any,
+    parse_bbox,
+    parse_place,
+    place_id as make_place_id,
+    rect_filter,
+    text,
+)
 from recommendation_system.places.photon import parse_osm_place_id
 
 logger = logging.getLogger(__name__)
@@ -142,6 +150,54 @@ class GeoapifyClient:
             types=list(props.get("categories") or []) + (["area"] if self._is_area(props) else []),
             country_code=(props.get("country_code") or "").lower() or None,
         )
+
+    async def place_details(self, place_id: str) -> Optional[Place]:
+        """A specific place (a must-visit) by the id a search returned: its OSM element or a Geoapify id."""
+        osm = parse_osm_place_id(place_id)
+        params = {"osm_type": osm[0], "osm_id": osm[1]} if osm else {"id": place_id}
+        data = await self._get("/v2/place-details", params, missing_ok=True)
+        features = (data or {}).get("features") or []
+        if not features:
+            return None
+        place = parse_place(features[0], self._config, allow_untyped=True)
+        if place is not None:
+            categories = list((features[0].get("properties") or {}).get("categories") or [])
+            place.area = matches_any(categories, self._config.must_visit.settlement_categories)
+        return place
+
+    async def search_places(
+        self, query: str, bounds: Optional[tuple[LatLng, LatLng]], near: Optional[LatLng] = None,
+    ) -> list[Place]:
+        """Any kind of place named like `query` (geocoding), inside `bounds` when given, else ranked toward
+        `near`. The must-visit search's fallback when Photon is unavailable: 1 credit a call."""
+        params: dict[str, Any] = {"text": query, "limit": 10}
+        if bounds is not None:
+            params["filter"] = rect_filter(bounds)
+        elif near is not None:
+            params["bias"] = f"proximity:{near.lng},{near.lat}"
+        data = await self._get_json("/v1/geocode/search", params)
+        places: list[Place] = []
+        for feature in data.get("features") or []:
+            props = feature.get("properties") or {}
+            raw = (props.get("datasource") or {}).get("raw") or {}
+            name = text(props.get("name"), raw.get("name"))
+            if name is None or props.get("lat") is None or props.get("lon") is None:
+                continue
+            category = text(props.get("category")) or ""
+            osm_type = text(raw.get("osm_type"))
+            places.append(Place(
+                # The OSM element when Geoapify says which, else its own id (both resolve in place_details).
+                id=make_place_id(None, osm_type, raw.get("osm_id"), props.get("place_id") or name)
+                if osm_type else text(props.get("place_id")) or make_place_id(None, None, None, name),
+                name=name,
+                location=LatLng(float(props["lat"]), float(props["lon"])),
+                types=tuple(c for c in category.split(";") if c),
+                primary_type=category.split(".")[-1] if category else text(props.get("result_type")),
+                address=text(props.get("formatted")),
+                area=props.get("result_type") in ("city", "county", "state", "country", "postcode")
+                or matches_any(category.split(";"), self._config.must_visit.settlement_categories),
+            ))
+        return places
 
     async def geocode(self, text: str, near: Optional[LatLng] = None) -> list[dict[str, Any]]:
         """Free-text geocoding (any kind of place), for the app's search box and for stops stored by name."""

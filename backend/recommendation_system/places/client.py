@@ -22,6 +22,18 @@ class PlacesClient(Protocol):
         """Load a picked place by ID: its location, bounds and types. None if the ID is unknown."""
         ...
 
+    async def place_details(self, place_id: str) -> Optional[Place]:
+        """Load one specific place (a sight, a restaurant...) by the id a search returned. None if unknown.
+        Places matching no Waypoint type are still returned (as "other"): a traveler can ask for anything."""
+        ...
+
+    async def search_places(
+        self, query: str, bounds: Optional[tuple[LatLng, LatLng]], near: Optional[LatLng] = None,
+    ) -> list[Place]:
+        """Places of any kind named like `query`: inside the (southwest, northeast) rectangle when given,
+        else ranked toward `near`. Each has `area` set if it's a town or region rather than a place."""
+        ...
+
     async def search_landmarks(self, center: LatLng, radius_km: float) -> list[Place]:
         """The area's notable places (sights, and famous restaurants), most famous first."""
         ...

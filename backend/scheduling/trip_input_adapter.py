@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 from typing import Any, Optional, Union
 
-from recommendation_system.schemas import GenerateRequest, StopInput, TripPreferences
+from recommendation_system.schemas import GenerateRequest, MustVisitInput, StopInput, TripPreferences
 
 # UI trip styles mapped to the recommendation engine's lowercase style tokens in defaults.yaml.
 STYLE_UI_TO_ENGINE: dict[str, str] = {
@@ -181,6 +181,20 @@ def extract_stops_from_trip_json(trip_data: Union[dict[str, Any], str, Path]) ->
     return stops
 
 
+def extract_must_visit(data: dict[str, Any]) -> list[MustVisitInput]:
+    """The trip's must-visit places ({'placeId', 'name', ...}) as engine inputs; malformed entries are skipped."""
+    raw = data.get("mustVisit") or data.get("must_visit") or []
+    places: list[MustVisitInput] = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        pid = item.get("placeId") or item.get("place_id")
+        name = item.get("name")
+        if pid and name:
+            places.append(MustVisitInput(place_id=str(pid), name=str(name)))
+    return places
+
+
 def extract_stops_as_dict_array(trip_data: Union[dict[str, Any], str, Path]) -> list[dict[str, str]]:
     """Returns the stops in the canonical [{'placeId': '...', 'name': '...'}] array format."""
     stop_inputs = extract_stops_from_trip_json(trip_data)
@@ -251,6 +265,7 @@ def trip_json_to_generate_request(trip_data: Union[dict[str, Any], str, Path]) -
         round_trip=is_round_trip,
         stops=stops,
         preferences=trip_preferences,
+        must_visit=extract_must_visit(data),
     )
 
 
