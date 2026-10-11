@@ -44,6 +44,10 @@ def test_convert_detour_to_km():
     # From miles
     assert convert_detour_to_km(max_off_path_miles=15.0) == 24.1
     assert convert_detour_to_km(max_off_path_miles=1.0) == 1.6
+    # Destination trips: how far past the destination's bounds, 0 - 30 km.
+    assert convert_detour_to_km(detour_km=0, trip_type="destination") == 0.0
+    assert convert_detour_to_km(detour_km=100, trip_type="destination") == 30.0
+    assert convert_detour_to_km(trip_type="destination") is None
 
     # None
     assert convert_detour_to_km() is None

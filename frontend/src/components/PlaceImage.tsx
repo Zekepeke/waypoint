@@ -2,8 +2,8 @@
 
 /* eslint-disable @next/next/no-img-element */
 
-import { useEffect, useRef, useState, type MouseEvent } from "react";
-import { fetchPlacePhoto, type PlacePhoto } from "@/lib/api";
+import { useEffect, useState, type MouseEvent } from "react";
+import { fetchPlacePhoto, peekPlacePhoto, type PlacePhoto } from "@/lib/api";
 
 const MAPBOX_TOKEN = process.env.NEXT_PUBLIC_MAPBOX_TOKEN || "";
 
@@ -42,8 +42,10 @@ type Shown = { url: string; credit: string | null; creditUrl: string | null };
 /**
  * Every place gets an accurate image: its own Wikipedia image, else a real photo of it found by the backend
  * (Wikimedia Commons, else a Mapillary street-level photo facing it), else a map of the exact spot. An image
- * that fails to load falls through to the next. The photo is only looked up once the card is near the screen,
- * and while it's being looked up the frame shows a quiet placeholder rather than spending a map load.
+ * that fails to load falls through to the next. The photo is looked up as soon as the card mounts (pages also
+ * prefetch a whole plan's photos with prefetchPlacePhotos), and one already found shows on the first render, so
+ * these load like Wikipedia images do; while it's being looked up the frame shows a quiet placeholder rather than
+ * spending a map load.
  */
 export default function PlaceImage({
   name,
@@ -55,36 +57,16 @@ export default function PlaceImage({
   showCredit = true,
   creditPosition = "bottom-right",
 }: PlaceImageProps) {
-  const frameRef = useRef<HTMLDivElement | null>(null);
-  const [visible, setVisible] = useState(false);
-  const [found, setFound] = useState<PlacePhoto | null | undefined>(undefined); // undefined: not looked up yet
-  const [broken, setBroken] = useState<ReadonlySet<string>>(() => new Set());
   const hasCoords = lat != null && lng != null && Number.isFinite(lat) && Number.isFinite(lng);
+  // undefined: not looked up yet. A photo another card (or the page's prefetch) already found shows at once.
+  const [found, setFound] = useState<PlacePhoto | null | undefined>(() =>
+    hasCoords ? peekPlacePhoto(name, lat as number, lng as number) : undefined
+  );
+  const [broken, setBroken] = useState<ReadonlySet<string>>(() => new Set());
   const ownImage = imageUrl && !broken.has(imageUrl) ? imageUrl : null;
 
-  // Only look up photos for cards that are (nearly) on screen.
   useEffect(() => {
-    const el = frameRef.current;
-    if (!el || visible) return;
-    if (typeof IntersectionObserver === "undefined") {
-      queueMicrotask(() => setVisible(true));
-      return;
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          setVisible(true);
-          observer.disconnect();
-        }
-      },
-      { rootMargin: "200px" }
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [visible]);
-
-  useEffect(() => {
-    if (ownImage || !visible || !hasCoords || found !== undefined) return;
+    if (ownImage || !hasCoords || found !== undefined) return;
     let cancelled = false;
     fetchPlacePhoto(name, lat as number, lng as number).then((photo) => {
       if (!cancelled) setFound(photo);
@@ -92,7 +74,7 @@ export default function PlaceImage({
     return () => {
       cancelled = true;
     };
-  }, [ownImage, visible, hasCoords, found, name, lat, lng]);
+  }, [ownImage, hasCoords, found, name, lat, lng]);
 
   const mapUrl = hasCoords ? staticMapUrl(lat as number, lng as number) : null;
   let shown: Shown | null = null;
@@ -114,14 +96,15 @@ export default function PlaceImage({
   }
 
   return (
-    <div ref={frameRef} className={`relative overflow-hidden bg-surface ${className}`}>
+    <div className={`relative overflow-hidden bg-surface ${className}`}>
       {shown ? (
         <>
           <img
             key={shown.url}
             src={shown.url}
             alt={name}
-            loading="lazy"
+            loading="eager"
+            decoding="async"
             onError={() => onError(shown.url)}
             className={`w-full h-full object-cover ${imgClassName}`}
           />

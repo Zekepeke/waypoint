@@ -13,6 +13,7 @@ from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import Bubble, Candidate, LatLng, Place, ResolvedStop, SearchArea
 from recommendation_system.places import PlacesClient
 from recommendation_system.schemas import GenerateRequest, StopInput
+from recommendation_system.schemas.common import TripType
 
 logger = logging.getLogger(__name__)
 
@@ -37,9 +38,10 @@ def road_trip_roles(stop_count: int, round_trip: bool) -> tuple[list[int], list[
     return order, spots, None if round_trip else stop_count - 1
 
 
-def detour_km(request: GenerateRequest, config: RecommenderConfig) -> float:
-    """How far off the route a road-trip stop may be."""
-    return request.preferences.detour_km or config.road_trip.detour_km
+def off_path_km(trip_type: TripType, detour_km: Optional[float], config: RecommenderConfig) -> float:
+    """How far off the trip the traveler is willing to go (preferences.detourKm, else off_path's default): off
+    the route on a road trip, past the destination's bounds on a destination trip."""
+    return config.off_path.of(trip_type).default_km if detour_km is None else detour_km
 
 
 def activity_types(styles: list[str], config: RecommenderConfig) -> list[str]:

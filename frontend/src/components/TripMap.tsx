@@ -826,7 +826,9 @@ export default function TripMap({
   }
 
   return (
-    <div className={`relative w-full h-full ${className}`}>
+    // `isolate`: the pins' z-indexes (up to 120, to stack them among themselves) stay inside the map, so
+    // the page's overlays on top of it (route bar, suggested stops) are never covered by a pin.
+    <div className={`relative isolate w-full h-full ${className}`}>
       {/* Map Canvas */}
       <div ref={containerRef} className="w-full h-full" />
 

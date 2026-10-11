@@ -136,6 +136,8 @@ def flag_preset(args: argparse.Namespace) -> Optional[dict[str, Any]]:
         preferences["styles"] = [s.strip() for s in args.styles.split(",") if s.strip()]
     if args.scenic:
         preferences["routeStyle"] = "scenic"
+    if args.off_path is not None:
+        preferences["detourKm"] = args.off_path
     return {
         "tripType": "road_trip" if args.road_trip else "destination",
         "stops": args.road_trip or [args.destination],
@@ -196,10 +198,15 @@ def prompt_spec(config: RecommenderConfig, make_client: ClientFactory) -> dict[s
         menu = "  ".join(f"{i + 1}) {name} (every ~{every[name] / 60:g}h)" for i, name in enumerate(every))
         choice = ask(f"How often to stop on the road: {menu}", "2")
         prefs["stopFrequency"] = list(every)[int(choice) - 1] if choice.isdigit() and 0 < int(choice) <= len(every) else "some"
-        detour = ask(f"How far off the route a stop may be, km (blank = {config.road_trip.detour_km:g})", "")
+        detour = ask(f"How far off the route a stop may be, km (blank = {config.off_path.road_trip.default_km:g})", "")
         prefs["detourKm"] = float(detour) if detour else None
         scenic = ask("Route: 1) fastest  2) scenic (up to ~30% longer, more to see)", "1")
         prefs["routeStyle"] = "scenic" if scenic == "2" else "fastest"
+    else:
+        around = config.off_path.destination
+        reach = ask(f"How far outside the destination to go, km ({around.min_km:g}-{around.max_km:g}, "
+                    f"blank = {around.default_km:g})", "")
+        prefs["detourKm"] = float(reach) if reach else None
     return {
         "tripType": trip_type,
         "startDate": start.isoformat(),
@@ -301,6 +308,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     trip.add_argument("--stop-frequency", choices=["few", "some", "many"], default="some")
     trip.add_argument("--round-trip", action="store_true")
     trip.add_argument("--scenic", action="store_true", help="road trip: prefer the route with the most to see")
+    trip.add_argument("--off-path", type=float, metavar="KM",
+                      help="preferences.detourKm: km off a road trip's route, or outside a destination")
     trip.add_argument("--start-in-days", type=int, default=30)
     parser.add_argument("--config", type=Path, help="alternate tunables YAML (default: defaults.yaml)")
     parser.add_argument("--save-spec", type=Path, help="write the prompted answers to this JSON file for --spec")

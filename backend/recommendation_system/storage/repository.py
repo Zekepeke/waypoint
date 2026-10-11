@@ -125,3 +125,17 @@ def load_recommendations(db: FirestoreClient, trip_id: str) -> list[Recommendati
 def load_days(db: FirestoreClient, trip_id: str) -> list[Day]:
     docs = _trip(db, trip_id).collection(DAYS).stream()
     return sorted((Day.model_validate(doc.to_dict()) for doc in docs), key=lambda d: d.date)
+
+
+def save_plan_edits(db: FirestoreClient, trip_id: str, days: list[Day], recommendations: list[Recommendation]) -> None:
+    """Write the traveler's edited days and the recommendations whose status changed with them. The day
+    documents already exist (edits never add or remove days), so generation/latest is left alone."""
+    trip = _trip(db, trip_id)
+
+    def ops() -> Iterable[tuple[str, DocumentReference, Optional[dict[str, Any]]]]:
+        for day in days:
+            yield ("set", trip.collection(DAYS).document(day.date.isoformat()), day.model_dump(by_alias=True, mode="json"))
+        for rec in recommendations:
+            yield ("set", trip.collection(RECOMMENDATIONS).document(rec.place_id), recommendation_to_doc(rec))
+
+    _write_all(db, ops())

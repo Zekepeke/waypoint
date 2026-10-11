@@ -12,7 +12,8 @@ import json
 from pathlib import Path
 from typing import Any, Optional, Union
 
-from recommendation_system.schemas import GenerateRequest, MustVisitInput, StopInput, TripPreferences
+from recommendation_system.config import get_recommender_config
+from recommendation_system.schemas import GenerateRequest, MustVisitInput, StopInput, TripPreferences, TripType
 
 # UI trip styles mapped to the recommendation engine's lowercase style tokens in defaults.yaml.
 STYLE_UI_TO_ENGINE: dict[str, str] = {
@@ -69,14 +70,23 @@ def map_styles_list(styles: list[str]) -> list[str]:
 def convert_detour_to_km(
     detour_km: Optional[float] = None,
     max_off_path_miles: Optional[float] = None,
+    trip_type: TripType = "road_trip",
 ) -> Optional[float]:
-    """Normalizes detour to kilometers, constrained to 1 - 50 km per engine limits."""
-    if detour_km is not None and detour_km > 0:
-        return round(min(50.0, max(1.0, float(detour_km))), 1)
-    if max_off_path_miles is not None and max_off_path_miles > 0:
+    """Normalizes the off-path distance to kilometers, kept within the engine's bounds for the trip type
+    (off_path in the recommender config: 1 - 50 km off a road trip's route, 0 - 30 km around a destination)."""
+    if detour_km is not None and detour_km >= 0:
+        km = float(detour_km)
+    elif max_off_path_miles is not None and max_off_path_miles >= 0:
         km = float(max_off_path_miles) * 1.60934
-        return round(min(50.0, max(1.0, km)), 1)
-    return None
+    else:
+        return None
+    allowed = get_recommender_config().off_path.of(trip_type)
+    return round(min(allowed.max_km, max(allowed.min_km, km)), 1)
+
+
+def _first_set(*values: Any) -> Optional[float]:
+    """The first value that was given (0 counts: a destination trip can ask for nothing past its bounds)."""
+    return next((float(v) for v in values if v is not None), None)
 
 
 def _load_dict(source: Union[dict[str, Any], str, Path]) -> dict[str, Any]:
@@ -241,8 +251,11 @@ def trip_json_to_generate_request(trip_data: Union[dict[str, Any], str, Path]) -
         mapped_styles = ["sightseeing", "museums"]
 
     detour_km = convert_detour_to_km(
-        detour_km=prefs.get("detourKm") or prefs.get("detour_km"),
-        max_off_path_miles=prefs.get("maxOffPathMiles") or prefs.get("max_off_path_miles") or data.get("maxOffPathMiles"),
+        detour_km=_first_set(prefs.get("detourKm"), prefs.get("detour_km")),
+        max_off_path_miles=_first_set(
+            prefs.get("maxOffPathMiles"), prefs.get("max_off_path_miles"), data.get("maxOffPathMiles")
+        ),
+        trip_type="road_trip" if trip_type == "road_trip" else "destination",
     )
 
     pace = prefs.get("pace") or data.get("pacing") or "moderate"
@@ -252,7 +265,7 @@ def trip_json_to_generate_request(trip_data: Union[dict[str, Any], str, Path]) -
     trip_preferences = TripPreferences(
         styles=mapped_styles,
         pace=pace,
-        detour_km=detour_km if trip_type == "road_trip" else None,
+        detour_km=detour_km,
         max_drive_hours_per_day=prefs.get("maxDriveHoursPerDay") or prefs.get("max_drive_hours_per_day"),
         stop_frequency=prefs.get("stopFrequency") or prefs.get("stop_frequency") or "some",
         route_style=prefs.get("routeStyle") or prefs.get("route_style") or "fastest",

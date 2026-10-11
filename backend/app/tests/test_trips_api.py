@@ -840,3 +840,27 @@ def test_create_trip_stores_must_visit_places_with_who_added_them():
         assert client.post("/trips", json=bad).status_code == 422
     finally:
         app.dependency_overrides.clear()
+
+
+def test_off_path_distance_out_of_range_is_rejected():
+    client = TestClient(app)
+    user = make_profile(uid="user-pref-2", username="traveler")
+    app.dependency_overrides[dependencies.require_profile] = lambda: user
+    app.dependency_overrides[get_db] = lambda: MagicMock()
+    base = {
+        "name": "Too Far",
+        "tripType": "destination",
+        "startDate": "2026-08-01",
+        "endDate": "2026-08-03",
+        "primaryDestination": "Tokyo, Japan",
+    }
+    try:
+        res = client.post("/trips", json={**base, "preferences": {"budget": 1000, "detourKm": 1000}})
+        assert res.status_code == 422
+        assert "between 0 and 30 km for a destination trip" in res.text
+        road = {**base, "tripType": "road_trip", "startingCity": "Dallas, TX", "endingCity": "Durango, CO"}
+        res = client.post("/trips", json={**road, "preferences": {"budget": 1000, "detourKm": 51}})
+        assert res.status_code == 422
+        assert "between 1 and 50 km for a road trip" in res.text
+    finally:
+        app.dependency_overrides.clear()

@@ -7,6 +7,7 @@ import {
   getTrip,
   getTripPlan,
   generateTripPlan,
+  prefetchPlacePhotos,
   type TripResponse,
   type TripPlanResponse,
   type PlanDay,
@@ -409,6 +410,19 @@ function CalendarPageContent() {
   const [gridMonthDate, setGridMonthDate] = useState<Date>(() => new Date());
 
   const [calendarDays, setCalendarDays] = useState<CalendarDayData[]>([]);
+
+  // Every day's photos are looked up as soon as the plan loads, not when its day is opened.
+  useEffect(() => {
+    prefetchPlacePhotos(
+      calendarDays.flatMap((day) =>
+        day.items.flatMap((item) =>
+          item.type === "transit"
+            ? []
+            : [{ name: item.name, lat: item.latitude, lng: item.longitude, imageUrl: item.imageUrl }]
+        )
+      )
+    );
+  }, [calendarDays]);
 
   // Load real trip and itinerary if ?id= is given
   useEffect(() => {

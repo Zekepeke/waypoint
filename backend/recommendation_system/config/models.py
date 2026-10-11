@@ -170,7 +170,6 @@ class SearchConfig(BaseModel):
 
 
 class RoadTripConfig(BaseModel):
-    detour_km: float
     route_resolution_km: float
     max_drive_hours_per_day: float
     min_drive_hours_per_day: float
@@ -255,6 +254,28 @@ class ScaledDistance(BaseModel):
         return min(self.max_km, max(self.min_km, self.ratio * size_km))
 
 
+class OffPathRange(BaseModel):
+    """What the traveler may pick for preferences.detourKm on one trip type, and what they get by default."""
+
+    default_km: float = Field(ge=0)
+    min_km: float = Field(ge=0)
+    max_km: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> "OffPathRange":
+        if not self.min_km <= self.default_km <= self.max_km:
+            raise ValueError("off_path needs min_km <= default_km <= max_km")
+        return self
+
+
+class OffPathConfig(BaseModel):
+    road_trip: OffPathRange
+    destination: OffPathRange
+
+    def of(self, trip_type: str) -> OffPathRange:
+        return self.road_trip if trip_type == "road_trip" else self.destination
+
+
 class MustVisitConfig(BaseModel):
     max_places: int = Field(gt=0)
     destination_buffer: ScaledDistance
@@ -280,6 +301,7 @@ class RecommenderConfig(BaseModel):
     default_styles: list[str]
     search: SearchConfig
     road_trip: RoadTripConfig
+    off_path: OffPathConfig
     sources: SourcesConfig
     travel: TravelConfig
     limits: LimitsConfig

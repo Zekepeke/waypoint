@@ -186,23 +186,63 @@ export interface PlacePhoto {
 }
 
 const placePhotoRequests = new Map<string, Promise<PlacePhoto | null>>();
+const placePhotosFound = new Map<string, PlacePhoto>();
+
+function placePhotoKey(name: string, lat: number, lng: number): string {
+  return `${name.trim().toLowerCase()}|${lat.toFixed(4)},${lng.toFixed(4)}`;
+}
+
+/** Starts downloading an image so a card showing it later paints at once from the browser cache. */
+function warmImage(url: string): void {
+  if (typeof window === "undefined") return;
+  const img = new Image();
+  img.decoding = "async";
+  img.src = url;
+}
+
+/** The photo already looked up for this place (undefined while it hasn't been), so a card can show it on its first render. */
+export function peekPlacePhoto(name: string, lat: number, lng: number): PlacePhoto | undefined {
+  return placePhotosFound.get(placePhotoKey(name, lat, lng));
+}
 
 /**
  * Photo for a plan card (Wikimedia Commons, else a Mapillary street-level photo). Shared by every card asking
  * about the same place; a failed request is forgotten so a later card can try again. Null on any failure.
+ * A photo that's found starts downloading straight away, before any card shows it.
  */
 export function fetchPlacePhoto(name: string, lat: number, lng: number): Promise<PlacePhoto | null> {
-  const key = `${name.trim().toLowerCase()}|${lat.toFixed(4)},${lng.toFixed(4)}`;
+  const key = placePhotoKey(name, lat, lng);
   const pending = placePhotoRequests.get(key);
   if (pending) return pending;
   const params = new URLSearchParams({ name: name.trim(), lat: String(lat), lng: String(lng) });
-  const lookup = request<PlacePhoto>(`/locations/place-photo?${params}`).catch((err: unknown) => {
-    console.warn("Place photo lookup failed:", err);
-    placePhotoRequests.delete(key);
-    return null;
-  });
+  const lookup = request<PlacePhoto>(`/locations/place-photo?${params}`)
+    .then((photo) => {
+      placePhotosFound.set(key, photo);
+      if (photo.imageUrl) warmImage(photo.imageUrl);
+      return photo;
+    })
+    .catch((err: unknown) => {
+      console.warn("Place photo lookup failed:", err);
+      placePhotoRequests.delete(key);
+      return null;
+    });
   placePhotoRequests.set(key, lookup);
   return lookup;
+}
+
+/**
+ * Looks up the photos of every place in a plan at once, as soon as the plan loads, so cards that aren't on
+ * screen yet (other days, collapsed panels, the stop detail view) already have theirs when they appear, just
+ * like places that came with a Wikipedia image. Places with their own image are skipped.
+ */
+export function prefetchPlacePhotos(
+  places: ReadonlyArray<{ name: string; lat?: number | null; lng?: number | null; imageUrl?: string | null }>
+): void {
+  for (const place of places) {
+    if (place.imageUrl || place.lat == null || place.lng == null) continue;
+    if (!Number.isFinite(place.lat) || !Number.isFinite(place.lng)) continue;
+    void fetchPlacePhoto(place.name, place.lat, place.lng);
+  }
 }
 
 export async function fetchLocationPhoto(
@@ -631,6 +671,32 @@ export function generateTripPlan(
       body: payload ? JSON.stringify(payload) : undefined,
     },
     token,
+  );
+}
+
+/** One visit as the traveler arranged it: which place, and when. The server fills in everything else. */
+export interface PlannedVisitEdit {
+  placeId?: string | null;
+  name: string;
+  isMeal?: boolean;
+  startTime: string; // "HH:MM"
+  endTime: string;
+}
+
+export interface PlanDayEdit {
+  date: string; // YYYY-MM-DD, one of the plan's days
+  activities: PlannedVisitEdit[];
+}
+
+/**
+ * Saves the traveler's edits to the plan (visits added, removed, reordered or retimed). Every day is sent, in
+ * order. Owners and editors only; regenerating the plan replaces these edits.
+ */
+export function savePlanDays(tripId: string, days: PlanDayEdit[], token?: string): Promise<PlanDay[]> {
+  return request<PlanDay[]>(
+    `/trips/${encodeURIComponent(tripId)}/plan/days`,
+    { method: "PUT", body: JSON.stringify({ days }) },
+    token
   );
 }
 

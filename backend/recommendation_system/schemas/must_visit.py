@@ -8,7 +8,7 @@ from pydantic import Field, StringConstraints, model_validator
 
 from recommendation_system.config import get_recommender_config
 from recommendation_system.schemas.common import CamelModel, LatLngOut, PlaceId, TripType
-from recommendation_system.schemas.request import StopInput
+from recommendation_system.schemas.request import StopInput, check_off_path
 
 
 class MustVisitTripContext(CamelModel):
@@ -17,7 +17,7 @@ class MustVisitTripContext(CamelModel):
     trip_type: TripType
     stops: list[StopInput] = Field(min_length=1)
     round_trip: bool = False
-    detour_km: Optional[float] = Field(default=None, gt=0, le=50)  # road trips: preferences.detourKm
+    detour_km: Optional[float] = Field(default=None, ge=0)  # preferences.detourKm
 
     @model_validator(mode="after")
     def _check_stops(self) -> "MustVisitTripContext":
@@ -27,6 +27,7 @@ class MustVisitTripContext(CamelModel):
             raise ValueError("a road trip needs at least two stops")
         if len(self.stops) > get_recommender_config().limits.max_stops:
             raise ValueError("too many stops")
+        check_off_path(self.trip_type, self.detour_km)
         return self
 
 

@@ -107,7 +107,7 @@ def test_road_trip_must_visit_off_the_suggestion_corridor_is_a_stop_that_day(con
     result = run(req, fake_client, config)
 
     rec = next(r for r in result.recommendations if r.name == "Cadillac Ranch")
-    assert rec.segment == "route" and rec.detour_km > config.road_trip.detour_km  # past the usual corridor
+    assert rec.segment == "route" and rec.detour_km > config.off_path.road_trip.default_km  # past the usual corridor
     day = next(d for d in result.days if any(a.name == "Cadillac Ranch" for a in d.activities))
     assert day.kind == "transit" and day.route_from_km <= rec.along_route_km <= day.route_to_km
     assert next(a for a in day.activities if a.name == "Cadillac Ranch").must_visit

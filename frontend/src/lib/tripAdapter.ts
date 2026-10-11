@@ -56,22 +56,38 @@ export function mapStylesList(styles: string[]): string[] {
   return result.length > 0 ? result : ["sightseeing", "museums"];
 }
 
+/**
+ * How far off the trip a traveler may choose to go (preferences.detourKm), per trip type. Mirrors `off_path` in
+ * backend/recommendation_system/config/defaults.yaml, which the backend enforces: on a road trip, how far either
+ * side of the route a stop may be; on a destination trip, how far past the destination's own boundary.
+ */
+export const OFF_PATH_LIMITS: Record<"destination" | "road_trip", { min: number; max: number; default: number }> = {
+  road_trip: { min: 1, max: 50, default: 15 },
+  destination: { min: 0, max: 30, default: 0 },
+};
+
+/** The value kept within the trip type's bounds, to 0.1 km; undefined for anything that isn't a number. */
+export function clampOffPathKm(
+  tripType: "destination" | "road_trip",
+  km: number | string | null | undefined
+): number | undefined {
+  if (km === undefined || km === null || km === "") return undefined;
+  const num = typeof km === "string" ? parseFloat(km) : km;
+  if (!Number.isFinite(num)) return undefined;
+  const { min, max } = OFF_PATH_LIMITS[tripType];
+  return Math.min(max, Math.max(min, Math.round(num * 10) / 10));
+}
+
 export function convertDetourToKm(
   detourKm?: number | string | null,
-  maxOffPathMiles?: number | string | null
+  maxOffPathMiles?: number | string | null,
+  tripType: "destination" | "road_trip" = "road_trip"
 ): number | undefined {
-  if (detourKm !== undefined && detourKm !== null && detourKm !== "") {
-    const num = typeof detourKm === "string" ? parseFloat(detourKm) : detourKm;
-    if (!isNaN(num) && num > 0) {
-      return Math.min(50, Math.max(1, Math.round(num * 10) / 10));
-    }
-  }
+  const km = clampOffPathKm(tripType, detourKm);
+  if (km !== undefined) return km;
   if (maxOffPathMiles !== undefined && maxOffPathMiles !== null && maxOffPathMiles !== "") {
     const num = typeof maxOffPathMiles === "string" ? parseFloat(maxOffPathMiles) : maxOffPathMiles;
-    if (!isNaN(num) && num > 0) {
-      const km = num * 1.60934;
-      return Math.min(50, Math.max(1, Math.round(km * 10) / 10));
-    }
+    if (Number.isFinite(num)) return clampOffPathKm(tripType, num * 1.60934);
   }
   return undefined;
 }
@@ -132,7 +148,7 @@ export function buildRecommenderStops(trip: MinimalTripPlaces): StopInput[] {
   return stops;
 }
 
-import type { TripPlanResponse, TripResponse, PlanSuggestion } from "./api";
+import type { PlanDayWeather, TripPlanResponse, TripResponse, PlanSuggestion } from "./api";
 import type { TripLocation, SwapSuggestion, PlaceInfo } from "@/app/trip-planning/page";
 
 export function formatPlanDate(dateStr?: string | null): string | null {
@@ -362,12 +378,23 @@ export function rankSwapSuggestions(
     .map(({ s }) => s);
 }
 
+/** One day of the generated plan, kept even when the traveler removes all its visits so it can be filled again. */
+export interface PlanDaySummary {
+  dayNumber: number;
+  /** The plan's own date (YYYY-MM-DD): how the day is named when edits are saved. */
+  planDate: string;
+  dayTitle: string;
+  dayDate: string;
+  dayWeather?: PlanDayWeather | null;
+}
+
 export function adaptPlanToTripLocations(
   plan?: TripPlanResponse | null,
   trip?: TripResponse | null
 ): {
   locations: TripLocation[];
   additionalStops: SwapSuggestion[];
+  days: PlanDaySummary[];
 } {
   const suggestionsList = plan?.suggestions ?? [];
   // Best first: the "suggested stops" list reads top to bottom by the planner's score.
@@ -377,93 +404,78 @@ export function adaptPlanToTripLocations(
 
   if (plan?.days && plan.days.length > 0) {
     const locations: TripLocation[] = [];
+    const days: PlanDaySummary[] = [];
 
     plan.days.forEach((day, dayIdx) => {
       const dayNum = (day.dayIndex ?? dayIdx) + 1;
       const dayDateFormatted = formatPlanDate(day.date) || `Day ${dayNum}`;
       const dayTitle = `Day ${dayNum} · ${day.stopName || `Stop ${dayNum}`}`;
+      days.push({ dayNumber: dayNum, planDate: day.date, dayTitle, dayDate: dayDateFormatted, dayWeather: day.weather });
 
-      if (day.activities && day.activities.length > 0) {
-        day.activities.forEach((act, actIdx) => {
-          const actId = act.placeId || `act-${dayNum}-${actIdx + 1}`;
-          const timeWindow =
-            formatTimeRange(act.startTime, act.endTime) || "Flexible Schedule";
+      (day.activities ?? []).forEach((act, actIdx) => {
+        const actId = act.placeId || `act-${dayNum}-${actIdx + 1}`;
+        const timeWindow =
+          formatTimeRange(act.startTime, act.endTime) || "Flexible Schedule";
 
-          const { rating, userRatingsTotal, filteredReasons } = parseRatingInfo(
-            act.rating,
-            act.userRatingCount ?? act.user_rating_count,
-            act.reasons
-          );
+        const { rating, userRatingsTotal, filteredReasons } = parseRatingInfo(
+          act.rating,
+          act.userRatingCount ?? act.user_rating_count,
+          act.reasons
+        );
 
-          const address = act.address || `${act.name}, ${day.stopName}`;
-          const loc: TripLocation = {
-            id: `loc-${actId}`,
-            placeId: act.placeId ?? null,
-            place_id: act.placeId ?? null,
-            name: act.name,
-            formattedAddress: address,
-            formatted_address: address,
-            latitude: act.location?.lat ?? null,
-            longitude: act.location?.lng ?? null,
-            geometry: act.location
-              ? { location: { lat: act.location.lat, lng: act.location.lng } }
-              : null,
-            imageUrl: act.imageUrl || null, // PlaceImage finds a photo of the place itself, or maps it
-            description: shortDescription(act.summary, filteredReasons, `${capitalize(act.category)} in ${day.stopName}`),
-            nights: actIdx === day.activities.length - 1 ? 1 : null,
-            type: act.category.charAt(0).toUpperCase() + act.category.slice(1),
-            types: act.types && act.types.length > 0 ? act.types : [act.category],
-            status: `${act.startTime || "09:00"} - ${act.endTime || "12:00"}`,
-            rating,
-            userRatingsTotal,
-            suggestions: [],
-            dayNumber: dayNum,
-            dayTitle,
-            dayDate: dayDateFormatted,
-            startTime: act.startTime,
-            endTime: act.endTime,
-            timeWindow,
-            timeSlot: `${act.category} · ${day.stopName}`,
-            weather: act.weather,
-            dayWeather: day.weather,
-            mustVisit: Boolean(act.mustVisit),
-            category: act.category,
-            isMeal: Boolean(act.isMeal),
-            score: act.score ?? null,
-            reasons: filteredReasons,
-            summary: act.summary ?? null,
-            about: act.about ?? null,
-            address: act.address ?? null,
-            website: act.website ?? null,
-            phone: act.phone ?? null,
-            openingHours: act.openingHours ?? null,
-            wikipediaUrl: act.wikipediaUrl ?? null,
-          };
-          locations.push(loc);
-        });
-      } else {
-        locations.push({
-          id: `day-placeholder-${dayNum}`,
-          name: day.stopName || `Day ${dayNum}`,
-          formattedAddress: day.stopName,
+        const address = act.address || `${act.name}, ${day.stopName}`;
+        const loc: TripLocation = {
+          id: `loc-${actId}`,
+          placeId: act.placeId ?? null,
+          place_id: act.placeId ?? null,
+          name: act.name,
+          formattedAddress: address,
+          formatted_address: address,
+          latitude: act.location?.lat ?? null,
+          longitude: act.location?.lng ?? null,
+          geometry: act.location
+            ? { location: { lat: act.location.lat, lng: act.location.lng } }
+            : null,
+          imageUrl: act.imageUrl || null, // PlaceImage finds a photo of the place itself, or maps it
+          description: shortDescription(act.summary, filteredReasons, `${capitalize(act.category)} in ${day.stopName}`),
+          nights: actIdx === day.activities.length - 1 ? 1 : null,
+          type: act.category.charAt(0).toUpperCase() + act.category.slice(1),
+          types: act.types && act.types.length > 0 ? act.types : [act.category],
+          status: `${act.startTime || "09:00"} - ${act.endTime || "12:00"}`,
+          rating,
+          userRatingsTotal,
+          suggestions: [],
           dayNumber: dayNum,
           dayTitle,
           dayDate: dayDateFormatted,
+          planDate: day.date,
+          startTime: act.startTime,
+          endTime: act.endTime,
+          timeWindow,
+          timeSlot: `${act.category} · ${day.stopName}`,
+          weather: act.weather,
           dayWeather: day.weather,
-          timeWindow: "09:00 AM – 06:00 PM",
-          status: "Planning",
-          imageUrl: day.imageUrl || null,
-          suggestions: [],
-        });
-      }
+          mustVisit: Boolean(act.mustVisit),
+          category: act.category,
+          isMeal: Boolean(act.isMeal),
+          score: act.score ?? null,
+          reasons: filteredReasons,
+          summary: act.summary ?? null,
+          about: act.about ?? null,
+          address: act.address ?? null,
+          website: act.website ?? null,
+          phone: act.phone ?? null,
+          openingHours: act.openingHours ?? null,
+          wikipediaUrl: act.wikipediaUrl ?? null,
+        };
+        locations.push(loc);
+      });
     });
 
     for (const loc of locations) {
       if (loc.placeId) loc.suggestions = rankSwapSuggestions(loc, additionalStops, locations);
     }
-    if (locations.length > 0) {
-      return { locations, additionalStops };
-    }
+    return { locations, additionalStops, days };
   }
 
   // Fallback: Synthesize from trip.stops if available
@@ -504,10 +516,10 @@ export function adaptPlanToTripLocations(
         };
       });
 
-      return { locations: synthLocations, additionalStops };
+      return { locations: synthLocations, additionalStops, days: [] };
     }
   }
 
-  return { locations: [], additionalStops: [] };
+  return { locations: [], additionalStops: [], days: [] };
 }
 

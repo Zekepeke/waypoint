@@ -91,7 +91,7 @@ def test_driving_days_stop_along_the_way_in_route_order(config, fake_client):
         along = [s.along_route_km for s in on_road]
         assert along == sorted(along)  # visited in the order we drive past them
         assert all(day.route_from_km - 1 <= km <= day.route_to_km + 1 for km in along)
-        assert all(s.detour_km <= config.road_trip.detour_km for s in on_road)
+        assert all(s.detour_km <= config.off_path.road_trip.default_km for s in on_road)
         assert sum(a.is_meal for a in day.activities) == 3  # breakfast, lunch, dinner
 
 
@@ -112,6 +112,27 @@ def test_a_wider_detour_finds_places_further_off_the_road(config):
                FakePlacesClient(config), config)
     assert max(r.detour_km for r in narrow.recommendations if r.segment == "route") <= 15
     assert max(r.detour_km for r in wide.recommendations if r.segment == "route") > 15
+
+
+def test_destination_off_path_distance_covers_the_surroundings(config):
+    styles = {"styles": ["museums", "food", "sightseeing"], "pace": "moderate"}
+    city = run(make_request(preferences=styles), FakePlacesClient(config), config)
+    around = run(make_request(preferences={**styles, "detourKm": 20}), FakePlacesClient(config), config)
+    # The area is the city's own bounds plus 20 km on every side, and places out there make the pool.
+    assert around.stops[0].radius_km == pytest.approx(city.stops[0].radius_km + 20 * 2 ** 0.5, abs=1)
+    furthest = lambda result: max(r.distance_from_center_km or 0 for r in result.recommendations)
+    assert furthest(around) > furthest(city) + 10
+
+
+def test_off_path_distance_is_bounded_per_trip_type(config):
+    with pytest.raises(ValueError, match="between 0 and 30 km for a destination trip"):
+        make_request(preferences={"detourKm": 31})
+    with pytest.raises(ValueError, match="between 1 and 50 km for a road trip"):
+        road_trip_request(preferences={"detourKm": 0})
+    with pytest.raises(ValueError, match="between 1 and 50 km for a road trip"):
+        road_trip_request(preferences={"detourKm": 500})
+    assert make_request(preferences={"detourKm": 0}).preferences.detour_km == 0
+    assert road_trip_request(preferences={"detourKm": 50}).preferences.detour_km == 50
 
 
 def test_round_trip_adds_a_leg_home(config, fake_client):

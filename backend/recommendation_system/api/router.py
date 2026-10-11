@@ -21,6 +21,7 @@ from recommendation_system.api.dependencies import get_places_client
 from recommendation_system.config import RecommenderConfig, get_recommender_config
 from recommendation_system.places import PlacesClient
 from recommendation_system.schemas import (
+    Day,
     GenerateRequest,
     GenerateResponse,
     MustVisitInput,
@@ -29,6 +30,7 @@ from recommendation_system.schemas import (
     TripId,
     TripPlanResponse,
 )
+from recommendation_system.schemas.plan_edit import PlanEditRequest
 from recommendation_system.search.must_visit import build_trip_area, check_on_trip, load_must_visits
 from scheduling.trip_input_adapter import trip_json_to_generate_request
 
@@ -143,6 +145,36 @@ def list_recommendations(
 
 
 EDITOR_ROLES = ("owner", "editor")
+
+
+@router.put(
+    "/{trip_id}/plan/days",
+    response_model=list[Day],
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def edit_plan_days(
+    trip_id: Annotated[TripId, Path()],
+    payload: PlanEditRequest,
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+    config: RecommenderConfig = Depends(get_recommender_config),
+) -> list[Day]:
+    """Save the traveler's own changes to the plan: visits reordered (within or across days), added from the
+    trip's scored places, removed, or retimed. Every day is sent, in order; places are named by id only and
+    rebuilt from the trip's stored data. Owners and editors only. Generating again replaces these edits."""
+    trip = trips_repo.get_trip(db, trip_id)
+    if trip is None:
+        raise TripNotFound()
+    member = trip.trip_members.get(caller.uid)
+    if member is None or member.role not in EDITOR_ROLES:
+        raise TripAccessDenied()
+    return await run_in_threadpool(service.save_plan_edits, db, trip_id, payload, config)
 
 
 @router.put(

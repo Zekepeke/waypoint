@@ -32,7 +32,9 @@ from recommendation_system.schemas import (
     StopOut,
     TripPlanResponse,
 )
+from recommendation_system.scheduling.edits import apply_plan_edits
 from recommendation_system.schemas.conversion import candidate_from_recommendation
+from recommendation_system.schemas.plan_edit import PlanEditRequest
 from recommendation_system.search import search_fingerprint
 from recommendation_system.storage import repository as repo
 
@@ -278,6 +280,15 @@ def list_recommendations(
     if status:
         recs = [r for r in recs if r.status == status]
     return RecommendationList(trip_id=trip_id, generated_at=latest["generatedAt"], items=recs[:limit])
+
+
+def save_plan_edits(db: FirestoreClient, trip_id: str, edit: PlanEditRequest, config: RecommenderConfig) -> list[Day]:
+    """Apply the traveler's edits (scheduling/edits.py) to the stored plan and save them."""
+    if repo.load_latest(db, trip_id) is None:
+        raise RecommendationsNotGenerated()
+    days, changed = apply_plan_edits(repo.load_days(db, trip_id), repo.load_recommendations(db, trip_id), edit, config)
+    repo.save_plan_edits(db, trip_id, days, changed)
+    return days
 
 
 async def get_plan_for_trip(

@@ -61,6 +61,8 @@ search  ->  scoring  ->  scheduling
 fixed-size *bubbles* with no gaps between them. Bigger places get both bigger bubbles and more of them
 (`search.bubble_*`: radius grows with the square root of the place's width by default); there is no
 cap on how many, and widening the area (`cover_stop(..., buffer_km=...)`) adds more bubbles of the same size.
+A destination trip's buffer is the traveler's off-path distance (`preferences.detourKm`, default 0, at most
+`off_path.destination.max_km`): how far past the destination's own bounds they'll go for day trips.
 Places outside the covered rectangle (the place's own bounds plus any buffer) are dropped, even
 when an edge bubble or a landmark search reached them, so a neighboring town never gets planned into the
 trip. Each bubble gets one OSM category search for activities and one for meal spots, and landmark
@@ -97,7 +99,7 @@ runs 07:00–23:00 with breakfast, lunch and dinner planned automatically.
 - *Route:* the fastest, or with `routeStyle: scenic`, each leg's alternatives and an avoid-highways
   route are sampled for sights and the one with the most to see wins if it's at most
   `scenic_max_extra_time` slower.
-- *Search:* meal searches in circles covering a continuous band `detourKm` (default `road_trip.detour_km`)
+- *Search:* meal searches in circles covering a continuous band `detourKm` (default and bounds `off_path.road_trip`)
   either side of the road; every `route_query_every_km`, a landmark search (notable places from Wikipedia),
   which is where driving-day stops come from (only notable places reach `min_stop_score`), so roadside
   icons and famous diners get the same top-sight / local-pick credit city places do; and a hotel
@@ -128,7 +130,7 @@ stops) the traveler wants no matter what, sent as `mustVisit: [{placeId, name}]`
   scales with the trip: a destination's bounds plus a buffer proportional to its size
   (`must_visit.destination_buffer`: 2.5 km for a small town, 12.5 km for Los Angeles), or for a road trip a
   stop or a band around the fastest route proportional to the drive's length (`must_visit.road_trip_off_route`:
-  15 km for a 200 km hop, ~55 km for Dallas -> Durango, at most 150 km; never tighter than `detourKm`).
+  15 km for a 200 km hop, ~55 km for Dallas -> Durango, at most 150 km; never tighter than `detourKm`). A destination's area already includes its off-path distance.
   Matches elsewhere come back in `outside` with the reason. Picks are stored by their OSM id
   (`osm_N42`). `/must-visit/validate` re-checks picks after the stops change from their coordinates alone
   (no lookups). Both endpoints share the per-user place-lookup rate limit.

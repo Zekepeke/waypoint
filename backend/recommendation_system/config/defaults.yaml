@@ -202,7 +202,6 @@ search:
 # Only the stopping spots the traveler lists between start and end get city-style planning; the
 # start and end get a little (origin_activities / destination_activities). See scheduling/road_trip.py.
 road_trip:
-  detour_km: 15                # default corridor half-width: how far off the route a stop may be (preferences.detourKm)
   route_resolution_km: 2       # polyline is thinned to this spacing before projecting places onto it
   max_drive_hours_per_day: 6   # preferences.maxDriveHoursPerDay overrides
   min_drive_hours_per_day: 2.5 # spare days slow the drive down to this before going to stopping spots
@@ -250,6 +249,16 @@ travel:
   walk_kmh: 4.5
   city_drive_kmh: 30
   round_to_min: 5
+
+# How far off the trip the traveler is willing to go (preferences.detourKm): on a road trip, how far either side
+# of the route a stop may be; on a destination trip, how far past the destination's own bounds a place may be
+# (day trips to the surroundings). Picked per trip, within these bounds: every extra km is more area to cover
+# with the same number of searches (search.max_bubbles_per_stop), so a very wide range thins out the places
+# found near the trip itself and brings in places a long way from it. Must-visits get their own, larger room
+# (must_visit), never less than this.
+off_path:
+  road_trip: {default_km: 15, min_km: 1, max_km: 50}
+  destination: {default_km: 0, min_km: 0, max_km: 30}   # 0: the destination itself, nothing past its bounds
 
 limits:
   max_trip_days: 30
