@@ -6,6 +6,7 @@ from typing import Any, Optional
 
 import httpx
 
+from recommendation_system.places.http import shared_http
 from recommendation_system.schemas import (
     Activity,
     ActivityWeather,
@@ -61,18 +62,13 @@ class WeatherService:
         self.enabled = enabled
         self._client = client
 
-    async def _get_client(self) -> httpx.AsyncClient:
-        if self._client is not None:
-            return self._client
-        return httpx.AsyncClient(timeout=10.0)
 
     def is_configured(self) -> bool:
         """Open-Meteo needs no key; weather can still be switched off (ENABLE_WEATHER=false)."""
         return self.enabled
 
     async def _forecast(self, latitude: float, longitude: float, params: dict[str, Any]) -> dict[str, Any]:
-        client = await self._get_client()
-        should_close = self._client is None
+        client = self._client or shared_http()  # the process's shared connections, never closed here
         try:
             res = await client.get(FORECAST_URL, params={
                 "latitude": round(latitude, 4), "longitude": round(longitude, 4),
@@ -85,9 +81,6 @@ class WeatherService:
         except Exception as exc:
             logger.warning("Error fetching Open-Meteo forecast: %s", exc)
             return {}
-        finally:
-            if should_close:
-                await client.aclose()
 
     async def lookup_daily_forecast(
         self, latitude: float, longitude: float, days: int = 10

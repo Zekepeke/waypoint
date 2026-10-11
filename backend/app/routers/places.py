@@ -6,9 +6,10 @@ from fastapi import APIRouter, Depends, Query
 from google.cloud.firestore import Client as FirestoreClient
 from pydantic import BaseModel
 
-from app.dependencies import get_places_service, optional_profile
+from app.dependencies import get_places_service
 from app.errors import ErrorResponse
 from app.firebase import get_db
+from app.rate_limit import limit_places, limit_places_optional
 from app.schemas.places import (
     MultiPointRouteRequest,
     PlaceSearchResult,
@@ -36,6 +37,7 @@ async def search_places(
     query: str = Query(..., min_length=1, description="Place or city search query"),
     lat: Optional[float] = Query(None, description="Optional center latitude"),
     lng: Optional[float] = Query(None, description="Optional center longitude"),
+    _: UserOut = Depends(limit_places),
     places_service: PlacesService = Depends(get_places_service),
 ) -> list[PlaceSearchResult]:
     """Search OpenStreetMap (via Geoapify) for destinations, attractions, and cities."""
@@ -49,6 +51,7 @@ async def get_swap_suggestions(
     lat: float = Query(..., description="Latitude of the stop"),
     lng: float = Query(..., description="Longitude of the stop"),
     stop_type: Optional[str] = Query(None, description="Category/type of the stop"),
+    _: UserOut = Depends(limit_places),
     places_service: PlacesService = Depends(get_places_service),
 ) -> list[SwapSuggestion]:
     """Get alternative stop recommendations for swapping an itinerary stop."""
@@ -63,6 +66,7 @@ async def get_swap_suggestions(
 @router.post("/travel-time", response_model=Optional[RouteTravelTime])
 async def compute_travel_time(
     req: RouteRequest,
+    _: UserOut = Depends(limit_places),
     places_service: PlacesService = Depends(get_places_service),
 ) -> Optional[RouteTravelTime]:
     """Compute drive time and distance between two locations (Mapbox Directions, Geoapify fallback)."""
@@ -77,6 +81,7 @@ async def compute_travel_time(
 @router.post("/route", response_model=Optional[RouteResult])
 async def compute_multi_stop_route(
     req: MultiPointRouteRequest,
+    _: UserOut = Depends(limit_places),
     places_service: PlacesService = Depends(get_places_service),
 ) -> Optional[RouteResult]:
     """Compute driving route, distance, duration, and polyline across multiple stops."""
@@ -95,7 +100,7 @@ async def compute_multi_stop_route(
 )
 async def get_places_trip_route(
     trip_id: str = Query(..., description="The user's trip ID to calculate route for"),
-    caller: UserOut = Depends(optional_profile),
+    caller: UserOut = Depends(limit_places_optional),
     db: FirestoreClient = Depends(get_db),
     places_service: PlacesService = Depends(get_places_service),
 ) -> TripRouteResult:

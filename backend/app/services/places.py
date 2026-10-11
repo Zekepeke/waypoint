@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Optional
 
@@ -11,6 +12,7 @@ from recommendation_system.config import get_recommender_config
 from recommendation_system.domain import LatLng, Place, Route
 from recommendation_system.geo import encode_polyline, haversine_km
 from recommendation_system.places import OpenDataPlacesClient
+from recommendation_system.places.http import shared_http
 
 logger = logging.getLogger(__name__)
 
@@ -51,12 +53,9 @@ class PlacesService:
         return bool(self.geoapify_key and self.geoapify_key.strip())
 
     def _open_data(self) -> OpenDataPlacesClient:
-        http = self._client or httpx.AsyncClient(timeout=10.0)
-        return OpenDataPlacesClient(geoapify_key=self.geoapify_key, mapbox_token=self.mapbox_token, http=http)
-
-    async def _close(self, client: OpenDataPlacesClient) -> None:
-        if self._client is None:
-            await client.__aexit__(None, None, None)
+        """A client over the process's shared connections (or the one injected in tests); never closed here."""
+        return OpenDataPlacesClient(geoapify_key=self.geoapify_key, mapbox_token=self.mapbox_token,
+                                    http=self._client or shared_http(), owns_http=False)
 
     async def _photo(self, name: str, lat: Optional[float], lng: Optional[float]) -> Optional[str]:
         if not (self.wikipedia_service and getattr(self.wikipedia_service, "enabled", False)):
@@ -77,48 +76,41 @@ class PlacesService:
         if not self.is_configured():
             logger.warning("PlacesService: GEOAPIF_API_KEY is not configured.")
             return []
-        client = self._open_data()
+        near = LatLng(*location) if location else None
         try:
-            near = LatLng(*location) if location else None
-            features = await client.geoapify.geocode(query, near)
+            features = await self._open_data().geoapify.geocode(query, near)
         except PlacesUnavailable:
             return []
-        finally:
-            await self._close(client)
 
-        results: list[PlaceSearchResult] = []
+        kept = []
         for feature in features:
             props = feature.get("properties") or {}
             lat, lng = props.get("lat"), props.get("lon")
             if near is not None and lat is not None and lng is not None and \
                     haversine_km(near, LatLng(lat, lng)) * 1000 > radius_meters:
                 continue
-            name = props.get("name") or props.get("address_line1") or props.get("formatted") or query
-            categories = [c for c in str(props.get("category") or "").split(";") if c]
-            results.append(PlaceSearchResult(
-                id=props.get("place_id") or "",
-                name=name,
-                formatted_address=props.get("formatted"),
-                latitude=lat,
-                longitude=lng,
-                image_url=await self._photo(name, lat, lng),
-                types=[props.get("result_type") or "place", *categories],
-                rating=None,  # open data has no ratings
-            ))
-        return results
+            kept.append((props, props.get("name") or props.get("address_line1") or props.get("formatted") or query))
+        photos = await asyncio.gather(*(self._photo(name, props.get("lat"), props.get("lon")) for props, name in kept))
+        return [PlaceSearchResult(
+            id=props.get("place_id") or "",
+            name=name,
+            formatted_address=props.get("formatted"),
+            latitude=props.get("lat"),
+            longitude=props.get("lon"),
+            image_url=photo,
+            types=[props.get("result_type") or "place", *[c for c in str(props.get("category") or "").split(";") if c]],
+            rating=None,  # open data has no ratings
+        ) for (props, name), photo in zip(kept, photos)]
 
     async def get_place_location(self, place_id: str) -> Optional[tuple[float, float]]:
         """(latitude, longitude) for a Geoapify place id. None for unknown ids (including old Google ids)."""
         if not self.is_configured() or not place_id:
             return None
-        client = self._open_data()
         try:
-            stop = await client.geoapify.place_area(place_id, 0, place_id)
-            return (stop.location.lat, stop.location.lng) if stop else None
+            stop = await self._open_data().geoapify.place_area(place_id, 0, place_id)
         except PlacesUnavailable:
             return None
-        finally:
-            await self._close(client)
+        return (stop.location.lat, stop.location.lng) if stop else None
 
     async def get_swap_suggestions(
         self,
@@ -140,45 +132,44 @@ class PlacesService:
             elif key in config.sources.geoapify_types:
                 wanted = [key]
         center = LatLng(latitude, longitude)
-        client = self._open_data()
         try:
-            places = await client.search_nearby(center, 10, wanted)
+            places = await self._open_data().search_nearby(center, 10, wanted)
         except PlacesUnavailable:
             return []
-        finally:
-            await self._close(client)
 
         def rank(place: Place) -> tuple[float, ...]:
             return (-place.notability, -bool(place.opening_periods) - bool(place.website),
                     haversine_km(center, place.location))
 
         candidates = [p for p in sorted(places, key=rank) if p.name.lower() != stop_name.lower()][:5]
-        suggestions: list[SwapSuggestion] = []
-        for place in candidates:
-            route = await self.calculate_route_travel_time(latitude, longitude, place.location.lat, place.location.lng)
-            primary = place.primary_type or "alternative"
-            suggestions.append(SwapSuggestion(
-                id=place.id,
-                name=place.name,
-                latitude=place.location.lat,
-                longitude=place.location.lng,
-                image_url=place.image_url or await self._photo(place.name, place.location.lat, place.location.lng),
-                description=place.summary or place.address,
-                travel_time=f"{route.duration_text} away" if route else None,
-                match_label=primary.replace("_", " ").title(),
-                rating=None,
-            ))
-        return suggestions
+
+        async def photo(place: Place) -> Optional[str]:
+            return place.image_url or await self._photo(place.name, place.location.lat, place.location.lng)
+
+        # Routes and photos for all five at once, not one after another.
+        routes, photos = await asyncio.gather(
+            asyncio.gather(*(self.calculate_route_travel_time(latitude, longitude, p.location.lat, p.location.lng)
+                             for p in candidates)),
+            asyncio.gather(*(photo(p) for p in candidates)),
+        )
+        return [SwapSuggestion(
+            id=place.id,
+            name=place.name,
+            latitude=place.location.lat,
+            longitude=place.location.lng,
+            image_url=image,
+            description=place.summary or place.address,
+            travel_time=f"{route.duration_text} away" if route else None,
+            match_label=(place.primary_type or "alternative").replace("_", " ").title(),
+            rating=None,
+        ) for place, route, image in zip(candidates, routes, photos)]
 
     async def _route(self, stops: list[tuple[float, float]]) -> Optional[Route]:
-        client = self._open_data()
         try:
-            return await client.compute_route([LatLng(lat, lng) for lat, lng in stops])
+            return await self._open_data().compute_route([LatLng(lat, lng) for lat, lng in stops])
         except (PlacesUnavailable, RouteNotDrivable) as exc:
             logger.warning("Route unavailable: %r", exc)
             return None
-        finally:
-            await self._close(client)
 
     async def calculate_route_travel_time(
         self,

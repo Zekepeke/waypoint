@@ -11,6 +11,7 @@ import {
   saveMapViewport,
   setCachedRouteData,
 } from "@/lib/mapCache";
+import { computeDrivingRoute, searchPlaces } from "@/lib/api";
 import { getRoadTripClusters } from "@/lib/mapClustering";
 
 export type TripMapProps = {
@@ -93,16 +94,9 @@ function lookupKnownAirportOrCityCoords(query?: string | null): LatLng | null {
 
 /** Geocode a city through the backend (OpenStreetMap via Geoapify); the key never reaches the browser. */
 async function geocodeViaBackend(query: string): Promise<LatLng | null> {
-  const apiBaseUrl = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
-  try {
-    const res = await fetch(`${apiBaseUrl}/places/search?query=${encodeURIComponent(query)}`);
-    if (!res.ok) return null;
-    const results = (await res.json()) as { latitude?: number | null; longitude?: number | null }[];
-    const first = results.find((r) => r.latitude != null && r.longitude != null);
-    return first ? { lat: Number(first.latitude), lng: Number(first.longitude) } : null;
-  } catch {
-    return null;
-  }
+  const results = await searchPlaces(query);
+  const first = results.find((r) => r.latitude != null && r.longitude != null);
+  return first ? { lat: Number(first.latitude), lng: Number(first.longitude) } : null;
 }
 
 /** Points along the great circle from a to b, so a flight path curves the way a real one does. */
@@ -632,25 +626,9 @@ export default function TripMap({
     // Step C: Cache miss -> Request driving route from the backend (routing keys stay server-side)
     queueMicrotask(() => setIsFromCache(false));
 
-    const apiBaseUrl = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
     let isCancelled = false;
 
-    fetch(`${apiBaseUrl}/places/route`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        stops: validStops.map((s) => ({ latitude: s.coords.lat, longitude: s.coords.lng })),
-      }),
-    })
-      .then(async (res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return (await res.json()) as {
-          distanceText?: string;
-          durationText?: string;
-          overviewPolyline?: string;
-          points?: LatLng[];
-        } | null;
-      })
+    computeDrivingRoute(validStops.map((s) => ({ latitude: s.coords.lat, longitude: s.coords.lng })))
       .then((data) => {
         if (isCancelled) return;
         if (data && data.points && data.points.length > 0) {

@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     mapbox_api_key: str = ""
     enable_weather: bool = True
     enable_wikipedia_photos: bool = False
+    # Per-user limits on endpoints that spend shared third-party quota (app/rate_limit.py).
+    places_requests_per_minute: int = 60
+    generations_per_hour: int = 30
 
     model_config = SettingsConfigDict(
         env_file=ENV_FILE,

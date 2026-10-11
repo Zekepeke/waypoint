@@ -44,3 +44,10 @@ def emulator_db() -> Iterator[firestore.Client]:
     if not os.environ.get("FIRESTORE_EMULATOR_HOST"):
         pytest.skip("FIRESTORE_EMULATOR_HOST not set (start the Firestore emulator)")
     yield firestore.Client(project="demo-waypoint", credentials=AnonymousCredentials())
+
+
+@pytest.fixture(autouse=True)
+def _fresh_rate_limits() -> None:
+    from app import rate_limit
+    rate_limit.places_window.reset()
+    rate_limit.generation_window.reset()

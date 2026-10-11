@@ -201,6 +201,39 @@ export async function fetchLocationPhoto(
   }
 }
 
+export interface PlaceSearchResult {
+  id: string;
+  name: string;
+  formattedAddress?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+}
+
+/** Free-text place search (OpenStreetMap via the backend). Signed-in users only; [] on any failure. */
+export async function searchPlaces(query: string): Promise<PlaceSearchResult[]> {
+  if (!query.trim()) return [];
+  try {
+    return await request<PlaceSearchResult[]>(`/places/search?query=${encodeURIComponent(query.trim())}`);
+  } catch (err) {
+    console.warn("Place search failed:", err);
+    return [];
+  }
+}
+
+export interface DrivingRoute {
+  distanceText?: string;
+  durationText?: string;
+  overviewPolyline?: string;
+  points?: { lat: number; lng: number }[];
+}
+
+/** Driving route through the stops in order, computed by the backend. Signed-in users only. */
+export async function computeDrivingRoute(
+  stops: { latitude: number; longitude: number }[]
+): Promise<DrivingRoute | null> {
+  return request<DrivingRoute | null>("/places/route", { method: "POST", body: JSON.stringify({ stops }) });
+}
+
 export interface TripCreatePayload {
   name: string;
   tripType: TripType;

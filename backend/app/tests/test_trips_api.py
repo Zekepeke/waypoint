@@ -795,6 +795,7 @@ def test_post_places_route_takes_the_frontend_stop_shape():
     service = PlacesService(geoapify_key="k", mapbox_token="m",
                             client=httpx.AsyncClient(transport=httpx.MockTransport(mock_handler)))
     app.dependency_overrides[dependencies.get_places_service] = lambda: service
+    app.dependency_overrides[dependencies.require_profile] = lambda: make_profile()  # signed-in callers only
     try:
         res = TestClient(app).post("/places/route", json={"stops": [
             {"latitude": p.lat, "longitude": p.lng} for p in line]})

@@ -8,6 +8,7 @@ from google.cloud.firestore import Client as FirestoreClient
 from app.dependencies import get_places_service, optional_profile, require_profile
 from app.errors import ErrorResponse
 from app.firebase import get_db
+from app.rate_limit import limit_places_optional
 from app.schemas.places import TripRouteResult
 from app.schemas.trips import TripCreate, TripOut
 from app.schemas.users import UserOut
@@ -65,7 +66,7 @@ def list_trips(
 )
 async def get_trip_route_query(
     trip_id: Annotated[str, Query(description="The user's trip ID to calculate route for")],
-    caller: UserOut = Depends(optional_profile),
+    caller: UserOut = Depends(limit_places_optional),
     db: FirestoreClient = Depends(get_db),
     places_service: PlacesService = Depends(get_places_service),
 ) -> TripRouteResult:
@@ -103,7 +104,7 @@ def get_trip(
 )
 async def get_trip_route_path(
     trip_id: Annotated[str, Path(description="The user's trip ID to calculate route for")],
-    caller: UserOut = Depends(optional_profile),
+    caller: UserOut = Depends(limit_places_optional),
     db: FirestoreClient = Depends(get_db),
     places_service: PlacesService = Depends(get_places_service),
 ) -> TripRouteResult:
