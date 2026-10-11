@@ -285,10 +285,10 @@ def test_a_city_on_the_way_fills_one_stop_not_the_whole_driving_day(config):
 
 
 def _road_place(config, place_id: str, km: float, score: float = 4.0, rank: int = 1, place_type: str = "tourist_attraction",
-                hours: str = "day", reviews: int = 500, address: Optional[str] = None) -> ScoredCandidate:
+                hours: str = "day", website: bool = False, address: Optional[str] = None) -> ScoredCandidate:
     sc = scored(config, place_id, 35.0, -101.0, place_type, hours, score=score, rank=rank)
     sc.candidate.segment, sc.candidate.along_route_km, sc.candidate.detour_km = "route", km, 1.0
-    sc.place.user_rating_count, sc.place.rating, sc.place.address = reviews, 4.3, address
+    sc.place.website, sc.place.address = ("https://example.com" if website else None), address
     return sc
 
 
@@ -296,11 +296,11 @@ def test_overnights_move_to_the_best_served_town_within_reach(config):
     from recommendation_system.scheduling.road_trip import Stretch, place_overnights
 
     stretch = Stretch(0, 1, minutes=900, km_from=0, km_to=900, days=2)  # 15 h of driving, 1 min per km
-    lonely_motel = _road_place(config, "motel", 450, place_type="lodging", reviews=40, address="1 Hwy 287, Estelline, TX 79233, USA")
-    city = [_road_place(config, f"hotel{i}", 495 + i, place_type="lodging", reviews=2000,
+    lonely_motel = _road_place(config, "motel", 450, place_type="lodging", address="1 Hwy 287, Estelline, TX 79233, USA")
+    city = [_road_place(config, f"hotel{i}", 495 + i, place_type="lodging", website=True,
                         address=f"{i} I-40, Amarillo, TX 79101, USA") for i in range(6)]
-    far_city = [_road_place(config, f"far{i}", 700 + i, place_type="lodging", reviews=9000,
-                            address=f"{i} Main St, Tucumcari, NM 88401, USA") for i in range(6)]
+    far_city = [_road_place(config, f"far{i}", 700 + i, place_type="lodging", website=True,
+                            address=f"{i} Main St, Tucumcari, NM 88401, USA") for i in range(9)]
     [night] = place_overnights(stretch, [lonely_motel] + city + far_city, [], ctx(config, max_drive=9))
     assert 495 <= night.km <= 501  # moved 45-50 min from the even split to the real town
     assert night.name == "Amarillo"  # Tucumcari is bigger but 4 h past the split, beyond overnight_flex_min

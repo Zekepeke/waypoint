@@ -1,6 +1,6 @@
 """Interactive terminal runner for the recommender. Run from backend/:
 
-    python -m recommendation_system.tests.manual.cli            # real Google APIs (uses GOOGLE_MAPS_API_KEY from .env)
+    python -m recommendation_system.tests.manual.cli            # real open-data APIs (GEOAPIF_API_KEY, MAPBOX_API_KEY from .env)
     python -m recommendation_system.tests.manual.cli --barcelona    # ready-made Barcelona trip, no prompts
     python -m recommendation_system.tests.manual.cli --spec trip.json --json out.json
     python -m recommendation_system.tests.manual.cli --save my-test-trip   # also write to Firestore
@@ -25,7 +25,7 @@ from typing import Any, Callable, Optional
 from app.errors import DomainError
 from recommendation_system import engine
 from recommendation_system.config import RecommenderConfig, load_config
-from recommendation_system.places import GooglePlacesClient, PlacesClient
+from recommendation_system.places import OpenDataPlacesClient, PlacesClient
 from recommendation_system.schemas import GenerateRequest
 
 ClientFactory = Callable[[], Any]  # returns an `async with`-able PlacesClient
@@ -254,7 +254,7 @@ def save(trip_id: str, spec: dict[str, Any], config: RecommenderConfig) -> None:
 
     async def go() -> None:
         client: PlacesClient
-        async with GooglePlacesClient(config=config) as client:
+        async with OpenDataPlacesClient(config=config) as client:
             response = await service.generate_for_trip(get_db(), trip_id, GenerateRequest.model_validate(spec), client, config)
         print(f"\nSaved to trips/{trip_id} (reused search pool: {response.reused_search_pool}, "
               f"{response.places_requests} API requests).")
@@ -281,7 +281,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     config = load_config(args.config) if args.config else load_config()
 
     def make_client() -> Any:
-        return GooglePlacesClient(config=config)
+        return OpenDataPlacesClient(config=config)
 
     if args.spec:
         spec = json.loads(args.spec.read_text())
@@ -293,7 +293,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.save_spec:
         args.save_spec.write_text(json.dumps(spec, indent=2))
 
-    print("\nCalling the real Google APIs (billed to GOOGLE_MAPS_API_KEY)...")
+    print("\nCalling the real APIs (Geoapify/OpenStreetMap, Wikipedia/Wikidata, Mapbox)...")
 
     async def go() -> tuple[engine.GenerationResult, float]:
         async with make_client() as client:

@@ -43,7 +43,7 @@ def detour_km(request: GenerateRequest, config: RecommenderConfig) -> float:
 
 
 def activity_types(styles: list[str], config: RecommenderConfig) -> list[str]:
-    """Google types to search for activities: the chosen styles' types, minus meal-only types."""
+    """Waypoint types to search for activities: the chosen styles' types, minus meal-only types."""
     meal_types = set(config.meal_types())
     types = [t for t in dict.fromkeys(t for s in styles for t in config.style_types(s)) if t not in meal_types]
     if not types:
@@ -56,7 +56,7 @@ async def resolve_stop(client: PlacesClient, stop: StopInput, index: int, config
     resolved = await client.place_area(stop.place_id, index, stop.name)
     if resolved is None:
         raise LocationNotFound()
-    if not set(config.search.area_types).intersection(resolved.types):
+    if "area" not in resolved.types:  # the client marks places matching search.area_types / area_categories
         raise LocationNotAnArea()
     return resolved
 
@@ -67,7 +67,7 @@ def cover_stop(
     """Fill the stop's area with fixed-size bubbles: one activity search and one meal search per bubble.
 
     The bubble size comes from the place's own area (search.bubble_*): bigger places get both bigger
-    bubbles and more of them. buffer_km widens the area on every side (the surroundings the traveler is
+    bubbles and more of them, up to search.max_bubbles_per_stop, past which bubbles only grow. buffer_km widens the area on every side (the surroundings the traveler is
     willing to visit) and adds more bubbles of the same size; it never resizes them.
     Also sets stop.area_bounds (the covered rectangle), stop.radius_km (its half-diagonal) and
     stop.bubble_count."""
@@ -77,6 +77,11 @@ def cover_stop(
                                s.bubble_size_exponent, s.min_bubble_radius_km, s.max_radius_km)
     center, ns_km, ew_km = mark_area(stop, config, buffer_km)
     centers = geo.hex_bubbles(center, ns_km, ew_km, radius)
+    # Speed budget: a big place gets bigger bubbles rather than more of them (each is a search). An area
+    # too big even for max_radius_km bubbles (a region with a wide buffer) keeps the extra bubbles.
+    while len(centers) > s.max_bubbles_per_stop and radius < s.max_radius_km:
+        radius = min(radius * 1.15, s.max_radius_km)
+        centers = geo.hex_bubbles(center, ns_km, ew_km, radius)
     stop.bubble_count = len(centers)
 
     acts, meals = activity_types(styles, config), config.meal_types()
@@ -102,25 +107,24 @@ def mark_area(stop: ResolvedStop, config: RecommenderConfig, buffer_km: float = 
     return center, ns_km, ew_km
 
 
-def landmark_areas(stop: ResolvedStop, config: RecommenderConfig) -> list[SearchArea]:
-    """Text searches for the stop's headline sights ("top tourist attractions in Barcelona"), named
-    with what the user typed. They find famous places even between bubbles, and anything they
-    return is marked as a landmark for the prominence score."""
-    return [
-        SearchArea(stop.location, stop.radius_km, [], f"stop:{stop.index}", query.format(name=stop.query),
-                   text_query=query.format(name=stop.query))
-        for query in config.search.landmark_queries
-    ]
-
-
-def food_areas(stop: ResolvedStop, config: RecommenderConfig) -> list[SearchArea]:
-    """Text searches for the food the stop is known for ("best local food in Barcelona"). What they
-    return are local picks for meal scoring, and their cuisines define the stop's local cuisine."""
-    return [
-        SearchArea(stop.location, stop.radius_km, [], f"stop:{stop.index}", query.format(name=stop.query),
-                   text_query=query.format(name=stop.query), food=True)
-        for query in config.search.food_queries
-    ]
+def landmark_areas(stop: ResolvedStop, config: RecommenderConfig, center_only: bool = False) -> list[SearchArea]:
+    """Landmark searches over the stop's covered area (call after mark_area or cover_stop): the notable
+    places Wikipedia knows there, on a grid of search.landmark_radius_km circles (or one at the center),
+    at most search.max_landmark_searches_per_stop of them, nearest the center first. They find famous places
+    a bubble's result cap cut off, and anything they return is marked as a landmark for the prominence score."""
+    radius = config.search.landmark_radius_km
+    if stop.area_bounds is not None and not center_only:
+        sw, ne = stop.area_bounds
+        ns_km = geo.haversine_km(sw, LatLng(ne.lat, sw.lng))
+        ew_km = geo.haversine_km(LatLng(stop.location.lat, sw.lng), LatLng(stop.location.lat, ne.lng))
+        center = LatLng((sw.lat + ne.lat) / 2, (sw.lng + ne.lng) / 2)
+        centers = sorted(geo.hex_bubbles(center, ns_km, ew_km, radius),
+                         key=lambda point: geo.haversine_km(point, stop.location))
+        centers = centers[: config.search.max_landmark_searches_per_stop]
+    else:
+        centers = [stop.location]
+    return [SearchArea(point, radius, [], f"stop:{stop.index}", f"{stop.name} landmarks {i}", landmarks=True)
+            for i, point in enumerate(centers)]
 
 
 def nearest_bubble(place: Place, bubbles: list[Bubble]) -> Optional[int]:
@@ -129,54 +133,85 @@ def nearest_bubble(place: Place, bubbles: list[Bubble]) -> Optional[int]:
     return min(bubbles, key=lambda b: geo.haversine_km(place.location, b.center)).index
 
 
-async def run_searches(client: PlacesClient, areas: list[SearchArea]) -> list[tuple[SearchArea, list[Place]]]:
-    """Run every search concurrently; tolerate individual failures, fail only if all of them do."""
+async def run_searches(client: PlacesClient, areas: list[SearchArea],
+                       deadline_s: Optional[float] = None) -> list[tuple[SearchArea, list[Place]]]:
+    """Run every search concurrently; tolerate individual failures, fail only if all of them do.
+
+    With deadline_s, searches still running when it passes are cancelled and treated as failed, so a slow
+    API costs some results rather than the time budget (search.deadline_s)."""
 
     async def one(area: SearchArea) -> Optional[list[Place]]:
         try:
-            if area.text_query:
-                return await client.search_text(area.text_query, area.center, area.radius_km)
+            if area.landmarks:
+                return await client.search_landmarks(area.center, area.radius_km)
             return await client.search_nearby(area.center, area.radius_km, area.included_types)
         except PlacesUnavailable:
             logger.warning("Search failed for %s", area.label)
             return None
 
-    results = await asyncio.gather(*(one(a) for a in areas))
-    if areas and all(r is None for r in results):
+    tasks = [asyncio.create_task(one(a)) for a in areas]
+    if not tasks:
+        return []
+    done, pending = await asyncio.wait(tasks, timeout=deadline_s)
+    for task in pending:
+        task.cancel()
+    if pending:
+        logger.warning("%d of %d searches missed the %.1fs deadline and were dropped", len(pending), len(tasks),
+                       deadline_s or 0)
+    results = [task.result() if task in done else None for task in tasks]
+    if all(r is None for r in results):
         raise PlacesUnavailable()
     return [(area, places) for area, places in zip(areas, results) if places is not None]
 
 
-class CandidateCollector:
-    """Dedupes places by id. `locate` decides where a place sits on the trip (or None to drop it).
-    The first sighting wins, so add stop results before corridor results."""
+def serves_local_cuisine(place: Place, country_code: Optional[str], config: RecommenderConfig) -> bool:
+    """Whether a place serves its country's own food (sources.local_cuisines): "tapas_restaurant" in Spain."""
+    local = config.sources.local_cuisines.get((place.country_code or country_code or "").lower(), [])
+    served = {t.removesuffix("_restaurant") for t in place.types if t.endswith("_restaurant")}
+    return bool(served.intersection(local))
 
-    def __init__(self, locate: Callable[[Place], Optional[Candidate]]) -> None:
+
+class CandidateCollector:
+    """Dedupes places by id (a Wikidata id when the place has one, so the OSM and Wikipedia sightings of
+    one place merge). `locate` decides where a place sits on the trip (or None to drop it). The first
+    sighting decides where it sits, so add stop results before corridor results; later sightings only
+    fill in what it lacks (hours, cuisine, fame).
+
+    Local picks are meal spots serving the country's own cuisine, or famous enough for Wikipedia."""
+
+    def __init__(self, locate: Callable[[Place], Optional[Candidate]], config: RecommenderConfig,
+                 country_code: Optional[str] = None) -> None:
         self._locate = locate
+        self._config = config
+        self._country = country_code
         self._by_id: dict[str, Candidate] = {}
 
-    def add(self, place: Place, landmark: bool = False, local_pick: bool = False) -> None:
+    def add(self, place: Place, landmark: bool = False) -> None:
         existing = self._by_id.get(place.id)
         if existing is not None:
+            existing.place.merge(place)
             existing.landmark |= landmark
-            existing.local_pick |= local_pick
             return
         if place.business_status not in (None, "OPERATIONAL"):
             return
         candidate = self._locate(place)
         if candidate is not None:
             candidate.landmark = landmark
-            candidate.local_pick = local_pick
             self._by_id[place.id] = candidate
 
     def add_all(self, batches: list[tuple[SearchArea, list[Place]]]) -> None:
         for area, places in batches:
             for place in places:
-                self.add(place, landmark=area.text_query is not None and not area.food, local_pick=area.food)
+                self.add(place, landmark=area.landmarks)
 
     @property
     def candidates(self) -> list[Candidate]:
-        return list(self._by_id.values())
+        meal_categories = set(self._config.meals.categories)
+        found = list(self._by_id.values())
+        for c in found:
+            if c.category in meal_categories:
+                c.local_pick = c.place.notability > 0 or serves_local_cuisine(c.place, self._country, self._config)
+        return found
 
 
 def stop_locator(
@@ -185,7 +220,7 @@ def stop_locator(
     """Places inside the stop's area, tagged with their bubble; anything outside is dropped.
 
     The area is the covered rectangle (the place's own bounds plus any buffer), so a neighboring town
-    that an edge bubble or a text search reached is left out. Without bounds, a circle of radius_km."""
+    that an edge bubble or a landmark search reached is left out. Without bounds, a circle of radius_km."""
 
     def locate(place: Place) -> Optional[Candidate]:
         distance = geo.haversine_km(stop.location, place.location)

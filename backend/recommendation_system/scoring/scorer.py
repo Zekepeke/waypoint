@@ -2,7 +2,7 @@
 
 score = 5 * sum(weight_i * component_i), with the components in components.py. Activities use
 scoring.weights; meal spots use meal_scoring.weights, which favor the area's own food over
-famous chains (defaults.yaml).
+chains (defaults.yaml).
 """
 
 from __future__ import annotations
@@ -36,12 +36,14 @@ def score_candidates(
         style, style_label = components.style_match(candidate, styles, config)
         breakdown = {
             "style": style,
-            "quality": components.quality(candidate, config),
-            "popularity": components.popularity(candidate, config),
+            "notability": components.notability(candidate, s.notability_cap),
             "prominence": components.prominence(candidate, config),
+            "completeness": components.completeness(candidate),
             "proximity": components.proximity(candidate),
+            "quality": components.quality(candidate, config),
         }
         score = 5 * sum(weights[k] * v for k, v in breakdown.items())
+        breakdown = _shown(breakdown, weights)
         # Headline sights are always in play; other activities must match a chosen style.
         matches = style > 0 or candidate.landmark or not s.require_style_match
         eligible = score >= s.threshold and matches
@@ -53,25 +55,31 @@ def score_candidates(
             status="suggested" if eligible else "below_threshold",
         ))
 
-    ranked = sorted(scored, key=lambda sc: (-sc.score, -sc.place.user_rating_count, sc.place.id))
+    ranked = sorted(scored, key=lambda sc: (-sc.score, -sc.place.notability, sc.place.id))
     for rank, sc in enumerate(ranked, start=1):
         sc.rank = rank
     return ranked
+
+
+def _shown(breakdown: dict[str, float], weights: dict[str, float]) -> dict[str, float]:
+    """The breakdown without zero-weight components (ratings, until a source has them): they're constants."""
+    return {k: v for k, v in breakdown.items() if weights[k] > 0}
 
 
 def _score_meal(candidate: Candidate, local: set[str], chains: set[str], config: RecommenderConfig) -> ScoredCandidate:
     """Meals are always planned, whatever the styles, so only the meal threshold decides eligibility."""
     m = config.meal_scoring
     breakdown = {
-        "quality": components.meal_quality(candidate, config),
         "local_cuisine": components.local_cuisine(candidate, local, config),
-        "local_pick": 1.0 if candidate.local_pick else 0.0,
-        "popularity": components.meal_popularity(candidate, config),
+        "notability": components.notability(candidate, m.notability_cap),
+        "completeness": components.meal_completeness(candidate),
         "independent": components.independent(candidate, chains),
         "proximity": components.proximity(candidate),
+        "quality": components.meal_quality(candidate, config),
     }
     weights = m.weights.model_dump()
     score = 5 * sum(weights[k] * v for k, v in breakdown.items())
+    breakdown = _shown(breakdown, weights)
     return ScoredCandidate(
         candidate=candidate,
         score=round(score, 3),

@@ -1,0 +1,183 @@
+"""Geoapify: hosted OpenStreetMap geocoding, places and routing. Data is ODbL, so results may be stored.
+
+Free plan: 3,000 credits/day, 5 requests/s; Places costs 1 credit per 20 results, everything else 1 per call.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any, Optional
+
+import httpx
+
+from app.errors import PlacesUnavailable, RouteNotDrivable
+from recommendation_system.config import RecommenderConfig
+from recommendation_system.domain import LatLng, LocationOption, Place, ResolvedStop, Route, RouteLeg
+from recommendation_system.geo import haversine_km
+from recommendation_system.places.parsing import circle_filter, parse_bbox, parse_place
+from recommendation_system.places.photon import parse_osm_place_id
+
+logger = logging.getLogger(__name__)
+
+BASE_URL = "https://api.geoapify.com"
+# Autocomplete is user-facing but outside the generation budget, and Geoapify's answers to it vary
+# (1-7 s for a new query), so it gets more time than the place searches (search.timeout_s).
+AUTOCOMPLETE_TIMEOUT_S = 8.0
+
+
+class GeoapifyClient:
+    def __init__(self, api_key: Optional[str], http: httpx.AsyncClient, config: RecommenderConfig,
+                 limit: asyncio.Semaphore) -> None:
+        self._key = api_key
+        self._http = http
+        self._config = config
+        self._limit = limit
+        self.request_count = 0
+
+    async def _get(self, path: str, params: dict[str, Any], missing_ok: bool = False,
+                   timeout_s: Optional[float] = None) -> Optional[dict[str, Any]]:
+        """GET a Geoapify endpoint. With missing_ok, a 400/404 (an id it doesn't know) returns None."""
+        if not self._key:
+            logger.error("GEOAPIF_API_KEY is not set")
+            raise PlacesUnavailable()
+        async with self._limit:
+            self.request_count += 1
+            try:
+                res = await self._http.get(f"{BASE_URL}{path}", params={**params, "apiKey": self._key},
+                                           **({"timeout": timeout_s} if timeout_s else {}))
+            except httpx.HTTPError as exc:
+                logger.warning("Geoapify request failed: %r", exc)
+                raise PlacesUnavailable() from exc
+        if missing_ok and res.status_code in (400, 404):
+            return None
+        if res.status_code != 200:
+            logger.warning("Geoapify %s returned %s: %s", path, res.status_code, res.text[:300])
+            raise PlacesUnavailable()
+        return res.json()
+
+    async def _get_json(self, path: str, params: dict[str, Any], timeout_s: Optional[float] = None) -> dict[str, Any]:
+        data = await self._get(path, params, timeout_s=timeout_s)
+        assert data is not None
+        return data
+
+    # --- Areas (stops) ---
+
+    def _is_area(self, props: dict[str, Any]) -> bool:
+        s = self._config.search
+        if props.get("result_type") in s.area_types:
+            return True
+        categories = [c for c in str(props.get("category") or "").split(";") if c]
+        categories += list(props.get("categories") or [])
+        return any(c == a or c.startswith(a + ".") for c in categories for a in s.area_categories)
+
+    async def autocomplete(self, text: str) -> list[LocationOption]:
+        """Cities, regions, countries and parks matching the text; businesses sharing the name are dropped.
+        Parks only come back once "National Park" is typed, so that query is asked too, at the same time
+        (one round trip, not two); if only it fails, the main results still stand."""
+        suffix = self._config.search.park_suffix
+        if not suffix or suffix.strip().lower() in text.lower():
+            return await self._autocomplete(text)
+        main, parks = await asyncio.gather(self._autocomplete(text), self._autocomplete(text + suffix),
+                                           return_exceptions=True)
+        if isinstance(main, BaseException):
+            raise main
+        if isinstance(parks, BaseException) or any("park" in " ".join(o.types) for o in main):
+            return main
+        seen = {o.place_id for o in main}
+        return main + [o for o in parks
+                       if o.place_id not in seen and any("park" in t or "protected" in t for t in o.types)]
+
+    async def autocomplete_once(self, text: str) -> list[LocationOption]:
+        """One autocomplete query, no park retry (Photon finds parks when the two are raced)."""
+        return await self._autocomplete(text)
+
+    async def _autocomplete(self, text: str) -> list[LocationOption]:
+        data = await self._get_json("/v1/geocode/autocomplete", {"text": text, "limit": 8},
+                                    timeout_s=AUTOCOMPLETE_TIMEOUT_S)
+        options: list[LocationOption] = []
+        for feature in data.get("features") or []:
+            props = feature.get("properties") or {}
+            if not props.get("place_id") or not self._is_area(props):
+                continue
+            types = [props.get("result_type") or "area", *[c for c in str(props.get("category") or "").split(";") if c]]
+            options.append(LocationOption(
+                place_id=props["place_id"],
+                name=props.get("name") or props.get("city") or props.get("formatted", ""),
+                description=props.get("formatted") or props.get("name", ""),
+                types=types,
+            ))
+        return options
+
+    async def place_area(self, place_id: str, index: int, query: str) -> Optional[ResolvedStop]:
+        osm = parse_osm_place_id(place_id)  # picked from Photon autocomplete: the OSM element itself
+        params = {"osm_type": osm[0], "osm_id": osm[1]} if osm else {"id": place_id}
+        data = await self._get("/v2/place-details", params, missing_ok=True)
+        features = (data or {}).get("features") or []
+        if not features:
+            return None
+        feature = features[0]
+        props = feature.get("properties") or {}
+        if props.get("lat") is None:
+            return None
+        bounds = parse_bbox(feature.get("bbox"))
+        return ResolvedStop(
+            index=index,
+            query=query,
+            name=props.get("name") or query,
+            place_id=place_id,  # the id the stop was picked by, so a re-run resolves it the same way
+            location=LatLng(float(props["lat"]), float(props["lon"])),
+            radius_km=haversine_km(*bounds) / 2 if bounds else 0.0,
+            viewport=bounds,
+            types=list(props.get("categories") or []) + (["area"] if self._is_area(props) else []),
+            country_code=(props.get("country_code") or "").lower() or None,
+        )
+
+    async def geocode(self, text: str, near: Optional[LatLng] = None) -> list[dict[str, Any]]:
+        """Free-text geocoding (any kind of place), for the app's search box and for stops stored by name."""
+        params: dict[str, Any] = {"text": text, "limit": 10}
+        if near is not None:
+            params["bias"] = f"proximity:{near.lng},{near.lat}"
+        data = await self._get_json("/v1/geocode/search", params)
+        return list(data.get("features") or [])
+
+    # --- Places ---
+
+    async def search(self, center: LatLng, radius_km: float, categories: list[str], limit: int) -> list[Place]:
+        """Named OSM places in these categories within the circle, nearest first."""
+        if not categories:
+            return []
+        data = await self._get_json("/v2/places", {
+            "categories": ",".join(categories),
+            "filter": circle_filter(center, radius_km),
+            "bias": f"proximity:{center.lng},{center.lat}",
+            "conditions": "named",
+            "limit": limit,
+        })
+        places = [parse_place(f, self._config) for f in data.get("features") or []]
+        return [p for p in places if p is not None]
+
+    # --- Routing (fallback when Mapbox is unavailable) ---
+
+    async def route(self, stops: list[LatLng], avoid_highways: bool = False) -> Route:
+        params: dict[str, Any] = {
+            "waypoints": "|".join(f"{p.lat},{p.lng}" for p in stops),
+            "mode": "drive",
+            "format": "json",
+        }
+        if avoid_highways:
+            params["avoid"] = "highways"
+        data = await self._get_json("/v1/routing", params)
+        results = data.get("results") or []
+        if not results:
+            raise RouteNotDrivable()
+        result = results[0]
+        legs = [RouteLeg(distance_km=(leg.get("distance") or 0) / 1000, duration_min=(leg.get("time") or 0) / 60)
+                for leg in result.get("legs") or []]
+        polyline: list[LatLng] = []
+        for part in result.get("geometry") or []:
+            points = [LatLng(p["lat"], p["lon"]) for p in part]
+            polyline += points[1:] if polyline and points and points[0] == polyline[-1] else points
+        if len(legs) != len(stops) - 1 or not polyline:
+            raise RouteNotDrivable()
+        return Route(polyline=polyline, legs=legs)

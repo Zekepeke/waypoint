@@ -501,9 +501,13 @@ def test_post_trip_with_place_ids_stores_and_returns_place_ids():
 
 
 def test_locations_autocomplete_endpoint_with_auth():
+    from recommendation_system.api.dependencies import get_places_client
+    from recommendation_system.tests.fakes.places import FakePlacesClient
+
     client = TestClient(app)
     user = make_profile(uid="user-auto-1")
     app.dependency_overrides[dependencies.require_profile] = lambda: user
+    app.dependency_overrides[get_places_client] = lambda: FakePlacesClient()  # no live API calls in tests
 
     try:
         res = client.get("/locations/autocomplete", params={"q": "Barc"})
@@ -632,26 +636,24 @@ def test_get_trip_route_endpoints_and_access(monkeypatch):
     )
 
     mock_routes_resp = {
+        "code": "Ok",
         "routes": [
             {
-                "distanceMeters": 456000,
-                "duration": "16200s",
-                "polyline": {"encodedPolyline": "_p~iF~ps|U_ulLnnqC_mqNvxq`@"},
+                "geometry": "_izlhA~rlgdF_{geC~ywl@_kwzCn`{nI",  # polyline6 of Google's documented example
+                "legs": [{"distance": 150000, "duration": 6000}, {"distance": 306000, "duration": 10200}],
             }
-        ]
+        ],
     }
 
     async def mock_handler(request: httpx.Request) -> httpx.Response:
-        assert "computeRoutes" in str(request.url)
-        assert request.headers["X-Goog-Api-Key"] == "fake-google-key"
-        body = json.loads(request.content)
-        assert "origin" in body
-        assert "destination" in body
-        assert len(body.get("intermediates", [])) == 1
+        assert request.url.host == "api.mapbox.com"
+        assert request.url.params["access_token"] == "fake-mapbox-token"
+        assert request.url.path.count(";") == 2  # three stops in one request
         return httpx.Response(200, json=mock_routes_resp)
 
     transport = httpx.MockTransport(mock_handler)
-    mock_places_service = PlacesService(api_key="fake-google-key", client=httpx.AsyncClient(transport=transport))
+    mock_places_service = PlacesService(geoapify_key="fake-geoapify-key", mapbox_token="fake-mapbox-token",
+                                        client=httpx.AsyncClient(transport=transport))
     app.dependency_overrides[dependencies.get_places_service] = lambda: mock_places_service
 
     try:
@@ -770,5 +772,35 @@ def test_list_trips_returns_user_trips(monkeypatch):
         assert len(data) == 1
         assert data[0]["id"] == "trip-user-123"
         assert data[0]["name"] == "My Paris Trip"
+    finally:
+        app.dependency_overrides.clear()
+
+def test_post_places_route_takes_the_frontend_stop_shape():
+    """POST /places/route with {latitude, longitude} stops (what TripMap sends) returns the drawn route."""
+    import httpx
+
+    from app.services.places import PlacesService
+    from recommendation_system import geo
+    from recommendation_system.domain import LatLng
+
+    line = [LatLng(41.8781, -87.6298), LatLng(41.6764, -86.2520), LatLng(42.3314, -83.0458)]
+
+    async def mock_handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.count(";") == 2
+        return httpx.Response(200, json={"code": "Ok", "routes": [{
+            "geometry": geo.encode_polyline(line, 6),
+            "legs": [{"distance": 150000, "duration": 6000}, {"distance": 306000, "duration": 10200}],
+        }]})
+
+    service = PlacesService(geoapify_key="k", mapbox_token="m",
+                            client=httpx.AsyncClient(transport=httpx.MockTransport(mock_handler)))
+    app.dependency_overrides[dependencies.get_places_service] = lambda: service
+    try:
+        res = TestClient(app).post("/places/route", json={"stops": [
+            {"latitude": p.lat, "longitude": p.lng} for p in line]})
+        assert res.status_code == 200
+        body = res.json()
+        assert body["distanceMeters"] == 456000 and body["durationText"] == "4h 30m"
+        assert body["points"][0] == {"lat": 41.8781, "lng": -87.6298}
     finally:
         app.dependency_overrides.clear()

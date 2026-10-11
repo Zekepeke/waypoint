@@ -38,17 +38,17 @@ def detour_minutes(sc: ScoredCandidate, config: RecommenderConfig) -> int:
     return round_up(km / config.travel.city_drive_kmh * 60, config.travel.round_to_min)
 
 
-def google_day(d: date) -> int:
-    """Places numbers days 0 = Sunday; Python's weekday() is 0 = Monday."""
+def sunday_weekday(d: date) -> int:
+    """Opening periods number days 0 = Sunday; Python's weekday() is 0 = Monday."""
     return (d.weekday() + 1) % 7
 
 
 def earliest_open(sc: ScoredCandidate, day: date, t: int, duration: int, latest_end: int, step: int) -> Optional[int]:
     """First start >= t at which the place is open for the whole visit, finishing by latest_end."""
-    gday = google_day(day)
+    wday = sunday_weekday(day)
     start = t
     while start + duration <= latest_end:
-        if sc.place.is_open_for(gday, start, start + duration):
+        if sc.place.is_open_for(wday, start, start + duration):
             return start
         start = round_up(start + 1, step)
     return None
@@ -80,8 +80,9 @@ def to_activity(sc: ScoredCandidate, start: int, end: int, travel: int, is_meal:
         score=sc.score,
         reasons=sc.reasons,
         location=LatLngOut(lat=sc.place.location.lat, lng=sc.place.location.lng),
-        rating=sc.place.rating,
+        rating=sc.place.rating,  # None with open data (no ratings source yet)
         user_rating_count=sc.place.user_rating_count,
+        image_url=sc.place.image_url,  # Wikimedia Commons photo, when Wikipedia has one
     )
 
 

@@ -20,14 +20,15 @@ ClockMinutes = Annotated[int, BeforeValidator(_parse_clock)]
 
 class Weights(BaseModel):
     style: float
-    quality: float
-    popularity: float
+    notability: float
     prominence: float
+    completeness: float
     proximity: float
+    quality: float = 0.0
 
     @model_validator(mode="after")
     def _normalize(self) -> "Weights":
-        names = ("style", "quality", "popularity", "prominence", "proximity")
+        names = list(type(self).model_fields)
         total = sum(getattr(self, n) for n in names)
         if total <= 0:
             raise ValueError("scoring weights must sum to more than 0")
@@ -46,23 +47,22 @@ class ScoringConfig(BaseModel):
     weights: Weights
     prominence: ProminenceConfig
     require_style_match: bool
+    notability_cap: int
     prior_mean: float
     prior_votes: float
-    popularity_cap_reviews: int
     primary_type_affinity: float
     secondary_type_affinity: float
     max_reasons: int
-    strong_rating: float
-    strong_rating_min_reviews: int
+    strong_notability: int
 
 
 class MealWeights(BaseModel):
-    quality: float
     local_cuisine: float
-    local_pick: float
-    popularity: float
+    notability: float
+    completeness: float
     independent: float
     proximity: float
+    quality: float = 0.0
 
     @model_validator(mode="after")
     def _normalize(self) -> "MealWeights":
@@ -79,9 +79,7 @@ class MealScoringConfig(BaseModel):
     threshold: float
     weights: MealWeights
     quality_floor: float
-    popularity_cap_reviews: int
-    local_cuisine_min_share: float
-    max_local_cuisines: int
+    notability_cap: int
     generic_types: list[str]
     chain_min_branches: int
 
@@ -150,10 +148,18 @@ class SearchConfig(BaseModel):
     min_bubble_radius_km: float
     min_span_km: float
     default_span_km: float
-    landmark_queries: list[str]
-    food_queries: list[str]
+    landmark_radius_km: float
     area_types: list[str]
-    max_results_per_call: int
+    area_categories: list[str]
+    park_suffix: str
+    photon_area_tags: list[str]
+    autocomplete_timeout_s: float
+    geoapify_autocomplete_wait_s: float
+    max_bubbles_per_stop: int
+    max_landmark_searches_per_stop: int
+    deadline_s: float
+    max_activity_results: int
+    max_meal_results: int
     max_types_per_call: int
     max_radius_km: float
     concurrency: int
@@ -177,9 +183,9 @@ class RoadTripConfig(BaseModel):
     destination_activities: int
     always_styles: list[str]
     route_query_every_km: float
-    route_query_radius_km: float
-    route_attraction_query: str
-    route_food_query: str
+    max_route_landmark_searches: int
+    max_corridor_circles: int
+    max_lodging_searches: int
     meal_timing_penalty_per_hour: float
     meal_flex_min: int
     lodging_every_km: float
@@ -188,6 +194,25 @@ class RoadTripConfig(BaseModel):
     town_radius_km: float
     scenic_max_extra_time: float
     scenic_probe_every_km: float
+
+
+class KeywordRule(BaseModel):
+    type: str
+    keywords: list[str]
+
+
+class SourcesConfig(BaseModel):
+    geoapify_types: dict[str, list[str]]
+    geoapify_require_wikidata: list[str]
+    wikipedia_exclude: list[str]
+    wikipedia_types: list[KeywordRule]
+    landmark_min_notability: int
+    landmark_fame_lookups: int
+    local_cuisines: dict[str, list[str]]
+
+    def geoapify_categories(self, types: list[str]) -> list[str]:
+        """Geoapify categories to search for these Waypoint types, in order, without repeats."""
+        return list(dict.fromkeys(c for t in types for c in self.geoapify_types.get(t, [])))
 
 
 class TravelConfig(BaseModel):
@@ -218,6 +243,7 @@ class RecommenderConfig(BaseModel):
     default_styles: list[str]
     search: SearchConfig
     road_trip: RoadTripConfig
+    sources: SourcesConfig
     travel: TravelConfig
     limits: LimitsConfig
 
@@ -261,7 +287,7 @@ class RecommenderConfig(BaseModel):
         return cat.duration_min if cat else self.default_category_duration_min
 
     def style_types(self, style: str) -> list[str]:
-        """Google types searched for a style: the union of its categories' types, in order."""
+        """Waypoint types searched for a style: the union of its categories' types, in order."""
         seen: dict[str, None] = {}
         for category in self.styles[style].categories:
             for place_type in self.categories[category].types:

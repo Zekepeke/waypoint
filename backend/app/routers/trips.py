@@ -69,7 +69,7 @@ async def get_trip_route_query(
     db: FirestoreClient = Depends(get_db),
     places_service: PlacesService = Depends(get_places_service),
 ) -> TripRouteResult:
-    """Fetch driving route between stops for a trip via Google Routes API using trip_id query parameter."""
+    """Fetch driving route between stops for a trip (Mapbox Directions, Geoapify fallback) using trip_id query parameter."""
     return await trips_service.get_trip_route(db, caller, trip_id, places_service)
 
 
@@ -107,7 +107,7 @@ async def get_trip_route_path(
     db: FirestoreClient = Depends(get_db),
     places_service: PlacesService = Depends(get_places_service),
 ) -> TripRouteResult:
-    """Fetch driving route between stops for a trip via Google Routes API using trip_id path parameter."""
+    """Fetch driving route between stops for a trip (Mapbox Directions, Geoapify fallback) using trip_id path parameter."""
     return await trips_service.get_trip_route(db, caller, trip_id, places_service)
 
 

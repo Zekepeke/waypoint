@@ -38,7 +38,7 @@ async def search_places(
     lng: Optional[float] = Query(None, description="Optional center longitude"),
     places_service: PlacesService = Depends(get_places_service),
 ) -> list[PlaceSearchResult]:
-    """Search Google Places for destinations, attractions, and cities."""
+    """Search OpenStreetMap (via Geoapify) for destinations, attractions, and cities."""
     location = (lat, lng) if lat is not None and lng is not None else None
     return await places_service.search_places(query=query, location=location)
 
@@ -65,7 +65,7 @@ async def compute_travel_time(
     req: RouteRequest,
     places_service: PlacesService = Depends(get_places_service),
 ) -> Optional[RouteTravelTime]:
-    """Compute drive time and distance between two locations using Routes API."""
+    """Compute drive time and distance between two locations (Mapbox Directions, Geoapify fallback)."""
     return await places_service.calculate_route_travel_time(
         origin_lat=req.origin_lat,
         origin_lng=req.origin_lng,
@@ -80,7 +80,7 @@ async def compute_multi_stop_route(
     places_service: PlacesService = Depends(get_places_service),
 ) -> Optional[RouteResult]:
     """Compute driving route, distance, duration, and polyline across multiple stops."""
-    return await places_service.calculate_multi_stop_route([(s.lat, s.lng) for s in req.stops])
+    return await places_service.calculate_multi_stop_route([(s.latitude, s.longitude) for s in req.stops])
 
 
 @router.get(
@@ -99,6 +99,6 @@ async def get_places_trip_route(
     db: FirestoreClient = Depends(get_db),
     places_service: PlacesService = Depends(get_places_service),
 ) -> TripRouteResult:
-    """Get the driving route from Google Routes API using the user's trip ID."""
+    """Get the driving route (Mapbox Directions, Geoapify fallback) using the user's trip ID."""
     return await trips_service.get_trip_route(db, caller, trip_id, places_service)
 

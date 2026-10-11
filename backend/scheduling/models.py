@@ -103,7 +103,7 @@ class MacroStop(CamelModel):
     days: int = 0
     overnight_town: Optional[str] = None
 
-    # The actual waypoint coordinates to send to Google Routing/Directions for Tier 1:
+    # The actual waypoint coordinates to send to the router (Mapbox Directions) for Tier 1:
     location: LatLngOut
     latitude: float
     longitude: float
@@ -122,7 +122,7 @@ class MacroStop(CamelModel):
 
 
 class MacroRouteWaypoint(CamelModel):
-    """An ordered waypoint for Google Routes API / DirectionsService on the main highway route."""
+    """An ordered waypoint for the driving router on the main highway route."""
 
     stop_id: str
     name: str

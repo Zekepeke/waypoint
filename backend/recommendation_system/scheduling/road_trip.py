@@ -39,7 +39,7 @@ from recommendation_system.scheduling.context import PlanContext
 from recommendation_system.scheduling.stay import plan_stay
 from recommendation_system.scheduling.timing import (
     earliest_open,
-    google_day,
+    sunday_weekday,
     placeholder_meal,
     round_up,
     to_activity,
@@ -139,16 +139,19 @@ class Overnight:
     location: Optional[LatLng] = None
 
 
-def _town_name(address: Optional[str]) -> Optional[str]:
-    """The city from a formatted address: "2601 I-40, Amarillo, TX 79118, USA" -> "Amarillo"."""
-    parts = [p.strip() for p in (address or "").split(",")]
+def _town_name(sc: ScoredCandidate) -> Optional[str]:
+    """The town a place is in: OSM's city/town/village, else the city from a US-style formatted address
+    ("2601 I-40, Amarillo, TX 79118, USA" -> "Amarillo")."""
+    if sc.place.town:
+        return sc.place.town
+    parts = [p.strip() for p in (sc.place.address or "").split(",")]
     return parts[-3] if len(parts) >= 3 and parts[-3] else None
 
 
 def _town_strength(km: float, lodging: list[ScoredCandidate], meals: list[ScoredCandidate], radius: float) -> float:
-    """How well a spot on the road is served for the night: its hotels (rated and reviewed) and, as a sign of
-    a real town, its restaurants."""
-    hotels = sum((sc.place.rating or 3.5) / 5 * math.log1p(sc.place.user_rating_count)
+    """How well a spot on the road is served for the night: its hotels (well-documented and famous ones count
+    more) and, as a sign of a real town, its restaurants."""
+    hotels = sum(1 + 0.5 * bool(sc.place.website) + math.log1p(sc.place.notability)
                  for sc in lodging if abs(_along(sc) - km) <= radius)
     return hotels + 0.2 * sum(1 for sc in meals if abs(_along(sc) - km) <= radius)
 
@@ -188,8 +191,8 @@ def place_overnights(
 
         best = max(options, key=lambda sc: (value(sc), -abs(_along(sc) - target)))
         nearby = [sc for sc in lodging if abs(_along(sc) - _along(best)) <= cfg.town_radius_km]
-        named = max(nearby, key=lambda sc: sc.place.user_rating_count)
-        nights.append(Overnight(km=_along(best), name=_town_name(named.place.address), location=named.place.location))
+        named = max(nearby, key=lambda sc: (_town_name(sc) is not None, sc.place.notability, bool(sc.place.website)))
+        nights.append(Overnight(km=_along(best), name=_town_name(named), location=named.place.location))
         prev = _along(best)
     return nights
 
@@ -240,7 +243,7 @@ class _RouteDay:
         avoid = set(self.cfg.meals.avoid_types)
         return (sc.category in window.categories and sc.place.id not in self.used_meals
                 and sc.place.primary_type not in avoid and not avoid.intersection(sc.place.types)
-                and sc.place.is_open_for(google_day(self.day), int(start), int(start) + window.duration_min))
+                and sc.place.is_open_for(sunday_weekday(self.day), int(start), int(start) + window.duration_min))
 
     def _record(self, sc: Optional[ScoredCandidate], label: str, start: float, end: float, is_meal: bool) -> None:
         travel = int(round(self.since))

@@ -5,9 +5,9 @@ Layout (the trip doc itself is owned elsewhere and never written here):
   trips/{tripId}/days/{YYYY-MM-DD}          the generated day plans
   trips/{tripId}/generation/latest          run metadata; status "complete" marks a usable pool
 
-Google Maps Platform terms allow keeping place IDs indefinitely but limit caching other
-Places content (e.g. coordinates for up to 30 days). Every recommendation stores fetchedAt
-so a refresh policy can be enforced later.
+Place data comes from OpenStreetMap (ODbL) and Wikidata (CC0), both of which may be stored
+indefinitely (OSM requires attribution where it is shown). Every recommendation stores fetchedAt
+so stale data (closed places, changed hours) can be refreshed later.
 """
 
 from __future__ import annotations

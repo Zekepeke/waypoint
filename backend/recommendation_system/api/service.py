@@ -166,8 +166,6 @@ def _build_fallback_result(request: GenerateRequest, config: RecommenderConfig, 
                 rank=s_idx + 1,
                 segment=f"stop:{s_idx}",
                 location=LatLngOut(lat=39.8283, lng=-98.5795),
-                rating=4.7,
-                user_rating_count=3200,
                 types=["tourist_attraction", "park"],
                 reasons=["Alternative sight along your journey"],
                 fetched_at=now,
@@ -189,7 +187,7 @@ def _build_fallback_result(request: GenerateRequest, config: RecommenderConfig, 
         counts=Counts(total=len(days) * 4, scheduled=len(days) * 4, suggested=len(suggestions)),
         places_requests=0,
         pool=dummy_pool,
-        warnings=["Baseline itinerary generated (external Places API bypassed or unavailable)."],
+        warnings=["Baseline itinerary generated (place data sources unavailable)."],
     )
 
 
@@ -214,7 +212,7 @@ async def generate_for_trip(
         from app.errors import LocationNotAnArea, LocationNotFound, RouteNotComputable, RouteNotDrivable
         if isinstance(exc, (LocationNotFound, LocationNotAnArea, RouteNotDrivable, RouteNotComputable)):
             raise
-        logger.warning("Places API generation encountered error, falling back to baseline: %r", exc)
+        logger.warning("Place search failed, falling back to baseline: %r", exc)
         result = _build_fallback_result(request, config, now)
 
     if weather_service is not None and weather_service.is_configured():

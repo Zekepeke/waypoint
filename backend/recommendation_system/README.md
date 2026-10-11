@@ -6,7 +6,33 @@ Exposed as `POST /trips/{tripId}/generate` and `GET /trips/{tripId}/recommendati
 **Stops are always picked, never guessed.** `GET /locations/autocomplete?q=barc` returns verified
 areas only (cities, regions, countries, parks; see `search.area_types`), with businesses that share
 the name filtered out. The client sends the picked option's `placeId` and `name` as a stop; the
-backend loads that exact place's bounds from Google and rejects any place ID that isn't an area.
+backend loads that exact place's bounds (Geoapify place details) and rejects any place ID that isn't an area.
+
+## Data sources (open data, no Google Maps Platform)
+
+| Source | Used for | Key / limits |
+|---|---|---|
+| OpenStreetMap via **Geoapify** (`places/geoapify.py`) | autocomplete, stop bounds, category search per bubble, fallback routing | `GEOAPIF_API_KEY`; free 3,000 credits/day |
+| **Wikipedia** (`places/wikimedia.py`) | landmark search: articles near a point, typed from their short description, with their lead photo | no key; one call per search |
+| **Wikidata** (`places/wikimedia.py`) | fame only: sitelink counts for the top landmark candidates, pooled into shared 50-id batches | no key; ~1 batch call per search round |
+| **Mapbox Directions** (`places/mapbox.py`) | driving routes, alternatives, avoid-motorways | `MAPBOX_API_KEY`, optional; free 100k requests/month |
+| OSM `opening_hours` (`places/opening_hours.py`) | opening periods for scheduling | parsed locally |
+
+**Speed budget: ~5 s per generation.** Every search runs at once; a stop gets at most
+`search.max_bubbles_per_stop` bubbles (they grow instead of multiplying) and
+`search.max_landmark_searches_per_stop` landmark searches; road trips cap corridor meal circles, route
+landmark searches and hotel searches (`road_trip.max_*`); anything not back by `search.deadline_s` is dropped.
+Measured: Barcelona (4 days) 16 requests, 2.4–4 s; Dallas → Durango 3 days, ~77 requests, ~4.2 s. A version
+that walked Wikidata's class tree and looked up every OSM place took 15 s (city) and 56 s (road trip) for
+the same Barcelona plan quality (18 of the city's 40 most famous sights scheduled out of 20, both ways).
+
+`places/opendata.py` composes them into the `PlacesClient` the pipeline uses. OSM categories and Wikidata
+classes map onto Waypoint's place types in `defaults.yaml` (`sources:`). Places with a Wikidata item share
+the id `wd_Q…` across sources, so the OSM and Wikipedia sightings of one place merge.
+
+There are no star ratings or review counts in open data. Scoring uses **notability** (how many Wikipedia
+language editions cover a place) and **completeness** (hours, website, Wikidata link, photo) instead;
+`quality` (ratings) is kept at weight 0 so a ratings source can be switched on in config.
 
 ## Pipeline
 
@@ -22,15 +48,16 @@ fixed-size *bubbles* with no gaps between them. Bigger places get both bigger bu
 (`search.bubble_*`: radius grows with the square root of the place's width by default); there is no
 cap on how many, and widening the area (`cover_stop(..., buffer_km=...)`) adds more bubbles of the same size.
 Places outside the covered rectangle (the place's own bounds plus any buffer) are dropped, even
-when an edge bubble or a text search reached them, so a neighboring town never gets planned into the
-trip. Each bubble gets one Nearby Search for activities and one for meal spots, and a couple of text searches ("top tourist attractions in …")
-make sure headline sights are found even if they fall between bubbles. Two more ("best local food in …",
-"traditional restaurants in …") find the food the place is known for; their results are *local picks*.
+when an edge bubble or a landmark search reached them, so a neighboring town never gets planned into the
+trip. Each bubble gets one OSM category search for activities and one for meal spots, and landmark
+searches (Wikipedia articles within 10 km of the center, up to three circles) make sure headline sights are
+found even when a bubble's result cap cut them off; they also carry fame and photos for those sights.
 
-**Meals are scored separately** (`meal_scoring` in `defaults.yaml`), so famous tourist chains don't win on
-review count alone: rating (stretched over the 3.8–5 band), the area's *local cuisine* (the cuisine types
-most local picks share, e.g. `spanish_restaurant` in Barcelona), being a local pick, popularity, and not
-being a chain with several branches in the pool.
+**Meals are scored separately** (`meal_scoring` in `defaults.yaml`), so chains don't win: serving the
+country's *local cuisine* (`sources.local_cuisines`, e.g. tapas/Spanish/Catalan in Spain, from OSM's
+cuisine tag), being famous enough for Wikipedia (Els Quatre Gats, the Big Texan), being well documented
+(hours, website, cuisine), and not being a chain (an OSM brand tag, or several same-named places). A
+*local pick* is a spot serving the local cuisine or with a Wikipedia article.
 
 **Days.** The bubbles are grouped into exactly one *section* per day, balanced by how much there is to
 do: the section with the most to do keeps getting cut into two neighboring halves until there's one
@@ -48,10 +75,10 @@ runs 07:00–23:00 with breakfast, lunch and dinner planned automatically.
 - *Route:* the fastest, or with `routeStyle: scenic`, each leg's alternatives and an avoid-highways
   route are sampled for sights and the one with the most to see wins if it's at most
   `scenic_max_extra_time` slower.
-- *Search:* circles along the whole route, spaced so together they cover a continuous band
-  `detourKm` (default `road_trip.detour_km`) either side of the road, each with an activity and a meal
-  search; every `route_query_every_km`, a "famous roadside attractions" and a "best local restaurants"
-  text search, so roadside icons get the same top-sight / local-pick credit city places do; and a hotel
+- *Search:* meal searches in circles covering a continuous band `detourKm` (default `road_trip.detour_km`)
+  either side of the road; every `route_query_every_km`, a landmark search (notable places from Wikipedia),
+  which is where driving-day stops come from (only notable places reach `min_stop_score`), so roadside
+  icons and famous diners get the same top-sight / local-pick credit city places do; and a hotel
   search every `lodging_every_km`. Only the stopping spots the traveler lists between start and end get
   a bubble grid; the start gets one landmark search, the end its landmark and food searches. Road trips
   always include the `roadside` style (landmarks, viewpoints, nature, parks). Places are tagged `route`
@@ -61,7 +88,7 @@ runs 07:00–23:00 with breakfast, lunch and dinner planned automatically.
   visited as you pass). Spare days slow the drive down to `min_drive_hours_per_day`, then go to the
   stopping spots and the destination.
 - *Overnights:* each starts at an equal share of the remaining drive, then moves to the best-served town
-  (most and best-reviewed hotels and restaurants) within `overnight_flex_min` of driving; the day
+  (most and best-documented hotels, and restaurants) within `overnight_flex_min` of driving; the day
   reports the town (`overnight`).
 - *Driving days:* the road is cut into one window per `stop_every_min[stopFrequency]` minutes of driving
   and each window takes its best place scoring `min_stop_score` or more, so stops are spaced along the
@@ -76,17 +103,17 @@ runs 07:00–23:00 with breakfast, lunch and dinner planned automatically.
 
 | Folder | What's in it |
 |---|---|
-| `config/` | `defaults.yaml` holds **every tunable** (threshold, weights, paces, styles → Google types, search sizes, drive limits). `models.py` validates it. |
+| `config/` | `defaults.yaml` holds **every tunable** (threshold, weights, paces, styles → place types, OSM/Wikidata type mapping, search sizes, drive limits). `models.py` validates it. |
 | `domain/` | Internal dataclasses: `Place`, `Candidate`, `ScoredCandidate`, stops, routes, the search pool. |
 | `geo/` | Distances, the bubble grid, polylines (decode / sample / project), clustering. |
-| `places/` | `PlacesClient` interface and the Google Places/Routes implementation. |
+| `places/` | `PlacesClient` interface and the open-data implementation: Geoapify (OSM), Wikipedia/Wikidata, Mapbox, and the OSM opening-hours parser. |
 | `search/` | `destination.py` (bubble grid over the city) and `road_trip.py` (a corridor along the whole route + bubbles at stopping spots). |
 | `scoring/` | `components.py` (each 0-1 signal), `scorer.py` (combine + status + rank), `reasons.py`, `selection.py` (top N with variety). |
 | `scheduling/` | `stay.py` (days at a place), `regions.py` (one section per day, built around its pillar), `road_trip.py` (road-trip day split and driving days), `day_clock.py` (timeline + meals). |
 | `schemas/` | API bodies and Firestore shapes (camelCase). |
 | `storage/` | `repository.py`: the only code that touches Firestore. |
 | `api/` | FastAPI routers (`router.py` for trips, `locations.py` for the picker) and the service. |
-| `tests/` | `unit/`, `integration/`, `fakes/` (offline Places client, pytest only), `manual/cli.py` (live runs only). |
+| `tests/` | `unit/`, `integration/`, `fakes/` (offline places client, pytest only), `manual/cli.py` (live runs only). |
 
 ## Common changes
 
@@ -98,7 +125,7 @@ runs 07:00–23:00 with breakfast, lunch and dinner planned automatically.
 
 ```
 pytest recommendation_system                        # never calls real APIs
-python -m recommendation_system.tests.manual.cli    # interactive, real Google APIs
+python -m recommendation_system.tests.manual.cli    # interactive, real APIs (Geoapify, Wikimedia, Mapbox)
 python -m recommendation_system.tests.manual.cli --barcelona   # ready-made Barcelona trip, real APIs
 python -m recommendation_system.tests.manual.cli --dallas-durango   # ready-made 3-day road trip, real APIs
 ```

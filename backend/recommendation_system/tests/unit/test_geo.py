@@ -88,7 +88,7 @@ def test_a_bigger_area_gets_more_bubbles_of_the_same_size_with_no_cap():
 
 def test_bubble_radius_stays_within_its_bounds():
     assert geo.bubble_radius(1, 1, 15, 2.5, 0.5, 1.0, 50) == 1.0  # a tiny town
-    assert geo.bubble_radius(10000, 10000, 15, 2.5, 1.0, 1.0, 50) == 50  # Nearby Search's limit
+    assert geo.bubble_radius(10000, 10000, 15, 2.5, 1.0, 1.0, 50) == 50  # search.max_radius_km
 
 
 def test_small_viewports_get_the_minimum_span_and_missing_ones_use_the_default():
@@ -106,10 +106,24 @@ def test_a_buffer_around_the_stop_adds_bubbles_without_resizing_them(config):
     def stop() -> ResolvedStop:
         return ResolvedStop(0, "Barcelona", "Barcelona", "id", LatLng(41.3874, 2.1686), 0, BARCELONA_VIEWPORT)
 
-    city, _ = cover_stop(stop(), 0, ["museums"], config)
-    wider, _ = cover_stop(stop(), 0, ["museums"], config, buffer_km=32)  # ~20 miles of surroundings
+    unbudgeted = config.model_copy(deep=True)
+    unbudgeted.search.max_bubbles_per_stop = 1000
+    city, _ = cover_stop(stop(), 0, ["museums"], unbudgeted)
+    wider, _ = cover_stop(stop(), 0, ["museums"], unbudgeted, buffer_km=32)  # ~20 miles of surroundings
     assert {b.radius_km for b in wider} == {city[0].radius_km}
     assert len(wider) > 5 * len(city)
+
+
+def test_the_bubble_budget_grows_bubbles_instead_of_adding_more(config):
+    """Each bubble is two searches, so the 5 s budget caps them per stop; past it they only get bigger."""
+    from recommendation_system.domain import ResolvedStop
+    from recommendation_system.search.common import cover_stop
+
+    stop = ResolvedStop(0, "Barcelona", "Barcelona", "id", LatLng(41.3874, 2.1686), 0, BARCELONA_VIEWPORT)
+    bubbles, areas = cover_stop(stop, 0, ["museums"], config)  # 23 bubbles without the budget
+    assert len(bubbles) <= config.search.max_bubbles_per_stop
+    assert len(areas) == 2 * len(bubbles)
+    assert bubbles[0].radius_km > config.search.bubble_reference_radius_km
 
 
 def test_value_balanced_clusters_split_heavy_areas_and_keep_light_ones_together():
@@ -180,12 +194,12 @@ def test_scenic_routing_picks_the_leg_with_more_to_see_within_the_time_limit(con
             self.request_count += 1
             return [crawl] if avoid_highways else [fast, pretty]
 
-        async def search_text(self, query, center, radius_km):
+        async def search_landmarks(self, center, radius_km):
             self.request_count += 1
             from recommendation_system.search.road_trip import RouteFrame
             on_pretty = RouteFrame.build(pretty, 2).locate(center)[0] < 5
-            return [Place(id=f"{center.lat:.3f}", name="canyon", location=center, rating=4.8, user_rating_count=20000)
-                    ] if on_pretty else []
+            return [Place(id=f"{center.lat:.3f}", name="canyon", location=center, types=("natural_feature",),
+                          primary_type="natural_feature", notability=40)] if on_pretty else []
 
     route, sampled = asyncio.run(_scenic_leg(Client(config), a, b, 15, config))
     assert route is pretty

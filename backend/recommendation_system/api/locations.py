@@ -17,23 +17,24 @@ from recommendation_system.schemas import LocationOptionOut, LocationOptions
 
 router = APIRouter(prefix="/locations", tags=["recommendations"])
 
+# Offered when autocomplete is unavailable or finds nothing. Geoapify place ids (OpenStreetMap relations).
 FALLBACK_VERIFIED_PLACES: list[LocationOption] = [
-    LocationOption(place_id="ChIJD7fiBh9u5kcRYJSMaMOCCwQ", name="Paris", description="Paris, France", types=["locality", "political"]),
-    LocationOption(place_id="ChIJ5TCOcRaYpBIRCmZHTz37sEQ", name="Barcelona", description="Barcelona, Spain", types=["locality", "political"]),
-    LocationOption(place_id="ChIJN1t_tDeuEmsRUsoyG83frY4", name="Sydney", description="Sydney NSW, Australia", types=["locality", "political"]),
-    LocationOption(place_id="ChIJPTacEpBQGGARdoioedMrBw0", name="Tokyo", description="Tokyo, Japan", types=["locality", "political"]),
-    LocationOption(place_id="ChIJOwg_06VPwokRYv534QaPC8g", name="New York", description="New York, NY, USA", types=["locality", "political"]),
-    LocationOption(place_id="ChIJ7cv00DwsDogRAMDACa2m4K8", name="Chicago", description="Chicago, IL, USA", types=["locality", "political"]),
-    LocationOption(place_id="ChIJPV4oX_65ZIgDEoz4WPlpHys", name="Nashville", description="Nashville, TN, USA", types=["locality", "political"]),
-    LocationOption(place_id="ChIJZYIRslAnQIYRoucaZwAhggU", name="New Orleans", description="New Orleans, LA, USA", types=["locality", "political"]),
-    LocationOption(place_id="ChIJS5dFe_cZTIYRj2dH9qW_gah", name="Dallas", description="Dallas, TX, USA", types=["locality", "political"]),
-    LocationOption(place_id="ChIJ3fnf3r27E4gR1N_yF6_FpQ4", name="West Lafayette", description="West Lafayette, IN, USA", types=["locality", "political"]),
-    LocationOption(place_id="ChIJE9on3F3HwoAR9AhGJW_fL-I", name="Los Angeles", description="Los Angeles, CA, USA", types=["locality", "political"]),
-    LocationOption(place_id="ChIJIQBpAG2ahYAR_6128GcTUEo", name="San Francisco", description="San Francisco, CA, USA", types=["locality", "political"]),
-    LocationOption(place_id="ChIJ4x729YQ0kFQRb6C9V51L3-Y", name="Seattle", description="Seattle, WA, USA", types=["locality", "political"]),
-    LocationOption(place_id="ChIJE9Em0V9P2YgR64eaP6N6W8Q", name="Miami", description="Miami, FL, USA", types=["locality", "political"]),
-    LocationOption(place_id="ChIJdd4hrwug2EcRmSrV3Vo6llI", name="London", description="London, UK", types=["locality", "political"]),
-    LocationOption(place_id="ChIJu46S-ZZhLxMROG5lkwZ3D7k", name="Rome", description="Rome, Italy", types=["locality", "political"]),
+    LocationOption(place_id="5194a2957b81c9024059ece5d2533f6d4840f00101f9016517010000000000c002089203055061726973", name="Paris", description="Paris, France", types=["city", "area"]),
+    LocationOption(place_id="517009c03fa56a0140596f8c5363f8b04440f00101f9012e4f050000000000c0020892030942617263656c6f6e61", name="Barcelona", description="Barcelona, Spain", types=["city", "area"]),
+    LocationOption(place_id="512088e244aae662405903907f0b57ef40c0f00101f901f5bc570000000000c002089203065379646e6579", name="Sydney", description="Sydney NSW, Australia", types=["city", "area"]),
+    LocationOption(place_id="51cf424cd37178614059d0bb0c5aa3d64140f00101f901d58b170000000000c00208920305546f6b796f", name="Tokyo", description="Tokyo, Japan", types=["city", "area"]),
+    LocationOption(place_id="51d9d1938d628052c0595938a4ac3a5b4440f00101f90121af020000000000c002089203084e657720596f726b", name="New York", description="New York, NY, USA", types=["city", "area"]),
+    LocationOption(place_id="51763b5684f6e755c05914d10a6712f04440f00101f901ecde010000000000c002089203074368696361676f", name="Chicago", description="Chicago, IL, USA", types=["city", "area"]),
+    LocationOption(place_id="511756e01a8eb155c0598fb39f7bc5144240f00101f9016003030000000000c002089203094e61736876696c6c65", name="Nashville", description="Nashville, TN, USA", types=["city", "area"]),
+    LocationOption(place_id="51812f3b7ab28456c059535337bcc5f43d40f00101f9012d03020000000000c0020892030b4e6577204f726c65616e73", name="New Orleans", description="New Orleans, LA, USA", types=["city", "area"]),
+    LocationOption(place_id="51fa87e3afff3258c059e2a6abe05c634040f00101f9016d46640000000000c0020892030644616c6c6173", name="Dallas", description="Dallas, TX, USA", types=["city", "area"]),
+    LocationOption(place_id="510f48c2be1dba55c05958b2bedc82364440f00101f901f2f2010000000000c0020892030e57657374204c6166617965747465", name="West Lafayette", description="West Lafayette, IN, USA", types=["city", "area"]),
+    LocationOption(place_id="512ba5677a898f5dc059e1cbe957df064140f00101f901ff29030000000000c0020892030b4c6f7320416e67656c6573", name="Los Angeles", description="Los Angeles, CA, USA", types=["city", "area"]),
+    LocationOption(place_id="519c7d2fcf149a5ec05966eabf18dbe44240f00101f90160b5010000000000c0020892030d53616e204672616e636973636f", name="San Francisco", description="San Francisco, CA, USA", types=["city", "area"]),
+    LocationOption(place_id="51c0e95dbc1f955ec05933e3c85e4acd4740f00101f901499f030000000000c0020892030753656174746c65", name="Seattle", description="Seattle, WA, USA", types=["city", "area"]),
+    LocationOption(place_id="510206eee5630c54c05989fb7e202fc63940f00101f9010191120000000000c002089203054d69616d69", name="Miami", description="Miami, FL, USA", types=["city", "area"]),
+    LocationOption(place_id="51fd2488049d5ac0bf59e23f38faf3c04940f00101f901eeac020000000000c0020892030e47726561746572204c6f6e646f6e", name="London", description="London, UK", types=["city", "area"]),
+    LocationOption(place_id="5190604fe042f72840592cadd05158f24440f00101f9010da2000000000000c00208920304526f6d65", name="Rome", description="Rome, Italy", types=["city", "area"]),
 ]
 
 
