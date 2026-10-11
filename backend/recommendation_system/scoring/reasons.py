@@ -9,6 +9,13 @@ from recommendation_system.domain import Candidate
 from recommendation_system.scoring import components
 
 
+def _names(names: tuple[str, ...]) -> str:
+    """'the Pietà', 'A and B', 'A, B and 2 more'."""
+    if len(names) <= 2:
+        return " and ".join(names)
+    return f"{names[0]}, {names[1]} and {len(names) - 2} more"
+
+
 def build_reasons(
     candidate: Candidate, breakdown: dict[str, float], style_label: Optional[str], config: RecommenderConfig
 ) -> list[str]:
@@ -17,6 +24,8 @@ def build_reasons(
     reasons: list[str] = []
     if candidate.landmark:
         reasons.append("One of the area's top sights")
+    if place.includes:
+        reasons.append(f"Includes {_names(place.includes)}")
     if style_label:
         reasons.append(f"Matches your {style_label} preference")
     if place.notability >= s.strong_notability:

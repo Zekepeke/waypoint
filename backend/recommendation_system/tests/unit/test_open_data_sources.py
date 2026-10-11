@@ -12,7 +12,8 @@ from app.errors import PlacesUnavailable, RouteNotDrivable
 from recommendation_system import geo
 from recommendation_system.domain import LatLng
 from recommendation_system.places import OpenDataPlacesClient, opendata
-from recommendation_system.places.wikimedia import classify
+from recommendation_system.domain import Place
+from recommendation_system.places.wikimedia import classify, famous_only, fold_nearby
 from recommendation_system.places.opening_hours import parse_opening_hours
 from recommendation_system.places.parsing import parse_place
 
@@ -22,6 +23,7 @@ Handler = Callable[[httpx.Request], httpx.Response]
 @pytest.fixture(autouse=True)
 def _fresh_autocomplete_cache() -> None:
     opendata._autocomplete_cache.clear()
+    opendata._search_cache.clear()
 
 
 def _client(config, handler: Handler, geoapify: str = "geo-key", mapbox: str = "") -> OpenDataPlacesClient:
@@ -73,7 +75,7 @@ def test_osm_place_maps_to_waypoint_types_and_cuisines(config):
     assert tapas is not None
     assert tapas.primary_type == "tapas_restaurant" and {"spanish_restaurant", "restaurant"} <= set(tapas.types)
     assert config.category_of(tapas.primary_type, tapas.types) == "restaurant"
-    assert (tapas.id, tapas.country_code, tapas.town) == ("osm_n42", "es", "Barcelona")
+    assert (tapas.id, tapas.country_code, tapas.town) == ("osm_N42", "es", "Barcelona")
     assert tapas.opening_periods and tapas.website == "https://t.es"
 
     church = parse_place(_feature("Basílica de la Sagrada Família",
@@ -109,6 +111,8 @@ def test_nearby_search_asks_for_named_places_in_mapped_categories(config):
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
+        if request.url.host == "www.wikidata.org":
+            return httpx.Response(200, json={"entities": {"Q1365036": {"sitelinks": {f"w{i}": {} for i in range(31)}}}})
         return httpx.Response(200, json={"features": [
             _feature("Museu Picasso", ["entertainment.museum"], wikidata="Q1365036", opening_hours="Tu-Su 10:00-19:00"),
             _feature("Some plaque", ["tourism.sights.memorial"]),
@@ -122,8 +126,22 @@ def test_nearby_search_asks_for_named_places_in_mapped_categories(config):
     assert params["limit"] == str(config.search.max_activity_results)
     assert (place.id, place.name, place.wikidata) == ("wd_Q1365036", "Museu Picasso", "Q1365036")
     assert place.is_open_for(2, 11 * 60, 12 * 60) and not place.is_open_for(1, 11 * 60, 12 * 60)
-    # One request: fame comes from the landmark search, which shares the wd_ id, not a per-place lookup.
-    assert len(seen) == 1 and client.request_count == 1
+    # Fame for places linked to Wikidata, in one batched lookup, so a sight no landmark search found still ranks.
+    assert place.notability == 31
+    assert [r.url.host for r in seen] == ["api.geoapify.com", "www.wikidata.org"] and client.request_count == 2
+
+
+def test_osm_fame_lookups_can_be_switched_off(config):
+    config = config.model_copy(deep=True)
+    config.sources.osm_fame_lookups = False
+    hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host)
+        return httpx.Response(200, json={"features": [_feature("Museu Picasso", ["entertainment.museum"], wikidata="Q1365036")]})
+
+    [place] = asyncio.run(_client(config, handler).search_nearby(LatLng(41.38, 2.17), 2.5, ["museum"]))
+    assert place.notability == 0 and hosts == ["api.geoapify.com"]
 
 
 def _geoapify_option(place_id: str, name: str, result_type: str, category: str) -> dict[str, Any]:
@@ -249,9 +267,56 @@ def test_geoapify_errors_become_places_unavailable(config):
     ("Human settlement in Ciutat Vella, Barcelona", None),
     ("Public university in Barcelona, Catalonia, Spain", None),
     (None, None),
+    # Real descriptions of headline sights an earlier rule set dropped.
+    ("Ancient Roman amphitheater in Rome", "historical_landmark"),  # the Colosseum
+    ("Ancient citadel above the city of Athens", "historical_landmark"),  # "city" is where, not what
+    ("Sidewalk attraction in Los Angeles, California", "tourist_attraction"),
+    # Kinds kept only when famous (see test_famous_only_kinds_need_more_fame) are typed as attractions.
+    ("Office skyscraper in Manhattan, New York", "tourist_attraction"),
+    ("Thoroughfare in Barcelona, Spain", "tourist_attraction"),
+    ("Island in San Francisco Bay, California, US", "tourist_attraction"),
+    ("Football stadium in Barcelona, Catalonia, Spain", None),  # too many stadiums are "famous"
+    ("Railway terminal in Manhattan, New York", "tourist_attraction"),
+    # Not places to visit.
+    ("Ecclesiastical jurisdiction of the Catholic Church: Diocese of Rome", None),
+    ("Diocese of the Catholic Church in Italy", None),
+    ("Fresco by Michelangelo", None),
+    ("Catholic religious order", None),
+    ("Male religious congregation of the Catholic Church", None),  # the Jesuits
+    ("Personal prelature of the Catholic Church", None),  # Opus Dei
 ])
 def test_wikipedia_descriptions_classify_places(config, description, expected):
     assert classify("Some title", description, config) == expected
+
+
+@pytest.mark.parametrize("description, expected", [
+    ("Office skyscraper in Manhattan, New York", True),
+    ("Historic street in the French Quarter of New Orleans", True),
+    ("Basilica under construction since 1882 in Barcelona, Spain", False),
+    ("Neighborhood park", True),
+    (None, False),
+])
+def test_famous_only_kinds(config, description, expected):
+    assert famous_only(description, config) is expected
+
+
+def test_landmark_next_to_a_more_famous_one_is_folded_into_it():
+    basilica = Place(id="wd_1", name="St. Peter's Basilica", location=LatLng(41.90220, 12.45390), notability=110)
+    pieta = Place(id="wd_2", name="Pietà", location=LatLng(41.90230, 12.45395), notability=70)
+    chapel = Place(id="wd_3", name="Sistine Chapel", location=LatLng(41.90290, 12.45450), notability=100)  # ~90 m
+    kept = fold_nearby([pieta, chapel, basilica], within_m=60)
+    assert [p.name for p in kept] == ["St. Peter's Basilica", "Sistine Chapel"]
+    assert kept[0].includes == ("Pietà",)
+
+
+def test_fame_lookup_failures_still_answer(config):
+    """A malformed Wikidata reply must not leave searches waiting on their fame forever."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"<html>not json</html>")
+
+    client = _client(config, handler)
+    counts = asyncio.run(asyncio.wait_for(client.wikimedia.sitelink_counts(["Q1", "Q2"]), timeout=2))
+    assert counts == {"Q1": 0, "Q2": 0}
 
 
 def test_landmarks_are_classified_from_wikipedia_and_ranked_by_wikidata_fame(config):
@@ -259,13 +324,16 @@ def test_landmarks_are_classified_from_wikipedia_and_ranked_by_wikidata_fame(con
         ("Sagrada Família", "Q48435", 82694, "Basilica under construction since 1882 in Barcelona, Spain", "Sagrada.jpg"),
         ("FC Barcelona", "Q7156", 238812, "Association football club in Spain", None),
         ("Casa Trinxet", "Q5049", 14000, "1904 building by Josep Puig i Cadafalch", None),
+        ("Times Square", "Q11259", 90000, "Intersection and area in Manhattan, New York", None),
+        ("Carrer de Petritxol", "Q2", 3000, "Street in Barcelona, Spain", None),
         ("La Boqueria", "Q1140716", 4000, "Public market in Barcelona, Spain", None),
         ("Some stub (Barcelona)", "Q999", 2100, "Church in Barcelona", None),
         ("Big Texan Steak Ranch", "Q7717822", 9800, "Restaurant in Texas, United States", None),
         ("List of tallest church buildings", "Q224969", 238717, "", None),
     ]
-    sitelinks = {"Q48435": 109, "Q5049": 2, "Q1140716": 26, "Q999": 1, "Q7717822": 4}
+    sitelinks = {"Q48435": 109, "Q5049": 2, "Q1140716": 26, "Q999": 1, "Q7717822": 4, "Q11259": 60, "Q2": 6}
     asked: list[str] = []
+    sorts: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         params = request.url.params
@@ -277,25 +345,28 @@ def test_landmarks_are_classified_from_wikipedia_and_ranked_by_wikidata_fame(con
                 q: {"sitelinks": {f"w{i}": {} for i in range(sitelinks[q])}} for q in ids}})
         assert request.url.host == "en.wikipedia.org"
         assert params["generator"] == "geosearch" and params["ggsradius"] == "10000"
+        sorts.append(params["ggssort"])
         assert "info" in params["prop"] and "description" in params["prop"]
         return httpx.Response(200, json={"query": {"pages": [
-            {"title": t, "length": n, "description": d, "coordinates": [{"lat": 41.4, "lon": 2.17}],
+            {"pageid": i, "title": t, "length": n, "description": d, "coordinates": [{"lat": 41.4 + i / 100, "lon": 2.17}],
              "pageprops": {"wikibase_item": q, **({"page_image_free": img} if img else {})}}
-            for t, q, n, d, img in pages]}})
+            for i, (t, q, n, d, img) in enumerate(pages)]}})
 
     client = _client(config, handler)
     places = asyncio.run(client.search_landmarks(LatLng(41.39, 2.17), 12))
     # Fame by Wikipedia editions, not article length: La Boqueria's short article still outranks a long one
     # about a demolished house, which (like the stub) isn't famous enough to keep.
-    assert [p.name for p in places] == ["Sagrada Família", "La Boqueria", "Big Texan Steak Ranch"]
-    sagrada, boqueria, texan = places
+    # A famous intersection is a sight; an ordinary street isn't.
+    assert [p.name for p in places] == ["Sagrada Família", "Times Square", "La Boqueria", "Big Texan Steak Ranch"]
+    sagrada, _, boqueria, texan = places
     assert (sagrada.id, sagrada.primary_type, sagrada.notability) == ("wd_Q48435", "church", 109)
     assert sagrada.types == ("church", "tourist_attraction")  # notable, so a sight whatever else it is
     assert sagrada.image_url and sagrada.image_url.endswith("Sagrada.jpg?width=800")
     assert boqueria.primary_type == "market"
     assert texan.types == ("restaurant",)  # famous restaurants stay meal spots
     assert "Q7156" not in asked  # classified away before the fame lookup
-    assert client.request_count == 2  # one Wikipedia call, one Wikidata call
+    # Wikipedia asked once per sort (both answers merged, no duplicates), then one Wikidata call.
+    assert sorted(sorts) == ["distance", "relevance"] and client.request_count == 3 and len(asked) == len(set(asked))
 
 
 # --- Routing ---
@@ -341,3 +412,49 @@ def test_no_road_is_route_not_drivable(config):
     client = _client(config, lambda r: httpx.Response(200, json={"code": "NoRoute", "routes": []}), mapbox="mb")
     with pytest.raises(RouteNotDrivable):
         asyncio.run(client.compute_route([LatLng(21.3, -157.8), LatLng(34.0, -118.2)]))
+
+
+def test_each_sort_gets_its_own_fame_lookups_and_relevance_keeps_wikipedias_ranking(config):
+    """By relevance, Wikipedia's own ranking decides what gets a fame lookup (the Statue of Liberty ranks 5th
+    from lower Manhattan but 128th by article length); by distance, the longest articles do."""
+    config = config.model_copy(deep=True)
+    config.sources.landmark_fame_lookups = 1
+    asked: list[str] = []
+
+    def page(i: int, title: str, qid: str, length: int, index: int) -> dict[str, Any]:
+        return {"pageid": i, "title": title, "length": length, "index": index, "description": "Museum in New York",
+                "coordinates": [{"lat": 40.7 + i / 100, "lon": -74.0}], "pageprops": {"wikibase_item": qid}}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        if request.url.host == "www.wikidata.org":
+            ids = params["ids"].split("|")
+            asked.extend(ids)
+            return httpx.Response(200, json={"entities": {q: {"sitelinks": {f"w{i}": {} for i in range(40)}} for q in ids}})
+        if params["ggssort"] == "relevance":
+            pages = [page(1, "Long but obscure", "Q1", 300_000, 2), page(2, "Famous", "Q2", 50_000, 1)]
+        else:
+            pages = [page(3, "Short nearby", "Q3", 2_000, 1), page(4, "Long nearby", "Q4", 90_000, 2)]
+        return httpx.Response(200, json={"query": {"pages": pages}})
+
+    places = asyncio.run(_client(config, handler).search_landmarks(LatLng(40.71, -74.0), 10))
+    assert sorted(asked) == ["Q2", "Q4"]
+    assert sorted(p.name for p in places) == ["Famous", "Long nearby"]
+
+
+def test_repeated_searches_are_served_from_the_cache_as_fresh_copies(config):
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.host)
+        if request.url.host == "www.wikidata.org":
+            return httpx.Response(200, json={"entities": {}})
+        return httpx.Response(200, json={"features": [_feature("Museu Picasso", ["entertainment.museum"], wikidata="Q1")]})
+
+    first = asyncio.run(_client(config, handler).search_nearby(LatLng(41.38, 2.17), 2.5, ["museum"]))
+    second = asyncio.run(_client(config, handler).search_nearby(LatLng(41.38, 2.17), 2.5, ["museum"]))
+    assert calls == ["api.geoapify.com", "www.wikidata.org"]  # the second trip spent nothing
+    assert [p.name for p in second] == ["Museu Picasso"] and second[0] is not first[0]
+    second[0].notability = 99  # a trip filling in fields doesn't change what the next one gets
+    third = asyncio.run(_client(config, handler).search_nearby(LatLng(41.38, 2.17), 2.5, ["museum"]))
+    assert third[0].notability == 0

@@ -15,11 +15,11 @@ CUISINE_TYPES = {"restaurant"}
 
 def place_id(wikidata: Optional[str], osm_type: Optional[str], osm_id: Optional[int], fallback: str) -> str:
     """One id per real place across sources: its Wikidata item when it has one (so the OSM and Wikipedia
-    sightings of the Sagrada Familia merge), else its OSM element. Firestore- and URL-safe."""
+    sightings of the Sagrada Familia merge), else its OSM element ("osm_N42"). Firestore- and URL-safe."""
     if wikidata and re.fullmatch(r"Q\d+", wikidata):
         return f"wd_{wikidata}"
     if osm_type and osm_id is not None:
-        return f"osm_{osm_type[0]}{osm_id}"
+        return f"osm_{osm_type[0].upper()}{osm_id}"  # "osm_R347950", as Photon and the location search write it
     return "geo_" + re.sub(r"[^A-Za-z0-9_-]", "", fallback)[:200]
 
 

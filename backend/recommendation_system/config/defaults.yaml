@@ -157,16 +157,22 @@ search:
   min_bubble_radius_km: 1.0    # a tiny town still gets bubbles big enough to be worth a search
   min_span_km: 4               # smallest area covered, even for a small town
   default_span_km: 20          # area covered when the place has no bounds (e.g. a stop given as lat/lng)
+  max_span_km: 120             # largest area covered, around the place's own point (Tokyo's bounds include islands 1,000 km away)
   # Landmark searches (Wikipedia articles near a point, classified with Wikidata) make sure a city's
   # headline sights are in the pool even if a bubble's result cap cut them, and they rank them by fame.
-  # Wikipedia's geosearch reaches at most 10 km, so a big area gets several, on a grid of this radius.
+  # Wikipedia's geosearch reaches at most 10 km but returns at most 500 articles, and sorted by distance
+  # those 500 cover only ~1 km of a dense city (Rome, Manhattan). So each landmark search asks twice, once
+  # per sort: by distance (the dense core around the point) and by relevance (the famous articles anywhere
+  # in the 10 km). The first search is always at the place's own center, the rest on a grid of this radius.
   landmark_radius_km: 10
+  landmark_sorts: [distance, relevance]
   # Speed budget: generation must finish in ~5 s. A stop gets at most this many bubbles (they grow instead of
   # multiplying) and landmark searches; every search runs at once, and whatever hasn't answered by
   # deadline_s is dropped (the trip is planned from the rest).
-  max_bubbles_per_stop: 6
+  max_bubbles_per_stop: 8
   max_landmark_searches_per_stop: 3
   deadline_s: 3.5
+  landmark_grace_s: 0.75       # landmark searches (the sights a trip is built around) may run this much longer
   # When resolving what the user typed, only areas count (a city, region or park), never businesses
   # that share the name ("Barcelona" -> the city, not FC Barcelona's stadium). These are Geoapify
   # result types (autocomplete) and category prefixes (place details).
@@ -304,20 +310,37 @@ sources:
   # only matched through them is kept only if it has a Wikidata entry, i.e. someone found it notable.
   geoapify_require_wikidata: [tourism.sights.memorial, natural.mountain.peak]
   # Landmark-search results (Wikipedia articles) are typed from their short description ("Basilica under
-  # construction since 1882 in Barcelona, Spain"): whole-word, case-insensitive matches, exclusions first,
-  # then the first rule with a match wins, so put specific rules ("national park") before general ones ("park").
-  # Plain "building" counts as a sight (La Pedrera is a "Building in Barcelona"), since only articles long
-  # enough to clear landmark_min_notability get this far. Articles without a description are dropped.
+  # construction since 1882 in Barcelona, Spain"): only the part saying what it is, before where it is
+  # ("in", "above the city of"...), with whole-word, case-insensitive matches. Famous-only kinds are checked
+  # first, then exclusions, then the first rule with a match wins, so put specific rules ("national park")
+  # before general ones ("park"). Plain "building" counts as a sight (La Pedrera is a "Building in
+  # Barcelona"), since only articles clearing landmark_min_notability are kept. No description: dropped.
+  #
+  # Famous-only: kinds that are usually not worth a visit (a street, an office tower, a stadium) but whose most
+  # famous examples are headline sights (La Rambla, the Empire State Building, Alcatraz). Stadiums stay
+  # excluded: too many clear the bar (every NFL stadium has 25+ editions) to tell the Camp Nous apart. They are
+  # kept as tourist attractions when covered by at least landmark_famous_notability Wikipedia editions.
+  wikipedia_famous_only: [skyscraper, office, street, avenue, boulevard, thoroughfare, promenade, intersection,
+                          neighbourhood, neighborhood, quarter, district, island, cemetery,
+                          station, terminal]
+  landmark_famous_notability: 25
   wikipedia_exclude: [football club, sports club, club, team, league, tournament, championship, olympics,
                       event, festival, protest, bombing, attack, battle, election, demonstration,
                       university, school, college, institute, academy, hospital, prison, laboratory,
                       company, organization, organisation, agency, government, parliament, council, ministry,
-                      diplomatic, consulate, embassy,
+                      diplomatic, consulate, embassy, diocese, archdiocese, religious order,
                       political party, association, foundation, publisher, newspaper,
-                      station, metro, railway, airport, port authority, highway, street, avenue, road, boulevard,
-                      human settlement, municipality, city, town, village, district, neighbourhood, neighborhood,
-                      quarter of, ward, census-designated place, county, province, region, state of, country,
-                      skyscraper, office, residential tower, stadium, arena, sports venue, racecourse, cemetery]
+                      metro, railway, airport, port authority, highway, road,
+                      human settlement, municipality, city, town, village, ward, census-designated place, county,
+                      province, region, state of, u.s. state, country, borough, residential tower, stadium, arena, sports venue, racecourse,
+                      painting, fresco, mural, altarpiece]
+  # Where a description stops saying what a place is and starts saying where it is.
+  # "Of the" too: "Male religious congregation of the Catholic Church" is a congregation, not a church.
+  wikipedia_location_words: [in, near, at, "on", by, located, above, below, within, outside, overlooking, along,
+                             under, since, from, of the]
+  # A famous artwork or chapel inside a more famous building (the Pietà in St. Peter's) is not its own stop:
+  # a landmark this close to a more notable one is folded into it ("Includes the Pietà").
+  landmark_merge_m: 60
   wikipedia_types:
     - {type: national_park, keywords: [national park, national monument, national preserve]}
     - {type: state_park, keywords: [state park, provincial park]}
@@ -338,7 +361,8 @@ sources:
     - {type: place_of_worship, keywords: [temple, shrine, pagoda, gurdwara]}
     - {type: natural_feature, keywords: [natural arch]}
     - {type: historical_landmark, keywords: [castle, palace, fortress, fort, citadel, ruins, ruin, archaeological,
-                                             monument, memorial, city gate, arch, historic site, mansion,
+                                             monument, memorial, city gate, arch, historic site, mansion, amphitheater, amphitheatre,
+                                             forum, acropolis,
                                              spanish mission, mission church, historic house, ghost town]}
     - {type: observation_deck, keywords: [viewpoint, observation deck, observation tower, lookout, overlook,
                                           scenic view]}
@@ -356,11 +380,15 @@ sources:
     - {type: lodging, keywords: [hotel, motel, inn]}
     - {type: tourist_attraction, keywords: [tourist attraction, landmark, roadside attraction, building, tower,
                                             lighthouse, bridge, historic district, old town, fountain, sculpture,
-                                            statue, pier, boardwalk, observatory]}
-  # Wikipedia editions a landmark-search result needs (more than a local curiosity), checked with one Wikidata
-  # call for the longest landmark_fame_lookups classified articles per search (two batches of 50).
+                                            statue, pier, boardwalk, observatory, attraction]}
+  # Wikipedia editions a landmark-search result needs (more than a local curiosity), checked with Wikidata
+  # (50 ids per call, pooled across searches) for landmark_fame_lookups classified articles per sort: the
+  # most relevant (Wikipedia's ranking) and the longest of the nearest.
   landmark_min_notability: 3
   landmark_fame_lookups: 100
+  # Also look up fame for OSM places with a wikidata tag (pooled with the above, 50 ids per call), so a
+  # famous sight or restaurant found only by a category search still ranks by fame.
+  osm_fame_lookups: true
   # OSM cuisine values (catering.restaurant.<cuisine>, or the cuisine tag) that are a country's own food.
   # Restaurants serving one are local picks. Countries not listed get no local-cuisine boost.
   local_cuisines:

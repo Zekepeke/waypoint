@@ -159,7 +159,8 @@ async def _scenic_leg(
     frames = [RouteFrame.build(r, rt.route_resolution_km) for r in allowed]
     probes = [route_landmark_areas(f, config, every_km=rt.scenic_probe_every_km) for f in frames]
     try:
-        results = await run_searches(client, [a for areas in probes for a in areas], config.search.deadline_s)
+        results = await run_searches(client, [a for areas in probes for a in areas], config.search.deadline_s,
+                                     config.search.landmark_grace_s)
     except PlacesUnavailable:
         return min(allowed, key=lambda r: r.legs[0].duration_min), []
     by_area = {id(area): places for area, places in results}
@@ -227,7 +228,7 @@ async def road_trip_pool(request: GenerateRequest, client: PlacesClient, config:
         areas += landmark_areas(stops[destination], config)
     areas += corridor_areas(frame, half_width, config.meal_types(), [stops[i] for i in spots], config)
     areas += (route_landmark_areas(frame, config) if not sampled else []) + lodging_areas(frame, config)
-    results = sampled + await run_searches(client, areas, config.search.deadline_s)
+    results = sampled + await run_searches(client, areas, config.search.deadline_s, config.search.landmark_grace_s)
 
     total_km = sum(leg.distance_km for leg in route.legs)
     spot_locators = [stop_locator(stops[i], [b for b in bubbles if b.stop_index == i], config) for i in spots]

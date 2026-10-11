@@ -33,6 +33,7 @@ class Recommendation(CamelModel):
     brand: Optional[str] = None  # set on chain branches (OSM brand tag)
     country_code: Optional[str] = None
     town: Optional[str] = None
+    includes: list[str] = Field(default_factory=list)  # famous things inside it, part of the visit
     score: float
     score_breakdown: dict[str, float]
     reasons: list[str]

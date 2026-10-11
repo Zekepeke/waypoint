@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, BeforeValidator, model_validator
 
@@ -148,7 +148,9 @@ class SearchConfig(BaseModel):
     min_bubble_radius_km: float
     min_span_km: float
     default_span_km: float
+    max_span_km: float
     landmark_radius_km: float
+    landmark_sorts: list[Literal["distance", "relevance"]]
     area_types: list[str]
     area_categories: list[str]
     park_suffix: str
@@ -158,6 +160,7 @@ class SearchConfig(BaseModel):
     max_bubbles_per_stop: int
     max_landmark_searches_per_stop: int
     deadline_s: float
+    landmark_grace_s: float
     max_activity_results: int
     max_meal_results: int
     max_types_per_call: int
@@ -204,10 +207,15 @@ class KeywordRule(BaseModel):
 class SourcesConfig(BaseModel):
     geoapify_types: dict[str, list[str]]
     geoapify_require_wikidata: list[str]
+    wikipedia_famous_only: list[str]
+    landmark_famous_notability: int
     wikipedia_exclude: list[str]
+    wikipedia_location_words: list[str]
+    landmark_merge_m: float
     wikipedia_types: list[KeywordRule]
     landmark_min_notability: int
     landmark_fame_lookups: int
+    osm_fame_lookups: bool
     local_cuisines: dict[str, list[str]]
 
     def geoapify_categories(self, types: list[str]) -> list[str]:

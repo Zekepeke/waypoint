@@ -21,7 +21,8 @@ async def destination_pool(request: GenerateRequest, client: PlacesClient, confi
     stop = await resolve_stop(client, request.stops[0], 0, config)
     bubbles, areas = cover_stop(stop, 0, effective_styles(request, config), config)
     # Landmark searches first: they find the sights (and famous restaurants) a city is known for.
-    results = await run_searches(client, landmark_areas(stop, config) + areas, config.search.deadline_s)
+    results = await run_searches(client, landmark_areas(stop, config) + areas, config.search.deadline_s,
+                                  config.search.landmark_grace_s)
 
     collector = CandidateCollector(stop_locator(stop, bubbles, config), config, stop.country_code)
     collector.add_all(results)

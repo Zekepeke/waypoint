@@ -4,6 +4,7 @@ Wikipedia for fame, landmarks and photos, Mapbox (or Geoapify) for driving route
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import time
 from typing import Optional
@@ -13,6 +14,7 @@ import httpx
 from app.errors import PlacesUnavailable, RouteNotDrivable
 from recommendation_system.config import RecommenderConfig, get_recommender_config, get_recommender_settings
 from recommendation_system.domain import LatLng, LocationOption, Place, ResolvedStop, Route
+from recommendation_system.places.cache import TTLCache, point_key
 from recommendation_system.places.geoapify import GeoapifyClient
 from recommendation_system.places.mapbox import MapboxDirections
 from recommendation_system.places.photon import PhotonClient
@@ -25,6 +27,14 @@ AUTOCOMPLETE_CACHE_TTL_S = 24 * 3600
 AUTOCOMPLETE_CACHE_MAX = 5000
 _autocomplete_cache: dict[str, tuple[float, list[LocationOption]]] = {}
 PARK_TAGS = ("nature_reserve", "national_park", "protected_area")
+# Recent place and landmark searches, shared across requests (see places/cache.py): parsed places, copied out
+# on every hit since generation fills in fields as sightings merge.
+SEARCH_CACHE_TTL_S = 24 * 3600
+_search_cache: TTLCache[list[Place]] = TTLCache(SEARCH_CACHE_TTL_S, max_items=2000)
+
+
+def _copies(places: list[Place]) -> list[Place]:
+    return [copy.copy(p) for p in places]
 
 
 class OpenDataPlacesClient:
@@ -114,7 +124,12 @@ class OpenDataPlacesClient:
         return await self.geoapify.place_area(place_id, index, query)
 
     async def search_landmarks(self, center: LatLng, radius_km: float) -> list[Place]:
-        return await self.wikimedia.landmarks(center, radius_km)
+        key = ("landmarks", self._config.version, point_key(center.lat, center.lng), round(radius_km, 2))
+        if (hit := _search_cache.get(key)) is not None:
+            return _copies(hit)
+        places = await self.wikimedia.landmarks(center, radius_km)
+        _search_cache.put(key, _copies(places))
+        return places
 
     async def search_nearby(self, center: LatLng, radius_km: float, included_types: list[str]) -> list[Place]:
         """OSM places of these types. Meal searches and activity searches get their own result caps
@@ -123,7 +138,20 @@ class OpenDataPlacesClient:
         meal_types = set(self._config.meal_types())
         limit = s.max_meal_results if set(included_types) <= meal_types else s.max_activity_results
         categories = self._config.sources.geoapify_categories(included_types)
-        return await self.geoapify.search(center, min(radius_km, s.max_radius_km), categories, limit)
+        key = ("nearby", self._config.version, point_key(center.lat, center.lng), round(radius_km, 2),
+               tuple(categories), limit)
+        if (hit := _search_cache.get(key)) is not None:
+            return _copies(hit)
+        places = await self.geoapify.search(center, min(radius_km, s.max_radius_km), categories, limit)
+        if self._config.sources.osm_fame_lookups:
+            # Fame for OSM places that link to Wikidata (the Colosseum, a famous restaurant), pooled with the
+            # landmark searches' lookups: a few batched calls per trip, and sights a landmark search missed
+            # still rank by fame.
+            fame = await self.wikimedia.sitelink_counts([p.wikidata for p in places if p.wikidata])
+            for place in places:
+                place.notability = max(place.notability, fame.get(place.wikidata or "", 0))
+        _search_cache.put(key, _copies(places))
+        return places
 
     async def compute_route(self, stops: list[LatLng]) -> Route:
         if self.mapbox.configured:

@@ -40,6 +40,7 @@ class Place:
     country_code: Optional[str] = None  # ISO 3166-1 alpha-2, lowercase
     town: Optional[str] = None  # the city/town/village it is in
     image_url: Optional[str] = None  # Wikimedia Commons photo, when Wikidata has one
+    includes: tuple[str, ...] = ()  # famous things inside it, folded into this visit (the Pietà in St. Peter's)
 
     def merge(self, other: "Place") -> None:
         """Fill fields this sighting lacks from another sighting of the same place (e.g. a Wikipedia
@@ -49,6 +50,7 @@ class Place:
             if getattr(self, name) is None and getattr(other, name) is not None:
                 setattr(self, name, getattr(other, name))
         self.types = tuple(dict.fromkeys(self.types + other.types))
+        self.includes = tuple(dict.fromkeys(self.includes + other.includes))
         self.notability = max(self.notability, other.notability)
         self.user_rating_count = max(self.user_rating_count, other.user_rating_count)
 

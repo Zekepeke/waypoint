@@ -2,19 +2,21 @@
 
 Two rounds per landmark search, both small:
 
-1. Wikipedia's geosearch returns up to 500 articles with coordinates within 10 km, and the same call carries
-   each article's length, short description ("Basilica under construction since 1882 in Barcelona, Spain"),
-   lead image and Wikidata id. The description says what it is: keyword rules (sources.wikipedia_types),
-   with clubs, events, schools, districts and the like dropped first (sources.wikipedia_exclude).
-2. For the longest sources.landmark_fame_lookups of those, one batch call to Wikidata gives fame
-   (`Place.notability`): how many Wikipedia language editions cover the place. Sagrada Familia ~110, Park
-   Guell 55, La Boqueria 26; a local curiosity 2-3. Article length alone ranks badly (a demolished house
-   outranked La Boqueria), so this one lookup is worth its ~1 s.
+1. Wikipedia's geosearch, once per sort in search.landmark_sorts. It returns at most 500 articles within
+   10 km: sorted by distance, those cover only ~1 km of a dense city center; sorted by relevance, they are
+   the area's best-known articles anywhere in the 10 km (the British Museum and the Tower of London from
+   one point). The same call carries each article's length, short description ("Basilica under
+   construction since 1882 in Barcelona, Spain"), lead image and Wikidata id. The description says what
+   it is: keyword rules (sources.wikipedia_types), with clubs, events, schools, settlements and the like
+   dropped first (sources.wikipedia_exclude), and streets, stadiums, office towers and the like kept only
+   when famous (sources.wikipedia_famous_only).
+2. For the longest sources.landmark_fame_lookups of those, Wikidata gives fame (`Place.notability`): how
+   many Wikipedia language editions cover the place. Sagrada Familia ~110, Park Guell 55, La Boqueria 26;
+   a local curiosity 2-3. Article length alone ranks badly (a demolished house outranked La Boqueria).
+   Lookups are pooled across concurrent searches, 50 ids per call; OSM places with a wikidata tag use the
+   same lookup (`sitelink_counts`).
 
 Ids are `wd_<Wikidata id>`, the same id an OSM place with that wikidata tag gets, so the two sightings merge.
-
-Earlier versions also walked Wikidata's class tree and looked up every OSM place; that was ~65 slow
-requests (13 s) per city, so it was dropped to keep generation under 5 s.
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ import httpx
 from app.errors import PlacesUnavailable
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import LatLng, Place
+from recommendation_system.geo import haversine_km
 from recommendation_system.places.parsing import place_id
 
 logger = logging.getLogger(__name__)
@@ -58,20 +61,51 @@ def _has_word(text: str, phrase: str) -> bool:
     return re.search(rf"\b{re.escape(phrase)}\b", text) is not None
 
 
+def _what(description: str, config: RecommenderConfig) -> str:
+    """The part of a description saying what the place is, not where: "Building in Wichita Falls, Texas" is a
+    building, not a waterfall; "Ancient citadel above the city of Athens" is a citadel, not a city."""
+    words = "|".join(re.escape(w) for w in config.sources.wikipedia_location_words)
+    return re.split(rf"\b(?:{words})\b", description.lower(), maxsplit=1)[0]
+
+
+def famous_only(description: Optional[str], config: RecommenderConfig) -> bool:
+    """Whether the article is a kind of place only worth planning when famous (a street, a stadium, an office
+    tower: sources.wikipedia_famous_only)."""
+    if not description:
+        return False
+    text = _what(description, config)
+    return any(_has_word(text, phrase) for phrase in config.sources.wikipedia_famous_only)
+
+
 def classify(title: str, description: Optional[str], config: RecommenderConfig) -> Optional[str]:
     """The Waypoint type for an article from its short description, or None to drop it (not a place we plan,
-    or no description to tell). Exclusions are checked first, then sources.wikipedia_types in order."""
+    or no description to tell). Famous-only kinds are tourist attractions (the caller checks they're famous
+    enough); otherwise exclusions are checked first, then sources.wikipedia_types in order."""
     src = config.sources
     if not description or title.lower().startswith("list of"):
         return None
-    # Only what the thing is, not where: "Building in Wichita Falls, Texas" is a building, not a waterfall.
-    text = re.split(r"\b(?:in|near|at|on|by|located)\b", description.lower(), maxsplit=1)[0]
+    if famous_only(description, config):
+        return "tourist_attraction"
+    text = _what(description, config)
     if any(_has_word(text, phrase) for phrase in src.wikipedia_exclude):
         return None
     for rule in src.wikipedia_types:
         if any(_has_word(text, phrase) for phrase in rule.keywords):
             return rule.type
     return None
+
+
+def fold_nearby(places: list[Place], within_m: float) -> list[Place]:
+    """Most notable first, with any landmark within `within_m` of a more notable one folded into it as a
+    part of the visit: the Pietà is part of a visit to St. Peter's, not a stop of its own."""
+    kept: list[Place] = []
+    for place in sorted(places, key=lambda p: -p.notability):
+        host = next((k for k in kept if haversine_km(k.location, place.location) * 1000 <= within_m), None)
+        if host is None:
+            kept.append(place)
+        else:
+            host.includes = (*host.includes, place.name)
+    return kept
 
 
 class WikimediaClient:
@@ -111,10 +145,12 @@ class WikimediaClient:
             return res.json()
         raise PlacesUnavailable()
 
-    async def _sitelink_counts(self, qids: list[str]) -> dict[str, int]:
-        """How many Wikipedia editions cover each item. Ids are queued and looked up together with those of
-        other searches running at the same time (BATCH_WINDOW_S), 50 per call; an id another search already
-        asked for is awaited, not asked for again."""
+    async def sitelink_counts(self, qids: list[str]) -> dict[str, int]:
+        """How many Wikipedia editions cover each item (0 when unknown). Ids are queued and looked up together
+        with those of other searches running at the same time (BATCH_WINDOW_S), 50 per call; an id another
+        search already asked for is awaited, not asked for again. Never raises: unknown fame scores as obscure."""
+        if not qids:
+            return {}
         loop = asyncio.get_running_loop()
         for qid in dict.fromkeys(qids):
             if qid not in self._sitelinks:
@@ -131,49 +167,77 @@ class WikimediaClient:
         missing, self._pending, self._flush = self._pending, [], None
 
         async def batch(chunk: list[str]) -> None:
+            entities: dict[str, Any] = {}
             try:
                 data = await self._get(WIKIDATA_API, {"action": "wbgetentities", "ids": "|".join(chunk),
                                                       "props": "sitelinks"})
-            except PlacesUnavailable:
-                data = {}  # fame unknown: these places just score as obscure, the search still counts
-            entities = data.get("entities") or {}
-            for qid in chunk:
-                self._sitelinks[qid].set_result(len((entities.get(qid) or {}).get("sitelinks") or {}))
+                entities = data.get("entities") or {}
+            except Exception as exc:  # any failure (even a malformed body) must still resolve the waiters
+                logger.warning("Wikidata fame lookup failed: %r", exc)
+            finally:
+                for qid in chunk:
+                    future = self._sitelinks[qid]
+                    if not future.done():
+                        future.set_result(len((entities.get(qid) or {}).get("sitelinks") or {}))
 
         await asyncio.gather(*(batch(missing[i:i + BATCH]) for i in range(0, len(missing), BATCH)))
 
-    async def landmarks(self, center: LatLng, radius_km: float) -> list[Place]:
-        """Notable places near the point, most famous first: Wikipedia articles with coordinates whose
-        description says they're a kind of place we plan, covered by at least sources.landmark_min_notability
-        Wikipedia editions (checked for the sources.landmark_fame_lookups longest articles)."""
+    async def _geosearch(self, center: LatLng, radius_km: float, sort: str) -> list[dict[str, Any]]:
         data = await self._get(WIKIPEDIA_API.format(lang=self._language), {
             "action": "query", "formatversion": 2, "generator": "geosearch",
             "ggscoord": f"{center.lat}|{center.lng}", "ggsradius": min(MAX_GEOSEARCH_M, round(radius_km * 1000)),
-            "ggslimit": 500, "prop": "pageprops|info|coordinates|description",
+            "ggslimit": 500, "ggssort": sort, "prop": "pageprops|info|coordinates|description",
             "ppprop": "wikibase_item|page_image_free", "colimit": 500,
         })
+        return list((data.get("query") or {}).get("pages") or [])
+
+    async def landmarks(self, center: LatLng, radius_km: float) -> list[Place]:
+        """Notable places near the point, most famous first: Wikipedia articles with coordinates (nearest, and
+        most relevant: search.landmark_sorts) whose description says they're a kind of place we plan, covered
+        by at least sources.landmark_min_notability Wikipedia editions (landmark_famous_notability for
+        famous-only kinds), checked for sources.landmark_fame_lookups articles per sort. A landmark right
+        next to a more notable one is folded into it (sources.landmark_merge_m)."""
+        sorts = self._config.search.landmark_sorts
+        found = await asyncio.gather(*(self._geosearch(center, radius_km, sort) for sort in sorts),
+                                     return_exceptions=True)
+        if all(isinstance(f, BaseException) for f in found):
+            raise next(f for f in found if isinstance(f, BaseException))
+
         src = self._config.sources
         not_sights = set(self._config.meal_types()) | set(self._config.road_trip.lodging_types)
-        candidates = []
-        for page in (data.get("query") or {}).get("pages") or []:
-            qid = (page.get("pageprops") or {}).get("wikibase_item")
-            if not qid or not page.get("coordinates"):
+        chosen: dict[str, tuple[dict[str, Any], str, str]] = {}  # by Wikidata id, so the two sorts don't repeat
+        for sort, pages in zip(sorts, found):
+            if isinstance(pages, BaseException):
                 continue
-            kind = classify(page.get("title", ""), page.get("description"), self._config)
-            if kind is not None:
-                candidates.append((page, qid, kind))
-        candidates.sort(key=lambda c: -int(c[0].get("length") or 0))
-        candidates = candidates[: src.landmark_fame_lookups]
-        fame = await self._sitelink_counts([qid for _, qid, _ in candidates])
+            candidates = []
+            for page in pages:
+                qid = (page.get("pageprops") or {}).get("wikibase_item")
+                if not qid or not page.get("coordinates"):
+                    continue
+                kind = classify(page.get("title", ""), page.get("description"), self._config)
+                if kind is not None:
+                    candidates.append((page, qid, kind))
+            # Each sort gets its own share of the fame lookups: by relevance, in Wikipedia's own ranking (the
+            # Statue of Liberty is 5th from lower Manhattan, 128th by article length); by distance, the longest.
+            if sort == "relevance":
+                candidates.sort(key=lambda c: int(c[0].get("index") or 0))
+            else:
+                candidates.sort(key=lambda c: -int(c[0].get("length") or 0))
+            for page, qid, kind in candidates[: src.landmark_fame_lookups]:
+                chosen.setdefault(qid, (page, qid, kind))
+        candidates = list(chosen.values())
+        fame = await self.sitelink_counts(list(chosen))
 
         places: list[Place] = []
         for page, qid, kind in candidates:
-            if fame.get(qid, 0) < src.landmark_min_notability:
+            needed = (src.landmark_famous_notability if famous_only(page.get("description"), self._config)
+                      else src.landmark_min_notability)
+            if fame.get(qid, 0) < needed:
                 continue
             coords = page["coordinates"][0]
             props = page.get("pageprops") or {}
             # Notable and a kind of place we plan: a sight, whatever else it is (Park Guell is a "park"),
-            # so it matches sightseeing too, as Google tagged such places. Famous restaurants stay meal spots.
+            # so it matches sightseeing too. Famous restaurants stay meal spots.
             types = (kind,) if kind in not_sights or kind == "tourist_attraction" else (kind, "tourist_attraction")
             places.append(Place(
                 id=place_id(qid, None, None, f"wp{page.get('pageid', '')}"),
@@ -186,4 +250,4 @@ class WikimediaClient:
                 notability=fame[qid],
                 image_url=commons_url(props.get("page_image_free")),
             ))
-        return sorted(places, key=lambda p: -p.notability)
+        return fold_nearby(places, src.landmark_merge_m)

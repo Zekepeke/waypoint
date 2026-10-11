@@ -124,7 +124,7 @@ class GeoapifyClient:
         return ResolvedStop(
             index=index,
             query=query,
-            name=props.get("name") or query,
+            name=query or props.get("name") or "",  # as the traveler picked it ("Tokyo", not "東京都")
             place_id=place_id,  # the id the stop was picked by, so a re-run resolves it the same way
             location=LatLng(float(props["lat"]), float(props["lon"])),
             radius_km=haversine_km(*bounds) / 2 if bounds else 0.0,

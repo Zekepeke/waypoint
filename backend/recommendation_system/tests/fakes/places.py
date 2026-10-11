@@ -249,7 +249,7 @@ class FakePlacesClient:
             name = f"{rng.choice(_ADJECTIVES)} {place_type.replace('_', ' ').title()} {i + 1}"
             linked = rng.random() < 0.25  # about a quarter of OSM sights carry a wikidata tag
             places.append(Place(
-                id=f"osm_n{_seed(name, round(location.lat, 5), round(location.lng, 5)) % 10**10}",
+                id=f"osm_N{_seed(name, round(location.lat, 5), round(location.lng, 5)) % 10**10}",
                 name=name,
                 location=location,
                 types=(place_type, "restaurant") if place_type.endswith("_restaurant") else (place_type,),

@@ -67,21 +67,26 @@ def cover_stop(
     """Fill the stop's area with fixed-size bubbles: one activity search and one meal search per bubble.
 
     The bubble size comes from the place's own area (search.bubble_*): bigger places get both bigger
-    bubbles and more of them, up to search.max_bubbles_per_stop, past which bubbles only grow. buffer_km widens the area on every side (the surroundings the traveler is
-    willing to visit) and adds more bubbles of the same size; it never resizes them.
+    bubbles and more of them, up to search.max_bubbles_per_stop, past which bubbles only grow (and past
+    max_radius_km, only the bubbles nearest the place's own point are kept). buffer_km widens the area on every
+    side (the surroundings the traveler is willing to visit) and adds more bubbles of the same size; it never
+    resizes them.
     Also sets stop.area_bounds (the covered rectangle), stop.radius_km (its half-diagonal) and
     stop.bubble_count."""
     s = config.search
-    _, base_ns, base_ew = geo.area_extent(stop.location, stop.viewport, s.min_span_km, s.default_span_km)
+    _, base_ns, base_ew = geo.area_extent(stop.location, stop.viewport, s.min_span_km, s.default_span_km,
+                                         s.max_span_km)
     radius = geo.bubble_radius(base_ns, base_ew, s.bubble_reference_span_km, s.bubble_reference_radius_km,
                                s.bubble_size_exponent, s.min_bubble_radius_km, s.max_radius_km)
     center, ns_km, ew_km = mark_area(stop, config, buffer_km)
     centers = geo.hex_bubbles(center, ns_km, ew_km, radius)
-    # Speed budget: a big place gets bigger bubbles rather than more of them (each is a search). An area
-    # too big even for max_radius_km bubbles (a region with a wide buffer) keeps the extra bubbles.
+    # Speed budget: a big place gets bigger bubbles rather than more of them (each is a search).
     while len(centers) > s.max_bubbles_per_stop and radius < s.max_radius_km:
         radius = min(radius * 1.15, s.max_radius_km)
         centers = geo.hex_bubbles(center, ns_km, ew_km, radius)
+    # Still too many (a region wider than max_bubbles_per_stop bubbles of max_radius_km): the ones nearest the
+    # place's own point. Every search costs quota, and searches past the deadline are thrown away anyway.
+    centers = sorted(centers, key=lambda p: geo.haversine_km(p, stop.location))[: s.max_bubbles_per_stop]
     stop.bubble_count = len(centers)
 
     acts, meals = activity_types(styles, config), config.meal_types()
@@ -100,7 +105,8 @@ def mark_area(stop: ResolvedStop, config: RecommenderConfig, buffer_km: float = 
     """(center, north-south km, east-west km) of the stop's area: its own bounds widened by buffer_km.
     Sets stop.area_bounds (places outside are dropped) and stop.radius_km (the half-diagonal)."""
     s = config.search
-    center, ns_km, ew_km = geo.area_extent(stop.location, stop.viewport, s.min_span_km, s.default_span_km)
+    center, ns_km, ew_km = geo.area_extent(stop.location, stop.viewport, s.min_span_km, s.default_span_km,
+                                         s.max_span_km)
     ns_km, ew_km = ns_km + 2 * buffer_km, ew_km + 2 * buffer_km
     stop.radius_km = math.hypot(ns_km, ew_km) / 2
     stop.area_bounds = (geo.offset_km(center, -ns_km / 2, -ew_km / 2), geo.offset_km(center, ns_km / 2, ew_km / 2))
@@ -109,20 +115,22 @@ def mark_area(stop: ResolvedStop, config: RecommenderConfig, buffer_km: float = 
 
 def landmark_areas(stop: ResolvedStop, config: RecommenderConfig, center_only: bool = False) -> list[SearchArea]:
     """Landmark searches over the stop's covered area (call after mark_area or cover_stop): the notable
-    places Wikipedia knows there, on a grid of search.landmark_radius_km circles (or one at the center),
-    at most search.max_landmark_searches_per_stop of them, nearest the center first. They find famous places
-    a bubble's result cap cut off, and anything they return is marked as a landmark for the prominence score."""
+    places Wikipedia knows there. The first is at the place's own center (where its sights cluster; the
+    middle of its bounds can be out in a harbor or a suburb), the rest on a grid of search.landmark_radius_km
+    circles over the area, nearest the center first, at most search.max_landmark_searches_per_stop in all.
+    They find famous places a bubble's result cap cut off, and anything they return is marked as a landmark
+    for the prominence score."""
     radius = config.search.landmark_radius_km
+    centers = [stop.location]
     if stop.area_bounds is not None and not center_only:
         sw, ne = stop.area_bounds
         ns_km = geo.haversine_km(sw, LatLng(ne.lat, sw.lng))
         ew_km = geo.haversine_km(LatLng(stop.location.lat, sw.lng), LatLng(stop.location.lat, ne.lng))
-        center = LatLng((sw.lat + ne.lat) / 2, (sw.lng + ne.lng) / 2)
-        centers = sorted(geo.hex_bubbles(center, ns_km, ew_km, radius),
-                         key=lambda point: geo.haversine_km(point, stop.location))
-        centers = centers[: config.search.max_landmark_searches_per_stop]
-    else:
-        centers = [stop.location]
+        middle = LatLng((sw.lat + ne.lat) / 2, (sw.lng + ne.lng) / 2)
+        grid = [p for p in geo.hex_bubbles(middle, ns_km, ew_km, radius)
+                if geo.haversine_km(p, stop.location) > radius / 2]  # the center search already covers these
+        grid.sort(key=lambda point: geo.haversine_km(point, stop.location))
+        centers += grid[: config.search.max_landmark_searches_per_stop - 1]
     return [SearchArea(point, radius, [], f"stop:{stop.index}", f"{stop.name} landmarks {i}", landmarks=True)
             for i, point in enumerate(centers)]
 
@@ -133,12 +141,13 @@ def nearest_bubble(place: Place, bubbles: list[Bubble]) -> Optional[int]:
     return min(bubbles, key=lambda b: geo.haversine_km(place.location, b.center)).index
 
 
-async def run_searches(client: PlacesClient, areas: list[SearchArea],
-                       deadline_s: Optional[float] = None) -> list[tuple[SearchArea, list[Place]]]:
+async def run_searches(client: PlacesClient, areas: list[SearchArea], deadline_s: Optional[float] = None,
+                       landmark_grace_s: float = 0.0) -> list[tuple[SearchArea, list[Place]]]:
     """Run every search concurrently; tolerate individual failures, fail only if all of them do.
 
     With deadline_s, searches still running when it passes are cancelled and treated as failed, so a slow
-    API costs some results rather than the time budget (search.deadline_s)."""
+    API costs some results rather than the time budget (search.deadline_s). Landmark searches find the
+    sights a trip is built around, so they get landmark_grace_s more before they're dropped."""
 
     async def one(area: SearchArea) -> Optional[list[Place]]:
         try:
@@ -153,6 +162,10 @@ async def run_searches(client: PlacesClient, areas: list[SearchArea],
     if not tasks:
         return []
     done, pending = await asyncio.wait(tasks, timeout=deadline_s)
+    landmarks = {task for task, area in zip(tasks, areas) if area.landmarks and task in pending}
+    if landmarks and landmark_grace_s > 0:
+        late, _ = await asyncio.wait(landmarks, timeout=landmark_grace_s)
+        done, pending = done | late, pending - late
     for task in pending:
         task.cancel()
     if pending:
