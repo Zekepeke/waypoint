@@ -8,11 +8,11 @@ from google.cloud.firestore import Client as FirestoreClient
 from starlette.concurrency import run_in_threadpool
 
 from app.dependencies import get_weather_service, get_wikipedia_service, optional_profile, require_profile
-from app.errors import ErrorResponse, MustVisitTooMany, TripAccessDenied, TripNotFound
+from app.errors import BudgetTooLow, ErrorResponse, MustVisitTooMany, TripAccessDenied, TripNotFound
 from app.firebase import get_db
 from app.rate_limit import limit_generation, limit_places
 from app.repositories import trips as trips_repo
-from app.schemas.trips import LatLngIn, MustVisitPlace, MustVisitUpdate, TripOut
+from app.schemas.trips import BudgetUpdate, LatLngIn, MustVisitPlace, MustVisitUpdate, TripOut, check_budget
 from app.schemas.users import UserOut
 from app.services.weather import WeatherService
 from app.services.wikipedia import WikipediaService
@@ -21,6 +21,7 @@ from recommendation_system.api.dependencies import get_places_client
 from recommendation_system.config import RecommenderConfig, get_recommender_config
 from recommendation_system.places import PlacesClient
 from recommendation_system.schemas import (
+    Day,
     GenerateRequest,
     GenerateResponse,
     MustVisitInput,
@@ -29,6 +30,7 @@ from recommendation_system.schemas import (
     TripId,
     TripPlanResponse,
 )
+from recommendation_system.schemas.plan_edit import PlanEditRequest
 from recommendation_system.search.must_visit import build_trip_area, check_on_trip, load_must_visits
 from scheduling.trip_input_adapter import trip_json_to_generate_request
 
@@ -146,6 +148,36 @@ EDITOR_ROLES = ("owner", "editor")
 
 
 @router.put(
+    "/{trip_id}/plan/days",
+    response_model=list[Day],
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def edit_plan_days(
+    trip_id: Annotated[TripId, Path()],
+    payload: PlanEditRequest,
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+    config: RecommenderConfig = Depends(get_recommender_config),
+) -> list[Day]:
+    """Save the traveler's own changes to the plan: visits reordered (within or across days), added from the
+    trip's scored places, removed, or retimed. Every day is sent, in order; places are named by id only and
+    rebuilt from the trip's stored data. Owners and editors only. Generating again replaces these edits."""
+    trip = trips_repo.get_trip(db, trip_id)
+    if trip is None:
+        raise TripNotFound()
+    member = trip.trip_members.get(caller.uid)
+    if member is None or member.role not in EDITOR_ROLES:
+        raise TripAccessDenied()
+    return await run_in_threadpool(service.save_plan_edits, db, trip_id, payload, config)
+
+
+@router.put(
     "/{trip_id}/must-visit",
     response_model=TripOut,
     responses={
@@ -196,6 +228,41 @@ async def set_must_visit(
                 primary_type=p.primary_type, added_by=caller.uid)
     stored = [current.get(m.place_id) or loaded[m.place_id] for m in wanted]
     updated = await run_in_threadpool(trips_repo.set_must_visit, db, trip_id, stored, caller.uid)
+    if updated is None:
+        raise TripNotFound()
+    return updated
+
+
+@router.put(
+    "/{trip_id}/budget",
+    response_model=TripOut,
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def set_budget(
+    trip_id: Annotated[TripId, Path()],
+    payload: BudgetUpdate,
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> TripOut:
+    """Change the trip's budget (one traveler, USD). Owners and editors only. Generate again afterwards: a budget
+    isn't part of the search, so that only re-plans (no new place lookups)."""
+    trip = trips_repo.get_trip(db, trip_id)
+    if trip is None:
+        raise TripNotFound()
+    member = trip.trip_members.get(caller.uid)
+    if member is None or member.role not in EDITOR_ROLES:
+        raise TripAccessDenied()
+    try:
+        check_budget(payload.budget, trip.start_date, trip.end_date)
+    except ValueError as exc:
+        raise BudgetTooLow(str(exc)) from exc
+    updated = await run_in_threadpool(trips_repo.set_budget, db, trip_id, payload.budget)
     if updated is None:
         raise TripNotFound()
     return updated

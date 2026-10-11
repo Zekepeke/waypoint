@@ -33,10 +33,10 @@ from recommendation_system.schemas import GenerateRequest
 from recommendation_system.search.common import (
     CandidateCollector,
     cover_stop,
-    detour_km,
     effective_styles,
     landmark_areas,
     mark_area,
+    off_path_km,
     resolve_stop,
     road_trip_roles,
     run_searches,
@@ -177,7 +177,7 @@ def _endpoint_locator(
 async def road_trip_pool(request: GenerateRequest, client: PlacesClient, config: RecommenderConfig) -> SearchPool:
     rt = config.road_trip
     styles = effective_styles(request, config)
-    half_width = detour_km(request, config)
+    half_width = off_path_km("road_trip", request.preferences.detour_km, config)
     warnings: list[str] = []
 
     resolved, must_visit = await asyncio.gather(

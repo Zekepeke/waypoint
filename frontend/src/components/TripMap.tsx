@@ -399,9 +399,12 @@ export default function TripMap({
       return;
     }
     map.touchZoomRotate.disableRotation();
-    map.addControl(new mapboxgl.NavigationControl({ showCompass: false }), "bottom-right");
+    // The map's own controls keep to the right edge (fullscreen, then zoom; the scale above the attribution), and
+    // the bottom strip holds only the logo and attribution: the planning page lays its overlays (suggested stops,
+    // the route strip) around them, so nothing covers a control.
     map.addControl(new mapboxgl.FullscreenControl(), "top-right");
-    map.addControl(new mapboxgl.ScaleControl({ unit: "imperial" }), "bottom-left");
+    map.addControl(new mapboxgl.NavigationControl({ showCompass: false }), "top-right");
+    map.addControl(new mapboxgl.ScaleControl({ unit: "imperial" }), "bottom-right");
     mapRef.current = map;
 
     map.on("load", () => {
@@ -826,7 +829,9 @@ export default function TripMap({
   }
 
   return (
-    <div className={`relative w-full h-full ${className}`}>
+    // `isolate`: the pins' z-indexes (up to 120, to stack them among themselves) stay inside the map, so
+    // the page's overlays on top of it (route bar, suggested stops) are never covered by a pin.
+    <div className={`relative isolate w-full h-full ${className}`}>
       {/* Map Canvas */}
       <div ref={containerRef} className="w-full h-full" />
 

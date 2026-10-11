@@ -8,7 +8,7 @@ from pydantic import Field, StringConstraints, model_validator
 
 from recommendation_system.config import get_recommender_config
 from recommendation_system.schemas.common import CamelModel, LatLngOut, PlaceId, TripType
-from recommendation_system.schemas.request import StopInput
+from recommendation_system.schemas.request import StopInput, check_off_path
 
 
 class MustVisitTripContext(CamelModel):
@@ -17,7 +17,7 @@ class MustVisitTripContext(CamelModel):
     trip_type: TripType
     stops: list[StopInput] = Field(min_length=1)
     round_trip: bool = False
-    detour_km: Optional[float] = Field(default=None, gt=0, le=50)  # road trips: preferences.detourKm
+    detour_km: Optional[float] = Field(default=None, ge=0)  # preferences.detourKm
 
     @model_validator(mode="after")
     def _check_stops(self) -> "MustVisitTripContext":
@@ -27,6 +27,7 @@ class MustVisitTripContext(CamelModel):
             raise ValueError("a road trip needs at least two stops")
         if len(self.stops) > get_recommender_config().limits.max_stops:
             raise ValueError("too many stops")
+        check_off_path(self.trip_type, self.detour_km)
         return self
 
 
@@ -89,3 +90,26 @@ class PlacePhotoOut(CamelModel):
     source: Optional[str] = None  # "wikimedia" | "mapillary"
     credit: Optional[str] = None  # shown with the photo, as its CC BY-SA license requires
     credit_url: Optional[str] = None
+
+
+MAX_PHOTOS_PER_BATCH = 12
+
+
+class PhotoPlace(CamelModel):
+    name: str = Field(min_length=1, max_length=200)
+    place_id: Optional[PlaceId] = None  # with the request's tripId: the found photo is stored on that place
+    lat: float = Field(ge=-90, le=90)
+    lng: float = Field(ge=-180, le=180)
+
+
+class PlacePhotosRequest(CamelModel):
+    """POST /locations/place-photos: several cards' photos in one request, so a plan's photos don't take every
+    connection the browser has to the backend."""
+
+    places: list[PhotoPlace] = Field(min_length=1, max_length=MAX_PHOTOS_PER_BATCH)
+    # The trip the places are on: what's found is stored with it, so it opens with its photos next time.
+    trip_id: Optional[str] = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
+
+
+class PlacePhotosResponse(CamelModel):
+    photos: list[PlacePhotoOut]  # in the order asked for

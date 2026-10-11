@@ -7,6 +7,9 @@ import {
   getTrip,
   getTripPlan,
   generateTripPlan,
+  cancelPlacePhotoLookups,
+  prefetchPlacePhotos,
+  setPhotoTrip,
   type TripResponse,
   type TripPlanResponse,
   type PlanDay,
@@ -30,6 +33,8 @@ export interface CalendarActivityItem {
   description?: string | null;
   reasons?: string[];
   imageUrl?: string | null;
+  /** What the trip stored about this place's photo (see PlaceImage's `stored`). */
+  stored?: { placeId?: string | null; imageCredit?: string | null; imageCreditUrl?: string | null; photoChecked?: boolean };
   rating?: number | null;
   userRatingsTotal?: number | null;
   travelMinutesFromPrevious?: number;
@@ -54,6 +59,8 @@ export interface CalendarMealItem {
   formattedAddress?: string | null;
   description?: string | null;
   imageUrl?: string | null;
+  /** What the trip stored about this place's photo (see PlaceImage's `stored`). */
+  stored?: { placeId?: string | null; imageCredit?: string | null; imageCreditUrl?: string | null; photoChecked?: boolean };
   latitude?: number | null;
   longitude?: number | null;
   rating?: number | null;
@@ -302,6 +309,7 @@ function buildCalendarDaysFromPlan(days: PlanDay[]): CalendarDayData[] {
           formattedAddress: act.location ? `${act.name}, ${day.stopName}` : day.stopName,
           description: filteredReasons.length > 0 ? filteredReasons.join(" • ") : `Recommended ${mealType.toLowerCase()} stop in ${day.stopName}.`,
           imageUrl: act.imageUrl || null, // PlaceImage finds a photo of the place itself, or maps it
+          stored: { placeId: act.placeId, imageCredit: act.imageCredit, imageCreditUrl: act.imageCreditUrl, photoChecked: act.photoChecked },
           latitude: act.location?.lat,
           longitude: act.location?.lng,
           rating,
@@ -328,6 +336,7 @@ function buildCalendarDaysFromPlan(days: PlanDay[]): CalendarDayData[] {
               : `Highlights and curated sights in ${day.stopName}.`,
           reasons: filteredReasons,
           imageUrl: act.imageUrl || null,
+          stored: { placeId: act.placeId, imageCredit: act.imageCredit, imageCreditUrl: act.imageCreditUrl, photoChecked: act.photoChecked },
           rating,
           userRatingsTotal,
           travelMinutesFromPrevious: transitMin,
@@ -409,6 +418,27 @@ function CalendarPageContent() {
   const [gridMonthDate, setGridMonthDate] = useState<Date>(() => new Date());
 
   const [calendarDays, setCalendarDays] = useState<CalendarDayData[]>([]);
+
+  // Every day's photos are looked up as soon as the plan loads, not when its day is opened.
+  useEffect(() => {
+    prefetchPlacePhotos(
+      calendarDays.flatMap((day) =>
+        day.items.flatMap((item) =>
+          item.type === "transit"
+            ? []
+            : [{ name: item.name, lat: item.latitude, lng: item.longitude, imageUrl: item.imageUrl,
+                 placeId: item.stored?.placeId, photoChecked: item.stored?.photoChecked }]
+        )
+      )
+    );
+  }, [calendarDays]);
+  useEffect(() => {
+    setPhotoTrip(tripId);
+    return () => {
+      cancelPlacePhotoLookups();
+      setPhotoTrip(null);
+    };
+  }, [tripId]);
 
   // Load real trip and itinerary if ?id= is given
   useEffect(() => {
@@ -888,6 +918,7 @@ function CalendarPageContent() {
                                   lat={item.latitude}
                                   lng={item.longitude}
                                   imageUrl={item.imageUrl}
+                                  stored={item.stored}
                                   className="w-14 h-14 rounded-lg border border-amber/20 shrink-0"
                                   showCredit={false}
                                 />
@@ -948,6 +979,7 @@ function CalendarPageContent() {
                                 lat={item.latitude}
                                 lng={item.longitude}
                                 imageUrl={item.imageUrl}
+                                stored={item.stored}
                                 className="w-16 h-16 rounded-lg border border-border shrink-0"
                                 showCredit={false}
                               />
@@ -1396,6 +1428,7 @@ function CalendarPageContent() {
                 lat={selectedItem.latitude}
                 lng={selectedItem.longitude}
                 imageUrl={selectedItem.imageUrl}
+                stored={selectedItem.stored}
                 className="w-full h-full"
                 creditPosition="top-left"
               />

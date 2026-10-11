@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import date, datetime, timezone
 import logging
 from typing import Any, Optional
@@ -55,6 +56,13 @@ def _local_time(value: Any) -> Optional[datetime]:
         return None
 
 
+class WeatherUnavailable(Exception):
+    """Open-Meteo couldn't be reached (connection failed or timed out)."""
+
+
+BATCH_POINTS = 50  # places per Open-Meteo request (it caps a request's URL, not the count)
+
+
 class WeatherService:
     """Daily and hourly forecasts from Open-Meteo (/v1/forecast), in Fahrenheit and local time."""
 
@@ -88,28 +96,7 @@ class WeatherService:
         """Daily forecast (up to 16 days) for coordinates."""
         if not self.is_configured():
             return {}
-        data = await self._forecast(latitude, longitude, {
-            "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code,sunrise,sunset",
-            "forecast_days": min(max(days, 1), MAX_FORECAST_DAYS),
-        })
-        daily = data.get("daily") or {}
-        out: dict[date, DayWeather] = {}
-        for i, day_str in enumerate(daily.get("time") or []):
-            try:
-                day = date.fromisoformat(day_str)
-            except (TypeError, ValueError):
-                continue
-            sunrise, sunset = (daily.get("sunrise") or [None] * (i + 1))[i], (daily.get("sunset") or [None] * (i + 1))[i]
-            out[day] = DayWeather(
-                max_temperature=_number(daily.get("temperature_2m_max") or [], i),
-                min_temperature=_number(daily.get("temperature_2m_min") or [], i),
-                precipitation_likelihood=_number(daily.get("precipitation_probability_max") or [], i),
-                sunrise=sunrise if isinstance(sunrise, str) else None,
-                sunset=sunset if isinstance(sunset, str) else None,
-                condition=_condition((daily.get("weather_code") or [None] * (i + 1))[i]),
-                temperature_unit="FAHRENHEIT",
-            )
-        return out
+        return _parse_daily(await self._forecast(latitude, longitude, _daily_params(days)))
 
     async def lookup_hourly_forecast(
         self, latitude: float, longitude: float, hours: int = 240
@@ -117,25 +104,34 @@ class WeatherService:
         """Hourly forecast (local hours) for coordinates, keyed by (date, hour)."""
         if not self.is_configured():
             return {}
-        days = min(MAX_FORECAST_DAYS, max(1, -(-hours // 24)))
-        data = await self._forecast(latitude, longitude, {
-            "hourly": "temperature_2m,precipitation_probability,weather_code",
-            "forecast_days": days,
-        })
-        hourly = data.get("hourly") or {}
-        out: dict[tuple[date, int], ActivityWeather] = {}
-        for i, value in enumerate((hourly.get("time") or [])[:hours]):
-            moment = _local_time(value)
-            if moment is None:
-                continue
-            out[(moment.date(), moment.hour)] = ActivityWeather(
-                temperature=_number(hourly.get("temperature_2m") or [], i),
-                precipitation_likelihood=_number(hourly.get("precipitation_probability") or [], i),
-                condition=_condition((hourly.get("weather_code") or [None] * (i + 1))[i]),
-                time=f"{moment.hour:02d}:00",
-                temperature_unit="FAHRENHEIT",
-            )
-        return out
+        return _parse_hourly(await self._forecast(latitude, longitude, _hourly_params(hours)), hours)
+
+    async def _forecast_many(self, points: list[tuple[float, float]], params: dict[str, Any]) -> Optional[list[dict[str, Any]]]:
+        """One Open-Meteo request for many places (comma-separated coordinates; it answers with one forecast
+        each, in order). None when the answer isn't that, so the caller falls back to one request per place.
+        Raises WeatherUnavailable when Open-Meteo can't be reached: one request per place wouldn't do better."""
+        client = self._client or shared_http()
+        try:
+            res = await client.get(FORECAST_URL, params={
+                "latitude": ",".join(str(round(lat, 4)) for lat, _ in points),
+                "longitude": ",".join(str(round(lng, 4)) for _, lng in points),
+                "temperature_unit": "fahrenheit", "timezone": "auto", **params,
+            })
+            if res.status_code != 200:
+                logger.warning("Open-Meteo batch forecast failed (%d): %s", res.status_code, res.text[:300])
+                return None
+            data = res.json()
+        except httpx.TransportError as exc:
+            raise WeatherUnavailable(repr(exc)) from exc
+        except Exception as exc:
+            logger.warning("Error fetching Open-Meteo batch forecast: %r", exc)
+            return None
+        if len(points) == 1 and isinstance(data, dict):
+            return [data]
+        if isinstance(data, list) and len(data) == len(points) and all(isinstance(d, dict) for d in data):
+            return data
+        return None
+
 
     async def enrich_days(
         self,
@@ -176,6 +172,47 @@ class WeatherService:
             for s in stops:
                 if s.location:
                     stop_locs[s.index] = (s.location.lat, s.location.lng)
+
+        # Every forecast the days below will read, asked for up front in a request or two (Open-Meteo takes many
+        # places per request) rather than one round trip per spot. Anything a batch doesn't answer is fetched
+        # on its own below, as before.
+        daily_points: dict[tuple[float, float], tuple[float, float]] = {}
+        hourly_points: dict[tuple[float, float], tuple[float, float]] = {}
+        for day in days:
+            if not 0 <= (day.date - today).days <= 10:
+                continue
+            primary = stop_locs.get(day.stop_index) if day.stop_index is not None else None
+            primary = primary or next(((a.location.lat, a.location.lng) for a in day.activities if a.location),
+                                      None) or next(iter(stop_locs.values()), None)
+            if primary is None:
+                continue
+            daily_points.setdefault((round(primary[0], 2), round(primary[1], 2)), primary)
+            hourly_points.setdefault((round(primary[0], 2), round(primary[1], 2)), primary)
+            for act in day.activities:
+                if act.location:
+                    point = (act.location.lat, act.location.lng)
+                    hourly_points.setdefault((round(point[0], 2), round(point[1], 2)), point)
+
+        async def prefetch(points: dict[tuple[float, float], tuple[float, float]], params: dict[str, Any],
+                           store: Any) -> None:
+            keys = list(points)
+            for i in range(0, len(keys), BATCH_POINTS):
+                chunk = keys[i:i + BATCH_POINTS]
+                answers = await self._forecast_many([points[k] for k in chunk], params)
+                for key, data in zip(chunk, answers or []):
+                    store(key, data)
+
+        try:
+            await asyncio.gather(
+                prefetch(daily_points, _daily_params(10),
+                         lambda key, data: daily_cache.__setitem__(key, _parse_daily(data))),
+                prefetch(hourly_points, _hourly_params(240),
+                         lambda key, data: hourly_cache.__setitem__(key, _parse_hourly(data, 240))),
+            )
+        except WeatherUnavailable as exc:
+            # Weather is a nice-to-have, and the plan page fills it in when it loads: don't hold the plan up.
+            logger.warning("Open-Meteo unreachable, plan saved without weather: %s", exc)
+            return days
 
         for day in days:
             delta = (day.date - today).days
@@ -288,3 +325,53 @@ class WeatherService:
                     )
 
         return days
+
+
+def _daily_params(days: int) -> dict[str, Any]:
+    return {
+        "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code,sunrise,sunset",
+        "forecast_days": min(max(days, 1), MAX_FORECAST_DAYS),
+    }
+
+
+def _hourly_params(hours: int) -> dict[str, Any]:
+    return {"hourly": "temperature_2m,precipitation_probability,weather_code",
+            "forecast_days": min(MAX_FORECAST_DAYS, max(1, -(-hours // 24)))}
+
+
+def _parse_daily(data: dict[str, Any]) -> dict[date, DayWeather]:
+    daily = data.get("daily") or {}
+    out: dict[date, DayWeather] = {}
+    for i, day_str in enumerate(daily.get("time") or []):
+        try:
+            day = date.fromisoformat(day_str)
+        except (TypeError, ValueError):
+            continue
+        sunrise, sunset = (daily.get("sunrise") or [None] * (i + 1))[i], (daily.get("sunset") or [None] * (i + 1))[i]
+        out[day] = DayWeather(
+            max_temperature=_number(daily.get("temperature_2m_max") or [], i),
+            min_temperature=_number(daily.get("temperature_2m_min") or [], i),
+            precipitation_likelihood=_number(daily.get("precipitation_probability_max") or [], i),
+            sunrise=sunrise if isinstance(sunrise, str) else None,
+            sunset=sunset if isinstance(sunset, str) else None,
+            condition=_condition((daily.get("weather_code") or [None] * (i + 1))[i]),
+            temperature_unit="FAHRENHEIT",
+        )
+    return out
+
+
+def _parse_hourly(data: dict[str, Any], hours: int) -> dict[tuple[date, int], ActivityWeather]:
+    hourly = data.get("hourly") or {}
+    out: dict[tuple[date, int], ActivityWeather] = {}
+    for i, value in enumerate((hourly.get("time") or [])[:hours]):
+        moment = _local_time(value)
+        if moment is None:
+            continue
+        out[(moment.date(), moment.hour)] = ActivityWeather(
+            temperature=_number(hourly.get("temperature_2m") or [], i),
+            precipitation_likelihood=_number(hourly.get("precipitation_probability") or [], i),
+            condition=_condition((hourly.get("weather_code") or [None] * (i + 1))[i]),
+            time=f"{moment.hour:02d}:00",
+            temperature_unit="FAHRENHEIT",
+        )
+    return out

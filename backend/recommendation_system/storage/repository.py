@@ -12,9 +12,11 @@ so stale data (closed places, changed hours) can be refreshed later.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any, Iterable, Optional
 
+from google.cloud import firestore
 from google.cloud.firestore import Client as FirestoreClient
 from google.cloud.firestore import CollectionReference, DocumentReference
 
@@ -27,6 +29,7 @@ GENERATION = "generation"
 LATEST = "latest"
 
 _BATCH_LIMIT = 450  # Firestore caps a batch at 500 writes
+_PARALLEL_COMMITS = 4
 
 
 def _trip(db: FirestoreClient, trip_id: str) -> DocumentReference:
@@ -38,6 +41,9 @@ def _latest_ref(db: FirestoreClient, trip_id: str) -> DocumentReference:
 
 
 def _write_all(db: FirestoreClient, ops: Iterable[tuple[str, DocumentReference, Optional[dict[str, Any]]]]) -> None:
+    """Commit the writes in batches, several at once: no document appears in two of them, so their order doesn't
+    matter, and a plan's ~1,000 places would otherwise be several round trips back to back."""
+    batches = []
     batch = db.batch()
     pending = 0
     for op, ref, data in ops:
@@ -47,11 +53,18 @@ def _write_all(db: FirestoreClient, ops: Iterable[tuple[str, DocumentReference, 
             batch.set(ref, data)
         pending += 1
         if pending >= _BATCH_LIMIT:
-            batch.commit()
+            batches.append(batch)
             batch = db.batch()
             pending = 0
     if pending:
-        batch.commit()
+        batches.append(batch)
+    if len(batches) <= 1:
+        for b in batches:
+            b.commit()
+        return
+    with ThreadPoolExecutor(max_workers=min(_PARALLEL_COMMITS, len(batches))) as pool:
+        for future in [pool.submit(b.commit) for b in batches]:
+            future.result()  # re-raises a failed commit
 
 
 def _deletes(collection: CollectionReference) -> Iterable[tuple[str, DocumentReference, None]]:
@@ -125,3 +138,65 @@ def load_recommendations(db: FirestoreClient, trip_id: str) -> list[Recommendati
 def load_days(db: FirestoreClient, trip_id: str) -> list[Day]:
     docs = _trip(db, trip_id).collection(DAYS).stream()
     return sorted((Day.model_validate(doc.to_dict()) for doc in docs), key=lambda d: d.date)
+
+
+def save_plan_edits(db: FirestoreClient, trip_id: str, days: list[Day], recommendations: list[Recommendation]) -> None:
+    """Write the traveler's edited days and the recommendations whose status changed with them. The day
+    documents already exist (edits never add or remove days), so generation/latest is left alone."""
+    trip = _trip(db, trip_id)
+
+    def ops() -> Iterable[tuple[str, DocumentReference, Optional[dict[str, Any]]]]:
+        for day in days:
+            yield ("set", trip.collection(DAYS).document(day.date.isoformat()), day.model_dump(by_alias=True, mode="json"))
+        for rec in recommendations:
+            yield ("set", trip.collection(RECOMMENDATIONS).document(rec.place_id), recommendation_to_doc(rec))
+
+    _write_all(db, ops())
+
+
+def photo_fields(image_url: Optional[str], credit: Optional[str], credit_url: Optional[str]) -> dict[str, Any]:
+    """What's stored for a place's found photo (or, with no url, that there is none: the card shows a map)."""
+    return {"imageUrl": image_url, "imageCredit": credit, "imageCreditUrl": credit_url, "photoChecked": True}
+
+
+def save_place_photos(db: FirestoreClient, trip_id: str, photos: dict[str, dict[str, Any]]) -> int:
+    """Store photos found for the trip's places (place id -> photo_fields), on its recommendations and on the plan's
+    visits, so the trip opens with them next time instead of looking them up again. A place that already has its
+    own image keeps it. Day documents are updated in a transaction, so an itinerary edit saved at the same moment
+    is never overwritten. Returns how many visits and recommendations were updated."""
+    if not photos:
+        return 0
+    trip = _trip(db, trip_id)
+    updated = 0
+
+    # Recommendations: only ones that exist (the plan may have been generated again since the page loaded).
+    refs = [trip.collection(RECOMMENDATIONS).document(pid) for pid in photos]
+    batch = db.batch()
+    for snap in db.get_all(refs):
+        data = snap.to_dict() if snap.exists else None
+        if data is None or data.get("photoChecked") or data.get("imageUrl"):
+            continue
+        batch.update(snap.reference, photos[snap.id])
+        updated += 1
+    if updated:
+        batch.commit()
+
+    @firestore.transactional
+    def update_days(transaction: firestore.Transaction) -> int:
+        changed: list[tuple[DocumentReference, dict[str, Any]]] = []
+        for snap in trip.collection(DAYS).stream(transaction=transaction):
+            day = snap.to_dict() or {}
+            touched = False
+            for activity in day.get("activities") or []:
+                found = photos.get(activity.get("placeId") or "")
+                if found is None or activity.get("photoChecked") or activity.get("imageUrl"):
+                    continue
+                activity.update(found)
+                touched = True
+            if touched:
+                changed.append((snap.reference, day))
+        for ref, day in changed:
+            transaction.set(ref, day)
+        return sum(1 for _ in changed)
+
+    return updated + update_days(db.transaction())

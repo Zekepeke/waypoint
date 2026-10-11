@@ -4,11 +4,14 @@ and the only way a must-visit does is by picking one of /must-visit/search's."""
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Annotated, Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, Query
 
 from app.dependencies import get_wikipedia_service
+from app.firebase import get_db
+from app.repositories import trips as trips_repo
 from app.errors import ErrorResponse, PlacesUnavailable
 from app.rate_limit import limit_photos_optional, limit_places
 from app.schemas.users import UserOut
@@ -20,6 +23,9 @@ from recommendation_system.domain.trip import LocationOption
 from recommendation_system.places import PlacesClient
 from recommendation_system.schemas import LatLngOut, LocationOptionOut, LocationOptions
 from recommendation_system.schemas.must_visit import (
+    PhotoPlace,
+    PlacePhotosRequest,
+    PlacePhotosResponse,
     MustVisitCheck,
     MustVisitOption,
     MustVisitOutside,
@@ -31,8 +37,10 @@ from recommendation_system.schemas.must_visit import (
     PlacePhotoOut,
 )
 from recommendation_system.places.photos import PlacePhotoFinder
+from recommendation_system.storage import repository as repo
 from recommendation_system.search.must_visit import Placement, TripArea, build_trip_area, classify
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/locations", tags=["recommendations"])
 
 # Offered when autocomplete is unavailable or finds nothing. OpenStreetMap relation ids, as the frontend's
@@ -190,6 +198,53 @@ async def place_photo(
     if photo is None:
         return PlacePhotoOut()
     return PlacePhotoOut(image_url=photo.url, source=photo.source, credit=photo.credit, credit_url=photo.credit_url)
+
+
+@router.post("/place-photos", response_model=PlacePhotosResponse, responses={429: {"model": ErrorResponse}})
+async def place_photos(
+    payload: PlacePhotosRequest,
+    background: BackgroundTasks,
+    caller: UserOut = Depends(limit_photos_optional),
+    finder: PlacePhotoFinder = Depends(get_photo_finder),
+) -> PlacePhotosResponse:
+    """Photos for several cards at once (in the order asked for), as GET /place-photo finds them. Cached places
+    answer at once; the rest are looked up side by side (Wikimedia Commons is still asked a few at a time).
+    With a tripId, what's found (or that nothing was) is stored on the trip's places after the response goes out
+    (`_store_trip_photos`), so the trip opens with its photos next time and never looks them up again."""
+
+    async def one(place: PhotoPlace) -> PlacePhotoOut:
+        try:
+            photo = await finder.find(place.name, LatLng(place.lat, place.lng))
+        except Exception:  # one place's lookup failing never fails the others
+            return PlacePhotoOut()
+        if photo is None:
+            return PlacePhotoOut()
+        return PlacePhotoOut(image_url=photo.url, source=photo.source, credit=photo.credit,
+                             credit_url=photo.credit_url)
+
+    photos = list(await asyncio.gather(*(one(p) for p in payload.places)))
+    if payload.trip_id:
+        found = {p.place_id: photo for p, photo in zip(payload.places, photos) if p.place_id}
+        if found:
+            background.add_task(_store_trip_photos, payload.trip_id, found, caller)
+    return PlacePhotosResponse(photos=photos)
+
+
+def _store_trip_photos(trip_id: str, photos: dict[str, PlacePhotoOut], caller: UserOut) -> None:
+    """Runs after the response (in a worker thread). Only for a trip the caller can see, as GET /plan allows;
+    never fails anything: worst case the photo is looked up again next time."""
+    try:
+        db = get_db()
+        trip = trips_repo.get_trip(db, trip_id)
+        if trip is None:
+            return
+        if (not trip.is_public and trip.visibility == "private" and caller.uid not in trip.trip_members
+                and caller.uid not in trip.shared_user_ids):
+            return
+        repo.save_place_photos(db, trip_id, {
+            pid: repo.photo_fields(p.image_url, p.credit, p.credit_url) for pid, p in photos.items()})
+    except Exception as exc:
+        logger.warning("Couldn't store place photos for trip %s: %r", trip_id, exc)
 
 
 @router.get(

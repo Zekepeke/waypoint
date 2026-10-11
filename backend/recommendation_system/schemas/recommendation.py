@@ -24,6 +24,11 @@ class Recommendation(CamelModel):
     rating: Optional[float] = None  # empty: open data has no ratings (kept for a future ratings source)
     user_rating_count: int = 0
     price_level: Optional[int] = None
+    fee: Optional[bool] = None  # OSM fee tag: entry charged (True) or free (False)
+    charge: Optional[str] = None  # OSM charge tag, as written ("15 EUR")
+    # One traveler's cost to visit (or eat here, at the meal it suits best), estimated by budget/pricing.py.
+    estimated_cost_usd: Optional[float] = None
+    cost_note: Optional[str] = None
     website: Optional[str] = None
     phone: Optional[str] = None
     opening_hours: Optional[str] = None  # OSM opening_hours text
@@ -60,3 +65,8 @@ class Recommendation(CamelModel):
     seen: bool = False
     fetched_at: datetime
     image_url: Optional[str] = None
+    # A photo found for the card after planning, stored with the trip (POST /locations/place-photos), and whether
+    # one was looked for at all (none found: the card shows a map without asking again).
+    image_credit: Optional[str] = None
+    image_credit_url: Optional[str] = None
+    photo_checked: bool = False

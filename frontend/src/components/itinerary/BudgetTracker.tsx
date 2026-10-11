@@ -1,0 +1,255 @@
+"use client";
+
+import { useState } from "react";
+import type { BudgetSummary } from "@/lib/api";
+
+/** A visit as far as cost goes. */
+export interface CostedVisit {
+  estimatedCostUsd?: number | null;
+  costNote?: string | null;
+  isMeal?: boolean | null;
+}
+
+export function formatUsd(usd: number): string {
+  return `$${Math.round(usd).toLocaleString("en-US")}`;
+}
+
+/** "Free" or "~$15": an estimate, never a quote. Nothing for visits priced before costs were estimated. */
+export function CostBadge({ visit, className = "" }: { visit: CostedVisit; className?: string }) {
+  if (visit.estimatedCostUsd == null) return null;
+  const free = visit.estimatedCostUsd === 0;
+  return (
+    <span
+      title={visit.costNote ?? "Estimated cost for one traveler"}
+      className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold border ${
+        free ? "border-green-600/30 bg-green-600/10 text-green-700" : "border-border bg-surface text-ink"
+      } ${className}`}
+    >
+      {free ? "Free" : `~${formatUsd(visit.estimatedCostUsd)}`}
+    </span>
+  );
+}
+
+export interface LiveBudget {
+  totalUsd: number;
+  activitiesUsd: number;
+  mealsUsd: number;
+  localTransitUsd: number;
+  transportUsd: number;
+  budgetUsd: number | null;
+  remainingUsd: number | null;
+  status: BudgetSummary["status"];
+}
+
+/**
+ * The trip's cost as the plan stands now: the visits' own estimates, plus getting there and getting around from
+ * the generated summary (those don't change with edits). Mirrors the backend's budget.summarize.
+ */
+export function liveBudget(summary: BudgetSummary, visits: CostedVisit[]): LiveBudget {
+  const activitiesUsd = visits.reduce((sum, v) => sum + (!v.isMeal ? v.estimatedCostUsd ?? 0 : 0), 0);
+  const mealsUsd = visits.reduce((sum, v) => sum + (v.isMeal ? v.estimatedCostUsd ?? 0 : 0), 0);
+  const totalUsd = summary.transport.usd + activitiesUsd + mealsUsd + summary.localTransitUsd;
+  const budgetUsd = summary.budgetUsd ?? null;
+  return {
+    totalUsd,
+    activitiesUsd,
+    mealsUsd,
+    localTransitUsd: summary.localTransitUsd,
+    transportUsd: summary.transport.usd,
+    budgetUsd,
+    remainingUsd: budgetUsd == null ? null : budgetUsd - totalUsd,
+    status: budgetUsd == null ? "no_budget" : totalUsd <= budgetUsd ? "within" : "over",
+  };
+}
+
+function transportLabel(summary: BudgetSummary): string {
+  const { kind, origin, destination } = summary.transport;
+  const route = origin && destination ? ` (${origin} → ${destination})` : "";
+  if (kind === "flight") return `Flight${route}`;
+  if (kind === "ground") return `Train, bus or car${route}`;
+  if (kind === "fuel") return "Fuel";
+  return "Getting there";
+}
+
+/** What to tell the traveler about the plan as it stands. The server's message holds until they edit the plan. */
+function statusMessage(summary: BudgetSummary, live: LiveBudget): string {
+  if (Math.abs(live.totalUsd - summary.totalUsd) < 1) return summary.message;
+  if (live.budgetUsd == null) return `This plan comes to about ${formatUsd(live.totalUsd)} for one traveler, not counting hotels.`;
+  if (live.status === "within") {
+    return `About ${formatUsd(live.totalUsd)} of your ${formatUsd(live.budgetUsd)} budget, ${formatUsd(
+      live.budgetUsd - live.totalUsd
+    )} to spare. Hotels aren't in this estimate yet.`;
+  }
+  return `Your changes bring the plan to about ${formatUsd(live.totalUsd)}, ${formatUsd(
+    live.totalUsd - live.budgetUsd
+  )} over your ${formatUsd(live.budgetUsd)} budget. Swap a few paid stops for free ones to bring it back down.`;
+}
+
+export interface BudgetTrackerProps {
+  summary: BudgetSummary;
+  visits: CostedVisit[];
+  /** Save a new budget and re-plan; omitted for travelers who can't edit the trip. */
+  onChangeBudget?: (budgetUsd: number) => Promise<void>;
+  /** Re-planning replaces the traveler's own edits, so they're warned when there are any. */
+  hasEdits?: boolean;
+}
+
+export default function BudgetTracker({ summary, visits, onChangeBudget, hasEdits = false }: BudgetTrackerProps) {
+  const [open, setOpen] = useState(true);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit() {
+    if (draft == null || !onChangeBudget) return;
+    const value = parseFloat(draft.replace(/[^0-9.]/g, ""));
+    if (!Number.isFinite(value) || value <= 0) {
+      setError("Enter a budget greater than $0.");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await onChangeBudget(value);
+      setDraft(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't change the budget. Please try again.");
+    } finally {
+      setSaving(false);
+    }
+  }
+  const live = liveBudget(summary, visits);
+  const over = live.status === "over";
+  const share = live.budgetUsd ? Math.min(1, live.totalUsd / live.budgetUsd) : 0;
+
+  const rows: { label: string; usd: number; note?: string }[] = [
+    { label: transportLabel(summary), usd: live.transportUsd, note: summary.transport.note },
+    { label: "Food", usd: live.mealsUsd },
+    { label: "Tickets & activities", usd: live.activitiesUsd },
+  ];
+  if (live.localTransitUsd > 0) rows.push({ label: "Getting around", usd: live.localTransitUsd });
+
+  return (
+    <section className="rounded-xl border border-border bg-surface/40 p-3" aria-label="Trip budget">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="w-full flex items-center justify-between gap-2 bg-transparent border-0 p-0 cursor-pointer text-left"
+        aria-expanded={open}
+      >
+        <span className="min-w-0">
+          <span className="block font-display text-sm font-bold text-ink">
+            {live.budgetUsd != null ? "Trip budget" : "Estimated cost"}
+          </span>
+          <span className={`block text-[11px] mt-0.5 ${over ? "text-red-600 font-semibold" : "text-muted"}`}>
+            {live.budgetUsd != null
+              ? `${formatUsd(live.totalUsd)} of ${formatUsd(live.budgetUsd)}${over ? " (over budget)" : ""}`
+              : `About ${formatUsd(live.totalUsd)} per traveler`}
+          </span>
+        </span>
+        <span className="text-xs font-semibold text-amber shrink-0">{open ? "Hide" : "Show"}</span>
+      </button>
+
+      {live.budgetUsd != null && (
+        <div
+          className="mt-2.5 h-2 w-full rounded-full bg-border/60 overflow-hidden"
+          role="progressbar"
+          aria-valuemin={0}
+          aria-valuemax={Math.round(live.budgetUsd)}
+          aria-valuenow={Math.round(live.totalUsd)}
+          aria-label="Share of budget planned"
+        >
+          <div
+            className={`h-full rounded-full ${over ? "bg-red-500" : share > 0.9 ? "bg-amber" : "bg-green-600"}`}
+            style={{ width: `${Math.max(2, share * 100)}%` }}
+          />
+        </div>
+      )}
+
+      {open && (
+        <div className="mt-3 space-y-2">
+          <dl className="space-y-1.5">
+            {rows.map((row) => (
+              <div key={row.label} className="flex items-baseline justify-between gap-3 text-xs">
+                <dt className="text-muted min-w-0">
+                  <span className="text-ink">{row.label}</span>
+                  {row.note && <span className="block text-[10px] leading-snug">{row.note}</span>}
+                </dt>
+                <dd className="font-semibold text-ink tabular-nums shrink-0">{formatUsd(row.usd)}</dd>
+              </div>
+            ))}
+            <div className="flex items-baseline justify-between gap-3 text-xs border-t border-border pt-1.5">
+              <dt className="font-semibold text-ink">Total</dt>
+              <dd className="font-bold text-ink tabular-nums">{formatUsd(live.totalUsd)}</dd>
+            </div>
+          </dl>
+          <p className={`text-[11px] leading-snug ${over ? "text-red-600" : "text-muted"}`}>
+            {statusMessage(summary, live)}
+          </p>
+          <p className="text-[10px] text-muted leading-snug">
+            Estimates for one traveler from typical local prices. Hotels aren&apos;t included yet. The budget is a
+            limit: when the plan fits under it, nothing changes.
+          </p>
+          {onChangeBudget &&
+            (draft == null ? (
+              <button
+                type="button"
+                onClick={() => setDraft(String(Math.round(live.budgetUsd ?? summary.cheapestPlanUsd ?? live.totalUsd)))}
+                className="text-xs font-semibold text-amber bg-transparent border-0 p-0 cursor-pointer hover:underline"
+              >
+                {live.budgetUsd != null ? "Change budget" : "Set a budget"}
+              </button>
+            ) : (
+              <form
+                className="space-y-1.5"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void submit();
+                }}
+              >
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1">
+                    <span className="absolute inset-y-0 left-0 pl-2 flex items-center text-muted text-xs">$</span>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={draft}
+                      onChange={(e) => setDraft(e.target.value)}
+                      aria-label="New budget in US dollars"
+                      className="w-full rounded-md border border-border bg-panel pl-5 pr-2 py-1 text-xs text-ink focus:outline-none focus:border-amber"
+                      disabled={saving}
+                      autoFocus
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="rounded-md bg-amber px-2.5 py-1 text-xs font-semibold text-white border-0 cursor-pointer disabled:opacity-60"
+                  >
+                    {saving ? "Replanning…" : "Save & replan"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraft(null);
+                      setError(null);
+                    }}
+                    disabled={saving}
+                    className="text-xs text-muted bg-transparent border-0 p-0 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+                {hasEdits && (
+                  <p className="text-[10px] text-muted leading-snug">
+                    Replanning replaces the changes you made to the itinerary by hand.
+                  </p>
+                )}
+                {error && <p className="text-[11px] text-red-600">{error}</p>}
+              </form>
+            ))}
+        </div>
+      )}
+    </section>
+  );
+}

@@ -21,7 +21,8 @@ import {
   type VerifiedPlace,
 } from "@/components/LocationPicker";
 import { MustVisitPicker } from "@/components/MustVisitPicker";
-import { buildRecommenderStops } from "@/lib/tripAdapter";
+import { OFF_PATH_LIMITS, buildRecommenderStops, clampOffPathKm } from "@/lib/tripAdapter";
+import OffPathDistanceField from "@/components/OffPathDistanceField";
 import { useAuth } from "@/context/AuthContext";
 import UserMenu from "@/components/auth/UserMenu";
 
@@ -185,6 +186,16 @@ const DEFAULT_ROAD_TRIP_STOPS = {
   },
 };
 
+/** Least a budget can be per day of the trip (backend: budget.min_per_day_usd), so it's one a trip can be planned around. */
+const MIN_BUDGET_PER_DAY_USD = 25;
+
+/** Days in the trip, both ends included; null until both dates are set and in order. */
+function tripDayCount(start: string, end: string): number | null {
+  if (!start || !end) return null;
+  const days = Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000) + 1;
+  return Number.isFinite(days) && days >= 1 ? days : null;
+}
+
 function computeDefaultDates(
   durationParam?: string | null,
   startDateParam?: string | null,
@@ -305,7 +316,11 @@ function CreateTripForm() {
     return null;
   });
   const [stopsAlongWay, setStopsAlongWay] = useState<VerifiedPlace[]>([]);
-  const [detourKm, setDetourKm] = useState<string>("15");
+  // How far off the trip the traveler will go, km (preferences.detourKm): off the route on a road trip, outside
+  // the destination on a destination trip. Each trip type has its own range and default (OFF_PATH_LIMITS).
+  const [detourKm, setDetourKm] = useState<string>(() =>
+    String(OFF_PATH_LIMITS[isRoad ? "road_trip" : "destination"].default)
+  );
   const [dailyDrivingDistance, setDailyDrivingDistance] = useState<string>("300");
 
   const [departureDate, setDepartureDate] = useState<string>(initialDates.start);
@@ -338,14 +353,10 @@ function CreateTripForm() {
       return null;
     }
     const finalEnd = tripType === "road_trip" && isRoundTrip ? startingCity : endingCity;
-    const parsedDetour = parseFloat(detourKm);
     return {
       tripType,
       roundTrip: tripType === "road_trip" ? isRoundTrip : false,
-      detourKm:
-        tripType === "road_trip" && Number.isFinite(parsedDetour)
-          ? Math.min(50, Math.max(1, parsedDetour))
-          : undefined,
+      detourKm: clampOffPathKm(tripType, detourKm),
       stops: buildRecommenderStops({
         tripType,
         roundTrip: isRoundTrip,
@@ -409,6 +420,13 @@ function CreateTripForm() {
     );
   }
 
+  function onOffPathChange(value: string) {
+    setDetourKm(value);
+    if (fieldErrors.detourKm) {
+      setFieldErrors((prev) => ({ ...prev, detourKm: undefined, general: undefined }));
+    }
+  }
+
   function validateStep1(): FieldErrors {
     const errors: FieldErrors = {};
 
@@ -447,12 +465,16 @@ function CreateTripForm() {
           errors.endingCity = `No drivable route found between ${startingCity.name} and ${finalEnd.name}. Driving between these locations is not possible.`;
         }
       }
+    }
 
-      if (detourKm) {
-        const val = parseFloat(detourKm);
-        if (isNaN(val) || val < 1 || val > 50) {
-          errors.detourKm = "Max detour corridor distance must be between 1 and 50 km.";
-        }
+    if (detourKm) {
+      const val = parseFloat(detourKm);
+      const { min, max } = OFF_PATH_LIMITS[tripType];
+      if (isNaN(val) || val < min || val > max) {
+        errors.detourKm =
+          tripType === "road_trip"
+            ? `Off-path distance must be between ${min} and ${max} km from your route.`
+            : `Off-path distance must be between ${min} and ${max} km outside your destination.`;
       }
     }
 
@@ -470,8 +492,13 @@ function CreateTripForm() {
     } else {
       const cleaned = budget.replace(/[^0-9.]/g, "");
       const num = parseFloat(cleaned);
+      const days = tripDayCount(departureDate, returnDate);
       if (isNaN(num) || num <= 0) {
         errors.budget = "Please enter a valid budget greater than $0.";
+      } else if (days != null && num < MIN_BUDGET_PER_DAY_USD * days) {
+        errors.budget = `A budget of $${Math.round(num).toLocaleString("en-US")} is too low to plan ${days} day${
+          days === 1 ? "" : "s"
+        } around. Enter at least $${(MIN_BUDGET_PER_DAY_USD * days).toLocaleString("en-US")}.`;
       }
     }
 
@@ -564,9 +591,7 @@ function CreateTripForm() {
         stopsAlongWayPlaceIds: stopsAlongWay.map((s) => s.placeId),
       });
 
-      const parsedDetourKm = detourKm
-        ? Math.min(50, Math.max(1, parseFloat(detourKm)))
-        : 15;
+      const parsedDetourKm = clampOffPathKm(tripType, detourKm) ?? OFF_PATH_LIMITS[tripType].default;
 
       const parsedSharedUserIds = sharedUserIdsText
         .split(",")
@@ -624,11 +649,8 @@ function CreateTripForm() {
           tripStyles: tripStyle ? [tripStyle] : [],
           styles: tripStyle ? [tripStyle] : [],
           roundTrip: tripType === "road_trip" ? isRoundTrip : false,
-          detourKm: tripType === "road_trip" ? parsedDetourKm : undefined,
-          maxOffPathMiles:
-            tripType === "road_trip"
-              ? Math.round(parsedDetourKm / 1.60934)
-              : undefined,
+          detourKm: parsedDetourKm,
+          maxOffPathMiles: Math.round(parsedDetourKm / 1.60934),
           preferredAirline:
             tripType === "destination" && preferredAirline ? preferredAirline : undefined,
           dailyDrivingDistance:
@@ -704,11 +726,8 @@ function CreateTripForm() {
           tripType === "road_trip" ? stopsAlongWay.map((s) => s.name) : undefined,
         stopsAlongWayPlaceIds:
           tripType === "road_trip" ? stopsAlongWay.map((s) => s.placeId) : undefined,
-        detourKm: tripType === "road_trip" ? parsedDetourKm : undefined,
-        maxOffPathMiles:
-          tripType === "road_trip"
-            ? Math.round(parsedDetourKm / 1.60934)
-            : undefined,
+        detourKm: parsedDetourKm,
+        maxOffPathMiles: Math.round(parsedDetourKm / 1.60934),
         preferredAirline: tripType === "destination" ? preferredAirline : undefined,
         dailyDrivingDistance: tripType === "road_trip" ? dailyDrivingDistance : undefined,
         departureDate,
@@ -939,6 +958,7 @@ function CreateTripForm() {
                   <button
                     type="button"
                     onClick={() => {
+                      if (tripType !== "destination") setDetourKm(String(OFF_PATH_LIMITS.destination.default));
                       setTripType("destination");
                       setIsRoundTrip(false);
                       setFieldErrors({});
@@ -963,6 +983,7 @@ function CreateTripForm() {
                   <button
                     type="button"
                     onClick={() => {
+                      if (tripType !== "road_trip") setDetourKm(String(OFF_PATH_LIMITS.road_trip.default));
                       setTripType("road_trip");
                       setFieldErrors({});
                     }}
@@ -1071,6 +1092,14 @@ function CreateTripForm() {
                     </p>
                   </div>
 
+                  <OffPathDistanceField
+                    tripType="destination"
+                    value={detourKm}
+                    onChange={onOffPathChange}
+                    error={fieldErrors.detourKm}
+                    placeName={primaryDestination?.name}
+                  />
+
                   <LocationMultiPicker
                     label="Additional Stops"
                     placeholder="Search another stop (press Enter)..."
@@ -1129,71 +1158,12 @@ function CreateTripForm() {
                     }
                   />
 
-                  {/* Detour Distance (Kilometers) */}
-                  <div className="p-3.5 rounded-xl border border-stone-200 bg-stone-50/50 space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <div className="text-xs sm:text-sm font-medium text-stone-800">
-                          Detour Distance
-                        </div>
-                        <div className="text-[11px] text-stone-500 mt-0.5 leading-snug">
-                          Maximum detour corridor along your route for stops and attractions
-                        </div>
-                      </div>
-                      <span className="text-xs font-semibold text-[#C6923B] bg-white px-2.5 py-1 rounded-md border border-stone-200">
-                        {detourKm ? `${detourKm} km` : "15 km"}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-3 pt-1">
-                      <input
-                        type="range"
-                        min="1"
-                        max="50"
-                        step="1"
-                        value={detourKm || "15"}
-                        onChange={(e) => {
-                          setDetourKm(e.target.value);
-                          if (fieldErrors.detourKm) {
-                            setFieldErrors((prev) => ({ ...prev, detourKm: undefined, general: undefined }));
-                          }
-                        }}
-                        className="flex-1 accent-[#C6923B] h-1.5 bg-stone-200 rounded-lg cursor-pointer"
-                      />
-                      <div className="relative w-20 shrink-0">
-                        <input
-                          type="number"
-                          min="1"
-                          max="50"
-                          value={detourKm}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setDetourKm(val);
-                            if (fieldErrors.detourKm) {
-                              setFieldErrors((prev) => ({ ...prev, detourKm: undefined, general: undefined }));
-                            }
-                          }}
-                          placeholder="15"
-                          className={`w-full rounded-lg border bg-white px-2.5 py-1 text-center text-xs font-medium text-stone-900 focus:outline-none transition-all ${
-                            fieldErrors.detourKm
-                              ? "border-red-500 ring-2 ring-red-500/20"
-                              : "border-stone-300 focus:border-[#C6923B] focus:ring-1 focus:ring-[#C6923B]"
-                          }`}
-                        />
-                        <span className="absolute right-2 top-1.5 text-[10px] text-stone-400 pointer-events-none">km</span>
-                      </div>
-                    </div>
-                    {fieldErrors.detourKm && (
-                      <p className="text-xs text-red-600 mt-1 flex items-center gap-1 font-medium">
-                        <span>⚠️</span>
-                        <span>{fieldErrors.detourKm}</span>
-                      </p>
-                    )}
-                    <div className="flex justify-between text-[10px] text-stone-400 px-0.5">
-                      <span>1 km (tight corridor)</span>
-                      <span>15 km (default)</span>
-                      <span>50 km (broad search)</span>
-                    </div>
-                  </div>
+                  <OffPathDistanceField
+                    tripType="road_trip"
+                    value={detourKm}
+                    onChange={onOffPathChange}
+                    error={fieldErrors.detourKm}
+                  />
 
                   {/* Daily Driving Distance (Miles, Road Trip only) */}
                   <div className="p-3.5 rounded-xl border border-stone-200 bg-stone-50/50 space-y-2.5">
@@ -1390,10 +1360,15 @@ function CreateTripForm() {
                       }`}
                     />
                   </div>
-                  {fieldErrors.budget && (
+                  {fieldErrors.budget ? (
                     <p className="text-xs text-red-600 mt-1.5 flex items-center gap-1 font-medium">
                       <span>⚠️</span>
                       <span>{fieldErrors.budget}</span>
+                    </p>
+                  ) : (
+                    <p className="text-[11px] text-stone-500 mt-1.5 leading-snug">
+                      For one traveler: {tripType === "road_trip" ? "fuel" : "your flight"}, food and activities. We
+                      plan around it, picking cheaper places when needed. Hotels aren&apos;t included yet.
                     </p>
                   )}
                 </div>
@@ -1638,6 +1613,15 @@ function CreateTripForm() {
                       </div>
 
                       <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
+                        <span className="text-stone-400 font-medium">Off-Path Distance</span>
+                        <span className="text-stone-900">
+                          {(clampOffPathKm("destination", detourKm) ?? 0) > 0
+                            ? `Up to ${clampOffPathKm("destination", detourKm)} km outside ${primaryDestination?.name ?? "the destination"}`
+                            : "Destination only"}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
                         <span className="text-stone-400 font-medium">Preferred Airline</span>
                         <span className="text-stone-900">
                           {preferredAirline || "No Preference"}
@@ -1730,9 +1714,9 @@ function CreateTripForm() {
                       </div>
 
                       <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                        <span className="text-stone-400 font-medium">Detour Distance</span>
+                        <span className="text-stone-400 font-medium">Off-Path Distance</span>
                         <span className="text-stone-900">
-                          {detourKm ? `${detourKm} km` : "15 km (default)"}
+                          {`${clampOffPathKm("road_trip", detourKm) ?? OFF_PATH_LIMITS.road_trip.default} km off the route`}
                         </span>
                       </div>
 

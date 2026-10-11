@@ -177,6 +177,15 @@ def set_must_visit(
     return get_trip(db, trip_id)
 
 
+def set_budget(db: FirestoreClient, trip_id: str, budget: float) -> Optional[TripOut]:
+    """Change the trip's budget (preferences.budget). None if the trip doesn't exist."""
+    db.collection(TRIPS).document(trip_id).update({
+        "preferences.budget": budget,
+        "updatedAt": datetime.now(timezone.utc),
+    })
+    return get_trip(db, trip_id)
+
+
 def delete_trip(db: FirestoreClient, trip_id: str) -> None:
     trip_ref = db.collection(TRIPS).document(trip_id)
     members_ref = trip_ref.collection(MEMBERS)

@@ -2,9 +2,9 @@
 
 A must-visit is a sight, restaurant, park... the traveler wants included no matter what. It has to be
 on the trip, with room that scales with the trip's size:
-- destination trip: inside the destination's bounds widened by a buffer proportional to its size
-  (must_visit.destination_buffer), so a small town gets a couple of km and a big metro area much more,
-  but nothing from Paris joins a Barcelona trip;
+- destination trip: inside the destination's area (its bounds plus the surroundings the traveler will go to,
+  preferences.detourKm) widened by a buffer proportional to its size (must_visit.destination_buffer), so a
+  small town gets a couple of km and a big metro area much more, but nothing from Paris joins a Barcelona trip;
 - road trip: inside the start, the end or a stopping spot, or within an allowance of the route that's
   proportional to the drive's length (must_visit.road_trip_off_route, never less than
   preferences.detourKm), so the Santa Monica Pier never joins a Dallas -> Durango drive.
@@ -28,7 +28,13 @@ from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import Candidate, LatLng, Place, ResolvedStop
 from recommendation_system.places import PlacesClient
 from recommendation_system.schemas import MustVisitInput, StopInput, TripType
-from recommendation_system.search.common import CandidateCollector, mark_area, resolve_stop, road_trip_roles
+from recommendation_system.search.common import (
+    CandidateCollector,
+    mark_area,
+    off_path_km,
+    resolve_stop,
+    road_trip_roles,
+)
 from recommendation_system.search.route_frame import RouteFrame
 
 LocateFn = Callable[[Place], Optional[Candidate]]
@@ -152,7 +158,7 @@ def route_km(frame: RouteFrame) -> float:
 def allowance_km(drive_km: float, detour_km: Optional[float], config: RecommenderConfig) -> float:
     """How far off a road trip's route a must-visit may be: a share of the drive's length, and never less
     than how far off it suggestions may be."""
-    return max(detour_km or config.road_trip.detour_km, config.must_visit.road_trip_off_route.of(drive_km))
+    return max(off_path_km("road_trip", detour_km, config), config.must_visit.road_trip_off_route.of(drive_km))
 
 
 def trip_area_from(
@@ -186,8 +192,10 @@ async def build_trip_area(
         return cached[1]
 
     resolved = list(await asyncio.gather(*(resolve_stop(client, s, i, config) for i, s in enumerate(stops))))
+    # A destination's area includes the surroundings the traveler will go to, as in destination search.
+    surroundings = off_path_km(trip_type, detour_km, config) if trip_type == "destination" else 0.0
     for stop in resolved:
-        mark_area(stop, config)
+        mark_area(stop, config, surroundings)
     frame = None
     if trip_type == "road_trip":
         order, _, _ = road_trip_roles(len(resolved), round_trip)

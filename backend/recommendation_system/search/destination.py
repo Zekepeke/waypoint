@@ -1,4 +1,5 @@
-"""Destination trip: the whole city covered by a bubble grid, plus landmark searches for its headline sights."""
+"""Destination trip: the whole city (plus as far around it as the traveler will go, preferences.detourKm) covered
+by a bubble grid, plus landmark searches for its headline sights."""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from recommendation_system.search.common import (
     cover_stop,
     effective_styles,
     landmark_areas,
+    off_path_km,
     resolve_stop,
     run_searches,
     stop_locator,
@@ -29,8 +31,10 @@ async def destination_pool(request: GenerateRequest, client: PlacesClient, confi
     warnings: list[str] = []
     stop, must_visit = await asyncio.gather(resolve_stop(client, request.stops[0], 0, config),
                                             load_must_visits(request.must_visit, client, config, warnings))
-    bubbles, areas = cover_stop(stop, 0, effective_styles(request, config), config)
-    area = trip_area_from("destination", [stop], False, None, None, config)
+    # The traveler's off-path distance widens the area past the destination's own bounds (day trips nearby).
+    surroundings = off_path_km("destination", request.preferences.detour_km, config)
+    bubbles, areas = cover_stop(stop, 0, effective_styles(request, config), config, buffer_km=surroundings)
+    area = trip_area_from("destination", [stop], False, None, request.preferences.detour_km, config)
     check_on_trip(must_visit, area, config)  # before the searches, so a place outside the trip fails fast
     # Landmark searches first: they find the sights (and famous restaurants) a city is known for.
     results = await run_searches(client, landmark_areas(stop, config) + areas, config.search.deadline_s,

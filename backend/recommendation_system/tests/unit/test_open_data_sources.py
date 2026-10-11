@@ -24,6 +24,7 @@ Handler = Callable[[httpx.Request], httpx.Response]
 def _fresh_autocomplete_cache() -> None:
     opendata._autocomplete_cache.clear()
     opendata._search_cache.clear()
+    opendata._area_cache.clear()
 
 
 def _client(config, handler: Handler, geoapify: str = "geo-key", mapbox: str = "") -> OpenDataPlacesClient:

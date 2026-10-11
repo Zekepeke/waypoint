@@ -20,6 +20,8 @@ export interface MustVisitPickerProps {
   /** Shown instead of the search box while `context` is null. */
   missingContextText?: string;
   id?: string;
+  /** Search for this as soon as the picker opens (e.g. a place the suggestions didn't have). */
+  initialQuery?: string;
 }
 
 function toMustVisit(option: MustVisitOption): MustVisitPlace {
@@ -52,8 +54,9 @@ export function MustVisitPicker({
   disabled = false,
   missingContextText = "Pick your destination or route first, then add the places you already know you want to visit.",
   id,
+  initialQuery,
 }: MustVisitPickerProps) {
-  const [query, setQuery] = useState<string>("");
+  const [query, setQuery] = useState<string>(initialQuery ?? "");
   const [result, setResult] = useState<MustVisitSearchResult | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isOpen, setIsOpen] = useState<boolean>(false);
@@ -73,6 +76,15 @@ export function MustVisitPicker({
     }
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, []);
+
+  // Run the handed-over search once, on open. Remount the picker (a new `key`) to search for something else.
+  const searchedInitial = useRef(false);
+  useEffect(() => {
+    if (searchedInitial.current || !initialQuery?.trim()) return;
+    searchedInitial.current = true;
+    void handleSearch();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, for the query it was opened with
   }, []);
 
   function closeResults() {

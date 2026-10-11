@@ -62,6 +62,15 @@ class Activity(CamelModel):
     rating: Optional[float] = None
     user_rating_count: int = 0
     must_visit: bool = False  # on the traveler's must-visit list: always kept in the plan
+    # What it costs one traveler (an estimate, budget/pricing.py) and why: "Free entry (OpenStreetMap)",
+    # "Typical museum ticket in Spain". None on plans made before costs were estimated.
+    estimated_cost_usd: Optional[float] = None
+    cost_note: Optional[str] = None
+    # A photo found for the card after planning, stored with the trip (POST /locations/place-photos), and whether
+    # one was looked for at all (none found: the card shows a map without asking again).
+    image_credit: Optional[str] = None
+    image_credit_url: Optional[str] = None
+    photo_checked: bool = False
     # What the place is and how to reach it, so the traveler needn't look it up elsewhere.
     types: list[str] = Field(default_factory=list)
     primary_type: Optional[str] = None
@@ -114,6 +123,7 @@ class StopOut(CamelModel):
     days: int = 0
     attractiveness: float = 0.0
     image_url: Optional[str] = None
+    country_code: Optional[str] = None  # sets local prices (budget.price_index)
 
 
 class LegOut(CamelModel):

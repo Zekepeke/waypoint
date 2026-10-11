@@ -405,3 +405,40 @@ def test_weather_schema_serialization_round_trip():
     assert restored.transit_weather.waypoints[0].name == "Midpoint"
     assert restored.activities[0].weather is not None
     assert restored.activities[0].weather.temperature == 74.5
+
+
+@pytest.mark.anyio
+async def test_enrich_days_asks_for_every_spot_in_one_request_per_kind():
+    """A plan's visits are at dozens of spots: their forecasts come back from one batched request each for daily
+    and hourly weather (Open-Meteo answers a comma-separated list of places with a list of forecasts)."""
+    today = date(2026, 6, 12)
+    spots = [(41.88 + 0.03 * i, -87.62 - 0.03 * i) for i in range(6)]
+    requests: list[httpx.Request] = []
+
+    def forecast(kind: str, n: int) -> dict[str, Any]:
+        if kind == "daily":
+            return {"daily": {"time": ["2026-06-12"], "temperature_2m_max": [80.0 + n], "temperature_2m_min": [60.0],
+                              "precipitation_probability_max": [5], "weather_code": [0],
+                              "sunrise": ["2026-06-12T05:18"], "sunset": ["2026-06-12T20:30"]}}
+        return {"hourly": {"time": ["2026-06-12T10:00"], "temperature_2m": [70.0 + n],
+                           "precipitation_probability": [0], "weather_code": [0]}}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        n = len(request.url.params["latitude"].split(","))
+        kind = "daily" if "daily" in request.url.params else "hourly"
+        body = [forecast(kind, i) for i in range(n)]
+        return httpx.Response(200, json=body if n > 1 else body[0])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        acts = [Activity(name=f"Spot {i}", category="museum", start_time="10:00", end_time="11:00",
+                         location=LatLngOut(lat=lat, lng=lng)) for i, (lat, lng) in enumerate(spots)]
+        day = Day(date=today, day_index=0, kind="explore", stop_index=0, stop_name="Chicago", activities=acts)
+        stops = [StopOut(index=0, query="Chicago", name="Chicago", location=LatLngOut(lat=41.88, lng=-87.62),
+                         radius_km=15.0)]
+        await WeatherService(client=client).enrich_days(days=[day], stops=stops, today=today)
+
+    assert len(requests) == 2  # one daily, one hourly, for all six spots
+    assert day.weather is not None and day.weather.max_temperature == 80.0
+    # Each spot gets its own place's forecast, in the order asked for.
+    assert [a.weather.temperature for a in acts if a.weather] == [70.0 + i for i in range(6)]

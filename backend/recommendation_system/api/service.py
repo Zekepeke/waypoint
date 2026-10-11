@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
@@ -13,6 +14,7 @@ from app.errors import RecommendationsNotGenerated
 from app.services.weather import WeatherService
 from app.services.wikipedia import WikipediaService
 from recommendation_system import engine
+from recommendation_system.budget import summarize
 from recommendation_system.config import RecommenderConfig, get_recommender_settings
 from recommendation_system.domain import Bubble, LatLng, ResolvedStop, RouteLeg, SearchPool
 from recommendation_system.engine import GenerationResult
@@ -21,6 +23,7 @@ from recommendation_system.places.details import WikiDetailsClient, fill_plan_de
 from recommendation_system.places.http import shared_http
 from recommendation_system.schemas import (
     Activity,
+    BudgetSummary,
     Counts,
     Day,
     GenerateRequest,
@@ -32,11 +35,16 @@ from recommendation_system.schemas import (
     StopOut,
     TripPlanResponse,
 )
+from recommendation_system.scheduling.edits import apply_plan_edits
 from recommendation_system.schemas.conversion import candidate_from_recommendation
+from recommendation_system.schemas.plan_edit import PlanEditRequest
 from recommendation_system.search import search_fingerprint
 from recommendation_system.storage import repository as repo
 
 logger = logging.getLogger(__name__)
+
+# Longest the weather may hold up a generation (seconds). Generation's target is 5-10 s end to end.
+WEATHER_BUDGET_S = 2.5
 
 
 def _stored_pool(db: FirestoreClient, trip_id: str, fingerprint: str) -> Optional[SearchPool]:
@@ -46,7 +54,7 @@ def _stored_pool(db: FirestoreClient, trip_id: str, fingerprint: str) -> Optiona
     stops = [
         ResolvedStop(index=s["index"], query=s["query"], name=s["name"], place_id=s.get("placeId"),
                      location=LatLng(s["location"]["lat"], s["location"]["lng"]), radius_km=s["radiusKm"],
-                     bubble_count=s.get("bubbles", 0))
+                     bubble_count=s.get("bubbles", 0), country_code=s.get("countryCode"))
         for s in latest.get("stops", [])
     ]
     legs = [RouteLeg(distance_km=l["distanceKm"], duration_min=l["durationMin"]) for l in latest.get("routeLegs", [])]
@@ -70,6 +78,9 @@ def _metadata(result: GenerationResult, fingerprint: str, config: RecommenderCon
                      "radiusKm": b.radius_km} for b in result.pool.bubbles],
         "counts": result.counts.model_dump(by_alias=True),
         "warnings": result.warnings,
+        # What the plan cost when generated; get_plan adds the plan up again from these after the traveler's edits.
+        "budget": result.budget.model_dump(by_alias=True, mode="json") if result.budget else None,
+        "transitPerDayUsd": result.transit_per_day,
     }
 
 
@@ -226,25 +237,28 @@ async def generate_for_trip(
         logger.warning("Place search failed, falling back to baseline: %r", exc)
         result = _build_fallback_result(request, config, now)
 
-    if weather_service is not None and weather_service.is_configured():
+    # Weather, photos and place details touch different fields and different services: fetched side by side.
+    async def weather() -> None:
+        if weather_service is None or not weather_service.is_configured():
+            return
         try:
-            await weather_service.enrich_days(
-                days=result.days,
-                stops=result.stops,
-                is_road_trip=(request.trip_type == "road_trip"),
-                today=now.date(),
-            )
+            # Capped: the plan page fills in any weather missing when it loads (get_plan_for_trip).
+            await asyncio.wait_for(weather_service.enrich_days(
+                days=result.days, stops=result.stops, is_road_trip=(request.trip_type == "road_trip"),
+                today=now.date()), WEATHER_BUDGET_S)
         except Exception as w_exc:
-            logger.warning("Weather enrichment failed: %s", w_exc)
+            logger.warning("Weather enrichment failed or ran long: %r", w_exc)
 
-    if wikipedia_service is not None and getattr(wikipedia_service, "enabled", False):
+    async def photos() -> None:
+        if wikipedia_service is None or not getattr(wikipedia_service, "enabled", False):
+            return
         try:
             await wikipedia_service.enrich_days(days=result.days, stops=result.stops)
             await wikipedia_service.enrich_recommendations(result.recommendations)
         except Exception as wiki_exc:
             logger.warning("Wikipedia photo enrichment failed: %s", wiki_exc)
 
-    await _fill_details(result.days, result.recommendations)
+    await asyncio.gather(weather(), photos(), _fill_details(result.days, result.recommendations))
 
     await run_in_threadpool(
         repo.save_generation, db, trip_id,
@@ -255,7 +269,7 @@ async def generate_for_trip(
         trip_id=trip_id, generated_at=now, config_version=config.version, reused_search_pool=reused,
         places_requests=result.places_requests, stops=result.stops, legs=result.legs, days=result.days,
         counts=result.counts, suggestions=result.suggestions(config.selection.suggestions_in_response),
-        warnings=result.warnings,
+        warnings=result.warnings, budget=result.budget,
     )
 
 
@@ -278,6 +292,26 @@ def list_recommendations(
     if status:
         recs = [r for r in recs if r.status == status]
     return RecommendationList(trip_id=trip_id, generated_at=latest["generatedAt"], items=recs[:limit])
+
+
+def current_budget(latest: Optional[dict[str, Any]], days: list[Day]) -> Optional[BudgetSummary]:
+    """The plan's cost as it stands now: the visits' own estimates (edits included) plus getting there, against
+    the budget it was generated for. None for plans generated before costs were estimated."""
+    stored = (latest or {}).get("budget")
+    if not stored or any(a.estimated_cost_usd is None for d in days for a in d.activities if a.place_id or a.is_meal):
+        return None
+    generated = BudgetSummary.model_validate(stored)
+    return summarize(days, generated.transport, generated.budget_usd, float(latest.get("transitPerDayUsd") or 0.0),
+                     cheapest_plan_usd=generated.cheapest_plan_usd, fitted=generated.fitted)
+
+
+def save_plan_edits(db: FirestoreClient, trip_id: str, edit: PlanEditRequest, config: RecommenderConfig) -> list[Day]:
+    """Apply the traveler's edits (scheduling/edits.py) to the stored plan and save them."""
+    if repo.load_latest(db, trip_id) is None:
+        raise RecommendationsNotGenerated()
+    days, changed = apply_plan_edits(repo.load_days(db, trip_id), repo.load_recommendations(db, trip_id), edit, config)
+    repo.save_plan_edits(db, trip_id, days, changed)
+    return days
 
 
 async def get_plan_for_trip(
@@ -349,4 +383,6 @@ async def get_plan_for_trip(
         legs=legs,
         stops=stops,
         suggestions=suggestions,
+        warnings=list(latest.get("warnings") or []),
+        budget=current_budget(latest, days),
     )
