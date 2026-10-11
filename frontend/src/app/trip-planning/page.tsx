@@ -20,7 +20,7 @@ import { adaptPlanToTripLocations } from "@/lib/tripAdapter";
 import { DayWeatherTile, ActivityWeatherTile } from "@/components/WeatherTile";
 import UserMenu from "@/components/auth/UserMenu";
 
-export type GooglePlacesGeometry = {
+export type PlaceGeometry = {
   location: {
     lat: number;
     lng: number;
@@ -36,7 +36,7 @@ export type SwapSuggestion = {
   formatted_address?: string | null;
   latitude?: number | null;
   longitude?: number | null;
-  geometry?: GooglePlacesGeometry | null;
+  geometry?: PlaceGeometry | null;
   imageUrl?: string | null;
   description?: string | null;
   travelTime?: string | null;
@@ -60,7 +60,7 @@ export type TripLocation = {
   formatted_address?: string | null;
   latitude?: number | null;
   longitude?: number | null;
-  geometry?: GooglePlacesGeometry | null;
+  geometry?: PlaceGeometry | null;
   imageUrl?: string | null;
   description?: string | null;
   nights?: number | null;
@@ -540,7 +540,7 @@ function TripPlanningContent({
           setAdditionalStops(adapted.additionalStops);
         }
 
-        // Only fetch driving route from backend Google Routes API for road trips with multiple stops
+        // Only fetch driving route from the backend router for road trips with multiple stops
         if (trip?.tripType !== "destination" && adapted.locations.length >= 2) {
           try {
             const route = await getTripRoute(tripId!, token);
@@ -629,7 +629,7 @@ function TripPlanningContent({
       const newStop: TripLocation = {
         id: `stop-${Date.now()}`,
         name: `Stop ${newStopNumber}`,
-        description: "New stop added. Search Google Places to select an attraction or city.",
+        description: "New stop added. Search for a verified attraction or city to select it.",
         nights: 1,
         type: "Stopover",
         status: "Planning",

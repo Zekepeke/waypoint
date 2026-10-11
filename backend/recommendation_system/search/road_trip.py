@@ -4,14 +4,14 @@
   side of the road. Each gets one activity and one meal search, so roadside sights and places to eat
   are found the whole way, not just in the cities.
 - Stopping spots (the stops the traveler listed between start and end): a full bubble grid with landmark
-  and food searches, like a destination trip; they're the only places that get city-style planning.
-- Along the chosen route, every route_query_every_km: a "famous roadside attractions" and a "best local
-  restaurants" text search, so roadside icons and local food get the same "top sight" / "local pick"
-  credit city places get; and a hotel search every lodging_every_km, used to end driving days in towns.
-- Start: one landmark search (its meals come from the corridor circle there). End: its landmark and food
+  searches, like a destination trip; they're the only places that get city-style planning.
+- Along the chosen route, every route_query_every_km: a landmark search (notable places from Wikipedia),
+  so roadside icons and famous diners get the same "top sight" / "local pick" credit city places get;
+  and a hotel search every lodging_every_km, used to end driving days in towns.
+- Start: one landmark search (its meals come from the corridor circle there). End: its landmark
   searches, for a little to do on arrival. The traveler usually knows these places.
 - Route: the fastest, or with preferences.routeStyle = scenic, the leg alternatives with the most to see
-  (sampled with the attraction search) that are at most scenic_max_extra_time slower.
+  (sampled with landmark searches) that are at most scenic_max_extra_time slower.
 
 Each place found is tagged with where it sits: inside a stopping spot ("stop:<i>"), in the starting
 city ("start"), in the destination ("end"), or along the road ("route", with its km from the start).
@@ -33,11 +33,9 @@ from recommendation_system.places import PlacesClient
 from recommendation_system.schemas import GenerateRequest
 from recommendation_system.search.common import (
     CandidateCollector,
-    activity_types,
     cover_stop,
     detour_km,
     effective_styles,
-    food_areas,
     landmark_areas,
     mark_area,
     resolve_stop,
@@ -58,7 +56,7 @@ class RouteFrame:
 
     line: list[LatLng]
     cum: list[float]
-    road_per_line_km: float  # Routes' leg distances follow the roads; the polyline is a little shorter
+    road_per_line_km: float  # the router's leg distances follow the roads; the polyline is a little shorter
     leg_starts_km: list[float]  # road km where each leg begins
 
     @classmethod
@@ -87,13 +85,19 @@ class RouteFrame:
         return max(i for i, start in enumerate(self.leg_starts_km) if start <= road_km + 1e-9)
 
 
-def corridor_areas(frame: RouteFrame, half_width_km: float, acts: list[str], meals: list[str],
+def corridor_areas(frame: RouteFrame, half_width_km: float, meals: list[str],
                    skip: list[ResolvedStop], config: RecommenderConfig) -> list[SearchArea]:
     """Circles every 2 * half_width km along the route with radius half_width * sqrt(2): neighbors overlap
-    just enough to cover a continuous band half_width either side of the road. Circles centered inside a
-    stopping spot are skipped; its bubble grid already covers it."""
-    radius = min(half_width_km * math.sqrt(2), config.search.max_radius_km)
-    spacing = 2 * half_width_km
+    just enough to cover a continuous band half_width either side of the road. A long route would need too
+    many, so at most road_trip.max_corridor_circles, spaced further apart and wider: the band stays
+    continuous, but each circle's result cap now covers more road. Circles centered inside a stopping spot
+    are skipped; its bubble grid already covers it.
+
+    They only look for places to eat. A stop on a driving day must score road_trip.min_stop_score, which
+    only notable places reach, and those come from the landmark searches along the route; an activity
+    search here returned hundreds of places and never a usable stop, so it was dropped to save time."""
+    spacing = max(2 * half_width_km, frame.cum[-1] / max(1, config.road_trip.max_corridor_circles - 1))
+    radius = min(spacing / math.sqrt(2), config.search.max_radius_km)
     points = [(frame.line[0], 0.0)] + geo.sample_along(frame.line, spacing)
     if frame.cum[-1] - points[-1][1] > spacing / 2:
         points.append((frame.line[-1], frame.cum[-1]))
@@ -102,7 +106,6 @@ def corridor_areas(frame: RouteFrame, half_width_km: float, acts: list[str], mea
         if any(s.area_bounds and geo.within(s.area_bounds, point) for s in skip):
             continue
         label = f"route km {km * frame.road_per_line_km:.0f}"
-        areas.append(SearchArea(point, radius, acts, "route", f"{label} activities"))
         areas.append(SearchArea(point, radius, meals, "route", f"{label} meals"))
     return areas
 
@@ -112,56 +115,52 @@ def _spaced_points(frame: RouteFrame, every_km: float) -> list[tuple[LatLng, flo
     return geo.sample_along(frame.line, every_km / 2)[::2] or [(frame.line[len(frame.line) // 2], frame.cum[-1] / 2)]
 
 
-def route_text_areas(frame: RouteFrame, config: RecommenderConfig, attractions: bool = True,
-                     every_km: Optional[float] = None) -> list[SearchArea]:
-    """Text searches spaced along the route: famous roadside attractions (flagged as top sights) and best
-    local restaurants (flagged as local picks)."""
+def route_landmark_areas(frame: RouteFrame, config: RecommenderConfig,
+                         every_km: Optional[float] = None) -> list[SearchArea]:
+    """Landmark searches spaced along the route: famous roadside sights (flagged as top sights) and famous
+    restaurants (local picks)."""
     rt = config.road_trip
-    radius = min(rt.route_query_radius_km, config.search.max_radius_km)
-    areas: list[SearchArea] = []
-    for point, km in _spaced_points(frame, every_km or rt.route_query_every_km):
-        label = f"route km {km * frame.road_per_line_km:.0f}"
-        if attractions:
-            areas.append(SearchArea(point, radius, [], "route", f"{label} attractions",
-                                    text_query=rt.route_attraction_query))
-        areas.append(SearchArea(point, radius, [], "route", f"{label} food", text_query=rt.route_food_query,
-                                food=True))
-    return areas
+    radius = config.search.landmark_radius_km
+    every = max(every_km or rt.route_query_every_km, frame.cum[-1] / max(1, rt.max_route_landmark_searches))
+    return [SearchArea(point, radius, [], "route", f"route km {km * frame.road_per_line_km:.0f} landmarks",
+                       landmarks=True)
+            for point, km in _spaced_points(frame, every)]
 
 
 def lodging_areas(frame: RouteFrame, config: RecommenderConfig) -> list[SearchArea]:
     """Hotel searches along the route, so driving days can end in towns with somewhere to stay."""
     rt = config.road_trip
-    radius = min(rt.lodging_every_km / 2 + 10, config.search.max_radius_km)
+    every = max(rt.lodging_every_km, frame.cum[-1] / max(1, rt.max_lodging_searches))
+    radius = every / 2 + 10  # wide enough that neighboring searches meet, however far apart the budget puts them
     return [SearchArea(point, radius, rt.lodging_types, "route", f"route km {km * frame.road_per_line_km:.0f} lodging")
-            for point, km in _spaced_points(frame, rt.lodging_every_km)]
+            for point, km in _spaced_points(frame, every)]
 
 
 def _appeal(place: Place) -> float:
-    """How much a sight adds to a drive: rating above 3.5, weighted by how many people rated it."""
-    return max(0.0, (place.rating or 0.0) - 3.5) * math.log1p(place.user_rating_count)
+    """How much a sight adds to a drive: how famous it is (its Wikipedia article's size, log scale)."""
+    return math.log1p(place.notability)
 
 
 async def _scenic_leg(
     client: PlacesClient, origin: LatLng, destination: LatLng, half_width: float, config: RecommenderConfig,
 ) -> tuple[Route, list[tuple[SearchArea, list[Place]]]]:
-    """The leg route with the most to see along it, among Google's alternatives and an avoid-highways route,
+    """The leg route with the most to see along it, among the router's alternatives and an avoid-highways route,
     if at most scenic_max_extra_time slower than the fastest. Returns it with its sampled attractions."""
     rt = config.road_trip
     options = await client.compute_leg_routes(origin, destination, alternatives=True)
     try:
         options += await client.compute_leg_routes(origin, destination, avoid_highways=True)
     except PlacesUnavailable:
-        logger.warning("Avoid-highways route unavailable; comparing Google's alternatives only")
+        logger.warning("Avoid-highways route unavailable; comparing the router's alternatives only")
     if not options:
         raise PlacesUnavailable()
     fastest = min(r.legs[0].duration_min for r in options)
     allowed = [r for r in options if r.legs[0].duration_min <= fastest * (1 + rt.scenic_max_extra_time)]
     frames = [RouteFrame.build(r, rt.route_resolution_km) for r in allowed]
-    probes = [[a for a in route_text_areas(f, config, every_km=rt.scenic_probe_every_km) if not a.food]
-              for f in frames]
+    probes = [route_landmark_areas(f, config, every_km=rt.scenic_probe_every_km) for f in frames]
     try:
-        results = await run_searches(client, [a for areas in probes for a in areas])
+        results = await run_searches(client, [a for areas in probes for a in areas], config.search.deadline_s,
+                                     config.search.landmark_grace_s)
     except PlacesUnavailable:
         return min(allowed, key=lambda r: r.legs[0].duration_min), []
     by_area = {id(area): places for area, places in results}
@@ -181,7 +180,7 @@ async def _scenic_leg(
 async def choose_route(
     request: GenerateRequest, client: PlacesClient, points: list[LatLng], half_width: float, config: RecommenderConfig,
 ) -> tuple[Route, list[tuple[SearchArea, list[Place]]]]:
-    """The fastest route, or the scenic one leg by leg (with the attraction searches it already ran)."""
+    """The fastest route, or the scenic one leg by leg (with the landmark searches it already ran)."""
     if request.preferences.route_style != "scenic":
         return await client.compute_route(points), []
     legs = await asyncio.gather(*(_scenic_leg(client, a, b, half_width, config) for a, b in zip(points, points[1:])))
@@ -221,16 +220,15 @@ async def road_trip_pool(request: GenerateRequest, client: PlacesClient, config:
     for i in spots:
         stop_bubbles, stop_areas = cover_stop(stops[i], len(bubbles), styles, config)
         bubbles += stop_bubbles
-        areas += landmark_areas(stops[i], config) + food_areas(stops[i], config) + stop_areas
+        areas += landmark_areas(stops[i], config) + stop_areas
     mark_area(stops[0], config)
-    areas += landmark_areas(stops[0], config)[:1]  # one thing to do before leaving; meals come from the corridor
+    areas += landmark_areas(stops[0], config, center_only=True)  # one thing to do before leaving; meals come from the corridor
     if destination is not None:
         mark_area(stops[destination], config)
-        areas += landmark_areas(stops[destination], config) + food_areas(stops[destination], config)
-    areas += corridor_areas(frame, half_width, activity_types(styles, config), config.meal_types(),
-                            [stops[i] for i in spots], config)
-    areas += route_text_areas(frame, config, attractions=not sampled) + lodging_areas(frame, config)
-    results = sampled + await run_searches(client, areas)
+        areas += landmark_areas(stops[destination], config)
+    areas += corridor_areas(frame, half_width, config.meal_types(), [stops[i] for i in spots], config)
+    areas += (route_landmark_areas(frame, config) if not sampled else []) + lodging_areas(frame, config)
+    results = sampled + await run_searches(client, areas, config.search.deadline_s, config.search.landmark_grace_s)
 
     total_km = sum(leg.distance_km for leg in route.legs)
     spot_locators = [stop_locator(stops[i], [b for b in bubbles if b.stop_index == i], config) for i in spots]
@@ -250,7 +248,7 @@ async def road_trip_pool(request: GenerateRequest, client: PlacesClient, config:
                          leg_index=frame.leg_of(along), along_route_km=round(along, 2), detour_km=round(off, 3),
                          area_radius_km=half_width)
 
-    collector = CandidateCollector(locate)
+    collector = CandidateCollector(locate, config, stops[0].country_code)
     collector.add_all(results)
     return SearchPool(stops=stops, legs=route.legs, candidates=collector.candidates, bubbles=bubbles,
                       places_requests=client.request_count)

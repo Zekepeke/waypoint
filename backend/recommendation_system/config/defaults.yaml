@@ -3,54 +3,54 @@
 # file with the same shape to override without touching this one.
 # Bump `version` when you change behavior: it is stored with every generation.
 
-version: "2026-10-02.1"
+version: "2026-10-10.1"  # open data: OSM (Geoapify) + Wikipedia, 5 s budget, no Google
 
+# Open data has no star ratings or review counts, so fame comes from Wikipedia instead: `notability` is
+# how many Wikipedia language editions cover a place (Wikidata sitelinks; Sagrada Familia ~110, a
+# neighborhood church 0), and `completeness` is how well documented it is in OpenStreetMap (hours,
+# website, Wikidata link, photo), a decent sign of an established, visitable place. `quality` (ratings)
+# is kept at weight 0 so a ratings source can be switched on here without code changes.
 scoring:
-  threshold: 2.5               # 0-5; places below this are never scheduled
+  threshold: 1.8               # 0-5; places below this are never scheduled
   weights:                     # normalized at load time, so they only need to be relative
     style: 0.3
-    quality: 0.2
-    popularity: 0.2
-    prominence: 0.25           # is it one of the place's famous sights? (see `prominence` below)
+    notability: 0.3
+    prominence: 0.2            # is it one of the place's famous sights? (see `prominence` below)
+    completeness: 0.1
     proximity: 0.05            # tiny on purpose: the whole city is in play, the center is just a tiebreaker
-  # Prominence by evidence: returned by a "top attractions in <city>" search, or tagged a tourist attraction.
+    quality: 0.0               # star ratings: no open source has them
+  # Prominence by evidence: found by the Wikipedia landmark search (and notable enough), or tagged a
+  # tourist attraction in OpenStreetMap.
   prominence:
     landmark_search: 1.0
     tourist_attraction_type: 0.5
   require_style_match: true    # activities matching none of the chosen styles are never scheduled (headline sights excepted)
-  prior_mean: 4.0              # Bayesian rating prior: pulls low-review places toward this
+  notability_cap: 80           # sitelinks at which notability maxes out (log scale)
+  prior_mean: 4.0              # Bayesian rating prior, for when ratings are available
   prior_votes: 50
-  popularity_cap_reviews: 20000
-  primary_type_affinity: 1.0   # place's primaryType is in a chosen style
+  primary_type_affinity: 1.0   # place's primary type is in a chosen style
   secondary_type_affinity: 0.7 # one of its other types is
   max_reasons: 3
-  strong_rating: 4.3           # thresholds for when a rating is worth a reason string
-  strong_rating_min_reviews: 100
+  strong_notability: 20        # Wikipedia editions at which fame is worth a reason string
 
-# Meal spots are scored on their own terms: the activity weights above give them a free style
-# point and no way to earn prominence, so famous tourist chains won on review count alone.
-# Here the best local food wins: well rated, serving the area's own cuisine, and recommended
-# by the "local food in <city>" searches (search.food_queries).
+# Meal spots are scored on their own terms, so the best local food wins over chains: serving the
+# country's own cuisine (local_cuisines below; from OSM's cuisine tag), famous enough for Wikipedia
+# (the Big Texan, Els Quatre Gats), well documented, and not a chain (OSM brand tag, or several
+# same-named places in the pool). A local pick is a spot serving local cuisine or notable in its own right.
 meal_scoring:
-  threshold: 1.5               # lower than activities: every day needs three meals somewhere
+  threshold: 1.0               # lower than activities: every day needs three meals somewhere
   weights:                     # normalized at load time
-    quality: 0.4
-    local_cuisine: 0.15        # serves the area's own cuisine (see local_cuisine_min_share)
-    local_pick: 0.2            # returned by a search.food_queries text search
-    popularity: 0.1
-    independent: 0.1           # not a chain with several branches in the pool
-    proximity: 0.05
-  # Restaurant ratings bunch up between 4 and 5, so stretch that band: a Bayesian rating at or
-  # below quality_floor scores 0, a perfect 5 scores 1.
-  quality_floor: 3.8
-  popularity_cap_reviews: 3000 # restaurants get far fewer reviews than sights
-  # A cuisine (a *_restaurant type not in generic_types) is local to a stop when at least this
-  # share of the stop's local picks serve it, up to max_local_cuisines of them.
-  local_cuisine_min_share: 0.2
-  max_local_cuisines: 3
+    local_cuisine: 0.3
+    notability: 0.15
+    completeness: 0.25
+    independent: 0.2
+    proximity: 0.1
+    quality: 0.0               # star ratings: no open source has them
+  quality_floor: 3.8           # for ratings, if a source is added: at or below this scores 0
+  notability_cap: 20           # few restaurants have Wikipedia articles; a handful of editions is a lot
   generic_types: [restaurant, fast_food_restaurant, breakfast_restaurant, brunch_restaurant,
                   vegan_restaurant, vegetarian_restaurant, fine_dining_restaurant, family_restaurant,
-                  buffet_restaurant, food_court]
+                  buffet_restaurant, food_court, regional_restaurant, international_restaurant]
   chain_min_branches: 2        # this many same-named places in the pool = a chain
 
 selection:
@@ -92,8 +92,8 @@ meals:
   dinner:    {earliest: "18:30", latest: "20:30", duration_min: 75, categories: [restaurant]}
   avoid_types: [fast_food_restaurant]  # never picked for a meal
 
-# Atomic place categories. `types` are Google Places (New) Table A types. A place gets the
-# first category containing its primaryType (exactly, then by `type_suffixes`, so
+# Atomic place categories. `types` are Waypoint's own place types (mapped from OSM categories and
+# Wikidata classes in `sources` below). A place gets the first category containing its primary type (exactly, then by `type_suffixes`, so
 # "italian_restaurant" is a restaurant), else the first non-meal category matching its other types.
 categories:
   landmark:        {label: Landmark,        duration_min: 60,  types: [tourist_attraction, historical_landmark]}
@@ -103,7 +103,7 @@ categories:
   art:             {label: Art,             duration_min: 90,  types: [art_gallery, cultural_center]}
   performing_arts: {label: Performing arts, duration_min: 120, types: [performing_arts_theater, concert_hall, opera_house]}
   park:            {label: Park,            duration_min: 75,  types: [park, botanical_garden, garden]}
-  nature:          {label: Nature,          duration_min: 150, types: [national_park, state_park, hiking_area]}
+  nature:          {label: Nature,          duration_min: 150, types: [national_park, state_park, hiking_area, natural_feature]}
   beach:           {label: Beach,           duration_min: 120, types: [beach, marina]}
   restaurant:      {label: Restaurant,      duration_min: 75,  types: [restaurant], type_suffixes: [_restaurant]}
   cafe:            {label: Cafe,            duration_min: 45,  types: [breakfast_restaurant, brunch_restaurant, cafe, bakery]}
@@ -114,7 +114,7 @@ categories:
   family:          {label: Family,          duration_min: 150, types: [zoo, aquarium]}
   spa:             {label: Spa,             duration_min: 120, types: [spa]}
   adventure:       {label: Adventure,       duration_min: 150, types: [adventure_sports_center, ski_resort]}
-  worship:         {label: Place of worship, duration_min: 60, types: [church, mosque, synagogue, hindu_temple]}
+  worship:         {label: Place of worship, duration_min: 60, types: [church, mosque, synagogue, hindu_temple, place_of_worship]}
   lodging:         {label: Lodging,         duration_min: 0,   types: [lodging, hotel, motel, inn, bed_and_breakfast]}
 default_category_duration_min: 60
 
@@ -140,8 +140,8 @@ styles:
 default_styles: [sightseeing, museums]
 
 # Destination trips and road-trip stops are covered edge to edge by non-overlapping
-# "bubbles" (a hex grid of circles over the place's area). Each bubble gets one Nearby
-# Search for activities and one for meals; bubbles near each other become one day.
+# "bubbles" (a hex grid of circles over the place's area). Each bubble gets one OSM category
+# search for activities and one for meals; bubbles near each other become one day.
 # There is no cap on the number of bubbles: their size is fixed per place, and a bigger
 # area simply gets more of them.
 search:
@@ -156,27 +156,47 @@ search:
   bubble_size_exponent: 0.5
   min_bubble_radius_km: 1.0    # a tiny town still gets bubbles big enough to be worth a search
   min_span_km: 4               # smallest area covered, even for a small town
-  default_span_km: 20          # area covered when Google gives no bounds (e.g. a stop given as lat/lng)
-  # Text searches that make sure a city's headline sights are in the pool even if
-  # they fall between bubbles. "{name}" is replaced with the stop's name.
-  landmark_queries:
-    - "top tourist attractions in {name}"
-    - "famous landmarks in {name}"
-  # Text searches for the food the place is known for. Results are "local picks" for meal
-  # scoring, and the cuisines they serve define the stop's local cuisine.
-  food_queries:
-    - "best local food in {name}"
-    - "traditional restaurants in {name}"
-  # When resolving what the user typed, prefer results of these types (a city, region or park)
-  # over businesses that share the name ("Barcelona" -> the city, not FC Barcelona's stadium).
-  area_types: [locality, postal_town, administrative_area_level_1, administrative_area_level_2,
-               administrative_area_level_3, colloquial_area, sublocality, neighborhood, country,
-               natural_feature, national_park, archipelago, island]
-  max_results_per_call: 20     # Places API hard limit
-  max_types_per_call: 50       # Nearby Search hard limit
-  max_radius_km: 50            # Nearby Search hard limit, so also the largest bubble
-  concurrency: 8
-  timeout_s: 8
+  default_span_km: 20          # area covered when the place has no bounds (e.g. a stop given as lat/lng)
+  max_span_km: 120             # largest area covered, around the place's own point (Tokyo's bounds include islands 1,000 km away)
+  # Landmark searches (Wikipedia articles near a point, classified with Wikidata) make sure a city's
+  # headline sights are in the pool even if a bubble's result cap cut them, and they rank them by fame.
+  # Wikipedia's geosearch reaches at most 10 km but returns at most 500 articles, and sorted by distance
+  # those 500 cover only ~1 km of a dense city (Rome, Manhattan). So each landmark search asks twice, once
+  # per sort: by distance (the dense core around the point) and by relevance (the famous articles anywhere
+  # in the 10 km). The first search is always at the place's own center, the rest on a grid of this radius.
+  landmark_radius_km: 10
+  landmark_sorts: [distance, relevance]
+  # Speed budget: generation must finish in ~5 s. A stop gets at most this many bubbles (they grow instead of
+  # multiplying) and landmark searches; every search runs at once, and whatever hasn't answered by
+  # deadline_s is dropped (the trip is planned from the rest).
+  max_bubbles_per_stop: 8
+  max_landmark_searches_per_stop: 3
+  deadline_s: 3.5
+  landmark_grace_s: 0.75       # landmark searches (the sights a trip is built around) may run this much longer
+  # When resolving what the user typed, only areas count (a city, region or park), never businesses
+  # that share the name ("Barcelona" -> the city, not FC Barcelona's stadium). These are Geoapify
+  # result types (autocomplete) and category prefixes (place details).
+  area_types: [city, county, state, country, suburb, district]
+  area_categories: [administrative, populated_place, national_park, natural.protected_area,
+                    leisure.park.nature_reserve, natural]
+  # Parks come back from autocomplete as "amenity" results, and only once "National Park" is typed,
+  # so a search that finds no park is retried with this appended. (Geoapify fallback only.)
+  park_suffix: " National Park"
+  # Autocomplete asks Geoapify and Photon (OpenStreetMap, ~0.2 s) at once: Geoapify's importance-ranked list
+  # if it answers within geoapify_autocomplete_wait_s, else Photon's. Photon results count as areas when their
+  # OSM tag (key=value, or a bare key for any value) is listed here.
+  photon_area_tags: [place=city, place=town, place=village, place=municipality, place=state, place=province,
+                     place=region, place=country, place=county, place=island, place=archipelago,
+                     place=suburb, place=borough, place=district, boundary=administrative,
+                     boundary=national_park, boundary=protected_area, leisure=nature_reserve, natural]
+  autocomplete_timeout_s: 1.5
+  geoapify_autocomplete_wait_s: 1.0
+  max_activity_results: 100    # per bubble; Geoapify charges 1 credit per 20 results
+  max_meal_results: 60
+  max_types_per_call: 60
+  max_radius_km: 50            # also the largest bubble
+  concurrency: 12
+  timeout_s: 4
 
 # A road trip is the drive: a corridor follows the whole route, and stops are spread along it.
 # Only the stopping spots the traveler lists between start and end get city-style planning; the
@@ -191,7 +211,7 @@ road_trip:
   # How often to stop on driving days (preferences.stopFrequency): at most one stop per this many
   # minutes of driving. A stretch with nothing scoring min_stop_score is driven straight through.
   stop_every_min: {few: 180, some: 120, many: 75}
-  min_stop_score: 3.9
+  min_stop_score: 3.0          # in practice: a Wikipedia-notable sight
   max_stop_min: 90             # a stop on a driving day is at most this long...
   max_highlight_stop_min: 150  # ...unless it's a top sight (found by a "famous attractions" search)
   detour_kmh: 60               # speed off the highway, to a stop and back
@@ -199,24 +219,27 @@ road_trip:
   origin_activity_options: 3   # its best this-many sights are tried in order, so a late opener doesn't cost it
   destination_activities: 2    # things to do on arrival when the destination gets no days of its own
   always_styles: [roadside]    # styles every road trip includes, whatever the traveler picked
-  # Text searches every route_query_every_km along the chosen route, so famous roadside stops and local
-  # food get the same "top sight" / "local pick" credit city places get.
-  route_query_every_km: 150
-  route_query_radius_km: 40
-  route_attraction_query: "famous roadside attractions and scenic stops"
-  route_food_query: "best local restaurants"
+  # Landmark searches every route_query_every_km along the chosen route (radius search.landmark_radius_km),
+  # so famous roadside stops and restaurants get the same "top sight" / "local pick" credit city places get.
+  # Landmark searches are cheap (one light Wikipedia call each, 12 at a time) and are where driving-day stops
+  # come from, so they stay dense; at most max_route_landmark_searches, spread out on very long drives. The
+  # corridor's meal circles are at most max_corridor_circles (spaced further apart than detour_km on long routes).
+  route_query_every_km: 40
+  max_route_landmark_searches: 40
+  max_corridor_circles: 16
+  max_lodging_searches: 8
   # Meals on driving days balance quality and timing: each spot is valued at its score minus this much
   # per hour away from the middle of the meal window, and may be up to meal_flex_min outside the window.
   meal_timing_penalty_per_hour: 0.6
   meal_flex_min: 30
   # Overnights: the drive is split into equal times, then each night moves to the best-served town
-  # (most and best hotels, found every lodging_every_km) within overnight_flex_min of driving.
+  # (most and best-documented hotels, found every lodging_every_km) within overnight_flex_min of driving.
   lodging_every_km: 100
   lodging_types: [lodging]
   overnight_flex_min: 60
   town_radius_km: 8            # places this close to an overnight count as in that town
   # preferences.routeStyle = scenic: each leg's alternatives (and an avoid-highways route) are sampled for
-  # sights every scenic_probe_every_km and the one with the most to see wins, if it's at most
+  # notable sights every scenic_probe_every_km and the one with the most to see wins, if it's at most
   # scenic_max_extra_time slower than the fastest.
   scenic_max_extra_time: 0.3
   scenic_probe_every_km: 150
@@ -231,3 +254,199 @@ travel:
 limits:
   max_trip_days: 30
   max_stops: 10
+
+# How open data maps onto Waypoint's place types. Editing these changes what is found, never code.
+sources:
+  # Waypoint type -> Geoapify (OpenStreetMap) categories searched for it. Read back, a place gets every
+  # type whose categories match one of its own (exactly or as a parent), and its primary type is the most
+  # specific match, so "catering.restaurant.tapas" is a restaurant and "leisure.park.garden" a garden.
+  geoapify_types:
+    tourist_attraction: [tourism.attraction, tourism.sights.city_gate, tourism.sights.tower, tourism.sights.lighthouse,
+                         tourism.sights.bridge, tourism.sights.windmill, heritage.unesco]
+    # Statues, murals, fountains: in no category, so never planned from OSM alone (thousands per city).
+    # Famous pieces still come through the landmark search when Wikidata calls them a monument or sight.
+    public_art: [tourism.attraction.artwork, tourism.attraction.fountain, tourism.attraction.clock]
+    historical_landmark: [tourism.sights.castle, tourism.sights.fort, tourism.sights.ruines,
+                          tourism.sights.archaeological_site, tourism.sights.monastery, tourism.sights.manor,
+                          tourism.sights.battlefield, tourism.sights.memorial.monument, tourism.sights.building]
+    observation_deck: [tourism.attraction.viewpoint]
+    museum: [entertainment.museum]
+    planetarium: [entertainment.planetarium]
+    art_gallery: [entertainment.culture.gallery]
+    cultural_center: [entertainment.culture.arts_centre]
+    performing_arts_theater: [entertainment.culture.theatre]
+    park: [leisure.park]
+    garden: [leisure.park.garden]
+    national_park: [national_park]
+    hiking_area: [leisure.park.nature_reserve, natural.protected_area]
+    natural_feature: [natural.mountain.cave_entrance, natural.water.geyser, natural.water.hot_spring,
+                      natural.mountain.volcano, natural.mountain.peak]
+    beach: [beach]
+    restaurant: [catering.restaurant]
+    fast_food_restaurant: [catering.fast_food]
+    cafe: [catering.cafe]
+    market: [commercial.marketplace]
+    bar: [catering.bar, catering.pub, catering.biergarten, catering.taproom]
+    night_club: [adult.nightclub]
+    shopping_mall: [commercial.shopping_mall]
+    gift_shop: [commercial.gift_and_souvenir]
+    book_store: [commercial.books]
+    amusement_park: [entertainment.theme_park]
+    water_park: [entertainment.water_park]
+    casino: [adult.casino]
+    zoo: [entertainment.zoo]
+    aquarium: [entertainment.aquarium]
+    spa: [leisure.spa]
+    adventure_sports_center: [entertainment.activity_park]
+    ski_resort: [ski]
+    church: [religion.place_of_worship.christianity]
+    mosque: [religion.place_of_worship.islam]
+    synagogue: [religion.place_of_worship.judaism]
+    hindu_temple: [religion.place_of_worship.hinduism]
+    place_of_worship: [religion.place_of_worship.buddhism, religion.place_of_worship.shinto,
+                       religion.place_of_worship.sikhism]
+    lodging: [accommodation.hotel, accommodation.motel, accommodation.guest_house, accommodation.hostel]
+  # OSM is full of minor features under these categories (plaques, street art, every hilltop). A place
+  # only matched through them is kept only if it has a Wikidata entry, i.e. someone found it notable.
+  geoapify_require_wikidata: [tourism.sights.memorial, natural.mountain.peak, ski]  # "ski" also holds every lift and piste
+  # Landmark-search results (Wikipedia articles) are typed from their short description ("Basilica under
+  # construction since 1882 in Barcelona, Spain"): only the part saying what it is, before where it is
+  # ("in", "above the city of"...), with whole-word, case-insensitive matches. Famous-only kinds are checked
+  # first, then exclusions, then the first rule with a match wins, so put specific rules ("national park")
+  # before general ones ("park"). Plain "building" counts as a sight (La Pedrera is a "Building in
+  # Barcelona"), since only articles clearing landmark_min_notability are kept. No description: dropped.
+  #
+  # Famous-only: kinds that are usually not worth a visit (a street, an office tower, a stadium) but whose most
+  # famous examples are headline sights (La Rambla, the Empire State Building, Alcatraz). Stadiums stay
+  # excluded: too many clear the bar (every NFL stadium has 25+ editions) to tell the Camp Nous apart. They are
+  # kept as tourist attractions when covered by at least landmark_famous_notability Wikipedia editions.
+  wikipedia_famous_only: [skyscraper, office, street, avenue, boulevard, thoroughfare, promenade, intersection,
+                          neighbourhood, neighborhood, quarter, historic district, island, cemetery, terminal]
+  landmark_famous_notability: 25
+  wikipedia_exclude: [football club, sports club, club, team, league, tournament, championship, olympics,
+                      event, festival, protest, bombing, attack, battle, election, demonstration,
+                      university, school, college, institute, academy, hospital, prison, laboratory,
+                      company, organization, organisation, agency, government, parliament, council, ministry,
+                      diplomatic, consulate, embassy, diocese, archdiocese, religious order,
+                      political party, association, foundation, publisher, newspaper,
+                      metro, railway, airport, port authority, highway, road,
+                      human settlement, municipality, city, town, village, ward, census-designated place, county,
+                      province, region, state of, u.s. state, country, borough, residential tower, stadium, arena, sports venue, racecourse,
+                      painting, fresco, mural, altarpiece, district, station, mountain range, baseball park,
+                      ballpark, autocephalous church]
+  # Places that no longer exist: their description says so ("Defunct restaurant", "destroyed in 1871"), starts
+  # with "Former" ("Former train station"; "Mosque and former church" is still a mosque), or ends in a closed
+  # date range ("Royal palace in Paris (1564-1883)"; "built 1163-1345" doesn't count). Ruins are kept.
+  wikipedia_gone: [defunct, demolished, destroyed, dissolved, burned down, no longer exists]
+  # Where a description stops saying what a place is and starts saying where it is.
+  # "Of the" too: "Male religious congregation of the Catholic Church" is a congregation, not a church.
+  wikipedia_location_words: [in, near, at, "on", by, located, above, below, within, outside, overlooking, along,
+                             under, since, from, of the]
+  # A famous artwork or chapel inside a more famous building (the Pietà in St. Peter's) is not its own stop:
+  # a landmark this close to a more notable one is folded into it ("Includes the Pietà").
+  landmark_merge_m: 60
+  # Extra types for descriptions with these phrases, so a place matches every style it suits: an art museum is
+  # a museum (museums) and an art gallery (art).
+  wikipedia_extra_types: {art museum: [art_gallery], museum of art: [art_gallery], museum of fine arts: [art_gallery]}
+  wikipedia_types:
+    - {type: national_park, keywords: [national park, national monument, national preserve]}
+    - {type: state_park, keywords: [state park, provincial park]}
+    - {type: botanical_garden, keywords: [botanical garden, botanic garden, arboretum]}
+    - {type: zoo, keywords: [zoo]}
+    - {type: aquarium, keywords: [aquarium]}
+    - {type: amusement_park, keywords: [amusement park, theme park]}
+    - {type: water_park, keywords: [water park]}
+    - {type: museum, keywords: [museum]}
+    - {type: art_gallery, keywords: [art gallery, gallery]}
+    - {type: opera_house, keywords: [opera house]}
+    - {type: concert_hall, keywords: [concert hall, auditorium]}
+    - {type: performing_arts_theater, keywords: [theatre, theater, playhouse]}
+    - {type: mosque, keywords: [mosque]}
+    - {type: synagogue, keywords: [synagogue]}
+    - {type: hindu_temple, keywords: [hindu temple]}
+    - {type: church, keywords: [basilica, cathedral, church, chapel, abbey, monastery, convent]}
+    - {type: place_of_worship, keywords: [temple, shrine, pagoda, gurdwara]}
+    - {type: natural_feature, keywords: [natural arch]}
+    - {type: historical_landmark, keywords: [castle, palace, fortress, fort, citadel, ruins, ruin, archaeological,
+                                             monument, memorial, city gate, arch, historic site, mansion, amphitheater, amphitheatre,
+                                             forum, acropolis,
+                                             spanish mission, mission church, historic house, ghost town]}
+    - {type: observation_deck, keywords: [viewpoint, observation deck, observation tower, lookout, overlook,
+                                          scenic view]}
+    - {type: market, keywords: [market, marketplace]}
+    - {type: beach, keywords: [beach]}
+    - {type: natural_feature, keywords: [waterfall, falls, canyon, gorge, cave, caverns, mountain, peak, summit,
+                                         rock formation, monolith, granite dome, dome, glacier, volcano, hot spring,
+                                         geyser, lake, cliff, mesa, butte]}
+    - {type: hiking_area, keywords: [nature reserve, wilderness area, protected area, trail]}
+    - {type: garden, keywords: [garden, gardens]}
+    - {type: park, keywords: [park]}
+    - {type: plaza, keywords: [square, plaza]}
+    - {type: cafe, keywords: [café, cafe, coffeehouse, bakery]}
+    - {type: restaurant, keywords: [restaurant, steakhouse, diner, eatery, tavern, brewpub, barbecue]}
+    - {type: lodging, keywords: [hotel, motel, inn]}
+    - {type: tourist_attraction, keywords: [tourist attraction, landmark, roadside attraction, building, tower,
+                                            lighthouse, bridge, historic district, old town, fountain, sculpture,
+                                            statue, pier, boardwalk, observatory, attraction]}
+  # Wikipedia editions a landmark-search result needs (more than a local curiosity), checked with Wikidata
+  # (50 ids per call, pooled across searches) for landmark_fame_lookups classified articles per sort: the
+  # most relevant (Wikipedia's ranking) and the longest of the nearest.
+  landmark_min_notability: 3
+  landmark_fame_lookups: 100
+  # Also look up fame for OSM places with a wikidata tag (pooled with the above, 50 ids per call), so a
+  # famous sight or restaurant found only by a category search still ranks by fame.
+  osm_fame_lookups: true
+  # OSM cuisine values (catering.restaurant.<cuisine>, or the cuisine tag) that are a country's own food.
+  # Restaurants serving one are local picks. Countries not listed get no local-cuisine boost.
+  local_cuisines:
+    us: [american, regional, barbecue, burger, steak_house, diner, southern, cajun, tex-mex, soul_food, chicken, wings, seafood, hawaiian]
+    ca: [canadian, regional, seafood, poutine]
+    mx: [mexican, regional, tacos, latin_american]
+    es: [spanish, catalan, tapas, basque, mediterranean, regional, seafood, galician, andalusian]
+    pt: [portuguese, regional, seafood, mediterranean]
+    fr: [french, regional, crepe, brasserie, bistro, provencal, breton]
+    it: [italian, regional, pizza, pasta, mediterranean, trattoria, sicilian, neapolitan]
+    gb: [british, english, regional, fish_and_chips, pub, scottish, welsh]
+    ie: [irish, regional, fish_and_chips, pub]
+    de: [german, regional, bavarian, sausage, schnitzel]
+    at: [austrian, regional, schnitzel]
+    ch: [swiss, regional, fondue]
+    be: [belgian, regional, friture]
+    nl: [dutch, regional]
+    dk: [danish, regional, nordic]
+    se: [swedish, regional, nordic]
+    "no": [norwegian, regional, nordic]
+    fi: [finnish, regional, nordic]
+    is: [icelandic, regional, nordic, seafood]
+    pl: [polish, regional, pierogi]
+    cz: [czech, regional]
+    hu: [hungarian, regional]
+    hr: [croatian, balkan, regional, seafood, mediterranean]
+    gr: [greek, regional, mediterranean, seafood, gyros]
+    tr: [turkish, regional, kebab]
+    ru: [russian, regional]
+    ua: [ukrainian, regional]
+    ma: [moroccan, regional, arab]
+    eg: [egyptian, arab, regional]
+    lb: [lebanese, arab, regional]
+    il: [israeli, regional, falafel]
+    ae: [arab, regional, lebanese]
+    in: [indian, regional, curry, south_indian, north_indian]
+    th: [thai, regional, noodle]
+    vn: [vietnamese, regional, noodle, pho]
+    cn: [chinese, regional, dumpling, noodle, cantonese, sichuan]
+    tw: [taiwanese, chinese, regional, dumpling, noodle]
+    hk: [chinese, cantonese, regional, dumpling]
+    jp: [japanese, regional, sushi, ramen, noodle, izakaya, yakitori, tempura, udon, soba]
+    kr: [korean, regional, barbecue]
+    sg: [asian, malaysian, chinese, indian, regional]
+    my: [malaysian, malay, regional]
+    id: [indonesian, regional]
+    ph: [filipino, regional]
+    au: [australian, regional, seafood]
+    nz: [new_zealand, regional, seafood]
+    br: [brazilian, regional, steak_house]
+    ar: [argentinian, regional, steak_house]
+    pe: [peruvian, regional, seafood]
+    cu: [cuban, caribbean, regional]
+    jm: [jamaican, caribbean, regional]

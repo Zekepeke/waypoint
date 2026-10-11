@@ -11,7 +11,7 @@ from recommendation_system.domain import LatLng, ScoredCandidate
 from recommendation_system.scheduling.context import PlanContext
 from recommendation_system.scheduling.timing import (
     earliest_open,
-    google_day,
+    sunday_weekday,
     placeholder_meal,
     round_up,
     to_activity,
@@ -35,13 +35,13 @@ class DayClock:
         """Best-ranked open spot of the right kind within meal_search_km, else the nearest one."""
         if not self.meal_pool:
             return None
-        gday = google_day(self.day)
+        wday = sunday_weekday(self.day)
         avoid = set(self.ctx.config.meals.avoid_types)
         options = [
             sc for sc in self.meal_pool
             if sc.category in window.categories and sc.place.id not in self.ctx.used_meals
             and sc.place.primary_type not in avoid and not avoid.intersection(sc.place.types)
-            and sc.place.is_open_for(gday, start, start + window.duration_min)
+            and sc.place.is_open_for(wday, start, start + window.duration_min)
         ]
         if not options or self.location is None:
             return options[0] if options else None

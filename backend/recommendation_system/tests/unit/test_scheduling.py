@@ -231,17 +231,32 @@ def test_each_day_is_one_section_built_around_its_best_place(config):
 
 
 def test_rich_areas_split_into_more_sections_than_quiet_ones(config):
+    """When the old town can't fill every day, it gets most of them and the suburbs share one."""
     from recommendation_system.scheduling.regions import plan_day_zones
-    rich = _row_of_bubbles(0, 2.10, 4)    # old town: highlights in every bubble
+    rich = _row_of_bubbles(0, 2.10, 4)    # old town: highlights in every bubble, about two days' worth
     quiet = _row_of_bubbles(4, 2.30, 4)   # suburbs ~10 km east: one modest place per bubble
     items = [scored(config, f"rich{b.index}_{j}", b.center.lat, b.center.lng + 0.001 * j, score=4.8 - 0.01 * j,
-                    rank=b.index * 10 + j + 1, bubble=b.index) for b in rich for j in range(5)]
+                    rank=b.index * 10 + j + 1, bubble=b.index) for b in rich for j in range(2)]
     items += [scored(config, f"quiet{b.index}", b.center.lat, b.center.lng, score=2.8, rank=200 + b.index,
                      bubble=b.index) for b in quiet]
     zones = plan_day_zones(items, rich + quiet, 3, 3, config)
     pillars = [z.pillar.place.id for z in zones]
     assert sum(p.startswith("rich") for p in pillars) == 2  # the old town gets two days
     assert sum(p.startswith("quiet") for p in pillars) == 1  # the suburbs share one
+
+
+def test_an_outskirt_full_of_filler_does_not_earn_a_day_over_a_rich_center(config):
+    """A big city has hundreds of places just above the threshold. A far bubble full of them must not
+    outweigh a center full of highlights: only places that could make the trip count toward a day."""
+    from recommendation_system.scheduling.regions import plan_day_zones
+    rich = _row_of_bubbles(0, 2.10, 3)    # center: highlights in every bubble
+    filler = _row_of_bubbles(3, 2.40, 1)  # ~25 km out: 60 places a little over the threshold
+    items = [scored(config, f"rich{b.index}_{j}", b.center.lat, b.center.lng + 0.001 * j, score=4.7 - 0.01 * j,
+                    rank=b.index * 10 + j + 1, bubble=b.index) for b in rich for j in range(6)]
+    items += [scored(config, f"filler{j}", filler[0].center.lat, filler[0].center.lng + 0.0001 * j,
+                     score=config.scoring.threshold + 0.6, rank=100 + j, bubble=filler[0].index) for j in range(60)]
+    zones = plan_day_zones(items, rich + filler, 3, 4, config)
+    assert all(z.pillar.place.id.startswith("rich") for z in zones)
 
 
 def test_a_bubble_too_rich_for_one_day_is_split_so_its_districts_get_their_own_days(config):
@@ -285,10 +300,10 @@ def test_a_city_on_the_way_fills_one_stop_not_the_whole_driving_day(config):
 
 
 def _road_place(config, place_id: str, km: float, score: float = 4.0, rank: int = 1, place_type: str = "tourist_attraction",
-                hours: str = "day", reviews: int = 500, address: Optional[str] = None) -> ScoredCandidate:
+                hours: str = "day", website: bool = False, address: Optional[str] = None) -> ScoredCandidate:
     sc = scored(config, place_id, 35.0, -101.0, place_type, hours, score=score, rank=rank)
     sc.candidate.segment, sc.candidate.along_route_km, sc.candidate.detour_km = "route", km, 1.0
-    sc.place.user_rating_count, sc.place.rating, sc.place.address = reviews, 4.3, address
+    sc.place.website, sc.place.address = ("https://example.com" if website else None), address
     return sc
 
 
@@ -296,11 +311,11 @@ def test_overnights_move_to_the_best_served_town_within_reach(config):
     from recommendation_system.scheduling.road_trip import Stretch, place_overnights
 
     stretch = Stretch(0, 1, minutes=900, km_from=0, km_to=900, days=2)  # 15 h of driving, 1 min per km
-    lonely_motel = _road_place(config, "motel", 450, place_type="lodging", reviews=40, address="1 Hwy 287, Estelline, TX 79233, USA")
-    city = [_road_place(config, f"hotel{i}", 495 + i, place_type="lodging", reviews=2000,
+    lonely_motel = _road_place(config, "motel", 450, place_type="lodging", address="1 Hwy 287, Estelline, TX 79233, USA")
+    city = [_road_place(config, f"hotel{i}", 495 + i, place_type="lodging", website=True,
                         address=f"{i} I-40, Amarillo, TX 79101, USA") for i in range(6)]
-    far_city = [_road_place(config, f"far{i}", 700 + i, place_type="lodging", reviews=9000,
-                            address=f"{i} Main St, Tucumcari, NM 88401, USA") for i in range(6)]
+    far_city = [_road_place(config, f"far{i}", 700 + i, place_type="lodging", website=True,
+                            address=f"{i} Main St, Tucumcari, NM 88401, USA") for i in range(9)]
     [night] = place_overnights(stretch, [lonely_motel] + city + far_city, [], ctx(config, max_drive=9))
     assert 495 <= night.km <= 501  # moved 45-50 min from the even split to the real town
     assert night.name == "Amarillo"  # Tucumcari is bigger but 4 h past the split, beyond overnight_flex_min

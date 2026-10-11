@@ -9,6 +9,7 @@ from google.cloud.firestore import Client as FirestoreClient
 from app.dependencies import get_weather_service, get_wikipedia_service, optional_profile, require_profile
 from app.errors import ErrorResponse, TripAccessDenied, TripNotFound
 from app.firebase import get_db
+from app.rate_limit import limit_generation
 from app.repositories import trips as trips_repo
 from app.schemas.users import UserOut
 from app.services.weather import WeatherService
@@ -44,7 +45,7 @@ router = APIRouter(prefix="/trips", tags=["recommendations"])
 async def generate(
     trip_id: Annotated[TripId, Path()],
     payload: Optional[GenerateRequest] = None,
-    caller: UserOut = Depends(require_profile),
+    caller: UserOut = Depends(limit_generation),
     db: FirestoreClient = Depends(get_db),
     client: PlacesClient = Depends(get_places_client),
     config: RecommenderConfig = Depends(get_recommender_config),

@@ -88,7 +88,7 @@ def test_a_bigger_area_gets_more_bubbles_of_the_same_size_with_no_cap():
 
 def test_bubble_radius_stays_within_its_bounds():
     assert geo.bubble_radius(1, 1, 15, 2.5, 0.5, 1.0, 50) == 1.0  # a tiny town
-    assert geo.bubble_radius(10000, 10000, 15, 2.5, 1.0, 1.0, 50) == 50  # Nearby Search's limit
+    assert geo.bubble_radius(10000, 10000, 15, 2.5, 1.0, 1.0, 50) == 50  # search.max_radius_km
 
 
 def test_small_viewports_get_the_minimum_span_and_missing_ones_use_the_default():
@@ -106,10 +106,55 @@ def test_a_buffer_around_the_stop_adds_bubbles_without_resizing_them(config):
     def stop() -> ResolvedStop:
         return ResolvedStop(0, "Barcelona", "Barcelona", "id", LatLng(41.3874, 2.1686), 0, BARCELONA_VIEWPORT)
 
-    city, _ = cover_stop(stop(), 0, ["museums"], config)
-    wider, _ = cover_stop(stop(), 0, ["museums"], config, buffer_km=32)  # ~20 miles of surroundings
+    unbudgeted = config.model_copy(deep=True)
+    unbudgeted.search.max_bubbles_per_stop = 1000
+    city, _ = cover_stop(stop(), 0, ["museums"], unbudgeted)
+    wider, _ = cover_stop(stop(), 0, ["museums"], unbudgeted, buffer_km=32)  # ~20 miles of surroundings
     assert {b.radius_km for b in wider} == {city[0].radius_km}
     assert len(wider) > 5 * len(city)
+
+
+def test_the_bubble_budget_grows_bubbles_instead_of_adding_more(config):
+    """Each bubble is two searches, so the 5 s budget caps them per stop; past it they only get bigger."""
+    from recommendation_system.domain import ResolvedStop
+    from recommendation_system.search.common import cover_stop
+
+    stop = ResolvedStop(0, "Barcelona", "Barcelona", "id", LatLng(41.3874, 2.1686), 0, BARCELONA_VIEWPORT)
+    bubbles, areas = cover_stop(stop, 0, ["museums"], config)  # 23 bubbles without the budget
+    assert len(bubbles) <= config.search.max_bubbles_per_stop
+    assert len(areas) == 2 * len(bubbles)
+    assert bubbles[0].radius_km > config.search.bubble_reference_radius_km
+
+
+def test_the_first_landmark_search_is_at_the_place_itself_not_the_middle_of_its_bounds(config):
+    """Rome's bounds reach the coast and New York's middle is in the harbor: the sights cluster around the
+    place's own point, so that is where the first landmark search goes, whatever the grid does."""
+    from recommendation_system.domain import ResolvedStop
+    from recommendation_system.search.common import landmark_areas, mark_area
+
+    rome = LatLng(41.8933, 12.4829)
+    lopsided = (LatLng(41.65, 12.23), LatLng(42.05, 12.86))  # roughly Rome's bounds, coast included
+    stop = ResolvedStop(0, "Rome", "Roma", "osm_R41485", rome, 0, lopsided)
+    mark_area(stop, config)
+    areas = landmark_areas(stop, config)
+    assert areas[0].center == rome and all(a.landmarks for a in areas)
+    assert len(areas) <= config.search.max_landmark_searches_per_stop
+    assert all(geo.haversine_km(a.center, rome) > config.search.landmark_radius_km / 2 for a in areas[1:])
+
+
+def test_a_huge_area_is_cut_around_the_place_and_never_exceeds_the_bubble_budget(config):
+    """Tokyo Metropolis runs 1,000 km south to the Ogasawara Islands: plan around Tokyo itself."""
+    from recommendation_system.domain import ResolvedStop
+    from recommendation_system.search.common import cover_stop
+
+    tokyo = LatLng(35.6812, 139.7671)
+    with_islands = (LatLng(24.2, 136.0), LatLng(35.9, 142.3))
+    center, ns, ew = geo.area_extent(tokyo, with_islands, 4, 20, max_span_km=120)
+    assert ns == ew == 120 and center == tokyo
+    stop = ResolvedStop(0, "Tokyo", "Tokyo", "osm_R1543125", tokyo, 0, with_islands)
+    bubbles, areas = cover_stop(stop, 0, ["museums"], config)
+    assert len(bubbles) <= config.search.max_bubbles_per_stop and len(areas) == 2 * len(bubbles)
+    assert stop.area_bounds is not None and stop.area_bounds[0].lat > 34  # the islands are out of scope
 
 
 def test_value_balanced_clusters_split_heavy_areas_and_keep_light_ones_together():
@@ -180,13 +225,38 @@ def test_scenic_routing_picks_the_leg_with_more_to_see_within_the_time_limit(con
             self.request_count += 1
             return [crawl] if avoid_highways else [fast, pretty]
 
-        async def search_text(self, query, center, radius_km):
+        async def search_landmarks(self, center, radius_km):
             self.request_count += 1
             from recommendation_system.search.road_trip import RouteFrame
             on_pretty = RouteFrame.build(pretty, 2).locate(center)[0] < 5
-            return [Place(id=f"{center.lat:.3f}", name="canyon", location=center, rating=4.8, user_rating_count=20000)
-                    ] if on_pretty else []
+            return [Place(id=f"{center.lat:.3f}", name="canyon", location=center, types=("natural_feature",),
+                          primary_type="natural_feature", notability=40)] if on_pretty else []
 
     route, sampled = asyncio.run(_scenic_leg(Client(config), a, b, 15, config))
     assert route is pretty
     assert sampled and all(places for _, places in sampled)  # its sightings are kept as route stops
+
+
+def test_late_landmark_searches_get_a_grace_period_but_other_searches_are_dropped():
+    import asyncio
+
+    from recommendation_system.domain import Place, SearchArea
+    from recommendation_system.search.common import run_searches
+
+    class SlowClient:
+        request_count = 0
+
+        async def search_landmarks(self, center, radius_km):
+            await asyncio.sleep(0.15)
+            return [Place(id="wd_1", name="Colosseum", location=center)]
+
+        async def search_nearby(self, center, radius_km, included_types):
+            await asyncio.sleep(0.15 if included_types == ["museum"] else 0)
+            return [Place(id=f"osm_{included_types[0]}", name="x", location=center)]
+
+    here = LatLng(41.89, 12.49)
+    areas = [SearchArea(here, 5, [], "stop:0", "landmarks", landmarks=True),
+             SearchArea(here, 5, ["museum"], "stop:0", "slow activities"),
+             SearchArea(here, 5, ["restaurant"], "stop:0", "fast meals")]
+    results = asyncio.run(run_searches(SlowClient(), areas, deadline_s=0.05, landmark_grace_s=0.5))
+    assert [area.label for area, _ in results] == ["landmarks", "fast meals"]

@@ -17,14 +17,15 @@ from recommendation_system.tests.fakes.places import FakePlacesClient
 
 @pytest.fixture(autouse=True)
 def _no_live_http(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Tests never call real Google APIs: any request over a real transport fails loudly.
+    """Tests never call real APIs: any request over a real transport fails loudly.
     httpx.MockTransport (used to test response parsing) is unaffected. Live runs go through cli.py."""
 
     async def blocked(self: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
         raise RuntimeError(f"Live HTTP call blocked in tests: {request.method} {request.url}")
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", blocked)
-    monkeypatch.setenv("GOOGLE_MAPS_API_KEY", "")
+    monkeypatch.setenv("GEOAPIF_API_KEY", "")
+    monkeypatch.setenv("MAPBOX_API_KEY", "")
 
 
 @pytest.fixture
@@ -43,3 +44,10 @@ def emulator_db() -> Iterator[firestore.Client]:
     if not os.environ.get("FIRESTORE_EMULATOR_HOST"):
         pytest.skip("FIRESTORE_EMULATOR_HOST not set (start the Firestore emulator)")
     yield firestore.Client(project="demo-waypoint", credentials=AnonymousCredentials())
+
+
+@pytest.fixture(autouse=True)
+def _fresh_rate_limits() -> None:
+    from app import rate_limit
+    rate_limit.places_window.reset()
+    rate_limit.generation_window.reset()

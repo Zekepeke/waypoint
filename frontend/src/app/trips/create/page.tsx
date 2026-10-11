@@ -91,83 +91,84 @@ const AIRLINE_OPTIONS = [
   { label: "Qantas", value: "Qantas" },
 ];
 
+// OpenStreetMap element ids (the same ids the location search returns), resolved by the backend.
 const POPULAR_DESTINATIONS: Record<string, VerifiedPlace> = {
   europe: {
-    placeId: "ChIJD7fiBh9u5kcRYJSMaMOCCwQ",
+    placeId: "osm_R71525",
     name: "Paris",
     description: "Paris, France",
   },
   paris: {
-    placeId: "ChIJD7fiBh9u5kcRYJSMaMOCCwQ",
+    placeId: "osm_R71525",
     name: "Paris",
     description: "Paris, France",
   },
   london: {
-    placeId: "ChIJdd4hrwug2EcRmSrV3Vo6llI",
+    placeId: "osm_R175342",
     name: "London",
     description: "London, UK",
   },
   barcelona: {
-    placeId: "ChIJ5TCOcRaYpBIRCmZHTz37sEQ",
+    placeId: "osm_R347950",
     name: "Barcelona",
     description: "Barcelona, Spain",
   },
   rome: {
-    placeId: "ChIJu46S-ZZhLxMROG5lkwZ3D7k",
+    placeId: "osm_R41485",
     name: "Rome",
     description: "Rome, Italy",
   },
   asia: {
-    placeId: "ChIJPTacEpBQGGARdoioedMrBw0",
+    placeId: "osm_R1543125",
     name: "Tokyo",
     description: "Tokyo, Japan",
   },
   tokyo: {
-    placeId: "ChIJPTacEpBQGGARdoioedMrBw0",
+    placeId: "osm_R1543125",
     name: "Tokyo",
     description: "Tokyo, Japan",
   },
   "north-america": {
-    placeId: "ChIJOwg_06VPwokRYv534QaPC8g",
+    placeId: "osm_R175905",
     name: "New York",
     description: "New York, NY, USA",
   },
   newyork: {
-    placeId: "ChIJOwg_06VPwokRYv534QaPC8g",
+    placeId: "osm_R175905",
     name: "New York",
     description: "New York, NY, USA",
   },
   chicago: {
-    placeId: "ChIJ7cv00DwsDogRAMDACa2m4K8",
+    placeId: "osm_R122604",
     name: "Chicago",
     description: "Chicago, IL, USA",
   },
   "san-francisco": {
-    placeId: "ChIJIQBpAG2ahYAR_6128GcTUEo",
+    placeId: "osm_R111968",
     name: "San Francisco",
     description: "San Francisco, CA, USA",
   },
   "los-angeles": {
-    placeId: "ChIJE9on3F3HwoAR9AhGJW_fL-I",
+    placeId: "osm_R207359",
     name: "Los Angeles",
     description: "Los Angeles, CA, USA",
   },
 };
 
 const DEFAULT_DEPARTURE_LOCATION: VerifiedPlace = {
-  placeId: "ChIJOwg_06VPwokRYv534QaPC8g",
+  placeId: "osm_R175905",
   name: "New York",
   description: "New York, NY, USA",
 };
 
 const DEFAULT_ROAD_TRIP_STOPS = {
   start: {
-    placeId: "ChIJIQBpAG2ahYAR_6128GcTUEo",
+    placeId: "osm_R111968",
     name: "San Francisco",
     description: "San Francisco, CA, USA",
   },
   end: {
-    placeId: "ChIJE9on3F3HwoAR9AhGJW_fL-I",
+    placeId: "osm_R207359",
     name: "Los Angeles",
     description: "Los Angeles, CA, USA",
   },
@@ -263,7 +264,7 @@ function CreateTripForm() {
     computeDefaultTripName(paramName, paramDestination, paramRegion, isRoad)
   );
 
-  // Destination Trip fields (Verified Google Places)
+  // Destination Trip fields (verified OpenStreetMap locations)
   const [primaryDestination, setPrimaryDestination] = useState<VerifiedPlace | null>(() => {
     if (isRoad) return null;
     const key = (paramDestination || paramRegion || "").toLowerCase().replace(/[^a-z0-9]/g, "-");
@@ -282,7 +283,7 @@ function CreateTripForm() {
   const [additionalStops, setAdditionalStops] = useState<VerifiedPlace[]>([]);
   const [preferredAirline, setPreferredAirline] = useState<string>("");
 
-  // Road Trip fields (Verified Google Places)
+  // Road Trip fields (verified OpenStreetMap locations)
   const [startingCity, setStartingCity] = useState<VerifiedPlace | null>(() => {
     if (isRoad) return DEFAULT_ROAD_TRIP_STOPS.start;
     if (paramDestination || paramRegion) return DEFAULT_DEPARTURE_LOCATION;
@@ -343,14 +344,14 @@ function CreateTripForm() {
 
     if (tripType === "destination") {
       if (!primaryDestination?.placeId) {
-        errors.primaryDestination = "Please choose a verified primary destination from Google Places.";
+        errors.primaryDestination = "Please choose a verified primary destination from the location search.";
       }
       if (!startingCity?.placeId) {
-        errors.startingCity = "Please choose a verified departure city / start location from Google Places.";
+        errors.startingCity = "Please choose a verified departure city / start location from the location search.";
       }
     } else {
       if (!startingCity?.placeId) {
-        errors.startingCity = "Please choose a verified starting city from Google Places.";
+        errors.startingCity = "Please choose a verified starting city from the location search.";
       }
       if (!isRoundTrip && !endingCity?.placeId) {
         errors.endingCity = "Please choose a verified ending city (or turn on Round Trip).";
@@ -1014,7 +1015,7 @@ function CreateTripForm() {
                       }}
                       placeholder="e.g. Nashville, TN (press Enter to search)"
                       error={fieldErrors.startingCity}
-                      helperText="Type starting city and press Enter to search Google Places"
+                      helperText="Type starting city and press Enter to search locations"
                     />
 
                     <LocationPicker
@@ -1031,7 +1032,7 @@ function CreateTripForm() {
                       }}
                       placeholder={isRoundTrip ? "Same as starting city (Round Trip)" : "e.g. New Orleans, LA (press Enter to search)"}
                       error={fieldErrors.endingCity}
-                      helperText={isRoundTrip ? "Automatic for round trips" : "Type ending city and press Enter to search Google Places"}
+                      helperText={isRoundTrip ? "Automatic for round trips" : "Type ending city and press Enter to search locations"}
                     />
                   </div>
 
@@ -1517,9 +1518,6 @@ function CreateTripForm() {
                               <span className="text-xs text-stone-500 block">
                                 {primaryDestination.description}
                               </span>
-                              <span className="text-[10px] text-stone-400 font-mono mt-0.5 inline-block">
-                                Place ID: {primaryDestination.placeId}
-                              </span>
                             </div>
                           ) : (
                             "—"
@@ -1565,9 +1563,6 @@ function CreateTripForm() {
                               <span className="text-xs text-stone-500 block">
                                 {startingCity.description}
                               </span>
-                              <span className="text-[10px] text-stone-400 font-mono mt-0.5 inline-block">
-                                Place ID: {startingCity.placeId}
-                              </span>
                             </div>
                           ) : (
                             "—"
@@ -1594,9 +1589,6 @@ function CreateTripForm() {
                               <span className="font-semibold">{endingCity.name}</span>
                               <span className="text-xs text-stone-500 block">
                                 {endingCity.description}
-                              </span>
-                              <span className="text-[10px] text-stone-400 font-mono mt-0.5 inline-block">
-                                Place ID: {endingCity.placeId}
                               </span>
                             </div>
                           ) : (

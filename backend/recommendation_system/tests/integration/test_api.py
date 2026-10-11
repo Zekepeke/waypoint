@@ -142,7 +142,7 @@ def test_autocomplete_offers_verified_areas(client):
     assert res.status_code == 200
     [option] = res.json()["items"]
     assert option == {"placeId": "fake_barcelona", "name": "Barcelona", "description": "Barcelona, Spain",
-                      "types": ["locality", "political"]}
+                      "types": ["city", "administrative"]}
 
 
 def test_autocomplete_needs_a_token_and_two_characters(client):

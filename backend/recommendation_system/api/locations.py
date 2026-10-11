@@ -6,8 +6,9 @@ from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, Query
 
-from app.dependencies import get_wikipedia_service, require_profile
+from app.dependencies import get_wikipedia_service
 from app.errors import ErrorResponse, PlacesUnavailable
+from app.rate_limit import limit_places
 from app.schemas.users import UserOut
 from app.services.wikipedia import WikipediaService
 from recommendation_system.api.dependencies import get_places_client
@@ -17,23 +18,25 @@ from recommendation_system.schemas import LocationOptionOut, LocationOptions
 
 router = APIRouter(prefix="/locations", tags=["recommendations"])
 
+# Offered when autocomplete is unavailable or finds nothing. OpenStreetMap relation ids, as the frontend's
+# popular destinations and Photon autocomplete use.
 FALLBACK_VERIFIED_PLACES: list[LocationOption] = [
-    LocationOption(place_id="ChIJD7fiBh9u5kcRYJSMaMOCCwQ", name="Paris", description="Paris, France", types=["locality", "political"]),
-    LocationOption(place_id="ChIJ5TCOcRaYpBIRCmZHTz37sEQ", name="Barcelona", description="Barcelona, Spain", types=["locality", "political"]),
-    LocationOption(place_id="ChIJN1t_tDeuEmsRUsoyG83frY4", name="Sydney", description="Sydney NSW, Australia", types=["locality", "political"]),
-    LocationOption(place_id="ChIJPTacEpBQGGARdoioedMrBw0", name="Tokyo", description="Tokyo, Japan", types=["locality", "political"]),
-    LocationOption(place_id="ChIJOwg_06VPwokRYv534QaPC8g", name="New York", description="New York, NY, USA", types=["locality", "political"]),
-    LocationOption(place_id="ChIJ7cv00DwsDogRAMDACa2m4K8", name="Chicago", description="Chicago, IL, USA", types=["locality", "political"]),
-    LocationOption(place_id="ChIJPV4oX_65ZIgDEoz4WPlpHys", name="Nashville", description="Nashville, TN, USA", types=["locality", "political"]),
-    LocationOption(place_id="ChIJZYIRslAnQIYRoucaZwAhggU", name="New Orleans", description="New Orleans, LA, USA", types=["locality", "political"]),
-    LocationOption(place_id="ChIJS5dFe_cZTIYRj2dH9qW_gah", name="Dallas", description="Dallas, TX, USA", types=["locality", "political"]),
-    LocationOption(place_id="ChIJ3fnf3r27E4gR1N_yF6_FpQ4", name="West Lafayette", description="West Lafayette, IN, USA", types=["locality", "political"]),
-    LocationOption(place_id="ChIJE9on3F3HwoAR9AhGJW_fL-I", name="Los Angeles", description="Los Angeles, CA, USA", types=["locality", "political"]),
-    LocationOption(place_id="ChIJIQBpAG2ahYAR_6128GcTUEo", name="San Francisco", description="San Francisco, CA, USA", types=["locality", "political"]),
-    LocationOption(place_id="ChIJ4x729YQ0kFQRb6C9V51L3-Y", name="Seattle", description="Seattle, WA, USA", types=["locality", "political"]),
-    LocationOption(place_id="ChIJE9Em0V9P2YgR64eaP6N6W8Q", name="Miami", description="Miami, FL, USA", types=["locality", "political"]),
-    LocationOption(place_id="ChIJdd4hrwug2EcRmSrV3Vo6llI", name="London", description="London, UK", types=["locality", "political"]),
-    LocationOption(place_id="ChIJu46S-ZZhLxMROG5lkwZ3D7k", name="Rome", description="Rome, Italy", types=["locality", "political"]),
+    LocationOption(place_id="osm_R71525", name="Paris", description="Paris, France", types=["city", "area"]),
+    LocationOption(place_id="osm_R347950", name="Barcelona", description="Barcelona, Spain", types=["city", "area"]),
+    LocationOption(place_id="osm_R5750005", name="Sydney", description="Sydney NSW, Australia", types=["city", "area"]),
+    LocationOption(place_id="osm_R1543125", name="Tokyo", description="Tokyo, Japan", types=["city", "area"]),
+    LocationOption(place_id="osm_R175905", name="New York", description="New York, NY, USA", types=["city", "area"]),
+    LocationOption(place_id="osm_R122604", name="Chicago", description="Chicago, IL, USA", types=["city", "area"]),
+    LocationOption(place_id="osm_R197472", name="Nashville", description="Nashville, TN, USA", types=["city", "area"]),
+    LocationOption(place_id="osm_R131885", name="New Orleans", description="New Orleans, LA, USA", types=["city", "area"]),
+    LocationOption(place_id="osm_R6571629", name="Dallas", description="Dallas, TX, USA", types=["city", "area"]),
+    LocationOption(place_id="osm_R127730", name="West Lafayette", description="West Lafayette, IN, USA", types=["city", "area"]),
+    LocationOption(place_id="osm_R207359", name="Los Angeles", description="Los Angeles, CA, USA", types=["city", "area"]),
+    LocationOption(place_id="osm_R111968", name="San Francisco", description="San Francisco, CA, USA", types=["city", "area"]),
+    LocationOption(place_id="osm_R237385", name="Seattle", description="Seattle, WA, USA", types=["city", "area"]),
+    LocationOption(place_id="osm_R1216769", name="Miami", description="Miami, FL, USA", types=["city", "area"]),
+    LocationOption(place_id="osm_R175342", name="London", description="London, UK", types=["city", "area"]),
+    LocationOption(place_id="osm_R41485", name="Rome", description="Rome, Italy", types=["city", "area"]),
 ]
 
 
@@ -44,7 +47,7 @@ FALLBACK_VERIFIED_PLACES: list[LocationOption] = [
 )
 async def autocomplete(
     q: Annotated[str, Query(min_length=2, max_length=100)],
-    _: UserOut = Depends(require_profile),
+    _: UserOut = Depends(limit_places),
     client: PlacesClient = Depends(get_places_client),
 ) -> LocationOptions:
     """Verified cities, regions and parks matching what the user has typed so far.

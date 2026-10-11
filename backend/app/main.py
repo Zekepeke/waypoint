@@ -10,12 +10,14 @@ from app.firebase import get_db, init_app
 from app.routers import places, trips, usernames, users
 from recommendation_system.api import locations
 from recommendation_system.api import router as recommendations
+from recommendation_system.places.http import close_shared_http
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_app()
     yield
+    await close_shared_http()
 
 
 app = FastAPI(title="Waypoint API", lifespan=lifespan)

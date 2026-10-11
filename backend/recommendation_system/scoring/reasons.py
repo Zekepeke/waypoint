@@ -9,8 +9,11 @@ from recommendation_system.domain import Candidate
 from recommendation_system.scoring import components
 
 
-def _short_count(n: int) -> str:
-    return f"{n / 1000:.1f}k".replace(".0k", "k") if n >= 1000 else str(n)
+def _names(names: tuple[str, ...]) -> str:
+    """'the Pietà', 'A and B', 'A, B and 2 more'."""
+    if len(names) <= 2:
+        return " and ".join(names)
+    return f"{names[0]}, {names[1]} and {len(names) - 2} more"
 
 
 def build_reasons(
@@ -21,13 +24,15 @@ def build_reasons(
     reasons: list[str] = []
     if candidate.landmark:
         reasons.append("One of the area's top sights")
+    if place.includes:
+        reasons.append(f"Includes {_names(place.includes)}")
     if style_label:
         reasons.append(f"Matches your {style_label} preference")
-    if place.rating is not None and place.rating >= s.strong_rating and place.user_rating_count >= s.strong_rating_min_reviews:
-        reasons.append(f"{place.rating:.1f}★ from {_short_count(place.user_rating_count)} reviews")
+    if place.notability >= s.strong_notability:
+        reasons.append(f"Covered by {place.notability} Wikipedia editions")
     if candidate.detour_km is not None:
         reasons.append(f"{candidate.detour_km:.0f} km off your route")
-    elif breakdown["proximity"] >= 0.75 and candidate.distance_from_center_km is not None:
+    elif breakdown.get("proximity", 0) >= 0.75 and candidate.distance_from_center_km is not None:
         reasons.append(f"{candidate.distance_from_center_km:.1f} km from the center")
     return reasons[: s.max_reasons]
 
@@ -36,11 +41,11 @@ def build_meal_reasons(candidate: Candidate, local: set[str], config: Recommende
     s = config.scoring
     place = candidate.place
     reasons: list[str] = []
-    if candidate.local_pick:
-        reasons.append("A top pick for local food")
+    if place.notability > 0:
+        reasons.append("Famous enough for Wikipedia")
     served = sorted(components.cuisines(place, config) & local)
     if served:
         reasons.append(f"Local cuisine: {served[0].removesuffix('_restaurant').replace('_', ' ').title()}")
-    if place.rating is not None and place.rating >= s.strong_rating and place.user_rating_count >= s.strong_rating_min_reviews:
-        reasons.append(f"{place.rating:.1f}★ from {_short_count(place.user_rating_count)} reviews")
+    if not place.brand and components.meal_completeness(candidate) == 1.0:
+        reasons.append("Independent, with listed hours and website")
     return reasons[: s.max_reasons]

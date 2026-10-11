@@ -80,3 +80,10 @@ def probe_client() -> TestClient:
         raise RuntimeError("secret internal detail")
 
     return TestClient(probe, raise_server_exceptions=False)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_rate_limits() -> None:
+    from app import rate_limit
+    rate_limit.places_window.reset()
+    rate_limit.generation_window.reset()

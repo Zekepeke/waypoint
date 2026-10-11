@@ -1,7 +1,9 @@
 """Interactive terminal runner for the recommender. Run from backend/:
 
-    python -m recommendation_system.tests.manual.cli            # real Google APIs (uses GOOGLE_MAPS_API_KEY from .env)
+    python -m recommendation_system.tests.manual.cli            # real open-data APIs (GEOAPIF_API_KEY, MAPBOX_API_KEY from .env)
     python -m recommendation_system.tests.manual.cli --barcelona    # ready-made Barcelona trip, no prompts
+    python -m recommendation_system.tests.manual.cli --destination "Kyoto" --days 3 --styles museums,food
+    python -m recommendation_system.tests.manual.cli --road-trip "Denver" "Moab" "Salt Lake City" --days 5
     python -m recommendation_system.tests.manual.cli --spec trip.json --json out.json
     python -m recommendation_system.tests.manual.cli --save my-test-trip   # also write to Firestore
 
@@ -25,7 +27,7 @@ from typing import Any, Callable, Optional
 from app.errors import DomainError
 from recommendation_system import engine
 from recommendation_system.config import RecommenderConfig, load_config
-from recommendation_system.places import GooglePlacesClient, PlacesClient
+from recommendation_system.places import OpenDataPlacesClient, PlacesClient
 from recommendation_system.schemas import GenerateRequest
 
 ClientFactory = Callable[[], Any]  # returns an `async with`-able PlacesClient
@@ -125,8 +127,27 @@ def prompt_stops(trip_type: str, make_client: ClientFactory) -> list[dict[str, s
             return stops
 
 
-def preset_spec(name: str, make_client: ClientFactory) -> dict[str, Any]:
-    preset = PRESETS[name]
+def flag_preset(args: argparse.Namespace) -> Optional[dict[str, Any]]:
+    """A one-off trip from --destination / --road-trip and the options next to them, shaped like PRESETS."""
+    if not args.destination and not args.road_trip:
+        return None
+    preferences: dict[str, Any] = {"pace": args.pace, "stopFrequency": args.stop_frequency}
+    if args.styles:
+        preferences["styles"] = [s.strip() for s in args.styles.split(",") if s.strip()]
+    if args.scenic:
+        preferences["routeStyle"] = "scenic"
+    return {
+        "tripType": "road_trip" if args.road_trip else "destination",
+        "stops": args.road_trip or [args.destination],
+        "startInDays": args.start_in_days,
+        "days": args.days,
+        "roundTrip": args.round_trip,
+        "preferences": preferences,
+    }
+
+
+def preset_spec(name: str, make_client: ClientFactory, preset: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    preset = preset or PRESETS[name]
     stops = []
     for query in preset["stops"]:
         try:
@@ -254,7 +275,7 @@ def save(trip_id: str, spec: dict[str, Any], config: RecommenderConfig) -> None:
 
     async def go() -> None:
         client: PlacesClient
-        async with GooglePlacesClient(config=config) as client:
+        async with OpenDataPlacesClient(config=config) as client:
             response = await service.generate_for_trip(get_db(), trip_id, GenerateRequest.model_validate(spec), client, config)
         print(f"\nSaved to trips/{trip_id} (reused search pool: {response.reused_search_pool}, "
               f"{response.places_requests} API requests).")
@@ -271,6 +292,16 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--dallas-durango", action="store_const", const="dallas-durango", dest="preset",
                         help="run a ready-made 3-day road trip from Dallas to Durango (nature/sightseeing/food, "
                              "a stop every ~2h) instead of prompting")
+    trip = parser.add_argument_group("one-off trip (instead of a preset or the prompts)")
+    trip.add_argument("--destination", help="a destination trip to this place (top verified match)")
+    trip.add_argument("--road-trip", nargs="+", metavar="STOP", help="a road trip through these places, in order")
+    trip.add_argument("--days", type=int, default=3)
+    trip.add_argument("--styles", help="comma-separated styles from defaults.yaml (default: the config's defaults)")
+    trip.add_argument("--pace", choices=["relaxed", "moderate", "packed"], default="moderate")
+    trip.add_argument("--stop-frequency", choices=["few", "some", "many"], default="some")
+    trip.add_argument("--round-trip", action="store_true")
+    trip.add_argument("--scenic", action="store_true", help="road trip: prefer the route with the most to see")
+    trip.add_argument("--start-in-days", type=int, default=30)
     parser.add_argument("--config", type=Path, help="alternate tunables YAML (default: defaults.yaml)")
     parser.add_argument("--save-spec", type=Path, help="write the prompted answers to this JSON file for --spec")
     parser.add_argument("--json", type=Path, help="write the full result to this file")
@@ -281,10 +312,14 @@ def main(argv: Optional[list[str]] = None) -> int:
     config = load_config(args.config) if args.config else load_config()
 
     def make_client() -> Any:
-        return GooglePlacesClient(config=config)
+        return OpenDataPlacesClient(config=config)
 
+    one_off = flag_preset(args)
     if args.spec:
         spec = json.loads(args.spec.read_text())
+    elif one_off is not None:
+        print(f"\n=== Waypoint recommender: {' -> '.join(one_off['stops'])} ({one_off['days']} days) ===")
+        spec = preset_spec("one-off", make_client, one_off)
     elif args.preset:
         print(f"\n=== Waypoint recommender: {args.preset} preset ===")
         spec = preset_spec(args.preset, make_client)
@@ -293,7 +328,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.save_spec:
         args.save_spec.write_text(json.dumps(spec, indent=2))
 
-    print("\nCalling the real Google APIs (billed to GOOGLE_MAPS_API_KEY)...")
+    print("\nCalling the real APIs (Geoapify/OpenStreetMap, Wikipedia/Wikidata, Mapbox)...")
 
     async def go() -> tuple[engine.GenerationResult, float]:
         async with make_client() as client:
@@ -308,6 +343,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     print_result(result, elapsed, args.top)
     if args.json:
         args.json.write_text(json.dumps({
+            "request": spec,
+            "elapsedS": round(elapsed, 2),
             "stops": [s.model_dump(by_alias=True, mode="json") for s in result.stops],
             "legs": [l.model_dump(by_alias=True, mode="json") for l in result.legs],
             "days": [d.model_dump(by_alias=True, mode="json") for d in result.days],

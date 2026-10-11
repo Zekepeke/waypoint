@@ -1,5 +1,9 @@
 """Each scoring component maps a candidate to [0, 1]. Add a new signal here (e.g. weather, story 6h),
-give it a weight in defaults.yaml (scoring.weights), and add it to the breakdown in scorer.py."""
+give it a weight in defaults.yaml (scoring.weights), and add it to the breakdown in scorer.py.
+
+The data is open (OpenStreetMap + Wikipedia/Wikidata), so fame is measured by Wikipedia coverage
+(notability) and care by how well a place is documented (completeness), not by stars and reviews.
+`quality` still reads ratings for when a ratings source is plugged in; without one it is a constant."""
 
 from __future__ import annotations
 
@@ -30,7 +34,7 @@ def style_match(candidate: Candidate, styles: list[str], config: RecommenderConf
 
 
 def _bayes_rating(place: Place, config: RecommenderConfig) -> float:
-    """Rating pulled toward prior_mean when there are few reviews."""
+    """Rating pulled toward prior_mean when there are few reviews (just prior_mean without ratings)."""
     s = config.scoring
     rating = place.rating if place.rating is not None else s.prior_mean
     votes = place.user_rating_count
@@ -42,19 +46,33 @@ def quality(candidate: Candidate, config: RecommenderConfig) -> float:
     return min(1.0, max(0.0, (_bayes_rating(candidate.place, config) - 1) / 4))
 
 
+def notability(candidate: Candidate, cap: int) -> float:
+    """How famous: Wikipedia language editions covering it, log-scaled, 1 at `cap` and above."""
+    return min(1.0, math.log1p(candidate.place.notability) / math.log1p(cap))
+
+
+def completeness(candidate: Candidate) -> float:
+    """How well documented in open data: hours, website, a Wikidata entry, a photo. Established places
+    that welcome visitors tend to have them; a plaque or a closed-down shop rarely does."""
+    place = candidate.place
+    return sum(map(bool, (place.opening_periods, place.website, place.wikidata, place.image_url))) / 4
+
+
+def meal_completeness(candidate: Candidate) -> float:
+    """Restaurants rarely have Wikidata entries or photos, so: hours, website, and a known cuisine."""
+    place = candidate.place
+    has_cuisine = any(t.endswith("_restaurant") and t != "restaurant" for t in place.types)
+    return sum(map(bool, (place.opening_periods, place.website, has_cuisine))) / 3
+
+
 def prominence(candidate: Candidate, config: RecommenderConfig) -> float:
-    """Is this one of the place's famous sights? Strongest evidence: a "top attractions" search returned it."""
+    """Is this one of the place's famous sights? Strongest evidence: the landmark search returned it."""
     p = config.scoring.prominence
     if candidate.landmark:
         return p.landmark_search
     if "tourist_attraction" in candidate.place.types:
         return p.tourist_attraction_type
     return 0.0
-
-
-def popularity(candidate: Candidate, config: RecommenderConfig) -> float:
-    cap = config.scoring.popularity_cap_reviews
-    return min(1.0, math.log1p(candidate.place.user_rating_count) / math.log1p(cap))
 
 
 def proximity(candidate: Candidate) -> float:
@@ -77,19 +95,14 @@ def cuisines(place: Place, config: RecommenderConfig) -> set[str]:
 
 
 def local_cuisines(candidates: list[Candidate], config: RecommenderConfig) -> dict[str, set[str]]:
-    """Per segment, the cuisines its local picks have in common (at least local_cuisine_min_share of
-    the picks that name a cuisine, and at least two of them). Barcelona -> {"spanish_restaurant", ...}."""
-    m = config.meal_scoring
-    served: dict[str, list[set[str]]] = {}
-    for c in candidates:
-        found = cuisines(c.place, config) if c.local_pick else set()
-        if found:
-            served.setdefault(c.segment, []).append(found)
+    """Per segment, the local cuisines its meal spots serve: those of the segment's country in
+    sources.local_cuisines that some spot there serves. Barcelona -> {"tapas_restaurant", "catalan_restaurant"}."""
     result: dict[str, set[str]] = {}
-    for segment, picks in served.items():
-        counts = Counter(t for found in picks for t in found)
-        common = [t for t, n in counts.most_common() if n >= 2 and n / len(picks) >= m.local_cuisine_min_share]
-        result[segment] = set(common[: m.max_local_cuisines])
+    for c in candidates:
+        local = {f"{x}_restaurant" for x in config.sources.local_cuisines.get(c.place.country_code or "", [])}
+        found = cuisines(c.place, config) & local
+        if found:
+            result.setdefault(c.segment, set()).update(found)
     return result
 
 
@@ -98,7 +111,8 @@ def _name_key(name: str) -> str:
 
 
 def chain_names(candidates: list[Candidate], config: RecommenderConfig) -> set[str]:
-    """Names that show up as several separate places in the pool: chains, not local spots."""
+    """Names that show up as several separate places in the pool: chains, not local spots (branches that
+    OSM tags with a brand are caught by independent() directly)."""
     counts = Counter(_name_key(c.place.name) for c in candidates)
     return {name for name, n in counts.items() if n >= config.meal_scoring.chain_min_branches}
 
@@ -109,14 +123,11 @@ def meal_quality(candidate: Candidate, config: RecommenderConfig) -> float:
     return min(1.0, max(0.0, (_bayes_rating(candidate.place, config) - floor) / (5 - floor)))
 
 
-def meal_popularity(candidate: Candidate, config: RecommenderConfig) -> float:
-    cap = config.meal_scoring.popularity_cap_reviews
-    return min(1.0, math.log1p(candidate.place.user_rating_count) / math.log1p(cap))
-
-
 def local_cuisine(candidate: Candidate, local: set[str], config: RecommenderConfig) -> float:
     return 1.0 if cuisines(candidate.place, config) & local else 0.0
 
 
 def independent(candidate: Candidate, chains: set[str]) -> float:
+    if candidate.place.brand:
+        return 0.0
     return 0.0 if _name_key(candidate.place.name) in chains else 1.0

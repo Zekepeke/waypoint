@@ -449,7 +449,7 @@ export default function WeatherShowcasePage() {
             Weather Tiles for Days & Activities
           </h1>
           <p className="mt-3 text-base text-muted leading-relaxed">
-            A modular weather interface built with the Google Weather API. Day tiles display
+            A modular weather interface built with the Open-Meteo forecast API. Day tiles display
             daily highs, lows, rain chances, and sunrise/sunset times, while activity tiles
             provide hour-by-hour forecast matching for scheduled itinerary stops.
           </p>
@@ -553,7 +553,7 @@ export default function WeatherShowcasePage() {
                 2. Activity Weather Tile
               </h2>
               <p className="text-xs text-muted mt-0.5">
-                Matches the recommendation system&apos;s scheduled start time to the Google Weather hourly forecast.
+                Matches the recommendation system&apos;s scheduled start time to the Open-Meteo hourly forecast.
               </p>
             </div>
             <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-bold text-blue-700">
@@ -739,7 +739,7 @@ export default function WeatherShowcasePage() {
       {/* Footer */}
       <footer className="border-t border-border bg-surface py-6 text-center text-xs text-muted">
         <div className="wp-container flex flex-wrap items-center justify-between gap-4">
-          <p>© {new Date().getFullYear()} Waypoint · Google Weather API Integration</p>
+          <p>© {new Date().getFullYear()} Waypoint · Weather data by Open-Meteo.com</p>
           <div className="flex items-center gap-4">
             <Link href="/" className="hover:text-ink transition-colors">
               Home

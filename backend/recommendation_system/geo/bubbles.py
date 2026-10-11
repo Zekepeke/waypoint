@@ -11,15 +11,22 @@ from recommendation_system.geo.distance import haversine_km, offset_km
 
 def area_extent(
     location: LatLng, viewport: Optional[tuple[LatLng, LatLng]], min_span_km: float, default_span_km: float,
+    max_span_km: float = math.inf,
 ) -> tuple[LatLng, float, float]:
-    """(center, north-south km, east-west km) of the place's own area; each side at least min_span_km."""
+    """(center, north-south km, east-west km) of the place's own area; each side at least min_span_km and at
+    most max_span_km. A side longer than that is cut to max_span_km around the place's own point, not the
+    middle of its bounds: Tokyo's bounds run 1,000 km south to the Ogasawara Islands."""
     if viewport is None:
         return location, default_span_km, default_span_km
     low, high = viewport
-    center = LatLng((low.lat + high.lat) / 2, (low.lng + high.lng) / 2)
-    ns = haversine_km(LatLng(low.lat, center.lng), LatLng(high.lat, center.lng))
-    ew = haversine_km(LatLng(center.lat, low.lng), LatLng(center.lat, high.lng))
-    return center, max(min_span_km, ns), max(min_span_km, ew)
+    lat, lng = (low.lat + high.lat) / 2, (low.lng + high.lng) / 2
+    ns = haversine_km(LatLng(low.lat, lng), LatLng(high.lat, lng))
+    ew = haversine_km(LatLng(lat, low.lng), LatLng(lat, high.lng))
+    if ns > max_span_km:
+        lat, ns = location.lat, max_span_km
+    if ew > max_span_km:
+        lng, ew = location.lng, max_span_km
+    return LatLng(lat, lng), max(min_span_km, ns), max(min_span_km, ew)
 
 
 def bubble_radius(

@@ -111,14 +111,15 @@ def get_places_service(
     wikipedia_service: "WikipediaService" = Depends(get_wikipedia_service),
 ) -> "PlacesService":
     from app.services.places import PlacesService
-    return PlacesService(api_key=settings.google_maps_api_key, wikipedia_service=wikipedia_service)
+    return PlacesService(geoapify_key=settings.geoapify_api_key, mapbox_token=settings.mapbox_api_key,
+                         wikipedia_service=wikipedia_service)
 
 
 def get_weather_service(
     settings: Settings = Depends(get_settings),
 ) -> "WeatherService":
     from app.services.weather import WeatherService
-    return WeatherService(api_key=settings.google_maps_api_key)
+    return WeatherService(enabled=settings.enable_weather)
 
 
 

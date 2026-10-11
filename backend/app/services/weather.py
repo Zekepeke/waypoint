@@ -6,6 +6,7 @@ from typing import Any, Optional
 
 import httpx
 
+from recommendation_system.places.http import shared_http
 from recommendation_system.schemas import (
     Activity,
     ActivityWeather,
@@ -19,249 +20,122 @@ from recommendation_system.schemas import (
 
 logger = logging.getLogger(__name__)
 
-GOOGLE_WEATHER_BASE_URL = "https://weather.googleapis.com"
-FORECAST_DAYS_LOOKUP_URL = f"{GOOGLE_WEATHER_BASE_URL}/v1/forecast/days:lookup"
-FORECAST_HOURS_LOOKUP_URL = f"{GOOGLE_WEATHER_BASE_URL}/v1/forecast/hours:lookup"
+# Open-Meteo: free, open-source weather API, no key. Free use is non-commercial, up to 10,000 calls/day.
+FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+MAX_FORECAST_DAYS = 16
+
+# WMO weather interpretation codes (what Open-Meteo returns) -> short descriptions.
+WMO_CONDITIONS: dict[int, str] = {
+    0: "Clear", 1: "Mostly Clear", 2: "Partly Cloudy", 3: "Cloudy",
+    45: "Fog", 48: "Freezing Fog",
+    51: "Light Drizzle", 53: "Drizzle", 55: "Heavy Drizzle", 56: "Freezing Drizzle", 57: "Freezing Drizzle",
+    61: "Light Rain", 63: "Rain", 65: "Heavy Rain", 66: "Freezing Rain", 67: "Freezing Rain",
+    71: "Light Snow", 73: "Snow", 75: "Heavy Snow", 77: "Snow Grains",
+    80: "Light Showers", 81: "Showers", 82: "Heavy Showers", 85: "Snow Showers", 86: "Heavy Snow Showers",
+    95: "Thunderstorm", 96: "Thunderstorm with Hail", 99: "Thunderstorm with Hail",
+}
 
 
-def _parse_date(item: dict[str, Any]) -> Optional[date]:
-    d = item.get("displayDate")
-    if isinstance(d, dict) and "year" in d and "month" in d and "day" in d:
-        try:
-            return date(int(d["year"]), int(d["month"]), int(d["day"]))
-        except Exception:
-            pass
-    if isinstance(d, str):
-        try:
-            return date.fromisoformat(d.split("T")[0])
-        except Exception:
-            pass
-    interval = item.get("interval")
-    if isinstance(interval, dict):
-        start = interval.get("startTime")
-        if isinstance(start, str):
-            try:
-                return date.fromisoformat(start.split("T")[0])
-            except Exception:
-                pass
-    return None
+def _condition(code: Any) -> Optional[str]:
+    return WMO_CONDITIONS.get(int(code)) if isinstance(code, (int, float)) else None
 
 
-def _parse_temp(val: Any) -> Optional[float]:
-    if isinstance(val, (int, float)):
-        return round(float(val), 1)
-    if isinstance(val, dict):
-        deg = val.get("degrees")
-        if isinstance(deg, (int, float)):
-            return round(float(deg), 1)
-    return None
+def _number(values: list[Any], i: int) -> Optional[float]:
+    value = values[i] if i < len(values) else None
+    return round(float(value), 1) if isinstance(value, (int, float)) else None
 
 
-def _parse_precip(item: dict[str, Any]) -> Optional[float]:
-    # daytimeForecast.precipitation.probability.percent
-    df = item.get("daytimeForecast")
-    if isinstance(df, dict):
-        prob = df.get("precipitation", {}).get("probability", {})
-        if isinstance(prob, dict) and "percent" in prob:
-            return round(float(prob["percent"]), 1)
-        if isinstance(prob, (int, float)):
-            return round(float(prob), 1)
-        if "precipitationProbability" in df and isinstance(df["precipitationProbability"], (int, float)):
-            return round(float(df["precipitationProbability"]), 1)
-
-    precip = item.get("precipitation")
-    if isinstance(precip, dict):
-        prob = precip.get("probability")
-        if isinstance(prob, dict) and "percent" in prob:
-            return round(float(prob["percent"]), 1)
-        if isinstance(prob, (int, float)):
-            return round(float(prob), 1)
-        if "percent" in precip and isinstance(precip["percent"], (int, float)):
-            return round(float(precip["percent"]), 1)
-
-    if "precipitationLikelihood" in item and isinstance(item["precipitationLikelihood"], (int, float)):
-        return round(float(item["precipitationLikelihood"]), 1)
-
-    return None
-
-
-def _parse_sun_event(val: Any) -> Optional[str]:
-    if isinstance(val, str) and val.strip():
-        return val.strip()
-    return None
-
-
-def _parse_condition(item: dict[str, Any]) -> Optional[str]:
-    for key in ("weatherCondition", "daytimeForecast"):
-        sub = item.get(key)
-        if isinstance(sub, dict):
-            wc = sub.get("weatherCondition") if key == "daytimeForecast" else sub
-            if isinstance(wc, dict):
-                desc = wc.get("description")
-                if isinstance(desc, dict) and "text" in desc and desc["text"]:
-                    return str(desc["text"]).strip()
-                if isinstance(desc, str) and desc.strip():
-                    return desc.strip()
-                if "type" in wc and isinstance(wc["type"], str) and wc["type"]:
-                    return wc["type"].replace("_", " ").title()
-    cond = item.get("condition")
-    if isinstance(cond, str) and cond.strip():
-        return cond.strip()
-    return None
-
-
-def _parse_hour_time(item: dict[str, Any]) -> tuple[Optional[date], Optional[int], Optional[str]]:
-    ts_str = item.get("displayDateTime")
-    if not ts_str and isinstance(item.get("interval"), dict):
-        ts_str = item["interval"].get("startTime")
-
-    if not isinstance(ts_str, str):
-        return None, None, None
-
+def _local_time(value: Any) -> Optional[datetime]:
+    """Open-Meteo times are local to the place ("2026-06-15T05:15") with timezone=auto."""
+    if not isinstance(value, str):
+        return None
     try:
-        clean_ts = ts_str.replace("Z", "+00:00")
-        dt = datetime.fromisoformat(clean_ts)
-        return dt.date(), dt.hour, f"{dt.hour:02d}:00"
-    except Exception:
-        parts = ts_str.split("T")
-        if len(parts) == 2:
-            try:
-                d = date.fromisoformat(parts[0])
-                h = int(parts[1].split(":")[0])
-                return d, h, f"{h:02d}:00"
-            except Exception:
-                pass
-    return None, None, None
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
 
 
 class WeatherService:
-    """Service wrapping Google Weather API (/v1/forecast/days:lookup and /v1/forecast/hours:lookup)."""
+    """Daily and hourly forecasts from Open-Meteo (/v1/forecast), in Fahrenheit and local time."""
 
-    def __init__(self, api_key: str, client: Optional[httpx.AsyncClient] = None) -> None:
-        self.api_key = api_key
+    def __init__(self, enabled: bool = True, client: Optional[httpx.AsyncClient] = None) -> None:
+        self.enabled = enabled
         self._client = client
 
-    async def _get_client(self) -> httpx.AsyncClient:
-        if self._client is not None:
-            return self._client
-        return httpx.AsyncClient(timeout=10.0)
 
     def is_configured(self) -> bool:
-        """Return True if an API key is provided."""
-        return bool(self.api_key and self.api_key.strip())
+        """Open-Meteo needs no key; weather can still be switched off (ENABLE_WEATHER=false)."""
+        return self.enabled
+
+    async def _forecast(self, latitude: float, longitude: float, params: dict[str, Any]) -> dict[str, Any]:
+        client = self._client or shared_http()  # the process's shared connections, never closed here
+        try:
+            res = await client.get(FORECAST_URL, params={
+                "latitude": round(latitude, 4), "longitude": round(longitude, 4),
+                "temperature_unit": "fahrenheit", "timezone": "auto", **params,
+            })
+            if res.status_code != 200:
+                logger.warning("Open-Meteo forecast failed (%d): %s", res.status_code, res.text[:300])
+                return {}
+            return res.json()
+        except Exception as exc:
+            logger.warning("Error fetching Open-Meteo forecast: %s", exc)
+            return {}
 
     async def lookup_daily_forecast(
         self, latitude: float, longitude: float, days: int = 10
     ) -> dict[date, DayWeather]:
-        """Fetch up to 10-day daily forecast for coordinates via /v1/forecast/days:lookup."""
+        """Daily forecast (up to 16 days) for coordinates."""
         if not self.is_configured():
             return {}
-
-        params: dict[str, str | int | float] = {
-            "key": self.api_key,
-            "location.latitude": latitude,
-            "location.longitude": longitude,
-            "days": min(max(days, 1), 10),
-            "unitsSystem": "IMPERIAL",
-        }
-
-        client = await self._get_client()
-        should_close = self._client is None
-        try:
-            res = await client.get(FORECAST_DAYS_LOOKUP_URL, params=params)
-            if res.status_code != 200:
-                logger.warning(
-                    "Google Weather days:lookup failed (%d): %s",
-                    res.status_code,
-                    res.text,
-                )
-                return {}
-
-            data = res.json()
-            out: dict[date, DayWeather] = {}
-            for item in data.get("forecastDays", []):
-                item_date = _parse_date(item)
-                if not item_date:
-                    continue
-
-                max_t = _parse_temp(item.get("maxTemperature"))
-                min_t = _parse_temp(item.get("minTemperature"))
-                precip = _parse_precip(item)
-
-                sun_events = item.get("sunEvents", {})
-                sunrise = _parse_sun_event(sun_events.get("sunriseTime"))
-                sunset = _parse_sun_event(sun_events.get("sunsetTime"))
-                cond = _parse_condition(item)
-
-                out[item_date] = DayWeather(
-                    max_temperature=max_t,
-                    min_temperature=min_t,
-                    precipitation_likelihood=precip,
-                    sunrise=sunrise,
-                    sunset=sunset,
-                    condition=cond,
-                    temperature_unit="FAHRENHEIT",
-                )
-            return out
-        except Exception as exc:
-            logger.warning("Error fetching Google Weather daily forecast: %s", exc)
-            return {}
-        finally:
-            if should_close:
-                await client.aclose()
+        data = await self._forecast(latitude, longitude, {
+            "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code,sunrise,sunset",
+            "forecast_days": min(max(days, 1), MAX_FORECAST_DAYS),
+        })
+        daily = data.get("daily") or {}
+        out: dict[date, DayWeather] = {}
+        for i, day_str in enumerate(daily.get("time") or []):
+            try:
+                day = date.fromisoformat(day_str)
+            except (TypeError, ValueError):
+                continue
+            sunrise, sunset = (daily.get("sunrise") or [None] * (i + 1))[i], (daily.get("sunset") or [None] * (i + 1))[i]
+            out[day] = DayWeather(
+                max_temperature=_number(daily.get("temperature_2m_max") or [], i),
+                min_temperature=_number(daily.get("temperature_2m_min") or [], i),
+                precipitation_likelihood=_number(daily.get("precipitation_probability_max") or [], i),
+                sunrise=sunrise if isinstance(sunrise, str) else None,
+                sunset=sunset if isinstance(sunset, str) else None,
+                condition=_condition((daily.get("weather_code") or [None] * (i + 1))[i]),
+                temperature_unit="FAHRENHEIT",
+            )
+        return out
 
     async def lookup_hourly_forecast(
         self, latitude: float, longitude: float, hours: int = 240
     ) -> dict[tuple[date, int], ActivityWeather]:
-        """Fetch hourly forecast up to 240 hours via /v1/forecast/hours:lookup."""
+        """Hourly forecast (local hours) for coordinates, keyed by (date, hour)."""
         if not self.is_configured():
             return {}
-
-        params: dict[str, str | int | float] = {
-            "key": self.api_key,
-            "location.latitude": latitude,
-            "location.longitude": longitude,
-            "hours": min(max(hours, 1), 240),
-            "unitsSystem": "IMPERIAL",
-        }
-
-        client = await self._get_client()
-        should_close = self._client is None
-        try:
-            res = await client.get(FORECAST_HOURS_LOOKUP_URL, params=params)
-            if res.status_code != 200:
-                logger.warning(
-                    "Google Weather hours:lookup failed (%d): %s",
-                    res.status_code,
-                    res.text,
-                )
-                return {}
-
-            data = res.json()
-            out: dict[tuple[date, int], ActivityWeather] = {}
-            for item in data.get("forecastHours", []):
-                d, h, time_str = _parse_hour_time(item)
-                if d is None or h is None:
-                    continue
-
-                temp = _parse_temp(item.get("temperature"))
-                precip = _parse_precip(item)
-                cond = _parse_condition(item)
-
-                out[(d, h)] = ActivityWeather(
-                    temperature=temp,
-                    precipitation_likelihood=precip,
-                    condition=cond,
-                    time=time_str,
-                    temperature_unit="FAHRENHEIT",
-                )
-            return out
-        except Exception as exc:
-            logger.warning("Error fetching Google Weather hourly forecast: %s", exc)
-            return {}
-        finally:
-            if should_close:
-                await client.aclose()
+        days = min(MAX_FORECAST_DAYS, max(1, -(-hours // 24)))
+        data = await self._forecast(latitude, longitude, {
+            "hourly": "temperature_2m,precipitation_probability,weather_code",
+            "forecast_days": days,
+        })
+        hourly = data.get("hourly") or {}
+        out: dict[tuple[date, int], ActivityWeather] = {}
+        for i, value in enumerate((hourly.get("time") or [])[:hours]):
+            moment = _local_time(value)
+            if moment is None:
+                continue
+            out[(moment.date(), moment.hour)] = ActivityWeather(
+                temperature=_number(hourly.get("temperature_2m") or [], i),
+                precipitation_likelihood=_number(hourly.get("precipitation_probability") or [], i),
+                condition=_condition((hourly.get("weather_code") or [None] * (i + 1))[i]),
+                time=f"{moment.hour:02d}:00",
+                temperature_unit="FAHRENHEIT",
+            )
+        return out
 
     async def enrich_days(
         self,
@@ -275,7 +149,7 @@ class WeatherService:
             return days
 
         if not self.is_configured():
-            logger.info("WeatherService: GOOGLE_MAPS_API_KEY not configured; skipping weather enrichment.")
+            logger.info("WeatherService disabled; skipping weather enrichment.")
             return days
 
         today = today or datetime.now(timezone.utc).date()

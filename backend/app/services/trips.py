@@ -77,7 +77,7 @@ async def get_trip_route(
     trip_id: str,
     places_service: PlacesService,
 ) -> TripRouteResult:
-    """Fetch driving route between stops for a trip using Google Routes API."""
+    """Fetch driving route between stops for a trip (Mapbox Directions, Geoapify fallback)."""
     trip = get_trip(db, caller, trip_id)
 
     # 1. Attempt to gather stops and coordinates from the latest generated itinerary
@@ -143,7 +143,7 @@ async def get_trip_route(
         if (c1[1] < -50 and c2[1] > -20) or (c2[1] < -50 and c1[1] > -20):
             raise RouteNotDrivable()
 
-    # 3. Call Google Routes API via PlacesService
+    # 3. Compute the route via PlacesService
     route_result = await places_service.calculate_multi_stop_route(stop_coords)
     if route_result is not None:
         return TripRouteResult(
@@ -160,7 +160,7 @@ async def get_trip_route(
     if places_service.is_configured():
         raise RouteNotDrivable()
 
-    # 4. Fallback calculation if Places API is offline/unconfigured (e.g. test environment)
+    # 4. Fallback calculation if routing is offline/unconfigured (e.g. test environment)
     from recommendation_system.domain import LatLng
     from recommendation_system.geo.distance import haversine_km
 

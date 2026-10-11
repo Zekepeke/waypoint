@@ -21,13 +21,19 @@ class Recommendation(CamelModel):
     types: list[str] = Field(default_factory=list)
     primary_type: Optional[str] = None
     category: str
-    rating: Optional[float] = None
+    rating: Optional[float] = None  # empty: open data has no ratings (kept for a future ratings source)
     user_rating_count: int = 0
     price_level: Optional[int] = None
     website: Optional[str] = None
     summary: Optional[str] = None
     business_status: Optional[str] = None
     opening_periods: Optional[list[dict[str, Any]]] = None
+    wikidata: Optional[str] = None  # "Q48435"
+    notability: int = 0  # Wikipedia language editions covering it
+    brand: Optional[str] = None  # set on chain branches (OSM brand tag)
+    country_code: Optional[str] = None
+    town: Optional[str] = None
+    includes: list[str] = Field(default_factory=list)  # famous things inside it, part of the visit
     score: float
     score_breakdown: dict[str, float]
     reasons: list[str]
@@ -41,8 +47,8 @@ class Recommendation(CamelModel):
     distance_from_center_km: Optional[float] = None
     area_radius_km: Optional[float] = None
     bubble_index: Optional[int] = None  # which search bubble found it (destination / stop areas)
-    landmark: bool = False  # one of the place's headline sights (found by a "top attractions" search)
-    local_pick: bool = False  # found by a "best local food" search
+    landmark: bool = False  # one of the place's headline sights (found by the Wikipedia landmark search)
+    local_pick: bool = False  # a meal spot serving the local cuisine, or famous enough for Wikipedia
     scheduled_date: Optional[date] = None
     seen: bool = False
     fetched_at: datetime

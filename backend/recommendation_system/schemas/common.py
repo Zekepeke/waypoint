@@ -15,7 +15,8 @@ DayKind = Literal["explore", "transit"]
 # Firestore doc ids: no "/", not "." or "..", not __.*__.
 TripId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")]
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
-# Google place IDs: URL-safe characters only, since they go into a request path.
+# Place IDs (Geoapify place ids, "wd_Q48435", "osm_n123"): URL-safe characters only, since they go into a
+# request path and a Firestore document id.
 PlaceId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,512}$")]
 
 
