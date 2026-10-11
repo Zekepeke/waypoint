@@ -276,7 +276,7 @@ def test_geoapify_errors_become_places_unavailable(config):
     ("Thoroughfare in Barcelona, Spain", "tourist_attraction"),
     ("Island in San Francisco Bay, California, US", "tourist_attraction"),
     ("Football stadium in Barcelona, Catalonia, Spain", None),  # too many stadiums are "famous"
-    ("Railway terminal in Manhattan, New York", "tourist_attraction"),
+    ("Railway terminal in Manhattan, New York", "tourist_attraction"),  # famous terminals stay (Grand Central)
     # Not places to visit.
     ("Ecclesiastical jurisdiction of the Catholic Church: Diocese of Rome", None),
     ("Diocese of the Catholic Church in Italy", None),
@@ -284,6 +284,21 @@ def test_geoapify_errors_become_places_unavailable(config):
     ("Catholic religious order", None),
     ("Male religious congregation of the Catholic Church", None),  # the Jesuits
     ("Personal prelature of the Catholic Church", None),  # Opus Dei
+    # Found by the itinerary review: districts, places that are gone, and other non-visits.
+    ("District and municipality in Istanbul, Turkey", None),
+    ("Business district in Île-de-France, France", None),
+    ("Historic district in Paris, France", "tourist_attraction"),  # famous-only, like a neighborhood
+    ("Royal and imperial palace in Paris (1564–1883)", None),
+    ("Fortress in Paris (1370 – 1789/90)", None),
+    ("Former train station in New York City", None),
+    ("Defunct restaurant in New York City", None),
+    ("Opera house in Chicago destroyed in 1871 great fire", None),
+    ("Ruins of a Roman temple destroyed in 70 AD", "place_of_worship"),  # kept: the ruins are the sight
+    ("Cathedral in Paris, France, built 1163–1345", "church"),  # a build date isn't a closing date
+    ("Mosque and former church in Istanbul, Turkey", "mosque"),
+    ("Railway station in Prague, Czech Republic", None),
+    ("Mountain range of the Transverse Ranges in California, United States", None),
+    ("Baseball park in Chicago, Illinois, U.S.", None),
 ])
 def test_wikipedia_descriptions_classify_places(config, description, expected):
     assert classify("Some title", description, config) == expected
@@ -458,3 +473,32 @@ def test_repeated_searches_are_served_from_the_cache_as_fresh_copies(config):
     second[0].notability = 99  # a trip filling in fields doesn't change what the next one gets
     third = asyncio.run(_client(config, handler).search_nearby(LatLng(41.38, 2.17), 2.5, ["museum"]))
     assert third[0].notability == 0
+
+
+def test_art_museums_are_art_galleries_too(config):
+    from recommendation_system.places.wikimedia import extra_types
+    assert extra_types("Art museum in Illinois, United States", config) == ["art_gallery"]
+    assert extra_types("Natural history museum in London", config) == []
+
+
+def test_osm_places_closed_every_day_are_never_candidates(config):
+    pompidou = parse_place(_feature("Centre Pompidou", ["entertainment.museum"], opening_hours="off"), config)
+    assert pompidou is not None and pompidou.opening_periods == [] and pompidou.business_status == "CLOSED"
+
+
+def test_an_unsupported_geoapify_category_is_dropped_not_fatal(config):
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "www.wikidata.org":
+            return httpx.Response(200, json={"entities": {}})
+        categories = request.url.params["categories"]
+        asked.append(categories)
+        if "ski" in categories.split(","):
+            return httpx.Response(400, json={"statusCode": 400, "error": "Bad Request",
+                                             "message": 'Invalid parameters. Category "ski" is not supported.'})
+        return httpx.Response(200, json={"features": [_feature("Museu Picasso", ["entertainment.museum"])]})
+
+    places = asyncio.run(_client(config, handler).search_nearby(LatLng(41.38, 2.17), 2.5, ["museum", "ski_resort"]))
+    assert [p.name for p in places] == ["Museu Picasso"]
+    assert asked == ["entertainment.museum,ski", "entertainment.museum"]

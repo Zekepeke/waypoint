@@ -77,12 +77,32 @@ def famous_only(description: Optional[str], config: RecommenderConfig) -> bool:
     return any(_has_word(text, phrase) for phrase in config.sources.wikipedia_famous_only)
 
 
+CLOSED_RANGE = re.compile(r"\(\s*\d{3,4}\s*[–-]\s*\d{3,4}(?:/\d{2,4})?\s*\)")
+
+
+def gone(description: Optional[str], config: RecommenderConfig) -> bool:
+    """Whether the article is about a place that no longer exists (sources.wikipedia_gone)."""
+    if not description:
+        return False
+    text = description.lower()
+    if re.search(r"\bruins?\b", text):  # what's left of it is the sight
+        return False
+    return (text.startswith("former ") or CLOSED_RANGE.search(text) is not None
+            or any(_has_word(text, phrase) for phrase in config.sources.wikipedia_gone))
+
+
+def extra_types(description: Optional[str], config: RecommenderConfig) -> list[str]:
+    """More Waypoint types the description implies (sources.wikipedia_extra_types): an art museum is an art gallery too."""
+    text = (description or "").lower()
+    return [t for phrase, types in config.sources.wikipedia_extra_types.items() if _has_word(text, phrase) for t in types]
+
+
 def classify(title: str, description: Optional[str], config: RecommenderConfig) -> Optional[str]:
     """The Waypoint type for an article from its short description, or None to drop it (not a place we plan,
     or no description to tell). Famous-only kinds are tourist attractions (the caller checks they're famous
     enough); otherwise exclusions are checked first, then sources.wikipedia_types in order."""
     src = config.sources
-    if not description or title.lower().startswith("list of"):
+    if not description or title.lower().startswith("list of") or gone(description, config):
         return None
     if famous_only(description, config):
         return "tourist_attraction"
@@ -239,6 +259,7 @@ class WikimediaClient:
             # Notable and a kind of place we plan: a sight, whatever else it is (Park Guell is a "park"),
             # so it matches sightseeing too. Famous restaurants stay meal spots.
             types = (kind,) if kind in not_sights or kind == "tourist_attraction" else (kind, "tourist_attraction")
+            types = tuple(dict.fromkeys((types[0], *extra_types(page.get("description"), self._config), *types[1:])))
             places.append(Place(
                 id=place_id(qid, None, None, f"wp{page.get('pageid', '')}"),
                 name=clean_title(page["title"]),

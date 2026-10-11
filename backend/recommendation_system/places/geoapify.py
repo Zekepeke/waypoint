@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Any, Optional
 
 import httpx
@@ -24,6 +25,13 @@ BASE_URL = "https://api.geoapify.com"
 # Autocomplete is user-facing but outside the generation budget, and Geoapify's answers to it vary
 # (1-7 s for a new query), so it gets more time than the place searches (search.timeout_s).
 AUTOCOMPLETE_TIMEOUT_S = 8.0
+UNSUPPORTED_CATEGORY = re.compile(r'Category \\?"([\w.\-]+)\\?" is not supported')
+
+
+class UnsupportedCategory(PlacesUnavailable):
+    def __init__(self, category: str) -> None:
+        super().__init__()
+        self.category = category
 
 
 class GeoapifyClient:
@@ -51,6 +59,8 @@ class GeoapifyClient:
                 raise PlacesUnavailable() from exc
         if missing_ok and res.status_code in (400, 404):
             return None
+        if res.status_code == 400 and (bad := UNSUPPORTED_CATEGORY.search(res.text)):
+            raise UnsupportedCategory(bad.group(1))
         if res.status_code != 200:
             logger.warning("Geoapify %s returned %s: %s", path, res.status_code, res.text[:300])
             raise PlacesUnavailable()
@@ -147,13 +157,15 @@ class GeoapifyClient:
         """Named OSM places in these categories within the circle, nearest first."""
         if not categories:
             return []
-        data = await self._get_json("/v2/places", {
-            "categories": ",".join(categories),
-            "filter": circle_filter(center, radius_km),
-            "bias": f"proximity:{center.lng},{center.lat}",
-            "conditions": "named",
-            "limit": limit,
-        })
+        params = {"filter": circle_filter(center, radius_km), "bias": f"proximity:{center.lng},{center.lat}",
+                  "conditions": "named", "limit": limit}
+        try:
+            data = await self._get_json("/v2/places", {**params, "categories": ",".join(categories)})
+        except UnsupportedCategory as exc:
+            # One bad category (a config typo, or one Geoapify renamed) must not cost the whole search.
+            logger.error("Geoapify doesn't support category %r; searching without it. Fix sources.geoapify_types.",
+                         exc.category)
+            return await self.search(center, radius_km, [c for c in categories if c != exc.category], limit)
         places = [parse_place(f, self._config) for f in data.get("features") or []]
         return [p for p in places if p is not None]
 

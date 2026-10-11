@@ -298,7 +298,7 @@ sources:
     aquarium: [entertainment.aquarium]
     spa: [leisure.spa]
     adventure_sports_center: [entertainment.activity_park]
-    ski_resort: [sport.ski]
+    ski_resort: [ski]
     church: [religion.place_of_worship.christianity]
     mosque: [religion.place_of_worship.islam]
     synagogue: [religion.place_of_worship.judaism]
@@ -308,7 +308,7 @@ sources:
     lodging: [accommodation.hotel, accommodation.motel, accommodation.guest_house, accommodation.hostel]
   # OSM is full of minor features under these categories (plaques, street art, every hilltop). A place
   # only matched through them is kept only if it has a Wikidata entry, i.e. someone found it notable.
-  geoapify_require_wikidata: [tourism.sights.memorial, natural.mountain.peak]
+  geoapify_require_wikidata: [tourism.sights.memorial, natural.mountain.peak, ski]  # "ski" also holds every lift and piste
   # Landmark-search results (Wikipedia articles) are typed from their short description ("Basilica under
   # construction since 1882 in Barcelona, Spain"): only the part saying what it is, before where it is
   # ("in", "above the city of"...), with whole-word, case-insensitive matches. Famous-only kinds are checked
@@ -321,8 +321,7 @@ sources:
   # excluded: too many clear the bar (every NFL stadium has 25+ editions) to tell the Camp Nous apart. They are
   # kept as tourist attractions when covered by at least landmark_famous_notability Wikipedia editions.
   wikipedia_famous_only: [skyscraper, office, street, avenue, boulevard, thoroughfare, promenade, intersection,
-                          neighbourhood, neighborhood, quarter, district, island, cemetery,
-                          station, terminal]
+                          neighbourhood, neighborhood, quarter, historic district, island, cemetery, terminal]
   landmark_famous_notability: 25
   wikipedia_exclude: [football club, sports club, club, team, league, tournament, championship, olympics,
                       event, festival, protest, bombing, attack, battle, election, demonstration,
@@ -333,7 +332,12 @@ sources:
                       metro, railway, airport, port authority, highway, road,
                       human settlement, municipality, city, town, village, ward, census-designated place, county,
                       province, region, state of, u.s. state, country, borough, residential tower, stadium, arena, sports venue, racecourse,
-                      painting, fresco, mural, altarpiece]
+                      painting, fresco, mural, altarpiece, district, station, mountain range, baseball park,
+                      ballpark, autocephalous church]
+  # Places that no longer exist: their description says so ("Defunct restaurant", "destroyed in 1871"), starts
+  # with "Former" ("Former train station"; "Mosque and former church" is still a mosque), or ends in a closed
+  # date range ("Royal palace in Paris (1564-1883)"; "built 1163-1345" doesn't count). Ruins are kept.
+  wikipedia_gone: [defunct, demolished, destroyed, dissolved, burned down, no longer exists]
   # Where a description stops saying what a place is and starts saying where it is.
   # "Of the" too: "Male religious congregation of the Catholic Church" is a congregation, not a church.
   wikipedia_location_words: [in, near, at, "on", by, located, above, below, within, outside, overlooking, along,
@@ -341,6 +345,9 @@ sources:
   # A famous artwork or chapel inside a more famous building (the Pietà in St. Peter's) is not its own stop:
   # a landmark this close to a more notable one is folded into it ("Includes the Pietà").
   landmark_merge_m: 60
+  # Extra types for descriptions with these phrases, so a place matches every style it suits: an art museum is
+  # a museum (museums) and an art gallery (art).
+  wikipedia_extra_types: {art museum: [art_gallery], museum of art: [art_gallery], museum of fine arts: [art_gallery]}
   wikipedia_types:
     - {type: national_park, keywords: [national park, national monument, national preserve]}
     - {type: state_park, keywords: [state park, provincial park]}

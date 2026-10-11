@@ -210,6 +210,8 @@ class SourcesConfig(BaseModel):
     wikipedia_famous_only: list[str]
     landmark_famous_notability: int
     wikipedia_exclude: list[str]
+    wikipedia_gone: list[str]
+    wikipedia_extra_types: dict[str, list[str]]
     wikipedia_location_words: list[str]
     landmark_merge_m: float
     wikipedia_types: list[KeywordRule]

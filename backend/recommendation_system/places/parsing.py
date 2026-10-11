@@ -80,6 +80,7 @@ def parse_place(feature: dict[str, Any], config: RecommenderConfig) -> Optional[
     types, primary = classify(categories, bool(wikidata), config)
     if not primary:
         return None
+    periods = parse_opening_hours(text(raw.get("opening_hours")))
     served = cuisines(raw, categories)
     if primary in CUISINE_TYPES and served:
         cuisine_types = [f"{c}_restaurant" for c in served]
@@ -91,7 +92,9 @@ def parse_place(feature: dict[str, Any], config: RecommenderConfig) -> Optional[
         location=LatLng(float(props["lat"]), float(props["lon"])),
         types=tuple(types),
         primary_type=primary,
-        opening_periods=parse_opening_hours(text(raw.get("opening_hours"))),
+        opening_periods=periods,
+        # Closed every day per OSM ("off", a museum shut for renovation): never a candidate.
+        business_status="CLOSED" if periods == [] else None,
         website=text(raw.get("website"), raw.get("contact:website"), props.get("website")),
         address=text(props.get("formatted")),
         wikidata=wikidata if wikidata and re.fullmatch(r"Q\d+", wikidata) else None,
