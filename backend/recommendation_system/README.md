@@ -13,8 +13,10 @@ backend loads that exact place's bounds (Geoapify place details) and rejects any
 | Source | Used for | Key / limits |
 |---|---|---|
 | OpenStreetMap via **Geoapify** (`places/geoapify.py`) | autocomplete, stop bounds, category search per bubble, fallback routing | `GEOAPIF_API_KEY`; free 3,000 credits/day |
-| **Wikipedia** (`places/wikimedia.py`) | landmark search: articles near a point, typed from their short description, with their lead photo | no key; one call per search |
-| **Wikidata** (`places/wikimedia.py`) | fame only: sitelink counts for the top landmark candidates, pooled into shared 50-id batches | no key; ~1 batch call per search round |
+| **Photon** (`places/photon.py`) | location autocomplete (raced against Geoapify's) | no key; public instance, fair use |
+| **Wikipedia** (`places/wikimedia.py`) | landmark search: articles near a point (nearest and most relevant), typed from their short description, with their lead photo | no key; two calls per search |
+| **Wikidata** (`places/wikimedia.py`) | fame only: sitelink counts for landmark candidates and for OSM places with a wikidata tag, pooled into shared 50-id batches | no key; a few batch calls per trip |
+| **Open-Meteo** (`app/services/weather.py`) | daily and hourly forecasts | no key; free for non-commercial use, 10,000 calls/day |
 | **Mapbox Directions** (`places/mapbox.py`) | driving routes, alternatives, avoid-motorways | `MAPBOX_API_KEY`, optional; free 100k requests/month |
 | OSM `opening_hours` (`places/opening_hours.py`) | opening periods for scheduling | parsed locally |
 
@@ -22,9 +24,20 @@ backend loads that exact place's bounds (Geoapify place details) and rejects any
 `search.max_bubbles_per_stop` bubbles (they grow instead of multiplying) and
 `search.max_landmark_searches_per_stop` landmark searches; road trips cap corridor meal circles, route
 landmark searches and hotel searches (`road_trip.max_*`); anything not back by `search.deadline_s` is dropped.
-Measured: Barcelona (4 days) 16 requests, 2.4–4 s; Dallas → Durango 3 days, ~77 requests, ~4.2 s. A version
-that walked Wikidata's class tree and looked up every OSM place took 15 s (city) and 56 s (road trip) for
-the same Barcelona plan quality (18 of the city's 40 most famous sights scheduled out of 20, both ways).
+Landmark searches that miss the deadline get `search.landmark_grace_s` more, since they find the sights a
+trip is built around. A place's area is cut to `search.max_span_km` around its own point (Tokyo Metropolis
+otherwise reaches islands 1,000 km south). Measured live (3-day trips, Oct 2026): Barcelona 2.5 s, NYC
+2.7–3.2 s, London 3.3–3.8 s, Rome 3.7 s, Tokyo 3.7 s, all 30–42 requests; Dallas → Durango 4.7 s, 120 requests.
+Repeat searches are served from a process-wide cache for a day (`places/opendata.py`, `places/cache.py`).
+
+**Free-tier ceilings.** Geoapify's 3,000 credits/day is the binding one: a city trip costs roughly
+60–100 credits (a category search costs 1 credit per 20 results), a long road trip ~200, so about 25–40
+fresh generations a day; re-plans from a stored search and cached searches are free. Open-Meteo's free
+plan is non-commercial only, and Photon's public server asks for fair use; a production deployment would
+need a paid Geoapify plan, an Open-Meteo API key, and its own Photon instance (or Geoapify autocomplete only).
+Endpoints that spend quota are signed-in only and rate-limited per user (`app/rate_limit.py`,
+`PLACES_REQUESTS_PER_MINUTE`, `GENERATIONS_PER_HOUR`). The limiter and the search cache are in memory, per
+process: move them to a shared store before running more than one backend instance.
 
 `places/opendata.py` composes them into the `PlacesClient` the pipeline uses. OSM categories and Wikidata
 classes map onto Waypoint's place types in `defaults.yaml` (`sources:`). Places with a Wikidata item share
@@ -50,8 +63,13 @@ cap on how many, and widening the area (`cover_stop(..., buffer_km=...)`) adds m
 Places outside the covered rectangle (the place's own bounds plus any buffer) are dropped, even
 when an edge bubble or a landmark search reached them, so a neighboring town never gets planned into the
 trip. Each bubble gets one OSM category search for activities and one for meal spots, and landmark
-searches (Wikipedia articles within 10 km of the center, up to three circles) make sure headline sights are
-found even when a bubble's result cap cut them off; they also carry fame and photos for those sights.
+searches make sure headline sights are found even when a bubble's result cap cut them off; they also carry
+fame and photos for those sights. Wikipedia's geosearch returns at most 500 articles: sorted by distance
+those cover only ~1 km of a dense city, so each landmark search asks twice, by distance (the core around
+the point) and by relevance (the best-known articles within 10 km). The first search is at the place's own
+point, never the middle of its bounds (that can be out in a harbor), and the rest sit on a 10 km grid.
+Streets, neighborhoods, islands and office towers count only when famous (`sources.wikipedia_famous_only`),
+and an artwork or chapel right next to a more famous landmark is folded into it ("Includes the Pietà").
 
 **Meals are scored separately** (`meal_scoring` in `defaults.yaml`), so chains don't win: serving the
 country's *local cuisine* (`sources.local_cuisines`, e.g. tapas/Spanish/Catalan in Spain, from OSM's
@@ -61,7 +79,10 @@ cuisine tag), being famous enough for Wikipedia (Els Quatre Gats, the Big Texan)
 
 **Days.** The bubbles are grouped into exactly one *section* per day, balanced by how much there is to
 do: the section with the most to do keeps getting cut into two neighboring halves until there's one
-per day, so a rich center becomes several small sections and quiet outskirts one large one. A bubble
+per day, so a rich center becomes several small sections and quiet outskirts one large one. Only places
+that could make the trip count toward that (scoring above the trip's (2 × days × pace)th best place), and
+bubbles with none of them don't shape the sections at all: they join the nearest one as backup, so an
+outskirt full of filler never gets a day while the center still has highlights to see. A bubble
 holding more than a day's worth of the trip's highlights is first broken into its individual places, so
 an old town and the district next to it can be separate days. Each
 section's best place is that day's *pillar*, the main event the day is built around. A day starts with

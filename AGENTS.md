@@ -70,6 +70,14 @@ uvicorn app.main:app --reload --port 8000
 - Shared/reusable components live in `src/components/` (create it following this convention as components are added); route-specific code stays under `src/app/`
 - Use the `@/*` path alias (maps to `src/*`) instead of relative `../../..` imports
 
+## Checking recommendation quality
+
+Unit tests can't tell whether an itinerary is good, so after changing anything in `backend/recommendation_system/`
+(data sources, classification, scoring, search budgets, scheduling), have the `itinerary-reviewer` subagent
+(`.claude/agents/itinerary-reviewer.md`) generate a varied set of trips and review them as a travel planner
+would, against each trip's own preferences. Any other agent can follow the same file as a prompt. It calls the
+real APIs and spends the shared Geoapify quota (3,000 credits/day, roughly 60-100 per city trip), so keep runs small.
+
 ## Team and story ownership
 
 Per the Project Charter, the team (developers and project owners) is Ryan Sierra, Esequiel Linares, Jianing Wang, and Dylan Wang; project coordinators are Mikyla Farnell and Rohit Banerjee.
