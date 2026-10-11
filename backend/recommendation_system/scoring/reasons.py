@@ -33,8 +33,8 @@ def build_reasons(
         reasons.append(f"Includes {_names(place.includes)}")
     if style_label:
         reasons.append(f"Matches your {style_label} preference")
-    if place.notability >= s.strong_notability:
-        reasons.append(f"Covered by {place.notability} Wikipedia editions")
+    if place.notability >= s.strong_notability and not candidate.landmark:
+        reasons.append("Widely known beyond the area")
     if candidate.detour_km is not None:
         reasons.append(f"{candidate.detour_km:.0f} km off your route")
     elif breakdown.get("proximity", 0) >= 0.75 and candidate.distance_from_center_km is not None:
@@ -49,7 +49,7 @@ def build_meal_reasons(candidate: Candidate, local: set[str], config: Recommende
     if candidate.must_visit:
         reasons.append(MUST_VISIT_REASON)
     if place.notability > 0:
-        reasons.append("Famous enough for Wikipedia")
+        reasons.append("A well-known local spot")
     served = sorted(components.cuisines(place, config) & local)
     if served:
         reasons.append(f"Local cuisine: {served[0].removesuffix('_restaurant').replace('_', ' ').title()}")

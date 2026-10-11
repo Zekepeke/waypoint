@@ -16,6 +16,7 @@ backend loads that exact place's bounds (Geoapify place details) and rejects any
 | **Photon** (`places/photon.py`) | location autocomplete (raced against Geoapify's) | no key; public instance, fair use |
 | **Wikipedia** (`places/wikimedia.py`) | landmark search: articles near a point (nearest and most relevant), typed from their short description, with their lead photo | no key; two calls per search |
 | **Wikidata** (`places/wikimedia.py`) | fame only: sitelink counts for landmark candidates and for OSM places with a wikidata tag, pooled into shared 50-id batches | no key; a few batch calls per trip |
+| **Wikidata + Wikipedia** (`places/details.py`) | after planning, for scheduled and suggested places only: official website, English article and its opening sentences (`about`); places without an article get a paragraph built from their OSM data. | no key; one query per 100 places, one extracts call per 20; cached a week |
 | **Open-Meteo** (`app/services/weather.py`) | daily and hourly forecasts | no key; free for non-commercial use, 10,000 calls/day |
 | **Mapbox Directions** (`places/mapbox.py`) | driving routes, alternatives, avoid-motorways | `MAPBOX_API_KEY`, optional; free 100k requests/month |
 | OSM `opening_hours` (`places/opening_hours.py`) | opening periods for scheduling | parsed locally |

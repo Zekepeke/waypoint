@@ -25,7 +25,13 @@ class Recommendation(CamelModel):
     user_rating_count: int = 0
     price_level: Optional[int] = None
     website: Optional[str] = None
-    summary: Optional[str] = None
+    phone: Optional[str] = None
+    opening_hours: Optional[str] = None  # OSM opening_hours text
+    summary: Optional[str] = None  # what it is, in a line
+    # A paragraph on what the place is (Wikipedia's lead, or one built from its OSM data) and where to read
+    # more, filled in after planning for the places the traveler sees (places/details.py).
+    about: Optional[str] = None
+    wikipedia_url: Optional[str] = None
     business_status: Optional[str] = None
     opening_periods: Optional[list[dict[str, Any]]] = None
     wikidata: Optional[str] = None  # "Q48435"

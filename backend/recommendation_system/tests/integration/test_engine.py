@@ -180,7 +180,7 @@ def test_meals_favor_the_citys_local_food(config, fake_client):
     # A restaurant famous enough for Wikipedia, serving local food, is among the very best.
     quatre_gats = next(r for r in meal_spots if r.name == "Els Quatre Gats")
     assert quatre_gats.rank in sorted(r.rank for r in meal_spots)[:3]
-    assert "Famous enough for Wikipedia" in quatre_gats.reasons
+    assert "A well-known local spot" in quatre_gats.reasons
     # They're eaten when the day is near them (meals stay within schedule.meal_search_km).
     assert any(r.status == "scheduled" for r in picks)
 

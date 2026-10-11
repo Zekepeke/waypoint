@@ -15,7 +15,7 @@ def to_recommendation(sc: ScoredCandidate, fetched_at: datetime) -> Recommendati
         place_id=p.id, name=p.name, location=LatLngOut(lat=p.location.lat, lng=p.location.lng),
         address=p.address, types=list(p.types), primary_type=p.primary_type, category=c.category,
         rating=p.rating, user_rating_count=p.user_rating_count, price_level=p.price_level, website=p.website,
-        summary=p.summary, business_status=p.business_status, opening_periods=p.opening_periods,
+        phone=p.phone, opening_hours=p.opening_hours, summary=p.summary, business_status=p.business_status, opening_periods=p.opening_periods,
         wikidata=p.wikidata, notability=p.notability, brand=p.brand, country_code=p.country_code, town=p.town,
         includes=list(p.includes), image_url=p.image_url, score=sc.score, score_breakdown=sc.breakdown, reasons=sc.reasons, status=sc.status, rank=sc.rank,
         segment=c.segment, stop_index=c.stop_index, leg_index=c.leg_index, along_route_km=c.along_route_km,
@@ -32,6 +32,7 @@ def candidate_from_recommendation(rec: Recommendation) -> Candidate:
         types=tuple(rec.types), primary_type=rec.primary_type, rating=rec.rating,
         user_rating_count=rec.user_rating_count, price_level=rec.price_level, opening_periods=rec.opening_periods,
         business_status=rec.business_status, website=rec.website, address=rec.address, summary=rec.summary,
+        phone=rec.phone, opening_hours=rec.opening_hours,
         wikidata=rec.wikidata, notability=rec.notability, brand=rec.brand, country_code=rec.country_code,
         town=rec.town, image_url=rec.image_url, includes=tuple(rec.includes),
     )

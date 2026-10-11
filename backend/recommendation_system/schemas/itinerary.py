@@ -62,6 +62,16 @@ class Activity(CamelModel):
     rating: Optional[float] = None
     user_rating_count: int = 0
     must_visit: bool = False  # on the traveler's must-visit list: always kept in the plan
+    # What the place is and how to reach it, so the traveler needn't look it up elsewhere.
+    types: list[str] = Field(default_factory=list)
+    primary_type: Optional[str] = None
+    address: Optional[str] = None
+    website: Optional[str] = None
+    phone: Optional[str] = None
+    opening_hours: Optional[str] = None
+    summary: Optional[str] = None
+    about: Optional[str] = None
+    wikipedia_url: Optional[str] = None
 
 
 class SectionOut(CamelModel):

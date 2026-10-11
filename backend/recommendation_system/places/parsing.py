@@ -67,6 +67,20 @@ def cuisines(raw: dict[str, Any], categories: list[str]) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+def street_address(formatted: Optional[str], name: str) -> Optional[str]:
+    """Geoapify's formatted address without the place's own name in front ("Els Quatre Gats, Carrer de
+    Montsió, 3, ..." -> "Carrer de Montsió, 3, ...")."""
+    if formatted and formatted.lower().startswith(name.lower() + ", "):
+        return formatted[len(name) + 2:] or None
+    return formatted
+
+
+def description(raw: dict[str, Any]) -> Optional[str]:
+    """OSM's description tag when it says something: mappers often write just the kind ("restaurant")."""
+    found = text(raw.get("description:en"), raw.get("description"))
+    return found if found and len(found.split()) >= 3 else None
+
+
 def parse_place(feature: dict[str, Any], config: RecommenderConfig, allow_untyped: bool = False) -> Optional[Place]:
     """A Geoapify Places feature -> Place, or None if it maps to no Waypoint type (memorial plaques,
     drinking fountains, unnamed things). With allow_untyped (a place the traveler asked for by name), an
@@ -81,7 +95,8 @@ def parse_place(feature: dict[str, Any], config: RecommenderConfig, allow_untype
     types, primary = classify(categories, bool(wikidata), config)
     if not primary and not allow_untyped:
         return None
-    periods = parse_opening_hours(text(raw.get("opening_hours")))
+    hours = text(raw.get("opening_hours"))
+    periods = parse_opening_hours(hours)
     served = cuisines(raw, categories)
     if primary is not None and primary in CUISINE_TYPES and served:
         cuisine_types = [f"{c}_restaurant" for c in served]
@@ -97,7 +112,10 @@ def parse_place(feature: dict[str, Any], config: RecommenderConfig, allow_untype
         # Closed every day per OSM ("off", a museum shut for renovation): never a candidate.
         business_status="CLOSED" if periods == [] else None,
         website=text(raw.get("website"), raw.get("contact:website"), props.get("website")),
-        address=text(props.get("formatted")),
+        phone=text(raw.get("phone"), raw.get("contact:phone")),
+        opening_hours=hours,
+        summary=description(raw),
+        address=street_address(text(props.get("formatted")), name),
         wikidata=wikidata if wikidata and re.fullmatch(r"Q\d+", wikidata) else None,
         brand=text(raw.get("brand"), raw.get("brand:wikidata")),
         country_code=(text(props.get("country_code")) or "").lower() or None,
