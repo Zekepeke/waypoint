@@ -49,6 +49,7 @@ class Recommendation(CamelModel):
     bubble_index: Optional[int] = None  # which search bubble found it (destination / stop areas)
     landmark: bool = False  # one of the place's headline sights (found by the Wikipedia landmark search)
     local_pick: bool = False  # a meal spot serving the local cuisine, or famous enough for Wikipedia
+    must_visit: bool = False  # on the traveler's must-visit list
     scheduled_date: Optional[date] = None
     seen: bool = False
     fetched_at: datetime

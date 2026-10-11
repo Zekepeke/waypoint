@@ -20,7 +20,8 @@ def to_recommendation(sc: ScoredCandidate, fetched_at: datetime) -> Recommendati
         includes=list(p.includes), image_url=p.image_url, score=sc.score, score_breakdown=sc.breakdown, reasons=sc.reasons, status=sc.status, rank=sc.rank,
         segment=c.segment, stop_index=c.stop_index, leg_index=c.leg_index, along_route_km=c.along_route_km,
         detour_km=c.detour_km, distance_from_center_km=c.distance_from_center_km, area_radius_km=c.area_radius_km,
-        bubble_index=c.bubble_index, landmark=c.landmark, local_pick=c.local_pick, scheduled_date=sc.scheduled_date, fetched_at=fetched_at,
+        bubble_index=c.bubble_index, landmark=c.landmark, local_pick=c.local_pick, must_visit=c.must_visit,
+        scheduled_date=sc.scheduled_date, fetched_at=fetched_at,
     )
 
 
@@ -38,5 +39,5 @@ def candidate_from_recommendation(rec: Recommendation) -> Candidate:
         place=place, category=rec.category, segment=rec.segment, stop_index=rec.stop_index, leg_index=rec.leg_index,
         distance_from_center_km=rec.distance_from_center_km, area_radius_km=rec.area_radius_km,
         along_route_km=rec.along_route_km, detour_km=rec.detour_km, bubble_index=rec.bubble_index,
-        landmark=rec.landmark, local_pick=rec.local_pick,
+        landmark=rec.landmark, local_pick=rec.local_pick, must_visit=rec.must_visit,
     )

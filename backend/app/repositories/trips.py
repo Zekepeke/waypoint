@@ -5,7 +5,7 @@ from typing import Any, Optional
 
 from google.cloud.firestore import Client as FirestoreClient
 
-from app.schemas.trips import TripCreate, TripOut
+from app.schemas.trips import MustVisitPlace, TripCreate, TripOut
 from app.schemas.users import UserOut
 
 TRIPS = "trips"
@@ -16,6 +16,12 @@ def _build_destination_summary(payload: TripCreate) -> str:
     if payload.trip_type == "destination":
         return payload.primary_destination or "Destination Trip"
     return f"{payload.starting_city} → {payload.ending_city}"
+
+
+def _must_visit_doc(place: MustVisitPlace, default_added_by: str) -> dict[str, Any]:
+    doc = place.model_dump(by_alias=True, exclude_none=True)
+    doc.setdefault("addedBy", default_added_by)
+    return doc
 
 
 def create_trip(
@@ -75,6 +81,7 @@ def create_trip(
         "stopsAlongWay": payload.stops_along_way,
         "stopsAlongWayPlaceIds": payload.stops_along_way_place_ids,
         "verifiedStops": [s.model_dump(by_alias=True) for s in payload.verified_stops],
+        "mustVisit": [_must_visit_doc(m, caller.uid) for m in payload.must_visit],
         "preferences": payload.preferences.model_dump(by_alias=True, exclude_none=True),
         "createdAt": now,
         "updatedAt": now,
@@ -156,6 +163,18 @@ def list_user_trips(db: FirestoreClient, user_uid: str) -> list[TripOut]:
         pass
 
     return trips
+
+
+def set_must_visit(
+    db: FirestoreClient, trip_id: str, places: list[MustVisitPlace], caller_uid: str
+) -> Optional[TripOut]:
+    """Replace the trip's must-visit list. None if the trip doesn't exist."""
+    trip_ref = db.collection(TRIPS).document(trip_id)
+    trip_ref.update({
+        "mustVisit": [_must_visit_doc(m, caller_uid) for m in places],
+        "updatedAt": datetime.now(timezone.utc),
+    })
+    return get_trip(db, trip_id)
 
 
 def delete_trip(db: FirestoreClient, trip_id: str) -> None:

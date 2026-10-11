@@ -202,7 +202,7 @@ class _Stop:
     sc: ScoredCandidate
     along_km: float
     off_km: float  # one-way distance from the road
-    forced: bool = False  # a stopping spot passed without days of its own: always visit its best place
+    forced: bool = False  # never dropped: a must-visit, or the best place of a stopping spot passed without days
     meal: Optional[tuple[str, MealWindow]] = None  # a meal stop: (label, window)
 
 
@@ -395,6 +395,9 @@ def _eta(stops: list[_Stop], depart: float, lo: float, rate: float, clock: _Rout
     return eta
 
 
+MUST_VISIT_MEAL_BONUS = 100.0
+
+
 def _pick_road_meal(
     label: str, window: MealWindow, road_meals: list[ScoredCandidate], lo: float, hi: float,
     eta: Callable[[float], float], clock: _RouteDay,
@@ -412,6 +415,8 @@ def _pick_road_meal(
         if start > window.latest + rt.meal_flex_min or not clock.meal_ok(sc, window, start):
             continue
         value = sc.score - rt.meal_timing_penalty_per_hour * abs(start - ideal) / 60
+        if sc.candidate.must_visit:
+            value += MUST_VISIT_MEAL_BONUS  # a must-visit restaurant on today's road wins its meal
         if best is None or value > best[0]:
             best = (value, sc)
     if best is None:
@@ -428,6 +433,8 @@ class _Ends:
     start_city: Optional[tuple[LatLng, str, int]] = None
     end_city: Optional[tuple[LatLng, str, int]] = None
     overnight: Optional[Overnight] = None
+    must_visit_at_start: bool = False  # day 1: see the starting city's must-visits before setting off
+    must_visit_on_arrival: bool = False  # the end city has no days of its own: see its must-visits on arrival
 
 
 def _drive_day(day: date, lo: float, hi: float, rate: float, stops: list[_Stop], pools: Pools, ends: _Ends,
@@ -442,7 +449,11 @@ def _drive_day(day: date, lo: float, hi: float, rate: float, stops: list[_Stop],
         where, name, sights = ends.start_city
         clock.here = where
         clock.eat_in_city("Breakfast", breakfast, pools.meals(name), where)
-        options = [sc for sc in pools.activities(name) if sc.status != "scheduled"][:cfg.road_trip.origin_activity_options]
+        open_ = [sc for sc in pools.activities(name) if sc.status != "scheduled"]
+        must = [sc for sc in open_ if sc.candidate.must_visit] if ends.must_visit_at_start else []
+        for sc in must:
+            clock.visit_in_city(sc, pools.meals(name))
+        options = [sc for sc in open_ if not sc.candidate.must_visit][:cfg.road_trip.origin_activity_options]
         seen = 0
         for sc in options:
             if seen >= sights:
@@ -478,7 +489,10 @@ def _drive_day(day: date, lo: float, hi: float, rate: float, stops: list[_Stop],
     if ends.end_city is not None:
         where, name, sights = ends.end_city
         clock.here = where
-        for sc in [sc for sc in pools.activities(name) if sc.status != "scheduled"][:sights]:
+        open_ = [sc for sc in pools.activities(name) if sc.status != "scheduled"]
+        # Must-visits there are seen on arrival, unless the trip stays there (plan_stay has them then).
+        must = [sc for sc in open_ if sc.candidate.must_visit] if ends.must_visit_on_arrival else []
+        for sc in must + [sc for sc in open_ if not sc.candidate.must_visit][:sights]:
             clock.visit_in_city(sc, pools.meals(name))
         clock.meals_due_in_city(pools.meals(name), ctx.sleep)
     elif "Dinner" not in clock.eaten and clock.t <= dinner_window.latest + cfg.road_trip.meal_flex_min:
@@ -527,7 +541,9 @@ def plan_road_trip(
     remaining = list(dates)
     days: list[Day] = []
     drive_spans: list[tuple[float, float]] = []
-    taken: set[int] = set()
+    must_route = [sc for sc in pools.activities("route") if sc.candidate.must_visit]
+    must_road_meals = [sc for sc in pools.meals("route") if sc.candidate.must_visit]
+    taken: set[int] = {id(sc) for sc in must_route}  # forced onto their own day below, never chosen as extras
 
     def take(count: int) -> list[date]:
         chunk, remaining[:] = remaining[:count], remaining[count:]
@@ -546,11 +562,16 @@ def plan_road_trip(
             chosen = _choose_stops(pools.activities("route"), lo, hi, (hi - lo) * rate, every, taken, rt.min_stop_score)
             for spot, at_km in passing:  # a stopping spot with no days of its own: still see its best place
                 if lo <= at_km < hi or (last and at_km >= hi):
-                    best = next((sc for sc in pools.activities(pool_name(spot)) if id(sc) not in taken), None)
-                    if best is not None:
-                        taken.add(id(best))
-                        chosen.append(_Stop(best, at_km, geo.haversine_km(best.place.location, stops[spot].location),
+                    there = [sc for sc in pools.activities(pool_name(spot)) if id(sc) not in taken]
+                    for sc in [sc for sc in there if sc.candidate.must_visit] or there[:1]:  # and all its must-visits
+                        taken.add(id(sc))
+                        chosen.append(_Stop(sc, at_km, geo.haversine_km(sc.place.location, stops[spot].location),
                                             forced=True))
+
+            def in_day(sc: ScoredCandidate) -> bool:
+                return lo <= _along(sc) < hi or (final and last and _along(sc) >= hi)
+
+            chosen += [_Stop(sc, _along(sc), sc.candidate.detour_km or 0, forced=True) for sc in must_route if in_day(sc)]
 
             arrival_sights = rt.destination_activities if final and to_stop == destination and not stays.get(
                 destination) else 0
@@ -559,8 +580,19 @@ def plan_road_trip(
                             rt.origin_activities if k == 0 else 0) if j == 0 else None,
                 end_city=(stops[to_stop].location, pool_name(to_stop), arrival_sights) if last else None,
                 overnight=None if last else nights[j],
+                must_visit_at_start=k == 0 and j == 0,
+                must_visit_on_arrival=last and not stays.get(to_stop),
             )
             clock = _fit_day(d, lo, hi, rate, chosen, pools, ends, ctx)
+            # A must-visit restaurant on today's road that didn't make lunch or dinner is still a stop.
+            missed = [sc for sc in must_road_meals if in_day(sc) and sc.place.id not in clock.used_meals
+                      and sc.place.id not in ctx.used_meals]
+            if missed:
+                chosen += [_Stop(sc, _along(sc), sc.candidate.detour_km or 0, forced=True) for sc in missed]
+                clock = _fit_day(d, lo, hi, rate, chosen, pools, ends, ctx)
+            if clock.t > ctx.sleep and any(s.sc.candidate.must_visit for s in chosen):
+                warnings.append(f"Your must-visit stops make {d.strftime('%A, %B')} {d.day} a long day: it runs past "
+                                f"{ctx.sleep // 60:02d}:{ctx.sleep % 60:02d}.")
 
             ctx.used_meals |= clock.used_meals
             for sc in clock.placed:

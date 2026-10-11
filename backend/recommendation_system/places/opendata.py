@@ -123,6 +123,24 @@ class OpenDataPlacesClient:
     async def place_area(self, place_id: str, index: int, query: str) -> Optional[ResolvedStop]:
         return await self.geoapify.place_area(place_id, index, query)
 
+    async def place_details(self, place_id: str) -> Optional[Place]:
+        key = ("details", self._config.version, place_id)
+        if (hit := _search_cache.get(key)) is not None:
+            return copy.copy(hit[0]) if hit else None
+        place = await self.geoapify.place_details(place_id)
+        _search_cache.put(key, [copy.copy(place)] if place else [])
+        return place
+
+    async def search_places(
+        self, query: str, bounds: Optional[tuple[LatLng, LatLng]], near: Optional[LatLng] = None,
+    ) -> list[Place]:
+        """Photon (free, ~0.1-0.6 s); Geoapify geocoding (1 credit) if Photon is down."""
+        try:
+            return await self.photon.search_places(query, bounds, near)
+        except PlacesUnavailable:
+            logger.warning("Photon unavailable for a must-visit search; falling back to Geoapify")
+            return await self.geoapify.search_places(query, bounds, near)
+
     async def search_landmarks(self, center: LatLng, radius_km: float) -> list[Place]:
         key = ("landmarks", self._config.version, point_key(center.lat, center.lng), round(radius_km, 2))
         if (hit := _search_cache.get(key)) is not None:

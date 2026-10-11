@@ -27,6 +27,15 @@ class StopInput(CamelModel):
     name: ShortText  # the option's name as shown to the user, e.g. "Barcelona"
 
 
+class MustVisitInput(CamelModel):
+    """A specific place (sight, restaurant, shop...) the traveler wants on the trip no matter what,
+    picked from POST /locations/must-visit/search. It must lie inside the trip: the destination, or
+    near enough to a road trip's route (must_visit.road_trip_off_route, scaled to the drive's length)."""
+
+    place_id: PlaceId
+    name: ShortText
+
+
 class TripPreferences(CamelModel):
     """What the user can tune today. Every day is a full day with breakfast, lunch and dinner;
     pace only sets how many activities fit in it."""
@@ -57,7 +66,13 @@ class GenerateRequest(CamelModel):
     stops: list[StopInput] = Field(min_length=1)
     round_trip: bool = False
     preferences: TripPreferences = Field(default_factory=TripPreferences)
+    must_visit: list[MustVisitInput] = Field(default_factory=list)
     refresh_search: bool = False
+
+    @field_validator("must_visit")
+    @classmethod
+    def _dedupe_must_visit(cls, value: list[MustVisitInput]) -> list[MustVisitInput]:
+        return list({m.place_id: m for m in value}.values())
 
     @model_validator(mode="after")
     def _check_shape(self) -> "GenerateRequest":
@@ -72,6 +87,9 @@ class GenerateRequest(CamelModel):
             raise ValueError("a road trip needs at least two stops")
         if len(self.stops) > limits.max_stops:
             raise ValueError(f"trips are limited to {limits.max_stops} stops")
+        max_must_visit = get_recommender_config().must_visit.max_places
+        if len(self.must_visit) > max_must_visit:
+            raise ValueError(f"trips are limited to {max_must_visit} must-visit places")
         return self
 
     @property

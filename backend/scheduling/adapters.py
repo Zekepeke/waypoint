@@ -16,7 +16,7 @@ def to_frontend_macro_trip_locations(tiered_plan: TieredPlanResponse) -> list[di
     """Converts Tier 1 main stops into TripLocation[] format for the frontend overview page.
 
     Provides both flat (latitude/longitude) and nested geometry.location objects
-    to ensure full compatibility with the frontend map (MapLibre) and mapCache.ts.
+    to ensure full compatibility with the frontend map (Mapbox GL JS) and mapCache.ts.
     Includes dayNumber, dayTitle, and timeWindow metadata.
     """
     locations: list[dict[str, Any]] = []

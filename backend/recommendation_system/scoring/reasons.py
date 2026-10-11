@@ -9,6 +9,9 @@ from recommendation_system.domain import Candidate
 from recommendation_system.scoring import components
 
 
+MUST_VISIT_REASON = "On your must-visit list"
+
+
 def _names(names: tuple[str, ...]) -> str:
     """'the Pietà', 'A and B', 'A, B and 2 more'."""
     if len(names) <= 2:
@@ -22,6 +25,8 @@ def build_reasons(
     s = config.scoring
     place = candidate.place
     reasons: list[str] = []
+    if candidate.must_visit:
+        reasons.append(MUST_VISIT_REASON)
     if candidate.landmark:
         reasons.append("One of the area's top sights")
     if place.includes:
@@ -41,6 +46,8 @@ def build_meal_reasons(candidate: Candidate, local: set[str], config: Recommende
     s = config.scoring
     place = candidate.place
     reasons: list[str] = []
+    if candidate.must_visit:
+        reasons.append(MUST_VISIT_REASON)
     if place.notability > 0:
         reasons.append("Famous enough for Wikipedia")
     served = sorted(components.cuisines(place, config) & local)

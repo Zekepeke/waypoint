@@ -1,0 +1,155 @@
+"use client";
+
+/* eslint-disable @next/next/no-img-element */
+
+import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { fetchPlacePhoto, type PlacePhoto } from "@/lib/api";
+
+const MAPBOX_TOKEN = process.env.NEXT_PUBLIC_MAPBOX_TOKEN || "";
+
+/** A Mapbox map of the exact spot with a pin: accurate for any place, used when there's no photo. */
+function staticMapUrl(lat: number, lng: number): string | null {
+  if (!MAPBOX_TOKEN) return null;
+  const at = `${lng.toFixed(5)},${lat.toFixed(5)}`;
+  return (
+    `https://api.mapbox.com/styles/v1/mapbox/streets-v12/static/pin-s+c6923b(${at})/${at},15.5,0/320x240@2x` +
+    `?access_token=${encodeURIComponent(MAPBOX_TOKEN)}&attribution=false&logo=false`
+  );
+}
+
+function isWikimedia(url: string): boolean {
+  return /(^|\.)wikimedia\.org\//.test(url.replace(/^https?:\/\//, ""));
+}
+
+export interface PlaceImageProps {
+  name: string;
+  lat?: number | null;
+  lng?: number | null;
+  /** An image the place already has (Wikipedia/Wikidata); tried first. */
+  imageUrl?: string | null;
+  /** Sizing and rounding for the frame, e.g. "w-28 h-24 rounded-lg". */
+  className?: string;
+  imgClassName?: string;
+  /** Show the photo credit its license requires (on by default; off only for thumbnails too small to read,
+   * whose place shows the credit in its detail view). */
+  showCredit?: boolean;
+  /** Where the credit sits, so it stays clear of text laid over the image. */
+  creditPosition?: "bottom-right" | "top-left";
+}
+
+type Shown = { url: string; credit: string | null; creditUrl: string | null };
+
+/**
+ * Every place gets an accurate image: its own Wikipedia image, else a real photo of it found by the backend
+ * (Wikimedia Commons, else a Mapillary street-level photo facing it), else a map of the exact spot. An image
+ * that fails to load falls through to the next. The photo is only looked up once the card is near the screen,
+ * and while it's being looked up the frame shows a quiet placeholder rather than spending a map load.
+ */
+export default function PlaceImage({
+  name,
+  lat,
+  lng,
+  imageUrl,
+  className = "",
+  imgClassName = "",
+  showCredit = true,
+  creditPosition = "bottom-right",
+}: PlaceImageProps) {
+  const frameRef = useRef<HTMLDivElement | null>(null);
+  const [visible, setVisible] = useState(false);
+  const [found, setFound] = useState<PlacePhoto | null | undefined>(undefined); // undefined: not looked up yet
+  const [broken, setBroken] = useState<ReadonlySet<string>>(() => new Set());
+  const hasCoords = lat != null && lng != null && Number.isFinite(lat) && Number.isFinite(lng);
+  const ownImage = imageUrl && !broken.has(imageUrl) ? imageUrl : null;
+
+  // Only look up photos for cards that are (nearly) on screen.
+  useEffect(() => {
+    const el = frameRef.current;
+    if (!el || visible) return;
+    if (typeof IntersectionObserver === "undefined") {
+      queueMicrotask(() => setVisible(true));
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "200px" }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [visible]);
+
+  useEffect(() => {
+    if (ownImage || !visible || !hasCoords || found !== undefined) return;
+    let cancelled = false;
+    fetchPlacePhoto(name, lat as number, lng as number).then((photo) => {
+      if (!cancelled) setFound(photo);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [ownImage, visible, hasCoords, found, name, lat, lng]);
+
+  const mapUrl = hasCoords ? staticMapUrl(lat as number, lng as number) : null;
+  let shown: Shown | null = null;
+  if (ownImage) {
+    shown = { url: ownImage, credit: isWikimedia(ownImage) ? "Wikimedia Commons" : null, creditUrl: null };
+  } else if (found?.imageUrl && !broken.has(found.imageUrl)) {
+    shown = { url: found.imageUrl, credit: found.credit, creditUrl: found.creditUrl };
+  } else if (found !== undefined || !hasCoords) {
+    shown = mapUrl && !broken.has(mapUrl) ? { url: mapUrl, credit: "© Mapbox © OpenStreetMap", creditUrl: "https://www.mapbox.com/about/maps/" } : null;
+  }
+  const lookingUp = !shown && hasCoords && found === undefined;
+
+  function onError(url: string) {
+    setBroken((prev) => new Set(prev).add(url));
+  }
+
+  function stop(event: MouseEvent) {
+    event.stopPropagation(); // the credit link shouldn't also open the card
+  }
+
+  return (
+    <div ref={frameRef} className={`relative overflow-hidden bg-surface ${className}`}>
+      {shown ? (
+        <>
+          <img
+            key={shown.url}
+            src={shown.url}
+            alt={name}
+            loading="lazy"
+            onError={() => onError(shown.url)}
+            className={`w-full h-full object-cover ${imgClassName}`}
+          />
+          {showCredit && shown.credit && (
+            <span
+              className={`absolute max-w-full truncate bg-black/45 px-1 py-px text-[8px] leading-tight text-white/90 ${
+                creditPosition === "top-left" ? "top-0 left-0 rounded-br" : "bottom-0 right-0 rounded-tl"
+              }`}
+            >
+              {shown.creditUrl ? (
+                <a href={shown.creditUrl} target="_blank" rel="noopener noreferrer" onClick={stop} className="hover:underline">
+                  {shown.credit}
+                </a>
+              ) : (
+                shown.credit
+              )}
+            </span>
+          )}
+        </>
+      ) : lookingUp ? (
+        <div className="w-full h-full animate-pulse bg-border/40" aria-label={`Loading a photo of ${name}`} />
+      ) : (
+        <div className="w-full h-full flex items-center justify-center text-muted" aria-label={name}>
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+            <path d="M4 20V8l8-4 8 4v12M9 20v-6h6v6" />
+          </svg>
+        </div>
+      )}
+    </div>
+  );
+}

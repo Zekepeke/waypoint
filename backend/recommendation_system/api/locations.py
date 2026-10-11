@@ -1,20 +1,37 @@
-"""Location picker: the only way a stop gets into a trip is by picking one of these."""
+"""Location pickers: the only way a stop gets into a trip is by picking one of /autocomplete's options,
+and the only way a must-visit does is by picking one of /must-visit/search's."""
 
 from __future__ import annotations
 
+import asyncio
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, Query
 
 from app.dependencies import get_wikipedia_service
 from app.errors import ErrorResponse, PlacesUnavailable
-from app.rate_limit import limit_places
+from app.rate_limit import limit_photos_optional, limit_places
 from app.schemas.users import UserOut
 from app.services.wikipedia import WikipediaService
-from recommendation_system.api.dependencies import get_places_client
+from recommendation_system.api.dependencies import get_photo_finder, get_places_client
+from recommendation_system.config import RecommenderConfig, get_recommender_config
+from recommendation_system.domain import LatLng, Place
 from recommendation_system.domain.trip import LocationOption
 from recommendation_system.places import PlacesClient
-from recommendation_system.schemas import LocationOptionOut, LocationOptions
+from recommendation_system.schemas import LatLngOut, LocationOptionOut, LocationOptions
+from recommendation_system.schemas.must_visit import (
+    MustVisitCheck,
+    MustVisitOption,
+    MustVisitOutside,
+    MustVisitSearchRequest,
+    MustVisitSearchResponse,
+    MustVisitTripContext,
+    MustVisitValidateRequest,
+    MustVisitValidateResponse,
+    PlacePhotoOut,
+)
+from recommendation_system.places.photos import PlacePhotoFinder
+from recommendation_system.search.must_visit import Placement, TripArea, build_trip_area, classify
 
 router = APIRouter(prefix="/locations", tags=["recommendations"])
 
@@ -71,6 +88,108 @@ async def autocomplete(
         LocationOptionOut(place_id=o.place_id, name=o.name, description=o.description, types=o.types)
         for o in options
     ])
+
+
+_MUST_VISIT_ERRORS = {
+    401: {"model": ErrorResponse}, 403: {"model": ErrorResponse}, 422: {"model": ErrorResponse},
+    429: {"model": ErrorResponse}, 503: {"model": ErrorResponse},
+}
+
+
+async def _trip_area(ctx: MustVisitTripContext, client: PlacesClient, config: RecommenderConfig) -> TripArea:
+    return await build_trip_area(ctx.trip_type, ctx.stops, ctx.round_trip, ctx.detour_km, client, config)
+
+
+def _sort_results(
+    places: list[Place], area: TripArea, config: RecommenderConfig,
+    items: list[MustVisitOption], outside: list[MustVisitOutside], seen: set[str],
+) -> None:
+    for place in places:
+        if place.id in seen:
+            continue
+        seen.add(place.id)
+        verdict = classify(place, area, config)
+        if isinstance(verdict, Placement):
+            items.append(MustVisitOption(
+                place_id=place.id, name=place.name, address=place.address,
+                location=LatLngOut(lat=place.location.lat, lng=place.location.lng), types=list(place.types),
+                primary_type=place.primary_type, hint=verdict.hint,
+            ))
+        else:
+            outside.append(MustVisitOutside(place_id=place.id, name=place.name, address=place.address,
+                                            reason=verdict.reason))
+
+
+@router.post("/must-visit/search", response_model=MustVisitSearchResponse, responses=_MUST_VISIT_ERRORS)
+async def search_must_visit(
+    body: MustVisitSearchRequest,
+    _: UserOut = Depends(limit_places),
+    client: PlacesClient = Depends(get_places_client),
+    config: RecommenderConfig = Depends(get_recommender_config),
+) -> MustVisitSearchResponse:
+    """Specific places (sights, restaurants, parks...) matching `q` that are on this trip: inside the
+    destination, or for a road trip in one of its stops or near enough to the route.
+
+    Matches elsewhere come back in `outside` with the reason, e.g. the Eiffel Tower on a Barcelona trip.
+    Send a picked item's placeId and name as a must-visit when creating or generating the trip.
+    Searches go to Photon (OpenStreetMap, free); stops and the route come from a cache after the first."""
+    area = await _trip_area(body, client, config)
+    limit = config.must_visit.search_results
+    items: list[MustVisitOption] = []
+    outside: list[MustVisitOutside] = []
+    seen: set[str] = set()
+    # In the trip's box, and anywhere (ranked toward the trip) at the same time: the second finds the place
+    # the traveler likely meant when it's off the trip ("Santa Monica Pier" on a Texas drive), so it can be
+    # explained instead of only showing whatever in the box shares its name.
+    inside, anywhere = await asyncio.gather(client.search_places(body.q, area.search_bounds()),
+                                            client.search_places(body.q, None, near=area.center),
+                                            return_exceptions=True)
+    if isinstance(inside, BaseException):
+        raise inside
+    _sort_results(inside, area, config, items, outside, seen)
+    if not isinstance(anywhere, BaseException):
+        _sort_results(anywhere, area, config, items, outside, seen)
+    return MustVisitSearchResponse(items=items[:limit], outside=outside[:limit])
+
+
+@router.post("/must-visit/validate", response_model=MustVisitValidateResponse, responses=_MUST_VISIT_ERRORS)
+async def validate_must_visit(
+    body: MustVisitValidateRequest,
+    _: UserOut = Depends(limit_places),
+    client: PlacesClient = Depends(get_places_client),
+    config: RecommenderConfig = Depends(get_recommender_config),
+) -> MustVisitValidateResponse:
+    """Re-check picked must-visits against the trip, e.g. after the traveler changes the destination.
+
+    Uses the coordinates the picker already has, so it costs no place lookups (generation loads and checks
+    every must-visit again, so this is guidance, not the final word)."""
+    area = await _trip_area(body, client, config)
+    results: list[MustVisitCheck] = []
+    for picked in {p.place_id: p for p in body.places}.values():
+        place = Place(id=picked.place_id, name="", location=LatLng(picked.location.lat, picked.location.lng))
+        verdict = classify(place, area, config)
+        if isinstance(verdict, Placement):
+            results.append(MustVisitCheck(place_id=picked.place_id, ok=True, hint=verdict.hint))
+        else:
+            results.append(MustVisitCheck(place_id=picked.place_id, ok=False, reason=verdict.reason))
+    return MustVisitValidateResponse(results=results)
+
+
+@router.get("/place-photo", response_model=PlacePhotoOut, responses={429: {"model": ErrorResponse}})
+async def place_photo(
+    name: Annotated[str, Query(min_length=1, max_length=200)],
+    lat: Annotated[float, Query(ge=-90, le=90)],
+    lng: Annotated[float, Query(ge=-180, le=180)],
+    _: UserOut = Depends(limit_photos_optional),
+    finder: PlacePhotoFinder = Depends(get_photo_finder),
+) -> PlacePhotoOut:
+    """A real photo of this specific place for its card: a Wikimedia Commons photo that names it, else a
+    Mapillary street-level photo facing it. Nulls when there's neither; the card then shows a map of the
+    exact spot. Free sources, cached; never fails the page (a source that's down just means no photo)."""
+    photo = await finder.find(name, LatLng(lat, lng))
+    if photo is None:
+        return PlacePhotoOut()
+    return PlacePhotoOut(image_url=photo.url, source=photo.source, credit=photo.credit, credit_url=photo.credit_url)
 
 
 @router.get(

@@ -65,6 +65,29 @@ class PlaceItem(_CamelModel):
     types: list[str] = Field(default_factory=list)
 
 
+class LatLngIn(_CamelModel):
+    lat: float = Field(ge=-90, le=90)
+    lng: float = Field(ge=-180, le=180)
+
+
+class MustVisitPlace(_CamelModel):
+    """A specific place the traveler wants on the trip no matter what (from POST /locations/must-visit/search)."""
+
+    place_id: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,512}$")]
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    address: Optional[str] = None
+    location: Optional[LatLngIn] = None
+    types: list[str] = Field(default_factory=list)
+    primary_type: Optional[str] = None
+    added_by: Optional[str] = None  # uid of the trip member who asked for it
+
+
+class MustVisitUpdate(_CamelModel):
+    """Body of PUT /trips/{tripId}/must-visit: the trip's whole must-visit list."""
+
+    must_visit: list[MustVisitPlace] = Field(default_factory=list)
+
+
 class TripCreate(_CamelModel):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
     trip_type: TripType
@@ -96,6 +119,8 @@ class TripCreate(_CamelModel):
 
     # Verified structured stops
     verified_stops: list[PlaceItem] = Field(default_factory=list)
+
+    must_visit: list[MustVisitPlace] = Field(default_factory=list)
 
     preferences: TripPreferencesInput = Field(default_factory=TripPreferencesInput)
 
@@ -185,6 +210,8 @@ class TripOut(_CamelModel):
     stops_along_way_place_ids: list[str] = Field(default_factory=list)
 
     verified_stops: list[PlaceItem] = Field(default_factory=list)
+
+    must_visit: list[MustVisitPlace] = Field(default_factory=list)
 
     preferences: TripPreferencesOut
     trip_members: dict[str, TripMember] = Field(default_factory=dict)

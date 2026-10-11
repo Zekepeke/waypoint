@@ -18,6 +18,9 @@ def search_fingerprint(request: GenerateRequest, config: RecommenderConfig) -> s
         "styles": sorted(effective_styles(request, config)),
         "detourKm": request.preferences.detour_km if request.trip_type == "road_trip" else None,
         "routeStyle": request.preferences.route_style if request.trip_type == "road_trip" else None,
+        # Must-visits are added to the pool during search, so a new list needs a new search.
+        "mustVisit": sorted(m.place_id for m in request.must_visit),
+        "mustVisitConfig": config.must_visit.model_dump(),
         "searchConfig": config.search.model_dump(),
         "roadTripConfig": config.road_trip.model_dump(),
         "categories": {k: v.types for k, v in config.categories.items()},

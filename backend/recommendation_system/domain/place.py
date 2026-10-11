@@ -41,6 +41,7 @@ class Place:
     town: Optional[str] = None  # the city/town/village it is in
     image_url: Optional[str] = None  # Wikimedia Commons photo, when Wikidata has one
     includes: tuple[str, ...] = ()  # famous things inside it, folded into this visit (the Pietà in St. Peter's)
+    area: bool = False  # a town or region rather than a specific place (must-visit lookups set this)
 
     def merge(self, other: "Place") -> None:
         """Fill fields this sighting lacks from another sighting of the same place (e.g. a Wikipedia

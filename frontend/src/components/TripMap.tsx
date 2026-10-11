@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import maplibregl from "maplibre-gl";
+import type { Feature, LineString } from "geojson";
+import mapboxgl, { type LineLayerSpecification, type LinePaint } from "mapbox-gl";
 import type { TripLocation } from "@/app/trip-planning/page";
 import {
   generateRouteCacheKey,
@@ -33,10 +34,13 @@ export type TripMapProps = {
 
 type LatLng = { lat: number; lng: number };
 
-// Open-source map stack: MapLibre GL JS renders OpenStreetMap vector tiles. OpenFreeMap serves them free,
-// with no key and no quota; NEXT_PUBLIC_MAP_STYLE_URL can point at any other MapLibre style (e.g. a
-// Geoapify or Mapbox style URL with its key) without code changes.
-const MAP_STYLE_URL = process.env.NEXT_PUBLIC_MAP_STYLE_URL || "https://tiles.openfreemap.org/styles/liberty";
+// Mapbox GL JS with Mapbox's own styles. The browser needs a public token (pk.*): NEXT_PUBLIC_MAPBOX_TOKEN,
+// ideally its own token restricted to the site's URLs, separate from the backend's routing key.
+// NEXT_PUBLIC_MAPBOX_STYLE_URL picks another style (e.g. mapbox://styles/mapbox/streets-v12).
+const MAPBOX_TOKEN = process.env.NEXT_PUBLIC_MAPBOX_TOKEN || "";
+const MAP_STYLE_URL = process.env.NEXT_PUBLIC_MAPBOX_STYLE_URL || "mapbox://styles/mapbox/standard";
+// Mapbox Standard draws added layers into "slots"; routes go in the middle one, under the place labels.
+const ROUTE_SLOT = MAP_STYLE_URL.includes("/standard") ? "middle" : undefined;
 
 // Known airport and major city coordinates used for instant mock flight paths and geocoding fallbacks
 const KNOWN_AIRPORT_OR_CITY_COORDS: Record<string, { lat: number; lng: number; code?: string }> = {
@@ -146,7 +150,7 @@ type PinStyle = {
   title: string;
 };
 
-/** A teardrop pin with a label inside its head, anchored at its tip. The outer element is MapLibre's to
+/** A teardrop pin with a label inside its head, anchored at its tip. The outer element is Mapbox's to
  * position (absolutely, via transform), so it must not set `position` itself; the label is placed inside
  * a relative wrapper instead. */
 function createPinElement(style: PinStyle): HTMLDivElement {
@@ -173,43 +177,50 @@ function createPinElement(style: PinStyle): HTMLDivElement {
 
 /** Add a line (route, flight path) or replace its data if it's already on the map. */
 function setLine(
-  map: maplibregl.Map,
+  map: mapboxgl.Map,
   id: string,
   points: LatLng[] | null,
-  paint: maplibregl.LineLayerSpecification["paint"]
+  paint: LineLayerSpecification["paint"]
 ): void {
-  const data: GeoJSON.Feature<GeoJSON.LineString> = {
+  const data: Feature<LineString> = {
     type: "Feature",
     properties: {},
     geometry: { type: "LineString", coordinates: (points ?? []).map((p) => [p.lng, p.lat]) },
   };
-  const source = map.getSource(id) as maplibregl.GeoJSONSource | undefined;
+  const source = map.getSource(id) as mapboxgl.GeoJSONSource | undefined;
   if (source) {
     source.setData(data);
     if (paint) {
-      for (const [key, value] of Object.entries(paint)) {
-        map.setPaintProperty(id, key, value);
+      for (const key of Object.keys(paint) as (keyof LinePaint)[]) {
+        map.setPaintProperty(id, key, paint[key]);
       }
     }
     return;
   }
   map.addSource(id, { type: "geojson", data });
-  map.addLayer({ id, type: "line", source: id, layout: { "line-cap": "round", "line-join": "round" }, paint });
+  map.addLayer({
+    id,
+    type: "line",
+    source: id,
+    layout: { "line-cap": "round", "line-join": "round" },
+    paint,
+    ...(ROUTE_SLOT ? { slot: ROUTE_SLOT } : {}),
+  });
 }
 
-const ROUTE_PAINT_SOLID: maplibregl.LineLayerSpecification["paint"] = {
+const ROUTE_PAINT_SOLID: LineLayerSpecification["paint"] = {
   "line-color": "#f59e0b", // Amber brand color
   "line-opacity": 0.85,
   "line-width": 5,
   "line-dasharray": [1, 0],
 };
-const ROUTE_PAINT_DOTTED: maplibregl.LineLayerSpecification["paint"] = {
+const ROUTE_PAINT_DOTTED: LineLayerSpecification["paint"] = {
   "line-color": "#f59e0b",
   "line-opacity": 1,
   "line-width": 5,
   "line-dasharray": [0.1, 2.5],
 };
-const FLIGHT_PAINT: maplibregl.LineLayerSpecification["paint"] = {
+const FLIGHT_PAINT: LineLayerSpecification["paint"] = {
   "line-color": "#0284c7", // Sky Blue
   "line-opacity": 1,
   "line-width": 4,
@@ -217,6 +228,8 @@ const FLIGHT_PAINT: maplibregl.LineLayerSpecification["paint"] = {
 };
 
 const DEFAULT_CENTER = { lat: 39.8283, lng: -98.5795 }; // Geographic center of USA
+// Road-trip pins combine into clusters below this zoom; markers only rebuild when it's crossed.
+const OVERVIEW_ZOOM_THRESHOLD = 12;
 const FIT_PADDING = { top: 60, bottom: 90, left: 60, right: 60 };
 
 export default function TripMap({
@@ -236,17 +249,16 @@ export default function TripMap({
   destinationCoords,
 }: TripMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const mapRef = useRef<maplibregl.Map | null>(null);
-  const markersRef = useRef<maplibregl.Marker[]>([]);
+  const mapRef = useRef<mapboxgl.Map | null>(null);
+  const markersRef = useRef<mapboxgl.Marker[]>([]);
   const currentRoutePointsRef = useRef<LatLng[] | null>(null);
-  const flightMarkersRef = useRef<maplibregl.Marker[]>([]);
+  const flightMarkersRef = useRef<mapboxgl.Marker[]>([]);
   const flightEndpointsRef = useRef<{ start: LatLng; dest: LatLng } | null>(null);
   const [flightActive, setFlightActive] = useState<boolean>(false);
 
-  // Track map viewport zoom level to combine/expand clusters dynamically
-  const [zoomLevel, setZoomLevel] = useState<number>(() => {
+  const [isOverview, setIsOverview] = useState<boolean>(() => {
     const saved = getMapViewport(tripId);
-    return saved?.zoom ?? 5;
+    return (saved?.zoom ?? 5) < OVERVIEW_ZOOM_THRESHOLD;
   });
 
   // Calculate connected-component pin clusters dynamically scaled by road trip span
@@ -264,21 +276,45 @@ export default function TripMap({
     Boolean(startCityName || destinationCityName || startCoords || destinationCoords);
 
   // React state for the initialized map instance ensures effects run immediately once the style is loaded
-  const [mapInstance, setMapInstance] = useState<maplibregl.Map | null>(null);
+  const [mapInstance, setMapInstance] = useState<mapboxgl.Map | null>(null);
   const [loading, setLoading] = useState(hasMapData);
   const [error, setError] = useState<string | null>(null);
   const [isFromCache, setIsFromCache] = useState(false);
   const [routeInfo, setRouteInfo] = useState<{ distance?: string; duration?: string } | null>(null);
 
-  /**
-   * Helper: Fits map viewport to encompass all pins AND the driving route with comfortable padding.
-   */
-  const fitMapToRouteAndPins = useCallback(
-    (extraRoutePoints?: LatLng[]) => {
-      const map = mapInstance ?? mapRef.current;
-      if (!map) return;
+  // Framing: the map frames the whole trip when its data loads or changes (and when a stop is deselected),
+  // never in response to the traveler's own zooming or panning. Once they move the map themselves, late
+  // arrivals (the route line, the flight path, a layout re-check) don't snap it back either.
+  const locationsRef = useRef(locations);
+  const selectedRef = useRef(selectedLocation);
+  const userMovedRef = useRef(false);
+  const fitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    locationsRef.current = locations;
+    selectedRef.current = selectedLocation;
+  }, [locations, selectedLocation]);
 
-      const bounds = new maplibregl.LngLatBounds();
+  // Changes only when the stops themselves change (not on every render), so it's safe to frame on.
+  const framingKey = React.useMemo(
+    () =>
+      locations
+        .map((loc) => {
+          const c = getNormalizedCoords(loc);
+          return `${loc.id}@${c ? `${c.lat.toFixed(5)},${c.lng.toFixed(5)}` : "-"}`;
+        })
+        .join("|"),
+    [locations]
+  );
+
+  /** Frames every pin, the route and the flight path. `onlyIfUntouched`: skip it if the traveler has moved
+   * the map since the trip loaded (for things that arrive late, like the route line). */
+  const fitMapToRouteAndPins = useCallback(
+    (options: { extraRoutePoints?: LatLng[]; onlyIfUntouched?: boolean } = {}) => {
+      const map = mapRef.current;
+      if (!map || selectedRef.current) return;
+      if (options.onlyIfUntouched && userMovedRef.current) return;
+
+      const bounds = new mapboxgl.LngLatBounds();
       let hasCoordinates = false;
       const extend = (p: LatLng) => {
         bounds.extend([p.lng, p.lat]);
@@ -292,13 +328,13 @@ export default function TripMap({
       }
 
       // 1. Include all stop pin positions
-      locations.forEach((loc) => {
+      locationsRef.current.forEach((loc) => {
         const coords = getNormalizedCoords(loc);
         if (coords) extend(coords);
       });
 
       // 2. Include driving route polyline points (ensures highway arcs/curves are not clipped)
-      const pointsToInclude = extraRoutePoints ?? currentRoutePointsRef.current;
+      const pointsToInclude = options.extraRoutePoints ?? currentRoutePointsRef.current;
       if (pointsToInclude && pointsToInclude.length > 0) {
         const step = Math.max(1, Math.floor(pointsToInclude.length / 40));
         for (let i = 0; i < pointsToInclude.length; i += step) {
@@ -312,19 +348,21 @@ export default function TripMap({
       // Generous padding so pins & routes clear header, floating route badges, and breadcrumb bar
       map.fitBounds(bounds, { padding: FIT_PADDING, maxZoom: 15, duration: 0 });
 
-      // Re-apply on short timeout to guarantee DOM layout dimensions are fully calculated
-      setTimeout(() => {
-        const currentMap = mapInstance ?? mapRef.current;
-        if (currentMap && !selectedLocation) {
+      // Re-check once layout has settled (the panel can still be sizing itself), unless the traveler
+      // has started moving the map by then.
+      if (fitTimerRef.current) clearTimeout(fitTimerRef.current);
+      fitTimerRef.current = setTimeout(() => {
+        const currentMap = mapRef.current;
+        if (currentMap && !selectedRef.current && !userMovedRef.current) {
           currentMap.resize();
           currentMap.fitBounds(bounds, { padding: FIT_PADDING, maxZoom: 15, duration: 0 });
         }
       }, 100);
     },
-    [mapInstance, locations, selectedLocation]
+    []
   );
 
-  // 1. Initialize the MapLibre map (flat 2D: no tilt or rotation)
+  // 1. Initialize the Mapbox map (flat 2D: no tilt or rotation)
   useEffect(() => {
     if (!hasMapData || !containerRef.current || mapRef.current) return;
 
@@ -333,17 +371,25 @@ export default function TripMap({
     const center = savedViewport?.center ?? DEFAULT_CENTER;
     const zoom = savedViewport?.zoom ?? 5;
 
-    let map: maplibregl.Map;
+    if (!MAPBOX_TOKEN) {
+      queueMicrotask(() => {
+        setError("The map needs a Mapbox public token: set NEXT_PUBLIC_MAPBOX_TOKEN in the repo-root .env.");
+        setLoading(false);
+      });
+      return;
+    }
+
+    let map: mapboxgl.Map;
     try {
-      map = new maplibregl.Map({
+      map = new mapboxgl.Map({
         container: containerRef.current,
+        accessToken: MAPBOX_TOKEN,
         style: MAP_STYLE_URL,
         center: [center.lng, center.lat],
         zoom,
         pitchWithRotate: false,
         dragRotate: false,
         maxPitch: 0,
-        attributionControl: { compact: true }, // OpenStreetMap attribution, required by its license
       });
     } catch (err) {
       queueMicrotask(() => {
@@ -353,9 +399,9 @@ export default function TripMap({
       return;
     }
     map.touchZoomRotate.disableRotation();
-    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right");
-    map.addControl(new maplibregl.FullscreenControl(), "top-right");
-    map.addControl(new maplibregl.ScaleControl({ unit: "imperial" }), "bottom-left");
+    map.addControl(new mapboxgl.NavigationControl({ showCompass: false }), "bottom-right");
+    map.addControl(new mapboxgl.FullscreenControl(), "top-right");
+    map.addControl(new mapboxgl.ScaleControl({ unit: "imperial" }), "bottom-left");
     mapRef.current = map;
 
     map.on("load", () => {
@@ -364,10 +410,14 @@ export default function TripMap({
       setLoading(false);
     });
     map.on("zoomend", () => {
-      setZoomLevel(map.getZoom());
+      setIsOverview(map.getZoom() < OVERVIEW_ZOOM_THRESHOLD);
+    });
+    // Scroll, pinch, drag, double-click or the +/- buttons: from now on the traveler decides the view.
+    map.on("movestart", (event) => {
+      if ("originalEvent" in event && event.originalEvent) userMovedRef.current = true;
     });
     map.on("error", (event) => {
-      // Tile hiccups are logged by MapLibre and recovered from; only a style that never loads is fatal.
+      // Tile hiccups are logged by Mapbox and recovered from; only a style that never loads is fatal.
       if (!isMounted || map.isStyleLoaded()) return;
       setError(event.error?.message || "Failed to load the map style.");
       setLoading(false);
@@ -375,6 +425,7 @@ export default function TripMap({
 
     return () => {
       isMounted = false;
+      if (fitTimerRef.current) clearTimeout(fitTimerRef.current);
       const c = map.getCenter();
       saveMapViewport(tripId, { lat: c.lat, lng: c.lng }, map.getZoom());
       markersRef.current.forEach((m) => m.remove());
@@ -397,17 +448,9 @@ export default function TripMap({
     markersRef.current.forEach((marker) => marker.remove());
     markersRef.current = [];
 
-    let validLocationsCount = 0;
-
-    // Zoom threshold: at zoom < 12, large road trip overview combines close pins into 1
-    const OVERVIEW_ZOOM_THRESHOLD = 12;
-    const isOverview = zoomLevel < OVERVIEW_ZOOM_THRESHOLD;
-
     clusters.forEach((cluster) => {
       // Road trip cluster in overview: combine into a single pin
       if (isRoadTrip && cluster.isCluster && isOverview) {
-        validLocationsCount += cluster.stops.length;
-
         const isAnyInClusterSelected = selectedLocation
           ? cluster.stops.some((s) => s.loc.id === selectedLocation.id)
           : false;
@@ -457,13 +500,13 @@ export default function TripMap({
         el.addEventListener("click", (event) => {
           event.stopPropagation();
           // Zoom smoothly into destination to reveal the individual stops
-          const clusterBounds = new maplibregl.LngLatBounds();
+          const clusterBounds = new mapboxgl.LngLatBounds();
           cluster.stops.forEach((s) => clusterBounds.extend([s.coords.lng, s.coords.lat]));
           map.fitBounds(clusterBounds, { padding: 60, maxZoom: 15 });
           onSelectLocation?.(cluster.stops[0].loc);
         });
 
-        const marker = new maplibregl.Marker({ element: el, anchor: "bottom" })
+        const marker = new mapboxgl.Marker({ element: el, anchor: "bottom" })
           .setLngLat([cluster.centroid.lng, cluster.centroid.lat])
           .addTo(map);
         markersRef.current.push(marker);
@@ -473,7 +516,6 @@ export default function TripMap({
           const pos = stopItem.coords;
           const loc = stopItem.loc;
           const originalIndex = stopItem.originalIndex;
-          validLocationsCount++;
 
           const hasSelection = Boolean(selectedLocation);
           const isSelected = selectedLocation?.id === loc.id;
@@ -520,41 +562,38 @@ export default function TripMap({
             onSelectLocation?.(loc);
           });
 
-          const marker = new maplibregl.Marker({ element: el, anchor: "bottom" })
+          const marker = new mapboxgl.Marker({ element: el, anchor: "bottom" })
             .setLngLat([pos.lng, pos.lat])
             .addTo(map);
           markersRef.current.push(marker);
         });
       }
     });
+  }, [mapInstance, clusters, isRoadTrip, isOverview, selectedLocation, onSelectLocation]);
 
-    // Auto-frame map to encompass all stops
-    if (validLocationsCount > 0 && !selectedLocation) {
-      fitMapToRouteAndPins();
-    }
-  }, [
-    mapInstance,
-    clusters,
-    isRoadTrip,
-    zoomLevel,
-    selectedLocation,
-    onSelectLocation,
-    fitMapToRouteAndPins,
-  ]);
+  // 2b. Frame the whole trip when the map is ready and whenever the stops change (a new or regenerated plan).
+  // Deliberately not on zoom or selection changes: re-framing then is what undid the traveler's zooming.
+  useEffect(() => {
+    if (!mapInstance) return;
+    userMovedRef.current = false;
+    fitMapToRouteAndPins();
+  }, [mapInstance, framingKey, fitMapToRouteAndPins]);
 
-  // 3. Pan to selected location when clicked, or re-fit route when deselected
+  // 3. Pan to selected location when clicked, or re-frame the trip when going back to all stops
+  const prevSelectedIdRef = useRef<string | null>(selectedLocation?.id ?? null);
   useEffect(() => {
     const map = mapInstance;
     if (!map) return;
+    const prevId = prevSelectedIdRef.current;
+    prevSelectedIdRef.current = selectedLocation?.id ?? null;
 
     if (selectedLocation) {
       const coords = getNormalizedCoords(selectedLocation);
       if (coords) {
         map.easeTo({ center: [coords.lng, coords.lat], zoom: Math.max(map.getZoom(), 13) });
       }
-    } else {
-      // When deselected, automatically re-frame the full trip
-      fitMapToRouteAndPins();
+    } else if (prevId) {
+      fitMapToRouteAndPins(); // "Back to all stops": show the whole trip again
     }
   }, [mapInstance, selectedLocation, fitMapToRouteAndPins]);
 
@@ -590,10 +629,8 @@ export default function TripMap({
       // Dotted line for the straight-line fallback between stops; solid for a real driving route
       setLine(map, "route", points, isDirectFallback ? ROUTE_PAINT_DOTTED : ROUTE_PAINT_SOLID);
 
-      // Automatically frame all pins and the route line
-      if (!selectedLocation) {
-        fitMapToRouteAndPins(points);
-      }
+      // Frame pins and the route line, unless the traveler has already moved the map
+      fitMapToRouteAndPins({ extraRoutePoints: points, onlyIfUntouched: true });
     };
 
     // Step A: Explicit route points provided via props (e.g. from backend two-tier response)
@@ -657,7 +694,7 @@ export default function TripMap({
     return () => {
       isCancelled = true;
     };
-  }, [mapInstance, locations, selectedLocation, fitMapToRouteAndPins, routePoints, routeDistance, routeDuration, tripType]);
+  }, [mapInstance, locations, fitMapToRouteAndPins, routePoints, routeDistance, routeDuration, tripType]);
 
   // 5. Draw Mock Flight Path for Destination Trips (departure location -> primary destination)
   useEffect(() => {
@@ -677,7 +714,7 @@ export default function TripMap({
 
     let isCancelled = false;
 
-    async function setupFlightPath(map: maplibregl.Map) {
+    async function setupFlightPath(map: mapboxgl.Map) {
       // 1. Resolve destination coords (from props, locations list, known cities, or the backend geocoder)
       let resolvedDestCoords: LatLng | null = destinationCoords ?? null;
       if (!resolvedDestCoords && locations.length > 0) {
@@ -740,18 +777,16 @@ export default function TripMap({
         popupContent.appendChild(row);
       }
 
-      const departureMarker = new maplibregl.Marker({ element: el, anchor: "bottom" })
+      const departureMarker = new mapboxgl.Marker({ element: el, anchor: "bottom" })
         .setLngLat([resolvedStartCoords.lng, resolvedStartCoords.lat])
-        .setPopup(new maplibregl.Popup({ offset: 30 }).setDOMContent(popupContent))
+        .setPopup(new mapboxgl.Popup({ offset: 30 }).setDOMContent(popupContent))
         .addTo(map);
 
       flightMarkersRef.current.push(departureMarker);
       queueMicrotask(() => setFlightActive(true));
 
-      // Auto-fit to show entire flight corridor
-      if (!selectedLocation) {
-        fitMapToRouteAndPins();
-      }
+      // Frame the whole flight corridor, unless the traveler has already moved the map
+      fitMapToRouteAndPins({ onlyIfUntouched: true });
     }
 
     setupFlightPath(map);
@@ -771,7 +806,6 @@ export default function TripMap({
     startCoords,
     destinationCoords,
     locations,
-    selectedLocation,
     fitMapToRouteAndPins,
   ]);
 
@@ -877,7 +911,7 @@ export default function TripMap({
               {routeInfo.duration && <span className="text-muted">{routeInfo.duration} drive</span>}
             </div>
           )}
-          {isRoadTrip && combinedClustersCount > 0 && zoomLevel < 12 && (
+          {isRoadTrip && combinedClustersCount > 0 && isOverview && (
             <div className="bg-panel/90 backdrop-blur border border-border px-2.5 py-1 rounded-full shadow-sm text-[10px] font-medium text-muted flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-amber" />
               <span>

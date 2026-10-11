@@ -3,7 +3,7 @@
 # file with the same shape to override without touching this one.
 # Bump `version` when you change behavior: it is stored with every generation.
 
-version: "2026-10-10.1"  # open data: OSM (Geoapify) + Wikipedia, 5 s budget, no Google
+version: "2026-10-11.1"  # open data: OSM (Geoapify) + Wikipedia, 5 s budget, no Google; must-visits
 
 # Open data has no star ratings or review counts, so fame comes from Wikipedia instead: `notability` is
 # how many Wikipedia language editions cover a place (Wikidata sitelinks; Sagrada Familia ~110, a
@@ -254,6 +254,30 @@ travel:
 limits:
   max_trip_days: 30
   max_stops: 10
+
+# Places the traveler says the trip must include (picked with POST /locations/must-visit/search).
+# They're always scheduled, whatever their score, style or the pace.
+must_visit:
+  max_places: 15
+  # How far past the trip a must-visit may be, scaled to the trip: a fraction of its size, kept between a
+  # floor and a ceiling (km). The traveler asked for these places, so they get more room than suggestions.
+  # Destination trips: past the destination's own bounds, as a share of its radius (half-diagonal), so a
+  # small town gets a little room and a sprawling metro area more.
+  destination_buffer: {ratio: 0.5, min_km: 2, max_km: 30}
+  # Road trips: off the route, as a share of the whole drive's length, so a 200 km hop stays tight and a
+  # cross-country drive gets real leeway. Never less than preferences.detourKm.
+  road_trip_off_route: {ratio: 0.05, min_km: 15, max_km: 150}
+  search_results: 8            # options shown per must-visit search (Photon, free)
+  # Towns and regions are stops, not must-visits; parks, natural features, islands and neighborhoods are fine.
+  # Photon results are matched on their OSM tag (key=value), Geoapify place details on their categories.
+  settlement_tags: [place=city, place=town, place=village, place=hamlet, place=municipality, place=state,
+                    place=province, place=region, place=country, place=county, place=borough,
+                    boundary=administrative]
+  settlement_categories: [administrative, populated_place]
+  # Search results that aren't somewhere to visit (streets, stations, homes): never offered. OSM key=value,
+  # or a bare key for any value. A building tagged as something to see (building=church) is still offered.
+  excluded_tags: [highway, railway, public_transport, landuse, office, place=house, building=apartments,
+                  building=residential, building=house, building=detached, building=dormitory]
 
 # How open data maps onto Waypoint's place types. Editing these changes what is found, never code.
 sources:

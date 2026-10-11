@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import "maplibre-gl/dist/maplibre-gl.css";
+import "mapbox-gl/dist/mapbox-gl.css";
 
 import RequireAuth from "@/components/auth/RequireAuth";
 

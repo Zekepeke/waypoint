@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import SearchPool
 from recommendation_system.places import PlacesClient
@@ -15,16 +17,28 @@ from recommendation_system.search.common import (
     run_searches,
     stop_locator,
 )
+from recommendation_system.search.must_visit import (
+    add_must_visits,
+    check_on_trip,
+    load_must_visits,
+    trip_area_from,
+)
 
 
 async def destination_pool(request: GenerateRequest, client: PlacesClient, config: RecommenderConfig) -> SearchPool:
-    stop = await resolve_stop(client, request.stops[0], 0, config)
+    warnings: list[str] = []
+    stop, must_visit = await asyncio.gather(resolve_stop(client, request.stops[0], 0, config),
+                                            load_must_visits(request.must_visit, client, config, warnings))
     bubbles, areas = cover_stop(stop, 0, effective_styles(request, config), config)
+    area = trip_area_from("destination", [stop], False, None, None, config)
+    check_on_trip(must_visit, area, config)  # before the searches, so a place outside the trip fails fast
     # Landmark searches first: they find the sights (and famous restaurants) a city is known for.
     results = await run_searches(client, landmark_areas(stop, config) + areas, config.search.deadline_s,
                                   config.search.landmark_grace_s)
 
     collector = CandidateCollector(stop_locator(stop, bubbles, config), config, stop.country_code)
     collector.add_all(results)
+    # Must-visits may sit a little past the destination's bounds (must_visit.destination_buffer).
+    add_must_visits(collector, must_visit, area, stop_locator(stop, bubbles, config, area.must_visit_bounds(stop)), config)
     return SearchPool(stops=[stop], legs=[], candidates=collector.candidates, bubbles=bubbles,
-                      places_requests=client.request_count)
+                      places_requests=client.request_count, warnings=warnings)

@@ -86,4 +86,5 @@ def probe_client() -> TestClient:
 def _fresh_rate_limits() -> None:
     from app import rate_limit
     rate_limit.places_window.reset()
+    rate_limit.photos_window.reset()
     rate_limit.generation_window.reset()

@@ -192,3 +192,22 @@ def test_export_trip_to_recommender_json(tmp_path: Path):
     with open(out_file, "r", encoding="utf-8") as f:
         loaded = json.load(f)
     assert loaded == result
+
+
+def test_must_visit_passes_through_to_the_generate_request():
+    trip = {
+        "tripType": "destination",
+        "startDate": "2026-11-02",
+        "endDate": "2026-11-03",
+        "primaryDestination": "Barcelona, Spain",
+        "primaryDestinationPlaceId": "osm_R347950",
+        "mustVisit": [
+            {"placeId": "osm_W23762981", "name": "Sagrada Família", "address": "Barcelona",
+             "location": {"lat": 41.4, "lng": 2.17}, "addedBy": "uid-1"},
+            {"placeId": "", "name": "no id"},  # malformed: skipped
+            "not an object",
+        ],
+    }
+    req = trip_json_to_generate_request(trip)
+    assert [(m.place_id, m.name) for m in req.must_visit] == [("osm_W23762981", "Sagrada Família")]
+    assert trip_json_to_generate_request({**trip, "mustVisit": None}).must_visit == []

@@ -38,6 +38,9 @@ class RecommenderSettings(BaseSettings):
     geoapify_api_key: Optional[str] = Field(default=None,
                                             validation_alias=AliasChoices("GEOAPIF_API_KEY", "GEOAPIFY_API_KEY"))
     mapbox_api_key: Optional[str] = None
+    # Street-level photos for places with no Wikipedia/Commons photo (places/photos.py). Optional, free:
+    # a client token from https://www.mapillary.com/dashboard/developers.
+    mapillary_access_token: Optional[str] = None
     wikimedia_user_agent: str = "Waypoint/0.1 (Purdue CS307 trip planner; https://github.com/Zekepeke/waypoint)"
 
     model_config = SettingsConfigDict(env_file=ENV_FILE, env_file_encoding="utf-8", extra="ignore")

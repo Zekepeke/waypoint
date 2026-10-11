@@ -20,7 +20,7 @@ def score_candidates(
 
     "suggested" here means "eligible"; scheduling later promotes some of them to "scheduled".
     An activity matching none of the chosen styles is never eligible (scoring.require_style_match),
-    unless it's one of the place's headline sights.
+    unless it's one of the place's headline sights. Must-visits are always eligible, whatever their score.
     """
     s = config.scoring
     weights = s.weights.model_dump()
@@ -46,7 +46,7 @@ def score_candidates(
         breakdown = _shown(breakdown, weights)
         # Headline sights are always in play; other activities must match a chosen style.
         matches = style > 0 or candidate.landmark or not s.require_style_match
-        eligible = score >= s.threshold and matches
+        eligible = candidate.must_visit or (score >= s.threshold and matches)
         scored.append(ScoredCandidate(
             candidate=candidate,
             score=round(score, 3),
@@ -85,5 +85,5 @@ def _score_meal(candidate: Candidate, local: set[str], chains: set[str], config:
         score=round(score, 3),
         breakdown={k: round(v, 3) for k, v in breakdown.items()},
         reasons=build_meal_reasons(candidate, local, config),
-        status="suggested" if score >= m.threshold else "below_threshold",
+        status="suggested" if candidate.must_visit or score >= m.threshold else "below_threshold",
     )

@@ -209,8 +209,17 @@ async def generate_for_trip(
     try:
         result = await engine.generate(request, client, config, pool=pool, now=now)
     except Exception as exc:
-        from app.errors import LocationNotAnArea, LocationNotFound, RouteNotComputable, RouteNotDrivable
-        if isinstance(exc, (LocationNotFound, LocationNotAnArea, RouteNotDrivable, RouteNotComputable)):
+        from app.errors import (
+            LocationNotAnArea,
+            LocationNotFound,
+            MustVisitIsArea,
+            MustVisitNotFound,
+            MustVisitOutsideTrip,
+            RouteNotComputable,
+            RouteNotDrivable,
+        )
+        if isinstance(exc, (LocationNotFound, LocationNotAnArea, RouteNotDrivable, RouteNotComputable,
+                            MustVisitNotFound, MustVisitOutsideTrip, MustVisitIsArea)):
             raise
         logger.warning("Place search failed, falling back to baseline: %r", exc)
         result = _build_fallback_result(request, config, now)

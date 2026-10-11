@@ -2,15 +2,25 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useState, type FormEvent } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
-import { ApiError, createTrip, generateTripPlan, type TripCreatePayload } from "@/lib/api";
+import {
+  ApiError,
+  createTrip,
+  generateTripPlan,
+  toStoredMustVisit,
+  validateMustVisitPlaces,
+  type MustVisitPlace,
+  type MustVisitTripContext,
+  type TripCreatePayload,
+} from "@/lib/api";
 import { auth } from "@/lib/firebase";
 import {
   LocationPicker,
   LocationMultiPicker,
   type VerifiedPlace,
 } from "@/components/LocationPicker";
+import { MustVisitPicker } from "@/components/MustVisitPicker";
 import { buildRecommenderStops } from "@/lib/tripAdapter";
 import { useAuth } from "@/context/AuthContext";
 import UserMenu from "@/components/auth/UserMenu";
@@ -25,6 +35,7 @@ interface FieldErrors {
   budget?: string;
   detourKm?: string;
   maxOffPathMiles?: string;
+  mustVisit?: string;
   general?: string;
 }
 
@@ -316,6 +327,69 @@ function CreateTripForm() {
   // Step 3: Activities
   const [selectedActivities, setSelectedActivities] = useState<string[]>([]);
   const [activityRequests, setActivityRequests] = useState<string>("");
+  const [mustVisit, setMustVisit] = useState<MustVisitPlace[]>([]);
+  const [mustVisitNotice, setMustVisitNotice] = useState<string | null>(null);
+
+  // The trip must-visits are picked for: the same stops the plan will be generated from.
+  const mustVisitContext = useMemo<MustVisitTripContext | null>(() => {
+    if (tripType === "destination") {
+      if (!primaryDestination?.placeId) return null;
+    } else if (!startingCity?.placeId || (!isRoundTrip && !endingCity?.placeId)) {
+      return null;
+    }
+    const finalEnd = tripType === "road_trip" && isRoundTrip ? startingCity : endingCity;
+    const parsedDetour = parseFloat(detourKm);
+    return {
+      tripType,
+      roundTrip: tripType === "road_trip" ? isRoundTrip : false,
+      detourKm:
+        tripType === "road_trip" && Number.isFinite(parsedDetour)
+          ? Math.min(50, Math.max(1, parsedDetour))
+          : undefined,
+      stops: buildRecommenderStops({
+        tripType,
+        roundTrip: isRoundTrip,
+        primaryDestination: primaryDestination?.name,
+        primaryDestinationPlaceId: primaryDestination?.placeId,
+        startingCity: startingCity?.name,
+        startingCityPlaceId: startingCity?.placeId,
+        endingCity: finalEnd?.name,
+        endingCityPlaceId: finalEnd?.placeId,
+        stopsAlongWay: stopsAlongWay.map((s) => s.name),
+        stopsAlongWayPlaceIds: stopsAlongWay.map((s) => s.placeId),
+      }),
+    };
+  }, [tripType, primaryDestination, startingCity, endingCity, stopsAlongWay, isRoundTrip, detourKm]);
+
+  // When the destination or route changes, drop must-visits that are no longer on the trip.
+  const mustVisitContextKey = mustVisitContext ? JSON.stringify(mustVisitContext) : null;
+  const checkedContextKey = useRef<string | null>(mustVisitContextKey);
+  const latestCheck = useRef<number>(0);
+  useEffect(() => {
+    if (checkedContextKey.current === mustVisitContextKey) return;
+    checkedContextKey.current = mustVisitContextKey;
+    if (!mustVisitContext || mustVisit.length === 0) return;
+    const check = ++latestCheck.current;
+    validateMustVisitPlaces(mustVisitContext, mustVisit)
+      .then((results) => {
+        if (check !== latestCheck.current) return; // the trip changed again since
+        const byId = new Map(results.map((r) => [r.placeId, r]));
+        const removed = mustVisit.filter((p) => byId.get(p.placeId)?.ok === false);
+        setMustVisit((prev) =>
+          prev
+            .filter((p) => byId.get(p.placeId)?.ok !== false)
+            .map((p) => ({ ...p, hint: byId.get(p.placeId)?.hint ?? p.hint })),
+        );
+        setMustVisitNotice(
+          removed.length > 0
+            ? `Removed ${removed.map((p) => p.name).join(", ")}: no longer on your trip after the change.`
+            : null,
+        );
+      })
+      .catch(() => {
+        // Generation re-checks every must-visit, so a failed check here only delays the feedback.
+      });
+  }, [mustVisitContextKey, mustVisitContext, mustVisit]);
 
   // Submission state
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -543,6 +617,7 @@ function CreateTripForm() {
           tripType === "road_trip" && stopsAlongWay.length > 0
             ? stopsAlongWay.map((s) => s.placeId)
             : undefined,
+        mustVisit: mustVisit.map(toStoredMustVisit),
         preferences: {
           budget: budget ? parseFloat(budget.replace(/[^0-9.]/g, "")) : undefined,
           pace: pacing,
@@ -571,6 +646,13 @@ function CreateTripForm() {
         await generateTripPlan(tripId, undefined, token);
       } catch (genErr: unknown) {
         console.error("Trip plan generation error:", genErr);
+        if (genErr instanceof ApiError && genErr.field === "mustVisit") {
+          setFieldErrors({ general: genErr.message, mustVisit: genErr.message });
+          setIsSubmitting(false);
+          setCurrentStep(3);
+          window.scrollTo({ top: 0, behavior: "smooth" });
+          return;
+        }
         const errMsg =
           genErr instanceof Error
             ? genErr.message
@@ -639,6 +721,7 @@ function CreateTripForm() {
         accommodationRequests,
         activities: selectedActivities,
         activityRequests,
+        mustVisit,
         createdAt: new Date().toISOString(),
       };
 
@@ -1422,6 +1505,35 @@ function CreateTripForm() {
                 </p>
               </div>
 
+              {/* Must-Visit Places (story 19) */}
+              <div className="space-y-2">
+                <MustVisitPicker
+                  id="must-visit-search"
+                  context={mustVisitContext}
+                  value={mustVisit}
+                  onChange={(places) => {
+                    setMustVisit(places);
+                    setMustVisitNotice(null);
+                    if (fieldErrors.mustVisit) {
+                      setFieldErrors((prev) => ({ ...prev, mustVisit: undefined, general: undefined }));
+                    }
+                  }}
+                  missingContextText={
+                    tripType === "destination"
+                      ? "Pick your destination in Trip Basics first, then add the places you already know you want to visit."
+                      : "Pick your starting and ending cities in Trip Basics first, then add the places you want to stop at."
+                  }
+                />
+                {mustVisitNotice && (
+                  <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
+                    {mustVisitNotice}
+                  </p>
+                )}
+                {fieldErrors.mustVisit && (
+                  <p className="text-xs text-red-600 font-medium">{fieldErrors.mustVisit}</p>
+                )}
+              </div>
+
               {/* Activity Tag Pills */}
               <div className="flex flex-wrap gap-2.5">
                 {ACTIVITY_OPTIONS.map((option) => {
@@ -1672,6 +1784,27 @@ function CreateTripForm() {
                     <span className="text-stone-900">
                       {selectedActivities.length > 0 ? selectedActivities.join(", ") : "—"}
                     </span>
+                  </div>
+
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
+                    <span className="text-stone-400 font-medium">Must-Visit Places</span>
+                    <div className="text-stone-900">
+                      {mustVisit.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          {mustVisit.map((place) => (
+                            <span
+                              key={place.placeId}
+                              className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs bg-[#FDF9F2] text-[#A27228] border border-[#C6923B]/30"
+                              title={place.address ?? undefined}
+                            >
+                              ★ {place.name}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        "—"
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>

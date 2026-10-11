@@ -1,14 +1,18 @@
 "use client";
-/* eslint-disable @next/next/no-img-element */
 
 import React, { useState, useEffect, Suspense, type ReactNode } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import TripMap from "@/components/TripMap";
 import {
+  ApiError,
   getTrip,
   getTripPlan,
   generateTripPlan,
   getTripRoute,
+  toStoredMustVisit,
+  updateTripMustVisit,
+  type MustVisitPlace,
+  type MustVisitTripContext,
   type TripRouteResult,
   type TripResponse,
   type TripType,
@@ -16,8 +20,12 @@ import {
   type PlanActivityWeather,
 } from "@/lib/api";
 import { auth } from "@/lib/firebase";
-import { adaptPlanToTripLocations } from "@/lib/tripAdapter";
+import { adaptPlanToTripLocations, buildRecommenderStops } from "@/lib/tripAdapter";
+import { MustVisitPicker } from "@/components/MustVisitPicker";
+import { useAuth } from "@/context/AuthContext";
 import { DayWeatherTile, ActivityWeatherTile } from "@/components/WeatherTile";
+import PlaceImage from "@/components/PlaceImage";
+import { getNormalizedCoords } from "@/lib/mapCache";
 import UserMenu from "@/components/auth/UserMenu";
 
 export type PlaceGeometry = {
@@ -80,6 +88,8 @@ export type TripLocation = {
   timeSlot?: string | null;
   weather?: PlanActivityWeather | null;
   dayWeather?: PlanDayWeather | null;
+  /** On the trip's must-visit list: always kept by the planner. */
+  mustVisit?: boolean;
 };
 
 export type DayGroupedLocations = {
@@ -207,6 +217,12 @@ function cleanInternationalCity(raw: string): string {
  * - Inside the US: "City, State" (e.g. "Chicago, IL", "Porter, IN")
  * - Outside the US: "City, Country" (e.g. "Paris, France", "London, United Kingdom", "Tokyo, Japan")
  */
+/** "Day 2 · Barcelona" -> "Barcelona": the header already says which day it is. */
+function dayPlaceName(title: string, dayNumber: number): string {
+  const name = title.replace(new RegExp(`^Day\\s*${dayNumber}\\s*[·:-]\\s*`, "i"), "").trim();
+  return name || `Day ${dayNumber}`;
+}
+
 function formatShortAddress(address?: string | null, placeName?: string | null): string {
   if (!address) return "";
   const trimmed = address.trim();
@@ -481,6 +497,54 @@ function TripPlanningContent({
 
   const activeLoading = isLoading || pageLoading;
   const activeError = error || pageError;
+
+  // Must-visit places (story 19): editable by the trip's owner and editors, replanned on every change.
+  const { firebaseUser } = useAuth();
+  const [isMustVisitOpen, setIsMustVisitOpen] = useState(false);
+  const [mustVisitSaving, setMustVisitSaving] = useState(false);
+  const [mustVisitError, setMustVisitError] = useState<string | null>(null);
+  const savedMustVisit = loadedTrip?.mustVisit ?? [];
+  const myRole = firebaseUser ? loadedTrip?.tripMembers?.[firebaseUser.uid]?.role : undefined;
+  const canEditMustVisit = Boolean(tripId && (myRole === "owner" || myRole === "editor"));
+  const mustVisitContext = React.useMemo<MustVisitTripContext | null>(() => {
+    if (!loadedTrip || !loadedTrip.tripMembers || Object.keys(loadedTrip.tripMembers).length === 0) return null;
+    const roundTrip = loadedTrip.roundTrip ?? loadedTrip.isRoundTrip ?? false;
+    return {
+      tripType: loadedTrip.tripType,
+      roundTrip: loadedTrip.tripType === "road_trip" ? roundTrip : false,
+      detourKm: loadedTrip.tripType === "road_trip" ? loadedTrip.preferences?.detourKm : undefined,
+      stops: buildRecommenderStops({ ...loadedTrip, roundTrip }),
+    };
+  }, [loadedTrip]);
+
+  async function handleMustVisitChange(next: MustVisitPlace[]) {
+    if (!tripId || mustVisitSaving) return;
+    setMustVisitSaving(true);
+    setMustVisitError(null);
+    setCurrentSaveStatus("Replanning…");
+    try {
+      const token = (await firebaseUser?.getIdToken()) ?? undefined;
+      const updated = await updateTripMustVisit(tripId, next.map(toStoredMustVisit), token);
+      setLoadedTrip(updated);
+      const generated = await generateTripPlan(tripId, undefined, token);
+      const plan = await getTripPlan(tripId, token);
+      const adapted = adaptPlanToTripLocations(plan, updated);
+      setLocations(adapted.locations);
+      onLocationsChange?.(adapted.locations);
+      setAdditionalStops(adapted.additionalStops);
+      setSelectedId(null);
+      setShowDetails(false);
+      const unfit = (generated.warnings ?? []).filter((w) => w.toLowerCase().includes("must-visit") || w.startsWith("Couldn't fit"));
+      setNotice(unfit.length > 0 ? unfit.join(" ") : "Itinerary updated around your must-visit places.");
+      window.setTimeout(() => setNotice(""), 4500);
+      setCurrentSaveStatus("Saved to cloud");
+    } catch (err) {
+      setMustVisitError(err instanceof ApiError ? err.message : "Couldn't update your must-visit places. Please try again.");
+      setCurrentSaveStatus("Not saved");
+    } finally {
+      setMustVisitSaving(false);
+    }
+  }
 
   // Load real trip and recommendation plan dynamically if ?id=tripId is in URL
   useEffect(() => {
@@ -913,6 +977,45 @@ function TripPlanningContent({
               </div>
             ) : !showDetails ? (
               <div className="space-y-4">
+                {mustVisitContext && (
+                  <section className="rounded-xl border border-border bg-surface/40 p-3">
+                    <button
+                      type="button"
+                      onClick={() => setIsMustVisitOpen((open) => !open)}
+                      className="w-full flex items-center justify-between gap-2 bg-transparent border-0 p-0 cursor-pointer text-left"
+                      aria-expanded={isMustVisitOpen}
+                    >
+                      <span>
+                        <span className="block font-display text-sm font-bold text-ink">★ Must-visit places</span>
+                        <span className="block text-[11px] text-muted mt-0.5">
+                          {savedMustVisit.length > 0
+                            ? `${savedMustVisit.length} always kept in your plan`
+                            : "Places you already know you want to visit"}
+                        </span>
+                      </span>
+                      <span className="text-xs font-semibold text-amber">{isMustVisitOpen ? "Hide" : "Edit"}</span>
+                    </button>
+                    {isMustVisitOpen && (
+                      <div className="mt-3">
+                        <MustVisitPicker
+                          id="trip-must-visit"
+                          context={mustVisitContext}
+                          value={savedMustVisit}
+                          onChange={(next) => void handleMustVisitChange(next)}
+                          disabled={!canEditMustVisit || mustVisitSaving}
+                        />
+                        {mustVisitSaving && (
+                          <p className="text-[11px] text-muted mt-2">Saving and replanning your itinerary…</p>
+                        )}
+                        {!canEditMustVisit && (
+                          <p className="text-[11px] text-muted mt-2">Only the trip&apos;s owner and editors can change these.</p>
+                        )}
+                        {mustVisitError && <p className="text-xs text-red-600 mt-2">{mustVisitError}</p>}
+                      </div>
+                    )}
+                  </section>
+                )}
+
                 <div className="flex items-center justify-between mb-1">
                   <p className="text-xs text-muted">
                     {locations.length
@@ -936,39 +1039,30 @@ function TripPlanningContent({
                   </div>
                 ) : (
                   dayGroups.map((dayGroup) => (
-                    <section
-                      key={`day-${dayGroup.dayNumber}`}
-                      className="rounded-xl border border-border/70 bg-surface/30 p-2 space-y-3"
-                    >
-                    {/* Header for each day of the trip */}
-                    <div className="sticky top-0 z-10 bg-panel/95 backdrop-blur-md rounded-lg py-2 px-3 border border-border/80 flex items-center justify-between shadow-xs">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="w-6 h-6 rounded-md bg-amber text-white flex items-center justify-center text-xs font-bold shrink-0 shadow-xs">
-                          D{dayGroup.dayNumber}
-                        </span>
-                        <div className="min-w-0">
-                          <h2 className="font-display text-sm font-bold text-ink leading-tight truncate">
-                            {dayGroup.dayTitle}
-                          </h2>
+                    <section key={`day-${dayGroup.dayNumber}`} className="space-y-3">
+                    {/* Day header: solid and full-width, so stops scroll cleanly under it instead of showing
+                        through; the place name gets its own line so it's never cut off. */}
+                    <header className="sticky -top-4 z-10 -mx-5 px-5 pt-3 pb-2.5 bg-panel border-b border-border">
+                      <div className="flex items-baseline justify-between gap-3">
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-amber">
+                          Day {dayGroup.dayNumber}
                           {dayGroup.dayDate && (
-                            <p className="text-[11px] text-muted truncate mt-0.5 font-medium">
+                            <span className="ml-1.5 normal-case tracking-normal font-medium text-muted">
                               {dayGroup.dayDate}
-                            </p>
+                            </span>
                           )}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        {dayGroup.dayWeather && (
-                          <DayWeatherTile
-                            weather={dayGroup.dayWeather}
-                            variant="compact"
-                          />
-                        )}
-                        <span className="rounded-full bg-surface px-2.5 py-0.5 text-[11px] font-semibold text-muted shrink-0 border border-border/40">
+                        </p>
+                        <span className="text-[11px] text-muted shrink-0">
                           {dayGroup.totalStops} {dayGroup.totalStops === 1 ? "stop" : "stops"}
                         </span>
                       </div>
-                    </div>
+                      <h2 className="font-display text-base font-bold text-ink leading-snug mt-0.5">
+                        {dayPlaceName(dayGroup.dayTitle, dayGroup.dayNumber)}
+                      </h2>
+                      {dayGroup.dayWeather && (
+                        <DayWeatherTile weather={dayGroup.dayWeather} variant="inline" className="mt-1" />
+                      )}
+                    </header>
 
                     {/* Activity tiles for this day (no time headers, title across top, picture bottom-left) */}
                     <div className="space-y-3">
@@ -989,21 +1083,15 @@ function TripPlanningContent({
                             onClick={() => selectLocation(location)}
                             className="group rounded-xl border border-border bg-panel hover:border-amber/60 overflow-hidden cursor-pointer transition-all shadow-sm p-3.5 flex flex-col gap-2.5"
                           >
-                            {/* Very top: Header with stop number badge, compact title font, and edit button */}
-                            <div className="flex items-start justify-between gap-2.5 pb-2 border-b border-border/50">
-                              <div className="flex items-center gap-2 min-w-0 flex-1">
-                                <span className="w-6 h-6 rounded-full bg-surface text-ink flex items-center justify-center text-xs font-bold shrink-0 border border-border/80 shadow-xs">
+                            {/* Header: stop number, the full name (up to two lines), and edit */}
+                            <div className="flex items-start justify-between gap-2.5">
+                              <div className="flex items-start gap-2 min-w-0 flex-1">
+                                <span className="w-6 h-6 rounded-full bg-surface text-ink flex items-center justify-center text-xs font-bold shrink-0 border border-border/80">
                                   {stopIndex + 1}
                                 </span>
-                                <h3 className="font-display font-semibold text-sm text-ink leading-snug truncate group-hover:text-amber transition-colors">
+                                <h3 className="font-display font-semibold text-sm text-ink leading-snug line-clamp-2 pt-0.5 group-hover:text-amber transition-colors">
                                   {location.name}
                                 </h3>
-                                {location.weather && (
-                                  <ActivityWeatherTile
-                                    weather={location.weather}
-                                    variant="pill"
-                                  />
-                                )}
                               </div>
 
                               <button
@@ -1029,27 +1117,15 @@ function TripPlanningContent({
 
                             {/* Below header: Picture on the bottom left, details on the right */}
                             <div className="flex items-stretch gap-3 min-h-[92px]">
-                              {/* Bottom-left picture extending up to the header */}
-                              <div className="relative w-28 h-24 shrink-0 rounded-lg bg-surface overflow-hidden flex items-center justify-center border border-border/50">
-                                {location.imageUrl ? (
-                                  <img
-                                    src={location.imageUrl}
-                                    alt={location.name}
-                                    className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                                  />
-                                ) : (
-                                  <svg
-                                    width="24"
-                                    height="24"
-                                    viewBox="0 0 24 24"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    className="text-muted"
-                                  >
-                                    <path d="M4 20V8l8-4 8 4v12M9 20v-6h6v6" />
-                                  </svg>
-                                )}
-                              </div>
+                              {/* Bottom-left picture: a photo of this place, or a map of the spot */}
+                              <PlaceImage
+                                name={location.name}
+                                lat={getNormalizedCoords(location)?.lat}
+                                lng={getNormalizedCoords(location)?.lng}
+                                imageUrl={location.imageUrl}
+                                className="w-28 h-24 shrink-0 rounded-lg border border-border/50"
+                                imgClassName="transition-transform duration-300 group-hover:scale-105"
+                              />
 
                               {/* Right of picture: metadata and badges */}
                               <div className="min-w-0 flex-1 flex flex-col justify-between py-0.5">
@@ -1104,6 +1180,17 @@ function TripPlanningContent({
                                       {location.type}
                                     </span>
                                   )}
+                                  {location.weather && (
+                                    <ActivityWeatherTile weather={location.weather} variant="pill" />
+                                  )}
+                                  {location.mustVisit && (
+                                    <span
+                                      className="rounded-md bg-amber/10 text-amber border border-amber/30 px-2 py-0.5 text-[11px] font-semibold"
+                                      title="On your must-visit list"
+                                    >
+                                      ★ Must-visit
+                                    </span>
+                                  )}
                                 </div>
                               </div>
                             </div>
@@ -1118,18 +1205,19 @@ function TripPlanningContent({
               <div className="space-y-4">
                 {/* Selected Stop Card */}
                 <section className="rounded-xl border border-border overflow-hidden bg-panel shadow-sm">
-                  {selectedLocation.imageUrl && (
-                    <div className="relative h-32 bg-surface overflow-hidden">
-                      <img
-                        src={selectedLocation.imageUrl}
-                        alt={selectedLocation.name}
-                        className="w-full h-full object-cover"
-                      />
-                      <span className="absolute top-2 left-2 rounded bg-panel/95 px-2 py-1 text-xs font-semibold text-amber shadow-sm">
-                        Stop {selectedIndex + 1}
-                      </span>
-                    </div>
-                  )}
+                  <div className="relative">
+                    <PlaceImage
+                      key={selectedLocation.id}
+                      name={selectedLocation.name}
+                      lat={getNormalizedCoords(selectedLocation)?.lat}
+                      lng={getNormalizedCoords(selectedLocation)?.lng}
+                      imageUrl={selectedLocation.imageUrl}
+                      className="h-40 w-full"
+                    />
+                    <span className="absolute top-2 left-2 rounded bg-panel/95 px-2 py-1 text-xs font-semibold text-amber shadow-sm">
+                      Stop {selectedIndex + 1}
+                    </span>
+                  </div>
 
                   <div className="p-4">
                     <div className="flex items-start justify-between gap-3">
@@ -1221,6 +1309,13 @@ function TripPlanningContent({
                   </div>
                 </section>
 
+                {selectedLocation?.mustVisit && (
+                  <div className="rounded-lg border border-amber/30 bg-amber/10 p-3 text-xs text-amber font-medium">
+                    ★ This is one of your must-visit places, so it stays in your plan. Remove it from your
+                    must-visit places to swap it out.
+                  </div>
+                )}
+
                 {/* Suggestions List */}
                 <div className="flex items-end justify-between gap-3 pt-1">
                   <div>
@@ -1252,15 +1347,15 @@ function TripPlanningContent({
                       key={suggestion.id}
                       className="group flex rounded-xl border border-border overflow-hidden bg-panel hover:border-amber/70 transition-colors shadow-sm"
                     >
-                      {suggestion.imageUrl && (
-                        <div className="relative w-24 shrink-0 bg-surface overflow-hidden">
-                          <img
-                            src={suggestion.imageUrl}
-                            alt={suggestion.name}
-                            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                          />
-                        </div>
-                      )}
+                      <PlaceImage
+                        name={suggestion.name}
+                        lat={getNormalizedCoords(suggestion)?.lat}
+                        lng={getNormalizedCoords(suggestion)?.lng}
+                        imageUrl={suggestion.imageUrl}
+                        className="w-24 shrink-0 self-stretch"
+                        imgClassName="transition-transform duration-300 group-hover:scale-105"
+                        showCredit={false}
+                      />
 
                       <div className="min-w-0 flex-1 p-3">
                         <div className="flex items-start justify-between gap-2">
@@ -1293,7 +1388,12 @@ function TripPlanningContent({
                           </div>
 
                           <button
-                            disabled={swappingId != null}
+                            disabled={swappingId != null || Boolean(selectedLocation?.mustVisit)}
+                            title={
+                              selectedLocation?.mustVisit
+                                ? "This is a must-visit. Remove it from your must-visit places to swap it."
+                                : undefined
+                            }
                             onClick={() => replaceLocation(suggestion)}
                             className="rounded-lg bg-amber/10 px-2.5 py-1 text-xs font-semibold text-amber border-0 cursor-pointer hover:bg-amber hover:text-white transition-colors shrink-0 disabled:opacity-50"
                           >
@@ -1432,15 +1532,15 @@ function TripPlanningContent({
                         key={suggestion.id}
                         className="group flex h-[108px] shrink-0 rounded-xl border border-border overflow-hidden bg-panel hover:border-amber/70 transition-colors shadow-sm"
                       >
-                        {suggestion.imageUrl && (
-                          <div className="relative w-24 h-full shrink-0 bg-surface overflow-hidden">
-                            <img
-                              src={suggestion.imageUrl}
-                              alt={suggestion.name}
-                              className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                            />
-                          </div>
-                        )}
+                        <PlaceImage
+                          name={suggestion.name}
+                          lat={getNormalizedCoords(suggestion)?.lat}
+                          lng={getNormalizedCoords(suggestion)?.lng}
+                          imageUrl={suggestion.imageUrl}
+                          className="w-24 h-full shrink-0"
+                          imgClassName="transition-transform duration-300 group-hover:scale-105"
+                          showCredit={false}
+                        />
 
                         <div className="min-w-0 flex-1 p-2.5 flex flex-col justify-between overflow-hidden">
                           <div>

@@ -24,6 +24,7 @@ class Candidate:
     bubble_index: Optional[int] = None  # the search bubble it belongs to (stop segments only)
     landmark: bool = False  # returned by a "top attractions in <place>" search
     local_pick: bool = False  # returned by a "best local food in <place>" search
+    must_visit: bool = False  # on the traveler's must-visit list: always eligible, always scheduled
 
 
 @dataclass

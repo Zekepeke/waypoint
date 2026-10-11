@@ -84,6 +84,10 @@ def plan(
         days, legs, stop_days, attractiveness = plan_road_trip(pool, order, spots, destination, dates, segments,
                                                                ctx, warnings)
 
+    for sc in scored:
+        if sc.candidate.must_visit and sc.status != "scheduled" and sc.place.id not in ctx.used_meals:
+            warnings.append(f"Couldn't fit {sc.place.name} into your plan: it isn't open while you're nearby. "
+                            "Try other dates or a slower pace.")
     counts = Counts(total=len(scored))
     for sc in scored:
         setattr(counts, sc.status, getattr(counts, sc.status) + 1)

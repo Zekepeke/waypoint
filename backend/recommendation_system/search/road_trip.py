@@ -22,7 +22,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from dataclasses import dataclass
 from typing import Callable, Optional
 
 from app.errors import PlacesUnavailable
@@ -43,46 +42,16 @@ from recommendation_system.search.common import (
     run_searches,
     stop_locator,
 )
-
+from recommendation_system.search.must_visit import (
+    add_must_visits,
+    check_on_trip,
+    fits_route,
+    load_must_visits,
+    trip_area_from,
+)
+from recommendation_system.search.route_frame import RouteFrame
 
 logger = logging.getLogger(__name__)
-
-COARSE_STEP = 25  # every 25th point of the thinned route (~50 km apart) narrows where to project
-
-
-@dataclass
-class RouteFrame:
-    """The route thinned for fast projection, and a scale from polyline km to road km."""
-
-    line: list[LatLng]
-    cum: list[float]
-    road_per_line_km: float  # the router's leg distances follow the roads; the polyline is a little shorter
-    leg_starts_km: list[float]  # road km where each leg begins
-
-    @classmethod
-    def build(cls, route: Route, resolution_km: float) -> "RouteFrame":
-        line = geo.thin(route.polyline, resolution_km)
-        cum = geo.cumulative_km(line)
-        road = sum(leg.distance_km for leg in route.legs)
-        starts = [0.0]
-        for leg in route.legs[:-1]:
-            starts.append(starts[-1] + leg.distance_km)
-        return cls(line, cum, road / cum[-1] if cum[-1] > 0 else 1.0, starts)
-
-    def locate(self, point: LatLng) -> tuple[float, float]:
-        """(km off the route, road km from the start of the trip).
-
-        Projecting onto every segment of a long route is slow, so first find the two nearest coarse
-        points (two, in case the road passes by twice) and only project onto the road around them."""
-        coarse = range(0, len(self.line), COARSE_STEP)
-        nearest = sorted(coarse, key=lambda i: geo.haversine_km(point, self.line[i]))[:2]
-        segments = sorted({s for i in nearest
-                           for s in range(max(0, i - COARSE_STEP), min(len(self.line) - 1, i + COARSE_STEP))})
-        off, along = geo.project_onto_route(point, self.line, self.cum, segments or None)
-        return off, along * self.road_per_line_km
-
-    def leg_of(self, road_km: float) -> int:
-        return max(i for i, start in enumerate(self.leg_starts_km) if start <= road_km + 1e-9)
 
 
 def corridor_areas(frame: RouteFrame, half_width_km: float, meals: list[str],
@@ -209,11 +178,28 @@ async def road_trip_pool(request: GenerateRequest, client: PlacesClient, config:
     rt = config.road_trip
     styles = effective_styles(request, config)
     half_width = detour_km(request, config)
+    warnings: list[str] = []
 
-    stops = list(await asyncio.gather(*(resolve_stop(client, s, i, config) for i, s in enumerate(request.stops))))
+    resolved, must_visit = await asyncio.gather(
+        asyncio.gather(*(resolve_stop(client, s, i, config) for i, s in enumerate(request.stops))),
+        load_must_visits(request.must_visit, client, config, warnings),
+    )
+    stops = list(resolved)
+    for stop in stops:
+        mark_area(stop, config)  # bounds first, to check must-visits (cover_stop sets the same ones again)
     order, spots, destination = road_trip_roles(len(stops), request.round_trip)
-    route, sampled = await choose_route(request, client, [stops[i].location for i in order], half_width, config)
+    points = [stops[i].location for i in order]
+    route, sampled = await choose_route(request, client, points, half_width, config)
     frame = RouteFrame.build(route, rt.route_resolution_km)
+    area = trip_area_from("road_trip", stops, request.round_trip, frame, request.preferences.detour_km, config)
+    if request.preferences.route_style == "scenic" and not fits_route(must_visit, area, config):
+        # Must-visits were checked against the fastest route when they were picked; keep them on the trip.
+        warnings.append("The scenic route would leave out some of your must-visit places, so this trip takes the "
+                        "fastest route instead.")
+        route, sampled = await client.compute_route(points), []
+        frame = RouteFrame.build(route, rt.route_resolution_km)
+        area = trip_area_from("road_trip", stops, request.round_trip, frame, request.preferences.detour_km, config)
+    check_on_trip(must_visit, area, config)  # before the searches, so a place outside the trip fails fast
 
     bubbles: list[Bubble] = []
     areas: list[SearchArea] = []
@@ -221,10 +207,8 @@ async def road_trip_pool(request: GenerateRequest, client: PlacesClient, config:
         stop_bubbles, stop_areas = cover_stop(stops[i], len(bubbles), styles, config)
         bubbles += stop_bubbles
         areas += landmark_areas(stops[i], config) + stop_areas
-    mark_area(stops[0], config)
     areas += landmark_areas(stops[0], config, center_only=True)  # one thing to do before leaving; meals come from the corridor
     if destination is not None:
-        mark_area(stops[destination], config)
         areas += landmark_areas(stops[destination], config)
     areas += corridor_areas(frame, half_width, config.meal_types(), [stops[i] for i in spots], config)
     areas += (route_landmark_areas(frame, config) if not sampled else []) + lodging_areas(frame, config)
@@ -236,19 +220,24 @@ async def road_trip_pool(request: GenerateRequest, client: PlacesClient, config:
     if destination is not None:
         endpoint_locators.append(_endpoint_locator(stops[destination], "end", total_km, config))
 
-    def locate(place: Place) -> Optional[Candidate]:
-        for at_place in spot_locators + endpoint_locators:  # stopping spots first, then the start and end
-            found = at_place(place)
-            if found is not None:
-                return found
-        off, along = frame.locate(place.location)
-        if off > half_width:
-            return None
-        return Candidate(place, config.category_of(place.primary_type, place.types), "route",
-                         leg_index=frame.leg_of(along), along_route_km=round(along, 2), detour_km=round(off, 3),
-                         area_radius_km=half_width)
+    def locate_within(width_km: float) -> Callable[[Place], Optional[Candidate]]:
+        """Where a place sits on the trip, if it's in a stop or at most width_km off the route."""
+        def locate(place: Place) -> Optional[Candidate]:
+            for at_place in spot_locators + endpoint_locators:  # stopping spots first, then the start and end
+                found = at_place(place)
+                if found is not None:
+                    return found
+            off, along = frame.locate(place.location)
+            if off > width_km:
+                return None
+            return Candidate(place, config.category_of(place.primary_type, place.types), "route",
+                             leg_index=frame.leg_of(along), along_route_km=round(along, 2), detour_km=round(off, 3),
+                             area_radius_km=width_km)
+        return locate
 
-    collector = CandidateCollector(locate, config, stops[0].country_code)
+    collector = CandidateCollector(locate_within(half_width), config, stops[0].country_code)
     collector.add_all(results)
+    # Must-visits may sit further off the road than suggestions (must_visit.road_trip_off_route).
+    add_must_visits(collector, must_visit, area, locate_within(area.allowance_km), config)
     return SearchPool(stops=stops, legs=route.legs, candidates=collector.candidates, bubbles=bubbles,
-                      places_requests=client.request_count)
+                      places_requests=client.request_count, warnings=warnings)
