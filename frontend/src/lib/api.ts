@@ -497,6 +497,18 @@ export interface PlanActivity {
   userRatingCount?: number;
   user_rating_count?: number;
   mustVisit?: boolean;
+  /** What the place is and how to reach it, so travelers needn't look it up elsewhere. */
+  types?: string[];
+  primaryType?: string | null;
+  address?: string | null;
+  website?: string | null;
+  phone?: string | null;
+  openingHours?: string | null;
+  /** One line on what it is ("Basilica under construction since 1882"). */
+  summary?: string | null;
+  /** A paragraph on what it is: Wikipedia's lead, or one built from its OpenStreetMap data. */
+  about?: string | null;
+  wikipediaUrl?: string | null;
 }
 
 export interface PlanDay {
@@ -546,6 +558,18 @@ export interface PlanSuggestion {
   types?: string[];
   reasons?: string[];
   imageUrl?: string | null;
+  primaryType?: string | null;
+  address?: string | null;
+  website?: string | null;
+  phone?: string | null;
+  openingHours?: string | null;
+  summary?: string | null;
+  about?: string | null;
+  wikipediaUrl?: string | null;
+  town?: string | null;
+  stopIndex?: number | null;
+  distanceFromCenterKm?: number | null;
+  detourKm?: number | null;
 }
 
 export interface TripPlanResponse {

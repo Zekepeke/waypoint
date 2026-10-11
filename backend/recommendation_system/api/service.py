@@ -13,10 +13,12 @@ from app.errors import RecommendationsNotGenerated
 from app.services.weather import WeatherService
 from app.services.wikipedia import WikipediaService
 from recommendation_system import engine
-from recommendation_system.config import RecommenderConfig
+from recommendation_system.config import RecommenderConfig, get_recommender_settings
 from recommendation_system.domain import Bubble, LatLng, ResolvedStop, RouteLeg, SearchPool
 from recommendation_system.engine import GenerationResult
 from recommendation_system.places import PlacesClient
+from recommendation_system.places.details import WikiDetailsClient, fill_plan_details
+from recommendation_system.places.http import shared_http
 from recommendation_system.schemas import (
     Activity,
     Counts,
@@ -242,6 +244,8 @@ async def generate_for_trip(
         except Exception as wiki_exc:
             logger.warning("Wikipedia photo enrichment failed: %s", wiki_exc)
 
+    await _fill_details(result.days, result.recommendations)
+
     await run_in_threadpool(
         repo.save_generation, db, trip_id,
         request=request, recommendations=result.recommendations, days=result.days,
@@ -253,6 +257,15 @@ async def generate_for_trip(
         counts=result.counts, suggestions=result.suggestions(config.selection.suggestions_in_response),
         warnings=result.warnings,
     )
+
+
+async def _fill_details(days: list[Day], recommendations: list[Recommendation]) -> None:
+    """What each place is, its website and article (places/details.py); never fails the request."""
+    try:
+        client = WikiDetailsClient(shared_http(), get_recommender_settings().wikimedia_user_agent)
+        await fill_plan_details(days, recommendations, client)
+    except Exception as exc:
+        logger.warning("Place details lookup failed: %r", exc)
 
 
 def list_recommendations(
@@ -313,6 +326,10 @@ async def get_plan_for_trip(
                     await wikipedia_service.enrich_recommendations(suggestions)
             except Exception as wiki_exc:
                 logger.warning("Wikipedia photo enrichment on get_plan failed: %s", wiki_exc)
+
+    if any(a.place_id and a.about is None for d in days for a in d.activities) or any(
+            s.about is None for s in suggestions):
+        await _fill_details(days, recs)  # plans saved before places carried their details
 
     if latest is None:
         if not days:

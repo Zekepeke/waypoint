@@ -84,6 +84,13 @@ def to_activity(sc: ScoredCandidate, start: int, end: int, travel: int, is_meal:
         user_rating_count=sc.place.user_rating_count,
         image_url=sc.place.image_url,  # Wikimedia Commons photo, when Wikipedia has one
         must_visit=sc.candidate.must_visit,
+        types=list(sc.place.types),
+        primary_type=sc.place.primary_type,
+        address=sc.place.address,
+        website=sc.place.website,
+        phone=sc.place.phone,
+        opening_hours=sc.place.opening_hours,
+        summary=sc.place.summary,
     )
 
 

@@ -32,8 +32,10 @@ class Place:
     opening_periods: Optional[list[dict[str, Any]]] = None
     business_status: Optional[str] = None
     website: Optional[str] = None
+    phone: Optional[str] = None
+    opening_hours: Optional[str] = None  # OSM's opening_hours tag as written ("Mo-Su 09:00-20:00")
     address: Optional[str] = None
-    summary: Optional[str] = None
+    summary: Optional[str] = None  # what it is, in a line: Wikipedia's short description or OSM's description tag
     wikidata: Optional[str] = None  # "Q48435"; places with one share it as their id across sources
     notability: int = 0  # Wikidata sitelinks: how many Wikipedia editions cover it (fame, in place of reviews)
     brand: Optional[str] = None  # OSM brand tag: set on chain branches
@@ -46,7 +48,7 @@ class Place:
     def merge(self, other: "Place") -> None:
         """Fill fields this sighting lacks from another sighting of the same place (e.g. a Wikipedia
         result gets OSM's opening hours and cuisines, an OSM result gets Wikidata's fame and photo)."""
-        for name in ("opening_periods", "website", "address", "summary", "wikidata", "brand", "country_code",
+        for name in ("opening_periods", "website", "phone", "opening_hours", "address", "summary", "wikidata", "brand", "country_code",
                      "town", "image_url", "rating", "price_level", "primary_type"):
             if getattr(self, name) is None and getattr(other, name) is not None:
                 setattr(self, name, getattr(other, name))

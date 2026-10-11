@@ -20,11 +20,12 @@ import {
   type PlanActivityWeather,
 } from "@/lib/api";
 import { auth } from "@/lib/firebase";
-import { adaptPlanToTripLocations, buildRecommenderStops } from "@/lib/tripAdapter";
+import { adaptPlanToTripLocations, buildRecommenderStops, rankSwapSuggestions } from "@/lib/tripAdapter";
 import { MustVisitPicker } from "@/components/MustVisitPicker";
 import { useAuth } from "@/context/AuthContext";
 import { DayWeatherTile, ActivityWeatherTile } from "@/components/WeatherTile";
 import PlaceImage from "@/components/PlaceImage";
+import PlaceFacts from "@/components/PlaceFacts";
 import { getNormalizedCoords } from "@/lib/mapCache";
 import UserMenu from "@/components/auth/UserMenu";
 
@@ -35,7 +36,27 @@ export type PlaceGeometry = {
   };
 };
 
-export type SwapSuggestion = {
+/** What a place is and how to reach it, shown so travelers needn't look it up elsewhere. */
+export type PlaceInfo = {
+  /** Recommendation category ("museum", "restaurant"). */
+  category?: string | null;
+  isMeal?: boolean;
+  score?: number | null;
+  /** Why the planner picked it ("One of the area's top sights"). */
+  reasons?: string[] | null;
+  /** One line on what it is. */
+  summary?: string | null;
+  /** A paragraph on what it is. */
+  about?: string | null;
+  /** Street address from OpenStreetMap, when known. */
+  address?: string | null;
+  website?: string | null;
+  phone?: string | null;
+  openingHours?: string | null;
+  wikipediaUrl?: string | null;
+};
+
+export type SwapSuggestion = PlaceInfo & {
   id: string;
   placeId?: string | null;
   place_id?: string | null;
@@ -59,7 +80,7 @@ export type SwapSuggestion = {
   timeSlot?: string | null;
 };
 
-export type TripLocation = {
+export type TripLocation = PlaceInfo & {
   id: string;
   placeId?: string | null;
   place_id?: string | null;
@@ -721,7 +742,12 @@ function TripPlanningContent({
   async function selectLocation(location: TripLocation) {
     setSelectedId(location.id);
     setShowDetails(true);
-    setSuggestions(location.suggestions ?? []);
+    // Ranked against the itinerary as it is now, so a swap made earlier is never offered again.
+    setSuggestions(
+      location.placeId && additionalStops.length > 0
+        ? rankSwapSuggestions(location, additionalStops, locations)
+        : location.suggestions ?? []
+    );
     setSuggestionsError(null);
 
     if (!loadSuggestions) return;
@@ -759,7 +785,9 @@ function TripPlanningContent({
         imageUrl: suggestion.imageUrl,
         description: suggestion.description,
         nights: selectedLocation.nights,
-        type: selectedLocation.type,
+        type: suggestion.category
+          ? suggestion.category.charAt(0).toUpperCase() + suggestion.category.slice(1).replace(/_/g, " ")
+          : selectedLocation.type,
         types: suggestion.types ?? selectedLocation.types,
         status: selectedLocation.status,
         rating: suggestion.rating,
@@ -772,6 +800,17 @@ function TripPlanningContent({
         timeWindow: suggestion.timeWindow ?? selectedLocation.timeWindow,
         timeSlot: suggestion.timeSlot ?? selectedLocation.timeSlot,
         suggestions: [],
+        category: suggestion.category,
+        isMeal: suggestion.isMeal,
+        score: suggestion.score,
+        reasons: suggestion.reasons,
+        summary: suggestion.summary,
+        about: suggestion.about,
+        address: suggestion.address,
+        website: suggestion.website,
+        phone: suggestion.phone,
+        openingHours: suggestion.openingHours,
+        wikipediaUrl: suggestion.wikipediaUrl,
       };
       const nextLocations = locations.map((location) =>
         location.id === selectedLocation.id ? replacement : location
@@ -832,6 +871,17 @@ function TripPlanningContent({
       timeWindow: suggestion.timeWindow || "+1h 30m visit",
       timeSlot: suggestion.timeSlot || suggestion.matchLabel || "Suggested Detour",
       suggestions: [],
+      category: suggestion.category,
+      isMeal: suggestion.isMeal,
+      score: suggestion.score,
+      reasons: suggestion.reasons,
+      summary: suggestion.summary,
+      about: suggestion.about,
+      address: suggestion.address,
+      website: suggestion.website,
+      phone: suggestion.phone,
+      openingHours: suggestion.openingHours,
+      wikipediaUrl: suggestion.wikipediaUrl,
     };
 
     const nextLocations = [...locations, newStop];
@@ -1306,6 +1356,18 @@ function TripPlanningContent({
                         )}
                       </div>
                     )}
+
+                    <div className="mt-4 pt-3 border-t border-border">
+                      <PlaceFacts
+                        reasons={selectedLocation.reasons}
+                        about={selectedLocation.about}
+                        address={selectedLocation.address}
+                        openingHours={selectedLocation.openingHours}
+                        phone={selectedLocation.phone}
+                        website={selectedLocation.website}
+                        wikipediaUrl={selectedLocation.wikipediaUrl}
+                      />
+                    </div>
                   </div>
                 </section>
 
@@ -1321,7 +1383,9 @@ function TripPlanningContent({
                   <div>
                     <h2 className="font-display text-base font-bold">Suggested Swaps</h2>
                     <p className="text-xs text-muted">
-                      Alternative stops returned by Places & Recommendation API.
+                      {selectedLocation?.isMeal
+                        ? "Other places to eat nearby, best matches first."
+                        : "Similar places nearby, best matches first."}
                     </p>
                   </div>
                   {!suggestionsLoading && (

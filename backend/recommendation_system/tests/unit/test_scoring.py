@@ -23,7 +23,7 @@ def test_matching_notable_place_scores_high_and_explains_why(config):
     assert sc.status == "suggested"
     assert set(sc.breakdown) == {"style", "notability", "prominence", "completeness", "proximity"}  # no ratings
     assert "Matches your Museums preference" in sc.reasons
-    assert "Covered by 25 Wikipedia editions" in sc.reasons
+    assert "Widely known beyond the area" in sc.reasons
 
 
 def test_ratings_carry_no_weight_by_default(config):
@@ -97,7 +97,7 @@ def test_local_food_beats_a_famous_tourist_chain(config):
     assert by_id["tapas bar"].score > by_id["Hard Rock Cafe"].score
     assert by_id["Els Quatre Gats"].score > by_id["tapas bar"].score  # famous for Wikipedia too
     assert "Local cuisine: Spanish" in by_id["tapas bar"].reasons
-    assert "Famous enough for Wikipedia" in by_id["Els Quatre Gats"].reasons
+    assert "A well-known local spot" in by_id["Els Quatre Gats"].reasons
 
 
 def test_chains_rank_below_independent_spots(config):
