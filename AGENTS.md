@@ -14,10 +14,11 @@ For full detail, read the docs in `docs/` rather than relying on this summary:
 - Frontend: Next.js (App Router) + TypeScript, Tailwind CSS
 - Backend: Python + FastAPI
 - Auth & DB: Firebase Authentication + Cloud Firestore
-- External APIs (planned per the Design Document): Google Maps/Places, Gemini (LLM assistant), Duffel (flights/hotels)
+- Place & route data (open data, no Google Maps Platform): OpenStreetMap via Geoapify (geocoding, places, fallback routing), Wikipedia/Wikidata (landmarks, fame, photos), Mapbox Directions (routing), Open-Meteo (weather); MapLibre GL + OpenFreeMap tiles for the map. Firebase is the only Google service in use.
+- Other external APIs (planned per the Design Document): an LLM assistant (provider TBD; the Design Document named Gemini, since dropped with the move off Google APIs), Duffel (flights/hotels)
 - Hosting: Vercel (frontend), same FastAPI backend deployed alongside it
 
-The backend generates itineraries with a deterministic recommendation system fed by real Places data; the LLM (Gemini) is intentionally kept out of core itinerary generation and used only for chat, plain-language edits, and secondary suggestions - see the "How does Waypoint generate full trip plans?" design issue in the Design Document for the reasoning.
+The backend generates itineraries with a deterministic recommendation system fed by real place data (see `backend/recommendation_system/README.md`); the LLM is intentionally kept out of core itinerary generation and used only for chat, plain-language edits, and secondary suggestions - see the "How does Waypoint generate full trip plans?" design issue in the Design Document for the reasoning.
 
 ## Repo map
 
