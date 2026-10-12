@@ -6,7 +6,7 @@ import { useState, type FormEvent } from "react";
 
 import GoogleSignInButton, { GOOGLE_GENERIC_ERROR, googleErrorMessage } from "@/components/auth/GoogleSignIn";
 import { useAuth } from "@/context/AuthContext";
-import { completeProfileDestination, postAuthDestination } from "@/lib/routes";
+import { completeProfileDestination, postAuthDestination, routes } from "@/lib/routes";
 
 const GENERIC_ERROR = "We couldn't sign you in. Please try again.";
 
@@ -26,7 +26,11 @@ function messageFor(err: unknown): string {
   return GENERIC_ERROR;
 }
 
-export default function LoginForm() {
+interface LoginFormProps {
+  onForgotPassword?: () => void;
+}
+
+export default function LoginForm({ onForgotPassword }: LoginFormProps = {}) {
   const router = useRouter();
   const { login, loginWithGoogle } = useAuth();
   const [email, setEmail] = useState("");
@@ -82,7 +86,19 @@ export default function LoginForm() {
       </div>
 
       <div className="wp-field">
-        <label htmlFor="login-password" className="wp-label">Password</label>
+        <div className="auth-label-row">
+          <label htmlFor="login-password" className="wp-label">Password</label>
+          <button
+            type="button"
+            className="auth-link auth-forgot-link"
+            onClick={() => {
+              if (onForgotPassword) onForgotPassword();
+              else router.push(routes.forgotPassword);
+            }}
+          >
+            Forgot password?
+          </button>
+        </div>
         <input id="login-password" type="password" autoComplete="current-password" className="wp-control"
           value={password} disabled={busy || googleBusy} onChange={(e) => setPassword(e.target.value)} aria-invalid={error ? true : undefined} />
       </div>
