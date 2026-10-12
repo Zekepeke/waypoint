@@ -235,8 +235,8 @@ class GeoapifyClient:
         }
         if avoid_highways:
             params["avoid"] = "highways"
-        data = await self._get_json("/v1/routing", params)
-        results = data.get("results") or []
+        data = await self._get("/v1/routing", params, missing_ok=True)
+        results = (data or {}).get("results") or []
         if not results:
             raise RouteNotDrivable()
         result = results[0]

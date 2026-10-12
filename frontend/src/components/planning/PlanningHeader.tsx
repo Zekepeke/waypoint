@@ -1,10 +1,10 @@
 "use client";
 
 import React from "react";
-import UserMenu from "@/components/auth/UserMenu";
 
 export interface PlanningHeaderProps {
   tripTitle?: string | null;
+  tripType?: string | null;
   stopCount: number;
   saveStatus?: string | null;
   isLoading?: boolean;
@@ -16,6 +16,7 @@ export interface PlanningHeaderProps {
 
 export default function PlanningHeader({
   tripTitle,
+  tripType = "road_trip",
   stopCount,
   saveStatus,
   isLoading = false,
@@ -24,6 +25,8 @@ export default function PlanningHeader({
   onBack,
   onShare,
 }: PlanningHeaderProps) {
+  const tripTypeLabel = tripType === "destination" ? "Destination Trip" : "Road Trip";
+
   return (
     <header className="h-16 shrink-0 border-b border-border bg-panel flex items-center px-4 md:px-6 gap-3 sm:gap-4 z-20">
       <button
@@ -57,7 +60,9 @@ export default function PlanningHeader({
           <p className="font-display font-semibold leading-none truncate">
             {tripTitle || "Waypoint"}
           </p>
-          <p className="text-xs text-muted mt-1 truncate">Trip planning workspace</p>
+          <span className="mt-1 inline-flex items-center rounded-md bg-amber/15 text-amber border border-amber/30 px-2 py-0.5 text-[11px] font-semibold leading-none">
+            {tripTypeLabel}
+          </span>
         </div>
       </div>
 
@@ -115,10 +120,6 @@ export default function PlanningHeader({
         >
           Share
         </button>
-        <UserMenu
-          usernameClassName="hidden sm:inline text-xs text-muted"
-          buttonClassName="rounded border border-border bg-panel px-3 py-1.5 text-sm text-muted hover:border-amber hover:text-ink transition-colors cursor-pointer"
-        />
       </div>
     </header>
   );

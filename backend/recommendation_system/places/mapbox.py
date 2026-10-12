@@ -67,7 +67,9 @@ class MapboxDirections:
         if res.status_code == 200 and data.get("code") == "NoRoute":
             raise RouteNotDrivable()
         if res.status_code != 200 or data.get("code") not in (None, "Ok"):
-            if data.get("code") in ("NoRoute", "NoSegment"):
+            if data.get("code") in ("NoRoute", "NoSegment") or (
+                res.status_code == 422 and data.get("code") == "InvalidInput"
+            ):
                 raise RouteNotDrivable()
             logger.warning("Mapbox Directions returned %s: %s", res.status_code, res.text[:300])
             raise PlacesUnavailable()

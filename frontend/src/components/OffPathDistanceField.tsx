@@ -82,7 +82,7 @@ export default function OffPathDistanceField({ tripType, value, onChange, error,
             placeholder={String(fallback)}
             aria-label={`${copy.title} in kilometers (${min} to ${max})`}
             aria-invalid={Boolean(error)}
-            className={`w-full rounded-lg border bg-white px-2.5 py-1 text-center text-xs font-medium text-stone-900 focus:outline-none transition-all ${
+            className={`w-full rounded-lg border bg-white px-2.5 py-1 text-center text-xs font-medium text-stone-900 focus:outline-none transition-all [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
               error
                 ? "border-red-500 ring-2 ring-red-500/20"
                 : "border-stone-300 focus:border-[#C6923B] focus:ring-1 focus:ring-[#C6923B]"

@@ -179,7 +179,7 @@ export function MustVisitPicker({
                 if (isOpen) closeResults();
               }}
               onKeyDown={handleKeyDown}
-              placeholder={isFull ? "Must-visit list is full" : "Search a sight, restaurant or park (press Enter)..."}
+              placeholder={isFull ? "Must-visit list is full" : "Search a sight, restaurant or park..."}
               className="w-full rounded-lg border border-stone-300 bg-white pl-10 pr-24 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20 transition-all disabled:bg-stone-50"
               autoComplete="off"
             />

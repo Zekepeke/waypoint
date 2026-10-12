@@ -15,12 +15,184 @@ if TYPE_CHECKING:
 
 
 
-def create_trip(
+_PLACEHOLDER_STOP_IDS = {"start_city_id", "end_city_id", "dest_place_id"}
+
+_KNOWN_PLACE_COORDS: dict[str, tuple[float, float]] = {
+    "osm_R71525": (48.8566, 2.3522),      # Paris, France
+    "osm_R347950": (41.3874, 2.1686),     # Barcelona, Spain
+    "osm_R5750005": (-33.8688, 151.2093), # Sydney, Australia
+    "osm_R1543125": (35.6762, 139.6503),  # Tokyo, Japan
+    "osm_R175905": (40.7128, -74.0060),   # New York, NY, USA
+    "osm_R122604": (41.8781, -87.6298),   # Chicago, IL, USA
+    "osm_R197472": (36.1627, -86.7816),   # Nashville, TN, USA
+    "osm_R131885": (29.9511, -90.0715),   # New Orleans, LA, USA
+    "osm_R6571629": (32.7767, -96.7970),  # Dallas, TX, USA
+    "osm_R127730": (40.4259, -86.9081),   # West Lafayette, IN, USA
+    "osm_R207359": (34.0522, -118.2437),  # Los Angeles, CA, USA
+    "osm_R111968": (37.7749, -122.4194),  # San Francisco, CA, USA
+    "osm_R237385": (47.6062, -122.3321),  # Seattle, WA, USA
+    "osm_R1216769": (25.7617, -80.1918),  # Miami, FL, USA
+    "osm_R175342": (51.5072, -0.1276),    # London, UK
+    "osm_R41485": (41.9028, 12.4964),     # Rome, Italy
+}
+
+
+def _is_placeholder_stop_id(place_id: Optional[str]) -> bool:
+    if not place_id:
+        return True
+    return place_id in _PLACEHOLDER_STOP_IDS or place_id.startswith("waypoint_")
+
+
+def _check_coordinates_drivable(stop_coords: list[tuple[float, float]]) -> None:
+    """Raise RouteNotDrivable if consecutive stops cross oceans or isolated island regions."""
+    for i in range(len(stop_coords) - 1):
+        lat1, lng1 = stop_coords[i]
+        lat2, lng2 = stop_coords[i + 1]
+        # Americas vs Europe/Africa/Asia/Oceania
+        if (lng1 < -30 and lng2 > -25) or (lng2 < -30 and lng1 > -25):
+            raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
+        # Mainland Americas vs Hawaii / central Pacific islands
+        if (lng1 <= -150 and -135 <= lng2 < -30) or (lng2 <= -150 and -135 <= lng1 < -30):
+            raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
+        # Australia / New Zealand vs outside
+        in_aus_1 = lat1 < -10 and lng1 > 110
+        in_aus_2 = lat2 < -10 and lng2 > 110
+        if in_aus_1 != in_aus_2:
+            raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
+        # Japan archipelago vs outside
+        in_jp_1 = 24 <= lat1 <= 46 and 123 <= lng1 <= 146
+        in_jp_2 = 24 <= lat2 <= 46 and 123 <= lng2 <= 146
+        if in_jp_1 != in_jp_2:
+            raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
+
+
+def _region_bucket(text: str) -> Optional[str]:
+    lower = text.lower()
+    if any(k in lower for k in ("honolulu", "hawaii", "maui", "kauai", "oahu")):
+        return "hawaii"
+    if any(k in lower for k in ("puerto rico", "san juan")):
+        return "puerto_rico"
+    if any(k in lower for k in ("japan", "tokyo", "kyoto", "osaka")):
+        return "japan"
+    if any(k in lower for k in ("australia", "sydney", "melbourne", "brisbane", "new zealand", "auckland")):
+        return "oceania"
+    if any(k in lower for k in ("iceland", "reykjavik")):
+        return "iceland"
+    if any(
+        k in lower
+        for k in ("usa", "united states", "canada", "mexico", ", ny", ", ca", ", tx", ", fl", ", il", ", wa", ", tn", ", la")
+    ):
+        return "north_america"
+    if any(
+        k in lower
+        for k in (
+            "uk",
+            "united kingdom",
+            "england",
+            "spain",
+            "france",
+            "germany",
+            "italy",
+            "portugal",
+            "netherlands",
+            "switzerland",
+            "austria",
+            "greece",
+            "china",
+            "india",
+            "thailand",
+            "korea",
+        )
+    ):
+        return "eurasia"
+    return None
+
+
+def _check_names_drivable(names: list[str]) -> None:
+    buckets = [_region_bucket(n) for n in names if n]
+    known = [b for b in buckets if b is not None]
+    if len(known) >= 2 and len(set(known)) > 1:
+        raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
+
+
+async def _resolve_trip_stops(
+    stops: list,
+    places_service: Optional[PlacesService],
+) -> tuple[list[tuple[float, float]], list[TripRouteStop]]:
+    stop_coords: list[tuple[float, float]] = []
+    stop_items: list[TripRouteStop] = []
+
+    for s in stops:
+        lat: Optional[float] = None
+        lng: Optional[float] = None
+        if s.place_id and not _is_placeholder_stop_id(s.place_id):
+            if places_service is not None and places_service.is_configured():
+                coord = await places_service.get_place_location(s.place_id)
+                if coord:
+                    lat, lng = coord
+            if lat is None and s.place_id in _KNOWN_PLACE_COORDS:
+                lat, lng = _KNOWN_PLACE_COORDS[s.place_id]
+        if lat is None and s.name and places_service is not None and places_service.is_configured():
+            found = await places_service.search_places(s.description or s.name)
+            if found and found[0].latitude is not None and found[0].longitude is not None:
+                lat, lng = found[0].latitude, found[0].longitude
+
+        if lat is not None and lng is not None:
+            stop_coords.append((lat, lng))
+            stop_items.append(
+                TripRouteStop(
+                    name=s.name,
+                    place_id=s.place_id,
+                    latitude=lat,
+                    longitude=lng,
+                )
+            )
+    return stop_coords, stop_items
+
+
+async def verify_road_trip_route(
+    payload: TripCreate,
+    places_service: Optional[PlacesService] = None,
+) -> None:
+    """Verify that a drivable route exists between the stops of a road trip before creating it."""
+    if payload.trip_type != "road_trip":
+        return
+
+    city_texts = [
+        payload.starting_city or "",
+        *payload.stops_along_way,
+        payload.ending_city or "",
+        *(s.description or s.name for s in payload.stops),
+    ]
+    _check_names_drivable(city_texts)
+
+    has_real_place_ids = any(not _is_placeholder_stop_id(s.place_id) for s in payload.stops)
+    has_injected_client = places_service is not None and getattr(places_service, "_client", None) is not None
+
+    if not has_real_place_ids and not has_injected_client:
+        return
+
+    stop_coords, _ = await _resolve_trip_stops(payload.stops, places_service)
+    if len(stop_coords) >= 2:
+        _check_coordinates_drivable(stop_coords)
+        if places_service is not None and places_service.is_configured():
+            try:
+                await places_service.calculate_multi_stop_route(stop_coords, raise_on_unroutable=True)
+            except RouteNotDrivable as exc:
+                raise RouteNotDrivable(
+                    "This trip has no available routes between the selected destinations."
+                ) from exc
+
+
+async def create_trip(
     db: FirestoreClient,
     caller: UserOut,
     payload: TripCreate,
+    places_service: Optional[PlacesService] = None,
 ) -> TripOut:
-    """Create a new trip owned by the authenticated user."""
+    """Create a new trip owned by the authenticated user. Validates road trip route availability first."""
+    if payload.trip_type == "road_trip":
+        await verify_road_trip_route(payload, places_service)
     return trips_repo.create_trip(db, caller=caller, payload=payload)
 
 
@@ -105,46 +277,20 @@ async def get_trip_route(
 
     # 2. If latest generation has < 2 stops, resolve from trip.stops or city fields
     if len(stop_coords) < 2 and trip.stops:
-        for s in trip.stops:
-            lat: Optional[float] = None
-            lng: Optional[float] = None
-            # Attempt to resolve location by place_id if present and not a placeholder
-            if (
-                s.place_id
-                and not s.place_id.startswith("waypoint_")
-                and s.place_id not in ("start_city_id", "end_city_id", "dest_place_id")
-            ):
-                coord = await places_service.get_place_location(s.place_id)
-                if coord:
-                    lat, lng = coord
-            # Fallback to search by name
-            if lat is None and s.name:
-                found = await places_service.search_places(s.name)
-                if found and found[0].latitude is not None and found[0].longitude is not None:
-                    lat, lng = found[0].latitude, found[0].longitude
-
-            if lat is not None and lng is not None:
-                stop_coords.append((lat, lng))
-                stop_items.append(
-                    TripRouteStop(
-                        name=s.name,
-                        place_id=s.place_id,
-                        latitude=lat,
-                        longitude=lng,
-                    )
-                )
+        stop_coords, stop_items = await _resolve_trip_stops(trip.stops, places_service)
 
     if len(stop_coords) < 2:
         raise RouteNotComputable()
 
-    # Check if stops cross oceans without drivable bridges (e.g. USA to England)
-    for i in range(len(stop_coords) - 1):
-        c1, c2 = stop_coords[i], stop_coords[i + 1]
-        if (c1[1] < -50 and c2[1] > -20) or (c2[1] < -50 and c1[1] > -20):
-            raise RouteNotDrivable()
+    # Check if stops cross oceans or isolated island regions without drivable bridges
+    _check_coordinates_drivable(stop_coords)
 
     # 3. Compute the route via PlacesService
-    route_result = await places_service.calculate_multi_stop_route(stop_coords)
+    try:
+        route_result = await places_service.calculate_multi_stop_route(stop_coords, raise_on_unroutable=True)
+    except RouteNotDrivable as exc:
+        raise RouteNotDrivable("This trip has no available routes between the selected destinations.") from exc
+
     if route_result is not None:
         return TripRouteResult(
             trip_id=trip_id,
@@ -158,7 +304,7 @@ async def get_trip_route(
         )
 
     if places_service.is_configured():
-        raise RouteNotDrivable()
+        raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
 
     # 4. Fallback calculation if routing is offline/unconfigured (e.g. test environment)
     from recommendation_system.domain import LatLng

@@ -374,3 +374,418 @@ export function toPlanEdit(locations: TripLocation[], days: PlanDaySummary[]): P
       })),
   }));
 }
+
+// ─── Opening Hours Parsing & Schedule Validation ──────────────────────────────
+
+export interface OpeningEndpoint {
+  day: number; // 0 = Sunday .. 6 = Saturday
+  hour: number;
+  minute: number;
+}
+
+export interface OpeningPeriod {
+  open: OpeningEndpoint;
+  close?: OpeningEndpoint;
+}
+
+const OSM_DAYS: Record<string, number> = { Su: 0, Mo: 1, Tu: 2, We: 3, Th: 4, Fr: 5, Sa: 6 };
+const OSM_ORDER = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+const OSM_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const OSM_SUN: Record<string, number> = { sunrise: 6 * 60, sunset: 21 * 60, dawn: 6 * 60, dusk: 21 * 60 };
+const WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+const SPAN_RE = /^(\d{1,2}:\d{2}|sunrise|sunset|dawn|dusk)\s*-\s*(\d{1,2}:\d{2}|sunrise|sunset|dawn|dusk)\+?$/;
+const DAY_TOKEN_RE = /^(Mo|Tu|We|Th|Fr|Sa|Su)(?:\s*-\s*(Mo|Tu|We|Th|Fr|Sa|Su))?$/;
+const RULE_PREFIX_RE = /^((?:(?:Mo|Tu|We|Th|Fr|Sa|Su|PH|SH)(?:\s*-\s*(?:Mo|Tu|We|Th|Fr|Sa|Su))?\s*,?\s*)+)(.*)$/;
+
+function parseOsmTokenMinutes(token: string): number {
+  if (token in OSM_SUN) return OSM_SUN[token];
+  const [h, m] = token.split(":");
+  return parseInt(h, 10) * 60 + parseInt(m, 10);
+}
+
+function parseOsmDays(selector: string): number[] | null {
+  const days: number[] = [];
+  for (const rawPart of selector.split(",")) {
+    const part = rawPart.trim();
+    if (!part || part === "PH" || part === "SH") continue;
+    const match = DAY_TOKEN_RE.exec(part);
+    if (!match) return null;
+    const first = match[1];
+    const last = match[2] || first;
+    const i = OSM_ORDER.indexOf(first);
+    const j = OSM_ORDER.indexOf(last);
+    const span = i <= j ? OSM_ORDER.slice(i, j + 1) : [...OSM_ORDER.slice(i), ...OSM_ORDER.slice(0, j + 1)];
+    for (const d of span) days.push(OSM_DAYS[d]);
+  }
+  return days;
+}
+
+function parseOsmSpans(text: string): [number, number][] | null {
+  const spans: [number, number][] = [];
+  for (const part of text.split(",")) {
+    const match = SPAN_RE.exec(part.trim());
+    if (!match) return null;
+    const start = parseOsmTokenMinutes(match[1]);
+    let end = parseOsmTokenMinutes(match[2]);
+    if (end <= start) end += 24 * 60;
+    spans.push([start, end]);
+  }
+  return spans;
+}
+
+function parseOsmRule(rawRule: string): [number[], [number, number][]] | null {
+  let rule = rawRule.replace(/"[^"]*"/g, "").replace(/[–—]/g, "-").trim();
+  if (!rule) return null;
+  if (OSM_MONTHS.some((m) => rule.includes(m)) || /\bweek\b|\b\d{4}\b|easter/i.test(rule)) {
+    return null;
+  }
+  const closed = /\b(off|closed)\b/i.test(rule);
+  rule = rule.replace(/\b(off|closed|open)\b/gi, "").trim();
+  const match = RULE_PREFIX_RE.exec(rule);
+  let days: number[] | null;
+  let times: string;
+  if (match) {
+    days = parseOsmDays(match[1].trim().replace(/,$/, ""));
+    times = match[2].trim().replace(/^:\s*/, "");
+  } else {
+    days = [0, 1, 2, 3, 4, 5, 6];
+    times = rule.replace(/^:\s*/, "");
+  }
+  if (days === null) return null;
+  if (closed) return [days, []];
+  if (!times) return [days, [[0, 24 * 60]]];
+  const spans = parseOsmSpans(times);
+  return spans !== null ? [days, spans] : null;
+}
+
+/**
+ * Parses an OpenStreetMap `opening_hours` string into structured weekly opening periods (0 = Sunday).
+ * Returns `null` if unknown/unparseable, `[]` if permanently closed ("off"), or periods.
+ */
+export function parseOpeningHours(value?: string | null): OpeningPeriod[] | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (trimmed === "24/7" || trimmed === "Mo-Su 00:00-24:00" || trimmed === "00:00-24:00") {
+    return [{ open: { day: 0, hour: 0, minute: 0 } }];
+  }
+  const week = new Map<number, [number, number][]>();
+  let understood = false;
+  for (const raw of trimmed.split(/;|\|\|/)) {
+    const parsed = parseOsmRule(raw);
+    if (!parsed) continue;
+    understood = true;
+    const [days, spans] = parsed;
+    for (const day of days) {
+      week.set(day, [...spans]);
+    }
+  }
+  if (!understood) return null;
+  const all24 = [0, 1, 2, 3, 4, 5, 6].every((d) => {
+    const sp = week.get(d);
+    return sp && sp.length === 1 && sp[0][0] === 0 && sp[0][1] === 24 * 60;
+  });
+  if (all24) return [{ open: { day: 0, hour: 0, minute: 0 } }];
+
+  const periods: OpeningPeriod[] = [];
+  const sortedDays = Array.from(week.keys()).sort((a, b) => a - b);
+  for (const day of sortedDays) {
+    const spans = week.get(day) ?? [];
+    for (const [start, end] of spans) {
+      const closeDay = (day + Math.floor(end / (24 * 60))) % 7;
+      const endInDay = end % (24 * 60);
+      periods.push({
+        open: { day, hour: Math.floor(start / 60), minute: start % 60 },
+        close: { day: closeDay, hour: Math.floor(endInDay / 60), minute: endInDay % 60 },
+      });
+    }
+  }
+  return periods;
+}
+
+const MINUTES_PER_DAY = 24 * 60;
+
+/**
+ * Whether a place with `periods` is open for the entire `[startMin, endMin]` on `weekday` (0 = Sunday).
+ * Checks periods that open on `weekday` (or 24/7), so a previous night's post-midnight closing tail (e.g. 00:00-02:00)
+ * does not falsely allow scheduling a morning visit at 1:00 AM before the place opens for the day.
+ */
+export function isOpenFor(
+  periods: OpeningPeriod[] | null,
+  weekday: number,
+  startMin: number,
+  endMin: number
+): boolean {
+  if (!periods) return true;
+  if (periods.length === 0) return false;
+  for (const period of periods) {
+    const opened = period.open;
+    if (!opened) continue;
+    const closed = period.close;
+    if (!closed) return true; // open 24 hours
+    if (opened.day !== weekday) continue;
+    const o = opened.hour * 60 + opened.minute;
+    let c = closed.hour * 60 + closed.minute;
+    if (closed.day !== weekday || c <= o) {
+      c += MINUTES_PER_DAY;
+    }
+    if (o <= startMin && endMin <= c) return true;
+  }
+  return false;
+}
+
+/**
+ * Standard operating hours by category when OpenStreetMap does not list explicit `opening_hours`
+ * (or when a place is tagged 24/7 for meals/daytime stops).
+ */
+export function getDefaultOperatingHours(visit: TripLocation): {
+  openMin: number;
+  closeMin: number;
+  kindLabel: string;
+  windowLabel: string;
+} {
+  const cat = (visit.category ?? "").toLowerCase();
+  const types = (visit.types ?? []).map((t) => t.toLowerCase());
+
+  if (
+    cat === "cafe" ||
+    types.some((t) => t === "cafe" || t === "bakery" || t === "breakfast_restaurant" || t === "brunch_restaurant")
+  ) {
+    return {
+      openMin: 6 * 60 + 30,
+      closeMin: 21 * 60,
+      kindLabel: "cafe",
+      windowLabel: "6:30 AM – 9:00 PM",
+    };
+  }
+  if (
+    visit.isMeal ||
+    cat === "restaurant" ||
+    cat === "meal" ||
+    types.some((t) => t.includes("restaurant"))
+  ) {
+    return {
+      openMin: 7 * 60,
+      closeMin: 22 * 60 + 30,
+      kindLabel: "restaurant",
+      windowLabel: "7:00 AM – 10:30 PM",
+    };
+  }
+  if (cat === "museum" || cat === "art" || cat === "family" || cat === "worship") {
+    return {
+      openMin: 8 * 60,
+      closeMin: 20 * 60,
+      kindLabel: cat === "worship" ? "place of worship" : cat,
+      windowLabel: "8:00 AM – 8:00 PM",
+    };
+  }
+  if (cat === "shopping" || cat === "market" || cat === "spa") {
+    return {
+      openMin: 8 * 60,
+      closeMin: 21 * 60,
+      kindLabel: cat,
+      windowLabel: "8:00 AM – 9:00 PM",
+    };
+  }
+  if (cat === "performing_arts" || cat === "entertainment") {
+    return {
+      openMin: 9 * 60,
+      closeMin: 23 * 60,
+      kindLabel: cat.replace(/_/g, " "),
+      windowLabel: "9:00 AM – 11:00 PM",
+    };
+  }
+  if (cat === "nightlife") {
+    return {
+      openMin: 12 * 60,
+      closeMin: 23 * 60 + 59,
+      kindLabel: "nightlife venue",
+      windowLabel: "12:00 PM – 11:59 PM",
+    };
+  }
+  return {
+    openMin: 6 * 60,
+    closeMin: 22 * 60,
+    kindLabel: "location",
+    windowLabel: "6:00 AM – 10:00 PM",
+  };
+}
+
+function formatOpenWindowsOnWeekday(periods: OpeningPeriod[], weekday: number): string | null {
+  const windows: string[] = [];
+  for (const period of periods) {
+    if (!period.close) return "24 hours";
+    if (period.open.day === weekday) {
+      const startClock = `${String(period.open.hour).padStart(2, "0")}:${String(period.open.minute).padStart(2, "0")}`;
+      const endClock =
+        period.close.day !== weekday && period.close.hour === 0 && period.close.minute === 0
+          ? "23:59"
+          : `${String(period.close.hour).padStart(2, "0")}:${String(period.close.minute).padStart(2, "0")}`;
+      windows.push(formatTimeRange(startClock, endClock));
+    }
+  }
+  return windows.length > 0 ? windows.join(", ") : null;
+}
+
+function resolveWeekdayForDay(
+  dayNumber: number,
+  days: PlanDaySummary[],
+  tripStartDate?: string | null,
+  fallbackPlanDate?: string | null
+): { weekday: number; weekdayName: string } | null {
+  const dayObj = days.find((d) => d.dayNumber === dayNumber);
+  const isoStr = dayObj?.planDate || fallbackPlanDate;
+  if (isoStr && /^\d{4}-\d{2}-\d{2}/.test(isoStr)) {
+    const d = new Date(`${isoStr.slice(0, 10)}T12:00:00`);
+    if (!isNaN(d.getTime())) {
+      const w = d.getDay();
+      return { weekday: w, weekdayName: WEEKDAY_NAMES[w] };
+    }
+  }
+  if (tripStartDate) {
+    const base = new Date(tripStartDate.includes("T") ? tripStartDate : `${tripStartDate}T12:00:00`);
+    if (!isNaN(base.getTime())) {
+      const d = new Date(base);
+      d.setDate(d.getDate() + (dayNumber - 1));
+      const w = d.getDay();
+      return { weekday: w, weekdayName: WEEKDAY_NAMES[w] };
+    }
+  }
+  return null;
+}
+
+export interface ScheduleValidationResult {
+  error: string | null;
+  warning: string | null;
+}
+
+/**
+ * Validates that `visit` is scheduled for a valid time range and checks its opening hours.
+ * - If `visit.openingHours` is available and the location is closed on that day/time, returns an `error` (rejecting the edit).
+ * - If `visit.openingHours` is unknown/missing and the selected time falls outside default hours for its category,
+ *   returns a `warning` (allowing the edit while warning the user).
+ */
+export function validateVisitSchedule(
+  visit: TripLocation,
+  days: PlanDaySummary[],
+  tripStartDate?: string | null
+): ScheduleValidationResult {
+  const startMin = toMinutes(visit.startTime);
+  const endMin = toMinutes(visit.endTime);
+  if (startMin == null || endMin == null || endMin <= startMin) {
+    return {
+      error: `Invalid time for ${visit.name}: the end time must be after the start time.`,
+      warning: null,
+    };
+  }
+
+  const dayNumber = visit.dayNumber ?? 1;
+  const resolvedDay = resolveWeekdayForDay(dayNumber, days, tripStartDate, visit.planDate);
+  const timeRangeStr = formatTimeRange(toClock(startMin), toClock(endMin));
+  const defaultHours = getDefaultOperatingHours(visit);
+
+  const periods = visit.openingHours ? parseOpeningHours(visit.openingHours) : null;
+  if (periods !== null) {
+    if (periods.length === 0) {
+      return {
+        error: `${visit.name} is currently marked as closed (${visit.openingHours}) and cannot be scheduled.`,
+        warning: null,
+      };
+    }
+
+    const is24Hours = periods.length === 1 && !periods[0].close;
+    if (is24Hours) {
+      return { error: null, warning: null };
+    }
+
+    if (resolvedDay) {
+      const { weekday, weekdayName } = resolvedDay;
+      if (!isOpenFor(periods, weekday, startMin, endMin)) {
+        const openWindows = formatOpenWindowsOnWeekday(periods, weekday);
+        if (!openWindows) {
+          return {
+            error: `${visit.name} is closed on ${weekdayName}s (Day ${dayNumber}). Hours: ${visit.openingHours}.`,
+            warning: null,
+          };
+        }
+        return {
+          error: `${visit.name} is closed during ${timeRangeStr} on ${weekdayName} (Day ${dayNumber}). Open ${openWindows}.`,
+          warning: null,
+        };
+      }
+      return { error: null, warning: null };
+    }
+
+    const openAnyDay = [0, 1, 2, 3, 4, 5, 6].some((w) => isOpenFor(periods, w, startMin, endMin));
+    if (!openAnyDay) {
+      return {
+        error: `${visit.name} is closed during ${timeRangeStr} (Hours: ${visit.openingHours}).`,
+        warning: null,
+      };
+    }
+    return { error: null, warning: null };
+  }
+
+  // Opening hours are unknown: allow the change, but warn if outside typical category operating hours
+  if (startMin < defaultHours.openMin || endMin > defaultHours.closeMin) {
+    const onDayLabel = resolvedDay ? ` on ${resolvedDay.weekdayName} (Day ${dayNumber})` : ` on Day ${dayNumber}`;
+    return {
+      error: null,
+      warning: `Opening hours for ${visit.name} are unknown — it may not be open during ${timeRangeStr}${onDayLabel} based on typical ${defaultHours.kindLabel} hours (${defaultHours.windowLabel}).`,
+    };
+  }
+
+  return { error: null, warning: null };
+}
+
+/**
+ * Checks all modified/added locations (and any existing locations whose day or time shifted as a result of the edit):
+ * - Returns `error` if any location with known opening hours is closed on its day or time window.
+ * - Returns `warning` if no error occurred, but a location with unknown opening hours is scheduled outside default hours.
+ */
+export function validateModifiedLocations(
+  prevLocations: TripLocation[],
+  nextLocations: TripLocation[],
+  primaryIds: string[],
+  days: PlanDaySummary[],
+  tripStartDate?: string | null
+): ScheduleValidationResult {
+  const prevById = new Map(prevLocations.map((loc) => [loc.id, loc]));
+  const warnings: string[] = [];
+
+  // 1. Validate the primary modified/added visit(s) first
+  for (const id of primaryIds) {
+    const nextLoc = nextLocations.find((loc) => loc.id === id);
+    if (!nextLoc) continue;
+    const res = validateVisitSchedule(nextLoc, days, tripStartDate);
+    if (res.error) return { error: res.error, warning: null };
+    if (res.warning) warnings.push(res.warning);
+  }
+
+  // 2. Validate any other visits on the same day whose times were pushed by the edit
+  for (const nextLoc of nextLocations) {
+    if (primaryIds.includes(nextLoc.id)) continue;
+    const prevLoc = prevById.get(nextLoc.id);
+    const changed =
+      !prevLoc ||
+      prevLoc.dayNumber !== nextLoc.dayNumber ||
+      prevLoc.startTime !== nextLoc.startTime ||
+      prevLoc.endTime !== nextLoc.endTime;
+    if (changed) {
+      const res = validateVisitSchedule(nextLoc, days, tripStartDate);
+      if (res.error) {
+        return {
+          error: `This change would push ${nextLoc.name} into closed hours: ${res.error}`,
+          warning: null,
+        };
+      }
+      if (res.warning) {
+        warnings.push(res.warning);
+      }
+    }
+  }
+
+  return { error: null, warning: warnings[0] ?? null };
+}
+

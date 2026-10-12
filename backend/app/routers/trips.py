@@ -29,13 +29,14 @@ router = APIRouter(prefix="/trips", tags=["trips"])
         503: {"model": ErrorResponse},
     },
 )
-def create_trip(
+async def create_trip(
     payload: TripCreate,
     caller: UserOut = Depends(require_profile),
     db: FirestoreClient = Depends(get_db),
+    places_service: PlacesService = Depends(get_places_service),
 ) -> TripOut:
     """Create a new trip owned by the authenticated user."""
-    return trips_service.create_trip(db, caller, payload)
+    return await trips_service.create_trip(db, caller, payload, places_service)
 
 
 @router.get(

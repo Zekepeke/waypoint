@@ -1,14 +1,43 @@
 import type { ReactNode } from "react";
 import type { PlanDayWeather, PlanActivityWeather } from "@/lib/api";
 
-export type GooglePlacesGeometry = {
+export type PlaceGeometry = {
   location: {
     lat: number;
     lng: number;
   };
 };
 
-export type SwapSuggestion = {
+export type GooglePlacesGeometry = PlaceGeometry;
+
+/** What a place is and how to reach it, shown so travelers needn't look it up elsewhere. */
+export type PlaceInfo = {
+  /** Recommendation category ("museum", "restaurant"). */
+  category?: string | null;
+  isMeal?: boolean;
+  score?: number | null;
+  /** Why the planner picked it ("One of the area's top sights"). */
+  reasons?: string[] | null;
+  /** One line on what it is. */
+  summary?: string | null;
+  /** A paragraph on what it is. */
+  about?: string | null;
+  /** Street address from OpenStreetMap, when known. */
+  address?: string | null;
+  website?: string | null;
+  phone?: string | null;
+  openingHours?: string | null;
+  wikipediaUrl?: string | null;
+  /** One traveler's estimated cost in USD (0 = free), and how it was estimated. */
+  estimatedCostUsd?: number | null;
+  costNote?: string | null;
+  /** A photo found for the card earlier, stored with the trip, and whether one was looked for (none: show a map). */
+  imageCredit?: string | null;
+  imageCreditUrl?: string | null;
+  photoChecked?: boolean;
+};
+
+export type SwapSuggestion = PlaceInfo & {
   id: string;
   placeId?: string | null;
   place_id?: string | null;
@@ -17,7 +46,7 @@ export type SwapSuggestion = {
   formatted_address?: string | null;
   latitude?: number | null;
   longitude?: number | null;
-  geometry?: GooglePlacesGeometry | null;
+  geometry?: PlaceGeometry | null;
   imageUrl?: string | null;
   description?: string | null;
   travelTime?: string | null;
@@ -32,7 +61,7 @@ export type SwapSuggestion = {
   timeSlot?: string | null;
 };
 
-export type TripLocation = {
+export type TripLocation = PlaceInfo & {
   id: string;
   placeId?: string | null;
   place_id?: string | null;
@@ -41,7 +70,7 @@ export type TripLocation = {
   formatted_address?: string | null;
   latitude?: number | null;
   longitude?: number | null;
-  geometry?: GooglePlacesGeometry | null;
+  geometry?: PlaceGeometry | null;
   imageUrl?: string | null;
   description?: string | null;
   nights?: number | null;
@@ -55,12 +84,16 @@ export type TripLocation = {
   dayNumber?: number | null;
   dayTitle?: string | null;
   dayDate?: string | null;
+  /** The plan day it's on (YYYY-MM-DD), for saving edits. */
+  planDate?: string | null;
   startTime?: string | null;
   endTime?: string | null;
   timeWindow?: string | null;
   timeSlot?: string | null;
   weather?: PlanActivityWeather | null;
   dayWeather?: PlanDayWeather | null;
+  /** On the trip's must-visit list: always kept by the planner. */
+  mustVisit?: boolean;
 };
 
 export type DayGroupedLocations = {
@@ -76,6 +109,7 @@ export type TripMapRenderProps = {
   locations: TripLocation[];
   selectedLocation: TripLocation | null;
   onSelectLocation: (location: TripLocation) => void;
+  selectedDay?: number | null;
 };
 
 export type TripPlanningPageProps = {

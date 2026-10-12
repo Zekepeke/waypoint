@@ -7,6 +7,8 @@ import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "
 import {
   ApiError,
   createTrip,
+  deleteTrip,
+  getTripRoute,
   toStoredMustVisit,
   validateMustVisitPlaces,
   type MustVisitPlace,
@@ -174,6 +176,15 @@ function tripDayCount(start: string, end: string): number | null {
   if (!start || !end) return null;
   const days = Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000) + 1;
   return Number.isFinite(days) && days >= 1 ? days : null;
+}
+
+/** Today's date in local YYYY-MM-DD format, used as the minimum selectable date on trip calendars. */
+function getTodayDateString(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
 }
 
 function computeDefaultDates(
@@ -401,6 +412,8 @@ function CreateTripForm() {
 
     if (!tripName.trim()) {
       errors.name = "Trip name is required.";
+    } else if (tripName.trim().length > 100) {
+      errors.name = "Trip name must be 100 characters or fewer.";
     }
 
     if (tripType === "destination") {
@@ -416,23 +429,24 @@ function CreateTripForm() {
       }
       if (!isRoundTrip && !endingCity?.placeId) {
         errors.endingCity = "Please choose a verified ending city (or turn on Round Trip).";
-      }
-
-      const finalEnd = isRoundTrip ? startingCity : endingCity;
-      if (startingCity && finalEnd && startingCity.placeId !== finalEnd.placeId) {
-        const sDesc = (startingCity.description || startingCity.name || "").toLowerCase();
-        const eDesc = (finalEnd.description || finalEnd.name || "").toLowerCase();
-
-        const isNorthAmerica = (text: string) =>
-          text.includes("usa") || text.includes("united states") || text.includes("canada") || text.includes("mexico");
-        const isEuropeOrOverseas = (text: string) =>
-          text.includes("uk") || text.includes("england") || text.includes("united kingdom") ||
-          text.includes("spain") || text.includes("france") || text.includes("germany") || text.includes("italy") ||
-          text.includes("japan") || text.includes("australia") || text.includes("europe") || text.includes("asia");
-
-        if ((isNorthAmerica(sDesc) && isEuropeOrOverseas(eDesc)) || (isEuropeOrOverseas(sDesc) && isNorthAmerica(eDesc))) {
-          errors.endingCity = `No drivable route found between ${startingCity.name} and ${finalEnd.name}. Driving between these locations is not possible.`;
-        }
+      } else if (
+        !isRoundTrip &&
+        startingCity?.placeId &&
+        endingCity?.placeId &&
+        startingCity.placeId === endingCity.placeId &&
+        stopsAlongWay.length === 0
+      ) {
+        errors.endingCity =
+          "Ending city must be different from starting city unless Round Trip is enabled with stops along the way.";
+      } else if (
+        isRoundTrip &&
+        stopsAlongWay.length === 0 &&
+        (!endingCity?.placeId || endingCity.placeId === startingCity?.placeId)
+      ) {
+        errors.endingCity =
+          "Please add at least one stop along the way for a round trip starting and ending in the same city.";
+      } else if (stopsAlongWay.length + 2 > 10) {
+        errors.endingCity = "Road trips are limited to at most 10 total stops.";
       }
     }
 
@@ -447,23 +461,50 @@ function CreateTripForm() {
       }
     }
 
+    if (tripType === "road_trip" && dailyDrivingDistance.trim()) {
+      const driveVal = parseFloat(dailyDrivingDistance);
+      if (isNaN(driveVal) || driveVal < 50 || driveVal > 1500) {
+        errors.general = "Daily driving distance must be between 50 and 1,500 miles.";
+      }
+    }
+
+    const todayDate = getTodayDateString();
+    const isValidDateStr = (d: string) =>
+      /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(Date.parse(`${d}T00:00:00Z`));
+
     if (!departureDate) {
       errors.departureDate = "Departure date is required.";
+    } else if (!isValidDateStr(departureDate)) {
+      errors.departureDate = "Please enter a valid departure date.";
+    } else if (departureDate < todayDate) {
+      errors.departureDate = "Departure date cannot be in the past.";
     }
+
     if (!returnDate) {
       errors.returnDate = "Return date is required.";
-    } else if (departureDate && returnDate < departureDate) {
+    } else if (!isValidDateStr(returnDate)) {
+      errors.returnDate = "Please enter a valid return date.";
+    } else if (departureDate && isValidDateStr(departureDate) && returnDate < departureDate) {
       errors.returnDate = "Return date cannot be earlier than departure date.";
+    } else if (returnDate < todayDate) {
+      errors.returnDate = "Return date cannot be in the past.";
+    } else if (departureDate && isValidDateStr(departureDate)) {
+      const days = tripDayCount(departureDate, returnDate);
+      if (days != null && days > 30) {
+        errors.returnDate = "Trips are limited to at most 30 days.";
+      }
     }
 
     if (!budget.trim()) {
       errors.budget = "Budget is required.";
     } else {
-      const cleaned = budget.replace(/[^0-9.]/g, "");
-      const num = parseFloat(cleaned);
+      const normalizedBudget = budget.trim().replace(/[$,\s]/g, "");
+      const num = Number(normalizedBudget);
       const days = tripDayCount(departureDate, returnDate);
-      if (isNaN(num) || num <= 0) {
+      if (!/^\d+(\.\d+)?$/.test(normalizedBudget) || !Number.isFinite(num) || num <= 0) {
         errors.budget = "Please enter a valid budget greater than $0.";
+      } else if (num > 1_000_000) {
+        errors.budget = "Budget cannot exceed $1,000,000.";
       } else if (days != null && num < MIN_BUDGET_PER_DAY_USD * days) {
         errors.budget = `A budget of $${Math.round(num).toLocaleString("en-US")} is too low to plan ${days} day${
           days === 1 ? "" : "s"
@@ -471,7 +512,7 @@ function CreateTripForm() {
       }
     }
 
-    if (Object.keys(errors).length > 0) {
+    if (Object.keys(errors).length > 0 && !errors.general) {
       errors.general = Object.values(errors)[0];
     }
 
@@ -627,6 +668,21 @@ function CreateTripForm() {
       const created = await createTrip(payload, token);
       const tripId = created.id;
 
+      // For road trips, verify that a drivable route is available between destinations before
+      // sending the trip to the recommendation system / navigating to the loading screen.
+      if (tripType === "road_trip") {
+        try {
+          await getTripRoute(tripId, token);
+        } catch (routeErr: unknown) {
+          try {
+            await deleteTrip(tripId, token);
+          } catch {
+            // Ignore cleanup failure
+          }
+          throw routeErr;
+        }
+      }
+
       // Save draft trip to localStorage for client-side persistence
       const destinationSummary =
         tripType === "destination"
@@ -697,24 +753,36 @@ function CreateTripForm() {
           errorMsg = "You must be logged in to create a trip. Please sign in and try again.";
         } else if (err.status === 403 || err.code === "PROFILE_INCOMPLETE") {
           errorMsg = "Your profile is incomplete. Please finish signing up.";
+        } else if (err.code === "ROUTE_NOT_DRIVABLE" || err.code === "ROUTE_NOT_COMPUTABLE") {
+          errorMsg =
+            err.message ||
+            "This trip has no available routes between the selected destinations.";
+          errorField = "endingCity";
         } else {
           errorMsg = err.message;
         }
-        if (err.field) {
-          errorField = err.field;
+        if (!errorField && err.field) {
+          errorField = err.field === "stops" ? "endingCity" : err.field;
         }
       } else if (err instanceof Error) {
         errorMsg = err.message;
       }
 
-
       const nextErrors: FieldErrors = { general: errorMsg };
       if (errorField) {
         (nextErrors as Record<string, string>)[errorField] = errorMsg;
         if (
-          ["name", "primaryDestination", "startingCity", "endingCity", "departureDate", "returnDate", "budget", "detourKm", "maxOffPathMiles"].includes(
-            errorField
-          )
+          [
+            "name",
+            "primaryDestination",
+            "startingCity",
+            "endingCity",
+            "departureDate",
+            "returnDate",
+            "budget",
+            "detourKm",
+            "maxOffPathMiles",
+          ].includes(errorField)
         ) {
           setCurrentStep(1);
         }
@@ -791,6 +859,18 @@ function CreateTripForm() {
                     className="flex flex-col items-center relative z-10 cursor-pointer group"
                     onClick={() => {
                       if (step.number < currentStep) {
+                        setFieldErrors({});
+                        setCurrentStep(step.number);
+                      } else if (step.number > currentStep) {
+                        if (currentStep === 1) {
+                          const errors = validateStep1();
+                          if (Object.keys(errors).length > 0) {
+                            setFieldErrors(errors);
+                            window.scrollTo({ top: 0, behavior: "smooth" });
+                            return;
+                          }
+                        }
+                        setFieldErrors({});
                         setCurrentStep(step.number);
                       }
                     }}
@@ -983,7 +1063,7 @@ function CreateTripForm() {
                           setFieldErrors((prev) => ({ ...prev, startingCity: undefined, general: undefined }));
                         }
                       }}
-                      placeholder="e.g. New York, NY (press Enter to search)"
+                      placeholder="e.g. New York, NY"
                       error={fieldErrors.startingCity}
                       helperText="Departure city (used for flight route & travel planning)"
                     />
@@ -999,7 +1079,7 @@ function CreateTripForm() {
                           setFieldErrors((prev) => ({ ...prev, primaryDestination: undefined, general: undefined }));
                         }
                       }}
-                      placeholder="e.g. Barcelona, Spain (press Enter to search)"
+                      placeholder="e.g. Barcelona, Spain"
                       error={fieldErrors.primaryDestination}
                       helperText="Primary destination for stay, sights & activities"
                     />
@@ -1036,7 +1116,7 @@ function CreateTripForm() {
 
                   <LocationMultiPicker
                     label="Additional Stops"
-                    placeholder="Search another stop (press Enter)..."
+                    placeholder="Search another stop..."
                     places={additionalStops}
                     onAddPlace={(place) => setAdditionalStops((prev) => [...prev, place])}
                     onRemovePlace={(placeId) =>
@@ -1059,9 +1139,9 @@ function CreateTripForm() {
                           setFieldErrors((prev) => ({ ...prev, startingCity: undefined, general: undefined }));
                         }
                       }}
-                      placeholder="e.g. Nashville, TN (press Enter to search)"
+                      placeholder="e.g. Nashville, TN"
                       error={fieldErrors.startingCity}
-                      helperText="Type starting city and press Enter to search locations"
+                      helperText="Starting city for your road trip"
                     />
 
                     <LocationPicker
@@ -1076,15 +1156,15 @@ function CreateTripForm() {
                           setFieldErrors((prev) => ({ ...prev, endingCity: undefined, general: undefined }));
                         }
                       }}
-                      placeholder={isRoundTrip ? "Same as starting city (Round Trip)" : "e.g. New Orleans, LA (press Enter to search)"}
+                      placeholder={isRoundTrip ? "Same as starting city (Round Trip)" : "e.g. New Orleans, LA"}
                       error={fieldErrors.endingCity}
-                      helperText={isRoundTrip ? "Automatic for round trips" : "Type ending city and press Enter to search locations"}
+                      helperText={isRoundTrip ? "Automatic for round trips" : "Ending city for your road trip"}
                     />
                   </div>
 
                   <LocationMultiPicker
                     label="Stops Along the Way"
-                    placeholder="Search waypoint or attraction (press Enter)..."
+                    placeholder="Search waypoint or attraction..."
                     places={stopsAlongWay}
                     onAddPlace={(place) => setStopsAlongWay((prev) => [...prev, place])}
                     onRemovePlace={(placeId) =>
@@ -1132,7 +1212,7 @@ function CreateTripForm() {
                           value={dailyDrivingDistance}
                           onChange={(e) => setDailyDrivingDistance(e.target.value)}
                           placeholder="300"
-                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-center text-xs font-medium text-stone-900 focus:outline-none focus:border-[#C6923B] focus:ring-1 focus:ring-[#C6923B]"
+                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-center text-xs font-medium text-stone-900 focus:outline-none focus:border-[#C6923B] focus:ring-1 focus:ring-[#C6923B] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                         />
                         <span className="absolute right-2 top-1.5 text-[10px] text-stone-400 pointer-events-none">mi</span>
                       </div>
@@ -1189,6 +1269,7 @@ function CreateTripForm() {
                     </label>
                     <input
                       type="date"
+                      min={getTodayDateString()}
                       value={departureDate}
                       onChange={(e) => {
                         setDepartureDate(e.target.value);
@@ -1220,6 +1301,11 @@ function CreateTripForm() {
                     </label>
                     <input
                       type="date"
+                      min={
+                        departureDate && departureDate >= getTodayDateString()
+                          ? departureDate
+                          : getTodayDateString()
+                      }
                       value={returnDate}
                       onChange={(e) => {
                         setReturnDate(e.target.value);

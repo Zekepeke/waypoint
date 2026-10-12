@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from datetime import date, datetime, timezone
 import logging
+import math
 from typing import Any, Optional
 
 import httpx
@@ -13,6 +14,7 @@ from recommendation_system.schemas import (
     ActivityWeather,
     Day,
     DayWeather,
+    HourlyForecastPoint,
     LatLngOut,
     StopOut,
     TransitWeather,
@@ -23,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 # Open-Meteo: free, open-source weather API, no key. Free use is non-commercial, up to 10,000 calls/day.
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+REAL_FORECAST_DAYS = 14
 MAX_FORECAST_DAYS = 16
 
 # WMO weather interpretation codes (what Open-Meteo returns) -> short descriptions.
@@ -56,6 +59,150 @@ def _local_time(value: Any) -> Optional[datetime]:
         return None
 
 
+def _estimate_historical_averages(
+    lat: float, lng: float, target_date: date
+) -> tuple[DayWeather, dict[tuple[date, int], ActivityWeather]]:
+    """Estimate monthly historical average daily & hourly weather based on location (lat/lng) and month."""
+    abs_lat = min(abs(lat), 70.0)
+    # Annual mean high temperature (°F): ~88°F near equator, ~40°F at high latitudes
+    annual_mean_high = 88.0 - 0.68 * abs_lat
+    # Seasonal swing (°F): minimal in tropics, larger in mid-latitudes
+    seasonal_amplitude = min(28.0, max(3.0, (abs_lat - 10.0) * 0.62)) if abs_lat > 10.0 else 3.0
+
+    # Peak summer is July (month 7) in Northern Hemisphere, January (month 1) in Southern Hemisphere
+    peak_month = 7.0 if lat >= 0 else 1.0
+    month_val = target_date.month + (target_date.day - 15.0) / 30.0
+    seasonal_phase = math.cos(2.0 * math.pi * (month_val - peak_month) / 12.0)
+
+    max_temp = round(annual_mean_high + seasonal_amplitude * seasonal_phase, 1)
+    # Diurnal temperature range (~16-20°F)
+    diurnal_range = 17.0
+    min_temp = round(max_temp - diurnal_range, 1)
+
+    # Monthly precipitation probability estimate based on latitude zone, longitude & season
+    lon_mod = math.sin(math.radians(lng * 1.5)) * 6.0
+    base_precip = 28.0 if abs_lat < 20.0 else (24.0 if abs_lat < 45.0 else 30.0)
+    precip_prob = round(min(65.0, max(10.0, base_precip - 4.0 * seasonal_phase + lon_mod)), 0)
+
+    if max_temp <= 34.0 and precip_prob >= 35.0:
+        condition = "Snow Showers"
+    elif precip_prob >= 45.0:
+        condition = "Partly Cloudy"
+    elif seasonal_phase > 0.25:
+        condition = "Mostly Clear"
+    else:
+        condition = "Partly Cloudy"
+
+    # Estimate sunrise/sunset based on latitude and season
+    daylight_offset = (abs_lat / 60.0) * 1.5 * seasonal_phase
+    sunrise_hour = 6.0 - daylight_offset
+    sunset_hour = 18.5 + daylight_offset
+    sr_h = int(max(4, min(8, sunrise_hour)))
+    sr_m = int(round((sunrise_hour - int(sunrise_hour)) * 60)) % 60
+    ss_h = int(max(16, min(21, sunset_hour)))
+    ss_m = int(round((sunset_hour - int(sunset_hour)) * 60)) % 60
+
+    hourly_map: dict[tuple[date, int], ActivityWeather] = {}
+    hourly_points: list[HourlyForecastPoint] = []
+
+    for hour in range(24):
+        # Diurnal temperature curve: minimum around 05:00, maximum around 15:00
+        temp_factor = 0.5 - 0.5 * math.cos(2.0 * math.pi * (hour - 5.0) / 24.0)
+        hr_temp = round(min_temp + (max_temp - min_temp) * temp_factor, 1)
+        hr_precip = round(min(80.0, max(5.0, precip_prob + (5.0 if 13 <= hour <= 18 else -3.0))), 0)
+        hr_cond = condition if 7 <= hour <= 19 else ("Mostly Clear" if condition == "Clear" else condition)
+        time_str = f"{hour:02d}:00"
+        hourly_map[(target_date, hour)] = ActivityWeather(
+            temperature=hr_temp,
+            precipitation_likelihood=hr_precip,
+            condition=hr_cond,
+            time=time_str,
+            temperature_unit="FAHRENHEIT",
+            is_historical_average=True,
+        )
+        hourly_points.append(
+            HourlyForecastPoint(
+                time=time_str,
+                temperature=hr_temp,
+                precipitation_likelihood=hr_precip,
+                condition=hr_cond,
+            )
+        )
+
+    day_weather = DayWeather(
+        max_temperature=max_temp,
+        min_temperature=min_temp,
+        precipitation_likelihood=precip_prob,
+        sunrise=f"{target_date.isoformat()}T{sr_h:02d}:{sr_m:02d}",
+        sunset=f"{target_date.isoformat()}T{ss_h:02d}:{ss_m:02d}",
+        condition=condition,
+        temperature_unit="FAHRENHEIT",
+        is_historical_average=True,
+        hourly_forecast=hourly_points,
+    )
+    return day_weather, hourly_map
+
+
+def _match_activity_hourly(
+    day_date: date,
+    start_time: Optional[str],
+    end_time: Optional[str],
+    act_hourly: dict[tuple[date, int], ActivityWeather],
+    is_historical: bool = False,
+) -> Optional[ActivityWeather]:
+    """Match an activity's planned time window against hourly weather for its location."""
+    if not start_time:
+        return None
+    try:
+        start_hour = int(start_time.split(":")[0])
+    except Exception:
+        return None
+
+    end_hour = start_hour + 1
+    if end_time:
+        try:
+            parsed_end = int(end_time.split(":")[0])
+            end_Min = int(end_time.split(":")[1][:2]) if ":" in end_time else 0
+            if parsed_end > start_hour or (parsed_end == start_hour and end_Min > 0):
+                end_hour = parsed_end if end_Min > 0 else max(start_hour, parsed_end)
+        except Exception:
+            pass
+
+    matched = act_hourly.get((day_date, start_hour))
+    if matched is None:
+        # Fallback to closest available hour on the same date if present
+        same_day_hours = [h for (d, h) in act_hourly.keys() if d == day_date]
+        if same_day_hours:
+            closest_h = min(same_day_hours, key=lambda h: abs(h - start_hour))
+            matched = act_hourly.get((day_date, closest_h))
+
+    if matched is None:
+        return None
+
+    window_points: list[HourlyForecastPoint] = []
+    for h in range(start_hour, min(24, max(start_hour + 1, end_hour + 1))):
+        pt = act_hourly.get((day_date, h))
+        if pt is not None:
+            window_points.append(
+                HourlyForecastPoint(
+                    time=f"{h:02d}:00",
+                    temperature=pt.temperature,
+                    precipitation_likelihood=pt.precipitation_likelihood,
+                    condition=pt.condition,
+                )
+            )
+
+    return ActivityWeather(
+        temperature=matched.temperature,
+        precipitation_likelihood=matched.precipitation_likelihood,
+        condition=matched.condition,
+        time=start_time,
+        temperature_unit=matched.temperature_unit,
+        is_historical_average=is_historical or matched.is_historical_average,
+        hourly_forecast=window_points,
+    )
+
+
 class WeatherUnavailable(Exception):
     """Open-Meteo couldn't be reached (connection failed or timed out)."""
 
@@ -64,12 +211,12 @@ BATCH_POINTS = 50  # places per Open-Meteo request (it caps a request's URL, not
 
 
 class WeatherService:
-    """Daily and hourly forecasts from Open-Meteo (/v1/forecast), in Fahrenheit and local time."""
+    """Daily and hourly forecasts from Open-Meteo (/v1/forecast), in Fahrenheit and local time,
+    with automatic fallback to historical monthly averages for trips past the 2-week (14-day) mark."""
 
     def __init__(self, enabled: bool = True, client: Optional[httpx.AsyncClient] = None) -> None:
         self.enabled = enabled
         self._client = client
-
 
     def is_configured(self) -> bool:
         """Open-Meteo needs no key; weather can still be switched off (ENABLE_WEATHER=false)."""
@@ -132,7 +279,6 @@ class WeatherService:
             return data
         return None
 
-
     async def enrich_days(
         self,
         days: list[Day],
@@ -140,7 +286,9 @@ class WeatherService:
         is_road_trip: bool = False,
         today: Optional[date] = None,
     ) -> list[Day]:
-        """Enrich trip days within 10 days of today with daily, hourly activity, and transit weather."""
+        """Enrich trip days with daily, hourly activity, and transit weather.
+        Uses real Open-Meteo forecasts within 14 days of today, and switches to estimated historical
+        averages based on location and month for dates past the 2-week (14-day) mark."""
         if not days:
             return days
 
@@ -150,6 +298,16 @@ class WeatherService:
 
         today = today or datetime.now(timezone.utc).date()
 
+        # Determine forecast horizon needed for days in the real forecast window (0..14 days)
+        real_deltas = [
+            (day.date - today).days
+            for day in days
+            if 0 <= (day.date - today).days <= REAL_FORECAST_DAYS
+        ]
+        max_real_delta = max(real_deltas) if real_deltas else 0
+        forecast_days_param = 10 if max_real_delta <= 9 else min(MAX_FORECAST_DAYS, max_real_delta + 2)
+        forecast_hours_param = forecast_days_param * 24
+
         # Cache lookups by rounded coordinates to prevent redundant network requests
         daily_cache: dict[tuple[float, float], dict[date, DayWeather]] = {}
         hourly_cache: dict[tuple[float, float], dict[tuple[date, int], ActivityWeather]] = {}
@@ -157,13 +315,13 @@ class WeatherService:
         async def get_daily(lat: float, lng: float) -> dict[date, DayWeather]:
             key = (round(lat, 2), round(lng, 2))
             if key not in daily_cache:
-                daily_cache[key] = await self.lookup_daily_forecast(lat, lng, days=10)
+                daily_cache[key] = await self.lookup_daily_forecast(lat, lng, days=forecast_days_param)
             return daily_cache[key]
 
         async def get_hourly(lat: float, lng: float) -> dict[tuple[date, int], ActivityWeather]:
             key = (round(lat, 2), round(lng, 2))
             if key not in hourly_cache:
-                hourly_cache[key] = await self.lookup_hourly_forecast(lat, lng, hours=240)
+                hourly_cache[key] = await self.lookup_hourly_forecast(lat, lng, hours=forecast_hours_param)
             return hourly_cache[key]
 
         # Stop location lookup map
@@ -173,13 +331,11 @@ class WeatherService:
                 if s.location:
                     stop_locs[s.index] = (s.location.lat, s.location.lng)
 
-        # Every forecast the days below will read, asked for up front in a request or two (Open-Meteo takes many
-        # places per request) rather than one round trip per spot. Anything a batch doesn't answer is fetched
-        # on its own below, as before.
+        # Prefetch real forecasts for days within the 14-day window
         daily_points: dict[tuple[float, float], tuple[float, float]] = {}
         hourly_points: dict[tuple[float, float], tuple[float, float]] = {}
         for day in days:
-            if not 0 <= (day.date - today).days <= 10:
+            if not 0 <= (day.date - today).days <= REAL_FORECAST_DAYS:
                 continue
             primary = stop_locs.get(day.stop_index) if day.stop_index is not None else None
             primary = primary or next(((a.location.lat, a.location.lng) for a in day.activities if a.location),
@@ -202,22 +358,22 @@ class WeatherService:
                 for key, data in zip(chunk, answers or []):
                     store(key, data)
 
-        try:
-            await asyncio.gather(
-                prefetch(daily_points, _daily_params(10),
-                         lambda key, data: daily_cache.__setitem__(key, _parse_daily(data))),
-                prefetch(hourly_points, _hourly_params(240),
-                         lambda key, data: hourly_cache.__setitem__(key, _parse_hourly(data, 240))),
-            )
-        except WeatherUnavailable as exc:
-            # Weather is a nice-to-have, and the plan page fills it in when it loads: don't hold the plan up.
-            logger.warning("Open-Meteo unreachable, plan saved without weather: %s", exc)
-            return days
+        open_meteo_unreachable = False
+        if daily_points or hourly_points:
+            try:
+                await asyncio.gather(
+                    prefetch(daily_points, _daily_params(forecast_days_param),
+                             lambda key, data: daily_cache.__setitem__(key, _parse_daily(data))),
+                    prefetch(hourly_points, _hourly_params(forecast_hours_param),
+                             lambda key, data: hourly_cache.__setitem__(key, _parse_hourly(data, forecast_hours_param))),
+                )
+            except WeatherUnavailable as exc:
+                logger.warning("Open-Meteo unreachable, real forecast unavailable: %s", exc)
+                open_meteo_unreachable = True
 
         for day in days:
             delta = (day.date - today).days
-            # Check 10-day window: 0 <= delta <= 10
-            if not (0 <= delta <= 10):
+            if delta < 0:
                 continue
 
             # Determine primary coordinates for the day
@@ -236,6 +392,63 @@ class WeatherService:
             if (primary_lat is None or primary_lng is None) and stop_locs:
                 primary_lat, primary_lng = next(iter(stop_locs.values()))
 
+            # Case A: Beyond the 2-week (14-day) real forecast window -> use estimated historical averages
+            if delta > REAL_FORECAST_DAYS:
+                if primary_lat is not None and primary_lng is not None:
+                    hist_day, hist_hourly = _estimate_historical_averages(primary_lat, primary_lng, day.date)
+                    day.weather = hist_day
+                else:
+                    hist_hourly = {}
+
+                for act in day.activities:
+                    act_lat = act.location.lat if act.location else primary_lat
+                    act_lng = act.location.lng if act.location else primary_lng
+                    if act_lat is None or act_lng is None:
+                        continue
+                    _, act_hist_hourly = _estimate_historical_averages(act_lat, act_lng, day.date)
+                    act.weather = _match_activity_hourly(
+                        day.date, act.start_time, act.end_time, act_hist_hourly, is_historical=True
+                    )
+
+                if is_road_trip and day.kind == "transit" and primary_lat is not None and primary_lng is not None:
+                    corridor_points: list[tuple[float, float, str]] = []
+                    if day.stop_index is not None and day.stop_index in stop_locs:
+                        dest_pt = stop_locs[day.stop_index]
+                        corridor_points.append((dest_pt[0], dest_pt[1], day.stop_name or "Arrival Stop"))
+                    for act in day.activities:
+                        if act.location:
+                            corridor_points.append((act.location.lat, act.location.lng, act.name))
+
+                    mid_lat = sum(p[0] for p in corridor_points) / len(corridor_points) if corridor_points else primary_lat
+                    mid_lng = sum(p[1] for p in corridor_points) / len(corridor_points) if corridor_points else primary_lng
+                    mid_w, _ = _estimate_historical_averages(mid_lat, mid_lng, day.date)
+
+                    transit_waypoints: list[WaypointWeather] = []
+                    for pt_lat, pt_lng, pt_name in corridor_points[:3]:
+                        pt_w, _ = _estimate_historical_averages(pt_lat, pt_lng, day.date)
+                        transit_waypoints.append(
+                            WaypointWeather(
+                                name=pt_name,
+                                location=LatLngOut(lat=round(pt_lat, 4), lng=round(pt_lng, 4)),
+                                temperature=pt_w.max_temperature,
+                                precipitation_likelihood=pt_w.precipitation_likelihood,
+                                condition=pt_w.condition,
+                            )
+                        )
+                    day.transit_weather = TransitWeather(
+                        summary=f"Historical corridor average: {mid_w.condition or 'Clear'}",
+                        condition=mid_w.condition,
+                        max_temperature=mid_w.max_temperature,
+                        min_temperature=mid_w.min_temperature,
+                        precipitation_likelihood=mid_w.precipitation_likelihood,
+                        waypoints=transit_waypoints,
+                    )
+                continue
+
+            # Case B: Within the 14-day real forecast window (0 <= delta <= 14)
+            if open_meteo_unreachable:
+                continue
+
             # 1. Fetch daily weather for primary location
             daily_forecast: dict[date, DayWeather] = {}
             if primary_lat is not None and primary_lng is not None:
@@ -243,10 +456,21 @@ class WeatherService:
                 if day.date in daily_forecast:
                     day.weather = daily_forecast[day.date].model_copy()
 
-            # 2. Hourly weather for activities
+            # 2. Hourly weather for the day and its activities
             hourly_forecast: dict[tuple[date, int], ActivityWeather] = {}
             if primary_lat is not None and primary_lng is not None:
                 hourly_forecast = await get_hourly(primary_lat, primary_lng)
+                if day.weather is not None:
+                    day_hours = sorted(h for (d, h) in hourly_forecast.keys() if d == day.date)
+                    day.weather.hourly_forecast = [
+                        HourlyForecastPoint(
+                            time=f"{h:02d}:00",
+                            temperature=hourly_forecast[(day.date, h)].temperature,
+                            precipitation_likelihood=hourly_forecast[(day.date, h)].precipitation_likelihood,
+                            condition=hourly_forecast[(day.date, h)].condition,
+                        )
+                        for h in day_hours
+                    ]
 
             for act in day.activities:
                 act_lat = act.location.lat if act.location else primary_lat
@@ -258,26 +482,15 @@ class WeatherService:
                 ) != (round(primary_lat or 0.0, 2), round(primary_lng or 0.0, 2)):
                     act_hourly = await get_hourly(act_lat, act_lng)
 
-                # Match by hour from start_time "HH:MM"
-                if act.start_time:
-                    try:
-                        act_hour = int(act.start_time.split(":")[0])
-                        matched = act_hourly.get((day.date, act_hour))
-                        if matched:
-                            act.weather = ActivityWeather(
-                                temperature=matched.temperature,
-                                precipitation_likelihood=matched.precipitation_likelihood,
-                                condition=matched.condition,
-                                time=act.start_time,
-                                temperature_unit=matched.temperature_unit,
-                            )
-                    except Exception as parse_err:
-                        logger.debug("Failed matching activity start_time %s: %s", act.start_time, parse_err)
+                matched_act_weather = _match_activity_hourly(
+                    day.date, act.start_time, act.end_time, act_hourly, is_historical=False
+                )
+                if matched_act_weather is not None:
+                    act.weather = matched_act_weather
 
             # 3. For road trips: transit weather along paths on driving days
             if is_road_trip and day.kind == "transit":
-                # Find corridor coordinates: origin, destination, and intermediate activity stops
-                corridor_points: list[tuple[float, float, str]] = []
+                corridor_points = []
 
                 if day.stop_index is not None and day.stop_index in stop_locs:
                     dest_pt = stop_locs[day.stop_index]
@@ -287,9 +500,8 @@ class WeatherService:
                     if act.location:
                         corridor_points.append((act.location.lat, act.location.lng, act.name))
 
-                # Midpoint calculation
-                mid_lat: Optional[float] = None
-                mid_lng: Optional[float] = None
+                mid_lat = None
+                mid_lng = None
                 if corridor_points:
                     mid_lat = sum(p[0] for p in corridor_points) / len(corridor_points)
                     mid_lng = sum(p[1] for p in corridor_points) / len(corridor_points)
@@ -300,8 +512,7 @@ class WeatherService:
                     mid_daily = await get_daily(mid_lat, mid_lng)
                     mid_weather = mid_daily.get(day.date)
 
-                    transit_waypoints: list[WaypointWeather] = []
-                    # Add corridor waypoints (up to 3 sample points along the route)
+                    transit_waypoints = []
                     for pt_lat, pt_lng, pt_name in corridor_points[:3]:
                         pt_daily = await get_daily(pt_lat, pt_lng)
                         pt_w = pt_daily.get(day.date)
@@ -375,3 +586,4 @@ def _parse_hourly(data: dict[str, Any], hours: int) -> dict[tuple[date, int], Ac
             temperature_unit="FAHRENHEIT",
         )
     return out
+

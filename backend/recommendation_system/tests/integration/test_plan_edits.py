@@ -105,6 +105,41 @@ def test_a_visit_must_end_after_it_starts():
             {"placeId": "wd_Q1", "name": "Backwards", "startTime": "10:00", "endTime": "09:00"}]}]})
 
 
+def test_editing_visit_to_closed_hours_or_closed_day_is_refused(generated, config):
+    # Without explicit OSM opening_hours, the backend allows saving the edit (the frontend shows a warning)
+    edit_unknown_hours = as_edit(generated.days)
+    visits(edit_unknown_hours, 0)[0]["startTime"] = "01:00"
+    visits(edit_unknown_hours, 0)[0]["endTime"] = "02:00"
+    days_saved, _ = apply(generated, edit_unknown_hours, config)
+    assert days_saved[0].activities[0].start_time == "01:00"
+
+    # Give the first visit on Day 1 (2026-11-02, a Monday) explicit opening_hours
+    target = generated.days[0].activities[0]
+    target.opening_hours = "Mo-Fr 09:00-17:00"
+
+    edit_closed_time = as_edit(generated.days)
+    visits(edit_closed_time, 0)[0]["startTime"] = "07:00"
+    visits(edit_closed_time, 0)[0]["endTime"] = "08:30"
+    with pytest.raises(PlanEditInvalid, match="not open from 07:00 to 08:30"):
+        apply(generated, edit_closed_time, config)
+
+    # A restaurant open 10:00-02:00 (past midnight) is still closed at 01:00 AM before it opens on that day
+    target.opening_hours = "Mo-Su 10:00-02:00"
+    edit_overnight_tail = as_edit(generated.days)
+    visits(edit_overnight_tail, 0)[0]["startTime"] = "01:00"
+    visits(edit_overnight_tail, 0)[0]["endTime"] = "02:00"
+    with pytest.raises(PlanEditInvalid, match="not open from 01:00 to 02:00"):
+        apply(generated, edit_overnight_tail, config)
+
+    # Mark closed on Mondays ("Tu-Su 09:00-17:00") and try changing its time on Monday
+    target.opening_hours = "Tu-Su 09:00-17:00"
+    edit_closed_day = as_edit(generated.days)
+    visits(edit_closed_day, 0)[0]["startTime"] = "10:00"
+    visits(edit_closed_day, 0)[0]["endTime"] = "11:00"
+    with pytest.raises(PlanEditInvalid, match="closed on Mondays"):
+        apply(generated, edit_closed_day, config)
+
+
 class _Member:
     def __init__(self, role: str) -> None:
         self.role = role

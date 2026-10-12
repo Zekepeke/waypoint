@@ -16,11 +16,67 @@ from typing import Optional
 from app.errors import PlanEditInvalid
 from recommendation_system.budget import meal_cost, meal_kind_at
 from recommendation_system.config import RecommenderConfig
-from recommendation_system.domain import LatLng
-from recommendation_system.scheduling.timing import travel_minutes
+from recommendation_system.domain import LatLng, Place
+from recommendation_system.places.opening_hours import parse_opening_hours
+from recommendation_system.scheduling.timing import sunday_weekday, travel_minutes
 from recommendation_system.schemas import Activity, Day, LatLngOut, Recommendation
 from recommendation_system.schemas.conversion import candidate_from_recommendation
 from recommendation_system.schemas.plan_edit import PlanEditRequest
+
+
+def _clock_minutes(time_str: str) -> int:
+    hours, minutes = time_str.split(":")
+    return int(hours) * 60 + int(minutes)
+
+
+def _is_open_on_weekday(periods: list[dict], weekday: int, start_min: int, end_min: int) -> bool:
+    for period in periods:
+        opened = period.get("open")
+        if not opened:
+            continue
+        closed = period.get("close")
+        if closed is None:
+            return True
+        if opened.get("day") != weekday:
+            continue
+        o = opened.get("hour", 0) * 60 + opened.get("minute", 0)
+        c = closed.get("hour", 0) * 60 + closed.get("minute", 0)
+        if closed.get("day") != weekday or c <= o:
+            c += 24 * 60
+        if o <= start_min and end_min <= c:
+            return True
+    return False
+
+
+def _check_visit_open(base: Activity, day_date: date, start_time: str, end_time: str) -> None:
+    """Verify that `base` is open on `day_date` throughout `[start_time, end_time]` when it has known opening_hours."""
+    if not base.opening_hours:
+        return
+
+    periods = parse_opening_hours(base.opening_hours)
+    if periods is None:
+        return
+
+    weekday = sunday_weekday(day_date)
+    weekday_name = day_date.strftime("%A")
+    start_min = _clock_minutes(start_time)
+    end_min = _clock_minutes(end_time)
+
+    if len(periods) == 0:
+        raise PlanEditInvalid(f"{base.name} is permanently closed ({base.opening_hours}).")
+
+    if not _is_open_on_weekday(periods, weekday, start_min, end_min):
+        open_on_day = any(
+            p.get("open", {}).get("day") == weekday or p.get("close") is None
+            for p in periods
+        )
+        if not open_on_day:
+            raise PlanEditInvalid(
+                f"{base.name} is closed on {weekday_name}s (Hours: {base.opening_hours})."
+            )
+        raise PlanEditInvalid(
+            f"{base.name} is not open from {start_time} to {end_time} on {weekday_name} (Hours: {base.opening_hours})."
+        )
 
 
 def activity_from_recommendation(rec: Recommendation, config: RecommenderConfig) -> Activity:
@@ -73,7 +129,7 @@ def apply_plan_edits(
 ) -> tuple[list[Day], list[Recommendation]]:
     """(the edited days, the recommendations whose status or scheduled date changed). Raises PlanEditInvalid
     when the edit doesn't fit the stored plan: a day it doesn't have, a place that isn't one of the trip's, the
-    same place twice, or visits out of time order."""
+    same place twice, visits out of time order, or a visit scheduled when the place is closed."""
     stored = {d.date: d for d in days}
     if len(edit.days) != len(stored) or {d.date for d in edit.days} != set(stored):
         raise PlanEditInvalid("This trip's plan changed since the page loaded. Reload the page to see it.")
@@ -105,8 +161,10 @@ def apply_plan_edits(
                 base, was_on = placeholders[visit.name], day.date
             if visits and visit.start_time < visits[-1].start_time:
                 raise PlanEditInvalid(f"{visit.name} starts before the visit ahead of it. Visits must be in time order.")
+            unchanged_slot = was_on == day.date and base.start_time == visit.start_time and base.end_time == visit.end_time
+            if not unchanged_slot:
+                _check_visit_open(base, day.date, visit.start_time, visit.end_time)
             here, there = _point(visits[-1].location) if visits else None, _point(base.location)
-            unchanged_slot = was_on == day.date and base.start_time == visit.start_time
             visits.append(_repriced(base.model_copy(update={
                 "start_time": visit.start_time,
                 "end_time": visit.end_time,

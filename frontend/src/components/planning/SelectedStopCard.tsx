@@ -119,18 +119,32 @@ export default function SelectedStopCard({
                 </p>
               </div>
             )}
-            {location.weather && (
-              <div className="col-span-2 sm:col-span-4 mt-1 pt-2 border-t border-border/50">
-                <p className="text-xs text-muted mb-1">Expected Weather</p>
-                <ActivityWeatherTile
-                  weather={location.weather}
-                  variant="compact"
-                  unit={tempUnit}
-                />
-              </div>
-            )}
           </div>
         )}
+
+        <div className="mt-4 pt-3 border-t border-border">
+          <ActivityWeatherTile
+            activityName={location.name}
+            locationName={
+              location.formattedAddress ||
+              location.formatted_address ||
+              location.address ||
+              undefined
+            }
+            time={
+              location.timeWindow ||
+              formatTimeWindow(location.startTime, location.endTime) ||
+              location.startTime ||
+              undefined
+            }
+            weather={location.weather}
+            dayWeather={location.dayWeather}
+            startTime={location.startTime}
+            endTime={location.endTime}
+            variant="detail"
+            unit={tempUnit}
+          />
+        </div>
       </div>
     </section>
   );

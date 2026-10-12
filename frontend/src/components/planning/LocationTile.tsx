@@ -4,7 +4,7 @@
 import React from "react";
 import type { TripLocation } from "./types";
 import { formatTimeWindow, formatShortAddress } from "./types";
-import { ActivityWeatherTile, WeatherConditionIcon, formatTemp } from "@/components/WeatherTile";
+import { ActivityWeatherTile } from "@/components/WeatherTile";
 
 export interface LocationTileProps {
   location: TripLocation;
@@ -35,7 +35,7 @@ export default function LocationTile({
       onClick={() => onSelect(location)}
       className="group rounded-xl border border-border bg-panel hover:border-amber/60 overflow-hidden cursor-pointer transition-all shadow-sm p-3.5 flex flex-col gap-2.5"
     >
-      {/* Header with stop number badge, compact title, weather badge, and edit button */}
+      {/* Header with stop number badge, compact title, and edit button */}
       <div className="flex items-start justify-between gap-2.5 pb-2 border-b border-border/50">
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <span className="w-6 h-6 rounded-full bg-surface text-ink flex items-center justify-center text-xs font-bold shrink-0 border border-border/80 shadow-xs">
@@ -44,9 +44,6 @@ export default function LocationTile({
           <h3 className="font-display font-semibold text-sm text-ink leading-snug truncate group-hover:text-amber transition-colors">
             {location.name}
           </h3>
-          {location.weather && (
-            <ActivityWeatherTile weather={location.weather} variant="pill" unit={tempUnit} />
-          )}
         </div>
 
         <button
@@ -139,20 +136,14 @@ export default function LocationTile({
                 <span>{displayTimeWindow}</span>
               </span>
             )}
-            {location.weather && (
-              <span className="inline-flex items-center gap-1.5 rounded-md bg-surface px-2 py-0.5 text-[11px] font-medium text-ink border border-border/60">
-                <WeatherConditionIcon condition={location.weather.condition} size={12} className="text-amber shrink-0" />
-                <span>
-                  {formatTemp(location.weather.temperature, tempUnit)}
-                  {location.weather.condition ? ` · ${location.weather.condition}` : ""}
-                </span>
-                {location.weather.precipitationLikelihood != null && location.weather.precipitationLikelihood > 15 && (
-                  <span className="text-blue-600 font-normal">
-                    ({Math.round(location.weather.precipitationLikelihood)}%)
-                  </span>
-                )}
-              </span>
-            )}
+            <ActivityWeatherTile
+              weather={location.weather}
+              dayWeather={location.dayWeather}
+              startTime={location.startTime}
+              endTime={location.endTime}
+              variant="pill"
+              unit={tempUnit}
+            />
             {location.type && (
               <span className="rounded bg-surface px-2 py-0.5 text-[11px] text-muted font-medium border border-border/40">
                 {location.type}

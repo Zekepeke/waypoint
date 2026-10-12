@@ -45,6 +45,7 @@ import {
   suggestionsForSlot,
   toMinutes,
   toPlanEdit,
+  validateModifiedLocations,
   visitFromSuggestion,
   visitsOn,
 } from "@/lib/itineraryEdits";
@@ -621,7 +622,30 @@ function TripPlanningContent({
     stop?.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
   }, [selectedId]);
 
+  const [editError, setEditError] = useState<string | null>(null);
+  const [editWarning, setEditWarning] = useState<string | null>(null);
+  const [timeEditorError, setTimeEditorError] = useState<string | null>(null);
+  const editErrorTimer = useRef<number | null>(null);
+  const editWarningTimer = useRef<number | null>(null);
+
+  function showEditError(message: string, ms = 6500) {
+    setNotice("");
+    setEditWarning(null);
+    setEditError(message);
+    if (editErrorTimer.current != null) window.clearTimeout(editErrorTimer.current);
+    editErrorTimer.current = window.setTimeout(() => setEditError(null), ms);
+  }
+
+  function showEditWarning(message: string, ms = 8000) {
+    setEditError(null);
+    setEditWarning(message);
+    if (editWarningTimer.current != null) window.clearTimeout(editWarningTimer.current);
+    editWarningTimer.current = window.setTimeout(() => setEditWarning(null), ms);
+  }
+
   function flash(message: string, ms = 2800) {
+    setEditError(null);
+    setTimeEditorError(null);
     setNotice(message);
     window.setTimeout(() => setNotice(""), ms);
   }
@@ -650,9 +674,8 @@ function TripPlanningContent({
         setCurrentSaveStatus(saveTimer.current == null ? "Saved to cloud" : "Unsaved changes");
       } catch (err) {
         setCurrentSaveStatus("Not saved");
-        flash(
-          err instanceof ApiError ? err.message : "Couldn't save your changes. Check your connection and try again.",
-          5000
+        showEditError(
+          err instanceof ApiError ? err.message : "Couldn't save your changes. Check your connection and try again."
         );
       }
     });
@@ -679,10 +702,15 @@ function TripPlanningContent({
   }
 
   /** Apply an edit to the itinerary, say what happened, and save it. */
-  function commitEdit(next: TripLocation[], message: string, overran = false) {
+  function commitEdit(next: TripLocation[], message: string, overran = false, warning: string | null = null) {
     setLocations(next);
     onLocationsChange?.(next);
-    flash(overran ? `${message} The day now runs until midnight, so check its later times.` : message, overran ? 5000 : 2800);
+    if (warning) {
+      showEditWarning(warning);
+    } else {
+      setEditWarning(null);
+      flash(overran ? `${message} The day now runs until midnight, so check its later times.` : message, overran ? 5000 : 2800);
+    }
     schedulePlanSave(next);
   }
 
@@ -697,13 +725,26 @@ function TripPlanningContent({
 
   function addAt(dayNumber: number, index: number, suggestion: SwapSuggestion) {
     if (isPlanned(locations, suggestion)) {
-      flash(`${suggestion.name} is already in your itinerary.`);
+      showEditError(`${suggestion.name} is already in your itinerary.`);
       return;
     }
-    const result = insertVisit(locations, editDays, dayNumber, index, visitFromSuggestion(suggestion));
+    const newVisit = visitFromSuggestion(suggestion);
+    const result = insertVisit(locations, editDays, dayNumber, index, newVisit);
+    const validation = validateModifiedLocations(
+      locations,
+      result.locations,
+      [newVisit.id],
+      editDays,
+      tripStartDate
+    );
+    if (validation.error) {
+      setInsertAt(null);
+      showEditError(validation.error);
+      return;
+    }
     setInsertAt(null);
     setSuggestions((current) => current.filter((s) => s.id !== suggestion.id));
-    commitEdit(result.locations, `Added ${suggestion.name} to Day ${dayNumber}.`, result.overran);
+    commitEdit(result.locations, `Added ${suggestion.name} to Day ${dayNumber}.`, result.overran, validation.warning);
     onAddSuggestedStop?.(suggestion);
   }
 
@@ -711,7 +752,18 @@ function TripPlanningContent({
     const visit = locations.find((loc) => loc.id === id);
     if (!visit) return;
     const result = insertVisit(locations, editDays, dayNumber, index, visit);
-    commitEdit(result.locations, `Moved ${visit.name} to Day ${dayNumber}.`, result.overran);
+    const validation = validateModifiedLocations(
+      locations,
+      result.locations,
+      [id],
+      editDays,
+      tripStartDate
+    );
+    if (validation.error) {
+      showEditError(validation.error);
+      return;
+    }
+    commitEdit(result.locations, `Moved ${visit.name} to Day ${dayNumber}.`, result.overran, validation.warning);
   }
 
   /** One step earlier or later in the day; past either end, onto the end of the day before or the start of the next. */
@@ -729,7 +781,7 @@ function TripPlanningContent({
 
   function removeFromPlan(location: TripLocation) {
     if (location.mustVisit) {
-      flash(`${location.name} is a must-visit place. Remove it from your must-visit places to take it out.`, 4000);
+      showEditError(`${location.name} is a must-visit place. Remove it from your must-visit places to take it out.`);
       return;
     }
     if (selectedId === location.id) {
@@ -742,10 +794,34 @@ function TripPlanningContent({
 
   function saveTimes(id: string, start: string, end: string) {
     const visit = locations.find((loc) => loc.id === id);
-    setEditingTimeId(null);
-    if (!visit) return;
+    if (!visit) {
+      setEditingTimeId(null);
+      return;
+    }
+    const startMin = toMinutes(start);
+    const endMin = toMinutes(end);
+    if (startMin == null || endMin == null || endMin <= startMin) {
+      const msg = `Invalid time for ${visit.name}: the end time must be after the start time.`;
+      setTimeEditorError(msg);
+      showEditError(msg);
+      return;
+    }
     const result = retimeVisit(locations, editDays, id, start, end);
-    commitEdit(result.locations, `Updated the time for ${visit.name}.`, result.overran);
+    const validation = validateModifiedLocations(
+      locations,
+      result.locations,
+      [id],
+      editDays,
+      tripStartDate
+    );
+    if (validation.error) {
+      setTimeEditorError(validation.error);
+      showEditError(validation.error);
+      return;
+    }
+    setTimeEditorError(null);
+    setEditingTimeId(null);
+    commitEdit(result.locations, `Updated the time for ${visit.name}.`, result.overran, validation.warning);
   }
 
   /** Where a dragged visit would land: its position among the day's other visits. */
@@ -783,11 +859,27 @@ function TripPlanningContent({
     setDropAt(null);
   }
 
-  const handleEditLocation = onEditLocation ?? ((location: TripLocation) => setEditingTimeId(location.id));
+  const handleEditLocation =
+    onEditLocation ??
+    ((location: TripLocation) => {
+      setTimeEditorError(null);
+      setEditingTimeId(location.id);
+    });
+
+  const scrollSidebarToTop = React.useCallback(() => {
+    listRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+  }, []);
 
   async function selectLocation(location: TripLocation) {
+    if (selectedId === location.id) {
+      setSelectedId(null);
+      setShowDetails(false);
+      scrollSidebarToTop();
+      return;
+    }
     setSelectedId(location.id);
     setShowDetails(true);
+    scrollSidebarToTop();
     // Ranked against the itinerary as it is now, so a swap made earlier is never offered again.
     setSuggestions(
       location.placeId && additionalStops.length > 0
@@ -814,11 +906,24 @@ function TripPlanningContent({
     setSwappingId(suggestion.id);
     try {
       const apiLocation = await onSwapLocation?.(selectedLocation, suggestion);
-      const nextLocations = replaceVisit(locations, selectedLocation.id, apiLocation ?? visitFromSuggestion(suggestion));
+      const replacement = apiLocation ?? visitFromSuggestion(suggestion);
+      const nextLocations = replaceVisit(locations, selectedLocation.id, replacement);
+      const validation = validateModifiedLocations(
+        locations,
+        nextLocations,
+        [replacement.id],
+        editDays,
+        tripStartDate
+      );
+      if (validation.error) {
+        setSuggestionsError(validation.error);
+        showEditError(validation.error);
+        return;
+      }
       offerAgain(selectedLocation);
       setSelectedId(null);
       setShowDetails(false);
-      commitEdit(nextLocations, `${suggestion.name} replaced ${selectedLocation.name}.`);
+      commitEdit(nextLocations, `${suggestion.name} replaced ${selectedLocation.name}.`, false, validation.warning);
     } catch {
       setSuggestionsError("This stop could not be replaced. Please try again.");
     } finally {
@@ -1051,20 +1156,62 @@ function TripPlanningContent({
     );
   }
 
+  const DEFAULT_SIDEBAR_WIDTH = 384;
+  const MIN_SIDEBAR_WIDTH = 300;
+  const MAX_SIDEBAR_WIDTH = 720;
+  const [sidebarWidth, setSidebarWidth] = useState<number>(DEFAULT_SIDEBAR_WIDTH);
+  const [isResizingSidebar, setIsResizingSidebar] = useState<boolean>(false);
+
+  const clampSidebarWidth = React.useCallback((nextWidth: number) => {
+    const viewportCap = typeof window !== "undefined" ? Math.max(MIN_SIDEBAR_WIDTH, Math.floor(window.innerWidth * 0.6)) : MAX_SIDEBAR_WIDTH;
+    return Math.min(Math.min(MAX_SIDEBAR_WIDTH, viewportCap), Math.max(MIN_SIDEBAR_WIDTH, Math.round(nextWidth)));
+  }, []);
+
+  const handleStartResizeSidebar = React.useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      event.preventDefault();
+      const startX = event.clientX;
+      const startWidth = sidebarWidth;
+      setIsResizingSidebar(true);
+
+      const handleMouseMove = (moveEvent: MouseEvent) => {
+        const delta = moveEvent.clientX - startX;
+        setSidebarWidth(clampSidebarWidth(startWidth + delta));
+      };
+
+      const handleMouseUp = () => {
+        setIsResizingSidebar(false);
+        window.removeEventListener("mousemove", handleMouseMove);
+        window.removeEventListener("mouseup", handleMouseUp);
+      };
+
+      window.addEventListener("mousemove", handleMouseMove);
+      window.addEventListener("mouseup", handleMouseUp);
+    },
+    [sidebarWidth, clampSidebarWidth]
+  );
+
   const handleSelectDay = (dayNum: number | null) => {
     setSelectedDayFilter(dayNum);
-    if (showDetails && selectedLocation && dayNum !== null && selectedLocation.dayNumber !== dayNum) {
-      setShowDetails(false);
-    }
+    setSelectedId(null);
+    setShowDetails(false);
+    scrollSidebarToTop();
   };
 
-  const totalDays = dayGroups.length;
+  useEffect(() => {
+    scrollSidebarToTop();
+  }, [selectedId, showDetails, activeDayFilter, scrollSidebarToTop]);
 
   return (
-    <div className="h-screen min-h-screen bg-ground font-body text-ink flex flex-col overflow-hidden">
+    <div
+      className={`h-screen min-h-screen bg-ground font-body text-ink flex flex-col overflow-hidden ${
+        isResizingSidebar ? "select-none cursor-col-resize" : ""
+      }`}
+    >
       {/* Top Navigation Header */}
       <PlanningHeader
         tripTitle={currentTripTitle}
+        tripType={loadedTrip?.tripType ?? tripType}
         stopCount={locations.length}
         saveStatus={currentSaveStatus}
         isLoading={activeLoading}
@@ -1076,8 +1223,50 @@ function TripPlanningContent({
 
       {/* Main Workspace */}
       <main className="flex-1 min-h-0 flex flex-col lg:flex-row">
-        {/* Left Stops & Suggestions Sidebar */}
-        <aside className="order-2 lg:order-1 w-full lg:w-96 h-1/2 lg:h-full shrink-0 bg-panel border-t lg:border-t-0 lg:border-r border-border flex flex-col z-10">
+        {/* Left Stops & Suggestions Sidebar (Resizable on desktop) */}
+        <aside
+          style={{ "--sidebar-width": `${sidebarWidth}px` } as React.CSSProperties}
+          className="relative order-2 lg:order-1 w-full lg:w-[var(--sidebar-width)] h-1/2 lg:h-full shrink-0 bg-panel border-t lg:border-t-0 lg:border-r border-border flex flex-col z-10 min-w-0"
+        >
+          {/* Drag-to-resize handle on right edge of left sidebar */}
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize left sidebar"
+            aria-valuemin={MIN_SIDEBAR_WIDTH}
+            aria-valuemax={MAX_SIDEBAR_WIDTH}
+            aria-valuenow={sidebarWidth}
+            tabIndex={0}
+            title="Drag to resize sidebar (double-click to reset)"
+            onMouseDown={handleStartResizeSidebar}
+            onDoubleClick={() => setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)}
+            onKeyDown={(event) => {
+              if (event.key === "ArrowLeft") {
+                event.preventDefault();
+                setSidebarWidth((w) => clampSidebarWidth(w - 24));
+              } else if (event.key === "ArrowRight") {
+                event.preventDefault();
+                setSidebarWidth((w) => clampSidebarWidth(w + 24));
+              }
+            }}
+            className={`hidden lg:flex absolute top-0 -right-1.5 bottom-0 w-3 z-30 cursor-col-resize items-center justify-center group focus:outline-none`}
+          >
+            <div
+              className={`h-full w-0.5 transition-colors ${
+                isResizingSidebar ? "bg-amber" : "bg-transparent group-hover:bg-amber/60 group-focus-visible:bg-amber"
+              }`}
+            />
+            <div
+              className={`absolute flex flex-col items-center justify-center gap-0.5 h-9 w-3.5 rounded-full border shadow-xs transition-all ${
+                isResizingSidebar
+                  ? "bg-amber text-white border-amber scale-105"
+                  : "bg-panel text-muted border-border group-hover:border-amber group-hover:text-amber"
+              }`}
+            >
+              <span className="w-0.5 h-3 rounded-full bg-current opacity-80" />
+            </div>
+          </div>
+
           {/* Calendar Dates Navigation Row at top of sidebar */}
           <DayNavigationRow
             dayItems={dayNavItems}
@@ -1088,7 +1277,11 @@ function TripPlanningContent({
           {showDetails && (
             <div className="px-5 py-3 border-b border-border shrink-0">
               <button
-                onClick={() => setShowDetails(false)}
+                onClick={() => {
+                  setSelectedId(null);
+                  setShowDetails(false);
+                  scrollSidebarToTop();
+                }}
                 className="flex items-center gap-2 text-xs font-semibold text-muted hover:text-ink bg-transparent border-0 p-0 cursor-pointer transition-colors"
               >
                 <svg
@@ -1106,7 +1299,69 @@ function TripPlanningContent({
             </div>
           )}
 
-          {notice && (
+          {editError && (
+            <div
+              className="mx-5 mt-3 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2.5 text-xs text-red-700 font-medium flex items-start justify-between gap-2 shadow-2xs"
+              role="alert"
+            >
+              <div className="flex items-start gap-2 min-w-0">
+                <svg
+                  className="shrink-0 mt-0.5 text-red-600"
+                  width="14"
+                  height="14"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                >
+                  <circle cx="8" cy="8" r="6.5" />
+                  <path d="M8 4.5v4M8 11h.01" />
+                </svg>
+                <span className="leading-snug">{editError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditError(null)}
+                aria-label="Dismiss error"
+                className="text-red-700/70 hover:text-red-700 bg-transparent border-0 p-0.5 cursor-pointer shrink-0 leading-none"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
+          {editWarning && !editError && (
+            <div
+              className="mx-5 mt-3 rounded-lg border border-amber/50 bg-amber/10 px-3 py-2.5 text-xs text-amber-800 dark:text-amber font-medium flex items-start justify-between gap-2 shadow-2xs"
+              role="status"
+            >
+              <div className="flex items-start gap-2 min-w-0">
+                <svg
+                  className="shrink-0 mt-0.5 text-amber"
+                  width="14"
+                  height="14"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                >
+                  <path d="M8 2.2 14.5 13.5H1.5L8 2.2Z" strokeLinejoin="round" />
+                  <path d="M8 6.5v3.2M8 11.6h.01" strokeLinecap="round" />
+                </svg>
+                <span className="leading-snug">{editWarning}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditWarning(null)}
+                aria-label="Dismiss warning"
+                className="text-amber/70 hover:text-amber bg-transparent border-0 p-0.5 cursor-pointer shrink-0 leading-none"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
+          {notice && !editError && !editWarning && (
             <div
               className="mx-5 mt-4 rounded border border-amber/30 bg-amber/10 px-3 py-2 text-sm text-amber font-medium"
               role="status"
@@ -1115,7 +1370,7 @@ function TripPlanningContent({
             </div>
           )}
 
-          <div ref={listRef} className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
+          <div ref={listRef} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-5 py-4">
             {activeLoading ? (
               <div className="space-y-3" aria-label="Loading trip locations">
                 {[0, 1, 2].map((item) => (
@@ -1238,7 +1493,7 @@ function TripPlanningContent({
                       <section
                         key={`day-${dayGroup.dayNumber}`}
                         id={`plan-day-${dayGroup.dayNumber}`}
-                        className="rounded-xl border border-border/70 bg-surface/30 p-2 space-y-3 scroll-mt-4"
+                        className="rounded-xl border border-border/70 bg-surface/30 p-2 space-y-3 scroll-mt-4 min-w-0 overflow-hidden"
                       >
                         {/* Sticky header for each day with increased height, day traversal controls, and weather below title */}
                         <header
@@ -1256,7 +1511,7 @@ function TripPlanningContent({
                           aria-label={`${dayGroup.dayTitle}: ${
                             isFiltered ? "Click to view all days" : "Click to focus Day " + dayGroup.dayNumber
                           }`}
-                          className={`sticky top-0 z-10 bg-panel/95 backdrop-blur-md rounded-xl p-3.5 sm:p-4 border shadow-xs flex flex-col gap-2 min-h-[72px] justify-center transition-all cursor-pointer hover:border-amber/50 ${
+                          className={`sticky top-0 z-10 bg-panel/95 backdrop-blur-md rounded-xl p-3.5 sm:p-4 border shadow-xs flex flex-col gap-2 min-h-[72px] justify-center transition-all cursor-pointer hover:border-amber/50 w-full min-w-0 overflow-hidden ${
                             dragging && dropAt?.dayNumber === dayGroup.dayNumber && dropAt.index === 0
                               ? "border-amber"
                               : isFiltered
@@ -1266,17 +1521,10 @@ function TripPlanningContent({
                         >
                           <div className="flex items-center justify-between gap-3 min-w-0">
                             <div className="min-w-0 flex items-center gap-2">
-                              <div>
-                                <div className="flex items-center gap-2">
-                                  <h2 className="font-display text-sm font-bold text-ink leading-tight truncate">
-                                    {dayGroup.dayTitle}
-                                  </h2>
-                                  {isFiltered && (
-                                    <span className="text-[10px] uppercase font-bold tracking-wider text-amber bg-amber/15 px-1.5 py-0.5 rounded">
-                                      Active Day
-                                    </span>
-                                  )}
-                                </div>
+                              <div className="min-w-0">
+                                <h2 className="font-display text-sm font-bold text-ink leading-tight truncate">
+                                  {dayGroup.dayTitle}
+                                </h2>
                                 {dayGroup.dayDate && (
                                   <p className="text-[11px] text-muted truncate mt-0.5 font-medium">
                                     {dayGroup.dayDate}
@@ -1285,102 +1533,24 @@ function TripPlanningContent({
                               </div>
                             </div>
 
-                            {/* Right actions: day traversal buttons + stop count */}
-                            <div
-                              className="flex items-center gap-1.5 shrink-0"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              {isFiltered && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleSelectDay(null)}
-                                  className="text-[11px] font-semibold text-amber hover:text-amber-dark bg-amber/10 hover:bg-amber/20 px-2 py-1 rounded-md transition-colors cursor-pointer border border-amber/30"
-                                  title="View all days"
-                                >
-                                  All Days
-                                </button>
-                              )}
-
-                              <div className="flex items-center rounded-lg bg-surface border border-border/60 p-0.5 shadow-2xs">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (dayGroup.dayNumber > 1) {
-                                      handleSelectDay(dayGroup.dayNumber - 1);
-                                    } else if (isFiltered) {
-                                      handleSelectDay(null);
-                                    }
-                                  }}
-                                  disabled={dayGroup.dayNumber <= 1 && !isFiltered}
-                                  className="h-6 w-6 rounded flex items-center justify-center text-muted hover:text-ink hover:bg-surface-muted transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed border-0"
-                                  aria-label="Previous day"
-                                  title={dayGroup.dayNumber > 1 ? `Day ${dayGroup.dayNumber - 1}` : "Previous day"}
-                                >
-                                  <svg
-                                    width="12"
-                                    height="12"
-                                    viewBox="0 0 16 16"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    strokeWidth="2.5"
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                  >
-                                    <path d="M10 13L5 8L10 3" />
-                                  </svg>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (!totalDays || dayGroup.dayNumber < totalDays) {
-                                      handleSelectDay(dayGroup.dayNumber + 1);
-                                    }
-                                  }}
-                                  disabled={Boolean(totalDays && dayGroup.dayNumber >= totalDays)}
-                                  className="h-6 w-6 rounded flex items-center justify-center text-muted hover:text-ink hover:bg-surface-muted transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed border-0"
-                                  aria-label="Next day"
-                                  title={
-                                    totalDays && dayGroup.dayNumber < totalDays
-                                      ? `Day ${dayGroup.dayNumber + 1}`
-                                      : "Next day"
-                                  }
-                                >
-                                  <svg
-                                    width="12"
-                                    height="12"
-                                    viewBox="0 0 16 16"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    strokeWidth="2.5"
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                  >
-                                    <path d="M6 3L11 8L6 13" />
-                                  </svg>
-                                </button>
-                              </div>
-
-                              <span className="rounded-full bg-surface px-2.5 py-1 text-[11px] font-semibold text-muted shrink-0 border border-border/50">
-                                {dayGroup.totalStops} {dayGroup.totalStops === 1 ? "stop" : "stops"}
-                              </span>
-                            </div>
+                            <span className="rounded-full bg-surface px-2.5 py-1 text-[11px] font-semibold text-muted shrink-0 border border-border/50">
+                              {dayGroup.totalStops} {dayGroup.totalStops === 1 ? "stop" : "stops"}
+                            </span>
                           </div>
 
                           {/* Weather of the day sitting below the day numbering title */}
-                          {dayGroup.dayWeather && (
-                            <div className="flex items-center gap-2">
-                              <DayWeatherTile
-                                weather={dayGroup.dayWeather}
-                                variant="compact"
-                                unit={activeTempUnit}
-                              />
-                              {dayGroup.dayWeather.condition && (
-                                <span className="text-xs text-muted font-medium capitalize hidden sm:inline">
-                                  {dayGroup.dayWeather.condition}
-                                </span>
-                              )}
-                            </div>
-                          )}
+                          <div className={isFiltered ? "w-full min-w-0 overflow-hidden" : "flex items-center gap-2 flex-wrap min-w-0"}>
+                            <DayWeatherTile
+                              weather={dayGroup.dayWeather}
+                              variant={isFiltered ? "detailed" : "compact"}
+                              unit={activeTempUnit}
+                            />
+                            {!isFiltered && dayGroup.dayWeather?.condition && (
+                              <span className="text-xs text-muted font-medium capitalize hidden sm:inline">
+                                {dayGroup.dayWeather.condition}
+                              </span>
+                            )}
+                          </div>
                         </header>
 
                         {/* Activity tiles for this day, with a slot before, between and after them to add a place,
@@ -1573,8 +1743,12 @@ function TripPlanningContent({
                                               location.endTime?.slice(0, 5) ||
                                               `${String(Math.min(23, Math.floor((toMinutes(location.startTime) ?? 540) / 60) + 1)).padStart(2, "0")}:00`
                                             }
+                                            error={timeEditorError}
                                             onSave={(start, end) => saveTimes(location.id, start, end)}
-                                            onCancel={() => setEditingTimeId(null)}
+                                            onCancel={() => {
+                                              setTimeEditorError(null);
+                                              setEditingTimeId(null);
+                                            }}
                                           />
                                         ) : displayTimeWindow && (
                                           <button
@@ -1582,6 +1756,7 @@ function TripPlanningContent({
                                             disabled={!canEditPlan}
                                             onClick={(event) => {
                                               event.stopPropagation();
+                                              setTimeEditorError(null);
                                               setEditingTimeId(location.id);
                                             }}
                                             title={canEditPlan ? "Change the time" : undefined}
@@ -1607,13 +1782,14 @@ function TripPlanningContent({
                                           </span>
                                         )}
                                         <CostBadge visit={location} />
-                                        {location.weather && (
-                                          <ActivityWeatherTile
-                                            weather={location.weather}
-                                            variant="pill"
-                                            unit={activeTempUnit}
-                                          />
-                                        )}
+                                        <ActivityWeatherTile
+                                          weather={location.weather}
+                                          dayWeather={dayGroup.dayWeather}
+                                          startTime={location.startTime}
+                                          endTime={location.endTime}
+                                          variant="pill"
+                                          unit={activeTempUnit}
+                                        />
                                         {location.mustVisit && (
                                           <span
                                             className="rounded-md bg-amber/10 text-amber border border-amber/30 px-2 py-0.5 text-[11px] font-semibold"
@@ -1732,7 +1908,10 @@ function TripPlanningContent({
                             {canEditPlan && editingTimeId !== selectedLocation.id && (
                               <button
                                 type="button"
-                                onClick={() => setEditingTimeId(selectedLocation.id)}
+                                onClick={() => {
+                                  setTimeEditorError(null);
+                                  setEditingTimeId(selectedLocation.id);
+                                }}
                                 className="mt-0.5 text-[11px] font-semibold text-muted hover:text-amber bg-transparent border-0 p-0 cursor-pointer"
                               >
                                 Change time
@@ -1760,26 +1939,48 @@ function TripPlanningContent({
                       </div>
                     )}
 
-                    {selectedLocation.weather && (
-                      <div className="mt-3 pt-3 border-t border-border">
-                        <ActivityWeatherTile
-                          weather={selectedLocation.weather}
-                          variant="pill"
-                          unit={activeTempUnit}
-                        />
-                      </div>
-                    )}
-
                     {editingTimeId === selectedLocation.id && (
                       <div className="mt-3">
                         <TimeRangeEditor
                           start={selectedLocation.startTime?.slice(0, 5) || "09:00"}
                           end={selectedLocation.endTime?.slice(0, 5) || "10:30"}
+                          error={timeEditorError}
                           onSave={(start, end) => saveTimes(selectedLocation.id, start, end)}
-                          onCancel={() => setEditingTimeId(null)}
+                          onCancel={() => {
+                            setTimeEditorError(null);
+                            setEditingTimeId(null);
+                          }}
                         />
                       </div>
                     )}
+
+                    {/* Weather Forecast Section for Planned Time at Location */}
+                    <div className="mt-4 pt-3 border-t border-border">
+                      <ActivityWeatherTile
+                        activityName={selectedLocation.name}
+                        locationName={
+                          selectedLocation.formattedAddress ||
+                          selectedLocation.formatted_address ||
+                          selectedLocation.address ||
+                          undefined
+                        }
+                        time={
+                          selectedLocation.timeWindow ||
+                          formatTimeWindow(selectedLocation.startTime, selectedLocation.endTime) ||
+                          selectedLocation.startTime ||
+                          undefined
+                        }
+                        weather={selectedLocation.weather}
+                        dayWeather={
+                          selectedLocation.dayWeather ??
+                          dayGroups.find((d) => d.dayNumber === (selectedLocation.dayNumber ?? 1))?.dayWeather
+                        }
+                        startTime={selectedLocation.startTime}
+                        endTime={selectedLocation.endTime}
+                        variant="detail"
+                        unit={activeTempUnit}
+                      />
+                    </div>
 
                     <div className="mt-4 pt-3 border-t border-border">
                       <PlaceFacts
@@ -1950,13 +2151,13 @@ function TripPlanningContent({
 
         {/* Right Map Canvas Area with Overlays */}
         <PlanningMapArea
-          locations={visibleLocations}
+          locations={locations}
           selectedLocation={selectedLocation}
           onSelectLocation={selectLocation}
           selectedDay={activeDayFilter}
           tripId={tripId}
           routeData={routeData}
-          tripType={tripType}
+          tripType={loadedTrip?.tripType ?? tripType}
           startCityName={loadedTrip?.startingCity}
           destinationCityName={loadedTrip?.primaryDestination}
           preferredAirline={loadedTrip?.preferences?.preferredAirline}
@@ -2274,7 +2475,10 @@ function TripPlanningContent({
                   style={crumbMask(crumbEdges)}
                 >
                   <div className="flex items-center min-w-max gap-1">
-                    {visibleLocations.map((location, index) => (
+                    {visibleLocations.map((location, index) => {
+                      const globalIndex = locations.findIndex((loc) => loc.id === location.id);
+                      const stopNumber = globalIndex >= 0 ? globalIndex + 1 : index + 1;
+                      return (
                       <React.Fragment key={location.id}>
                         {index > 0 && <div className="w-4 md:w-6 h-px bg-amber/50" />}
                         <button
@@ -2298,7 +2502,7 @@ function TripPlanningContent({
                                   : "bg-surface text-muted group-hover:bg-amber/20"
                             }`}
                           >
-                            {index + 1}
+                            {stopNumber}
                           </span>
                           <span
                             className={`text-xs max-w-20 truncate ${
@@ -2313,7 +2517,8 @@ function TripPlanningContent({
                           </span>
                         </button>
                       </React.Fragment>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               </div>

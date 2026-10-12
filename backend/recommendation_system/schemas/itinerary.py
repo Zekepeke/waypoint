@@ -10,12 +10,21 @@ from pydantic import Field
 from recommendation_system.schemas.common import CamelModel, DayKind, LatLngOut
 
 
+class HourlyForecastPoint(CamelModel):
+    time: str
+    temperature: Optional[float] = None
+    precipitation_likelihood: Optional[float] = None
+    condition: Optional[str] = None
+
+
 class ActivityWeather(CamelModel):
     temperature: Optional[float] = None
     precipitation_likelihood: Optional[float] = None
     condition: Optional[str] = None
     time: Optional[str] = None
     temperature_unit: str = "FAHRENHEIT"
+    is_historical_average: bool = False
+    hourly_forecast: list[HourlyForecastPoint] = Field(default_factory=list)
 
 
 class DayWeather(CamelModel):
@@ -26,6 +35,8 @@ class DayWeather(CamelModel):
     sunset: Optional[str] = None
     condition: Optional[str] = None
     temperature_unit: str = "FAHRENHEIT"
+    is_historical_average: bool = False
+    hourly_forecast: list[HourlyForecastPoint] = Field(default_factory=list)
 
 
 class WaypointWeather(CamelModel):

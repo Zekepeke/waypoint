@@ -64,12 +64,12 @@ export function calculateTripSpanMiles(
  * - Very large road trips (500–1000+ mi): scales smoothly up to 25 miles.
  */
 export function getCombiningRadiusMiles(spanMiles: number): number {
-  if (spanMiles <= 0) return 10;
+  if (spanMiles <= 0) return 5;
   if (spanMiles < 150) {
-    return Math.max(4, Math.min(8, spanMiles * 0.04));
+    return Math.max(2, Math.min(5, spanMiles * 0.025));
   }
-  // For large road trips: ~10 mi at ~300 mi span (300 * 0.033 ≈ 10)
-  return Math.max(8, Math.min(25, spanMiles * 0.033));
+  // For large road trips: ~6 mi at ~300 mi span, up to 14 mi for cross-country trips
+  return Math.max(5, Math.min(14, spanMiles * 0.02));
 }
 
 /**
@@ -155,10 +155,10 @@ export function clusterRoadTripPins(
  * Determine the density clustering radius in miles for a destination trip inside a city.
  */
 export function getDestinationDensityRadiusMiles(spanMiles: number): number {
-  if (spanMiles <= 0) return 0.8;
-  if (spanMiles < 3) return Math.max(0.4, spanMiles * 0.28);
-  if (spanMiles < 12) return Math.max(0.7, Math.min(1.6, spanMiles * 0.15));
-  return Math.max(1.2, Math.min(2.5, spanMiles * 0.08));
+  if (spanMiles <= 0) return 0.4;
+  if (spanMiles < 3) return Math.max(0.2, spanMiles * 0.14);
+  if (spanMiles < 12) return Math.max(0.35, Math.min(0.8, spanMiles * 0.08));
+  return Math.max(0.6, Math.min(1.2, spanMiles * 0.05));
 }
 
 /**

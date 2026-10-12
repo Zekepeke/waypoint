@@ -318,9 +318,9 @@ const FLIGHT_PAINT: LineLayerSpecification["paint"] = {
 };
 
 const DEFAULT_CENTER = { lat: 39.8283, lng: -98.5795 }; // Geographic center of USA
-// Road-trip pins combine into clusters below zoom 12; destination city clusters below zoom 14.
-const OVERVIEW_ZOOM_THRESHOLD = 12;
-const DESTINATION_OVERVIEW_ZOOM_THRESHOLD = 14;
+// Road-trip pins combine into clusters only when zoomed far out (< 7.5); destination city clusters only below zoom 10.
+const OVERVIEW_ZOOM_THRESHOLD = 7.5;
+const DESTINATION_OVERVIEW_ZOOM_THRESHOLD = 10;
 const FIT_PADDING = { top: 60, bottom: 90, left: 60, right: 60 };
 
 export default function TripMap({
@@ -420,6 +420,7 @@ export default function TripMap({
       };
 
       const isDayFiltered = selectedDayRef.current != null;
+      const activeDay = selectedDayRef.current;
 
       // 0. Include flight endpoints if destination trip and not viewing a specific day
       if (flightEndpointsRef.current && !isDayFiltered) {
@@ -427,8 +428,13 @@ export default function TripMap({
         extend(flightEndpointsRef.current.dest);
       }
 
-      // 1. Include all stop pin positions
-      locationsRef.current.forEach((loc) => {
+      // 1. Include stop pin positions: when a specific day is selected, move the map to frame
+      // all the pins of that day instead of all pins across the whole trip.
+      const dayLocations = isDayFiltered
+        ? locationsRef.current.filter((loc) => (loc.dayNumber ?? 1) === activeDay)
+        : [];
+      const stopsToFrame = isDayFiltered && dayLocations.length > 0 ? dayLocations : locationsRef.current;
+      stopsToFrame.forEach((loc) => {
         const coords = getNormalizedCoords(loc);
         if (coords) extend(coords);
       });
@@ -446,7 +452,7 @@ export default function TripMap({
       if (!hasCoordinates) return;
 
       // Generous padding so pins & routes clear header, floating route badges, and breadcrumb bar
-      map.fitBounds(bounds, { padding: FIT_PADDING, maxZoom: 15, duration: 0 });
+      map.fitBounds(bounds, { padding: FIT_PADDING, maxZoom: 15, duration: isDayFiltered ? 450 : 0 });
 
       // Re-check once layout has settled (the panel can still be sizing itself), unless the traveler
       // has started moving the map by then.
@@ -509,11 +515,14 @@ export default function TripMap({
       setMapInstance(map);
       setLoading(false);
     });
-    map.on("zoomend", () => {
+    const updateOverviewState = () => {
       const thresh =
         tripType === "destination" ? DESTINATION_OVERVIEW_ZOOM_THRESHOLD : OVERVIEW_ZOOM_THRESHOLD;
-      setIsOverview(map.getZoom() < thresh);
-    });
+      const nextOverview = map.getZoom() < thresh;
+      setIsOverview((prev) => (prev === nextOverview ? prev : nextOverview));
+    };
+    map.on("zoom", updateOverviewState);
+    map.on("zoomend", updateOverviewState);
     // Scroll, pinch, drag, double-click or the +/- buttons: from now on the traveler decides the view.
     map.on("movestart", (event) => {
       if ("originalEvent" in event && event.originalEvent) userMovedRef.current = true;
@@ -525,8 +534,21 @@ export default function TripMap({
       setLoading(false);
     });
 
+    const resizeObserver =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => {
+            if (isMounted && mapRef.current) {
+              mapRef.current.resize();
+            }
+          })
+        : null;
+    if (resizeObserver && containerRef.current) {
+      resizeObserver.observe(containerRef.current);
+    }
+
     return () => {
       isMounted = false;
+      resizeObserver?.disconnect();
       if (fitTimerRef.current) clearTimeout(fitTimerRef.current);
       const c = map.getCenter();
       saveMapViewport(tripId, { lat: c.lat, lng: c.lng }, map.getZoom());
@@ -561,6 +583,7 @@ export default function TripMap({
 
         const hasSelection = Boolean(selectedLocation);
         const isSelected = selectedLocation?.id === loc.id;
+        const isOnSelectedDay = isDayFiltered && (loc.dayNumber ?? 1) === selectedDay;
 
         let pinFillColor = "#f59e0b";
         let pinFillOpacity = 1;
@@ -569,6 +592,7 @@ export default function TripMap({
         let pinScale = 1.3;
         let pinZIndex = 10;
         let labelColor = "#ffffff";
+        let fontSize = "11px";
 
         if (hasSelection) {
           if (isSelected) {
@@ -576,12 +600,32 @@ export default function TripMap({
             pinStrokeWeight = 2.5;
             pinScale = 1.6;
             pinZIndex = 100;
+            fontSize = "13px";
           } else {
             pinFillColor = "#94a3b8";
             pinFillOpacity = 0.75;
             pinStrokeColor = "#e2e8f0";
             pinStrokeWeight = 1.5;
             pinScale = 1.15;
+            pinZIndex = 1;
+            labelColor = "#f8fafc";
+          }
+        } else if (isDayFiltered) {
+          if (isOnSelectedDay) {
+            pinFillColor = "#d97706";
+            pinFillOpacity = 1;
+            pinStrokeColor = "#ffffff";
+            pinStrokeWeight = 2.5;
+            pinScale = 1.5;
+            pinZIndex = 50;
+            labelColor = "#ffffff";
+            fontSize = "12px";
+          } else {
+            pinFillColor = "#94a3b8";
+            pinFillOpacity = 0.75;
+            pinStrokeColor = "#e2e8f0";
+            pinStrokeWeight = 1.5;
+            pinScale = 1.1;
             pinZIndex = 1;
             labelColor = "#f8fafc";
           }
@@ -596,7 +640,7 @@ export default function TripMap({
           zIndex: pinZIndex,
           label: String(originalIndex + 1),
           labelColor,
-          fontSize: isSelected ? "13px" : "11px",
+          fontSize,
           title: loc.name,
         });
         el.addEventListener("click", (event) => {
@@ -612,33 +656,29 @@ export default function TripMap({
     };
 
     clusters.forEach((cluster) => {
-      // When a specific day is selected, remove overview circles and show individual pins directly
-      if (isDayFiltered) {
+      // When a specific day or specific activity is selected, remove location circles and show individual pins directly
+      if (isDayFiltered || Boolean(selectedLocation)) {
         renderIndividualStops(cluster.stops);
         return;
       }
 
-      // 1. Destination trip cluster: draw a geographic density circle and show a circular count badge in overview,
-      // or individual smaller pins when zoomed in
+      // 1. Destination trip cluster in overview: show a circular count badge when zoomed out,
+      // or individual pins without location circles when zoomed in
       if (isDestination && cluster.isCluster) {
-        const isAnyInClusterSelected = selectedLocation
-          ? cluster.stops.some((s) => s.loc.id === selectedLocation.id)
-          : false;
-
-        circleFeatures.push(
-          createCirclePolygon(cluster.centroid, cluster.radiusMeters || 600, {
-            fillColor: isAnyInClusterSelected ? "#d97706" : "#f59e0b",
-            fillOpacity: isAnyInClusterSelected ? 0.28 : isOverview ? 0.2 : 0.13,
-            strokeColor: isAnyInClusterSelected ? "#b45309" : "#d97706",
-            strokeOpacity: isAnyInClusterSelected ? 0.9 : 0.75,
-            strokeWidth: isAnyInClusterSelected ? 2.5 : 2,
-          })
-        );
-
         if (isOverview) {
+          circleFeatures.push(
+            createCirclePolygon(cluster.centroid, cluster.radiusMeters || 600, {
+              fillColor: "#f59e0b",
+              fillOpacity: 0.2,
+              strokeColor: "#d97706",
+              strokeOpacity: 0.75,
+              strokeWidth: 2,
+            })
+          );
+
           const el = createCircleBadgeElement({
             countText: String(cluster.stops.length),
-            isSelected: isAnyInClusterSelected,
+            isSelected: false,
             title: `${cluster.stops.length} locations in this area: ${cluster.stops
               .map((s) => s.loc.name)
               .join(" · ")} (Click or zoom in to view individual stops)`,

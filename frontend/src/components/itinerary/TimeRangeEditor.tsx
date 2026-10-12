@@ -6,12 +6,13 @@ export interface TimeRangeEditorProps {
   /** "HH:MM" */
   start: string;
   end: string;
+  error?: string | null;
   onSave: (start: string, end: string) => void;
   onCancel: () => void;
 }
 
 /** Set a visit's own start and end times. Later visits that would overlap are pushed back by the caller. */
-export default function TimeRangeEditor({ start, end, onSave, onCancel }: TimeRangeEditorProps) {
+export default function TimeRangeEditor({ start, end, error, onSave, onCancel }: TimeRangeEditorProps) {
   const [from, setFrom] = useState(start);
   const [to, setTo] = useState(end);
   const valid = /^\d{2}:\d{2}$/.test(from) && /^\d{2}:\d{2}$/.test(to) && to > from;
@@ -42,9 +43,9 @@ export default function TimeRangeEditor({ start, end, onSave, onCancel }: TimeRa
         step={300}
         onChange={(e) => setTo(e.target.value)}
         aria-label="End time"
-        aria-invalid={!valid}
+        aria-invalid={!valid || Boolean(error)}
         className={`rounded-md border bg-surface px-1.5 py-0.5 text-[11px] text-ink focus:outline-none ${
-          valid ? "border-border focus:border-amber" : "border-red-500"
+          valid && !error ? "border-border focus:border-amber" : "border-red-500"
         }`}
       />
       <button
@@ -61,7 +62,20 @@ export default function TimeRangeEditor({ start, end, onSave, onCancel }: TimeRa
       >
         Cancel
       </button>
-      {!valid && <span className="basis-full text-[10px] text-red-600">The end time must be after the start time.</span>}
+      {!valid && (
+        <span className="basis-full mt-1 rounded-md border border-red-300 bg-red-50 px-2 py-1 text-[11px] font-medium text-red-700">
+          The end time must be after the start time.
+        </span>
+      )}
+      {valid && error && (
+        <span
+          role="alert"
+          className="basis-full mt-1 rounded-md border border-red-300 bg-red-50 px-2 py-1 text-[11px] font-medium text-red-700 leading-snug"
+        >
+          {error}
+        </span>
+      )}
     </form>
   );
 }
+
