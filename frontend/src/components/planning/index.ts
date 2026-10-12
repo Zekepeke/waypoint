@@ -17,4 +17,19 @@ export { default as PlanningHeader } from "./PlanningHeader";
 export type { PlanningHeaderProps } from "./PlanningHeader";
 export { default as DayNavigationRow } from "./DayNavigationRow";
 export type { DayNavigationRowProps, DayNavItem } from "./DayNavigationRow";
+export {
+  default as TripDateRangePicker,
+  getTodayDateString,
+  getTripDayCount,
+  validateTripDateRange,
+  persistTripDatesToStorage,
+  readPersistedTripDates,
+  LATEST_TRIP_DATES_STORAGE_KEY,
+} from "./TripDateRangePicker";
+export type {
+  TripDateRangePickerProps,
+  TripDateRangeValidation,
+  StoredTripDatesRecord,
+} from "./TripDateRangePicker";
+
 

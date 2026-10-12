@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import TripDateRangePicker from "./TripDateRangePicker";
 
 export interface PlanningHeaderProps {
   tripTitle?: string | null;
@@ -8,6 +9,12 @@ export interface PlanningHeaderProps {
   stopCount: number;
   saveStatus?: string | null;
   isLoading?: boolean;
+  startDate?: string | null;
+  endDate?: string | null;
+  canEditDates?: boolean;
+  isUpdatingDates?: boolean;
+  onConfirmDates?: (startDate: string, endDate: string) => Promise<void> | void;
+  onDateValidationError?: (error: string | null) => void;
   tempUnit?: "F" | "C";
   onTempUnitChange?: (unit: "F" | "C") => void;
   onBack: () => void;
@@ -20,6 +27,12 @@ export default function PlanningHeader({
   stopCount,
   saveStatus,
   isLoading = false,
+  startDate,
+  endDate,
+  canEditDates = true,
+  isUpdatingDates = false,
+  onConfirmDates,
+  onDateValidationError,
   tempUnit = "F",
   onTempUnitChange,
   onBack,
@@ -28,7 +41,7 @@ export default function PlanningHeader({
   const tripTypeLabel = tripType === "destination" ? "Destination Trip" : "Road Trip";
 
   return (
-    <header className="h-16 shrink-0 border-b border-border bg-panel flex items-center px-4 md:px-6 gap-3 sm:gap-4 z-20">
+    <header className="min-h-16 py-1.5 shrink-0 border-b border-border bg-panel flex flex-wrap items-center px-4 md:px-6 gap-3 sm:gap-4 z-20">
       <button
         onClick={onBack}
         className="flex items-center gap-2 text-sm text-muted hover:text-ink transition-colors cursor-pointer bg-transparent border-0 p-0"
@@ -64,6 +77,18 @@ export default function PlanningHeader({
             {tripTypeLabel}
           </span>
         </div>
+      </div>
+
+      {/* Top Bar Calendar Date Range Picker */}
+      <div className="flex items-center">
+        <TripDateRangePicker
+          startDate={startDate}
+          endDate={endDate}
+          disabled={!canEditDates}
+          isSaving={isUpdatingDates}
+          onConfirmDates={onConfirmDates}
+          onValidationError={onDateValidationError}
+        />
       </div>
 
       <div className="ml-auto flex items-center gap-2 sm:gap-3">
@@ -124,4 +149,5 @@ export default function PlanningHeader({
     </header>
   );
 }
+
 

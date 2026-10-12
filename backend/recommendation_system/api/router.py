@@ -12,7 +12,16 @@ from app.errors import BudgetTooLow, ErrorResponse, MustVisitTooMany, TripAccess
 from app.firebase import get_db
 from app.rate_limit import limit_generation, limit_places
 from app.repositories import trips as trips_repo
-from app.schemas.trips import BudgetUpdate, LatLngIn, MustVisitPlace, MustVisitUpdate, TripOut, check_budget
+from app.schemas.trips import (
+    BudgetUpdate,
+    DatesUpdate,
+    LatLngIn,
+    MustVisitPlace,
+    MustVisitUpdate,
+    TripOut,
+    check_budget,
+    check_dates,
+)
 from app.schemas.users import UserOut
 from app.services.weather import WeatherService
 from app.services.wikipedia import WikipediaService
@@ -266,3 +275,36 @@ async def set_budget(
     if updated is None:
         raise TripNotFound()
     return updated
+
+
+@router.put(
+    "/{trip_id}/dates",
+    response_model=TripOut,
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def set_dates(
+    trip_id: Annotated[TripId, Path()],
+    payload: DatesUpdate,
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> TripOut:
+    """Change the trip's start and end dates. Owners and editors only. Generate again afterwards: dates
+    aren't part of the search fingerprint, so that only re-plans from the stored search pool."""
+    trip = trips_repo.get_trip(db, trip_id)
+    if trip is None:
+        raise TripNotFound()
+    member = trip.trip_members.get(caller.uid)
+    if member is None or member.role not in EDITOR_ROLES:
+        raise TripAccessDenied()
+    check_dates(payload.start_date, payload.end_date)
+    updated = await run_in_threadpool(trips_repo.set_dates, db, trip_id, payload.start_date, payload.end_date)
+    if updated is None:
+        raise TripNotFound()
+    return updated
+

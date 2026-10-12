@@ -7,6 +7,7 @@ import {
   getTrip,
   getTripPlan,
   generateTripPlan,
+  updateTripDates,
   cancelPlacePhotoLookups,
   prefetchPlacePhotos,
   setPhotoTrip,
@@ -16,6 +17,14 @@ import {
   type PlanActivity,
 } from "@/lib/api";
 import PlaceImage from "@/components/PlaceImage";
+import { useAuth } from "@/context/AuthContext";
+import TripDateRangePicker, {
+  getTodayDateString,
+  getTripDayCount,
+  persistTripDatesToStorage,
+  readPersistedTripDates,
+  validateTripDateRange,
+} from "@/components/planning/TripDateRangePicker";
 
 // Types for Calendar Timeline
 export type CalendarItemType = "activity" | "meal" | "transit";
@@ -402,10 +411,15 @@ function CalendarPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const tripId = searchParams.get("id");
+  const { firebaseUser } = useAuth();
 
   const [trip, setTrip] = useState<TripResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(Boolean(tripId));
   const [error, setError] = useState<string | null>(null);
+  const [isUpdatingDates, setIsUpdatingDates] = useState(false);
+  const [customDates, setCustomDates] = useState<{ startDate: string; endDate: string } | null>(() =>
+    readPersistedTripDates(tripId)
+  );
 
   // View state: 'day' (detailed daily timeline), 'full' (all days multi-column overview), 'month' (classic monthly calendar grid)
   const [viewMode, setViewMode] = useState<"day" | "full" | "month">("day");
@@ -418,6 +432,103 @@ function CalendarPageContent() {
   const [gridMonthDate, setGridMonthDate] = useState<Date>(() => new Date());
 
   const [calendarDays, setCalendarDays] = useState<CalendarDayData[]>([]);
+
+  function adjustCalendarDaysForRange(
+    days: CalendarDayData[],
+    nextStartDate: string,
+    nextEndDate: string
+  ): CalendarDayData[] {
+    const count = getTripDayCount(nextStartDate, nextEndDate) ?? Math.max(1, days.length);
+    const addDays = (iso: string, offset: number) => {
+      const [y, m, d] = iso.split("-").map(Number);
+      const dt = new Date(Date.UTC(y, m - 1, d + offset));
+      return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(
+        dt.getUTCDate()
+      ).padStart(2, "0")}`;
+    };
+
+    const nextDays: CalendarDayData[] = [];
+    for (let idx = 0; idx < count; idx++) {
+      const dayNumber = idx + 1;
+      const dateStr = addDays(nextStartDate, idx);
+      const [y, m, d] = dateStr.split("-").map(Number);
+      const dt = new Date(y, m - 1, d);
+      const formattedDate = dt.toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      });
+      const weekday = dt.toLocaleDateString("en-US", { weekday: "long" });
+      const existing = days[idx];
+      if (existing) {
+        nextDays.push({
+          ...existing,
+          dayNumber,
+          dayIndex: idx,
+          dateStr,
+          formattedDate,
+          weekday,
+        });
+      } else {
+        const fallbackStop = days[days.length - 1]?.stopName || trip?.destinationSummary || `Day ${dayNumber}`;
+        nextDays.push({
+          dayNumber,
+          dayIndex: idx,
+          dateStr,
+          formattedDate,
+          weekday,
+          stopName: fallbackStop,
+          weather: null,
+          items: [],
+          totalActivities: 0,
+          totalMeals: 0,
+          totalTransitMinutes: 0,
+        });
+      }
+    }
+    return nextDays;
+  }
+
+  async function handleCalendarDatesChange(nextStartDate: string, nextEndDate: string) {
+    const check = validateTripDateRange(nextStartDate, nextEndDate);
+    if (!check.valid) {
+      setError(check.error || "Please select a valid date range.");
+      return;
+    }
+
+    setIsUpdatingDates(true);
+    setError(null);
+    persistTripDatesToStorage(tripId, nextStartDate, nextEndDate);
+    setCustomDates({ startDate: nextStartDate, endDate: nextEndDate });
+    setTrip((prev) => (prev ? { ...prev, startDate: nextStartDate, endDate: nextEndDate } : prev));
+
+    setCalendarDays((prev) => adjustCalendarDaysForRange(prev, nextStartDate, nextEndDate));
+    const [y, m] = nextStartDate.split("-").map(Number);
+    if (y && m) {
+      setGridMonthDate(new Date(y, m - 1, 1));
+    }
+
+    if (!tripId) {
+      setIsUpdatingDates(false);
+      return;
+    }
+
+    try {
+      const token = (await firebaseUser?.getIdToken()) ?? undefined;
+      const updated = await updateTripDates(tripId, nextStartDate, nextEndDate, token);
+      setTrip(updated);
+      await generateTripPlan(tripId, undefined, token);
+      const plan = await getTripPlan(tripId, token);
+      if (plan?.days && plan.days.length > 0) {
+        const structured = buildCalendarDaysFromPlan(plan.days);
+        setCalendarDays(structured);
+      }
+    } catch {
+      // Local adjustment already applied
+    } finally {
+      setIsUpdatingDates(false);
+    }
+  }
 
   // Every day's photos are looked up as soon as the plan loads, not when its day is opened.
   useEffect(() => {
@@ -492,6 +603,10 @@ function CalendarPageContent() {
         if (!isMounted) return;
         if (loadedTripObj) {
           setTrip(loadedTripObj);
+          if (loadedTripObj.startDate && loadedTripObj.endDate) {
+            setCustomDates({ startDate: loadedTripObj.startDate, endDate: loadedTripObj.endDate });
+            persistTripDatesToStorage(tripId, loadedTripObj.startDate, loadedTripObj.endDate);
+          }
         }
 
         // Fetch plan
@@ -578,11 +693,21 @@ function CalendarPageContent() {
   }, [calendarDays]);
 
   const tripTitle = trip?.name || (loading ? "Loading Trip..." : "Trip Itinerary");
+  const effectiveStartDate =
+    customDates?.startDate ||
+    trip?.startDate ||
+    calendarDays[0]?.dateStr ||
+    getTodayDateString();
+  const effectiveEndDate =
+    customDates?.endDate ||
+    trip?.endDate ||
+    calendarDays[calendarDays.length - 1]?.dateStr ||
+    effectiveStartDate;
 
   return (
     <div className="min-h-screen bg-ground font-body text-ink flex flex-col antialiased selection:bg-amber/20 selection:text-ink">
       {/* Top Application Header */}
-      <header className="sticky top-0 z-30 h-16 shrink-0 border-b border-border bg-panel/95 backdrop-blur-md px-4 sm:px-6 flex items-center justify-between gap-4">
+      <header className="sticky top-0 z-30 min-h-16 py-2 shrink-0 border-b border-border bg-panel/95 backdrop-blur-md px-4 sm:px-6 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <button
             onClick={() => {
@@ -620,6 +745,17 @@ function CalendarPageContent() {
               Trip Itinerary Calendar • {tripStats.daysCount} Days
             </p>
           </div>
+        </div>
+
+        {/* Center: Date Range Picker */}
+        <div className="flex items-center justify-center">
+          <TripDateRangePicker
+            startDate={effectiveStartDate}
+            endDate={effectiveEndDate}
+            isSaving={isUpdatingDates}
+            onConfirmDates={handleCalendarDatesChange}
+            onValidationError={(err) => setError(err)}
+          />
         </div>
 
         {/* View Mode Switcher: Day View vs Full Trip View */}

@@ -170,30 +170,39 @@ export function replaceVisit(locations: TripLocation[], id: string, replacement:
 }
 
 /**
- * Give a visit new times chosen by the traveler. It moves to wherever those times fall in its day, and later
- * visits are pushed back if they'd overlap it.
+ * Give a visit new times chosen by the traveler, and optionally move it to `targetDayNumber`.
+ * It moves to wherever those times fall in the target day, and later visits on that day are pushed back if they'd overlap it.
  */
 export function retimeVisit(
   locations: TripLocation[],
   days: PlanDaySummary[],
   id: string,
   startTime: string,
-  endTime: string
+  endTime: string,
+  targetDayNumber?: number
 ): EditResult {
   const target = locations.find((loc) => loc.id === id);
   const start = toMinutes(startTime);
   const end = toMinutes(endTime);
   if (!target || start == null || end == null || end <= start) return { locations, overran: false };
-  const dayNumber = target.dayNumber ?? 1;
-  const visits = visitsOn(locations, dayNumber)
-    .map((loc) => (loc.id === id ? withTimes(loc, start, end) : loc))
+  const allDays = planDays(days, locations);
+  const fromDayNumber = target.dayNumber ?? 1;
+  const toDayNumber = targetDayNumber ?? fromDayNumber;
+  const toDay = allDays.find((d) => d.dayNumber === toDayNumber);
+  if (!toDay) return { locations, overran: false };
+
+  const withoutTarget = locations.filter((loc) => loc.id !== id);
+  const updatedTarget = withTimes(onDay(target, toDay), start, end);
+  const targetDayVisits = [...visitsOn(withoutTarget, toDayNumber), updatedTarget]
     .map((loc, i) => ({ loc, i, start: toMinutes(loc.startTime) ?? Number.MAX_SAFE_INTEGER }))
-    // The retimed visit goes before any other starting at the same minute, so it keeps the time asked for.
+    // The edited visit goes before any other starting at the same minute, so it keeps the time asked for.
     .sort((a, b) => a.start - b.start || Number(b.loc.id === id) - Number(a.loc.id === id) || a.i - b.i)
     .map(({ loc }) => loc);
-  const settled = settle(visits);
-  return { locations: rebuild(locations, planDays(days, locations), dayNumber, settled.visits), overran: settled.overran };
+  const settled = settle(targetDayVisits);
+  return { locations: rebuild(withoutTarget, allDays, toDayNumber, settled.visits), overran: settled.overran };
 }
+
+export const rescheduleVisit = retimeVisit;
 
 /** A suggested place as a visit in the itinerary (its times and day are set when it's placed). */
 export function visitFromSuggestion(suggestion: SwapSuggestion): TripLocation {
@@ -742,7 +751,8 @@ export function validateVisitSchedule(
 /**
  * Checks all modified/added locations (and any existing locations whose day or time shifted as a result of the edit):
  * - Returns `error` if any location with known opening hours is closed on its day or time window.
- * - Returns `warning` if no error occurred, but a location with unknown opening hours is scheduled outside default hours.
+ * - Returns `warning` if no error occurred, when other activities had to be shifted later due to a time conflict,
+ *   or when a location with unknown opening hours is scheduled outside default hours.
  */
 export function validateModifiedLocations(
   prevLocations: TripLocation[],
@@ -764,6 +774,7 @@ export function validateModifiedLocations(
   }
 
   // 2. Validate any other visits on the same day whose times were pushed by the edit
+  const shiftedVisits: string[] = [];
   for (const nextLoc of nextLocations) {
     if (primaryIds.includes(nextLoc.id)) continue;
     const prevLoc = prevById.get(nextLoc.id);
@@ -773,6 +784,18 @@ export function validateModifiedLocations(
       prevLoc.startTime !== nextLoc.startTime ||
       prevLoc.endTime !== nextLoc.endTime;
     if (changed) {
+      if (
+        prevLoc &&
+        prevLoc.dayNumber === nextLoc.dayNumber &&
+        (prevLoc.startTime !== nextLoc.startTime || prevLoc.endTime !== nextLoc.endTime)
+      ) {
+        const nextWindow =
+          nextLoc.timeWindow ||
+          (nextLoc.startTime && nextLoc.endTime
+            ? formatTimeRange(nextLoc.startTime, nextLoc.endTime)
+            : nextLoc.startTime);
+        shiftedVisits.push(nextWindow ? `${nextLoc.name} (${nextWindow})` : nextLoc.name);
+      }
       const res = validateVisitSchedule(nextLoc, days, tripStartDate);
       if (res.error) {
         return {
@@ -786,6 +809,168 @@ export function validateModifiedLocations(
     }
   }
 
-  return { error: null, warning: warnings[0] ?? null };
+  if (shiftedVisits.length > 0) {
+    const shiftedMsg =
+      shiftedVisits.length === 1
+        ? `Time conflict: ${shiftedVisits[0]} was shifted later to fit your updated schedule.`
+        : `Time conflict: ${shiftedVisits.join(", ")} were shifted later to fit your updated schedule.`;
+    warnings.unshift(shiftedMsg);
+  }
+
+  return { error: null, warning: warnings.length > 0 ? warnings.join(" ") : null };
 }
+
+/** Add `offsetDays` to a `YYYY-MM-DD` string in UTC. */
+function addDaysToIso(isoDate: string, offsetDays: number): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return null;
+  const [y, m, d] = isoDate.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + offsetDays));
+  if (isNaN(dt.getTime())) return null;
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(
+    dt.getUTCDate()
+  ).padStart(2, "0")}`;
+}
+
+/** Format an ISO `YYYY-MM-DD` string into a human-readable date label (e.g., `"Oct 12, 2026"`). */
+export function formatIsoDateDisplay(isoDate?: string | null): string {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate.slice(0, 10))) return isoDate || "";
+  const [y, m, d] = isoDate.slice(0, 10).split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  if (isNaN(dt.getTime())) return isoDate;
+  return dt.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+}
+
+/** Resolve the `YYYY-MM-DD` ISO date for a given `dayNumber` in the trip plan. */
+export function resolveIsoDateForDay(
+  dayNumber: number,
+  days: PlanDaySummary[],
+  tripStartDate?: string | null,
+  fallbackPlanDate?: string | null
+): string | null {
+  const dayObj = days.find((d) => d.dayNumber === dayNumber);
+  if (dayObj?.planDate && /^\d{4}-\d{2}-\d{2}$/.test(dayObj.planDate.slice(0, 10))) {
+    return dayObj.planDate.slice(0, 10);
+  }
+  if (fallbackPlanDate && /^\d{4}-\d{2}-\d{2}$/.test(fallbackPlanDate.slice(0, 10))) {
+    return fallbackPlanDate.slice(0, 10);
+  }
+  if (tripStartDate && /^\d{4}-\d{2}-\d{2}$/.test(tripStartDate.slice(0, 10))) {
+    return addDaysToIso(tripStartDate.slice(0, 10), Math.max(0, dayNumber - 1));
+  }
+  return null;
+}
+
+export interface ActivityDateValidationResult {
+  valid: boolean;
+  dayNumber: number | null;
+  isoDate: string | null;
+  error: string | null;
+}
+
+/**
+ * Validates whether a user-selected `targetDate` (`YYYY-MM-DD`) falls within the trip's planned date range
+ * and maps it to the corresponding `dayNumber` (`1..N`).
+ * If the chosen date is outside the trip plan, returns a descriptive warning/error message.
+ */
+export function validateActivityDateInTrip(
+  targetDate: string,
+  days: PlanDaySummary[],
+  tripStartDate?: string | null,
+  tripEndDate?: string | null,
+  activityName?: string
+): ActivityDateValidationResult {
+  const trimmed = targetDate.trim().slice(0, 10);
+  if (!trimmed || !/^\d{4}-\d{2}-\d{2}$/.test(trimmed) || isNaN(Date.parse(`${trimmed}T00:00:00Z`))) {
+    return {
+      valid: false,
+      dayNumber: null,
+      isoDate: null,
+      error: `Please select a valid calendar date for ${activityName || "this activity"}.`,
+    };
+  }
+
+  const sortedDays = [...days].sort((a, b) => a.dayNumber - b.dayNumber);
+  const totalDays = Math.max(1, sortedDays.length);
+  const minDate =
+    (tripStartDate && /^\d{4}-\d{2}-\d{2}$/.test(tripStartDate.slice(0, 10))
+      ? tripStartDate.slice(0, 10)
+      : null) ||
+    resolveIsoDateForDay(sortedDays[0]?.dayNumber ?? 1, sortedDays, tripStartDate);
+
+  const maxDate =
+    (tripEndDate && /^\d{4}-\d{2}-\d{2}$/.test(tripEndDate.slice(0, 10))
+      ? tripEndDate.slice(0, 10)
+      : null) ||
+    (minDate ? addDaysToIso(minDate, totalDays - 1) : null) ||
+    resolveIsoDateForDay(
+      sortedDays[sortedDays.length - 1]?.dayNumber ?? totalDays,
+      sortedDays,
+      tripStartDate
+    );
+
+  // Check if any day in `days` explicitly matches `trimmed`
+  const exactDay = sortedDays.find(
+    (d) => d.planDate && d.planDate.slice(0, 10) === trimmed
+  );
+  if (exactDay && (!minDate || trimmed >= minDate) && (!maxDate || trimmed <= maxDate)) {
+    return {
+      valid: true,
+      dayNumber: exactDay.dayNumber,
+      isoDate: trimmed,
+      error: null,
+    };
+  }
+
+  if (minDate && maxDate) {
+    if (trimmed < minDate || trimmed > maxDate) {
+      const rangeLabel =
+        minDate === maxDate
+          ? formatIsoDateDisplay(minDate)
+          : `${formatIsoDateDisplay(minDate)} – ${formatIsoDateDisplay(maxDate)}`;
+      return {
+        valid: false,
+        dayNumber: null,
+        isoDate: trimmed,
+        error: `Cannot schedule ${activityName || "this activity"} on ${formatIsoDateDisplay(trimmed)}: that date is outside your trip plan (${rangeLabel}).`,
+      };
+    }
+
+    const offsetDays = Math.round(
+      (Date.parse(`${trimmed}T00:00:00Z`) - Date.parse(`${minDate}T00:00:00Z`)) / 86_400_000
+    );
+    const computedDayNum = offsetDays + 1;
+    const matchedDay =
+      sortedDays.find((d) => d.dayNumber === computedDayNum) ??
+      sortedDays[Math.min(sortedDays.length - 1, Math.max(0, offsetDays))];
+
+    if (!matchedDay || computedDayNum < 1 || computedDayNum > totalDays) {
+      const rangeLabel =
+        minDate === maxDate
+          ? formatIsoDateDisplay(minDate)
+          : `${formatIsoDateDisplay(minDate)} – ${formatIsoDateDisplay(maxDate)}`;
+      return {
+        valid: false,
+        dayNumber: null,
+        isoDate: trimmed,
+        error: `Cannot schedule ${activityName || "this activity"} on ${formatIsoDateDisplay(trimmed)}: that date is outside your trip plan (${rangeLabel}).`,
+      };
+    }
+
+    return {
+      valid: true,
+      dayNumber: matchedDay.dayNumber,
+      isoDate: trimmed,
+      error: null,
+    };
+  }
+
+  return {
+    valid: true,
+    dayNumber: sortedDays[0]?.dayNumber ?? 1,
+    isoDate: trimmed,
+    error: null,
+  };
+}
+
+
 

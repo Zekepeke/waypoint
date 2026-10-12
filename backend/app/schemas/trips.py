@@ -105,6 +105,28 @@ class BudgetUpdate(_CamelModel):
     budget: float = Field(gt=0, le=1_000_000)
 
 
+class DatesUpdate(_CamelModel):
+    """Body of PUT /trips/{tripId}/dates: new start and end dates for the trip."""
+
+    start_date: date
+    end_date: date
+
+    @model_validator(mode="after")
+    def _validate_dates(self) -> "DatesUpdate":
+        check_dates(self.start_date, self.end_date)
+        return self
+
+
+def check_dates(start_date: date, end_date: date) -> None:
+    """Validate that a trip's date range is ordered and within the maximum trip length."""
+    if end_date < start_date:
+        raise ValueError("Return date cannot be earlier than departure date.")
+    days = (end_date - start_date).days + 1
+    max_days = get_recommender_config().limits.max_trip_days
+    if days > max_days:
+        raise ValueError(f"Trips are limited to at most {max_days} days.")
+
+
 def check_budget(budget: float, start_date: date, end_date: date) -> None:
     """A budget has to be one a trip can be planned around: not $10 for a week."""
     days = (end_date - start_date).days + 1
@@ -112,6 +134,7 @@ def check_budget(budget: float, start_date: date, end_date: date) -> None:
     if budget < floor:
         raise ValueError(f"A budget of ${budget:,.0f} is too low to plan {days} day{'s' if days != 1 else ''} "
                          f"around. Enter at least ${floor:,.0f}.")
+
 
 
 class TripCreate(_CamelModel):
@@ -172,8 +195,26 @@ class TripCreate(_CamelModel):
             self.is_public = True
 
         if self.trip_type == "destination":
-            if not self.primary_destination:
+            if not self.primary_destination or not self.primary_destination.strip():
                 raise ValueError("primaryDestination is required for a destination trip")
+            if (
+                self.starting_city
+                and self.primary_destination
+                and self.starting_city.strip().lower() == self.primary_destination.strip().lower()
+            ):
+                raise ValueError("Destination cannot be the same as the starting city")
+            if (
+                self.starting_city_place_id
+                and self.primary_destination_place_id
+                and not self.starting_city_place_id.startswith(("start_", "dest_"))
+                and self.starting_city_place_id == self.primary_destination_place_id
+            ):
+                raise ValueError("Destination cannot be the same as the starting city")
+            if (
+                (self.primary_destination_place_id and self.primary_destination_place_id.startswith("custom_"))
+                or (self.starting_city_place_id and self.starting_city_place_id.startswith("custom_"))
+            ):
+                raise ValueError("Please select a valid, verified destination from the location search")
             if not self.stops and self.primary_destination:
                 pid = self.primary_destination_place_id or "dest_place_id"
                 self.stops = [PlaceItem(place_id=pid, name=self.primary_destination)]

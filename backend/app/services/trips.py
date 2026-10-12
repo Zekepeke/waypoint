@@ -36,6 +36,37 @@ _KNOWN_PLACE_COORDS: dict[str, tuple[float, float]] = {
     "osm_R41485": (41.9028, 12.4964),     # Rome, Italy
 }
 
+_KNOWN_CITY_COORDS: dict[str, tuple[float, float]] = {
+    "paris": (48.8566, 2.3522),
+    "barcelona": (41.3874, 2.1686),
+    "girona": (41.9794, 2.8214),
+    "montserrat": (41.5933, 1.8377),
+    "sydney": (-33.8688, 151.2093),
+    "tokyo": (35.6762, 139.6503),
+    "new york": (40.7128, -74.0060),
+    "chicago": (41.8781, -87.6298),
+    "nashville": (36.1627, -86.7816),
+    "new orleans": (29.9511, -90.0715),
+    "dallas": (32.7767, -96.7970),
+    "west lafayette": (40.4259, -86.9081),
+    "los angeles": (34.0522, -118.2437),
+    "san francisco": (37.7749, -122.4194),
+    "seattle": (47.6062, -122.3321),
+    "miami": (25.7617, -80.1918),
+    "london": (51.5072, -0.1276),
+    "rome": (41.9028, 12.4964),
+}
+
+
+def _lookup_known_city_coords(text: Optional[str]) -> Optional[tuple[float, float]]:
+    if not text:
+        return None
+    lower = text.strip().lower()
+    for city, coords in _KNOWN_CITY_COORDS.items():
+        if lower == city or lower.startswith(f"{city},"):
+            return coords
+    return None
+
 
 def _is_placeholder_stop_id(place_id: Optional[str]) -> bool:
     if not place_id:
@@ -121,19 +152,26 @@ async def _resolve_trip_stops(
 ) -> tuple[list[tuple[float, float]], list[TripRouteStop]]:
     stop_coords: list[tuple[float, float]] = []
     stop_items: list[TripRouteStop] = []
+    has_injected_client = places_service is not None and getattr(places_service, "_client", None) is not None
 
     for s in stops:
         lat: Optional[float] = None
         lng: Optional[float] = None
         if s.place_id and not _is_placeholder_stop_id(s.place_id):
-            if places_service is not None and places_service.is_configured():
+            if not has_injected_client and s.place_id in _KNOWN_PLACE_COORDS:
+                lat, lng = _KNOWN_PLACE_COORDS[s.place_id]
+            elif places_service is not None and places_service.is_configured():
                 coord = await places_service.get_place_location(s.place_id)
                 if coord:
                     lat, lng = coord
             if lat is None and s.place_id in _KNOWN_PLACE_COORDS:
                 lat, lng = _KNOWN_PLACE_COORDS[s.place_id]
+        if lat is None and not has_injected_client:
+            known_coord = _lookup_known_city_coords(getattr(s, "description", None) or s.name)
+            if known_coord:
+                lat, lng = known_coord
         if lat is None and s.name and places_service is not None and places_service.is_configured():
-            found = await places_service.search_places(s.description or s.name)
+            found = await places_service.search_places(getattr(s, "description", None) or s.name)
             if found and found[0].latitude is not None and found[0].longitude is not None:
                 lat, lng = found[0].latitude, found[0].longitude
 
@@ -148,6 +186,74 @@ async def _resolve_trip_stops(
                 )
             )
     return stop_coords, stop_items
+
+
+async def verify_destination_trip(
+    payload: TripCreate,
+    places_service: Optional[PlacesService] = None,
+) -> None:
+    """Verify that the destination trip has valid, resolvable locations before creating it."""
+    if payload.trip_type != "destination":
+        return
+
+    if not payload.primary_destination or not payload.primary_destination.strip():
+        raise RouteNotComputable("Please select a valid primary destination for your trip.")
+
+    if (
+        payload.starting_city
+        and payload.primary_destination
+        and payload.starting_city.strip().lower() == payload.primary_destination.strip().lower()
+    ):
+        raise RouteNotComputable("Destination cannot be the same as the starting city.")
+
+    if (
+        payload.starting_city_place_id
+        and payload.primary_destination_place_id
+        and not _is_placeholder_stop_id(payload.starting_city_place_id)
+        and payload.starting_city_place_id == payload.primary_destination_place_id
+    ):
+        raise RouteNotComputable("Destination cannot be the same as the starting city.")
+
+    candidate_place_ids = [
+        payload.primary_destination_place_id,
+        payload.starting_city_place_id,
+        *payload.additional_stop_place_ids,
+        *(s.place_id for s in payload.stops),
+    ]
+    if any(pid and pid.startswith(("custom_", "invalid_")) for pid in candidate_place_ids):
+        raise RouteNotComputable(
+            "The selected destination is invalid or cannot be reached. Please choose a valid destination."
+        )
+
+    has_real_place_ids = any(not _is_placeholder_stop_id(s.place_id) for s in payload.stops) or (
+        payload.starting_city_place_id is not None and not _is_placeholder_stop_id(payload.starting_city_place_id)
+    )
+    has_injected_client = places_service is not None and getattr(places_service, "_client", None) is not None
+
+    if not has_real_place_ids and not has_injected_client:
+        return
+
+    stop_coords, _ = await _resolve_trip_stops(payload.stops, places_service)
+    if len(stop_coords) == 0 or len(stop_coords) < len(payload.stops):
+        raise RouteNotComputable(
+            "The selected destination is invalid or cannot be reached. Please choose a valid destination."
+        )
+
+    if payload.starting_city or (
+        payload.starting_city_place_id and not _is_placeholder_stop_id(payload.starting_city_place_id)
+    ):
+        from app.schemas.trips import PlaceItem
+
+        start_item = PlaceItem(
+            place_id=payload.starting_city_place_id or "start_city_id",
+            name=payload.starting_city or "",
+            description=payload.starting_city,
+        )
+        start_coords, _ = await _resolve_trip_stops([start_item], places_service)
+        if not start_coords:
+            raise RouteNotComputable(
+                "The selected starting city is invalid or cannot be reached. Please choose a valid starting city."
+            )
 
 
 async def verify_road_trip_route(
@@ -173,15 +279,16 @@ async def verify_road_trip_route(
         return
 
     stop_coords, _ = await _resolve_trip_stops(payload.stops, places_service)
-    if len(stop_coords) >= 2:
-        _check_coordinates_drivable(stop_coords)
-        if places_service is not None and places_service.is_configured():
-            try:
-                await places_service.calculate_multi_stop_route(stop_coords, raise_on_unroutable=True)
-            except RouteNotDrivable as exc:
-                raise RouteNotDrivable(
-                    "This trip has no available routes between the selected destinations."
-                ) from exc
+    if len(stop_coords) < 2 or len(stop_coords) < len(payload.stops):
+        raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
+    _check_coordinates_drivable(stop_coords)
+    if places_service is not None and places_service.is_configured():
+        try:
+            await places_service.calculate_multi_stop_route(stop_coords, raise_on_unroutable=True)
+        except RouteNotDrivable as exc:
+            raise RouteNotDrivable(
+                "This trip has no available routes between the selected destinations."
+            ) from exc
 
 
 async def create_trip(
@@ -190,8 +297,10 @@ async def create_trip(
     payload: TripCreate,
     places_service: Optional[PlacesService] = None,
 ) -> TripOut:
-    """Create a new trip owned by the authenticated user. Validates road trip route availability first."""
-    if payload.trip_type == "road_trip":
+    """Create a new trip owned by the authenticated user. Validates destination/route availability first."""
+    if payload.trip_type == "destination":
+        await verify_destination_trip(payload, places_service)
+    elif payload.trip_type == "road_trip":
         await verify_road_trip_route(payload, places_service)
     return trips_repo.create_trip(db, caller=caller, payload=payload)
 

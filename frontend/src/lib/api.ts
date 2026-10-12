@@ -533,6 +533,20 @@ export function updateTripBudget(tripId: string, budget: number, token?: string)
   );
 }
 
+/** Change a saved trip's start and end dates (YYYY-MM-DD). Owners and editors only. Regenerate afterwards. */
+export function updateTripDates(
+  tripId: string,
+  startDate: string,
+  endDate: string,
+  token?: string,
+): Promise<TripResponse> {
+  return request<TripResponse>(
+    `/trips/${encodeURIComponent(tripId)}/dates`,
+    { method: "PUT", body: JSON.stringify({ startDate, endDate }) },
+    token,
+  );
+}
+
 export interface TripCreatePayload {
   name: string;
   tripType: TripType;
