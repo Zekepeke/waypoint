@@ -864,3 +864,65 @@ def test_off_path_distance_out_of_range_is_rejected():
         assert "between 1 and 50 km for a road trip" in res.text
     finally:
         app.dependency_overrides.clear()
+
+
+def test_create_road_trip_no_available_route_is_422():
+    import httpx
+    from app.services.places import PlacesService
+
+    client = TestClient(app)
+    user = make_profile(uid="user-road-unroutable", username="traveler")
+    app.dependency_overrides[dependencies.require_profile] = lambda: user
+    mock_db = MagicMock()
+    app.dependency_overrides[get_db] = lambda: mock_db
+
+    async def mock_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.geoapify.com" and request.url.path == "/v2/place-details":
+            osm_id = request.url.params.get("osm_id")
+            if osm_id == "207359":
+                return httpx.Response(
+                    200,
+                    json={"features": [{"properties": {"name": "Los Angeles", "lat": 34.0522, "lon": -118.2437}}]},
+                )
+            return httpx.Response(
+                200,
+                json={"features": [{"properties": {"name": "Juneau", "lat": 58.3019, "lon": -134.4197}}]},
+            )
+        if request.url.host == "api.mapbox.com":
+            return httpx.Response(200, json={"code": "NoRoute", "routes": []})
+        return httpx.Response(400, json={"message": "No route found"})
+
+    service = PlacesService(
+        geoapify_key="fake-geo",
+        mapbox_token="fake-mapbox",
+        client=httpx.AsyncClient(transport=httpx.MockTransport(mock_handler)),
+    )
+    app.dependency_overrides[dependencies.get_places_service] = lambda: service
+
+    try:
+        res = client.post(
+            "/trips",
+            json={
+                "name": "Unroutable Road Trip",
+                "tripType": "road_trip",
+                "startDate": "2026-08-01",
+                "endDate": "2026-08-05",
+                "startingCity": "Los Angeles, CA",
+                "startingCityPlaceId": "osm_R207359",
+                "endingCity": "Juneau, AK",
+                "endingCityPlaceId": "osm_R999999",
+                "stops": [
+                    {"placeId": "osm_R207359", "name": "Los Angeles"},
+                    {"placeId": "osm_R999999", "name": "Juneau"},
+                ],
+                "preferences": {"budget": 2000, "detourKm": 15},
+            },
+        )
+        assert res.status_code == 422
+        body = res.json()
+        assert body["error"]["code"] == "ROUTE_NOT_DRIVABLE"
+        assert "no available routes" in body["error"]["message"].lower()
+        mock_db.batch.assert_not_called()
+    finally:
+        app.dependency_overrides.clear()
+

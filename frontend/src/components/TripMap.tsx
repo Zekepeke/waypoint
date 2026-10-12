@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import type { Feature, LineString } from "geojson";
+import type { Feature, FeatureCollection, LineString, Polygon } from "geojson";
 import mapboxgl, { type LineLayerSpecification, type LinePaint } from "mapbox-gl";
 import type { TripLocation } from "@/app/trip-planning/page";
 import {
@@ -13,12 +13,13 @@ import {
   setCachedRouteData,
 } from "@/lib/mapCache";
 import { computeDrivingRoute, searchPlaces } from "@/lib/api";
-import { getRoadTripClusters } from "@/lib/mapClustering";
+import { getRoadTripClusters, type ClusteredStop } from "@/lib/mapClustering";
 
 export type TripMapProps = {
   locations: TripLocation[];
   selectedLocation?: TripLocation | null;
   onSelectLocation?: (location: TripLocation) => void;
+  selectedDay?: number | null;
   tripId?: string;
   className?: string;
   routePoints?: { lat: number; lng: number }[] | null;
@@ -175,6 +176,95 @@ function createPinElement(style: PinStyle): HTMLDivElement {
   return el;
 }
 
+/** A circular count badge (no teardrop pin) used for overview clusters to show the number of stops inside. */
+function createCircleBadgeElement(opts: {
+  countText: string;
+  isSelected: boolean;
+  title: string;
+}): HTMLDivElement {
+  const size = opts.isSelected ? 44 : 38;
+  const fill = opts.isSelected ? "#d97706" : "#f59e0b";
+  const el = document.createElement("div");
+  el.title = opts.title;
+  el.style.width = `${size}px`;
+  el.style.height = `${size}px`;
+  el.style.cursor = "pointer";
+  el.style.zIndex = String(opts.isSelected ? 120 : 40);
+  el.innerHTML = `
+    <div style="width:100%;height:100%;border-radius:9999px;background:${fill};border:3.5px solid #ffffff;
+                box-shadow:0 2px 8px rgba(0,0,0,0.22);display:flex;align-items:center;justify-content:center;
+                color:#ffffff;font-weight:700;font-size:13px;line-height:1;font-family:inherit;user-select:none"></div>`;
+  const inner = el.firstElementChild as HTMLDivElement | null;
+  if (inner) inner.textContent = opts.countText;
+  return el;
+}
+
+/** Approximate a geographic circle around `center` of `radiusMeters` as a GeoJSON Polygon. */
+function createCirclePolygon(
+  center: LatLng,
+  radiusMeters: number,
+  properties: Record<string, unknown>,
+  steps = 48
+): Feature<Polygon> {
+  const coords: [number, number][] = [];
+  const latRad = (center.lat * Math.PI) / 180;
+  const dLat = radiusMeters / 111320;
+  const dLng = radiusMeters / (111320 * Math.max(0.01, Math.cos(latRad)));
+  for (let i = 0; i <= steps; i++) {
+    const angle = (i / steps) * 2 * Math.PI;
+    coords.push([center.lng + dLng * Math.cos(angle), center.lat + dLat * Math.sin(angle)]);
+  }
+  return {
+    type: "Feature",
+    properties,
+    geometry: {
+      type: "Polygon",
+      coordinates: [coords],
+    },
+  };
+}
+
+/** Add or update the destination density circle polygons on the Mapbox map. */
+function setDensityCircles(map: mapboxgl.Map, features: Feature<Polygon>[]): void {
+  const data: FeatureCollection<Polygon> = {
+    type: "FeatureCollection",
+    features,
+  };
+  const sourceId = "density-circles";
+  const fillLayerId = "density-circles-fill";
+  const strokeLayerId = "density-circles-stroke";
+
+  const existing = map.getSource(sourceId) as mapboxgl.GeoJSONSource | undefined;
+  if (existing) {
+    existing.setData(data);
+    return;
+  }
+  if (features.length === 0) return;
+
+  map.addSource(sourceId, { type: "geojson", data });
+  map.addLayer({
+    id: fillLayerId,
+    type: "fill",
+    source: sourceId,
+    paint: {
+      "fill-color": ["coalesce", ["get", "fillColor"], "#f59e0b"],
+      "fill-opacity": ["coalesce", ["get", "fillOpacity"], 0.2],
+    },
+    ...(ROUTE_SLOT ? { slot: ROUTE_SLOT } : {}),
+  });
+  map.addLayer({
+    id: strokeLayerId,
+    type: "line",
+    source: sourceId,
+    paint: {
+      "line-color": ["coalesce", ["get", "strokeColor"], "#d97706"],
+      "line-opacity": ["coalesce", ["get", "strokeOpacity"], 0.75],
+      "line-width": ["coalesce", ["get", "strokeWidth"], 2],
+    },
+    ...(ROUTE_SLOT ? { slot: ROUTE_SLOT } : {}),
+  });
+}
+
 /** Add a line (route, flight path) or replace its data if it's already on the map. */
 function setLine(
   map: mapboxgl.Map,
@@ -228,14 +318,16 @@ const FLIGHT_PAINT: LineLayerSpecification["paint"] = {
 };
 
 const DEFAULT_CENTER = { lat: 39.8283, lng: -98.5795 }; // Geographic center of USA
-// Road-trip pins combine into clusters below this zoom; markers only rebuild when it's crossed.
-const OVERVIEW_ZOOM_THRESHOLD = 12;
+// Road-trip pins combine into clusters only when zoomed far out (< 7.5); destination city clusters only below zoom 10.
+const OVERVIEW_ZOOM_THRESHOLD = 7.5;
+const DESTINATION_OVERVIEW_ZOOM_THRESHOLD = 10;
 const FIT_PADDING = { top: 60, bottom: 90, left: 60, right: 60 };
 
 export default function TripMap({
   locations,
   selectedLocation,
   onSelectLocation,
+  selectedDay,
   tripId = "default-trip",
   className = "w-full h-full",
   routePoints,
@@ -256,9 +348,12 @@ export default function TripMap({
   const flightEndpointsRef = useRef<{ start: LatLng; dest: LatLng } | null>(null);
   const [flightActive, setFlightActive] = useState<boolean>(false);
 
+  const overviewThreshold =
+    tripType === "destination" ? DESTINATION_OVERVIEW_ZOOM_THRESHOLD : OVERVIEW_ZOOM_THRESHOLD;
+
   const [isOverview, setIsOverview] = useState<boolean>(() => {
     const saved = getMapViewport(tripId);
-    return (saved?.zoom ?? 5) < OVERVIEW_ZOOM_THRESHOLD;
+    return (saved?.zoom ?? 5) < overviewThreshold;
   });
 
   // Calculate connected-component pin clusters dynamically scaled by road trip span
@@ -287,23 +382,26 @@ export default function TripMap({
   // arrivals (the route line, the flight path, a layout re-check) don't snap it back either.
   const locationsRef = useRef(locations);
   const selectedRef = useRef(selectedLocation);
+  const selectedDayRef = useRef(selectedDay);
   const userMovedRef = useRef(false);
   const fitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     locationsRef.current = locations;
     selectedRef.current = selectedLocation;
-  }, [locations, selectedLocation]);
+    selectedDayRef.current = selectedDay;
+  }, [locations, selectedLocation, selectedDay]);
 
-  // Changes only when the stops themselves change (not on every render), so it's safe to frame on.
+  // Changes only when the stops or day filter change (not on every render), so it's safe to frame on.
   const framingKey = React.useMemo(
     () =>
+      `${selectedDay ?? "all"}::` +
       locations
         .map((loc) => {
           const c = getNormalizedCoords(loc);
           return `${loc.id}@${c ? `${c.lat.toFixed(5)},${c.lng.toFixed(5)}` : "-"}`;
         })
         .join("|"),
-    [locations]
+    [locations, selectedDay]
   );
 
   /** Frames every pin, the route and the flight path. `onlyIfUntouched`: skip it if the traveler has moved
@@ -321,21 +419,29 @@ export default function TripMap({
         hasCoordinates = true;
       };
 
-      // 0. Include flight endpoints if destination trip
-      if (flightEndpointsRef.current) {
+      const isDayFiltered = selectedDayRef.current != null;
+      const activeDay = selectedDayRef.current;
+
+      // 0. Include flight endpoints if destination trip and not viewing a specific day
+      if (flightEndpointsRef.current && !isDayFiltered) {
         extend(flightEndpointsRef.current.start);
         extend(flightEndpointsRef.current.dest);
       }
 
-      // 1. Include all stop pin positions
-      locationsRef.current.forEach((loc) => {
+      // 1. Include stop pin positions: when a specific day is selected, move the map to frame
+      // all the pins of that day instead of all pins across the whole trip.
+      const dayLocations = isDayFiltered
+        ? locationsRef.current.filter((loc) => (loc.dayNumber ?? 1) === activeDay)
+        : [];
+      const stopsToFrame = isDayFiltered && dayLocations.length > 0 ? dayLocations : locationsRef.current;
+      stopsToFrame.forEach((loc) => {
         const coords = getNormalizedCoords(loc);
         if (coords) extend(coords);
       });
 
-      // 2. Include driving route polyline points (ensures highway arcs/curves are not clipped)
+      // 2. Include driving route polyline points when viewing full trip (ensures highway arcs/curves are not clipped)
       const pointsToInclude = options.extraRoutePoints ?? currentRoutePointsRef.current;
-      if (pointsToInclude && pointsToInclude.length > 0) {
+      if (pointsToInclude && pointsToInclude.length > 0 && !isDayFiltered) {
         const step = Math.max(1, Math.floor(pointsToInclude.length / 40));
         for (let i = 0; i < pointsToInclude.length; i += step) {
           extend(pointsToInclude[i]);
@@ -346,7 +452,7 @@ export default function TripMap({
       if (!hasCoordinates) return;
 
       // Generous padding so pins & routes clear header, floating route badges, and breadcrumb bar
-      map.fitBounds(bounds, { padding: FIT_PADDING, maxZoom: 15, duration: 0 });
+      map.fitBounds(bounds, { padding: FIT_PADDING, maxZoom: 15, duration: isDayFiltered ? 450 : 0 });
 
       // Re-check once layout has settled (the panel can still be sizing itself), unless the traveler
       // has started moving the map by then.
@@ -362,7 +468,7 @@ export default function TripMap({
     []
   );
 
-  // 1. Initialize the Mapbox map (flat 2D: no tilt or rotation)
+  // 1. Initialize the Mapbox map (flat 2D: no tilt or rotation, no fullscreen button in top-right)
   useEffect(() => {
     if (!hasMapData || !containerRef.current || mapRef.current) return;
 
@@ -399,10 +505,7 @@ export default function TripMap({
       return;
     }
     map.touchZoomRotate.disableRotation();
-    // The map's own controls keep to the right edge (fullscreen, then zoom; the scale above the attribution), and
-    // the bottom strip holds only the logo and attribution: the planning page lays its overlays (suggested stops,
-    // the route strip) around them, so nothing covers a control.
-    map.addControl(new mapboxgl.FullscreenControl(), "top-right");
+    // Omit FullscreenControl in top-right so it doesn't overlap with the Suggested Swaps overlay
     map.addControl(new mapboxgl.NavigationControl({ showCompass: false }), "top-right");
     map.addControl(new mapboxgl.ScaleControl({ unit: "imperial" }), "bottom-right");
     mapRef.current = map;
@@ -412,9 +515,14 @@ export default function TripMap({
       setMapInstance(map);
       setLoading(false);
     });
-    map.on("zoomend", () => {
-      setIsOverview(map.getZoom() < OVERVIEW_ZOOM_THRESHOLD);
-    });
+    const updateOverviewState = () => {
+      const thresh =
+        tripType === "destination" ? DESTINATION_OVERVIEW_ZOOM_THRESHOLD : OVERVIEW_ZOOM_THRESHOLD;
+      const nextOverview = map.getZoom() < thresh;
+      setIsOverview((prev) => (prev === nextOverview ? prev : nextOverview));
+    };
+    map.on("zoom", updateOverviewState);
+    map.on("zoomend", updateOverviewState);
     // Scroll, pinch, drag, double-click or the +/- buttons: from now on the traveler decides the view.
     map.on("movestart", (event) => {
       if ("originalEvent" in event && event.originalEvent) userMovedRef.current = true;
@@ -426,8 +534,21 @@ export default function TripMap({
       setLoading(false);
     });
 
+    const resizeObserver =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => {
+            if (isMounted && mapRef.current) {
+              mapRef.current.resize();
+            }
+          })
+        : null;
+    if (resizeObserver && containerRef.current) {
+      resizeObserver.observe(containerRef.current);
+    }
+
     return () => {
       isMounted = false;
+      resizeObserver?.disconnect();
       if (fitTimerRef.current) clearTimeout(fitTimerRef.current);
       const c = map.getCenter();
       saveMapViewport(tripId, { lat: c.lat, lng: c.lng }, map.getZoom());
@@ -439,10 +560,9 @@ export default function TripMap({
       mapRef.current = null;
       setMapInstance(null);
     };
-  }, [tripId, hasMapData]);
+  }, [tripId, hasMapData, tripType]);
 
-  // 2. Render Custom Numbered Markers, Combined Road Trip Clusters & Sync Selection
-  // When in large overview mode on road trips, nearby pins within scaled radius combine to a single pin
+  // 2. Render Custom Numbered Markers, Density Circles & Combined Clusters
   useEffect(() => {
     const map = mapInstance;
     if (!map) return;
@@ -451,130 +571,168 @@ export default function TripMap({
     markersRef.current.forEach((marker) => marker.remove());
     markersRef.current = [];
 
+    const isDestination = tripType === "destination";
+    const isDayFiltered = selectedDay != null;
+    const circleFeatures: Feature<Polygon>[] = [];
+
+    const renderIndividualStops = (stops: ClusteredStop[]) => {
+      stops.forEach((stopItem) => {
+        const pos = stopItem.coords;
+        const loc = stopItem.loc;
+        const originalIndex = stopItem.originalIndex;
+
+        const hasSelection = Boolean(selectedLocation);
+        const isSelected = selectedLocation?.id === loc.id;
+        const isOnSelectedDay = isDayFiltered && (loc.dayNumber ?? 1) === selectedDay;
+
+        let pinFillColor = "#f59e0b";
+        let pinFillOpacity = 1;
+        let pinStrokeColor = "#ffffff";
+        let pinStrokeWeight = 2;
+        let pinScale = 1.3;
+        let pinZIndex = 10;
+        let labelColor = "#ffffff";
+        let fontSize = "11px";
+
+        if (hasSelection) {
+          if (isSelected) {
+            pinFillColor = "#d97706";
+            pinStrokeWeight = 2.5;
+            pinScale = 1.6;
+            pinZIndex = 100;
+            fontSize = "13px";
+          } else {
+            pinFillColor = "#94a3b8";
+            pinFillOpacity = 0.75;
+            pinStrokeColor = "#e2e8f0";
+            pinStrokeWeight = 1.5;
+            pinScale = 1.15;
+            pinZIndex = 1;
+            labelColor = "#f8fafc";
+          }
+        } else if (isDayFiltered) {
+          if (isOnSelectedDay) {
+            pinFillColor = "#d97706";
+            pinFillOpacity = 1;
+            pinStrokeColor = "#ffffff";
+            pinStrokeWeight = 2.5;
+            pinScale = 1.5;
+            pinZIndex = 50;
+            labelColor = "#ffffff";
+            fontSize = "12px";
+          } else {
+            pinFillColor = "#94a3b8";
+            pinFillOpacity = 0.75;
+            pinStrokeColor = "#e2e8f0";
+            pinStrokeWeight = 1.5;
+            pinScale = 1.1;
+            pinZIndex = 1;
+            labelColor = "#f8fafc";
+          }
+        }
+
+        const el = createPinElement({
+          fill: pinFillColor,
+          fillOpacity: pinFillOpacity,
+          stroke: pinStrokeColor,
+          strokeWidth: pinStrokeWeight,
+          scale: pinScale,
+          zIndex: pinZIndex,
+          label: String(originalIndex + 1),
+          labelColor,
+          fontSize,
+          title: loc.name,
+        });
+        el.addEventListener("click", (event) => {
+          event.stopPropagation();
+          onSelectLocation?.(loc);
+        });
+
+        const marker = new mapboxgl.Marker({ element: el, anchor: "bottom" })
+          .setLngLat([pos.lng, pos.lat])
+          .addTo(map);
+        markersRef.current.push(marker);
+      });
+    };
+
     clusters.forEach((cluster) => {
-      // Road trip cluster in overview: combine into a single pin
-      if (isRoadTrip && cluster.isCluster && isOverview) {
+      // When a specific day or specific activity is selected, remove location circles and show individual pins directly
+      if (isDayFiltered || Boolean(selectedLocation)) {
+        renderIndividualStops(cluster.stops);
+        return;
+      }
+
+      // 1. Destination trip cluster in overview: show a circular count badge when zoomed out,
+      // or individual pins without location circles when zoomed in
+      if (isDestination && cluster.isCluster) {
+        if (isOverview) {
+          circleFeatures.push(
+            createCirclePolygon(cluster.centroid, cluster.radiusMeters || 600, {
+              fillColor: "#f59e0b",
+              fillOpacity: 0.2,
+              strokeColor: "#d97706",
+              strokeOpacity: 0.75,
+              strokeWidth: 2,
+            })
+          );
+
+          const el = createCircleBadgeElement({
+            countText: String(cluster.stops.length),
+            isSelected: false,
+            title: `${cluster.stops.length} locations in this area: ${cluster.stops
+              .map((s) => s.loc.name)
+              .join(" · ")} (Click or zoom in to view individual stops)`,
+          });
+          el.addEventListener("click", (event) => {
+            event.stopPropagation();
+            const clusterBounds = new mapboxgl.LngLatBounds();
+            cluster.stops.forEach((s) => clusterBounds.extend([s.coords.lng, s.coords.lat]));
+            map.fitBounds(clusterBounds, { padding: 60, maxZoom: 15 });
+            onSelectLocation?.(cluster.stops[0].loc);
+          });
+
+          const marker = new mapboxgl.Marker({ element: el, anchor: "center" })
+            .setLngLat([cluster.centroid.lng, cluster.centroid.lat])
+            .addTo(map);
+          markersRef.current.push(marker);
+        } else {
+          renderIndividualStops(cluster.stops);
+        }
+      } else if (isRoadTrip && cluster.isCluster && isOverview) {
+        // 2. Road trip cluster in overview: circular count badge showing number of pins
         const isAnyInClusterSelected = selectedLocation
           ? cluster.stops.some((s) => s.loc.id === selectedLocation.id)
           : false;
 
-        let clusterFillColor = "#f59e0b";
-        let clusterFillOpacity = 1;
-        let clusterStrokeWeight = 3;
-        let clusterScale = 1.6;
-        let clusterZIndex = 30;
-
-        if (selectedLocation) {
-          if (isAnyInClusterSelected) {
-            clusterFillColor = "#d97706";
-            clusterStrokeWeight = 3.5;
-            clusterScale = 1.8;
-            clusterZIndex = 110;
-          } else {
-            clusterFillColor = "#94a3b8";
-            clusterFillOpacity = 0.75;
-            clusterScale = 1.3;
-            clusterZIndex = 1;
-          }
-        }
-
-        const firstNum = cluster.stops[0].originalIndex + 1;
-        const lastNum = cluster.stops[cluster.stops.length - 1].originalIndex + 1;
-        const isConsecutive = lastNum - firstNum + 1 === cluster.stops.length;
-        const labelText =
-          isConsecutive && cluster.stops.length <= 4
-            ? `${firstNum}–${lastNum}`
-            : `${cluster.stops.length}`;
-
-        const el = createPinElement({
-          fill: clusterFillColor,
-          fillOpacity: clusterFillOpacity,
-          stroke: "#ffffff",
-          strokeWidth: clusterStrokeWeight,
-          scale: clusterScale,
-          zIndex: clusterZIndex,
-          label: labelText,
-          labelColor: "#ffffff",
-          fontSize: labelText.length > 2 ? "10px" : "12px",
-          title: `${cluster.stops.length} combined stops: ${cluster.stops
+        const el = createCircleBadgeElement({
+          countText: String(cluster.stops.length),
+          isSelected: isAnyInClusterSelected,
+          title: `${cluster.stops.length} locations in this area: ${cluster.stops
             .map((s) => s.loc.name)
-            .join(" · ")} (Click to zoom into destination)`,
+            .join(" · ")} (Click or zoom in to view individual stops)`,
         });
         el.addEventListener("click", (event) => {
           event.stopPropagation();
-          // Zoom smoothly into destination to reveal the individual stops
           const clusterBounds = new mapboxgl.LngLatBounds();
           cluster.stops.forEach((s) => clusterBounds.extend([s.coords.lng, s.coords.lat]));
           map.fitBounds(clusterBounds, { padding: 60, maxZoom: 15 });
           onSelectLocation?.(cluster.stops[0].loc);
         });
 
-        const marker = new mapboxgl.Marker({ element: el, anchor: "bottom" })
+        const marker = new mapboxgl.Marker({ element: el, anchor: "center" })
           .setLngLat([cluster.centroid.lng, cluster.centroid.lat])
           .addTo(map);
         markersRef.current.push(marker);
       } else {
-        // Individual pins (single stop or unclustered when zoomed into destination)
-        cluster.stops.forEach((stopItem) => {
-          const pos = stopItem.coords;
-          const loc = stopItem.loc;
-          const originalIndex = stopItem.originalIndex;
-
-          const hasSelection = Boolean(selectedLocation);
-          const isSelected = selectedLocation?.id === loc.id;
-
-          let pinFillColor = "#f59e0b";
-          let pinFillOpacity = 1;
-          let pinStrokeColor = "#ffffff";
-          let pinStrokeWeight = 2;
-          let pinScale = 1.3;
-          let pinZIndex = 10;
-          let labelColor = "#ffffff";
-
-          if (hasSelection) {
-            if (isSelected) {
-              pinFillColor = "#d97706";
-              pinStrokeWeight = 2.5;
-              pinScale = 1.6;
-              pinZIndex = 100;
-            } else {
-              pinFillColor = "#94a3b8";
-              pinFillOpacity = 0.75;
-              pinStrokeColor = "#e2e8f0";
-              pinStrokeWeight = 1.5;
-              pinScale = 1.15;
-              pinZIndex = 1;
-              labelColor = "#f8fafc";
-            }
-          }
-
-          const el = createPinElement({
-            fill: pinFillColor,
-            fillOpacity: pinFillOpacity,
-            stroke: pinStrokeColor,
-            strokeWidth: pinStrokeWeight,
-            scale: pinScale,
-            zIndex: pinZIndex,
-            label: String(originalIndex + 1),
-            labelColor,
-            fontSize: isSelected ? "13px" : "11px",
-            title: loc.name,
-          });
-          el.addEventListener("click", (event) => {
-            event.stopPropagation();
-            onSelectLocation?.(loc);
-          });
-
-          const marker = new mapboxgl.Marker({ element: el, anchor: "bottom" })
-            .setLngLat([pos.lng, pos.lat])
-            .addTo(map);
-          markersRef.current.push(marker);
-        });
+        // 3. Individual pins (single stop or unclustered when zoomed in)
+        renderIndividualStops(cluster.stops);
       }
     });
-  }, [mapInstance, clusters, isRoadTrip, isOverview, selectedLocation, onSelectLocation]);
 
-  // 2b. Frame the whole trip when the map is ready and whenever the stops change (a new or regenerated plan).
+    setDensityCircles(map, circleFeatures);
+  }, [mapInstance, clusters, isRoadTrip, isOverview, selectedLocation, onSelectLocation, tripType, selectedDay]);
+
+  // 2b. Frame the trip when the map is ready and whenever the stops or selected day change.
   // Deliberately not on zoom or selection changes: re-framing then is what undid the traveler's zooming.
   useEffect(() => {
     if (!mapInstance) return;
@@ -582,7 +740,7 @@ export default function TripMap({
     fitMapToRouteAndPins();
   }, [mapInstance, framingKey, fitMapToRouteAndPins]);
 
-  // 3. Pan to selected location when clicked, or re-frame the trip when going back to all stops
+  // 3. Pan and zoom in to selected location when clicked, or re-frame the trip when going back to all stops
   const prevSelectedIdRef = useRef<string | null>(selectedLocation?.id ?? null);
   useEffect(() => {
     const map = mapInstance;
@@ -593,7 +751,7 @@ export default function TripMap({
     if (selectedLocation) {
       const coords = getNormalizedCoords(selectedLocation);
       if (coords) {
-        map.easeTo({ center: [coords.lng, coords.lat], zoom: Math.max(map.getZoom(), 13) });
+        map.easeTo({ center: [coords.lng, coords.lat], zoom: Math.max(map.getZoom(), 15) });
       }
     } else if (prevId) {
       fitMapToRouteAndPins(); // "Back to all stops": show the whole trip again
@@ -637,7 +795,7 @@ export default function TripMap({
     };
 
     // Step A: Explicit route points provided via props (e.g. from backend two-tier response)
-    if (routePoints && routePoints.length > 0) {
+    if (routePoints && routePoints.length > 0 && selectedDay == null) {
       renderPolyline(routePoints, false);
       queueMicrotask(() => {
         setIsFromCache(true);
@@ -697,7 +855,7 @@ export default function TripMap({
     return () => {
       isCancelled = true;
     };
-  }, [mapInstance, locations, fitMapToRouteAndPins, routePoints, routeDistance, routeDuration, tripType]);
+  }, [mapInstance, locations, fitMapToRouteAndPins, routePoints, routeDistance, routeDuration, tripType, selectedDay]);
 
   // 5. Draw Mock Flight Path for Destination Trips (departure location -> primary destination)
   useEffect(() => {
@@ -710,7 +868,7 @@ export default function TripMap({
     flightMarkersRef.current = [];
     flightEndpointsRef.current = null;
 
-    if (tripType !== "destination" || (!startCityName && !startCoords)) {
+    if (tripType !== "destination" || selectedDay != null || (!startCityName && !startCoords)) {
       queueMicrotask(() => setFlightActive(false));
       return;
     }
@@ -810,6 +968,7 @@ export default function TripMap({
     destinationCoords,
     locations,
     fitMapToRouteAndPins,
+    selectedDay,
   ]);
 
   if (!hasMapData) {
@@ -916,7 +1075,7 @@ export default function TripMap({
               {routeInfo.duration && <span className="text-muted">{routeInfo.duration} drive</span>}
             </div>
           )}
-          {isRoadTrip && combinedClustersCount > 0 && isOverview && (
+          {isRoadTrip && combinedClustersCount > 0 && isOverview && selectedDay == null && (
             <div className="bg-panel/90 backdrop-blur border border-border px-2.5 py-1 rounded-full shadow-sm text-[10px] font-medium text-muted flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-amber" />
               <span>

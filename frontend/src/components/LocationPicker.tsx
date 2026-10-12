@@ -28,7 +28,7 @@ export function LocationPicker({
   required = false,
   value,
   onChange,
-  placeholder = "Search for a city or destination (press Enter)...",
+  placeholder = "Search for a city or destination...",
   error,
   disabled = false,
   helperText,
@@ -358,10 +358,6 @@ export function LocationPicker({
         </p>
       ) : helperText && !value ? (
         <p className="text-xs text-stone-400 mt-1">{helperText}</p>
-      ) : !value ? (
-        <p className="text-[11px] text-stone-400 mt-1">
-          Type a location and press <kbd className="px-1 py-0.5 bg-stone-100 border border-stone-200 rounded font-mono text-[10px] text-stone-600">Enter ↵</kbd> to search verified locations.
-        </p>
       ) : null}
     </div>
   );
@@ -406,7 +402,6 @@ export function LocationMultiPicker({
               setSelectedCandidate(place);
             }}
             disabled={disabled}
-            helperText="Press Enter to search"
           />
         </div>
         <div className="pt-7">

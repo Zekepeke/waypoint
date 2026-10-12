@@ -116,11 +116,11 @@ async def test_lookup_hourly_forecast_success():
 
 
 @pytest.mark.anyio
-async def test_enrich_days_within_10_days_and_matching():
+async def test_enrich_days_real_forecast_and_historical_averages():
     today = date(2026, 6, 10)
-    day_in_window = today + timedelta(days=2)  # 2026-06-12 (within 10 days)
-    day_past_window = today + timedelta(days=15)  # 2026-06-25 (> 10 days)
-    day_historical = today - timedelta(days=2)  # 2026-06-08 (in past)
+    day_in_window = today + timedelta(days=2)  # 2026-06-12 (within 14 days -> real forecast)
+    day_past_window = today + timedelta(days=15)  # 2026-06-25 (> 14 days -> historical averages)
+    day_historical = today - timedelta(days=2)  # 2026-06-08 (in past -> None)
 
     daily_mock = {
         "daily": {
@@ -136,10 +136,10 @@ async def test_enrich_days_within_10_days_and_matching():
 
     hourly_mock = {
         "hourly": {
-            "time": ["2026-06-12T09:00", "2026-06-12T14:00"],
-            "temperature_2m": [68.0, 78.0],
-            "precipitation_probability": [0, 5],
-            "weather_code": [0, 0],
+            "time": ["2026-06-12T09:00", "2026-06-12T10:00", "2026-06-12T14:00"],
+            "temperature_2m": [68.0, 71.0, 78.0],
+            "precipitation_probability": [0, 2, 5],
+            "weather_code": [0, 0, 0],
         }
     }
 
@@ -188,6 +188,7 @@ async def test_enrich_days_within_10_days_and_matching():
                         category="sightseeing",
                         start_time="10:00",
                         end_time="12:00",
+                        location=LatLngOut(lat=41.88, lng=-87.62),
                     )
                 ],
             ),
@@ -214,29 +215,40 @@ async def test_enrich_days_within_10_days_and_matching():
             days=days, stops=stops, is_road_trip=False, today=today
         )
 
-        # 1. Day within 10 days
+        # 1. Day within 14 days: real forecast
         d0 = enriched[0]
         assert d0.weather is not None
+        assert d0.weather.is_historical_average is False
         assert d0.weather.max_temperature == 79.0
         assert d0.weather.min_temperature == 60.0
         assert d0.weather.precipitation_likelihood == 5.0
         assert d0.weather.sunrise == "2026-06-12T05:18"
         assert d0.weather.sunset == "2026-06-12T20:30"
         assert d0.weather.condition == "Clear"
+        assert len(d0.weather.hourly_forecast) == 3
 
-        # Check matched activities
+        # Check matched activities and their hourly window forecasts
         assert d0.activities[0].weather is not None
         assert d0.activities[0].weather.temperature == 68.0  # hour 9
         assert d0.activities[0].weather.condition == "Clear"
+        assert d0.activities[0].weather.is_historical_average is False
+        assert len(d0.activities[0].weather.hourly_forecast) >= 2
 
         assert d0.activities[1].weather is not None
         assert d0.activities[1].weather.temperature == 78.0  # hour 14
         assert d0.activities[1].weather.precipitation_likelihood == 5.0
 
-        # 2. Day past 10 days: must be None
+        # 2. Day past 14 days (2-week mark): switches to estimated historical averages
         d1 = enriched[1]
-        assert d1.weather is None
-        assert d1.activities[0].weather is None
+        assert d1.weather is not None
+        assert d1.weather.is_historical_average is True
+        assert d1.weather.max_temperature is not None
+        assert d1.weather.min_temperature is not None
+        assert len(d1.weather.hourly_forecast) == 24
+        assert d1.activities[0].weather is not None
+        assert d1.activities[0].weather.is_historical_average is True
+        assert d1.activities[0].weather.temperature is not None
+        assert len(d1.activities[0].weather.hourly_forecast) >= 2
 
         # 3. Day in the past: must be None
         d2 = enriched[2]

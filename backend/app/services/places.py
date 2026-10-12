@@ -164,10 +164,20 @@ class PlacesService:
             rating=None,
         ) for place, route, image in zip(candidates, routes, photos)]
 
-    async def _route(self, stops: list[tuple[float, float]]) -> Optional[Route]:
+    async def _route(
+        self,
+        stops: list[tuple[float, float]],
+        *,
+        raise_on_unroutable: bool = False,
+    ) -> Optional[Route]:
         try:
             return await self._open_data().compute_route([LatLng(lat, lng) for lat, lng in stops])
-        except (PlacesUnavailable, RouteNotDrivable) as exc:
+        except RouteNotDrivable:
+            if raise_on_unroutable:
+                raise
+            logger.warning("Route not drivable between stops: %r", stops)
+            return None
+        except PlacesUnavailable as exc:
             logger.warning("Route unavailable: %r", exc)
             return None
 
@@ -198,11 +208,13 @@ class PlacesService:
     async def calculate_multi_stop_route(
         self,
         stops: list[tuple[float, float]],
+        *,
+        raise_on_unroutable: bool = False,
     ) -> Optional[RouteResult]:
         """Driving route, distance, duration, and polyline across multiple stops."""
         if not self.is_configured() or len(stops) < 2:
             return None
-        route = await self._route(stops)
+        route = await self._route(stops, raise_on_unroutable=raise_on_unroutable)
         if route is None:
             return None
         meters = round(sum(leg.distance_km for leg in route.legs) * 1000)

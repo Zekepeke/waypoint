@@ -604,12 +604,21 @@ export interface TripResponse {
   shareLink: string | null;
   packingList: string[];
 }
+export interface PlanHourlyForecastPoint {
+  time: string;
+  temperature?: number | null;
+  precipitationLikelihood?: number | null;
+  condition?: string | null;
+}
+
 export interface PlanActivityWeather {
   temperature?: number | null;
   precipitationLikelihood?: number | null;
   condition?: string | null;
   time?: string | null;
   temperatureUnit?: string;
+  isHistoricalAverage?: boolean;
+  hourlyForecast?: PlanHourlyForecastPoint[];
 }
 
 export interface PlanDayWeather {
@@ -620,6 +629,8 @@ export interface PlanDayWeather {
   sunset?: string | null;
   condition?: string | null;
   temperatureUnit?: string;
+  isHistoricalAverage?: boolean;
+  hourlyForecast?: PlanHourlyForecastPoint[];
 }
 
 export interface PlanWaypointWeather {

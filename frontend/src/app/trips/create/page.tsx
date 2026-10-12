@@ -7,7 +7,8 @@ import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "
 import {
   ApiError,
   createTrip,
-  generateTripPlan,
+  deleteTrip,
+  getTripRoute,
   toStoredMustVisit,
   validateMustVisitPlaces,
   type MustVisitPlace,
@@ -167,25 +168,6 @@ const POPULAR_DESTINATIONS: Record<string, VerifiedPlace> = {
   },
 };
 
-const DEFAULT_DEPARTURE_LOCATION: VerifiedPlace = {
-  placeId: "osm_R175905",
-  name: "New York",
-  description: "New York, NY, USA",
-};
-
-const DEFAULT_ROAD_TRIP_STOPS = {
-  start: {
-    placeId: "osm_R111968",
-    name: "San Francisco",
-    description: "San Francisco, CA, USA",
-  },
-  end: {
-    placeId: "osm_R207359",
-    name: "Los Angeles",
-    description: "Los Angeles, CA, USA",
-  },
-};
-
 /** Least a budget can be per day of the trip (backend: budget.min_per_day_usd), so it's one a trip can be planned around. */
 const MIN_BUDGET_PER_DAY_USD = 25;
 
@@ -194,6 +176,15 @@ function tripDayCount(start: string, end: string): number | null {
   if (!start || !end) return null;
   const days = Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000) + 1;
   return Number.isFinite(days) && days >= 1 ? days : null;
+}
+
+/** Today's date in local YYYY-MM-DD format, used as the minimum selectable date on trip calendars. */
+function getTodayDateString(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
 }
 
 function computeDefaultDates(
@@ -286,35 +277,29 @@ function CreateTripForm() {
     computeDefaultTripName(paramName, paramDestination, paramRegion, isRoad)
   );
 
-  // Destination Trip fields (verified OpenStreetMap locations)
+  // Destination Trip fields (verified OpenStreetMap locations) - default to null (empty) unless an explicit query is provided
   const [primaryDestination, setPrimaryDestination] = useState<VerifiedPlace | null>(() => {
     if (isRoad) return null;
-    const key = (paramDestination || paramRegion || "").toLowerCase().replace(/[^a-z0-9]/g, "-");
+    const destQuery = (paramDestination || paramRegion || "").trim();
+    if (!destQuery || destQuery.toLowerCase() === "all" || destQuery.toLowerCase() === "everywhere") {
+      return null;
+    }
+    const key = destQuery.toLowerCase().replace(/[^a-z0-9]/g, "-");
     for (const [k, place] of Object.entries(POPULAR_DESTINATIONS)) {
       if (key.includes(k) || k.includes(key)) return place;
     }
-    if (paramDestination && paramDestination !== "all" && paramDestination !== "Everywhere") {
-      return {
-        placeId: searchParams.get("placeId") || `custom_${paramDestination}`,
-        name: paramDestination,
-        description: paramDestination,
-      };
-    }
-    return null;
+    return {
+      placeId: searchParams.get("placeId") || `custom_${destQuery}`,
+      name: destQuery,
+      description: destQuery,
+    };
   });
   const [additionalStops, setAdditionalStops] = useState<VerifiedPlace[]>([]);
   const [preferredAirline, setPreferredAirline] = useState<string>("");
 
-  // Road Trip fields (verified OpenStreetMap locations)
-  const [startingCity, setStartingCity] = useState<VerifiedPlace | null>(() => {
-    if (isRoad) return DEFAULT_ROAD_TRIP_STOPS.start;
-    if (paramDestination || paramRegion) return DEFAULT_DEPARTURE_LOCATION;
-    return null;
-  });
-  const [endingCity, setEndingCity] = useState<VerifiedPlace | null>(() => {
-    if (isRoad) return DEFAULT_ROAD_TRIP_STOPS.end;
-    return null;
-  });
+  // Road Trip fields (verified OpenStreetMap locations) - default to null (empty)
+  const [startingCity, setStartingCity] = useState<VerifiedPlace | null>(null);
+  const [endingCity, setEndingCity] = useState<VerifiedPlace | null>(null);
   const [stopsAlongWay, setStopsAlongWay] = useState<VerifiedPlace[]>([]);
   // How far off the trip the traveler will go, km (preferences.detourKm): off the route on a road trip, outside
   // the destination on a destination trip. Each trip type has its own range and default (OFF_PATH_LIMITS).
@@ -329,11 +314,6 @@ function CreateTripForm() {
   const [tripStyle, setTripStyle] = useState<string>(() => computeDefaultStyle(paramStyle));
   const [budget, setBudget] = useState<string>(paramBudget || "");
   const [pacing, setPacing] = useState<Pacing>("moderate");
-
-  // Sharing & Visibility
-  const [isPublic, setIsPublic] = useState<boolean>(false);
-  const [isSharedOnHomepage, setIsSharedOnHomepage] = useState<boolean>(false);
-  const [sharedUserIdsText, setSharedUserIdsText] = useState<string>("");
 
   // Step 2: Accommodation
   const [selectedAccommodations, setSelectedAccommodations] = useState<string[]>([]);
@@ -432,6 +412,8 @@ function CreateTripForm() {
 
     if (!tripName.trim()) {
       errors.name = "Trip name is required.";
+    } else if (tripName.trim().length > 100) {
+      errors.name = "Trip name must be 100 characters or fewer.";
     }
 
     if (tripType === "destination") {
@@ -447,23 +429,24 @@ function CreateTripForm() {
       }
       if (!isRoundTrip && !endingCity?.placeId) {
         errors.endingCity = "Please choose a verified ending city (or turn on Round Trip).";
-      }
-
-      const finalEnd = isRoundTrip ? startingCity : endingCity;
-      if (startingCity && finalEnd && startingCity.placeId !== finalEnd.placeId) {
-        const sDesc = (startingCity.description || startingCity.name || "").toLowerCase();
-        const eDesc = (finalEnd.description || finalEnd.name || "").toLowerCase();
-
-        const isNorthAmerica = (text: string) =>
-          text.includes("usa") || text.includes("united states") || text.includes("canada") || text.includes("mexico");
-        const isEuropeOrOverseas = (text: string) =>
-          text.includes("uk") || text.includes("england") || text.includes("united kingdom") ||
-          text.includes("spain") || text.includes("france") || text.includes("germany") || text.includes("italy") ||
-          text.includes("japan") || text.includes("australia") || text.includes("europe") || text.includes("asia");
-
-        if ((isNorthAmerica(sDesc) && isEuropeOrOverseas(eDesc)) || (isEuropeOrOverseas(sDesc) && isNorthAmerica(eDesc))) {
-          errors.endingCity = `No drivable route found between ${startingCity.name} and ${finalEnd.name}. Driving between these locations is not possible.`;
-        }
+      } else if (
+        !isRoundTrip &&
+        startingCity?.placeId &&
+        endingCity?.placeId &&
+        startingCity.placeId === endingCity.placeId &&
+        stopsAlongWay.length === 0
+      ) {
+        errors.endingCity =
+          "Ending city must be different from starting city unless Round Trip is enabled with stops along the way.";
+      } else if (
+        isRoundTrip &&
+        stopsAlongWay.length === 0 &&
+        (!endingCity?.placeId || endingCity.placeId === startingCity?.placeId)
+      ) {
+        errors.endingCity =
+          "Please add at least one stop along the way for a round trip starting and ending in the same city.";
+      } else if (stopsAlongWay.length + 2 > 10) {
+        errors.endingCity = "Road trips are limited to at most 10 total stops.";
       }
     }
 
@@ -478,23 +461,50 @@ function CreateTripForm() {
       }
     }
 
+    if (tripType === "road_trip" && dailyDrivingDistance.trim()) {
+      const driveVal = parseFloat(dailyDrivingDistance);
+      if (isNaN(driveVal) || driveVal < 50 || driveVal > 1500) {
+        errors.general = "Daily driving distance must be between 50 and 1,500 miles.";
+      }
+    }
+
+    const todayDate = getTodayDateString();
+    const isValidDateStr = (d: string) =>
+      /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(Date.parse(`${d}T00:00:00Z`));
+
     if (!departureDate) {
       errors.departureDate = "Departure date is required.";
+    } else if (!isValidDateStr(departureDate)) {
+      errors.departureDate = "Please enter a valid departure date.";
+    } else if (departureDate < todayDate) {
+      errors.departureDate = "Departure date cannot be in the past.";
     }
+
     if (!returnDate) {
       errors.returnDate = "Return date is required.";
-    } else if (departureDate && returnDate < departureDate) {
+    } else if (!isValidDateStr(returnDate)) {
+      errors.returnDate = "Please enter a valid return date.";
+    } else if (departureDate && isValidDateStr(departureDate) && returnDate < departureDate) {
       errors.returnDate = "Return date cannot be earlier than departure date.";
+    } else if (returnDate < todayDate) {
+      errors.returnDate = "Return date cannot be in the past.";
+    } else if (departureDate && isValidDateStr(departureDate)) {
+      const days = tripDayCount(departureDate, returnDate);
+      if (days != null && days > 30) {
+        errors.returnDate = "Trips are limited to at most 30 days.";
+      }
     }
 
     if (!budget.trim()) {
       errors.budget = "Budget is required.";
     } else {
-      const cleaned = budget.replace(/[^0-9.]/g, "");
-      const num = parseFloat(cleaned);
+      const normalizedBudget = budget.trim().replace(/[$,\s]/g, "");
+      const num = Number(normalizedBudget);
       const days = tripDayCount(departureDate, returnDate);
-      if (isNaN(num) || num <= 0) {
+      if (!/^\d+(\.\d+)?$/.test(normalizedBudget) || !Number.isFinite(num) || num <= 0) {
         errors.budget = "Please enter a valid budget greater than $0.";
+      } else if (num > 1_000_000) {
+        errors.budget = "Budget cannot exceed $1,000,000.";
       } else if (days != null && num < MIN_BUDGET_PER_DAY_USD * days) {
         errors.budget = `A budget of $${Math.round(num).toLocaleString("en-US")} is too low to plan ${days} day${
           days === 1 ? "" : "s"
@@ -502,7 +512,7 @@ function CreateTripForm() {
       }
     }
 
-    if (Object.keys(errors).length > 0) {
+    if (Object.keys(errors).length > 0 && !errors.general) {
       errors.general = Object.values(errors)[0];
     }
 
@@ -593,11 +603,6 @@ function CreateTripForm() {
 
       const parsedDetourKm = clampOffPathKm(tripType, detourKm) ?? OFF_PATH_LIMITS[tripType].default;
 
-      const parsedSharedUserIds = sharedUserIdsText
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
-
       const payload: TripCreatePayload = {
         name: tripName.trim(),
         tripType,
@@ -605,10 +610,10 @@ function CreateTripForm() {
         endDate: returnDate,
         roundTrip: isRoundTrip,
         isRoundTrip,
-        isPublic,
-        visibility: isPublic ? "public" : "private",
-        isSharedOnHomepage,
-        sharedUserIds: parsedSharedUserIds,
+        isPublic: false,
+        visibility: "private",
+        isSharedOnHomepage: false,
+        sharedUserIds: [],
         stops: recommenderStops,
         primaryDestination:
           tripType === "destination"
@@ -663,33 +668,19 @@ function CreateTripForm() {
       const created = await createTrip(payload, token);
       const tripId = created.id;
 
-      // Approach A: Generate recommendations on-demand and store to database
-      try {
-        await generateTripPlan(tripId, undefined, token);
-      } catch (genErr: unknown) {
-        console.error("Trip plan generation error:", genErr);
-        if (genErr instanceof ApiError && genErr.field === "mustVisit") {
-          setFieldErrors({ general: genErr.message, mustVisit: genErr.message });
-          setIsSubmitting(false);
-          setCurrentStep(3);
-          window.scrollTo({ top: 0, behavior: "smooth" });
-          return;
+      // For road trips, verify that a drivable route is available between destinations before
+      // sending the trip to the recommendation system / navigating to the loading screen.
+      if (tripType === "road_trip") {
+        try {
+          await getTripRoute(tripId, token);
+        } catch (routeErr: unknown) {
+          try {
+            await deleteTrip(tripId, token);
+          } catch {
+            // Ignore cleanup failure
+          }
+          throw routeErr;
         }
-        const errMsg =
-          genErr instanceof Error
-            ? genErr.message
-            : typeof genErr === "object" && genErr !== null && "message" in genErr
-            ? String((genErr as { message: unknown }).message)
-            : "No drivable route found between these stops. Driving between these locations is not possible.";
-        setFieldErrors({
-          general: errMsg,
-          endingCity: errMsg,
-          startingCity: errMsg,
-        });
-        setIsSubmitting(false);
-        setCurrentStep(1);
-        window.scrollTo({ top: 0, behavior: "smooth" });
-        return;
       }
 
       // Save draft trip to localStorage for client-side persistence
@@ -708,9 +699,9 @@ function CreateTripForm() {
         destination: destinationSummary,
         roundTrip: tripType === "road_trip" ? isRoundTrip : false,
         isRoundTrip: tripType === "road_trip" ? isRoundTrip : false,
-        isPublic,
-        isSharedOnHomepage,
-        sharedUserIds: parsedSharedUserIds,
+        isPublic: false,
+        isSharedOnHomepage: false,
+        sharedUserIds: [],
         stops: recommenderStops,
         primaryDestination: tripType === "destination" ? primaryDestination?.name : undefined,
         primaryDestinationPlaceId: tripType === "destination" ? primaryDestination?.placeId : undefined,
@@ -750,9 +741,8 @@ function CreateTripForm() {
       }
 
       setSubmitSuccess(true);
-      setTimeout(() => {
-        router.push(`/trip-planning?id=${tripId}`);
-      }, 700);
+      // Navigate to dedicated loading screen page with progress bar to generate recommendations
+      router.push(`/trips/loading?id=${encodeURIComponent(tripId)}`);
     } catch (err: unknown) {
       setIsSubmitting(false);
       let errorMsg = "Failed to create trip. Please check your fields and try again.";
@@ -763,24 +753,36 @@ function CreateTripForm() {
           errorMsg = "You must be logged in to create a trip. Please sign in and try again.";
         } else if (err.status === 403 || err.code === "PROFILE_INCOMPLETE") {
           errorMsg = "Your profile is incomplete. Please finish signing up.";
+        } else if (err.code === "ROUTE_NOT_DRIVABLE" || err.code === "ROUTE_NOT_COMPUTABLE") {
+          errorMsg =
+            err.message ||
+            "This trip has no available routes between the selected destinations.";
+          errorField = "endingCity";
         } else {
           errorMsg = err.message;
         }
-        if (err.field) {
-          errorField = err.field;
+        if (!errorField && err.field) {
+          errorField = err.field === "stops" ? "endingCity" : err.field;
         }
       } else if (err instanceof Error) {
         errorMsg = err.message;
       }
 
-
       const nextErrors: FieldErrors = { general: errorMsg };
       if (errorField) {
         (nextErrors as Record<string, string>)[errorField] = errorMsg;
         if (
-          ["name", "primaryDestination", "startingCity", "endingCity", "departureDate", "returnDate", "budget", "detourKm", "maxOffPathMiles"].includes(
-            errorField
-          )
+          [
+            "name",
+            "primaryDestination",
+            "startingCity",
+            "endingCity",
+            "departureDate",
+            "returnDate",
+            "budget",
+            "detourKm",
+            "maxOffPathMiles",
+          ].includes(errorField)
         ) {
           setCurrentStep(1);
         }
@@ -857,6 +859,18 @@ function CreateTripForm() {
                     className="flex flex-col items-center relative z-10 cursor-pointer group"
                     onClick={() => {
                       if (step.number < currentStep) {
+                        setFieldErrors({});
+                        setCurrentStep(step.number);
+                      } else if (step.number > currentStep) {
+                        if (currentStep === 1) {
+                          const errors = validateStep1();
+                          if (Object.keys(errors).length > 0) {
+                            setFieldErrors(errors);
+                            window.scrollTo({ top: 0, behavior: "smooth" });
+                            return;
+                          }
+                        }
+                        setFieldErrors({});
                         setCurrentStep(step.number);
                       }
                     }}
@@ -1049,7 +1063,7 @@ function CreateTripForm() {
                           setFieldErrors((prev) => ({ ...prev, startingCity: undefined, general: undefined }));
                         }
                       }}
-                      placeholder="e.g. New York, NY (press Enter to search)"
+                      placeholder="e.g. New York, NY"
                       error={fieldErrors.startingCity}
                       helperText="Departure city (used for flight route & travel planning)"
                     />
@@ -1065,7 +1079,7 @@ function CreateTripForm() {
                           setFieldErrors((prev) => ({ ...prev, primaryDestination: undefined, general: undefined }));
                         }
                       }}
-                      placeholder="e.g. Barcelona, Spain (press Enter to search)"
+                      placeholder="e.g. Barcelona, Spain"
                       error={fieldErrors.primaryDestination}
                       helperText="Primary destination for stay, sights & activities"
                     />
@@ -1102,7 +1116,7 @@ function CreateTripForm() {
 
                   <LocationMultiPicker
                     label="Additional Stops"
-                    placeholder="Search another stop (press Enter)..."
+                    placeholder="Search another stop..."
                     places={additionalStops}
                     onAddPlace={(place) => setAdditionalStops((prev) => [...prev, place])}
                     onRemovePlace={(placeId) =>
@@ -1125,9 +1139,9 @@ function CreateTripForm() {
                           setFieldErrors((prev) => ({ ...prev, startingCity: undefined, general: undefined }));
                         }
                       }}
-                      placeholder="e.g. Nashville, TN (press Enter to search)"
+                      placeholder="e.g. Nashville, TN"
                       error={fieldErrors.startingCity}
-                      helperText="Type starting city and press Enter to search locations"
+                      helperText="Starting city for your road trip"
                     />
 
                     <LocationPicker
@@ -1142,15 +1156,15 @@ function CreateTripForm() {
                           setFieldErrors((prev) => ({ ...prev, endingCity: undefined, general: undefined }));
                         }
                       }}
-                      placeholder={isRoundTrip ? "Same as starting city (Round Trip)" : "e.g. New Orleans, LA (press Enter to search)"}
+                      placeholder={isRoundTrip ? "Same as starting city (Round Trip)" : "e.g. New Orleans, LA"}
                       error={fieldErrors.endingCity}
-                      helperText={isRoundTrip ? "Automatic for round trips" : "Type ending city and press Enter to search locations"}
+                      helperText={isRoundTrip ? "Automatic for round trips" : "Ending city for your road trip"}
                     />
                   </div>
 
                   <LocationMultiPicker
                     label="Stops Along the Way"
-                    placeholder="Search waypoint or attraction (press Enter)..."
+                    placeholder="Search waypoint or attraction..."
                     places={stopsAlongWay}
                     onAddPlace={(place) => setStopsAlongWay((prev) => [...prev, place])}
                     onRemovePlace={(placeId) =>
@@ -1198,7 +1212,7 @@ function CreateTripForm() {
                           value={dailyDrivingDistance}
                           onChange={(e) => setDailyDrivingDistance(e.target.value)}
                           placeholder="300"
-                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-center text-xs font-medium text-stone-900 focus:outline-none focus:border-[#C6923B] focus:ring-1 focus:ring-[#C6923B]"
+                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-center text-xs font-medium text-stone-900 focus:outline-none focus:border-[#C6923B] focus:ring-1 focus:ring-[#C6923B] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                         />
                         <span className="absolute right-2 top-1.5 text-[10px] text-stone-400 pointer-events-none">mi</span>
                       </div>
@@ -1255,6 +1269,7 @@ function CreateTripForm() {
                     </label>
                     <input
                       type="date"
+                      min={getTodayDateString()}
                       value={departureDate}
                       onChange={(e) => {
                         setDepartureDate(e.target.value);
@@ -1286,6 +1301,11 @@ function CreateTripForm() {
                     </label>
                     <input
                       type="date"
+                      min={
+                        departureDate && departureDate >= getTodayDateString()
+                          ? departureDate
+                          : getTodayDateString()
+                      }
                       value={returnDate}
                       onChange={(e) => {
                         setReturnDate(e.target.value);
@@ -1790,84 +1810,6 @@ function CreateTripForm() {
                       )}
                     </div>
                   </div>
-                </div>
-              </div>
-
-              {/* Sharing & Privacy Settings */}
-              <div className="mt-6 rounded-xl border border-stone-200 bg-stone-50/60 p-4 space-y-4">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-stone-500">
-                  Sharing & Collaboration Settings
-                </h4>
-
-                {/* Public Trip Toggle */}
-                <div className="flex items-center justify-between">
-                  <div>
-                    <div className="text-xs sm:text-sm font-semibold text-stone-800">
-                      Public Trip
-                    </div>
-                    <div className="text-[11px] text-stone-500 mt-0.5">
-                      Allow anyone with the link to view your itinerary.
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={isPublic}
-                    onClick={() => setIsPublic(!isPublic)}
-                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                      isPublic ? "bg-[#C6923B]" : "bg-stone-300"
-                    }`}
-                  >
-                    <span
-                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs ring-0 transition duration-200 ease-in-out ${
-                        isPublic ? "translate-x-5" : "translate-x-0"
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                {/* Homepage Share Toggle */}
-                <div className="flex items-center justify-between pt-3 border-t border-stone-200/70">
-                  <div>
-                    <div className="text-xs sm:text-sm font-semibold text-stone-800">
-                      Feature on Homepage
-                    </div>
-                    <div className="text-[11px] text-stone-500 mt-0.5">
-                      Permit this trip to be featured in future community showcases on the homepage.
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={isSharedOnHomepage}
-                    onClick={() => setIsSharedOnHomepage(!isSharedOnHomepage)}
-                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                      isSharedOnHomepage ? "bg-[#C6923B]" : "bg-stone-300"
-                    }`}
-                  >
-                    <span
-                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs ring-0 transition duration-200 ease-in-out ${
-                        isSharedOnHomepage ? "translate-x-5" : "translate-x-0"
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                {/* Collaborator User IDs */}
-                <div className="pt-3 border-t border-stone-200/70">
-                  <label className="block text-xs font-semibold text-stone-800 mb-1">
-                    Collaborator User IDs (Optional)
-                  </label>
-                  <p className="text-[11px] text-stone-500 mb-2">
-                    Add other users to this trip by their user ID (comma-separated).
-                  </p>
-                  <input
-                    type="text"
-                    value={sharedUserIdsText}
-                    onChange={(e) => setSharedUserIdsText(e.target.value)}
-                    placeholder="e.g. user_123, user_456"
-                    className="w-full rounded-lg border border-stone-300 bg-white px-3.5 py-2 text-xs text-stone-900 placeholder:text-stone-400 focus:border-[#C6923B] focus:outline-none focus:ring-1 focus:ring-[#C6923B]"
-                  />
                 </div>
               </div>
 

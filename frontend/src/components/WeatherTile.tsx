@@ -4,6 +4,7 @@ import React from "react";
 import type {
   PlanActivityWeather,
   PlanDayWeather,
+  PlanHourlyForecastPoint,
   PlanTransitWeather,
 } from "@/lib/api";
 
@@ -191,13 +192,13 @@ export function WeatherConditionIcon({
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-function formatTemp(degrees?: number | null, unit: "F" | "C" = "F"): string {
+export function formatTemp(degrees?: number | null, unit: "F" | "C" = "F"): string {
   if (degrees == null || isNaN(degrees)) return "--°";
   const val = unit === "C" ? Math.round(((degrees - 32) * 5) / 9) : Math.round(degrees);
   return `${val}°${unit}`;
 }
 
-function formatPrecip(precip?: number | null): string {
+export function formatPrecip(precip?: number | null): string {
   if (precip == null || isNaN(precip)) return "0%";
   return `${Math.round(precip)}%`;
 }
@@ -217,6 +218,94 @@ function formatSunTime(timeStr?: string | null): string {
   return timeStr;
 }
 
+function formatHourLabel(timeStr?: string | null): string {
+  if (!timeStr) return "";
+  const parts = timeStr.split(":");
+  const h = parseInt(parts[0], 10);
+  if (isNaN(h)) return timeStr;
+  const ampm = h >= 12 ? "PM" : "AM";
+  const h12 = h % 12 || 12;
+  return `${h12} ${ampm}`;
+}
+
+function parseHourNumber(timeStr?: string | null): number | null {
+  if (!timeStr) return null;
+  const h = parseInt(timeStr.split(":")[0], 10);
+  return isNaN(h) ? null : h;
+}
+
+/**
+ * Matches an activity's planned time window (startTime – endTime) against available hourly forecast points
+ * from either the activity's own weather or its day's weather.
+ */
+export function resolveActivityWeather(
+  activityWeather?: PlanActivityWeather | null,
+  dayWeather?: PlanDayWeather | null,
+  startTime?: string | null,
+  endTime?: string | null
+): PlanActivityWeather | null {
+  const startH = parseHourNumber(startTime) ?? parseHourNumber(activityWeather?.time);
+  const endH = parseHourNumber(endTime);
+  const allHourly: PlanHourlyForecastPoint[] =
+    (activityWeather?.hourlyForecast && activityWeather.hourlyForecast.length > 0
+      ? activityWeather.hourlyForecast
+      : dayWeather?.hourlyForecast) ?? [];
+
+  let windowHourly: PlanHourlyForecastPoint[] = [];
+  if (allHourly.length > 0 && startH != null) {
+    const lastH = endH != null && endH >= startH ? endH : startH + 1;
+    windowHourly = allHourly.filter((pt) => {
+      const h = parseHourNumber(pt.time);
+      return h != null && h >= startH && h <= lastH;
+    });
+  } else if (activityWeather?.hourlyForecast && activityWeather.hourlyForecast.length > 0) {
+    windowHourly = activityWeather.hourlyForecast;
+  }
+
+  // If activityWeather already has a valid temperature or condition
+  if (activityWeather && (activityWeather.temperature != null || activityWeather.condition)) {
+    // If user retimed the activity and dayWeather has hourly points for the new startH, match the new hour
+    const matchedPt =
+      startH != null && dayWeather?.hourlyForecast?.length
+        ? dayWeather.hourlyForecast.find((pt) => parseHourNumber(pt.time) === startH)
+        : undefined;
+    return {
+      ...activityWeather,
+      temperature: matchedPt?.temperature ?? activityWeather.temperature,
+      precipitationLikelihood: matchedPt?.precipitationLikelihood ?? activityWeather.precipitationLikelihood,
+      condition: matchedPt?.condition ?? activityWeather.condition,
+      time: startTime || activityWeather.time,
+      isHistoricalAverage: Boolean(activityWeather.isHistoricalAverage || dayWeather?.isHistoricalAverage),
+      hourlyForecast: windowHourly,
+    };
+  }
+
+  // Fallback: match from dayWeather's hourlyForecast or daily summary if available
+  if (dayWeather && (dayWeather.maxTemperature != null || dayWeather.condition)) {
+    const matchedPt =
+      startH != null && dayWeather.hourlyForecast?.length
+        ? dayWeather.hourlyForecast.find((pt) => parseHourNumber(pt.time) === startH) ??
+          dayWeather.hourlyForecast[0]
+        : undefined;
+    const estTemp =
+      matchedPt?.temperature ??
+      (dayWeather.maxTemperature != null && dayWeather.minTemperature != null
+        ? Math.round((dayWeather.maxTemperature + dayWeather.minTemperature) / 2)
+        : dayWeather.maxTemperature);
+    return {
+      temperature: estTemp,
+      precipitationLikelihood: matchedPt?.precipitationLikelihood ?? dayWeather.precipitationLikelihood,
+      condition: matchedPt?.condition ?? dayWeather.condition,
+      time: startTime || matchedPt?.time || null,
+      temperatureUnit: dayWeather.temperatureUnit,
+      isHistoricalAverage: Boolean(dayWeather.isHistoricalAverage),
+      hourlyForecast: windowHourly,
+    };
+  }
+
+  return null;
+}
+
 // ─── Day Weather Tile ─────────────────────────────────────────────────────────
 
 export interface DayWeatherTileProps {
@@ -224,7 +313,7 @@ export interface DayWeatherTileProps {
   dayNumber?: number;
   locationName?: string;
   weather?: PlanDayWeather | null;
-  variant?: "card" | "compact" | "banner" | "inline";
+  variant?: "card" | "compact" | "banner" | "inline" | "detailed";
   unit?: "F" | "C";
   className?: string;
 }
@@ -238,13 +327,45 @@ export function DayWeatherTile({
   unit = "F",
   className = "",
 }: DayWeatherTileProps) {
-  const hasWeather = weather != null;
-  const condition = weather?.condition || "Forecast Available";
+  const hasWeather =
+    weather != null &&
+    (weather.maxTemperature != null ||
+      weather.minTemperature != null ||
+      Boolean(weather.condition));
+  const condition = weather?.condition || "Clear";
   const maxTemp = weather?.maxTemperature;
   const minTemp = weather?.minTemperature;
   const precip = weather?.precipitationLikelihood;
   const sunrise = formatSunTime(weather?.sunrise);
   const sunset = formatSunTime(weather?.sunset);
+  const isHistorical = Boolean(weather?.isHistoricalAverage);
+  const hourlyList = React.useMemo(() => {
+    const raw = weather?.hourlyForecast ?? [];
+    if (raw.length <= 12) return raw;
+    // Show waking hours (06:00 - 22:00) if 24 hours are present
+    const waking = raw.filter((pt) => {
+      const h = parseHourNumber(pt.time);
+      return h == null || (h >= 6 && h <= 22);
+    });
+    return waking.length > 0 ? waking : raw;
+  }, [weather?.hourlyForecast]);
+
+  if (!hasWeather) {
+    if (variant === "inline" || variant === "compact") {
+      return (
+        <span className={`inline-flex items-center gap-1.5 text-xs text-muted italic ${className}`}>
+          The weather forecast is not available
+        </span>
+      );
+    }
+    return (
+      <div
+        className={`rounded-xl border border-border/70 bg-surface/60 px-3.5 py-2.5 text-xs text-muted italic ${className}`}
+      >
+        The weather forecast is not available
+      </div>
+    );
+  }
 
   // Plain text, no chrome: for headers that already have plenty going on.
   if (variant === "inline") {
@@ -268,6 +389,11 @@ export function DayWeatherTile({
             <span className="text-blue-600">{formatPrecip(precip)} rain</span>
           </>
         )}
+        {isHistorical && (
+          <span className="rounded bg-amber/10 text-amber px-1.5 py-0.2 text-[10px] font-semibold">
+            Hist. Avg
+          </span>
+        )}
       </p>
     );
   }
@@ -275,23 +401,126 @@ export function DayWeatherTile({
   if (variant === "compact") {
     return (
       <div
-        className={`inline-flex items-center gap-2.5 rounded-full border border-border/80 bg-surface/90 px-3 py-1.5 shadow-xs backdrop-blur-xs text-xs ${className}`}
+        className={`inline-flex items-center gap-2 rounded-full border border-border/80 bg-surface/90 px-3 py-1 shadow-xs backdrop-blur-xs text-xs ${className}`}
         title={`Weather for ${locationName || "the day"}: ${condition}`}
       >
-        <WeatherConditionIcon condition={condition} size={16} className="text-amber shrink-0" />
+        <WeatherConditionIcon condition={condition} size={15} className="text-amber shrink-0" />
         <span className="font-semibold text-ink">
           {formatTemp(maxTemp, unit)}
           {minTemp != null && (
             <span className="text-muted font-normal ml-1">/ {formatTemp(minTemp, unit)}</span>
           )}
         </span>
-        {precip != null && precip > 0 && (
+        {precip != null && (
           <span className="flex items-center gap-1 text-[11px] text-blue-600 font-medium border-l border-border/60 pl-2">
             <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor">
               <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z" />
             </svg>
             {formatPrecip(precip)}
           </span>
+        )}
+        {isHistorical && (
+          <span
+            className="rounded-full bg-amber/15 text-amber px-1.5 py-0.2 text-[10px] font-semibold border border-amber/25"
+            title="Estimated from historical monthly climate averages for this location"
+          >
+            Est. Historical Avg
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  if (variant === "detailed") {
+    return (
+      <div
+        className={`w-full max-w-full min-w-0 overflow-hidden rounded-xl border border-amber/30 bg-surface/90 p-3 space-y-2.5 shadow-2xs ${className}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Top Summary Row: Condition, High/Low, Precipitation, Sun Schedule, Historical Badge */}
+        <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber/15 text-amber">
+              <WeatherConditionIcon condition={condition} size={20} />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="font-display text-sm font-bold text-ink capitalize">
+                  {condition}
+                </span>
+                {isHistorical && (
+                  <span
+                    className="rounded bg-amber/15 text-amber border border-amber/30 px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+                    title="Trip is beyond the 14-day live forecast window; showing estimated monthly historical averages"
+                  >
+                    Historical Monthly Avg
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2 text-[11px] text-muted mt-0.5 flex-wrap">
+                <span>
+                  High <strong className="text-ink">{formatTemp(maxTemp, unit)}</strong> · Low{" "}
+                  <strong className="text-ink">{formatTemp(minTemp, unit)}</strong>
+                </span>
+                <span>·</span>
+                <span className="text-blue-600 font-semibold flex items-center gap-0.5">
+                  <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z" />
+                  </svg>
+                  {formatPrecip(precip)} precip
+                </span>
+                {(sunrise !== "--" || sunset !== "--") && (
+                  <>
+                    <span>·</span>
+                    <span>
+                      ☀ {sunrise} – {sunset}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Hourly Forecast Strip (constrained to tile width and scrollable) */}
+        {hourlyList.length > 0 && (
+          <div className="pt-2 border-t border-border/60 w-full min-w-0 overflow-hidden">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-muted mb-1.5">
+              Hourly Forecast ({isHistorical ? "Estimated Typical Day" : "Local Time"})
+            </p>
+            <div
+              onWheel={(event) => {
+                if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+                  event.currentTarget.scrollLeft += event.deltaY;
+                }
+              }}
+              className="flex items-stretch gap-1.5 w-full max-w-full min-w-0 overflow-x-auto overscroll-x-contain pb-1.5 [scrollbar-width:thin]"
+            >
+              {hourlyList.map((pt) => (
+                <div
+                  key={pt.time}
+                  className="flex flex-col items-center justify-between rounded-lg bg-panel border border-border/60 px-2 py-1.5 min-w-[54px] shrink-0 text-center"
+                >
+                  <span className="text-[10px] font-medium text-muted whitespace-nowrap">
+                    {formatHourLabel(pt.time)}
+                  </span>
+                  <div className="my-1">
+                    <WeatherConditionIcon
+                      condition={pt.condition || condition}
+                      size={14}
+                      className="text-amber"
+                    />
+                  </div>
+                  <span className="text-xs font-bold text-ink">
+                    {formatTemp(pt.temperature, unit)}
+                  </span>
+                  <span className="text-[10px] text-blue-600 font-medium">
+                    {formatPrecip(pt.precipitationLikelihood)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
         )}
       </div>
     );
@@ -434,12 +663,6 @@ export function DayWeatherTile({
           </div>
         </div>
       </div>
-
-      {!hasWeather && (
-        <p className="mt-3 text-center text-[11px] text-muted italic">
-          Weather data will be available within 10 days of the trip date.
-        </p>
-      )}
     </div>
   );
 }
@@ -452,7 +675,10 @@ export interface ActivityWeatherTileProps {
   time?: string;
   locationName?: string;
   weather?: PlanActivityWeather | null;
-  variant?: "card" | "compact" | "pill";
+  dayWeather?: PlanDayWeather | null;
+  startTime?: string | null;
+  endTime?: string | null;
+  variant?: "card" | "compact" | "pill" | "detail";
   unit?: "F" | "C";
   className?: string;
 }
@@ -463,15 +689,46 @@ export function ActivityWeatherTile({
   time,
   locationName,
   weather,
+  dayWeather,
+  startTime,
+  endTime,
   variant = "card",
   unit = "F",
   className = "",
 }: ActivityWeatherTileProps) {
-  const hasWeather = weather != null;
-  const temp = weather?.temperature;
-  const precip = weather?.precipitationLikelihood;
-  const condition = weather?.condition || "Clear";
-  const displayTime = weather?.time || time || "Scheduled Time";
+  const resolved = React.useMemo(
+    () => resolveActivityWeather(weather, dayWeather, startTime, endTime),
+    [weather, dayWeather, startTime, endTime]
+  );
+
+  const hasWeather =
+    resolved != null &&
+    (resolved.temperature != null || Boolean(resolved.condition));
+  const temp = resolved?.temperature;
+  const precip = resolved?.precipitationLikelihood;
+  const condition = resolved?.condition || "Clear";
+  const displayTime = time || resolved?.time || "Planned Time";
+  const isHistorical = Boolean(resolved?.isHistoricalAverage);
+  const hourlyWindow = resolved?.hourlyForecast ?? [];
+
+  if (!hasWeather) {
+    if (variant === "pill") {
+      return (
+        <span
+          className={`inline-flex items-center gap-1 rounded-md bg-surface px-2 py-0.5 text-[11px] text-muted italic border border-border/50 ${className}`}
+        >
+          The weather forecast is not available
+        </span>
+      );
+    }
+    return (
+      <div
+        className={`rounded-xl border border-border/70 bg-surface/60 px-3.5 py-2.5 text-xs text-muted italic ${className}`}
+      >
+        The weather forecast is not available
+      </div>
+    );
+  }
 
   // Contextual activity weather advice
   const isRainLikely = precip != null && precip >= 35;
@@ -490,12 +747,15 @@ export function ActivityWeatherTile({
     return (
       <span
         className={`inline-flex items-center gap-1.5 rounded-md bg-amber/10 px-2 py-0.5 text-[11px] font-semibold text-ink border border-amber/20 ${className}`}
-        title={`${condition} at ${displayTime}`}
+        title={`${condition} at ${displayTime}${isHistorical ? " (Historical Monthly Average)" : ""}`}
       >
         <WeatherConditionIcon condition={condition} size={13} className="text-amber shrink-0" />
         <span>{formatTemp(temp, unit)}</span>
         {precip != null && precip > 15 && (
           <span className="text-blue-600 font-normal">({formatPrecip(precip)})</span>
+        )}
+        {isHistorical && (
+          <span className="text-[9px] text-amber font-semibold uppercase">Avg</span>
         )}
       </span>
     );
@@ -522,6 +782,101 @@ export function ActivityWeatherTile({
           </span>
           <span className="text-[10px] text-muted block capitalize">{condition}</span>
         </div>
+      </div>
+    );
+  }
+
+  if (variant === "detail") {
+    return (
+      <div
+        className={`w-full max-w-full min-w-0 overflow-hidden rounded-xl border border-amber/25 bg-surface/70 p-3.5 space-y-2.5 ${className}`}
+      >
+        <div className="flex items-center justify-between gap-2 flex-wrap min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-muted">
+              Weather at Planned Time
+            </span>
+            {isHistorical && (
+              <span
+                className="rounded bg-amber/15 text-amber border border-amber/30 px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+                title="Estimated from historical monthly climate averages for this location"
+              >
+                Est. Historical Avg
+              </span>
+            )}
+          </div>
+          {displayTime && (
+            <span className="text-[11px] font-semibold text-amber">
+              {displayTime}
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center justify-between gap-3 rounded-lg bg-panel p-2.5 border border-border/60 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber/15 text-amber">
+              <WeatherConditionIcon condition={condition} size={20} />
+            </div>
+            <div className="min-w-0">
+              <p className="font-display text-sm font-bold text-ink capitalize truncate">
+                {condition}
+              </p>
+              <p className="text-[11px] text-muted truncate">{tipText}</p>
+            </div>
+          </div>
+
+          <div className="text-right shrink-0">
+            <span className="font-display text-lg font-bold text-ink block leading-none">
+              {formatTemp(temp, unit)}
+            </span>
+            <span className="text-[11px] text-blue-600 font-semibold flex items-center justify-end gap-0.5 mt-1">
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z" />
+              </svg>
+              {formatPrecip(precip)} precip
+            </span>
+          </div>
+        </div>
+
+        {hourlyWindow.length > 1 && (
+          <div className="pt-1 w-full min-w-0 overflow-hidden">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-muted mb-1.5">
+              Hourly Breakdown During Visit
+            </p>
+            <div
+              onWheel={(event) => {
+                if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+                  event.currentTarget.scrollLeft += event.deltaY;
+                }
+              }}
+              className="flex items-stretch gap-1.5 w-full max-w-full min-w-0 overflow-x-auto overscroll-x-contain pb-1.5 [scrollbar-width:thin]"
+            >
+              {hourlyWindow.map((pt) => (
+                <div
+                  key={pt.time}
+                  className="flex flex-col items-center justify-between rounded-lg bg-panel border border-border/60 px-2.5 py-1.5 min-w-[56px] shrink-0 text-center"
+                >
+                  <span className="text-[10px] font-medium text-muted whitespace-nowrap">
+                    {formatHourLabel(pt.time)}
+                  </span>
+                  <div className="my-0.5">
+                    <WeatherConditionIcon
+                      condition={pt.condition || condition}
+                      size={13}
+                      className="text-amber"
+                    />
+                  </div>
+                  <span className="text-xs font-bold text-ink">
+                    {formatTemp(pt.temperature, unit)}
+                  </span>
+                  <span className="text-[10px] text-blue-600 font-medium">
+                    {formatPrecip(pt.precipitationLikelihood)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -585,12 +940,6 @@ export function ActivityWeatherTile({
           <span className="text-[11px] text-muted italic">{tipText}</span>
         </div>
       </div>
-
-      {!hasWeather && (
-        <p className="mt-2 text-center text-[10px] text-muted italic">
-          Hourly forecast pending (available within 10 days of travel)
-        </p>
-      )}
     </div>
   );
 }

@@ -132,7 +132,7 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     TripAccessDenied: (403, "TRIP_ACCESS_DENIED", "You do not have access to this trip.", None),
     RouteNotComputable: (422, "ROUTE_NOT_COMPUTABLE", "At least two stops with valid locations are required to compute a driving route.", "stops"),
     RateLimited: (429, "RATE_LIMITED", "Too many requests. Please wait a minute and try again.", None),
-    RouteNotDrivable: (422, "ROUTE_NOT_DRIVABLE", "No drivable route found between these stops. Driving between these locations is not possible.", "stops"),
+    RouteNotDrivable: (422, "ROUTE_NOT_DRIVABLE", "This trip has no available routes between the selected destinations.", "stops"),
 }
 
 # Transient Firestore failures are our fault, not the caller's.

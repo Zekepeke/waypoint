@@ -333,7 +333,12 @@ async def get_plan_for_trip(
     if days and weather_service is not None and weather_service.is_configured():
         today = datetime.now(timezone.utc).date()
         needs_weather = any(
-            d.weather is None and (0 <= (d.date - today).days <= 10)
+            (d.date - today).days >= 0
+            and (
+                d.weather is None
+                or not d.weather.hourly_forecast
+                or any(a.weather is None for a in d.activities if a.start_time)
+            )
             for d in days
         )
         if needs_weather:
