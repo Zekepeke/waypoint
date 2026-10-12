@@ -19,7 +19,7 @@ from recommendation_system.schemas import (
 
 @pytest.mark.anyio
 async def test_weather_service_unconfigured():
-    service = WeatherService(api_key="")
+    service = WeatherService(enabled=False)
     assert not service.is_configured()
 
     daily = await service.lookup_daily_forecast(41.88, -87.62)
@@ -43,37 +43,28 @@ async def test_weather_service_unconfigured():
 @pytest.mark.anyio
 async def test_lookup_daily_forecast_success():
     mock_data: dict[str, Any] = {
-        "forecastDays": [
-            {
-                "displayDate": {"year": 2026, "month": 6, "day": 15},
-                "maxTemperature": {"degrees": 82.5, "unit": "FAHRENHEIT"},
-                "minTemperature": {"degrees": 64.0, "unit": "FAHRENHEIT"},
-                "daytimeForecast": {
-                    "precipitation": {"probability": {"percent": 20.0}},
-                    "weatherCondition": {
-                        "description": {"text": "Mostly Sunny"},
-                        "type": "MOSTLY_SUNNY",
-                    },
-                },
-                "sunEvents": {
-                    "sunriseTime": "2026-06-15T05:15:00Z",
-                    "sunsetTime": "2026-06-15T20:29:00Z",
-                },
-            }
-        ]
+        "daily": {
+            "time": ["2026-06-15"],
+            "temperature_2m_max": [82.5],
+            "temperature_2m_min": [64.0],
+            "precipitation_probability_max": [20],
+            "weather_code": [1],
+            "sunrise": ["2026-06-15T05:15"],
+            "sunset": ["2026-06-15T20:29"],
+        }
     }
 
     async def mock_handler(request: httpx.Request) -> httpx.Response:
-        assert "key=fake-weather-key" in str(request.url)
-        assert "location.latitude=41.88" in str(request.url)
-        assert "location.longitude=-87.62" in str(request.url)
-        assert "days=10" in str(request.url)
-        assert "unitsSystem=IMPERIAL" in str(request.url)
+        assert request.url.host == "api.open-meteo.com"
+        params = request.url.params
+        assert (params["latitude"], params["longitude"]) == ("41.88", "-87.62")
+        assert params["forecast_days"] == "10"
+        assert params["temperature_unit"] == "fahrenheit" and params["timezone"] == "auto"
         return httpx.Response(200, json=mock_data)
 
     transport = httpx.MockTransport(mock_handler)
     async with httpx.AsyncClient(transport=transport) as client:
-        service = WeatherService(api_key="fake-weather-key", client=client)
+        service = WeatherService(client=client)
         assert service.is_configured()
 
         res = await service.lookup_daily_forecast(41.88, -87.62, days=10)
@@ -83,45 +74,31 @@ async def test_lookup_daily_forecast_success():
         assert day_w.max_temperature == 82.5
         assert day_w.min_temperature == 64.0
         assert day_w.precipitation_likelihood == 20.0
-        assert day_w.sunrise == "2026-06-15T05:15:00Z"
-        assert day_w.sunset == "2026-06-15T20:29:00Z"
-        assert day_w.condition == "Mostly Sunny"
+        assert day_w.sunrise == "2026-06-15T05:15"
+        assert day_w.sunset == "2026-06-15T20:29"
+        assert day_w.condition == "Mostly Clear"
         assert day_w.temperature_unit == "FAHRENHEIT"
 
 
 @pytest.mark.anyio
 async def test_lookup_hourly_forecast_success():
     mock_data: dict[str, Any] = {
-        "forecastHours": [
-            {
-                "displayDateTime": "2026-06-15T09:00:00Z",
-                "temperature": {"degrees": 72.0, "unit": "FAHRENHEIT"},
-                "precipitation": {"probability": {"percent": 10.0}},
-                "weatherCondition": {
-                    "description": {"text": "Sunny"},
-                    "type": "CLEAR",
-                },
-            },
-            {
-                "displayDateTime": "2026-06-15T14:00:00Z",
-                "temperature": {"degrees": 81.0, "unit": "FAHRENHEIT"},
-                "precipitation": {"probability": {"percent": 15.0}},
-                "weatherCondition": {
-                    "description": {"text": "Partly Cloudy"},
-                    "type": "PARTLY_CLOUDY",
-                },
-            },
-        ]
+        "hourly": {
+            "time": ["2026-06-15T09:00", "2026-06-15T14:00"],
+            "temperature_2m": [72.0, 81.0],
+            "precipitation_probability": [10, 15],
+            "weather_code": [0, 2],
+        }
     }
 
     async def mock_handler(request: httpx.Request) -> httpx.Response:
-        assert "key=fake-weather-key" in str(request.url)
-        assert "hours=240" in str(request.url)
+        assert "temperature_2m" in request.url.params["hourly"]
+        assert request.url.params["forecast_days"] == "10"  # 240 hours
         return httpx.Response(200, json=mock_data)
 
     transport = httpx.MockTransport(mock_handler)
     async with httpx.AsyncClient(transport=transport) as client:
-        service = WeatherService(api_key="fake-weather-key", client=client)
+        service = WeatherService(client=client)
         res = await service.lookup_hourly_forecast(41.88, -87.62, hours=240)
 
         target_date = date(2026, 6, 15)
@@ -129,7 +106,7 @@ async def test_lookup_hourly_forecast_success():
         h9 = res[(target_date, 9)]
         assert h9.temperature == 72.0
         assert h9.precipitation_likelihood == 10.0
-        assert h9.condition == "Sunny"
+        assert h9.condition == "Clear"
 
         assert (target_date, 14) in res
         h14 = res[(target_date, 14)]
@@ -146,51 +123,36 @@ async def test_enrich_days_within_10_days_and_matching():
     day_historical = today - timedelta(days=2)  # 2026-06-08 (in past)
 
     daily_mock = {
-        "forecastDays": [
-            {
-                "displayDate": {"year": 2026, "month": 6, "day": 12},
-                "maxTemperature": {"degrees": 79.0},
-                "minTemperature": {"degrees": 60.0},
-                "daytimeForecast": {
-                    "precipitation": {"probability": {"percent": 5.0}},
-                    "weatherCondition": {"description": {"text": "Clear"}},
-                },
-                "sunEvents": {
-                    "sunriseTime": "05:18 AM",
-                    "sunsetTime": "08:30 PM",
-                },
-            }
-        ]
+        "daily": {
+            "time": ["2026-06-12"],
+            "temperature_2m_max": [79.0],
+            "temperature_2m_min": [60.0],
+            "precipitation_probability_max": [5],
+            "weather_code": [0],
+            "sunrise": ["2026-06-12T05:18"],
+            "sunset": ["2026-06-12T20:30"],
+        }
     }
 
     hourly_mock = {
-        "forecastHours": [
-            {
-                "displayDateTime": "2026-06-12T09:00:00Z",
-                "temperature": {"degrees": 68.0},
-                "precipitation": {"probability": {"percent": 0.0}},
-                "weatherCondition": {"description": {"text": "Sunny"}},
-            },
-            {
-                "displayDateTime": "2026-06-12T14:00:00Z",
-                "temperature": {"degrees": 78.0},
-                "precipitation": {"probability": {"percent": 5.0}},
-                "weatherCondition": {"description": {"text": "Sunny"}},
-            },
-        ]
+        "hourly": {
+            "time": ["2026-06-12T09:00", "2026-06-12T14:00"],
+            "temperature_2m": [68.0, 78.0],
+            "precipitation_probability": [0, 5],
+            "weather_code": [0, 0],
+        }
     }
 
     async def mock_handler(request: httpx.Request) -> httpx.Response:
-        url_str = str(request.url)
-        if "days:lookup" in url_str:
+        if "daily" in request.url.params:
             return httpx.Response(200, json=daily_mock)
-        elif "hours:lookup" in url_str:
+        elif "hourly" in request.url.params:
             return httpx.Response(200, json=hourly_mock)
         return httpx.Response(404)
 
     transport = httpx.MockTransport(mock_handler)
     async with httpx.AsyncClient(transport=transport) as client:
-        service = WeatherService(api_key="fake-key", client=client)
+        service = WeatherService(client=client)
 
         act1 = Activity(
             name="Morning Museum",
@@ -258,14 +220,14 @@ async def test_enrich_days_within_10_days_and_matching():
         assert d0.weather.max_temperature == 79.0
         assert d0.weather.min_temperature == 60.0
         assert d0.weather.precipitation_likelihood == 5.0
-        assert d0.weather.sunrise == "05:18 AM"
-        assert d0.weather.sunset == "08:30 PM"
+        assert d0.weather.sunrise == "2026-06-12T05:18"
+        assert d0.weather.sunset == "2026-06-12T20:30"
         assert d0.weather.condition == "Clear"
 
         # Check matched activities
         assert d0.activities[0].weather is not None
         assert d0.activities[0].weather.temperature == 68.0  # hour 9
-        assert d0.activities[0].weather.condition == "Sunny"
+        assert d0.activities[0].weather.condition == "Clear"
 
         assert d0.activities[1].weather is not None
         assert d0.activities[1].weather.temperature == 78.0  # hour 14
@@ -287,30 +249,26 @@ async def test_road_trip_transit_weather_along_paths():
     transit_date = today + timedelta(days=1)
 
     daily_mock = {
-        "forecastDays": [
-            {
-                "displayDate": {"year": 2026, "month": 6, "day": 11},
-                "maxTemperature": {"degrees": 85.0},
-                "minTemperature": {"degrees": 65.0},
-                "daytimeForecast": {
-                    "precipitation": {"probability": {"percent": 30.0}},
-                    "weatherCondition": {"description": {"text": "Scattered Clouds"}},
-                },
-                "sunEvents": {"sunriseTime": "05:30:00Z", "sunsetTime": "20:45:00Z"},
-            }
-        ]
+        "daily": {
+            "time": ["2026-06-11"],
+            "temperature_2m_max": [85.0],
+            "temperature_2m_min": [65.0],
+            "precipitation_probability_max": [30],
+            "weather_code": [2],
+            "sunrise": ["2026-06-11T05:30"],
+            "sunset": ["2026-06-11T20:45"],
+        }
     }
-    hourly_mock = {"forecastHours": []}
+    hourly_mock: dict[str, Any] = {"hourly": {"time": []}}
 
     async def mock_handler(request: httpx.Request) -> httpx.Response:
-        url_str = str(request.url)
-        if "days:lookup" in url_str:
+        if "daily" in request.url.params:
             return httpx.Response(200, json=daily_mock)
         return httpx.Response(200, json=hourly_mock)
 
     transport = httpx.MockTransport(mock_handler)
     async with httpx.AsyncClient(transport=transport) as client:
-        service = WeatherService(api_key="fake-key", client=client)
+        service = WeatherService(client=client)
 
         stops = [
             StopOut(
@@ -369,7 +327,7 @@ async def test_road_trip_transit_weather_along_paths():
         assert t_day.transit_weather.max_temperature == 85.0
         assert t_day.transit_weather.min_temperature == 65.0
         assert t_day.transit_weather.precipitation_likelihood == 30.0
-        assert t_day.transit_weather.condition == "Scattered Clouds"
+        assert t_day.transit_weather.condition == "Partly Cloudy"
         assert len(t_day.transit_weather.waypoints) > 0
         assert any("Springfield" in (w.name or "") for w in t_day.transit_weather.waypoints)
 
@@ -447,3 +405,40 @@ def test_weather_schema_serialization_round_trip():
     assert restored.transit_weather.waypoints[0].name == "Midpoint"
     assert restored.activities[0].weather is not None
     assert restored.activities[0].weather.temperature == 74.5
+
+
+@pytest.mark.anyio
+async def test_enrich_days_asks_for_every_spot_in_one_request_per_kind():
+    """A plan's visits are at dozens of spots: their forecasts come back from one batched request each for daily
+    and hourly weather (Open-Meteo answers a comma-separated list of places with a list of forecasts)."""
+    today = date(2026, 6, 12)
+    spots = [(41.88 + 0.03 * i, -87.62 - 0.03 * i) for i in range(6)]
+    requests: list[httpx.Request] = []
+
+    def forecast(kind: str, n: int) -> dict[str, Any]:
+        if kind == "daily":
+            return {"daily": {"time": ["2026-06-12"], "temperature_2m_max": [80.0 + n], "temperature_2m_min": [60.0],
+                              "precipitation_probability_max": [5], "weather_code": [0],
+                              "sunrise": ["2026-06-12T05:18"], "sunset": ["2026-06-12T20:30"]}}
+        return {"hourly": {"time": ["2026-06-12T10:00"], "temperature_2m": [70.0 + n],
+                           "precipitation_probability": [0], "weather_code": [0]}}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        n = len(request.url.params["latitude"].split(","))
+        kind = "daily" if "daily" in request.url.params else "hourly"
+        body = [forecast(kind, i) for i in range(n)]
+        return httpx.Response(200, json=body if n > 1 else body[0])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        acts = [Activity(name=f"Spot {i}", category="museum", start_time="10:00", end_time="11:00",
+                         location=LatLngOut(lat=lat, lng=lng)) for i, (lat, lng) in enumerate(spots)]
+        day = Day(date=today, day_index=0, kind="explore", stop_index=0, stop_name="Chicago", activities=acts)
+        stops = [StopOut(index=0, query="Chicago", name="Chicago", location=LatLngOut(lat=41.88, lng=-87.62),
+                         radius_km=15.0)]
+        await WeatherService(client=client).enrich_days(days=[day], stops=stops, today=today)
+
+    assert len(requests) == 2  # one daily, one hourly, for all six spots
+    assert day.weather is not None and day.weather.max_temperature == 80.0
+    # Each spot gets its own place's forecast, in the order asked for.
+    assert [a.weather.temperature for a in acts if a.weather] == [70.0 + i for i in range(6)]

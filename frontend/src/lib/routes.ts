@@ -5,6 +5,8 @@ export const routes = {
   login: "/login",
   myTrips: "/trips",
   completeProfile: "/complete-profile",
+  calendar: "/calendar",
+  tripCalendar: (id: string) => `/calendar?id=${encodeURIComponent(id)}`,
   // Trip Preview (read only) is not built yet.
   tripPreview: (id: string) => `#${id}`,
 } as const;

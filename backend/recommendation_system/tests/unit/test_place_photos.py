@@ -1,0 +1,210 @@
+"""Place photos for plan cards: Commons photos that name the place, Mapillary photos facing it, else nothing
+(the card shows a map). Against httpx.MockTransport: no network."""
+
+import asyncio
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from recommendation_system import geo
+from recommendation_system.domain import LatLng
+from recommendation_system.places import photos
+from recommendation_system.places.photos import PlacePhoto, PlacePhotoFinder, bearing_deg, pick_commons, pick_mapillary
+
+XAMPANYET = LatLng(41.38432, 2.18175)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_cache() -> None:
+    photos.clear_cache()
+
+
+def _commons_page(title: str, index: int, artist: str = "<a href='u'>Herodot</a>") -> dict[str, Any]:
+    return {"title": title, "index": index, "imageinfo": [{
+        "thumburl": f"https://upload.wikimedia.org/thumb/{index}.jpg",
+        "descriptionurl": f"https://commons.wikimedia.org/wiki/{title}",
+        "extmetadata": {"Artist": {"value": artist}, "LicenseShortName": {"value": "CC BY-SA 4.0"}},
+    }]}
+
+
+def test_commons_needs_the_place_named_in_the_file():
+    pages = [
+        _commons_page("File:Akai MPC Live (2017).jpg", 1),  # nearest, but not the place
+        _commons_page("File:Barcelona - El Xampanyet menu.jpg", 2),  # the place, but its menu
+        _commons_page("File:Barcelona - El Xampanyet.jpg", 3),
+    ]
+    photo = pick_commons(pages, "El Xampanyet")
+    assert photo is not None and photo.url.endswith("/3.jpg")
+    assert photo.credit == "Herodot · CC BY-SA 4.0 · Wikimedia Commons"  # what CC BY-SA requires shown
+    assert pick_commons(pages[:1], "El Xampanyet") is None
+    assert pick_commons(pages, "Bar") is None  # nothing identifying to match on
+
+
+def test_commons_matches_accents_and_skips_non_photos():
+    pages = [_commons_page("File:Granja Viader map.svg", 1), _commons_page("File:466 Granja Viader, c. Xuclà 4-6.jpg", 2)]
+    photo = pick_commons(pages, "Granja M. Viader")
+    assert photo is not None and photo.url.endswith("/2.jpg")
+
+
+def _street(image_id: str, at: LatLng, compass: float, pano: bool = False, captured: int = 0) -> dict[str, Any]:
+    return {"id": image_id, "thumb_1024_url": f"https://mapillary.cdn/{image_id}.jpg", "is_pano": pano,
+            "computed_geometry": {"type": "Point", "coordinates": [at.lng, at.lat]},
+            "computed_compass_angle": compass, "captured_at": captured, "creator": {"username": "walker"}}
+
+
+def test_mapillary_picks_a_camera_facing_the_place():
+    across = geo.offset_km(XAMPANYET, 0, -0.03)  # 30 m west, so the place is due east
+    facing = bearing_deg(across, XAMPANYET)
+    images = [
+        _street("away", across, (facing + 180) % 360),  # same spot, looking away
+        _street("pano", across, facing, pano=True),  # 360°: not a usable thumbnail
+        _street("far", geo.offset_km(XAMPANYET, 0, -0.045), facing),
+        _street("good", across, facing + 20),
+    ]
+    photo = pick_mapillary(images, XAMPANYET)
+    assert photo is not None and photo.source == "mapillary" and photo.url.endswith("good.jpg")
+    assert photo.credit == "@walker · CC BY-SA · Mapillary" and photo.credit_url.endswith("pKey=good")
+    assert pick_mapillary(images[:2], XAMPANYET) is None
+    # Right at the door, any direction shows it.
+    assert pick_mapillary([_street("door", geo.offset_km(XAMPANYET, 0, -0.005), 0)], XAMPANYET) is not None
+
+
+def _finder(handler, token: str = "") -> PlacePhotoFinder:
+    return PlacePhotoFinder(httpx.AsyncClient(transport=httpx.MockTransport(handler)), "Waypoint-tests", token or None)
+
+
+def test_commons_wins_over_street_level_and_is_remembered():
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.host)
+        if request.url.host == "commons.wikimedia.org":
+            assert request.headers["User-Agent"] == "Waypoint-tests"
+            return httpx.Response(200, json={"query": {"pages": {"1": _commons_page("File:El Xampanyet.jpg", 1)}}})
+        across = geo.offset_km(XAMPANYET, 0, -0.03)
+        return httpx.Response(200, json={"data": [_street("s", across, bearing_deg(across, XAMPANYET))]})
+
+    finder = _finder(handler, token="MLY|tok")
+    photo = asyncio.run(finder.find("El Xampanyet", XAMPANYET))
+    assert photo is not None and photo.source == "wikimedia"
+    assert sorted(calls) == ["commons.wikimedia.org", "graph.mapillary.com"]  # asked at the same time
+    assert asyncio.run(finder.find("El Xampanyet", XAMPANYET)) == photo and len(calls) == 2  # cached
+
+
+def test_no_photo_anywhere_is_none_and_remembered():
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.host)
+        return httpx.Response(200, json={"query": {"pages": {}}})
+
+    finder = _finder(handler)  # no Mapillary token: only Commons is asked
+    assert asyncio.run(finder.find("Les Truites", XAMPANYET)) is None
+    assert asyncio.run(finder.find("Les Truites", XAMPANYET)) is None
+    assert calls == ["commons.wikimedia.org"]
+
+
+def test_a_throttled_lookup_is_not_remembered():
+    responses = iter([httpx.Response(429), httpx.Response(200, json={"query": {"pages": {
+        "1": _commons_page("File:Les Truites, Barcelona.jpg", 1)}}})])
+    finder = _finder(lambda request: next(responses))
+    assert asyncio.run(finder.find("Les Truites", XAMPANYET)) is None  # Wikimedia said "slow down"
+    photo = asyncio.run(finder.find("Les Truites", XAMPANYET))  # asked again, not served a cached miss
+    assert photo is not None and photo.source == "wikimedia"
+
+
+def test_place_photo_endpoint(monkeypatch):
+    from app import dependencies
+    from app.main import app
+    from recommendation_system.api.dependencies import get_photo_finder
+
+    class FakeFinder:
+        async def find(self, name: str, location: LatLng):
+            if name == "El Xampanyet":
+                return PlacePhoto("https://img/x.jpg", "wikimedia", "Herodot · CC BY-SA 4.0 · Wikimedia Commons", "https://c/x")
+            return None
+
+    app.dependency_overrides[get_photo_finder] = lambda: FakeFinder()
+    app.dependency_overrides[dependencies.optional_profile] = lambda: dependencies.GUEST_PROFILE
+    try:
+        client = TestClient(app)  # guests too: shared trips show photos
+        found = client.get("/locations/place-photo", params={"name": "El Xampanyet", "lat": 41.38, "lng": 2.18}).json()
+        assert found == {"imageUrl": "https://img/x.jpg", "source": "wikimedia",
+                         "credit": "Herodot · CC BY-SA 4.0 · Wikimedia Commons", "creditUrl": "https://c/x"}
+        none = client.get("/locations/place-photo", params={"name": "Les Truites", "lat": 41.38, "lng": 2.18}).json()
+        assert none == {"imageUrl": None, "source": None, "credit": None, "creditUrl": None}
+        assert client.get("/locations/place-photo", params={"name": "x", "lat": 95, "lng": 2}).status_code == 422
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_place_photos_batch_answers_in_order_and_survives_a_failure(monkeypatch):
+    from app import dependencies
+    from app.main import app
+    from recommendation_system.api.dependencies import get_photo_finder
+
+    class FakeFinder:
+        async def find(self, name: str, location: LatLng):
+            if name == "Broken":
+                raise RuntimeError("Commons down")
+            if name == "El Xampanyet":
+                return PlacePhoto("https://img/x.jpg", "wikimedia", "Herodot", "https://c/x")
+            return None
+
+    app.dependency_overrides[get_photo_finder] = lambda: FakeFinder()
+    app.dependency_overrides[dependencies.optional_profile] = lambda: dependencies.GUEST_PROFILE
+    try:
+        client = TestClient(app)
+        places = [{"name": n, "lat": 41.38, "lng": 2.18} for n in ("Les Truites", "Broken", "El Xampanyet")]
+        res = client.post("/locations/place-photos", json={"places": places})
+        assert res.status_code == 200, res.text
+        assert [p["imageUrl"] for p in res.json()["photos"]] == [None, None, "https://img/x.jpg"]
+        too_many = [{"name": f"P{i}", "lat": 41.38, "lng": 2.18} for i in range(13)]
+        assert client.post("/locations/place-photos", json={"places": too_many}).status_code == 422
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_place_photos_with_a_trip_are_stored_on_its_places(monkeypatch):
+    from app import dependencies
+    from app.main import app
+    from recommendation_system.api import locations
+    from recommendation_system.api.dependencies import get_photo_finder
+
+    class FakeFinder:
+        async def find(self, name: str, location: LatLng):
+            return PlacePhoto("https://img/x.jpg", "mapillary", "Someone", "https://c/x") if name == "Bar Omar" else None
+
+    class Trip:
+        is_public, visibility, shared_user_ids = False, "private", []
+
+        def __init__(self, members):
+            self.trip_members = members
+
+    stored: list = []
+    monkeypatch.setattr(locations, "get_db", lambda: None)
+    monkeypatch.setattr(locations.repo, "save_place_photos", lambda db, trip_id, photos: stored.append((trip_id, photos)))
+    app.dependency_overrides[get_photo_finder] = lambda: FakeFinder()
+    app.dependency_overrides[dependencies.optional_profile] = lambda: dependencies.GUEST_PROFILE
+    places = [{"name": "Bar Omar", "lat": 41.39, "lng": 2.14, "placeId": "osm_N1"},
+              {"name": "Les Truites", "lat": 41.38, "lng": 2.18, "placeId": "osm_N2"},
+              {"name": "No id", "lat": 41.38, "lng": 2.18}]
+    try:
+        client = TestClient(app)
+        guest = dependencies.GUEST_PROFILE.uid
+        monkeypatch.setattr(locations.trips_repo, "get_trip", lambda db, trip_id: Trip({guest: object()}))
+        assert client.post("/locations/place-photos", json={"places": places, "tripId": "trip-1"}).status_code == 200
+        assert len(stored) == 1
+        trip_id, photos = stored[0]
+        assert trip_id == "trip-1" and set(photos) == {"osm_N1", "osm_N2"}
+        assert photos["osm_N1"]["imageUrl"] == "https://img/x.jpg" and photos["osm_N1"]["photoChecked"]
+        assert photos["osm_N2"] == {"imageUrl": None, "imageCredit": None, "imageCreditUrl": None, "photoChecked": True}
+
+        # Someone who can't see the trip doesn't write to it.
+        monkeypatch.setattr(locations.trips_repo, "get_trip", lambda db, trip_id: Trip({}))
+        assert client.post("/locations/place-photos", json={"places": places, "tripId": "trip-1"}).status_code == 200
+        assert len(stored) == 1
+    finally:
+        app.dependency_overrides.clear()

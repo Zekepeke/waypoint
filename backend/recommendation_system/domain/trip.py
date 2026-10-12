@@ -21,17 +21,18 @@ class LocationOption:
 
 @dataclass
 class ResolvedStop:
-    """A picked stop with its real location and bounds, loaded from Google by place ID."""
+    """A picked stop with its real location and bounds, loaded by place ID (Geoapify place details)."""
 
     index: int
-    query: str  # the name the user picked; used in "top attractions in <query>"
+    query: str  # the name the user picked
     name: str
     place_id: Optional[str]
     location: LatLng
     radius_km: float  # half-diagonal of the area searched around this stop
-    viewport: Optional[tuple[LatLng, LatLng]] = None  # (southwest, northeast) bounds from Google
+    viewport: Optional[tuple[LatLng, LatLng]] = None  # (southwest, northeast) bounds of the place
     bubble_count: int = 0
     types: list[str] = field(default_factory=list)
+    country_code: Optional[str] = None
     # The rectangle actually covered: the place's own bounds (viewport, or a default span around it),
     # widened by any buffer. Places outside it are dropped, even if a bubble at the edge found them.
     area_bounds: Optional[tuple[LatLng, LatLng]] = None
@@ -67,8 +68,7 @@ class SearchArea:
     segment: str  # "stop:<i>" or "corridor"
     label: str
     bubble_index: Optional[int] = None
-    text_query: Optional[str] = None  # set = Text Search instead of Nearby Search
-    food: bool = False  # a search.food_queries text search: its results are local picks
+    landmarks: bool = False  # a landmark search (notable places from Wikipedia) instead of a category search
 
 
 @dataclass

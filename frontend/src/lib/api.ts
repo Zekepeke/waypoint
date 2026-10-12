@@ -177,6 +177,185 @@ export async function fetchLocationAutocomplete(
   }
 }
 
+/** A real photo of a specific place, with the credit its license requires; all nulls when there's none. */
+export interface PlacePhoto {
+  imageUrl: string | null;
+  source: "wikimedia" | "mapillary" | null;
+  credit: string | null;
+  creditUrl: string | null;
+}
+
+const placePhotoRequests = new Map<string, Promise<PlacePhoto | null>>();
+const placePhotosFound = new Map<string, PlacePhoto>();
+
+function placePhotoKey(name: string, lat: number, lng: number): string {
+  return `${name.trim().toLowerCase()}|${lat.toFixed(4)},${lng.toFixed(4)}`;
+}
+
+/** Starts downloading an image so a card showing it later paints at once from the browser cache. */
+function warmImage(url: string): void {
+  if (typeof window === "undefined") return;
+  const img = new Image();
+  img.decoding = "async";
+  img.src = url;
+}
+
+/** The photo already looked up for this place (undefined while it hasn't been), so a card can show it on its first render. */
+export function peekPlacePhoto(name: string, lat: number, lng: number): PlacePhoto | undefined {
+  return placePhotosFound.get(placePhotoKey(name, lat, lng));
+}
+
+/*
+ * Photo lookups go through one small queue. A plan has hundreds of places, and a request per place would take all
+ * of the browser's ~6 connections to the backend, so creating a trip or searching would wait behind photos. Instead
+ * places are sent PHOTO_BATCH at a time (POST /locations/place-photos), at most PHOTO_BATCHES_IN_FLIGHT batches at
+ * once, leaving the other connections for everything else. Cards on screen go ahead of background prefetches, and
+ * leaving a page cancels what it queued (cancelPlacePhotoLookups).
+ */
+const PHOTO_BATCH = 12; // backend: MAX_PHOTOS_PER_BATCH
+const PHOTO_BATCHES_IN_FLIGHT = 2;
+
+type PhotoPriority = "visible" | "background";
+interface PhotoJob {
+  key: string;
+  name: string;
+  lat: number;
+  lng: number;
+  placeId: string | null;
+  tripId: string | null;
+  priority: PhotoPriority;
+  resolve: (photo: PlacePhoto | null) => void;
+}
+
+const photoQueue = new Map<string, PhotoJob>(); // waiting to be sent, in the order asked for
+const photoBatchesInFlight = new Set<AbortController>();
+// The trip the page shows: photos found for its places are stored with it, so it opens with them next time.
+let photoTripId: string | null = null;
+
+/** Which trip's places the page is showing (null when none), set by the trip pages. */
+export function setPhotoTrip(tripId: string | null): void {
+  photoTripId = tripId;
+}
+let photoPumpTimer: ReturnType<typeof setTimeout> | null = null;
+
+function schedulePhotoPump(): void {
+  // A frame's worth of cards mounting at once go out together.
+  if (photoPumpTimer == null) photoPumpTimer = setTimeout(pumpPhotoQueue, 16);
+}
+
+function pumpPhotoQueue(): void {
+  photoPumpTimer = null;
+  while (photoBatchesInFlight.size < PHOTO_BATCHES_IN_FLIGHT && photoQueue.size > 0) {
+    const waiting = [...photoQueue.values()];
+    const ordered = [
+      ...waiting.filter((job) => job.priority === "visible"),
+      ...waiting.filter((job) => job.priority === "background"),
+    ];
+    // One trip per batch, since what's found is stored with that trip.
+    const batch = ordered.filter((job) => job.tripId === ordered[0].tripId).slice(0, PHOTO_BATCH);
+    for (const job of batch) photoQueue.delete(job.key);
+    void sendPhotoBatch(batch);
+  }
+}
+
+async function sendPhotoBatch(batch: PhotoJob[]): Promise<void> {
+  const controller = new AbortController();
+  photoBatchesInFlight.add(controller);
+  try {
+    const res = await request<{ photos: PlacePhoto[] }>("/locations/place-photos", {
+      method: "POST",
+      body: JSON.stringify({
+        tripId: batch[0].tripId ?? undefined,
+        places: batch.map(({ name, lat, lng, placeId }) => ({ name, lat, lng, placeId: placeId ?? undefined })),
+      }),
+      signal: controller.signal,
+    });
+    batch.forEach((job, i) => {
+      const photo = res.photos[i] ?? { imageUrl: null, source: null, credit: null, creditUrl: null };
+      placePhotosFound.set(job.key, photo);
+      if (photo.imageUrl) warmImage(photo.imageUrl);
+      job.resolve(photo);
+    });
+  } catch (err: unknown) {
+    if (!controller.signal.aborted) console.warn("Place photo lookup failed:", err);
+    for (const job of batch) {
+      placePhotoRequests.delete(job.key); // forgotten, so a later card can try again
+      job.resolve(null);
+    }
+  } finally {
+    photoBatchesInFlight.delete(controller);
+    schedulePhotoPump();
+  }
+}
+
+/**
+ * Photo for a plan card (Wikimedia Commons, else a Mapillary street-level photo). Shared by every card asking about
+ * the same place; null on any failure (the card shows a map). `visible` lookups (a card on screen) go first; a
+ * place already queued in the background moves up when its card appears.
+ */
+export function fetchPlacePhoto(
+  name: string,
+  lat: number,
+  lng: number,
+  priority: PhotoPriority = "visible",
+  placeId: string | null = null
+): Promise<PlacePhoto | null> {
+  const key = placePhotoKey(name, lat, lng);
+  const found = placePhotosFound.get(key);
+  if (found) return Promise.resolve(found);
+  const pending = placePhotoRequests.get(key);
+  if (pending) {
+    const queued = photoQueue.get(key);
+    if (queued && priority === "visible") queued.priority = "visible";
+    return pending;
+  }
+  const lookup = new Promise<PlacePhoto | null>((resolve) => {
+    photoQueue.set(key, {
+      key, name: name.trim(), lat, lng, priority, resolve,
+      placeId: placeId && /^[A-Za-z0-9_-]{1,512}$/.test(placeId) ? placeId : null,
+      tripId: photoTripId,
+    });
+  });
+  placePhotoRequests.set(key, lookup);
+  schedulePhotoPump();
+  return lookup;
+}
+
+/**
+ * Looks up, in the background, the photos of the places a page shows first (its plan's visits, the top
+ * suggestions), so their cards paint at once like places that came with a Wikipedia image. Places with their own
+ * image are skipped; cards for everything else look theirs up when they scroll into view.
+ */
+export function prefetchPlacePhotos(
+  places: ReadonlyArray<{
+    name: string;
+    lat?: number | null;
+    lng?: number | null;
+    imageUrl?: string | null;
+    placeId?: string | null;
+    photoChecked?: boolean;
+  }>
+): void {
+  for (const place of places) {
+    // Places whose photo is stored with the trip (or known to have none) need no lookup at all.
+    if (place.imageUrl || place.photoChecked || place.lat == null || place.lng == null) continue;
+    if (!Number.isFinite(place.lat) || !Number.isFinite(place.lng)) continue;
+    void fetchPlacePhoto(place.name, place.lat, place.lng, "background", place.placeId ?? null);
+  }
+}
+
+/** Drop every photo lookup not yet answered: the page that wanted them is gone. Found photos stay cached. */
+export function cancelPlacePhotoLookups(): void {
+  if (photoPumpTimer != null) clearTimeout(photoPumpTimer);
+  photoPumpTimer = null;
+  for (const job of photoQueue.values()) {
+    placePhotoRequests.delete(job.key);
+    job.resolve(null);
+  }
+  photoQueue.clear();
+  for (const controller of photoBatchesInFlight) controller.abort();
+}
+
 export async function fetchLocationPhoto(
   query: string,
   lat?: number,
@@ -199,6 +378,159 @@ export async function fetchLocationPhoto(
     console.warn("Location photo fetch failed:", err);
     return null;
   }
+}
+
+export interface PlaceSearchResult {
+  id: string;
+  name: string;
+  formattedAddress?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+}
+
+/** Free-text place search (OpenStreetMap via the backend). Signed-in users only; [] on any failure. */
+export async function searchPlaces(query: string): Promise<PlaceSearchResult[]> {
+  if (!query.trim()) return [];
+  try {
+    return await request<PlaceSearchResult[]>(`/places/search?query=${encodeURIComponent(query.trim())}`);
+  } catch (err) {
+    console.warn("Place search failed:", err);
+    return [];
+  }
+}
+
+export interface DrivingRoute {
+  distanceText?: string;
+  durationText?: string;
+  overviewPolyline?: string;
+  points?: { lat: number; lng: number }[];
+}
+
+/** Driving route through the stops in order, computed by the backend. Signed-in users only. */
+export async function computeDrivingRoute(
+  stops: { latitude: number; longitude: number }[]
+): Promise<DrivingRoute | null> {
+  return request<DrivingRoute | null>("/places/route", { method: "POST", body: JSON.stringify({ stops }) });
+}
+
+/** A specific place the trip must include (story 19), picked from searchMustVisitPlaces. */
+export interface MustVisitPlace {
+  placeId: string;
+  name: string;
+  address?: string | null;
+  location?: { lat: number; lng: number } | null;
+  types?: string[];
+  primaryType?: string | null;
+  addedBy?: string | null;
+  /** Where it sits on the trip, e.g. "In Barcelona" (shown in the picker; not stored by the backend). */
+  hint?: string | null;
+}
+
+/** A must-visit as the backend stores it (the picker-only `hint` left out). */
+export function toStoredMustVisit(place: MustVisitPlace): MustVisitPlace {
+  return {
+    placeId: place.placeId,
+    name: place.name,
+    address: place.address ?? null,
+    location: place.location ?? null,
+    types: place.types ?? [],
+    primaryType: place.primaryType ?? null,
+    addedBy: place.addedBy ?? null,
+  };
+}
+
+/** The trip a must-visit search is for: the same stops generation will use. */
+export interface MustVisitTripContext {
+  tripType: TripType;
+  stops: StopInput[];
+  roundTrip?: boolean;
+  detourKm?: number;
+}
+
+export interface MustVisitOption {
+  placeId: string;
+  name: string;
+  address?: string | null;
+  location: { lat: number; lng: number };
+  types: string[];
+  primaryType?: string | null;
+  hint: string;
+}
+
+export interface MustVisitOutside {
+  placeId: string;
+  name: string;
+  address?: string | null;
+  reason: string;
+}
+
+export interface MustVisitSearchResult {
+  items: MustVisitOption[];
+  outside: MustVisitOutside[];
+}
+
+export interface MustVisitCheck {
+  placeId: string;
+  ok: boolean;
+  hint?: string | null;
+  reason?: string | null;
+}
+
+/** Most must-visit places a trip can hold (backend: must_visit.max_places). */
+export const MAX_MUST_VISIT = 15;
+
+/** Places matching `query` on this trip, plus matches elsewhere with why they don't fit. */
+export function searchMustVisitPlaces(
+  context: MustVisitTripContext,
+  query: string,
+  token?: string,
+): Promise<MustVisitSearchResult> {
+  return request<MustVisitSearchResult>(
+    "/locations/must-visit/search",
+    { method: "POST", body: JSON.stringify({ ...context, q: query.trim() }) },
+    token,
+  );
+}
+
+/**
+ * Re-check picked must-visits against the trip, e.g. after the destination changed. Free: the backend
+ * classifies the coordinates the picks already carry (places without them can't be checked and are skipped).
+ */
+export async function validateMustVisitPlaces(
+  context: MustVisitTripContext,
+  places: MustVisitPlace[],
+  token?: string,
+): Promise<MustVisitCheck[]> {
+  const located = places.flatMap((p) => (p.location ? [{ placeId: p.placeId, location: p.location }] : []));
+  if (located.length === 0) return [];
+  const res = await request<{ results: MustVisitCheck[] }>(
+    "/locations/must-visit/validate",
+    { method: "POST", body: JSON.stringify({ ...context, places: located }) },
+    token,
+  );
+  return res.results;
+}
+
+/** Replace a saved trip's must-visit places (each is re-checked by the backend). Regenerate afterwards. */
+export function updateTripMustVisit(
+  tripId: string,
+  mustVisit: MustVisitPlace[],
+  token?: string,
+): Promise<TripResponse> {
+  return request<TripResponse>(
+    `/trips/${encodeURIComponent(tripId)}/must-visit`,
+    { method: "PUT", body: JSON.stringify({ mustVisit }) },
+    token,
+  );
+}
+
+/** Change a saved trip's budget (one traveler, USD). Owners and editors only. Regenerate afterwards. */
+export function updateTripBudget(tripId: string, budget: number, token?: string): Promise<TripResponse> {
+  return request<TripResponse>(
+    `/trips/${encodeURIComponent(tripId)}/budget`,
+    { method: "PUT", body: JSON.stringify({ budget }) },
+    token,
+  );
 }
 
 export interface TripCreatePayload {
@@ -226,6 +558,8 @@ export interface TripCreatePayload {
   endingCityPlaceId?: string;
   stopsAlongWay?: string[];
   stopsAlongWayPlaceIds?: string[];
+
+  mustVisit?: MustVisitPlace[];
 
   preferences?: TripPreferencesPayload;
 }
@@ -262,6 +596,7 @@ export interface TripResponse {
   endingCityPlaceId?: string | null;
   stopsAlongWay: string[];
   stopsAlongWayPlaceIds?: string[];
+  mustVisit?: MustVisitPlace[];
   preferences: TripPreferencesPayload;
   tripMembers: Record<string, TripMember>;
   createdAt: string;
@@ -318,6 +653,29 @@ export interface PlanActivity {
   location?: { lat: number; lng: number } | null;
   weather?: PlanActivityWeather | null;
   imageUrl?: string | null;
+  rating?: number | null;
+  userRatingCount?: number;
+  user_rating_count?: number;
+  mustVisit?: boolean;
+  /** What the place is and how to reach it, so travelers needn't look it up elsewhere. */
+  types?: string[];
+  primaryType?: string | null;
+  address?: string | null;
+  website?: string | null;
+  phone?: string | null;
+  openingHours?: string | null;
+  /** One line on what it is ("Basilica under construction since 1882"). */
+  summary?: string | null;
+  /** A paragraph on what it is: Wikipedia's lead, or one built from its OpenStreetMap data. */
+  about?: string | null;
+  wikipediaUrl?: string | null;
+  /** One traveler's estimated cost (USD) and why: "Free entry", "Typical museum entry, at local prices". */
+  estimatedCostUsd?: number | null;
+  costNote?: string | null;
+  /** A photo found for the card earlier, stored with the trip, and whether one was looked for (none: show a map). */
+  imageCredit?: string | null;
+  imageCreditUrl?: string | null;
+  photoChecked?: boolean;
 }
 
 export interface PlanDay {
@@ -367,6 +725,61 @@ export interface PlanSuggestion {
   types?: string[];
   reasons?: string[];
   imageUrl?: string | null;
+  primaryType?: string | null;
+  address?: string | null;
+  website?: string | null;
+  phone?: string | null;
+  openingHours?: string | null;
+  summary?: string | null;
+  about?: string | null;
+  wikipediaUrl?: string | null;
+  town?: string | null;
+  stopIndex?: number | null;
+  distanceFromCenterKm?: number | null;
+  detourKm?: number | null;
+  estimatedCostUsd?: number | null;
+  costNote?: string | null;
+  /** A photo found for the card earlier, stored with the trip, and whether one was looked for (none: show a map). */
+  imageCredit?: string | null;
+  imageCreditUrl?: string | null;
+  photoChecked?: boolean;
+}
+
+/** Getting to the trip and back: a round-trip flight (or train/bus when close), or a road trip's fuel. */
+export interface TransportCost {
+  kind: "flight" | "ground" | "fuel" | "none";
+  usd: number;
+  distanceKm?: number | null;
+  origin?: string | null;
+  destination?: string | null;
+  note: string;
+}
+
+export interface DayCost {
+  date: string;
+  activitiesUsd: number;
+  mealsUsd: number;
+  localTransitUsd: number;
+  totalUsd: number;
+}
+
+/** What the trip costs one traveler (USD), against their budget. Estimates; hotels aren't included yet. */
+export interface BudgetSummary {
+  budgetUsd?: number | null;
+  status: "within" | "over" | "no_budget";
+  totalUsd: number;
+  transport: TransportCost;
+  activitiesUsd: number;
+  mealsUsd: number;
+  localTransitUsd: number;
+  remainingUsd?: number | null;
+  /** The cheapest version of this plan the planner could make: what the budget needs to be when it's over. */
+  cheapestPlanUsd?: number | null;
+  /** The plan was changed (cheaper places preferred) to fit the budget. */
+  fitted: boolean;
+  days: DayCost[];
+  lodgingIncluded: boolean;
+  message: string;
 }
 
 export interface TripPlanResponse {
@@ -378,6 +791,7 @@ export interface TripPlanResponse {
   stops: PlanStop[];
   suggestions: PlanSuggestion[];
   warnings?: string[];
+  budget?: BudgetSummary | null;
 }
 
 export interface GenerateResponse {
@@ -391,6 +805,7 @@ export interface GenerateResponse {
   days: PlanDay[];
   suggestions: PlanSuggestion[];
   warnings?: string[];
+  budget?: BudgetSummary | null;
 }
 
 export function createTrip(payload: TripCreatePayload, token?: string): Promise<TripResponse> {
@@ -428,6 +843,32 @@ export function generateTripPlan(
       body: payload ? JSON.stringify(payload) : undefined,
     },
     token,
+  );
+}
+
+/** One visit as the traveler arranged it: which place, and when. The server fills in everything else. */
+export interface PlannedVisitEdit {
+  placeId?: string | null;
+  name: string;
+  isMeal?: boolean;
+  startTime: string; // "HH:MM"
+  endTime: string;
+}
+
+export interface PlanDayEdit {
+  date: string; // YYYY-MM-DD, one of the plan's days
+  activities: PlannedVisitEdit[];
+}
+
+/**
+ * Saves the traveler's edits to the plan (visits added, removed, reordered or retimed). Every day is sent, in
+ * order. Owners and editors only; regenerating the plan replaces these edits.
+ */
+export function savePlanDays(tripId: string, days: PlanDayEdit[], token?: string): Promise<PlanDay[]> {
+  return request<PlanDay[]>(
+    `/trips/${encodeURIComponent(tripId)}/plan/days`,
+    { method: "PUT", body: JSON.stringify({ days }) },
+    token
   );
 }
 

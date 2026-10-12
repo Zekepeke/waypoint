@@ -44,6 +44,10 @@ def test_convert_detour_to_km():
     # From miles
     assert convert_detour_to_km(max_off_path_miles=15.0) == 24.1
     assert convert_detour_to_km(max_off_path_miles=1.0) == 1.6
+    # Destination trips: how far past the destination's bounds, 0 - 30 km.
+    assert convert_detour_to_km(detour_km=0, trip_type="destination") == 0.0
+    assert convert_detour_to_km(detour_km=100, trip_type="destination") == 30.0
+    assert convert_detour_to_km(trip_type="destination") is None
 
     # None
     assert convert_detour_to_km() is None
@@ -192,3 +196,22 @@ def test_export_trip_to_recommender_json(tmp_path: Path):
     with open(out_file, "r", encoding="utf-8") as f:
         loaded = json.load(f)
     assert loaded == result
+
+
+def test_must_visit_passes_through_to_the_generate_request():
+    trip = {
+        "tripType": "destination",
+        "startDate": "2026-11-02",
+        "endDate": "2026-11-03",
+        "primaryDestination": "Barcelona, Spain",
+        "primaryDestinationPlaceId": "osm_R347950",
+        "mustVisit": [
+            {"placeId": "osm_W23762981", "name": "Sagrada Família", "address": "Barcelona",
+             "location": {"lat": 41.4, "lng": 2.17}, "addedBy": "uid-1"},
+            {"placeId": "", "name": "no id"},  # malformed: skipped
+            "not an object",
+        ],
+    }
+    req = trip_json_to_generate_request(trip)
+    assert [(m.place_id, m.name) for m in req.must_visit] == [("osm_W23762981", "Sagrada Família")]
+    assert trip_json_to_generate_request({**trip, "mustVisit": None}).must_visit == []

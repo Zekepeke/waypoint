@@ -11,8 +11,11 @@
    schedule.bubbles_per_day_zone, with enough places to choose from) give the day's picks: the pillar
    and the best places around it. The rest of the section, nearest the pillar first, is the day's
    backup pool.
-4. A top place no day picked (its section had more highlights than one day holds) replaces the
-   weakest non-pillar pick of the nearest day whose section reaches it.
+4. Must-visits are pinned: each joins the picks of the day whose section holds it (or the nearest
+   day), replacing that day's weakest pick if it's full, and spilling to the next-nearest day when one
+   day already has a full day of must-visits. Nothing ever swaps a must-visit out.
+5. A top place no day picked (its section had more highlights than one day holds) replaces the
+   weakest pick (never the pillar or a must-visit) of the nearest day whose section reaches it.
 """
 
 from __future__ import annotations
@@ -96,13 +99,32 @@ def _worth(cell: _Cell, threshold: float) -> float:
     return sum(max(0.0, sc.score - threshold) for sc in cell.places) + 0.01 * len(cell.places)
 
 
+def _worth_cutoff(activities: list[ScoredCandidate], days: int, per_day: int, config: RecommenderConfig) -> float:
+    """The score a place must beat to count toward a section's worth: the scoring threshold, or the score of
+    the trip's (2 * days * per_day)th best place if higher. A day is earned by places that could make the
+    trip, not by an outskirt full of filler (a big city has hundreds of places just above the threshold)."""
+    ranked = sorted((sc.score for sc in activities), reverse=True)
+    depth = 2 * days * per_day
+    return max(config.scoring.threshold, ranked[depth - 1] if len(ranked) >= depth else 0.0)
+
+
 def _sections(cells: list[_Cell], days: int, threshold: float) -> list[list[_Cell]]:
-    """Exactly min(days, len(cells)) groups of neighboring cells, balanced by worth."""
-    labels = geo.value_balanced_clusters([c.center for c in cells], [_worth(c, threshold) for c in cells], days)
+    """Exactly min(days, len(cells)) groups of neighboring cells, balanced by worth.
+
+    Only cells with a place above the threshold shape the groups (when there are enough of them): an outskirt
+    of filler joins the nearest group as backup instead of becoming a day of its own."""
+    worthy = [c for c in cells if any(sc.score > threshold for sc in c.places)]
+    shaping = worthy if len(worthy) >= days else cells
+    labels = geo.value_balanced_clusters([c.center for c in shaping], [_worth(c, threshold) for c in shaping], days)
     groups: dict[int, list[_Cell]] = {}
-    for cell, label in zip(cells, labels):
+    for cell, label in zip(shaping, labels):
         groups.setdefault(label, []).append(cell)
-    return list(groups.values())
+    sections = list(groups.values())
+    for cell in cells:
+        if not any(cell is c for c in shaping):
+            nearest = min(sections, key=lambda g: min(geo.haversine_km(cell.center, c.center) for c in g))
+            nearest.append(cell)
+    return sections
 
 
 def _day(section: list[_Cell], min_cells: float, per_day: int, config: RecommenderConfig) -> DayZone:
@@ -146,7 +168,7 @@ def _rescue(zones: list[DayZone], activities: list[ScoredCandidate], days: int, 
             if len(zone.picks) < per_day:
                 zone.picks.append(sc)
             else:
-                swappable = [p for p in zone.picks if p is not zone.pillar]
+                swappable = [p for p in zone.picks if p is not zone.pillar and not p.candidate.must_visit]
                 weakest = min(swappable, key=lambda p: (p.score, -p.rank), default=None)
                 if weakest is None or sc.score <= weakest.score:
                     continue
@@ -154,6 +176,26 @@ def _rescue(zones: list[DayZone], activities: list[ScoredCandidate], days: int, 
                 picked.discard(id(weakest))
             picked.add(id(sc))
             break
+
+
+def _pin_must_visits(zones: list[DayZone], activities: list[ScoredCandidate], per_day: int) -> None:
+    """Every must-visit ends up in some day's picks: its own section's day if that day has room for
+    another must-visit, else the nearest day that does (or, with must-visits everywhere, its own day)."""
+    active = [z for z in zones if z.center is not None]
+    picked = {id(sc) for z in zones for sc in z.picks}
+    for sc in sorted((a for a in activities if a.candidate.must_visit), key=lambda a: a.rank):
+        if id(sc) in picked or not active:
+            continue
+        here = sc.place.location
+        home = next((z for z in active if any(p is sc for p in z.places)), None)
+        by_distance = sorted(active, key=lambda z: (z is not home, geo.haversine_km(here, z.center)))  # type: ignore[arg-type]
+        zone = next((z for z in by_distance if sum(p.candidate.must_visit for p in z.picks) < per_day), by_distance[0])
+        if len(zone.picks) >= per_day:
+            swappable = [p for p in zone.picks if p is not zone.pillar and not p.candidate.must_visit]
+            if swappable:
+                zone.picks.remove(min(swappable, key=lambda p: (p.score, -p.rank)))
+        zone.picks.append(sc)
+        picked.add(id(sc))
 
 
 def zone_slack_km(bubbles: list[Bubble]) -> float:
@@ -167,7 +209,7 @@ def plan_day_zones(
 ) -> list[DayZone]:
     """Exactly `days` sections, best pillar first; each with its pillar and up to per_day picks."""
     days = max(1, days)
-    threshold = config.scoring.threshold
+    threshold = _worth_cutoff(activities, days, per_day, config)
     cells = _bubble_cells(activities, bubbles)
     if len(cells) < days:  # too few bubbles for a section per day: group places instead
         cells = _place_cells(activities)
@@ -178,5 +220,6 @@ def plan_day_zones(
     zones = [_day(section, config.schedule.bubbles_per_day_zone, per_day, config)
              for section in _sections(cells, days, threshold)]
     zones.sort(key=lambda z: z.pillar.rank if z.pillar else math.inf)
+    _pin_must_visits(zones, activities, per_day)
     _rescue(zones, activities, days, per_day, zone_slack_km(bubbles))
     return zones + [DayZone() for _ in range(days - len(zones))]

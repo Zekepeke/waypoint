@@ -9,8 +9,9 @@ from recommendation_system.domain import LatLng
 from recommendation_system.geo.distance import EARTH_RADIUS_KM, haversine_km
 
 
-def decode_polyline(encoded: str) -> list[LatLng]:
-    """Google's encoded polyline algorithm format, precision 5."""
+def decode_polyline(encoded: str, precision: int = 5) -> list[LatLng]:
+    """The encoded polyline algorithm format: precision 5 by default, 6 for Mapbox's polyline6."""
+    factor = 10 ** precision
     points: list[LatLng] = []
     index = lat = lng = 0
     while index < len(encoded):
@@ -27,8 +28,25 @@ def decode_polyline(encoded: str) -> list[LatLng]:
             deltas.append(~(result >> 1) if result & 1 else result >> 1)
         lat += deltas[0]
         lng += deltas[1]
-        points.append(LatLng(lat / 1e5, lng / 1e5))
+        points.append(LatLng(lat / factor, lng / factor))
     return points
+
+
+def encode_polyline(points: Sequence[LatLng], precision: int = 5) -> str:
+    """Inverse of decode_polyline."""
+    factor = 10 ** precision
+    out: list[str] = []
+    prev_lat = prev_lng = 0
+    for point in points:
+        lat, lng = round(point.lat * factor), round(point.lng * factor)
+        for delta in (lat - prev_lat, lng - prev_lng):
+            value = ~(delta << 1) if delta < 0 else delta << 1
+            while value >= 0x20:
+                out.append(chr((0x20 | (value & 0x1F)) + 63))
+                value >>= 5
+            out.append(chr(value + 63))
+        prev_lat, prev_lng = lat, lng
+    return "".join(out)
 
 
 def thin(points: Sequence[LatLng], min_spacing_km: float) -> list[LatLng]:

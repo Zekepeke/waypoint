@@ -360,7 +360,7 @@ export function LocationPicker({
         <p className="text-xs text-stone-400 mt-1">{helperText}</p>
       ) : !value ? (
         <p className="text-[11px] text-stone-400 mt-1">
-          Type a location and press <kbd className="px-1 py-0.5 bg-stone-100 border border-stone-200 rounded font-mono text-[10px] text-stone-600">Enter ↵</kbd> to search Google Places.
+          Type a location and press <kbd className="px-1 py-0.5 bg-stone-100 border border-stone-200 rounded font-mono text-[10px] text-stone-600">Enter ↵</kbd> to search verified locations.
         </p>
       ) : null}
     </div>

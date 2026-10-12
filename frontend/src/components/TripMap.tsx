@@ -1,16 +1,18 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import type { Feature, FeatureCollection, LineString, Polygon } from "geojson";
+import mapboxgl, { type LineLayerSpecification, type LinePaint } from "mapbox-gl";
 import type { TripLocation } from "@/app/trip-planning/page";
 import {
   generateRouteCacheKey,
   getCachedRoute,
   getMapViewport,
   getNormalizedCoords,
-  loadGoogleMapsScript,
   saveMapViewport,
   setCachedRouteData,
 } from "@/lib/mapCache";
+import { computeDrivingRoute, searchPlaces } from "@/lib/api";
 import { getRoadTripClusters, type ClusteredStop } from "@/lib/mapClustering";
 
 export type TripMapProps = {
@@ -30,6 +32,16 @@ export type TripMapProps = {
   startCoords?: { lat: number; lng: number } | null;
   destinationCoords?: { lat: number; lng: number } | null;
 };
+
+type LatLng = { lat: number; lng: number };
+
+// Mapbox GL JS with Mapbox's own styles. The browser needs a public token (pk.*): NEXT_PUBLIC_MAPBOX_TOKEN,
+// ideally its own token restricted to the site's URLs, separate from the backend's routing key.
+// NEXT_PUBLIC_MAPBOX_STYLE_URL picks another style (e.g. mapbox://styles/mapbox/streets-v12).
+const MAPBOX_TOKEN = process.env.NEXT_PUBLIC_MAPBOX_TOKEN || "";
+const MAP_STYLE_URL = process.env.NEXT_PUBLIC_MAPBOX_STYLE_URL || "mapbox://styles/mapbox/standard";
+// Mapbox Standard draws added layers into "slots"; routes go in the middle one, under the place labels.
+const ROUTE_SLOT = MAP_STYLE_URL.includes("/standard") ? "middle" : undefined;
 
 // Known airport and major city coordinates used for instant mock flight paths and geocoding fallbacks
 const KNOWN_AIRPORT_OR_CITY_COORDS: Record<string, { lat: number; lng: number; code?: string }> = {
@@ -74,7 +86,7 @@ const KNOWN_AIRPORT_OR_CITY_COORDS: Record<string, { lat: number; lng: number; c
   syd: { lat: -33.9399, lng: 151.1753, code: "SYD" },
 };
 
-function lookupKnownAirportOrCityCoords(query?: string | null): { lat: number; lng: number } | null {
+function lookupKnownAirportOrCityCoords(query?: string | null): LatLng | null {
   if (!query) return null;
   const qLower = query.toLowerCase().trim();
   for (const [key, val] of Object.entries(KNOWN_AIRPORT_OR_CITY_COORDS)) {
@@ -85,7 +97,231 @@ function lookupKnownAirportOrCityCoords(query?: string | null): { lat: number; l
   return null;
 }
 
+/** Geocode a city through the backend (OpenStreetMap via Geoapify); the key never reaches the browser. */
+async function geocodeViaBackend(query: string): Promise<LatLng | null> {
+  const results = await searchPlaces(query);
+  const first = results.find((r) => r.latitude != null && r.longitude != null);
+  return first ? { lat: Number(first.latitude), lng: Number(first.longitude) } : null;
+}
+
+/** Points along the great circle from a to b, so a flight path curves the way a real one does. */
+function greatCirclePoints(a: LatLng, b: LatLng, steps = 64): LatLng[] {
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const toDeg = (r: number) => (r * 180) / Math.PI;
+  const [lat1, lng1, lat2, lng2] = [toRad(a.lat), toRad(a.lng), toRad(b.lat), toRad(b.lng)];
+  const d =
+    2 *
+    Math.asin(
+      Math.sqrt(
+        Math.sin((lat2 - lat1) / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin((lng2 - lng1) / 2) ** 2
+      )
+    );
+  if (d === 0) return [a, b];
+  const points: LatLng[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const f = i / steps;
+    const A = Math.sin((1 - f) * d) / Math.sin(d);
+    const B = Math.sin(f * d) / Math.sin(d);
+    const x = A * Math.cos(lat1) * Math.cos(lng1) + B * Math.cos(lat2) * Math.cos(lng2);
+    const y = A * Math.cos(lat1) * Math.sin(lng1) + B * Math.cos(lat2) * Math.sin(lng2);
+    const z = A * Math.sin(lat1) + B * Math.sin(lat2);
+    points.push({ lat: toDeg(Math.atan2(z, Math.sqrt(x * x + y * y))), lng: toDeg(Math.atan2(y, x)) });
+  }
+  // Keep longitudes continuous across the antimeridian so the line doesn't wrap the globe.
+  for (let i = 1; i < points.length; i++) {
+    while (points[i].lng - points[i - 1].lng > 180) points[i].lng -= 360;
+    while (points[i].lng - points[i - 1].lng < -180) points[i].lng += 360;
+  }
+  return points;
+}
+
+const PIN_PATH =
+  "M12 0C7.03 0 3 4.03 3 9c0 5.25 7.15 13.9 8.21 15.16a1 1 0 0 0 1.58 0C13.85 22.9 21 14.25 21 9c0-4.97-4.03-9-9-9Z";
+
+type PinStyle = {
+  fill: string;
+  fillOpacity: number;
+  stroke: string;
+  strokeWidth: number;
+  scale: number;
+  zIndex: number;
+  label: string;
+  labelColor: string;
+  fontSize: string;
+  title: string;
+};
+
+/** A teardrop pin with a label inside its head, anchored at its tip. The outer element is Mapbox's to
+ * position (absolutely, via transform), so it must not set `position` itself; the label is placed inside
+ * a relative wrapper instead. */
+function createPinElement(style: PinStyle): HTMLDivElement {
+  const size = 24 * style.scale;
+  const el = document.createElement("div");
+  el.title = style.title;
+  el.style.width = `${size}px`;
+  el.style.height = `${size}px`;
+  el.style.cursor = "pointer";
+  el.style.zIndex = String(style.zIndex);
+  el.innerHTML = `
+    <div style="position:relative;width:100%;height:100%">
+      <svg width="${size}" height="${size}" viewBox="-1 -1 26 26" style="display:block;overflow:visible">
+        <path d="${PIN_PATH}" fill="${style.fill}" fill-opacity="${style.fillOpacity}"
+              stroke="${style.stroke}" stroke-width="${style.strokeWidth / style.scale}" />
+      </svg>
+      <span style="position:absolute;left:0;right:0;top:${size * 0.18}px;text-align:center;color:${style.labelColor};
+                   font-weight:700;font-size:${style.fontSize};line-height:1;pointer-events:none;font-family:inherit"></span>
+    </div>`;
+  const span = el.querySelector("span");
+  if (span) span.textContent = style.label;
+  return el;
+}
+
+/** A circular count badge (no teardrop pin) used for overview clusters to show the number of stops inside. */
+function createCircleBadgeElement(opts: {
+  countText: string;
+  isSelected: boolean;
+  title: string;
+}): HTMLDivElement {
+  const size = opts.isSelected ? 44 : 38;
+  const fill = opts.isSelected ? "#d97706" : "#f59e0b";
+  const el = document.createElement("div");
+  el.title = opts.title;
+  el.style.width = `${size}px`;
+  el.style.height = `${size}px`;
+  el.style.cursor = "pointer";
+  el.style.zIndex = String(opts.isSelected ? 120 : 40);
+  el.innerHTML = `
+    <div style="width:100%;height:100%;border-radius:9999px;background:${fill};border:3.5px solid #ffffff;
+                box-shadow:0 2px 8px rgba(0,0,0,0.22);display:flex;align-items:center;justify-content:center;
+                color:#ffffff;font-weight:700;font-size:13px;line-height:1;font-family:inherit;user-select:none"></div>`;
+  const inner = el.firstElementChild as HTMLDivElement | null;
+  if (inner) inner.textContent = opts.countText;
+  return el;
+}
+
+/** Approximate a geographic circle around `center` of `radiusMeters` as a GeoJSON Polygon. */
+function createCirclePolygon(
+  center: LatLng,
+  radiusMeters: number,
+  properties: Record<string, unknown>,
+  steps = 48
+): Feature<Polygon> {
+  const coords: [number, number][] = [];
+  const latRad = (center.lat * Math.PI) / 180;
+  const dLat = radiusMeters / 111320;
+  const dLng = radiusMeters / (111320 * Math.max(0.01, Math.cos(latRad)));
+  for (let i = 0; i <= steps; i++) {
+    const angle = (i / steps) * 2 * Math.PI;
+    coords.push([center.lng + dLng * Math.cos(angle), center.lat + dLat * Math.sin(angle)]);
+  }
+  return {
+    type: "Feature",
+    properties,
+    geometry: {
+      type: "Polygon",
+      coordinates: [coords],
+    },
+  };
+}
+
+/** Add or update the destination density circle polygons on the Mapbox map. */
+function setDensityCircles(map: mapboxgl.Map, features: Feature<Polygon>[]): void {
+  const data: FeatureCollection<Polygon> = {
+    type: "FeatureCollection",
+    features,
+  };
+  const sourceId = "density-circles";
+  const fillLayerId = "density-circles-fill";
+  const strokeLayerId = "density-circles-stroke";
+
+  const existing = map.getSource(sourceId) as mapboxgl.GeoJSONSource | undefined;
+  if (existing) {
+    existing.setData(data);
+    return;
+  }
+  if (features.length === 0) return;
+
+  map.addSource(sourceId, { type: "geojson", data });
+  map.addLayer({
+    id: fillLayerId,
+    type: "fill",
+    source: sourceId,
+    paint: {
+      "fill-color": ["coalesce", ["get", "fillColor"], "#f59e0b"],
+      "fill-opacity": ["coalesce", ["get", "fillOpacity"], 0.2],
+    },
+    ...(ROUTE_SLOT ? { slot: ROUTE_SLOT } : {}),
+  });
+  map.addLayer({
+    id: strokeLayerId,
+    type: "line",
+    source: sourceId,
+    paint: {
+      "line-color": ["coalesce", ["get", "strokeColor"], "#d97706"],
+      "line-opacity": ["coalesce", ["get", "strokeOpacity"], 0.75],
+      "line-width": ["coalesce", ["get", "strokeWidth"], 2],
+    },
+    ...(ROUTE_SLOT ? { slot: ROUTE_SLOT } : {}),
+  });
+}
+
+/** Add a line (route, flight path) or replace its data if it's already on the map. */
+function setLine(
+  map: mapboxgl.Map,
+  id: string,
+  points: LatLng[] | null,
+  paint: LineLayerSpecification["paint"]
+): void {
+  const data: Feature<LineString> = {
+    type: "Feature",
+    properties: {},
+    geometry: { type: "LineString", coordinates: (points ?? []).map((p) => [p.lng, p.lat]) },
+  };
+  const source = map.getSource(id) as mapboxgl.GeoJSONSource | undefined;
+  if (source) {
+    source.setData(data);
+    if (paint) {
+      for (const key of Object.keys(paint) as (keyof LinePaint)[]) {
+        map.setPaintProperty(id, key, paint[key]);
+      }
+    }
+    return;
+  }
+  map.addSource(id, { type: "geojson", data });
+  map.addLayer({
+    id,
+    type: "line",
+    source: id,
+    layout: { "line-cap": "round", "line-join": "round" },
+    paint,
+    ...(ROUTE_SLOT ? { slot: ROUTE_SLOT } : {}),
+  });
+}
+
+const ROUTE_PAINT_SOLID: LineLayerSpecification["paint"] = {
+  "line-color": "#f59e0b", // Amber brand color
+  "line-opacity": 0.85,
+  "line-width": 5,
+  "line-dasharray": [1, 0],
+};
+const ROUTE_PAINT_DOTTED: LineLayerSpecification["paint"] = {
+  "line-color": "#f59e0b",
+  "line-opacity": 1,
+  "line-width": 5,
+  "line-dasharray": [0.1, 2.5],
+};
+const FLIGHT_PAINT: LineLayerSpecification["paint"] = {
+  "line-color": "#0284c7", // Sky Blue
+  "line-opacity": 1,
+  "line-width": 4,
+  "line-dasharray": [0.1, 2.5],
+};
+
 const DEFAULT_CENTER = { lat: 39.8283, lng: -98.5795 }; // Geographic center of USA
+// Road-trip pins combine into clusters below zoom 12; destination city clusters below zoom 14.
+const OVERVIEW_ZOOM_THRESHOLD = 12;
+const DESTINATION_OVERVIEW_ZOOM_THRESHOLD = 14;
+const FIT_PADDING = { top: 60, bottom: 90, left: 60, right: 60 };
 
 export default function TripMap({
   locations,
@@ -105,40 +341,20 @@ export default function TripMap({
   destinationCoords,
 }: TripMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const mapRef = useRef<google.maps.Map | null>(null);
-  const polylineRef = useRef<google.maps.Polyline | null>(null);
-  const markersRef = useRef<google.maps.Marker[]>([]);
-  const circlesRef = useRef<google.maps.Circle[]>([]);
-  const currentRoutePointsRef = useRef<{ lat: number; lng: number }[] | null>(null);
-  const flightPolylineRef = useRef<google.maps.Polyline | null>(null);
-  const flightMarkersRef = useRef<google.maps.Marker[]>([]);
-  const flightEndpointsRef = useRef<{ start: { lat: number; lng: number }; dest: { lat: number; lng: number } } | null>(null);
+  const mapRef = useRef<mapboxgl.Map | null>(null);
+  const markersRef = useRef<mapboxgl.Marker[]>([]);
+  const currentRoutePointsRef = useRef<LatLng[] | null>(null);
+  const flightMarkersRef = useRef<mapboxgl.Marker[]>([]);
+  const flightEndpointsRef = useRef<{ start: LatLng; dest: LatLng } | null>(null);
   const [flightActive, setFlightActive] = useState<boolean>(false);
 
-  // Guard refs to prevent map fighting user gestures
-  const hasFittedInitialBoundsRef = useRef<boolean>(false);
-  const prevSelectedRef = useRef<TripLocation | null>(null);
-  const prevSelectedDayRef = useRef<number | null | undefined>(undefined);
-  const prevTripIdRef = useRef<string>(tripId);
-  const prevLocationsLenRef = useRef<number>(locations.length);
+  const overviewThreshold =
+    tripType === "destination" ? DESTINATION_OVERVIEW_ZOOM_THRESHOLD : OVERVIEW_ZOOM_THRESHOLD;
 
-  const apiKey = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
-
-  // Track map overview clustering threshold (< 14 for destination trips within cities, < 12 for road trips)
   const [isOverview, setIsOverview] = useState<boolean>(() => {
     const saved = getMapViewport(tripId);
-    const threshold = tripType === "destination" ? 14 : 12;
-    return (saved?.zoom ?? 5) < threshold;
+    return (saved?.zoom ?? 5) < overviewThreshold;
   });
-
-  // Re-enable initial auto-fit if the user switches trips or stop count changes
-  useEffect(() => {
-    if (prevTripIdRef.current !== tripId || prevLocationsLenRef.current !== locations.length) {
-      prevTripIdRef.current = tripId;
-      prevLocationsLenRef.current = locations.length;
-      hasFittedInitialBoundsRef.current = false;
-    }
-  }, [tripId, locations.length]);
 
   // Calculate connected-component pin clusters dynamically scaled by road trip span
   const {
@@ -154,164 +370,194 @@ export default function TripMap({
     locations.length > 0 ||
     Boolean(startCityName || destinationCityName || startCoords || destinationCoords);
 
-  // React state for the initialized map instance ensures effects run immediately on mount
-  const [mapInstance, setMapInstance] = useState<google.maps.Map | null>(null);
-  const [loading, setLoading] = useState(Boolean(apiKey && hasMapData));
+  // React state for the initialized map instance ensures effects run immediately once the style is loaded
+  const [mapInstance, setMapInstance] = useState<mapboxgl.Map | null>(null);
+  const [loading, setLoading] = useState(hasMapData);
   const [error, setError] = useState<string | null>(null);
   const [isFromCache, setIsFromCache] = useState(false);
   const [routeInfo, setRouteInfo] = useState<{ distance?: string; duration?: string } | null>(null);
 
-  /**
-   * Helper: Fits map viewport to encompass all pins AND the driving route with comfortable padding.
-   */
-  const fitMapToRouteAndPins = useCallback(
-    (extraRoutePoints?: { lat: number; lng: number }[]) => {
-      const map = mapInstance ?? mapRef.current;
-      if (!map || typeof window === "undefined" || !window.google?.maps) return;
+  // Framing: the map frames the whole trip when its data loads or changes (and when a stop is deselected),
+  // never in response to the traveler's own zooming or panning. Once they move the map themselves, late
+  // arrivals (the route line, the flight path, a layout re-check) don't snap it back either.
+  const locationsRef = useRef(locations);
+  const selectedRef = useRef(selectedLocation);
+  const selectedDayRef = useRef(selectedDay);
+  const userMovedRef = useRef(false);
+  const fitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    locationsRef.current = locations;
+    selectedRef.current = selectedLocation;
+    selectedDayRef.current = selectedDay;
+  }, [locations, selectedLocation, selectedDay]);
 
-      const bounds = new window.google.maps.LatLngBounds();
+  // Changes only when the stops or day filter change (not on every render), so it's safe to frame on.
+  const framingKey = React.useMemo(
+    () =>
+      `${selectedDay ?? "all"}::` +
+      locations
+        .map((loc) => {
+          const c = getNormalizedCoords(loc);
+          return `${loc.id}@${c ? `${c.lat.toFixed(5)},${c.lng.toFixed(5)}` : "-"}`;
+        })
+        .join("|"),
+    [locations, selectedDay]
+  );
+
+  /** Frames every pin, the route and the flight path. `onlyIfUntouched`: skip it if the traveler has moved
+   * the map since the trip loaded (for things that arrive late, like the route line). */
+  const fitMapToRouteAndPins = useCallback(
+    (options: { extraRoutePoints?: LatLng[]; onlyIfUntouched?: boolean } = {}) => {
+      const map = mapRef.current;
+      if (!map || selectedRef.current) return;
+      if (options.onlyIfUntouched && userMovedRef.current) return;
+
+      const bounds = new mapboxgl.LngLatBounds();
       let hasCoordinates = false;
+      const extend = (p: LatLng) => {
+        bounds.extend([p.lng, p.lat]);
+        hasCoordinates = true;
+      };
+
+      const isDayFiltered = selectedDayRef.current != null;
 
       // 0. Include flight endpoints if destination trip and not viewing a specific day
-      if (flightEndpointsRef.current && selectedDay == null) {
-        bounds.extend(flightEndpointsRef.current.start);
-        bounds.extend(flightEndpointsRef.current.dest);
-        hasCoordinates = true;
+      if (flightEndpointsRef.current && !isDayFiltered) {
+        extend(flightEndpointsRef.current.start);
+        extend(flightEndpointsRef.current.dest);
       }
 
       // 1. Include all stop pin positions
-      locations.forEach((loc) => {
+      locationsRef.current.forEach((loc) => {
         const coords = getNormalizedCoords(loc);
-        if (coords) {
-          bounds.extend(coords);
-          hasCoordinates = true;
-        }
+        if (coords) extend(coords);
       });
 
-      // 2. Include driving route polyline points (ensures highway arcs/curves are not clipped)
-      const pointsToInclude = extraRoutePoints ?? currentRoutePointsRef.current;
-      if (pointsToInclude && pointsToInclude.length > 0 && selectedDay == null) {
+      // 2. Include driving route polyline points when viewing full trip (ensures highway arcs/curves are not clipped)
+      const pointsToInclude = options.extraRoutePoints ?? currentRoutePointsRef.current;
+      if (pointsToInclude && pointsToInclude.length > 0 && !isDayFiltered) {
         const step = Math.max(1, Math.floor(pointsToInclude.length / 40));
         for (let i = 0; i < pointsToInclude.length; i += step) {
-          bounds.extend(pointsToInclude[i]);
-          hasCoordinates = true;
+          extend(pointsToInclude[i]);
         }
-        bounds.extend(pointsToInclude[pointsToInclude.length - 1]);
+        extend(pointsToInclude[pointsToInclude.length - 1]);
       }
 
       if (!hasCoordinates) return;
 
       // Generous padding so pins & routes clear header, floating route badges, and breadcrumb bar
-      const padding = { top: 60, bottom: 90, left: 60, right: 60 };
-      map.fitBounds(bounds, padding);
+      map.fitBounds(bounds, { padding: FIT_PADDING, maxZoom: 15, duration: 0 });
+
+      // Re-check once layout has settled (the panel can still be sizing itself), unless the traveler
+      // has started moving the map by then.
+      if (fitTimerRef.current) clearTimeout(fitTimerRef.current);
+      fitTimerRef.current = setTimeout(() => {
+        const currentMap = mapRef.current;
+        if (currentMap && !selectedRef.current && !userMovedRef.current) {
+          currentMap.resize();
+          currentMap.fitBounds(bounds, { padding: FIT_PADDING, maxZoom: 15, duration: 0 });
+        }
+      }, 100);
     },
-    [mapInstance, locations, selectedDay]
+    []
   );
 
-  // 1. Initialize Google Map with auth listener for RefererNotAllowedMapError
+  // 1. Initialize the Mapbox map (flat 2D: no tilt or rotation, no fullscreen button in top-right)
   useEffect(() => {
-    if (!apiKey || !hasMapData) return;
+    if (!hasMapData || !containerRef.current || mapRef.current) return;
 
     let isMounted = true;
+    const savedViewport = getMapViewport(tripId);
+    const center = savedViewport?.center ?? DEFAULT_CENTER;
+    const zoom = savedViewport?.zoom ?? 5;
 
-    // Google Maps API triggers window.gm_authFailure when key or referrer restriction fails
-    if (typeof window !== "undefined") {
-      window.gm_authFailure = () => {
-        if (!isMounted) return;
-        setError(
-          "Google Maps API Authorization Error (RefererNotAllowedMapError): " +
-            "Your API key has HTTP referrer restrictions that block 'http://localhost:3000/*'. " +
-            "To fix this: Go to Google Cloud Console > APIs & Services > Credentials > your key > 'Website restrictions' " +
-            "and add 'http://localhost:3000/*' (or select 'None' for local development)."
-        );
-        setLoading(false);
-      };
-    }
-
-    loadGoogleMapsScript(apiKey)
-      .then((maps) => {
-        if (!isMounted || !containerRef.current) return;
-
-        // Restore viewport from cache if available, or fall back to default
-        const savedViewport = getMapViewport(tripId);
-        const center = savedViewport?.center ?? DEFAULT_CENTER;
-        const zoom = savedViewport?.zoom ?? 5;
-
-        if (!mapRef.current) {
-          const map = new maps.Map(containerRef.current, {
-            center,
-            zoom,
-            // 1. Strict 2D Standard Roadmap: Enforces flat 2D top-down view, blocks 3D aerials/buildings
-            mapTypeId: "roadmap",
-            tilt: 0,
-            rotateControl: false,
-
-            // 2. Cost-prevention: Disable Street View (Dynamic Street View SKU is billed at 2x cost)
-            streetViewControl: false,
-
-            // 3. Disable Satellite/Hybrid switching to keep baseline 2D roadmap
-            mapTypeControl: false,
-
-            // 4. Disable clickable points of interest (prevents background Places detail queries)
-            clickableIcons: false,
-
-            // 5. Lightweight essential UI controls & smooth direct gesture handling
-            zoomControl: true,
-            fullscreenControl: false,
-            scaleControl: true,
-            gestureHandling: "greedy",
-          });
-
-          mapRef.current = map;
-          setMapInstance(map);
-
-          map.addListener("zoom_changed", () => {
-            const z = map.getZoom();
-            if (z != null) {
-              const threshold = tripType === "destination" ? 14 : 12;
-              const nextIsOverview = z < threshold;
-              setIsOverview((prev) => (prev !== nextIsOverview ? nextIsOverview : prev));
-            }
-          });
-        }
-
-        setLoading(false);
-      })
-      .catch((err: Error) => {
-        if (!isMounted) return;
-        setError(err.message || "Failed to load Google Maps SDK.");
+    if (!MAPBOX_TOKEN) {
+      queueMicrotask(() => {
+        setError("The map needs a Mapbox public token: set NEXT_PUBLIC_MAPBOX_TOKEN in the repo-root .env.");
         setLoading(false);
       });
+      return;
+    }
+
+    let map: mapboxgl.Map;
+    try {
+      map = new mapboxgl.Map({
+        container: containerRef.current,
+        accessToken: MAPBOX_TOKEN,
+        style: MAP_STYLE_URL,
+        center: [center.lng, center.lat],
+        zoom,
+        pitchWithRotate: false,
+        dragRotate: false,
+        maxPitch: 0,
+      });
+    } catch (err) {
+      queueMicrotask(() => {
+        setError(err instanceof Error ? err.message : "This browser can't display the map (WebGL unavailable).");
+        setLoading(false);
+      });
+      return;
+    }
+    map.touchZoomRotate.disableRotation();
+    // Omit FullscreenControl in top-right so it doesn't overlap with the Suggested Swaps overlay
+    map.addControl(new mapboxgl.NavigationControl({ showCompass: false }), "top-right");
+    map.addControl(new mapboxgl.ScaleControl({ unit: "imperial" }), "bottom-right");
+    mapRef.current = map;
+
+    map.on("load", () => {
+      if (!isMounted) return;
+      setMapInstance(map);
+      setLoading(false);
+    });
+    map.on("zoomend", () => {
+      const thresh =
+        tripType === "destination" ? DESTINATION_OVERVIEW_ZOOM_THRESHOLD : OVERVIEW_ZOOM_THRESHOLD;
+      setIsOverview(map.getZoom() < thresh);
+    });
+    // Scroll, pinch, drag, double-click or the +/- buttons: from now on the traveler decides the view.
+    map.on("movestart", (event) => {
+      if ("originalEvent" in event && event.originalEvent) userMovedRef.current = true;
+    });
+    map.on("error", (event) => {
+      // Tile hiccups are logged by Mapbox and recovered from; only a style that never loads is fatal.
+      if (!isMounted || map.isStyleLoaded()) return;
+      setError(event.error?.message || "Failed to load the map style.");
+      setLoading(false);
+    });
 
     return () => {
       isMounted = false;
+      if (fitTimerRef.current) clearTimeout(fitTimerRef.current);
+      const c = map.getCenter();
+      saveMapViewport(tripId, { lat: c.lat, lng: c.lng }, map.getZoom());
+      markersRef.current.forEach((m) => m.remove());
+      flightMarkersRef.current.forEach((m) => m.remove());
+      markersRef.current = [];
+      flightMarkersRef.current = [];
+      map.remove();
+      mapRef.current = null;
+      setMapInstance(null);
     };
-  }, [apiKey, tripId, hasMapData, tripType]);
+  }, [tripId, hasMapData, tripType]);
 
-  // 2. Render Custom Numbered Markers, Combined Road Trip Clusters & Sync Selection
-  // When in large overview mode on road trips, nearby pins within scaled radius combine to a single pin
+  // 2. Render Custom Numbered Markers, Density Circles & Combined Clusters
   useEffect(() => {
-    const map = mapInstance ?? mapRef.current;
-    if (!map || typeof window === "undefined" || !window.google?.maps) return;
+    const map = mapInstance;
+    if (!map) return;
 
-    // Clear previous markers & circles
-    markersRef.current.forEach((marker) => marker.setMap(null));
+    // Clear previous markers
+    markersRef.current.forEach((marker) => marker.remove());
     markersRef.current = [];
-    circlesRef.current.forEach((circle) => circle.setMap(null));
-    circlesRef.current = [];
 
-    const bounds = new window.google.maps.LatLngBounds();
-    let validLocationsCount = 0;
     const isDestination = tripType === "destination";
+    const isDayFiltered = selectedDay != null;
+    const circleFeatures: Feature<Polygon>[] = [];
 
     const renderIndividualStops = (stops: ClusteredStop[]) => {
       stops.forEach((stopItem) => {
         const pos = stopItem.coords;
         const loc = stopItem.loc;
         const originalIndex = stopItem.originalIndex;
-
-        bounds.extend(pos);
-        validLocationsCount++;
 
         const hasSelection = Boolean(selectedLocation);
         const isSelected = selectedLocation?.id === loc.id;
@@ -327,12 +573,9 @@ export default function TripMap({
         if (hasSelection) {
           if (isSelected) {
             pinFillColor = "#d97706";
-            pinFillOpacity = 1;
-            pinStrokeColor = "#ffffff";
             pinStrokeWeight = 2.5;
             pinScale = 1.6;
             pinZIndex = 100;
-            labelColor = "#ffffff";
           } else {
             pinFillColor = "#94a3b8";
             pinFillOpacity = 0.75;
@@ -344,38 +587,29 @@ export default function TripMap({
           }
         }
 
-        const marker = new window.google.maps.Marker({
-          position: pos,
-          map,
-          title: loc.name,
+        const el = createPinElement({
+          fill: pinFillColor,
+          fillOpacity: pinFillOpacity,
+          stroke: pinStrokeColor,
+          strokeWidth: pinStrokeWeight,
+          scale: pinScale,
           zIndex: pinZIndex,
-          label: {
-            text: String(originalIndex + 1),
-            color: labelColor,
-            fontWeight: "bold",
-            fontSize: isSelected ? "13px" : "11px",
-          },
-          icon: {
-            path: "M12 0C7.03 0 3 4.03 3 9c0 5.25 7.15 13.9 8.21 15.16a1 1 0 0 0 1.58 0C13.85 22.9 21 14.25 21 9c0-4.97-4.03-9-9-9Z",
-            fillColor: pinFillColor,
-            fillOpacity: pinFillOpacity,
-            strokeColor: pinStrokeColor,
-            strokeWeight: pinStrokeWeight,
-            scale: pinScale,
-            anchor: new window.google.maps.Point(12, 24),
-            labelOrigin: new window.google.maps.Point(12, 9),
-          },
+          label: String(originalIndex + 1),
+          labelColor,
+          fontSize: isSelected ? "13px" : "11px",
+          title: loc.name,
         });
-
-        marker.addListener("click", () => {
+        el.addEventListener("click", (event) => {
+          event.stopPropagation();
           onSelectLocation?.(loc);
         });
 
+        const marker = new mapboxgl.Marker({ element: el, anchor: "bottom" })
+          .setLngLat([pos.lng, pos.lat])
+          .addTo(map);
         markersRef.current.push(marker);
       });
     };
-
-    const isDayFiltered = selectedDay != null;
 
     clusters.forEach((cluster) => {
       // When a specific day is selected, remove overview circles and show individual pins directly
@@ -384,220 +618,122 @@ export default function TripMap({
         return;
       }
 
-      // 1. Destination trip cluster: use a density circle that shows the number of pins inside in overview,
-      // and when zoomed in changes to the individual smaller pins
+      // 1. Destination trip cluster: draw a geographic density circle and show a circular count badge in overview,
+      // or individual smaller pins when zoomed in
       if (isDestination && cluster.isCluster) {
-        cluster.stops.forEach((s) => {
-          bounds.extend(s.coords);
-          validLocationsCount++;
-        });
-
         const isAnyInClusterSelected = selectedLocation
           ? cluster.stops.some((s) => s.loc.id === selectedLocation.id)
           : false;
 
-        // Draw large geographic circle area on the map to indicate density
-        const densityCircle = new window.google.maps.Circle({
-          center: cluster.centroid,
-          radius: cluster.radiusMeters || 600,
-          map,
-          fillColor: isAnyInClusterSelected ? "#d97706" : "#f59e0b",
-          fillOpacity: isAnyInClusterSelected ? 0.28 : isOverview ? 0.20 : 0.13,
-          strokeColor: isAnyInClusterSelected ? "#b45309" : "#d97706",
-          strokeOpacity: isAnyInClusterSelected ? 0.9 : 0.75,
-          strokeWeight: isAnyInClusterSelected ? 2.5 : 2,
-          clickable: true,
-          zIndex: 2,
-        });
+        circleFeatures.push(
+          createCirclePolygon(cluster.centroid, cluster.radiusMeters || 600, {
+            fillColor: isAnyInClusterSelected ? "#d97706" : "#f59e0b",
+            fillOpacity: isAnyInClusterSelected ? 0.28 : isOverview ? 0.2 : 0.13,
+            strokeColor: isAnyInClusterSelected ? "#b45309" : "#d97706",
+            strokeOpacity: isAnyInClusterSelected ? 0.9 : 0.75,
+            strokeWidth: isAnyInClusterSelected ? 2.5 : 2,
+          })
+        );
 
-        densityCircle.addListener("click", () => {
-          const clusterBounds = new window.google.maps.LatLngBounds();
-          cluster.stops.forEach((s) => clusterBounds.extend(s.coords));
-          map.fitBounds(clusterBounds, { top: 60, bottom: 60, left: 60, right: 60 });
-          window.google.maps.event.addListenerOnce(map, "idle", () => {
-            if ((map.getZoom() ?? 0) < 15) map.setZoom(15);
-          });
-          onSelectLocation?.(cluster.stops[0].loc);
-        });
-
-        circlesRef.current.push(densityCircle);
-
-        // When in overview, render only the circular count badge at the center (no pin) showing the number of stops
         if (isOverview) {
-          const countText = String(cluster.stops.length);
-
-          const circleMarker = new window.google.maps.Marker({
-            position: cluster.centroid,
-            map,
+          const el = createCircleBadgeElement({
+            countText: String(cluster.stops.length),
+            isSelected: isAnyInClusterSelected,
             title: `${cluster.stops.length} locations in this area: ${cluster.stops
               .map((s) => s.loc.name)
               .join(" · ")} (Click or zoom in to view individual stops)`,
-            zIndex: isAnyInClusterSelected ? 120 : 40,
-            label: {
-              text: countText,
-              color: "#ffffff",
-              fontWeight: "bold",
-              fontSize: "13px",
-            },
-            icon: {
-              path: window.google.maps.SymbolPath.CIRCLE,
-              scale: isAnyInClusterSelected ? 22 : 19,
-              fillColor: isAnyInClusterSelected ? "#d97706" : "#f59e0b",
-              fillOpacity: 1,
-              strokeColor: "#ffffff",
-              strokeWeight: 3.5,
-            },
           });
-
-          circleMarker.addListener("click", () => {
-            const clusterBounds = new window.google.maps.LatLngBounds();
-            cluster.stops.forEach((s) => clusterBounds.extend(s.coords));
-            map.fitBounds(clusterBounds, { top: 60, bottom: 60, left: 60, right: 60 });
-            window.google.maps.event.addListenerOnce(map, "idle", () => {
-              if ((map.getZoom() ?? 0) < 15) map.setZoom(15);
-            });
+          el.addEventListener("click", (event) => {
+            event.stopPropagation();
+            const clusterBounds = new mapboxgl.LngLatBounds();
+            cluster.stops.forEach((s) => clusterBounds.extend([s.coords.lng, s.coords.lat]));
+            map.fitBounds(clusterBounds, { padding: 60, maxZoom: 15 });
             onSelectLocation?.(cluster.stops[0].loc);
           });
 
-          markersRef.current.push(circleMarker);
+          const marker = new mapboxgl.Marker({ element: el, anchor: "center" })
+            .setLngLat([cluster.centroid.lng, cluster.centroid.lat])
+            .addTo(map);
+          markersRef.current.push(marker);
         } else {
-          // Zoomed in: show individual smaller pins inside the density circle
           renderIndividualStops(cluster.stops);
         }
       } else if (isRoadTrip && cluster.isCluster && isOverview) {
-        // 2. Road trip cluster in overview: display a circle showing the number of pins inside
-        cluster.stops.forEach((s) => {
-          bounds.extend(s.coords);
-          validLocationsCount++;
-        });
-
+        // 2. Road trip cluster in overview: circular count badge showing number of pins
         const isAnyInClusterSelected = selectedLocation
           ? cluster.stops.some((s) => s.loc.id === selectedLocation.id)
           : false;
 
-        const countText = String(cluster.stops.length);
-
-        const clusterMarker = new window.google.maps.Marker({
-          position: cluster.centroid,
-          map,
+        const el = createCircleBadgeElement({
+          countText: String(cluster.stops.length),
+          isSelected: isAnyInClusterSelected,
           title: `${cluster.stops.length} locations in this area: ${cluster.stops
             .map((s) => s.loc.name)
             .join(" · ")} (Click or zoom in to view individual stops)`,
-          zIndex: isAnyInClusterSelected ? 120 : 40,
-          label: {
-            text: countText,
-            color: "#ffffff",
-            fontWeight: "bold",
-            fontSize: "13px",
-          },
-          icon: {
-            path: window.google.maps.SymbolPath.CIRCLE,
-            scale: isAnyInClusterSelected ? 22 : 19,
-            fillColor: isAnyInClusterSelected ? "#d97706" : "#f59e0b",
-            fillOpacity: 1,
-            strokeColor: "#ffffff",
-            strokeWeight: 3.5,
-          },
         });
-
-        clusterMarker.addListener("click", () => {
-          // Zoom smoothly into destination to reveal the individual stops
-          const clusterBounds = new window.google.maps.LatLngBounds();
-          cluster.stops.forEach((s) => clusterBounds.extend(s.coords));
-          map.fitBounds(clusterBounds, { top: 60, bottom: 60, left: 60, right: 60 });
-
-          window.google.maps.event.addListenerOnce(map, "idle", () => {
-            if ((map.getZoom() ?? 0) < 14) {
-              map.setZoom(14);
-            }
-          });
-
+        el.addEventListener("click", (event) => {
+          event.stopPropagation();
+          const clusterBounds = new mapboxgl.LngLatBounds();
+          cluster.stops.forEach((s) => clusterBounds.extend([s.coords.lng, s.coords.lat]));
+          map.fitBounds(clusterBounds, { padding: 60, maxZoom: 15 });
           onSelectLocation?.(cluster.stops[0].loc);
         });
 
-        markersRef.current.push(clusterMarker);
+        const marker = new mapboxgl.Marker({ element: el, anchor: "center" })
+          .setLngLat([cluster.centroid.lng, cluster.centroid.lat])
+          .addTo(map);
+        markersRef.current.push(marker);
       } else {
-        // 3. Individual pins (single stop or unclustered when zoomed into destination)
+        // 3. Individual pins (single stop or unclustered when zoomed in)
         renderIndividualStops(cluster.stops);
       }
     });
 
-    // Auto-frame map only on initial load to encompass all stops if bounds not empty
-    if (validLocationsCount > 0 && !selectedLocation && !hasFittedInitialBoundsRef.current) {
-      fitMapToRouteAndPins();
-      hasFittedInitialBoundsRef.current = true;
-    }
+    setDensityCircles(map, circleFeatures);
+  }, [mapInstance, clusters, isRoadTrip, isOverview, selectedLocation, onSelectLocation, tripType, selectedDay]);
 
-    return () => {
-      markersRef.current.forEach((marker) => marker.setMap(null));
-      markersRef.current = [];
-      circlesRef.current.forEach((circle) => circle.setMap(null));
-      circlesRef.current = [];
-    };
-  }, [
-    mapInstance,
-    clusters,
-    isRoadTrip,
-    isOverview,
-    selectedLocation,
-    onSelectLocation,
-    fitMapToRouteAndPins,
-    tripType,
-    selectedDay,
-  ]);
-
-  // 3. Pan to selected location when clicked, or re-fit route when deselected
+  // 2b. Frame the trip when the map is ready and whenever the stops or selected day change.
+  // Deliberately not on zoom or selection changes: re-framing then is what undid the traveler's zooming.
   useEffect(() => {
-    const map = mapInstance ?? mapRef.current;
+    if (!mapInstance) return;
+    userMovedRef.current = false;
+    fitMapToRouteAndPins();
+  }, [mapInstance, framingKey, fitMapToRouteAndPins]);
+
+  // 3. Pan and zoom in to selected location when clicked, or re-frame the trip when going back to all stops
+  const prevSelectedIdRef = useRef<string | null>(selectedLocation?.id ?? null);
+  useEffect(() => {
+    const map = mapInstance;
     if (!map) return;
+    const prevId = prevSelectedIdRef.current;
+    prevSelectedIdRef.current = selectedLocation?.id ?? null;
 
     if (selectedLocation) {
       const coords = getNormalizedCoords(selectedLocation);
       if (coords) {
-        map.panTo(coords);
-        // Zoom in directly to street-level pin view (zoom 16)
-        map.setZoom(16);
+        map.easeTo({ center: [coords.lng, coords.lat], zoom: Math.max(map.getZoom(), 15) });
       }
-    } else if (prevSelectedRef.current !== null) {
-      // When deselected, automatically re-frame the full trip
-      fitMapToRouteAndPins();
+    } else if (prevId) {
+      fitMapToRouteAndPins(); // "Back to all stops": show the whole trip again
     }
-    prevSelectedRef.current = selectedLocation ?? null;
   }, [mapInstance, selectedLocation, fitMapToRouteAndPins]);
 
-  // Re-fit map bounds cleanly when switching between days or resetting to all days
+  // 4. Driving route: from props, the session cache, or the backend (Mapbox Directions), drawn as a line layer
   useEffect(() => {
-    const map = mapInstance ?? mapRef.current;
+    const map = mapInstance;
     if (!map) return;
-
-    if (prevSelectedDayRef.current !== undefined && prevSelectedDayRef.current !== selectedDay) {
-      if (!selectedLocation && locations.length > 0) {
-        fitMapToRouteAndPins();
-      }
-    }
-    prevSelectedDayRef.current = selectedDay;
-  }, [selectedDay, mapInstance, selectedLocation, locations, fitMapToRouteAndPins]);
-
-  // 4. Calculate Driving Route with Modern Polyline Rendering, Safe Caching, & Auto-fit
-  // Re-runs immediately when mapInstance is set so polyline appears without needing user clicks
-  useEffect(() => {
-    const map = mapInstance ?? mapRef.current;
-    if (!map || typeof window === "undefined" || !window.google?.maps) return;
 
     // Filter valid stops with coordinates
     const validStops = locations
       .map((loc) => ({ loc, coords: getNormalizedCoords(loc) }))
       .filter(
-        (item): item is { loc: TripLocation; coords: { lat: number; lng: number } } =>
+        (item): item is { loc: TripLocation; coords: LatLng } =>
           item.coords !== null
       );
 
     // If destination trip or fewer than 2 stops, remove polyline and skip driving route
     if (tripType === "destination" || validStops.length < 2) {
-      if (polylineRef.current) {
-        polylineRef.current.setMap(null);
-        polylineRef.current = null;
-      }
+      if (map.getSource("route")) setLine(map, "route", null, ROUTE_PAINT_SOLID);
       currentRoutePointsRef.current = null;
       queueMicrotask(() => {
         setIsFromCache(false);
@@ -608,55 +744,18 @@ export default function TripMap({
 
     const cacheKey = generateRouteCacheKey(locations);
 
-    // Helper: Render route polyline on map and auto-fit viewport
-    const renderPolyline = (points: { lat: number; lng: number }[], isDirectFallback = false) => {
-      if (polylineRef.current) {
-        polylineRef.current.setMap(null);
-      }
+    // Helper: Render route line on map and auto-fit viewport
+    const renderPolyline = (points: LatLng[], isDirectFallback = false) => {
       currentRoutePointsRef.current = points;
+      // Dotted line for the straight-line fallback between stops; solid for a real driving route
+      setLine(map, "route", points, isDirectFallback ? ROUTE_PAINT_DOTTED : ROUTE_PAINT_SOLID);
 
-      if (isDirectFallback) {
-        // Dotted line for direct fallback between waypoints
-        const lineSymbol = {
-          path: window.google.maps.SymbolPath.CIRCLE,
-          fillOpacity: 1,
-          fillColor: "#f59e0b",
-          strokeColor: "#f59e0b",
-          strokeWeight: 1,
-          scale: 3,
-        };
-        polylineRef.current = new window.google.maps.Polyline({
-          path: points,
-          strokeOpacity: 0, // hide base solid line
-          icons: [
-            {
-              icon: lineSymbol,
-              offset: "0",
-              repeat: "16px",
-            },
-          ],
-          map,
-        });
-      } else {
-        // Solid line for routes calculated via Google Routes API or passed from backend
-        polylineRef.current = new window.google.maps.Polyline({
-          path: points,
-          strokeColor: "#f59e0b", // Amber brand color
-          strokeOpacity: 0.85,
-          strokeWeight: 5,
-          map,
-        });
-      }
-
-      // Automatically frame all pins and the route line on initial load
-      if (!selectedLocation && !hasFittedInitialBoundsRef.current) {
-        fitMapToRouteAndPins(points);
-        hasFittedInitialBoundsRef.current = true;
-      }
+      // Frame pins and the route line, unless the traveler has already moved the map
+      fitMapToRouteAndPins({ extraRoutePoints: points, onlyIfUntouched: true });
     };
 
     // Step A: Explicit route points provided via props (e.g. from backend two-tier response)
-    if (routePoints && routePoints.length > 0) {
+    if (routePoints && routePoints.length > 0 && selectedDay == null) {
       renderPolyline(routePoints, false);
       queueMicrotask(() => {
         setIsFromCache(true);
@@ -682,28 +781,12 @@ export default function TripMap({
       return;
     }
 
-    // Step C: Cache miss -> Request driving route from backend API (never call Directions API from frontend)
+    // Step C: Cache miss -> Request driving route from the backend (routing keys stay server-side)
     queueMicrotask(() => setIsFromCache(false));
 
-    const apiBaseUrl = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
     let isCancelled = false;
 
-    fetch(`${apiBaseUrl}/places/route`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        stops: validStops.map((s) => s.coords),
-      }),
-    })
-      .then(async (res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return (await res.json()) as {
-          distanceText?: string;
-          durationText?: string;
-          overviewPolyline?: string;
-          points?: { lat: number; lng: number }[];
-        };
-      })
+    computeDrivingRoute(validStops.map((s) => ({ latitude: s.coords.lat, longitude: s.coords.lng })))
       .then((data) => {
         if (isCancelled) return;
         if (data && data.points && data.points.length > 0) {
@@ -720,106 +803,54 @@ export default function TripMap({
           });
         } else {
           // Direct fallback connecting stops if backend returned no points (dotted line)
-          const directPoints = validStops.map((s) => s.coords);
-          renderPolyline(directPoints, true);
+          renderPolyline(validStops.map((s) => s.coords), true);
         }
       })
       .catch(() => {
         if (isCancelled) return;
-        // Direct fallback connecting stops without calling Google Directions API (dotted line)
-        const directPoints = validStops.map((s) => s.coords);
-        renderPolyline(directPoints, true);
+        // Direct fallback connecting stops (dotted line)
+        renderPolyline(validStops.map((s) => s.coords), true);
       });
 
     return () => {
       isCancelled = true;
     };
-  }, [mapInstance, locations, selectedLocation, fitMapToRouteAndPins, routePoints, routeDistance, routeDuration, tripType]);
+  }, [mapInstance, locations, fitMapToRouteAndPins, routePoints, routeDistance, routeDuration, tripType, selectedDay]);
 
-  // 5. Save Viewport State on Unmount
+  // 5. Draw Mock Flight Path for Destination Trips (departure location -> primary destination)
   useEffect(() => {
-    return () => {
-      const map = mapInstance ?? mapRef.current;
-      if (map) {
-        const center = map.getCenter();
-        const zoom = map.getZoom();
-        if (center && zoom != null) {
-          saveMapViewport(tripId, { lat: center.lat(), lng: center.lng() }, zoom);
-        }
-      }
-    };
-  }, [mapInstance, tripId]);
+    const map = mapInstance;
+    if (!map) return;
 
-  // 6. Draw Mock Flight Path for Destination Trips (departure location -> primary destination)
-  useEffect(() => {
-    const map = mapInstance ?? mapRef.current;
-    if (!map || typeof window === "undefined" || !window.google?.maps) return;
-
-    // Clean up previous flight polyline & markers
-    if (flightPolylineRef.current) {
-      flightPolylineRef.current.setMap(null);
-      flightPolylineRef.current = null;
-    }
-    flightMarkersRef.current.forEach((m) => m.setMap(null));
+    // Clean up previous flight line & markers
+    if (map.getSource("flight")) setLine(map, "flight", null, FLIGHT_PAINT);
+    flightMarkersRef.current.forEach((m) => m.remove());
     flightMarkersRef.current = [];
     flightEndpointsRef.current = null;
 
-    if (tripType !== "destination" || selectedDay != null) {
-      queueMicrotask(() => setFlightActive(false));
-      return;
-    }
-
-    if (!startCityName && !startCoords) {
+    if (tripType !== "destination" || selectedDay != null || (!startCityName && !startCoords)) {
       queueMicrotask(() => setFlightActive(false));
       return;
     }
 
     let isCancelled = false;
 
-    async function setupFlightPath() {
-      if (!map || typeof window === "undefined" || !window.google?.maps) return;
-
-      // 1. Resolve destination coords (from props, locations list, or destinationCityName)
-      let resolvedDestCoords: { lat: number; lng: number } | null = destinationCoords ?? null;
+    async function setupFlightPath(map: mapboxgl.Map) {
+      // 1. Resolve destination coords (from props, locations list, known cities, or the backend geocoder)
+      let resolvedDestCoords: LatLng | null = destinationCoords ?? null;
       if (!resolvedDestCoords && locations.length > 0) {
         resolvedDestCoords = getNormalizedCoords(locations[0]);
       }
       if (!resolvedDestCoords && destinationCityName) {
-        resolvedDestCoords = lookupKnownAirportOrCityCoords(destinationCityName);
-        if (!resolvedDestCoords && window.google?.maps?.Geocoder) {
-          try {
-            const geocoder = new window.google.maps.Geocoder();
-            const res = await geocoder.geocode({ address: destinationCityName });
-            if (res.results?.[0]?.geometry?.location) {
-              resolvedDestCoords = {
-                lat: res.results[0].geometry.location.lat(),
-                lng: res.results[0].geometry.location.lng(),
-              };
-            }
-          } catch {
-            // Geocoder failure ignored
-          }
-        }
+        resolvedDestCoords =
+          lookupKnownAirportOrCityCoords(destinationCityName) ?? (await geocodeViaBackend(destinationCityName));
       }
 
-      // 2. Resolve departure coords (from props, known airport dictionary, or Google geocoder)
-      let resolvedStartCoords: { lat: number; lng: number } | null = startCoords ?? null;
+      // 2. Resolve departure coords (from props, known airport dictionary, or the backend geocoder)
+      let resolvedStartCoords: LatLng | null = startCoords ?? null;
       if (!resolvedStartCoords && startCityName) {
-        resolvedStartCoords = lookupKnownAirportOrCityCoords(startCityName);
-        if (!resolvedStartCoords && window.google?.maps?.Geocoder) {
-          try {
-            const geocoder = new window.google.maps.Geocoder();
-            const res = await geocoder.geocode({ address: startCityName });
-            if (res.results?.[0]?.geometry?.location) {
-              resolvedStartCoords = {
-                lat: res.results[0].geometry.location.lat(),
-                lng: res.results[0].geometry.location.lng(),
-              };
-            }
-          } catch {
-            // Geocoder failure ignored
-          }
-        }
+        resolvedStartCoords =
+          lookupKnownAirportOrCityCoords(startCityName) ?? (await geocodeViaBackend(startCityName));
       }
 
       if (isCancelled || !resolvedStartCoords || !resolvedDestCoords) return;
@@ -829,98 +860,62 @@ export default function TripMap({
         dest: resolvedDestCoords,
       };
 
-      // Dotted geodesic flight line (curved great-circle arc over Earth)
+      // Dotted great-circle flight line (curved arc over Earth)
       // Future-proof: Easily transitions to real airport IATA coordinate pairs
-      const flightLineSymbol = {
-        path: window.google.maps.SymbolPath.CIRCLE,
-        fillOpacity: 1,
-        fillColor: "#0284c7", // Sky Blue
-        strokeColor: "#0284c7",
-        strokeWeight: 1,
-        scale: 3,
-      };
-
-      const flightPolyline = new window.google.maps.Polyline({
-        path: [resolvedStartCoords, resolvedDestCoords],
-        geodesic: true, // Curves along great circle
-        strokeOpacity: 0, // Transparent baseline
-        icons: [
-          {
-            icon: flightLineSymbol,
-            offset: "0",
-            repeat: "14px",
-          },
-        ],
-        map,
-      });
-      flightPolylineRef.current = flightPolyline;
+      setLine(map, "flight", greatCirclePoints(resolvedStartCoords, resolvedDestCoords), FLIGHT_PAINT);
 
       // Departure marker at starting location
-      const departureMarker = new window.google.maps.Marker({
-        position: resolvedStartCoords,
-        map,
-        title: `🛫 Departure: ${startCityName || "Start Location"}${preferredAirline ? ` · ${preferredAirline}` : ""}`,
+      const el = createPinElement({
+        fill: "#0284c7",
+        fillOpacity: 1,
+        stroke: "#ffffff",
+        strokeWidth: 2,
+        scale: 1.4,
         zIndex: 120,
-        label: {
-          text: "🛫",
-          fontSize: "14px",
-        },
-        icon: {
-          path: "M12 0C7.03 0 3 4.03 3 9c0 5.25 7.15 13.9 8.21 15.16a1 1 0 0 0 1.58 0C13.85 22.9 21 14.25 21 9c0-4.97-4.03-9-9-9Z",
-          fillColor: "#0284c7",
-          fillOpacity: 1,
-          strokeColor: "#ffffff",
-          strokeWeight: 2,
-          scale: 1.4,
-          anchor: new window.google.maps.Point(12, 24),
-          labelOrigin: new window.google.maps.Point(12, 9),
-        },
+        label: "🛫",
+        labelColor: "#ffffff",
+        fontSize: "14px",
+        title: `🛫 Departure: ${startCityName || "Start Location"}${preferredAirline ? ` · ${preferredAirline}` : ""}`,
       });
 
-      const infoWindow = new window.google.maps.InfoWindow({
-        content: `
-          <div style="font-family: inherit; padding: 4px; font-size: 12px; line-height: 1.4;">
-            <div style="font-weight: 700; color: #0284c7;">
-              🛫 Departure Point
-            </div>
-            <div style="font-size: 13px; font-weight: 600; margin-top: 2px; color: #0f172a;">
-              ${startCityName || "Start Location"}
-            </div>
-            <div style="font-size: 11px; color: #64748b; margin-top: 3px;">
-              Flight to: ${destinationCityName || locations[0]?.name || "Destination"}
-            </div>
-            ${preferredAirline ? `<div style="font-size: 11px; color: #0284c7; margin-top: 2px; font-weight: 500;">Airline: ${preferredAirline}</div>` : ""}
-            <div style="font-size: 10px; color: #94a3b8; margin-top: 4px; font-style: italic;">
-              Mock flight path · Real airport IATA routing coming soon
-            </div>
-          </div>
-        `,
-      });
+      const popupContent = document.createElement("div");
+      popupContent.style.cssText = "font-family: inherit; padding: 4px; font-size: 12px; line-height: 1.4;";
+      const rows: [string, string][] = [
+        ["font-weight: 700; color: #0284c7;", "🛫 Departure Point"],
+        ["font-size: 13px; font-weight: 600; margin-top: 2px; color: #0f172a;", startCityName || "Start Location"],
+        ["font-size: 11px; color: #64748b; margin-top: 3px;",
+          `Flight to: ${destinationCityName || locations[0]?.name || "Destination"}`],
+      ];
+      if (preferredAirline) {
+        rows.push(["font-size: 11px; color: #0284c7; margin-top: 2px; font-weight: 500;", `Airline: ${preferredAirline}`]);
+      }
+      rows.push(["font-size: 10px; color: #94a3b8; margin-top: 4px; font-style: italic;",
+        "Mock flight path · Real airport IATA routing coming soon"]);
+      for (const [css, text] of rows) {
+        const row = document.createElement("div");
+        row.style.cssText = css;
+        row.textContent = text; // text only: city names come from user input
+        popupContent.appendChild(row);
+      }
 
-      departureMarker.addListener("click", () => {
-        infoWindow.open(map, departureMarker);
-      });
+      const departureMarker = new mapboxgl.Marker({ element: el, anchor: "bottom" })
+        .setLngLat([resolvedStartCoords.lng, resolvedStartCoords.lat])
+        .setPopup(new mapboxgl.Popup({ offset: 30 }).setDOMContent(popupContent))
+        .addTo(map);
 
       flightMarkersRef.current.push(departureMarker);
       queueMicrotask(() => setFlightActive(true));
 
-      // Auto-fit to show entire flight corridor on initial load
-      if (!selectedLocation && !hasFittedInitialBoundsRef.current) {
-        fitMapToRouteAndPins();
-        hasFittedInitialBoundsRef.current = true;
-      }
+      // Frame the whole flight corridor, unless the traveler has already moved the map
+      fitMapToRouteAndPins({ onlyIfUntouched: true });
     }
 
-    setupFlightPath();
+    setupFlightPath(map);
 
     return () => {
       isCancelled = true;
       queueMicrotask(() => setFlightActive(false));
-      if (flightPolylineRef.current) {
-        flightPolylineRef.current.setMap(null);
-        flightPolylineRef.current = null;
-      }
-      flightMarkersRef.current.forEach((m) => m.setMap(null));
+      flightMarkersRef.current.forEach((m) => m.remove());
       flightMarkersRef.current = [];
     };
   }, [
@@ -932,7 +927,6 @@ export default function TripMap({
     startCoords,
     destinationCoords,
     locations,
-    selectedLocation,
     fitMapToRouteAndPins,
     selectedDay,
   ]);
@@ -953,70 +947,10 @@ export default function TripMap({
     );
   }
 
-  // Fallback: If no API key configured in .env
-  if (!apiKey) {
-    return (
-      <div className={`relative flex flex-col items-center justify-center bg-surface p-6 ${className}`}>
-        <div className="max-w-md w-full rounded-2xl border border-border bg-panel p-8 text-center shadow-sm">
-          <div className="w-14 h-14 rounded-full bg-surface border border-border mx-auto flex items-center justify-center text-amber mb-4">
-            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-              <path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3V6Z" />
-              <path d="M9 3v15M15 6v15" />
-            </svg>
-          </div>
-          <h3 className="font-display text-xl font-bold text-ink">Google Maps API Key Required</h3>
-          <p className="text-xs text-muted mt-2 leading-relaxed">
-            Add your key to the project root <code className="bg-surface px-1.5 py-0.5 rounded font-mono">.env</code> file to activate the live interactive map:
-          </p>
-          <div className="mt-4 p-3 bg-surface rounded-lg text-left text-xs font-mono text-muted overflow-x-auto select-all">
-            NEXT_PUBLIC_GOOGLE_MAPS_API_KEY=your_key_here
-          </div>
-
-          <div className="mt-6 pt-6 border-t border-border text-left">
-            <p className="text-xs font-semibold text-muted uppercase tracking-wider mb-3">
-              Route Coordinates ({locations.length} stops)
-              {isRoadTrip && combinedClustersCount > 0 && (
-                <span className="ml-2 text-amber text-[10px] lowercase font-normal">
-                  ({combinedClustersCount} destination cluster{combinedClustersCount > 1 ? "s" : ""} combined on overview)
-                </span>
-              )}
-            </p>
-            <div className="space-y-2">
-              {locations.map((loc, idx) => {
-                const coords = getNormalizedCoords(loc);
-                return (
-                  <div
-                    key={loc.id}
-                    onClick={() => onSelectLocation?.(loc)}
-                    className={`flex items-center justify-between p-2 rounded-lg cursor-pointer text-xs ${
-                      selectedLocation?.id === loc.id
-                        ? "bg-amber/10 border border-amber/30 text-amber font-semibold"
-                        : "hover:bg-surface text-ink"
-                    }`}
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className="w-5 h-5 rounded-full bg-amber/20 text-amber flex items-center justify-center text-[10px] font-bold">
-                        {idx + 1}
-                      </span>
-                      <span>{loc.name}</span>
-                    </div>
-                    {coords && (
-                      <span className="text-[10px] text-muted font-mono">
-                        {coords.lat.toFixed(2)}, {coords.lng.toFixed(2)}
-                      </span>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <div className={`relative w-full h-full ${className}`}>
+    // `isolate`: the pins' z-indexes (up to 120, to stack them among themselves) stay inside the map, so
+    // the page's overlays on top of it (route bar, suggested stops) are never covered by a pin.
+    <div className={`relative isolate w-full h-full ${className}`}>
       {/* Map Canvas */}
       <div ref={containerRef} className="w-full h-full" />
 
@@ -1025,12 +959,12 @@ export default function TripMap({
         <div className="absolute inset-0 bg-surface/80 flex items-center justify-center backdrop-blur-sm z-10">
           <div className="flex items-center gap-3 bg-panel border border-border px-4 py-2.5 rounded-xl shadow-md">
             <div className="w-4 h-4 rounded-full border-2 border-amber border-t-transparent animate-spin" />
-            <span className="text-xs font-medium text-ink">Loading Google Maps…</span>
+            <span className="text-xs font-medium text-ink">Loading map…</span>
           </div>
         </div>
       )}
 
-      {/* Error Notice */}
+      {/* Error Notice: the map couldn't load, so list the stops instead */}
       {error && (
         <div className="absolute top-4 left-4 right-4 bg-red-50 dark:bg-red-950/90 border border-red-200 dark:border-red-800 p-4 rounded-xl shadow-lg text-xs text-red-800 dark:text-red-200 z-20">
           <div className="flex items-start gap-2">
@@ -1047,9 +981,31 @@ export default function TripMap({
                 d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
               />
             </svg>
-            <div>
-              <p className="font-semibold text-sm">Google Maps Configuration Error</p>
+            <div className="min-w-0 flex-1">
+              <p className="font-semibold text-sm">Map unavailable</p>
               <p className="mt-1 leading-relaxed">{error}</p>
+              <div className="mt-3 space-y-1">
+                {locations.map((loc, idx) => {
+                  const coords = getNormalizedCoords(loc);
+                  return (
+                    <button
+                      type="button"
+                      key={loc.id}
+                      onClick={() => onSelectLocation?.(loc)}
+                      className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left hover:bg-red-100 dark:hover:bg-red-900/50"
+                    >
+                      <span>
+                        {idx + 1}. {loc.name}
+                      </span>
+                      {coords && (
+                        <span className="font-mono text-[10px] opacity-70">
+                          {coords.lat.toFixed(2)}, {coords.lng.toFixed(2)}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
         </div>
@@ -1079,7 +1035,7 @@ export default function TripMap({
               {routeInfo.duration && <span className="text-muted">{routeInfo.duration} drive</span>}
             </div>
           )}
-          {isRoadTrip && combinedClustersCount > 0 && isOverview && (
+          {isRoadTrip && combinedClustersCount > 0 && isOverview && selectedDay == null && (
             <div className="bg-panel/90 backdrop-blur border border-border px-2.5 py-1 rounded-full shadow-sm text-[10px] font-medium text-muted flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-amber" />
               <span>

@@ -224,7 +224,7 @@ export interface DayWeatherTileProps {
   dayNumber?: number;
   locationName?: string;
   weather?: PlanDayWeather | null;
-  variant?: "card" | "compact" | "banner";
+  variant?: "card" | "compact" | "banner" | "inline";
   unit?: "F" | "C";
   className?: string;
 }
@@ -245,6 +245,32 @@ export function DayWeatherTile({
   const precip = weather?.precipitationLikelihood;
   const sunrise = formatSunTime(weather?.sunrise);
   const sunset = formatSunTime(weather?.sunset);
+
+  // Plain text, no chrome: for headers that already have plenty going on.
+  if (variant === "inline") {
+    return (
+      <p
+        className={`flex items-center gap-1.5 text-xs text-muted ${className}`}
+        title={`Weather for ${locationName || "the day"}: ${condition}`}
+      >
+        <WeatherConditionIcon condition={condition} size={14} className="text-amber shrink-0" />
+        {weather?.condition && (
+          <>
+            <span className="capitalize">{weather.condition}</span>
+            <span aria-hidden="true">·</span>
+          </>
+        )}
+        <span className="font-semibold text-ink">{formatTemp(maxTemp, unit)}</span>
+        {minTemp != null && <span>/ {formatTemp(minTemp, unit)}</span>}
+        {precip != null && precip > 0 && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span className="text-blue-600">{formatPrecip(precip)} rain</span>
+          </>
+        )}
+      </p>
+    );
+  }
 
   if (variant === "compact") {
     return (

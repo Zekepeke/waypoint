@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Optional
 
 import yaml
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.config import ENV_FILE
@@ -28,9 +29,19 @@ def get_recommender_config() -> RecommenderConfig:
 
 
 class RecommenderSettings(BaseSettings):
-    """Secrets for the recommender, read from the same repo-root .env as app/config.py."""
+    """Keys for the recommender's open-data sources, read from the same repo-root .env as app/config.py.
 
-    google_maps_api_key: Optional[str] = None
+    Geoapify (OpenStreetMap places, geocoding, routing fallback) is required; Mapbox (driving directions)
+    is optional, routing falls back to Geoapify without it. Wikipedia/Wikidata need no key, only a
+    User-Agent that says who is calling (their API etiquette)."""
+
+    geoapify_api_key: Optional[str] = Field(default=None,
+                                            validation_alias=AliasChoices("GEOAPIF_API_KEY", "GEOAPIFY_API_KEY"))
+    mapbox_api_key: Optional[str] = None
+    # Street-level photos for places with no Wikipedia/Commons photo (places/photos.py). Optional, free:
+    # a client token from https://www.mapillary.com/dashboard/developers.
+    mapillary_access_token: Optional[str] = None
+    wikimedia_user_agent: str = "Waypoint/0.1 (Purdue CS307 trip planner; https://github.com/Zekepeke/waypoint)"
 
     model_config = SettingsConfigDict(env_file=ENV_FILE, env_file_encoding="utf-8", extra="ignore")
 

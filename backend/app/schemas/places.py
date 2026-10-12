@@ -40,7 +40,7 @@ class TripLocation(_CamelModel):
 
 
 class PlaceSearchResult(_CamelModel):
-    """Summary of a Google Places search result."""
+    """Summary of a place search result (OpenStreetMap via Geoapify)."""
 
     id: str
     name: str
@@ -54,7 +54,7 @@ class PlaceSearchResult(_CamelModel):
 
 
 class RouteTravelTime(_CamelModel):
-    """Drive distance and duration returned by Routes API."""
+    """Drive distance and duration for a route."""
 
     origin_name: Optional[str] = None
     destination_name: Optional[str] = None

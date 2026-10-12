@@ -56,22 +56,38 @@ export function mapStylesList(styles: string[]): string[] {
   return result.length > 0 ? result : ["sightseeing", "museums"];
 }
 
+/**
+ * How far off the trip a traveler may choose to go (preferences.detourKm), per trip type. Mirrors `off_path` in
+ * backend/recommendation_system/config/defaults.yaml, which the backend enforces: on a road trip, how far either
+ * side of the route a stop may be; on a destination trip, how far past the destination's own boundary.
+ */
+export const OFF_PATH_LIMITS: Record<"destination" | "road_trip", { min: number; max: number; default: number }> = {
+  road_trip: { min: 1, max: 50, default: 15 },
+  destination: { min: 0, max: 30, default: 0 },
+};
+
+/** The value kept within the trip type's bounds, to 0.1 km; undefined for anything that isn't a number. */
+export function clampOffPathKm(
+  tripType: "destination" | "road_trip",
+  km: number | string | null | undefined
+): number | undefined {
+  if (km === undefined || km === null || km === "") return undefined;
+  const num = typeof km === "string" ? parseFloat(km) : km;
+  if (!Number.isFinite(num)) return undefined;
+  const { min, max } = OFF_PATH_LIMITS[tripType];
+  return Math.min(max, Math.max(min, Math.round(num * 10) / 10));
+}
+
 export function convertDetourToKm(
   detourKm?: number | string | null,
-  maxOffPathMiles?: number | string | null
+  maxOffPathMiles?: number | string | null,
+  tripType: "destination" | "road_trip" = "road_trip"
 ): number | undefined {
-  if (detourKm !== undefined && detourKm !== null && detourKm !== "") {
-    const num = typeof detourKm === "string" ? parseFloat(detourKm) : detourKm;
-    if (!isNaN(num) && num > 0) {
-      return Math.min(50, Math.max(1, Math.round(num * 10) / 10));
-    }
-  }
+  const km = clampOffPathKm(tripType, detourKm);
+  if (km !== undefined) return km;
   if (maxOffPathMiles !== undefined && maxOffPathMiles !== null && maxOffPathMiles !== "") {
     const num = typeof maxOffPathMiles === "string" ? parseFloat(maxOffPathMiles) : maxOffPathMiles;
-    if (!isNaN(num) && num > 0) {
-      const km = num * 1.60934;
-      return Math.min(50, Math.max(1, Math.round(km * 10) / 10));
-    }
+    if (Number.isFinite(num)) return clampOffPathKm(tripType, num * 1.60934);
   }
   return undefined;
 }
@@ -132,36 +148,8 @@ export function buildRecommenderStops(trip: MinimalTripPlaces): StopInput[] {
   return stops;
 }
 
-import type { TripPlanResponse, TripResponse, PlanSuggestion } from "./api";
-import type { TripLocation, SwapSuggestion } from "@/app/trip-planning/page";
-
-const CATEGORY_IMAGES: Record<string, string> = {
-  nature: "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=400&q=80",
-  parks: "https://images.unsplash.com/photo-1448375240586-882707db888b?auto=format&fit=crop&w=400&q=80",
-  beaches: "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=400&q=80",
-  museums: "https://images.unsplash.com/photo-1572978393527-32111d428784?auto=format&fit=crop&w=400&q=80",
-  art: "https://images.unsplash.com/photo-1534438327276-14e5300c3a48?auto=format&fit=crop&w=400&q=80",
-  culture: "https://images.unsplash.com/photo-1579783900882-c0d3dad7b119?auto=format&fit=crop&w=400&q=80",
-  food: "https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?auto=format&fit=crop&w=400&q=80",
-  dining: "https://images.unsplash.com/photo-1555396273-367ea4eb4db5?auto=format&fit=crop&w=400&q=80",
-  sightseeing: "https://images.unsplash.com/photo-1477959858617-67f30bc75b82?auto=format&fit=crop&w=400&q=80",
-  landmarks: "https://images.unsplash.com/photo-1513694203232-719a280e022f?auto=format&fit=crop&w=400&q=80",
-  roadside: "https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?auto=format&fit=crop&w=400&q=80",
-  nightlife: "https://images.unsplash.com/photo-1514525253161-7a46d19cd819?auto=format&fit=crop&w=400&q=80",
-  adventure: "https://images.unsplash.com/photo-1519904981063-b0cf448d479e?auto=format&fit=crop&w=400&q=80",
-  shopping: "https://images.unsplash.com/photo-1441986300917-64674bd600d8?auto=format&fit=crop&w=400&q=80",
-  relaxation: "https://images.unsplash.com/photo-1540555700478-4be289fbecef?auto=format&fit=crop&w=400&q=80",
-  cities: "https://images.unsplash.com/photo-1480714378408-67cf0d13bc1b?auto=format&fit=crop&w=400&q=80",
-};
-
-export function getImageForCategory(category?: string | null): string {
-  if (!category) return CATEGORY_IMAGES.sightseeing;
-  const lower = category.toLowerCase();
-  for (const [key, url] of Object.entries(CATEGORY_IMAGES)) {
-    if (lower.includes(key)) return url;
-  }
-  return CATEGORY_IMAGES.sightseeing;
-}
+import type { PlanDayWeather, TripPlanResponse, TripResponse, PlanSuggestion } from "./api";
+import type { TripLocation, SwapSuggestion, PlaceInfo } from "@/app/trip-planning/page";
 
 export function formatPlanDate(dateStr?: string | null): string | null {
   if (!dateStr) return null;
@@ -213,39 +201,196 @@ function formatDisplayTimeOnly(t?: string | null): string {
   return `${h12}:${m} ${ampm}`;
 }
 
+export function parseRatingInfo(
+  explicitRating?: number | null,
+  explicitCount?: number | null,
+  reasons?: string[]
+): { rating: number | null; userRatingsTotal: number | null; filteredReasons: string[] } {
+  let rating = (explicitRating !== undefined && explicitRating !== null && explicitRating > 0) ? explicitRating : null;
+  let userRatingsTotal = (explicitCount !== undefined && explicitCount !== null && explicitCount > 0) ? explicitCount : null;
+  const filteredReasons: string[] = [];
+
+  const ratingRegex = /([\d.]+)★\s+from\s+([\d.]+[kK]?)\s+reviews/i;
+
+  if (reasons) {
+    for (const r of reasons) {
+      const match = r.match(ratingRegex);
+      if (match) {
+        if (rating == null) {
+          const parsedR = parseFloat(match[1]);
+          if (!isNaN(parsedR)) rating = parsedR;
+        }
+        if (userRatingsTotal == null || userRatingsTotal <= 0) {
+          const rawCount = match[2].toLowerCase();
+          if (rawCount.endsWith("k")) {
+            const countNum = parseFloat(rawCount.replace("k", ""));
+            if (!isNaN(countNum)) userRatingsTotal = Math.round(countNum * 1000);
+          } else {
+            const countNum = parseInt(rawCount, 10);
+            if (!isNaN(countNum)) userRatingsTotal = countNum;
+          }
+        }
+        continue;
+      }
+      filteredReasons.push(r);
+    }
+  }
+
+  return { rating, userRatingsTotal, filteredReasons };
+}
+
+function capitalize(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** The line under a place's name: what it is, else why it was picked. */
+function shortDescription(summary: string | null | undefined, reasons: string[], fallback: string): string {
+  if (summary && summary.trim()) return capitalize(summary.trim());
+  return reasons.length > 0 ? reasons.join(" · ") : fallback;
+}
+
 export function mapPlanSuggestionToSwap(
   sug: PlanSuggestion,
   index: number
 ): SwapSuggestion {
   const pid = sug.placeId || `sug-${index + 1}`;
+  const { rating, userRatingsTotal, filteredReasons } = parseRatingInfo(
+    sug.rating,
+    sug.userRatingsTotal ?? sug.userRatingCount,
+    sug.reasons
+  );
+  const address = sug.address || (sug.town ? `${sug.name}, ${sug.town}` : null);
+
   return {
     id: `swap-sug-${pid}`,
     placeId: sug.placeId,
     place_id: sug.placeId,
     name: sug.name,
-    formattedAddress: (sug as { address?: string }).address || `${sug.name}, ${sug.category}`,
-    formatted_address: (sug as { address?: string }).address || `${sug.name}, ${sug.category}`,
+    formattedAddress: address,
+    formatted_address: address,
     latitude: sug.location?.lat ?? null,
     longitude: sug.location?.lng ?? null,
     geometry: sug.location
       ? { location: { lat: sug.location.lat, lng: sug.location.lng } }
       : null,
-    imageUrl: sug.imageUrl || getImageForCategory(sug.category),
-    description:
-      sug.reasons && sug.reasons.length > 0
-        ? sug.reasons.join(" • ")
-        : `Recommended ${sug.category} highlight`,
-    travelTime: (sug as { detourKm?: number }).detourKm
-      ? `+${Math.round((sug as { detourKm?: number }).detourKm!)} km detour`
-      : "Alternative sight",
-    matchLabel: sug.category
-      ? `${sug.category.charAt(0).toUpperCase() + sug.category.slice(1)} Alternative`
-      : "Recommended Stop",
-    rating: sug.rating ?? 4.7,
-    userRatingsTotal: sug.userRatingsTotal ?? sug.userRatingCount ?? 1500,
+    imageUrl: sug.imageUrl || null, // PlaceImage finds a photo of the place itself, or maps it
+    description: shortDescription(sug.summary, filteredReasons, `Recommended ${sug.category}`),
+    travelTime: sug.detourKm ? `+${Math.round(sug.detourKm)} km detour` : null,
+    matchLabel: sug.category ? capitalize(sug.category.replace(/_/g, " ")) : "Recommended Stop",
+    rating,
+    userRatingsTotal,
     types: sug.types ?? [sug.category],
     timeWindow: "01:00 PM – 03:00 PM",
+    category: sug.category,
+    isMeal: MEAL_CATEGORIES.has(sug.category),
+    score: sug.score,
+    reasons: filteredReasons,
+    summary: sug.summary ?? null,
+    about: sug.about ?? null,
+    address: sug.address ?? null,
+    website: sug.website ?? null,
+    phone: sug.phone ?? null,
+    openingHours: sug.openingHours ?? null,
+    wikipediaUrl: sug.wikipediaUrl ?? null,
+    estimatedCostUsd: sug.estimatedCostUsd ?? null,
+    costNote: sug.costNote ?? null,
+    imageCredit: sug.imageCredit ?? null,
+    imageCreditUrl: sug.imageCreditUrl ?? null,
+    photoChecked: Boolean(sug.photoChecked),
   };
+}
+
+// Recommendation categories eaten at (backend defaults.yaml `meals`): a meal is only ever swapped for another.
+const MEAL_CATEGORIES = new Set(["restaurant", "cafe"]);
+
+// Categories close enough to stand in for one another, so a museum's swaps can include an art gallery.
+const CATEGORY_GROUPS: string[][] = [
+  ["landmark", "viewpoint", "plaza", "worship"],
+  ["museum", "art", "performing_arts", "landmark", "worship"],
+  ["park", "nature", "beach", "viewpoint"],
+  ["restaurant", "cafe"],
+  ["market", "shopping"],
+  ["nightlife", "entertainment", "performing_arts"],
+  ["family", "entertainment", "adventure"],
+];
+
+function categorySimilarity(a: PlaceInfo & { types?: string[] | null }, b: PlaceInfo & { types?: string[] | null }): number {
+  if (a.category && a.category === b.category) return 1;
+  const typesA = new Set((a.types ?? []).filter((t) => t !== "tourist_attraction"));
+  const sharesType = (b.types ?? []).some((t) => typesA.has(t));
+  if (sharesType) return 0.8;
+  if (a.category && b.category && CATEGORY_GROUPS.some((g) => g.includes(a.category!) && g.includes(b.category!))) {
+    return 0.6;
+  }
+  return 0.15;
+}
+
+function distanceKm(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number {
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.sqrt(h));
+}
+
+function coordsOf(p: { latitude?: number | null; longitude?: number | null; geometry?: { location: { lat: number; lng: number } } | null }) {
+  if (p.geometry?.location) return p.geometry.location;
+  return p.latitude != null && p.longitude != null ? { lat: p.latitude, lng: p.longitude } : null;
+}
+
+// Farthest a swap may be from the stop it replaces: a short detour on a road trip, across town on a city trip.
+const MAX_SWAP_KM = 40;
+
+function formatDistance(km: number): string {
+  const miles = km * 0.621371;
+  return miles < 0.1 ? "Right next to it" : `${miles < 10 ? miles.toFixed(1) : Math.round(miles)} mi away`;
+}
+
+/**
+ * Swap alternatives for one stop: a meal only for another meal, then ranked by how alike the two places are
+ * (same category, shared types, related categories), how close the alternative is, and its planner score.
+ * Places already in the itinerary, and any more than MAX_SWAP_KM away, are left out.
+ */
+export function rankSwapSuggestions(
+  target: TripLocation,
+  pool: SwapSuggestion[],
+  itinerary: TripLocation[],
+  limit = 5
+): SwapSuggestion[] {
+  const here = coordsOf(target);
+  const targetIsMeal = target.isMeal ?? MEAL_CATEGORIES.has(target.category ?? "");
+  const planned = new Set(itinerary.map((loc) => loc.placeId || loc.name.toLowerCase()));
+  const maxScore = Math.max(1e-6, ...pool.map((s) => s.score ?? 0));
+
+  return pool
+    .filter((s) => !planned.has(s.placeId || s.name.toLowerCase()) && !planned.has(s.name.toLowerCase()))
+    .filter((s) => (s.isMeal ?? MEAL_CATEGORIES.has(s.category ?? "")) === targetIsMeal)
+    .map((s) => {
+      const there = coordsOf(s);
+      return { s, km: here && there ? distanceKm(here, there) : null };
+    })
+    .filter(({ km }) => km == null || km <= MAX_SWAP_KM)
+    .map(({ s, km }) => {
+      const similarity = categorySimilarity(target, s);
+      const proximity = km == null ? 0.3 : 1 / (1 + km / 3); // 3 km away counts half
+      const quality = (s.score ?? 0) / maxScore;
+      const rank = 0.4 * similarity + 0.35 * proximity + 0.25 * quality;
+      const label = similarity >= 0.8 ? `Similar ${s.matchLabel?.toLowerCase() ?? "stop"}` : `Nearby ${s.matchLabel?.toLowerCase() ?? "stop"}`;
+      return { s: { ...s, matchLabel: label, travelTime: km == null ? s.travelTime : formatDistance(km) }, rank };
+    })
+    .sort((a, b) => b.rank - a.rank)
+    .slice(0, limit)
+    .map(({ s }) => s);
+}
+
+/** One day of the generated plan, kept even when the traveler removes all its visits so it can be filled again. */
+export interface PlanDaySummary {
+  dayNumber: number;
+  /** The plan's own date (YYYY-MM-DD): how the day is named when edits are saved. */
+  planDate: string;
+  dayTitle: string;
+  dayDate: string;
+  dayWeather?: PlanDayWeather | null;
 }
 
 export function adaptPlanToTripLocations(
@@ -254,84 +399,93 @@ export function adaptPlanToTripLocations(
 ): {
   locations: TripLocation[];
   additionalStops: SwapSuggestion[];
+  days: PlanDaySummary[];
 } {
   const suggestionsList = plan?.suggestions ?? [];
-  const additionalStops: SwapSuggestion[] = suggestionsList.map(mapPlanSuggestionToSwap);
+  // Best first: the "suggested stops" list reads top to bottom by the planner's score.
+  const additionalStops: SwapSuggestion[] = suggestionsList
+    .map(mapPlanSuggestionToSwap)
+    .sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
 
   if (plan?.days && plan.days.length > 0) {
     const locations: TripLocation[] = [];
+    const days: PlanDaySummary[] = [];
 
     plan.days.forEach((day, dayIdx) => {
       const dayNum = (day.dayIndex ?? dayIdx) + 1;
       const dayDateFormatted = formatPlanDate(day.date) || `Day ${dayNum}`;
       const dayTitle = `Day ${dayNum} · ${day.stopName || `Stop ${dayNum}`}`;
+      days.push({ dayNumber: dayNum, planDate: day.date, dayTitle, dayDate: dayDateFormatted, dayWeather: day.weather });
 
-      if (day.activities && day.activities.length > 0) {
-        day.activities.forEach((act, actIdx) => {
-          const actId = act.placeId || `act-${dayNum}-${actIdx + 1}`;
-          const timeWindow =
-            formatTimeRange(act.startTime, act.endTime) || "Flexible Schedule";
+      (day.activities ?? []).forEach((act, actIdx) => {
+        const actId = act.placeId || `act-${dayNum}-${actIdx + 1}`;
+        const timeWindow =
+          formatTimeRange(act.startTime, act.endTime) || "Flexible Schedule";
 
-          const relatedSuggestions = additionalStops
-            .filter((s) => s.types?.includes(act.category) || s.placeId !== act.placeId)
-            .slice(0, 2);
+        const { rating, userRatingsTotal, filteredReasons } = parseRatingInfo(
+          act.rating,
+          act.userRatingCount ?? act.user_rating_count,
+          act.reasons
+        );
 
-          const loc: TripLocation = {
-            id: `loc-${actId}`,
-            placeId: act.placeId ?? null,
-            place_id: act.placeId ?? null,
-            name: act.name,
-            formattedAddress: `${act.name}, ${day.stopName}`,
-            formatted_address: `${act.name}, ${day.stopName}`,
-            latitude: act.location?.lat ?? null,
-            longitude: act.location?.lng ?? null,
-            geometry: act.location
-              ? { location: { lat: act.location.lat, lng: act.location.lng } }
-              : null,
-            imageUrl: act.imageUrl || getImageForCategory(act.category),
-            description:
-              act.reasons && act.reasons.length > 0
-                ? act.reasons.join(" • ")
-                : `${act.category.charAt(0).toUpperCase() + act.category.slice(1)} in ${day.stopName}`,
-            nights: actIdx === day.activities.length - 1 ? 1 : null,
-            type: act.category.charAt(0).toUpperCase() + act.category.slice(1),
-            types: [act.category],
-            status: `${act.startTime || "09:00"} - ${act.endTime || "12:00"}`,
-            rating: 4.8,
-            userRatingsTotal: 3400,
-            suggestions: relatedSuggestions,
-            dayNumber: dayNum,
-            dayTitle,
-            dayDate: dayDateFormatted,
-            startTime: act.startTime,
-            endTime: act.endTime,
-            timeWindow,
-            timeSlot: `${act.category} · ${day.stopName}`,
-            weather: act.weather,
-            dayWeather: day.weather,
-          };
-          locations.push(loc);
-        });
-      } else {
-        locations.push({
-          id: `day-placeholder-${dayNum}`,
-          name: day.stopName || `Day ${dayNum}`,
-          formattedAddress: day.stopName,
+        const address = act.address || `${act.name}, ${day.stopName}`;
+        const loc: TripLocation = {
+          id: `loc-${actId}`,
+          placeId: act.placeId ?? null,
+          place_id: act.placeId ?? null,
+          name: act.name,
+          formattedAddress: address,
+          formatted_address: address,
+          latitude: act.location?.lat ?? null,
+          longitude: act.location?.lng ?? null,
+          geometry: act.location
+            ? { location: { lat: act.location.lat, lng: act.location.lng } }
+            : null,
+          imageUrl: act.imageUrl || null, // PlaceImage finds a photo of the place itself, or maps it
+          description: shortDescription(act.summary, filteredReasons, `${capitalize(act.category)} in ${day.stopName}`),
+          nights: actIdx === day.activities.length - 1 ? 1 : null,
+          type: act.category.charAt(0).toUpperCase() + act.category.slice(1),
+          types: act.types && act.types.length > 0 ? act.types : [act.category],
+          status: `${act.startTime || "09:00"} - ${act.endTime || "12:00"}`,
+          rating,
+          userRatingsTotal,
+          suggestions: [],
           dayNumber: dayNum,
           dayTitle,
           dayDate: dayDateFormatted,
+          planDate: day.date,
+          startTime: act.startTime,
+          endTime: act.endTime,
+          timeWindow,
+          timeSlot: `${act.category} · ${day.stopName}`,
+          weather: act.weather,
           dayWeather: day.weather,
-          timeWindow: "09:00 AM – 06:00 PM",
-          status: "Planning",
-          imageUrl: day.imageUrl || getImageForCategory("sightseeing"),
-          suggestions: [],
-        });
-      }
+          mustVisit: Boolean(act.mustVisit),
+          category: act.category,
+          isMeal: Boolean(act.isMeal),
+          score: act.score ?? null,
+          reasons: filteredReasons,
+          summary: act.summary ?? null,
+          about: act.about ?? null,
+          address: act.address ?? null,
+          website: act.website ?? null,
+          phone: act.phone ?? null,
+          openingHours: act.openingHours ?? null,
+          wikipediaUrl: act.wikipediaUrl ?? null,
+          estimatedCostUsd: act.estimatedCostUsd ?? null,
+          costNote: act.costNote ?? null,
+          imageCredit: act.imageCredit ?? null,
+          imageCreditUrl: act.imageCreditUrl ?? null,
+          photoChecked: Boolean(act.photoChecked),
+        };
+        locations.push(loc);
+      });
     });
 
-    if (locations.length > 0) {
-      return { locations, additionalStops };
+    for (const loc of locations) {
+      if (loc.placeId) loc.suggestions = rankSwapSuggestions(loc, additionalStops, locations);
     }
+    return { locations, additionalStops, days };
   }
 
   // Fallback: Synthesize from trip.stops if available
@@ -367,15 +521,15 @@ export function adaptPlanToTripLocations(
           timeSlot: `Stop ${dayNum}`,
           type: "Destination Stop",
           status: "Scheduled",
-          imageUrl: getImageForCategory("sightseeing"),
+          imageUrl: null,
           suggestions: [],
         };
       });
 
-      return { locations: synthLocations, additionalStops };
+      return { locations: synthLocations, additionalStops, days: [] };
     }
   }
 
-  return { locations: [], additionalStops: [] };
+  return { locations: [], additionalStops: [], days: [] };
 }
 

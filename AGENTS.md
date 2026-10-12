@@ -14,10 +14,11 @@ For full detail, read the docs in `docs/` rather than relying on this summary:
 - Frontend: Next.js (App Router) + TypeScript, Tailwind CSS
 - Backend: Python + FastAPI
 - Auth & DB: Firebase Authentication + Cloud Firestore
-- External APIs (planned per the Design Document): Google Maps/Places, Gemini (LLM assistant), Duffel (flights/hotels)
+- Place & route data (open data, no Google Maps Platform): OpenStreetMap via Geoapify (geocoding, places, fallback routing), Wikipedia/Wikidata (landmarks, fame, photos), place photos for plan cards from Wikimedia Commons and Mapillary street-level imagery (`MAPILLARY_ACCESS_TOKEN`, optional) with a Mapbox Static map of the spot when neither has one (`backend/recommendation_system/places/photos.py`, `frontend/src/components/PlaceImage.tsx`; both photo sources are CC BY-SA, so photos show their credit), Mapbox Directions (routing), Open-Meteo (weather); Mapbox GL JS (Mapbox Standard style) for the trip map, with its own URL-restricted public token `NEXT_PUBLIC_MAPBOX_TOKEN` (the one key the browser holds; place and routing keys stay on the backend). Firebase is the only Google service in use.
+- Other external APIs (planned per the Design Document): an LLM assistant (provider TBD; the Design Document named Gemini, since dropped with the move off Google APIs), Duffel (flights/hotels)
 - Hosting: Vercel (frontend), same FastAPI backend deployed alongside it
 
-The backend generates itineraries with a deterministic recommendation system fed by real Places data; the LLM (Gemini) is intentionally kept out of core itinerary generation and used only for chat, plain-language edits, and secondary suggestions - see the "How does Waypoint generate full trip plans?" design issue in the Design Document for the reasoning.
+The backend generates itineraries with a deterministic recommendation system fed by real place data (see `backend/recommendation_system/README.md`); the LLM is intentionally kept out of core itinerary generation and used only for chat, plain-language edits, and secondary suggestions - see the "How does Waypoint generate full trip plans?" design issue in the Design Document for the reasoning.
 
 ## Repo map
 
@@ -68,6 +69,14 @@ uvicorn app.main:app --reload --port 8000
 - `strict` mode is on in `tsconfig.json` - keep it that way, no `any` escape hatches
 - Shared/reusable components live in `src/components/` (create it following this convention as components are added); route-specific code stays under `src/app/`
 - Use the `@/*` path alias (maps to `src/*`) instead of relative `../../..` imports
+
+## Checking recommendation quality
+
+Unit tests can't tell whether an itinerary is good, so after changing anything in `backend/recommendation_system/`
+(data sources, classification, scoring, search budgets, scheduling), have the `itinerary-reviewer` subagent
+(`.claude/agents/itinerary-reviewer.md`) generate a varied set of trips and review them as a travel planner
+would, against each trip's own preferences. Any other agent can follow the same file as a prompt. It calls the
+real APIs and spends the shared Geoapify quota (3,000 credits/day, roughly 60-100 per city trip), so keep runs small.
 
 ## Team and story ownership
 

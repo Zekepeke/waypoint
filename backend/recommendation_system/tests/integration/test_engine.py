@@ -31,7 +31,7 @@ def test_destination_trip_end_to_end(config, fake_client):
     meal_categories = set(config.meals.categories)
     assert all(r.score >= config.scoring.threshold for r in scheduled if r.category not in meal_categories)
     assert all(r.score >= config.meal_scoring.threshold for r in scheduled if r.category in meal_categories)
-    # The landmark text search puts the city's headline sights in the pool, and they get scheduled.
+    # The landmark search puts the city's headline sights in the pool, and they get scheduled.
     names = {r.name for r in scheduled}
     assert {"Sagrada Família", "Park Güell", "Casa Batlló"} <= names
     assert result.counts.total == len(result.recommendations)
@@ -53,10 +53,13 @@ def test_whole_city_is_covered_by_bubbles(config, fake_client):
     centers = {(round(args[0].lat, 4), round(args[0].lng, 4)) for _, args in nearby}
     assert len(centers) == result.stops[0].bubbles > 1
     assert len(nearby) == 2 * len(centers)  # one activity + one meal search per bubble
-    text_searches = len(config.search.landmark_queries) + len(config.search.food_queries)
-    assert sum(c[0] == "search_text" for c in fake_client.calls) == text_searches
+    landmark_searches = sum(c[0] == "search_landmarks" for c in fake_client.calls)
+    assert landmark_searches >= 1
+    # Landmark searches are 10 km circles (Wikipedia's geosearch limit) laid over the whole covered area.
+    assert all(args[1] == config.search.landmark_radius_km for kind, args in fake_client.calls
+               if kind == "search_landmarks")
     # Every bubble is searched; nothing is dropped to fit a budget.
-    assert fake_client.request_count == 1 + text_searches + 2 * len(centers)  # + Place Details
+    assert fake_client.request_count == 1 + landmark_searches + 2 * len(centers)  # + place details
     assert all(r.bubble_index is not None for r in result.recommendations)
 
 
@@ -88,7 +91,7 @@ def test_driving_days_stop_along_the_way_in_route_order(config, fake_client):
         along = [s.along_route_km for s in on_road]
         assert along == sorted(along)  # visited in the order we drive past them
         assert all(day.route_from_km - 1 <= km <= day.route_to_km + 1 for km in along)
-        assert all(s.detour_km <= config.road_trip.detour_km for s in on_road)
+        assert all(s.detour_km <= config.off_path.road_trip.default_km for s in on_road)
         assert sum(a.is_meal for a in day.activities) == 3  # breakfast, lunch, dinner
 
 
@@ -109,6 +112,27 @@ def test_a_wider_detour_finds_places_further_off_the_road(config):
                FakePlacesClient(config), config)
     assert max(r.detour_km for r in narrow.recommendations if r.segment == "route") <= 15
     assert max(r.detour_km for r in wide.recommendations if r.segment == "route") > 15
+
+
+def test_destination_off_path_distance_covers_the_surroundings(config):
+    styles = {"styles": ["museums", "food", "sightseeing"], "pace": "moderate"}
+    city = run(make_request(preferences=styles), FakePlacesClient(config), config)
+    around = run(make_request(preferences={**styles, "detourKm": 20}), FakePlacesClient(config), config)
+    # The area is the city's own bounds plus 20 km on every side, and places out there make the pool.
+    assert around.stops[0].radius_km == pytest.approx(city.stops[0].radius_km + 20 * 2 ** 0.5, abs=1)
+    furthest = lambda result: max(r.distance_from_center_km or 0 for r in result.recommendations)
+    assert furthest(around) > furthest(city) + 10
+
+
+def test_off_path_distance_is_bounded_per_trip_type(config):
+    with pytest.raises(ValueError, match="between 0 and 30 km for a destination trip"):
+        make_request(preferences={"detourKm": 31})
+    with pytest.raises(ValueError, match="between 1 and 50 km for a road trip"):
+        road_trip_request(preferences={"detourKm": 0})
+    with pytest.raises(ValueError, match="between 1 and 50 km for a road trip"):
+        road_trip_request(preferences={"detourKm": 500})
+    assert make_request(preferences={"detourKm": 0}).preferences.detour_km == 0
+    assert road_trip_request(preferences={"detourKm": 50}).preferences.detour_km == 50
 
 
 def test_round_trip_adds_a_leg_home(config, fake_client):
@@ -167,12 +191,18 @@ def test_meals_favor_the_citys_local_food(config, fake_client):
     meal_spots = [r for r in result.recommendations if r.category in config.meals.categories]
     picks = [r for r in meal_spots if r.local_pick]
     assert picks
-    # The food searches' picks outrank every other place to eat...
-    assert max(r.rank for r in picks) < min(r.rank for r in meal_spots if not r.local_pick)
-    # ...Spanish food is what they share, so it counts as Barcelona's local cuisine...
-    assert all(r.score_breakdown["local_cuisine"] == 1.0 for r in picks if r.primary_type == "spanish_restaurant")
-    assert "A top pick for local food" in picks[0].reasons
-    # ...and they're eaten when the day is near them (meals stay within schedule.meal_search_km).
+    # Spanish and tapas places serve Spain's own food (sources.local_cuisines), so they're local picks...
+    local = [r for r in meal_spots if r.primary_type in ("spanish_restaurant", "tapas_restaurant")]
+    assert local and all(r.local_pick and r.score_breakdown["local_cuisine"] == 1.0 for r in local)
+    # ...and on average they outrank the restaurants serving other food.
+    foreign = [r for r in meal_spots if r.primary_type in ("italian_restaurant", "japanese_restaurant",
+                                                           "american_restaurant", "mexican_restaurant")]
+    assert sum(r.score for r in local) / len(local) > sum(r.score for r in foreign) / len(foreign)
+    # A restaurant famous enough for Wikipedia, serving local food, is among the very best.
+    quatre_gats = next(r for r in meal_spots if r.name == "Els Quatre Gats")
+    assert quatre_gats.rank in sorted(r.rank for r in meal_spots)[:3]
+    assert "A well-known local spot" in quatre_gats.reasons
+    # They're eaten when the day is near them (meals stay within schedule.meal_search_km).
     assert any(r.status == "scheduled" for r in picks)
 
 
@@ -192,11 +222,12 @@ def test_driving_days_end_in_towns_with_hotels(config, fake_client):
 
 
 def test_the_starting_city_gets_one_search_the_drive_gets_its_own(config, fake_client):
-    run(road_trip_request(), fake_client, config)
-    texts = [q for kind, q in fake_client.calls if kind == "search_text"]
-    assert sum("Dallas" in q for q in texts) == 1  # one thing to do before leaving
-    assert any(q == config.road_trip.route_attraction_query for q in texts)
-    assert any(q == config.road_trip.route_food_query for q in texts)
+    result = run(road_trip_request(), fake_client, config)
+    dallas = LatLng(result.stops[0].location.lat, result.stops[0].location.lng)
+    landmark_centers = [args[0] for kind, args in fake_client.calls if kind == "search_landmarks"]
+    assert sum(c == dallas for c in landmark_centers) == 1  # one thing to do before leaving, at its center
+    # The drive gets its own landmark searches, so roadside sights and famous diners are found the whole way.
+    assert sum(1 for r in result.recommendations if r.segment == "route" and r.landmark) >= 3
     assert any(kind == "search_nearby" and args[2] == tuple(config.road_trip.lodging_types)
                for kind, args in fake_client.calls)
 

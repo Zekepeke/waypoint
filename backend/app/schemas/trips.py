@@ -6,6 +6,9 @@ from typing import Annotated, Any, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from pydantic.alias_generators import to_camel
 
+from recommendation_system.config import get_recommender_config
+from recommendation_system.schemas.request import check_off_path
+
 TripType = Literal["destination", "road_trip"]
 Pace = Literal["relaxed", "moderate", "packed"]
 Visibility = Literal["private", "link", "public"]
@@ -22,15 +25,23 @@ class TripPreferencesInput(_CamelModel):
     pace: Pace = "moderate"
     styles: list[str] = Field(default_factory=list)
     trip_styles: list[str] = Field(default_factory=list)
-    max_off_path_miles: Optional[float] = Field(default=None, gt=0, le=50)
+    max_off_path_miles: Optional[float] = Field(default=None, ge=0)  # legacy; detourKm wins
     preferred_airline: Optional[str] = None
     preferred_hotel: Optional[str] = None
     suggest_hotels: bool = True
     suggest_transport: bool = True
     max_drive_hours_per_day: Optional[float] = Field(default=None, gt=0, le=16)
     stop_frequency: StopFrequency = "some"
-    detour_km: Optional[float] = Field(default=None, gt=0, le=50)
+    # How far off the trip the traveler will go, km: off the route on a road trip, past the destination's bounds on a
+    # destination trip. Bounds per trip type in the recommender's off_path config (checked by TripCreate).
+    detour_km: Optional[float] = Field(default=None, ge=0)
     route_style: RouteStyle = "fastest"
+
+    @property
+    def off_path_km(self) -> Optional[float]:
+        if self.detour_km is not None:
+            return self.detour_km
+        return None if self.max_off_path_miles is None else round(self.max_off_path_miles * 1.60934, 1)
 
     @model_validator(mode="after")
     def _sync_styles(self) -> "TripPreferencesInput":
@@ -65,6 +76,44 @@ class PlaceItem(_CamelModel):
     types: list[str] = Field(default_factory=list)
 
 
+class LatLngIn(_CamelModel):
+    lat: float = Field(ge=-90, le=90)
+    lng: float = Field(ge=-180, le=180)
+
+
+class MustVisitPlace(_CamelModel):
+    """A specific place the traveler wants on the trip no matter what (from POST /locations/must-visit/search)."""
+
+    place_id: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,512}$")]
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    address: Optional[str] = None
+    location: Optional[LatLngIn] = None
+    types: list[str] = Field(default_factory=list)
+    primary_type: Optional[str] = None
+    added_by: Optional[str] = None  # uid of the trip member who asked for it
+
+
+class MustVisitUpdate(_CamelModel):
+    """Body of PUT /trips/{tripId}/must-visit: the trip's whole must-visit list."""
+
+    must_visit: list[MustVisitPlace] = Field(default_factory=list)
+
+
+class BudgetUpdate(_CamelModel):
+    """Body of PUT /trips/{tripId}/budget: one traveler's budget for the trip, USD."""
+
+    budget: float = Field(gt=0, le=1_000_000)
+
+
+def check_budget(budget: float, start_date: date, end_date: date) -> None:
+    """A budget has to be one a trip can be planned around: not $10 for a week."""
+    days = (end_date - start_date).days + 1
+    floor = get_recommender_config().budget.min_per_day_usd * days
+    if budget < floor:
+        raise ValueError(f"A budget of ${budget:,.0f} is too low to plan {days} day{'s' if days != 1 else ''} "
+                         f"around. Enter at least ${floor:,.0f}.")
+
+
 class TripCreate(_CamelModel):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
     trip_type: TripType
@@ -97,6 +146,8 @@ class TripCreate(_CamelModel):
     # Verified structured stops
     verified_stops: list[PlaceItem] = Field(default_factory=list)
 
+    must_visit: list[MustVisitPlace] = Field(default_factory=list)
+
     preferences: TripPreferencesInput = Field(default_factory=TripPreferencesInput)
 
     @model_validator(mode="after")
@@ -107,6 +158,8 @@ class TripCreate(_CamelModel):
             raise ValueError("endDate must be on or after startDate")
         if self.preferences.budget is None or self.preferences.budget <= 0:
             raise ValueError("Budget is required and must be greater than 0")
+        check_budget(self.preferences.budget, self.start_date, self.end_date)
+        check_off_path(self.trip_type, self.preferences.off_path_km)
 
         if self.round_trip is not None:
             self.is_round_trip = self.round_trip
@@ -185,6 +238,8 @@ class TripOut(_CamelModel):
     stops_along_way_place_ids: list[str] = Field(default_factory=list)
 
     verified_stops: list[PlaceItem] = Field(default_factory=list)
+
+    must_visit: list[MustVisitPlace] = Field(default_factory=list)
 
     preferences: TripPreferencesOut
     trip_members: dict[str, TripMember] = Field(default_factory=dict)

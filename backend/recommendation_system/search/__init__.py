@@ -4,7 +4,7 @@ from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import SearchPool
 from recommendation_system.places import PlacesClient
 from recommendation_system.schemas import GenerateRequest
-from recommendation_system.search.common import detour_km, effective_styles, road_trip_roles
+from recommendation_system.search.common import effective_styles, off_path_km, road_trip_roles
 from recommendation_system.search.destination import destination_pool
 from recommendation_system.search.fingerprint import search_fingerprint
 from recommendation_system.search.road_trip import road_trip_pool
@@ -16,4 +16,4 @@ async def build_pool(request: GenerateRequest, client: PlacesClient, config: Rec
     return await road_trip_pool(request, client, config)
 
 
-__all__ = ["build_pool", "detour_km", "effective_styles", "road_trip_roles", "search_fingerprint"]
+__all__ = ["build_pool", "effective_styles", "off_path_km", "road_trip_roles", "search_fingerprint"]

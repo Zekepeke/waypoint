@@ -14,10 +14,9 @@ from recommendation_system import geo
 from recommendation_system.config import RecommenderConfig, get_recommender_config
 from recommendation_system.domain import LatLng, LocationOption, Place, ResolvedStop, Route, RouteLeg
 
-# query -> (lat, lng, viewport half-diagonal km)
 # Verified areas the fake autocomplete offers: name -> (lat, lng, viewport half-diagonal km, description, types).
-CITY = ["locality", "political"]
-PARK = ["national_park", "park"]
+CITY = ["city", "administrative"]
+PARK = ["national_park", "natural.protected_area"]
 KNOWN_LOCATIONS: dict[str, tuple[float, float, float, str, list[str]]] = {
     "Barcelona": (41.3874, 2.1686, 9.0, "Barcelona, Spain", CITY),
     "Paris": (48.8566, 2.3522, 10.0, "Paris, France", CITY),
@@ -29,7 +28,17 @@ KNOWN_LOCATIONS: dict[str, tuple[float, float, float, str, list[str]]] = {
     "Yosemite National Park": (37.8651, -119.5383, 25.0, "Yosemite National Park, California, USA", PARK),
     "Los Angeles": (34.0522, -118.2437, 25.0, "Los Angeles, CA, USA", CITY),
     "West Lafayette": (40.4259, -86.9081, 5.0, "West Lafayette, IN, USA", CITY),
+    "Durango": (37.2753, -107.8801, 10.0, "Durango, CO, USA", CITY),
 }
+COUNTRY_CODES = {"Spain": "es", "France": "fr", "Australia": "au", "Japan": "jp", "USA": "us"}
+
+
+def _country_near(point: LatLng) -> str:
+    """The country of the nearest known location (synthetic places need one for local cuisine)."""
+    name = min(KNOWN_LOCATIONS, key=lambda n: geo.haversine_km(point, LatLng(*KNOWN_LOCATIONS[n][:2])))
+    return COUNTRY_CODES.get(KNOWN_LOCATIONS[name][3].rsplit(", ", 1)[-1], "us")
+
+
 # A business sharing a city's name: never offered by autocomplete, rejected if sent anyway.
 STADIUM_ID = "fake_spotify_camp_nou"
 
@@ -37,34 +46,86 @@ STADIUM_ID = "fake_spotify_camp_nou"
 def place_id_for(name: str) -> str:
     return "fake_" + name.lower().replace(" ", "_")
 
-# Real headline sights, so offline runs show landmark search finding them: (name, lat, lng, type, reviews).
-KNOWN_LANDMARKS: dict[str, list[tuple[str, float, float, str, int]]] = {
-    "barcelona": [
-        ("Sagrada Família", 41.4036, 2.1744, "church", 280000),
-        ("Park Güell", 41.4145, 2.1527, "park", 230000),
-        ("Casa Batlló", 41.3916, 2.1649, "museum", 150000),
-        ("La Pedrera-Casa Milà", 41.3954, 2.1620, "museum", 110000),
-        ("Gothic Quarter", 41.3833, 2.1777, "tourist_attraction", 90000),
-        ("Montjuïc Castle", 41.3634, 2.1658, "historical_landmark", 60000),
+# Real headline sights, so offline runs show landmark search finding them: (name, wikidata, lat, lng, type,
+# sitelinks), roughly their real Wikidata numbers.
+KNOWN_LANDMARKS: dict[str, list[tuple[str, str, float, float, str, int]]] = {
+    "Barcelona": [
+        ("Sagrada Família", "Q48435", 41.4036, 2.1744, "church", 109),
+        ("Park Güell", "Q212867", 41.4145, 2.1527, "park", 55),
+        ("Casa Batlló", "Q461371", 41.3916, 2.1649, "tourist_attraction", 51),
+        ("Casa Milà", "Q207870", 41.3954, 2.1620, "tourist_attraction", 52),
+        ("Barcelona Cathedral", "Q17155", 41.3840, 2.1762, "church", 44),
+        ("Montjuïc Castle", "Q1932311", 41.3634, 2.1658, "historical_landmark", 20),
+    ],
+    "Grand Canyon National Park": [
+        ("Mather Point", "Q6787234", 36.0617, -112.1078, "observation_deck", 6),
+        ("Desert View Watchtower", "Q5264377", 36.0441, -111.8264, "historical_landmark", 9),
+        ("El Tovar Hotel", "Q5352416", 36.0579, -112.1370, "tourist_attraction", 8),
+        ("Bright Angel Trail", "Q4967657", 36.0570, -112.1438, "hiking_area", 10),
+    ],
+    "Yosemite National Park": [
+        ("El Capitan", "Q1124852", 37.7341, -119.6377, "natural_feature", 45),
+        ("Half Dome", "Q925252", 37.7459, -119.5332, "natural_feature", 40),
+        ("Yosemite Falls", "Q491677", 37.7566, -119.5969, "natural_feature", 30),
     ],
 }
 
-# What "best local food in <city>" returns: (name, lat, lng, primary type, rating, reviews).
-KNOWN_FOOD: dict[str, list[tuple[str, float, float, str, float, int]]] = {
-    "barcelona": [
-        ("Bar Cañete", 41.3790, 2.1735, "spanish_restaurant", 4.6, 6800),
-        ("El Xampanyet", 41.3843, 2.1817, "spanish_restaurant", 4.5, 9100),
-        ("Cervecería Catalana", 41.3929, 2.1615, "spanish_restaurant", 4.5, 21000),
-        ("Can Solé", 41.3793, 2.1882, "seafood_restaurant", 4.5, 3900),
-        ("7 Portes", 41.3820, 2.1830, "spanish_restaurant", 4.4, 15000),
-        ("Granja M. Viader", 41.3833, 2.1716, "cafe", 4.4, 5200),
+# Restaurants famous enough for Wikipedia, which the landmark search also finds: (name, wikidata, lat, lng,
+# primary type, sitelinks).
+KNOWN_FOOD: dict[str, list[tuple[str, str, float, float, str, int]]] = {
+    "Barcelona": [
+        ("Els Quatre Gats", "Q1361624", 41.3858, 2.1736, "spanish_restaurant", 8),
+        ("7 Portes", "Q11939187", 41.3820, 2.1830, "spanish_restaurant", 3),
+        ("Granja M. Viader", "Q11930364", 41.3833, 2.1716, "cafe", 3),
     ],
 }
+
+# What OSM says Barcelona's restaurants serve, sampled (cuisine-less "restaurant" included: most have no tag).
+_CUISINES = ["restaurant", "restaurant", "restaurant", "tapas_restaurant", "spanish_restaurant", "italian_restaurant",
+             "japanese_restaurant", "american_restaurant", "mexican_restaurant", "pizza_restaurant"]
+
+# Specific places a traveler might want as must-visits, found by name (search_places, like Photon) and loaded
+# by the OSM id that returns (place_details, like Geoapify): (name, OSM id, Wikidata id or None, lat, lng,
+# Waypoint type or None, address). A place with a Wikidata id loads under it, as the real client does, so the
+# Sagrada Família here is the same candidate the landmark search finds.
+KNOWN_POIS: list[tuple[str, str, Optional[str], float, float, Optional[str], str]] = [
+    ("Sagrada Família", "osm_W23762981", "Q48435", 41.4036, 2.1744, "church", "Carrer de Mallorca, 401, Barcelona, Spain"),
+    ("Park Güell", "osm_W24371488", "Q212867", 41.4145, 2.1527, "park", "Carrer d'Olot, Barcelona, Spain"),
+    ("Casa Batlló", "osm_W27063412", "Q461371", 41.3916, 2.1649, "tourist_attraction", "Passeig de Gràcia, 43, Barcelona, Spain"),
+    # A tiny shop OSM types as nothing Waypoint plans: only a must-visit would ever schedule it.
+    ("Llibreria Petita", "osm_N9000001", None, 41.3829, 2.1760, None, "Carrer de la Llibreteria, 7, Barcelona, Spain"),
+    ("Quimet & Quimet", "osm_N9000002", None, 41.3743, 2.1644, "tapas_restaurant", "Carrer del Poeta Cabanyes, 25, Barcelona, Spain"),
+    # Just past Barcelona's own bounds, in Sant Cugat: only on the trip thanks to the destination buffer.
+    ("Monestir de Sant Cugat", "osm_W9000003", None, 41.4736, 2.0857, "church", "Plaça d'Octavià, Sant Cugat del Vallès, Spain"),
+    ("Eiffel Tower", "osm_W5013364", "Q243", 48.8584, 2.2945, "tourist_attraction", "Champ de Mars, Paris, France"),
+    ("Santa Monica Pier", "osm_W9000004", "Q1150897", 34.0094, -118.4973, "tourist_attraction", "200 Santa Monica Pier, Santa Monica, CA, USA"),
+    ("Cadillac Ranch", "osm_N9000005", "Q1026090", 35.1872, -101.9871, "tourist_attraction", "13651 I-40 Frontage Rd, Amarillo, TX, USA"),
+    ("Reunion Tower", "osm_W9000006", "Q1336906", 32.7755, -96.8089, "observation_deck", "300 Reunion Blvd E, Dallas, TX, USA"),
+]
+
+
+def poi_id(name: str) -> str:
+    """The id a must-visit search returns for a known place (its OSM element)."""
+    return next(osm for n, osm, *_ in KNOWN_POIS if n == name)
+
+
+def _poi(entry: tuple[str, str, Optional[str], float, float, Optional[str], str], details: bool) -> Place:
+    """A search result (details=False: OSM id, OSM tag as the type) or its place details (details=True:
+    Wikidata id when it has one, Waypoint types, hours)."""
+    name, osm, qid, lat, lng, kind, address = entry
+    location = LatLng(lat, lng)
+    if not details:
+        return Place(id=osm, name=name, location=location, types=(f"tourism.{kind or 'yes'}",), primary_type=kind,
+                     address=address)
+    return Place(id=f"wd_{qid}" if qid else osm, name=name, location=location, types=(kind,) if kind else (),
+                 primary_type=kind, wikidata=qid, address=address, country_code=_country_near(location),
+                 opening_periods=opening_periods(_HOURS.get(kind or "", "day")))
+
 
 _ADJECTIVES = ["Old", "Royal", "Grand", "Little", "Golden", "Hidden", "Central", "North", "Riverside", "Sunset",
                "Blue", "Historic", "Modern", "Secret", "Upper", "Harbor"]
 
-# type -> (opening periods builder key, price levels to draw from)
+# type -> opening periods builder key
 _HOURS: dict[str, str] = {
     "museum": "museum", "art_gallery": "museum", "planetarium": "museum", "cultural_center": "museum",
     "bar": "night", "night_club": "night",
@@ -154,7 +215,7 @@ class FakePlacesClient:
         self.calls.append(("place_area", place_id))
         if place_id == STADIUM_ID:
             return ResolvedStop(index, query, "Spotify Camp Nou", place_id, LatLng(41.3809, 2.1228), 1.4,
-                                types=["stadium", "point_of_interest"])
+                                types=["sport.stadium", "building"])
         match = next((name for name in KNOWN_LOCATIONS if place_id_for(name) == place_id), None)
         if match is None:
             return None
@@ -163,45 +224,72 @@ class FakePlacesClient:
         half_side = radius / math.sqrt(2)  # square viewport with this half-diagonal
         viewport = (geo.offset_km(center, -half_side, -half_side), geo.offset_km(center, half_side, half_side))
         return ResolvedStop(index=index, query=query, name=match, place_id=place_id, location=center,
-                            radius_km=radius, viewport=viewport, types=list(types))
+                            radius_km=radius, viewport=viewport, types=list(types) + ["area"],
+                            country_code=_country_near(center))
 
-    async def search_text(self, query: str, center: LatLng, radius_km: float) -> list[Place]:
+    async def search_landmarks(self, center: LatLng, radius_km: float) -> list[Place]:
+        """What Wikipedia knows near the point: a known city's real headline sights and famous restaurants,
+        or, out on the road, a few notable roadside sights and a famous diner (think Cadillac Ranch or the
+        Big Texan), the same ones for the same spot."""
         self.request_count += 1
-        self.calls.append(("search_text", query))
-        rt = self.config.road_trip
-        if query in (rt.route_attraction_query, rt.route_food_query):
-            return self._roadside(query == rt.route_food_query, center, radius_km)
-        city = query.lower().rsplit(" in ", 1)[-1].strip()
-        if any(query.lower() == q.format(name=city).lower() for q in self.config.search.food_queries):
-            return [
-                Place(id=f"fake_{_seed(name):x}", name=name, location=LatLng(lat, lng),
-                      types=(place_type, "restaurant", "food", "point_of_interest"), primary_type=place_type,
-                      rating=rating, user_rating_count=reviews, opening_periods=opening_periods(_HOURS.get(place_type, "restaurant")),
-                      business_status="OPERATIONAL")
-                for name, lat, lng, place_type, rating, reviews in KNOWN_FOOD.get(city, [])
-            ]
-        return [
-            Place(id=f"fake_{_seed(name):x}", name=name, location=LatLng(lat, lng),
-                  types=(place_type, "tourist_attraction", "point_of_interest"), primary_type=place_type,
-                  rating=4.7, user_rating_count=reviews, opening_periods=opening_periods("day"),
-                  business_status="OPERATIONAL")
-            for name, lat, lng, place_type, reviews in KNOWN_LANDMARKS.get(city, [])
-        ]
+        self.calls.append(("search_landmarks", (center, radius_km)))
+        for city, (lat, lng, half_diag, _, _) in KNOWN_LOCATIONS.items():
+            if geo.haversine_km(center, LatLng(lat, lng)) <= half_diag + radius_km and city in KNOWN_LANDMARKS:
+                country = _country_near(LatLng(lat, lng))
+                sights = [
+                    Place(id=f"wd_{qid}", name=name, location=LatLng(plat, plng), types=(kind,), primary_type=kind,
+                          wikidata=qid, notability=links, country_code=country,
+                          image_url=f"https://commons.example/{qid}.jpg")
+                    for name, qid, plat, plng, kind, links in KNOWN_LANDMARKS[city]
+                ]
+                food = [
+                    Place(id=f"wd_{qid}", name=name, location=LatLng(plat, plng), types=(kind,), primary_type=kind,
+                          wikidata=qid, notability=links, country_code=country)
+                    for name, qid, plat, plng, kind, links in KNOWN_FOOD.get(city, [])
+                ]
+                return [p for p in sights + food if geo.haversine_km(center, p.location) <= radius_km]
+        if any(geo.haversine_km(center, LatLng(lat, lng)) <= half_diag + radius_km
+               for lat, lng, half_diag, _, _ in KNOWN_LOCATIONS.values()):
+            return []  # a known place without famous sights in this fake
+        return self._roadside(center, radius_km)
 
-    def _roadside(self, food: bool, center: LatLng, radius_km: float) -> list[Place]:
-        """What a text search along a highway finds: a few well-known roadside sights or local restaurants
-        (think Cadillac Ranch or the Big Texan), the same ones for the same spot."""
-        rng = random.Random(_seed("roadside", food, round(center.lat, 3), round(center.lng, 3)))
-        kind, hours = ("american_restaurant", "restaurant") if food else ("tourist_attraction", "day")
+    async def place_details(self, place_id: str) -> Optional[Place]:
+        self.request_count += 1
+        self.calls.append(("place_details", place_id))
+        entry = next((e for e in KNOWN_POIS if e[1] == place_id), None)
+        if entry is not None:
+            return _poi(entry, details=True)
+        match = next((name for name in KNOWN_LOCATIONS if place_id_for(name) == place_id), None)
+        if match is not None:  # a city looked up as a place: an area, not a must-visit
+            lat, lng, _, desc, types = KNOWN_LOCATIONS[match]
+            return Place(id=place_id, name=match, location=LatLng(lat, lng), types=tuple(types), address=desc,
+                         area=True)
+        return None
+
+    async def search_places(
+        self, query: str, bounds: Optional[tuple[LatLng, LatLng]], near: Optional[LatLng] = None,
+    ) -> list[Place]:
+        self.request_count += 1
+        self.calls.append(("search_places", (query, bounds)))
+        needle = query.strip().lower()
+        found = [_poi(e, details=False) for e in KNOWN_POIS if needle and needle in e[0].lower()]
+        found += [Place(id=place_id_for(name), name=name, location=LatLng(lat, lng), types=tuple(types),
+                        address=desc, area=True)
+                  for name, (lat, lng, _, desc, types) in KNOWN_LOCATIONS.items() if needle and needle in name.lower()]
+        return [p for p in found if bounds is None or geo.within(bounds, p.location)]
+
+    def _roadside(self, center: LatLng, radius_km: float) -> list[Place]:
+        rng = random.Random(_seed("roadside", round(center.lat, 3), round(center.lng, 3)))
         places = []
-        for i in range(3):
+        for i, (kind, label) in enumerate([("tourist_attraction", "Roadside Landmark"),
+                                           ("natural_feature", "Canyon Overlook"),
+                                           ("american_restaurant", "Diner")]):
             location = geo.offset_km(center, rng.uniform(-0.5, 0.5) * radius_km, rng.uniform(-0.5, 0.5) * radius_km)
-            name = f"{rng.choice(_ADJECTIVES)} {'Diner' if food else 'Roadside Landmark'} {i + 1}"
+            name = f"{rng.choice(_ADJECTIVES)} {label} {i + 1}"
+            qid = f"Q{_seed(name, round(location.lat, 5)) % 10**8}"
             places.append(Place(
-                id=f"fake_{_seed(name, round(location.lat, 5), round(location.lng, 5)):x}", name=name,
-                location=location, types=(kind, "restaurant" if food else "point_of_interest", "establishment"),
-                primary_type=kind, rating=round(rng.uniform(4.4, 4.8), 1), user_rating_count=rng.randint(2000, 30000),
-                opening_periods=opening_periods(hours), business_status="OPERATIONAL", address=f"{i + 1} Route 66",
+                id=f"wd_{qid}", name=name, location=location, types=(kind,), primary_type=kind,
+                wikidata=qid, notability=rng.randint(4, 30), country_code="us", town="Route 66 Town",
             ))
         return places
 
@@ -210,23 +298,35 @@ class FakePlacesClient:
         self.calls.append(("search_nearby", (center, radius_km, tuple(included_types))))
         rng = random.Random(_seed(round(center.lat, 4), round(center.lng, 4), tuple(included_types)))
         places = []
-        for i in range(self.results_per_call):
+        country = _country_near(center)
+        # Like the real search, a bigger circle finds more places (about one per km², at least
+        # results_per_call), up to the per-call result cap.
+        count = min(self.config.search.max_activity_results,
+                    max(self.results_per_call, round(math.pi * radius_km ** 2)))
+        for i in range(count):
             place_type = rng.choice(included_types)
+            if place_type == "restaurant":
+                place_type = rng.choice(_CUISINES)
             r = radius_km * math.sqrt(rng.random())
             angle = rng.uniform(0, 2 * math.pi)
             location = geo.offset_km(center, r * math.cos(angle), r * math.sin(angle))
             name = f"{rng.choice(_ADJECTIVES)} {place_type.replace('_', ' ').title()} {i + 1}"
+            linked = rng.random() < 0.25  # about a quarter of OSM sights carry a wikidata tag
             places.append(Place(
-                id=f"fake_{_seed(name, round(location.lat, 5), round(location.lng, 5)):x}",
+                id=f"osm_N{_seed(name, round(location.lat, 5), round(location.lng, 5)) % 10**10}",
                 name=name,
                 location=location,
-                types=(place_type, "point_of_interest", "establishment"),
+                types=(place_type, "restaurant") if place_type.endswith("_restaurant") else (place_type,),
                 primary_type=place_type,
-                rating=round(rng.uniform(3.2, 4.9), 1),
-                user_rating_count=int(rng.lognormvariate(6, 1.5)),
-                opening_periods=opening_periods(_HOURS.get(place_type, "day")),
+                opening_periods=opening_periods(_HOURS.get(place_type, "restaurant" if "restaurant" in place_type
+                                                           else "day")) if rng.random() < 0.6 else None,
+                website=f"https://example.com/{i}" if rng.random() < 0.5 else None,
+                wikidata=f"Q{rng.randint(10**5, 10**8)}" if linked else None,
+                notability=int(rng.lognormvariate(1.5, 1.0)) if linked else 0,
                 business_status="OPERATIONAL",
                 address=f"{i + 1} Fake St, Town {center.lat:.1f}/{center.lng:.1f}, ST 00000, USA",
+                country_code=country,
+                town=f"Town {center.lat:.1f}/{center.lng:.1f}",
             ))
         return places
 

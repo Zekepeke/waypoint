@@ -1,7 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import ValidationError
+from pydantic import AliasChoices, Field, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # app/config.py -> app -> backend -> repo root
@@ -24,9 +24,17 @@ class Settings(BaseSettings):
     google_application_credentials: str
     firebase_project_id: str
     frontend_origin: str = "http://localhost:3000"
-    google_maps_api_key: str = ""
-    gemini_api_key: str = ""
+    # Open data sources (no Google Maps Platform): Geoapify is OpenStreetMap places/geocoding/routing,
+    # Mapbox is driving directions. Weather (Open-Meteo) and Wikipedia/Wikidata need no key.
+    geoapify_api_key: str = Field(default="", validation_alias=AliasChoices("GEOAPIF_API_KEY", "GEOAPIFY_API_KEY"))
+    mapbox_api_key: str = ""
+    enable_weather: bool = True
     enable_wikipedia_photos: bool = False
+    # Per-user limits on endpoints that spend shared third-party quota (app/rate_limit.py).
+    places_requests_per_minute: int = 60
+    # Place photos for plan cards (free sources, but a plan shows dozens of cards at once).
+    photo_requests_per_minute: int = 300
+    generations_per_hour: int = 30
 
     model_config = SettingsConfigDict(
         env_file=ENV_FILE,

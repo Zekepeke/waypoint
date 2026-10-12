@@ -110,7 +110,7 @@ export default function Browse() {
           </form>
 
           <ul className="lp-trust">
-            <li>{CHECK}Real places from Google Places</li>
+            <li>{CHECK}Real places from OpenStreetMap &amp; Wikipedia</li>
             <li>{CHECK}City breaks and multi-stop road trips</li>
             <li>{CHECK}Edit everything, invite your crew</li>
           </ul>

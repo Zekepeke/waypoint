@@ -5,6 +5,7 @@ from typing import Optional
 
 from pydantic import Field
 
+from recommendation_system.schemas.budget import BudgetSummary
 from recommendation_system.schemas.common import CamelModel
 from recommendation_system.schemas.itinerary import Day, LegOut, StopOut
 from recommendation_system.schemas.recommendation import Recommendation
@@ -29,6 +30,7 @@ class GenerateResponse(CamelModel):
     counts: Counts
     suggestions: list[Recommendation]
     warnings: list[str] = Field(default_factory=list)
+    budget: Optional[BudgetSummary] = None
 
 
 class RecommendationList(CamelModel):
@@ -45,6 +47,9 @@ class TripPlanResponse(CamelModel):
     legs: list[LegOut] = Field(default_factory=list)
     stops: list[StopOut] = Field(default_factory=list)
     suggestions: list[Recommendation] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    # Recomputed from the plan as it stands, so the traveler's own edits show in the total.
+    budget: Optional[BudgetSummary] = None
 
 
 TripPlanResponse.model_rebuild()

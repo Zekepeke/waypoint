@@ -2,16 +2,26 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useState, type FormEvent } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
-import { ApiError, createTrip, type TripCreatePayload } from "@/lib/api";
+import {
+  ApiError,
+  createTrip,
+  toStoredMustVisit,
+  validateMustVisitPlaces,
+  type MustVisitPlace,
+  type MustVisitTripContext,
+  type TripCreatePayload,
+} from "@/lib/api";
 import { auth } from "@/lib/firebase";
 import {
   LocationPicker,
   LocationMultiPicker,
   type VerifiedPlace,
 } from "@/components/LocationPicker";
-import { buildRecommenderStops } from "@/lib/tripAdapter";
+import { MustVisitPicker } from "@/components/MustVisitPicker";
+import { OFF_PATH_LIMITS, buildRecommenderStops, clampOffPathKm } from "@/lib/tripAdapter";
+import OffPathDistanceField from "@/components/OffPathDistanceField";
 import { useAuth } from "@/context/AuthContext";
 import UserMenu from "@/components/auth/UserMenu";
 
@@ -25,6 +35,7 @@ interface FieldErrors {
   budget?: string;
   detourKm?: string;
   maxOffPathMiles?: string;
+  mustVisit?: string;
   general?: string;
 }
 
@@ -91,68 +102,79 @@ const AIRLINE_OPTIONS = [
   { label: "Qantas", value: "Qantas" },
 ];
 
+// OpenStreetMap element ids (the same ids the location search returns), resolved by the backend.
 const POPULAR_DESTINATIONS: Record<string, VerifiedPlace> = {
   europe: {
-    placeId: "ChIJD7fiBh9u5kcRYJSMaMOCCwQ",
+    placeId: "osm_R71525",
     name: "Paris",
     description: "Paris, France",
   },
   paris: {
-    placeId: "ChIJD7fiBh9u5kcRYJSMaMOCCwQ",
+    placeId: "osm_R71525",
     name: "Paris",
     description: "Paris, France",
   },
   london: {
-    placeId: "ChIJdd4hrwug2EcRmSrV3Vo6llI",
+    placeId: "osm_R175342",
     name: "London",
     description: "London, UK",
   },
   barcelona: {
-    placeId: "ChIJ5TCOcRaYpBIRCmZHTz37sEQ",
+    placeId: "osm_R347950",
     name: "Barcelona",
     description: "Barcelona, Spain",
   },
   rome: {
-    placeId: "ChIJu46S-ZZhLxMROG5lkwZ3D7k",
+    placeId: "osm_R41485",
     name: "Rome",
     description: "Rome, Italy",
   },
   asia: {
-    placeId: "ChIJPTacEpBQGGARdoioedMrBw0",
+    placeId: "osm_R1543125",
     name: "Tokyo",
     description: "Tokyo, Japan",
   },
   tokyo: {
-    placeId: "ChIJPTacEpBQGGARdoioedMrBw0",
+    placeId: "osm_R1543125",
     name: "Tokyo",
     description: "Tokyo, Japan",
   },
   "north-america": {
-    placeId: "ChIJOwg_06VPwokRYv534QaPC8g",
+    placeId: "osm_R175905",
     name: "New York",
     description: "New York, NY, USA",
   },
   newyork: {
-    placeId: "ChIJOwg_06VPwokRYv534QaPC8g",
+    placeId: "osm_R175905",
     name: "New York",
     description: "New York, NY, USA",
   },
   chicago: {
-    placeId: "ChIJ7cv00DwsDogRAMDACa2m4K8",
+    placeId: "osm_R122604",
     name: "Chicago",
     description: "Chicago, IL, USA",
   },
   "san-francisco": {
-    placeId: "ChIJIQBpAG2ahYAR_6128GcTUEo",
+    placeId: "osm_R111968",
     name: "San Francisco",
     description: "San Francisco, CA, USA",
   },
   "los-angeles": {
-    placeId: "ChIJE9on3F3HwoAR9AhGJW_fL-I",
+    placeId: "osm_R207359",
     name: "Los Angeles",
     description: "Los Angeles, CA, USA",
   },
 };
+
+/** Least a budget can be per day of the trip (backend: budget.min_per_day_usd), so it's one a trip can be planned around. */
+const MIN_BUDGET_PER_DAY_USD = 25;
+
+/** Days in the trip, both ends included; null until both dates are set and in order. */
+function tripDayCount(start: string, end: string): number | null {
+  if (!start || !end) return null;
+  const days = Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000) + 1;
+  return Number.isFinite(days) && days >= 1 ? days : null;
+}
 
 function computeDefaultDates(
   durationParam?: string | null,
@@ -244,7 +266,7 @@ function CreateTripForm() {
     computeDefaultTripName(paramName, paramDestination, paramRegion, isRoad)
   );
 
-  // Destination Trip fields (Verified Google Places) - default to null (empty) unless an explicit query is provided
+  // Destination Trip fields (verified OpenStreetMap locations) - default to null (empty) unless an explicit query is provided
   const [primaryDestination, setPrimaryDestination] = useState<VerifiedPlace | null>(() => {
     if (isRoad) return null;
     const destQuery = (paramDestination || paramRegion || "").trim();
@@ -264,11 +286,15 @@ function CreateTripForm() {
   const [additionalStops, setAdditionalStops] = useState<VerifiedPlace[]>([]);
   const [preferredAirline, setPreferredAirline] = useState<string>("");
 
-  // Road Trip fields (Verified Google Places) - default to null (empty)
+  // Road Trip fields (verified OpenStreetMap locations) - default to null (empty)
   const [startingCity, setStartingCity] = useState<VerifiedPlace | null>(null);
   const [endingCity, setEndingCity] = useState<VerifiedPlace | null>(null);
   const [stopsAlongWay, setStopsAlongWay] = useState<VerifiedPlace[]>([]);
-  const [detourKm, setDetourKm] = useState<string>("15");
+  // How far off the trip the traveler will go, km (preferences.detourKm): off the route on a road trip, outside
+  // the destination on a destination trip. Each trip type has its own range and default (OFF_PATH_LIMITS).
+  const [detourKm, setDetourKm] = useState<string>(() =>
+    String(OFF_PATH_LIMITS[isRoad ? "road_trip" : "destination"].default)
+  );
   const [dailyDrivingDistance, setDailyDrivingDistance] = useState<string>("300");
 
   const [departureDate, setDepartureDate] = useState<string>(initialDates.start);
@@ -285,6 +311,65 @@ function CreateTripForm() {
   // Step 3: Activities
   const [selectedActivities, setSelectedActivities] = useState<string[]>([]);
   const [activityRequests, setActivityRequests] = useState<string>("");
+  const [mustVisit, setMustVisit] = useState<MustVisitPlace[]>([]);
+  const [mustVisitNotice, setMustVisitNotice] = useState<string | null>(null);
+
+  // The trip must-visits are picked for: the same stops the plan will be generated from.
+  const mustVisitContext = useMemo<MustVisitTripContext | null>(() => {
+    if (tripType === "destination") {
+      if (!primaryDestination?.placeId) return null;
+    } else if (!startingCity?.placeId || (!isRoundTrip && !endingCity?.placeId)) {
+      return null;
+    }
+    const finalEnd = tripType === "road_trip" && isRoundTrip ? startingCity : endingCity;
+    return {
+      tripType,
+      roundTrip: tripType === "road_trip" ? isRoundTrip : false,
+      detourKm: clampOffPathKm(tripType, detourKm),
+      stops: buildRecommenderStops({
+        tripType,
+        roundTrip: isRoundTrip,
+        primaryDestination: primaryDestination?.name,
+        primaryDestinationPlaceId: primaryDestination?.placeId,
+        startingCity: startingCity?.name,
+        startingCityPlaceId: startingCity?.placeId,
+        endingCity: finalEnd?.name,
+        endingCityPlaceId: finalEnd?.placeId,
+        stopsAlongWay: stopsAlongWay.map((s) => s.name),
+        stopsAlongWayPlaceIds: stopsAlongWay.map((s) => s.placeId),
+      }),
+    };
+  }, [tripType, primaryDestination, startingCity, endingCity, stopsAlongWay, isRoundTrip, detourKm]);
+
+  // When the destination or route changes, drop must-visits that are no longer on the trip.
+  const mustVisitContextKey = mustVisitContext ? JSON.stringify(mustVisitContext) : null;
+  const checkedContextKey = useRef<string | null>(mustVisitContextKey);
+  const latestCheck = useRef<number>(0);
+  useEffect(() => {
+    if (checkedContextKey.current === mustVisitContextKey) return;
+    checkedContextKey.current = mustVisitContextKey;
+    if (!mustVisitContext || mustVisit.length === 0) return;
+    const check = ++latestCheck.current;
+    validateMustVisitPlaces(mustVisitContext, mustVisit)
+      .then((results) => {
+        if (check !== latestCheck.current) return; // the trip changed again since
+        const byId = new Map(results.map((r) => [r.placeId, r]));
+        const removed = mustVisit.filter((p) => byId.get(p.placeId)?.ok === false);
+        setMustVisit((prev) =>
+          prev
+            .filter((p) => byId.get(p.placeId)?.ok !== false)
+            .map((p) => ({ ...p, hint: byId.get(p.placeId)?.hint ?? p.hint })),
+        );
+        setMustVisitNotice(
+          removed.length > 0
+            ? `Removed ${removed.map((p) => p.name).join(", ")}: no longer on your trip after the change.`
+            : null,
+        );
+      })
+      .catch(() => {
+        // Generation re-checks every must-visit, so a failed check here only delays the feedback.
+      });
+  }, [mustVisitContextKey, mustVisitContext, mustVisit]);
 
   // Submission state
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -304,6 +389,13 @@ function CreateTripForm() {
     );
   }
 
+  function onOffPathChange(value: string) {
+    setDetourKm(value);
+    if (fieldErrors.detourKm) {
+      setFieldErrors((prev) => ({ ...prev, detourKm: undefined, general: undefined }));
+    }
+  }
+
   function validateStep1(): FieldErrors {
     const errors: FieldErrors = {};
 
@@ -313,14 +405,14 @@ function CreateTripForm() {
 
     if (tripType === "destination") {
       if (!primaryDestination?.placeId) {
-        errors.primaryDestination = "Please choose a verified primary destination from Google Places.";
+        errors.primaryDestination = "Please choose a verified primary destination from the location search.";
       }
       if (!startingCity?.placeId) {
-        errors.startingCity = "Please choose a verified departure city / start location from Google Places.";
+        errors.startingCity = "Please choose a verified departure city / start location from the location search.";
       }
     } else {
       if (!startingCity?.placeId) {
-        errors.startingCity = "Please choose a verified starting city from Google Places.";
+        errors.startingCity = "Please choose a verified starting city from the location search.";
       }
       if (!isRoundTrip && !endingCity?.placeId) {
         errors.endingCity = "Please choose a verified ending city (or turn on Round Trip).";
@@ -342,12 +434,16 @@ function CreateTripForm() {
           errors.endingCity = `No drivable route found between ${startingCity.name} and ${finalEnd.name}. Driving between these locations is not possible.`;
         }
       }
+    }
 
-      if (detourKm) {
-        const val = parseFloat(detourKm);
-        if (isNaN(val) || val < 1 || val > 50) {
-          errors.detourKm = "Max detour corridor distance must be between 1 and 50 km.";
-        }
+    if (detourKm) {
+      const val = parseFloat(detourKm);
+      const { min, max } = OFF_PATH_LIMITS[tripType];
+      if (isNaN(val) || val < min || val > max) {
+        errors.detourKm =
+          tripType === "road_trip"
+            ? `Off-path distance must be between ${min} and ${max} km from your route.`
+            : `Off-path distance must be between ${min} and ${max} km outside your destination.`;
       }
     }
 
@@ -365,8 +461,13 @@ function CreateTripForm() {
     } else {
       const cleaned = budget.replace(/[^0-9.]/g, "");
       const num = parseFloat(cleaned);
+      const days = tripDayCount(departureDate, returnDate);
       if (isNaN(num) || num <= 0) {
         errors.budget = "Please enter a valid budget greater than $0.";
+      } else if (days != null && num < MIN_BUDGET_PER_DAY_USD * days) {
+        errors.budget = `A budget of $${Math.round(num).toLocaleString("en-US")} is too low to plan ${days} day${
+          days === 1 ? "" : "s"
+        } around. Enter at least $${(MIN_BUDGET_PER_DAY_USD * days).toLocaleString("en-US")}.`;
       }
     }
 
@@ -459,9 +560,7 @@ function CreateTripForm() {
         stopsAlongWayPlaceIds: stopsAlongWay.map((s) => s.placeId),
       });
 
-      const parsedDetourKm = detourKm
-        ? Math.min(50, Math.max(1, parseFloat(detourKm)))
-        : 15;
+      const parsedDetourKm = clampOffPathKm(tripType, detourKm) ?? OFF_PATH_LIMITS[tripType].default;
 
       const payload: TripCreatePayload = {
         name: tripName.trim(),
@@ -507,17 +606,15 @@ function CreateTripForm() {
           tripType === "road_trip" && stopsAlongWay.length > 0
             ? stopsAlongWay.map((s) => s.placeId)
             : undefined,
+        mustVisit: mustVisit.map(toStoredMustVisit),
         preferences: {
           budget: budget ? parseFloat(budget.replace(/[^0-9.]/g, "")) : undefined,
           pace: pacing,
           tripStyles: tripStyle ? [tripStyle] : [],
           styles: tripStyle ? [tripStyle] : [],
           roundTrip: tripType === "road_trip" ? isRoundTrip : false,
-          detourKm: tripType === "road_trip" ? parsedDetourKm : undefined,
-          maxOffPathMiles:
-            tripType === "road_trip"
-              ? Math.round(parsedDetourKm / 1.60934)
-              : undefined,
+          detourKm: parsedDetourKm,
+          maxOffPathMiles: Math.round(parsedDetourKm / 1.60934),
           preferredAirline:
             tripType === "destination" && preferredAirline ? preferredAirline : undefined,
           dailyDrivingDistance:
@@ -564,11 +661,8 @@ function CreateTripForm() {
           tripType === "road_trip" ? stopsAlongWay.map((s) => s.name) : undefined,
         stopsAlongWayPlaceIds:
           tripType === "road_trip" ? stopsAlongWay.map((s) => s.placeId) : undefined,
-        detourKm: tripType === "road_trip" ? parsedDetourKm : undefined,
-        maxOffPathMiles:
-          tripType === "road_trip"
-            ? Math.round(parsedDetourKm / 1.60934)
-            : undefined,
+        detourKm: parsedDetourKm,
+        maxOffPathMiles: Math.round(parsedDetourKm / 1.60934),
         preferredAirline: tripType === "destination" ? preferredAirline : undefined,
         dailyDrivingDistance: tripType === "road_trip" ? dailyDrivingDistance : undefined,
         departureDate,
@@ -581,6 +675,7 @@ function CreateTripForm() {
         accommodationRequests,
         activities: selectedActivities,
         activityRequests,
+        mustVisit,
         createdAt: new Date().toISOString(),
       };
 
@@ -797,6 +892,7 @@ function CreateTripForm() {
                   <button
                     type="button"
                     onClick={() => {
+                      if (tripType !== "destination") setDetourKm(String(OFF_PATH_LIMITS.destination.default));
                       setTripType("destination");
                       setIsRoundTrip(false);
                       setFieldErrors({});
@@ -821,6 +917,7 @@ function CreateTripForm() {
                   <button
                     type="button"
                     onClick={() => {
+                      if (tripType !== "road_trip") setDetourKm(String(OFF_PATH_LIMITS.road_trip.default));
                       setTripType("road_trip");
                       setFieldErrors({});
                     }}
@@ -929,6 +1026,14 @@ function CreateTripForm() {
                     </p>
                   </div>
 
+                  <OffPathDistanceField
+                    tripType="destination"
+                    value={detourKm}
+                    onChange={onOffPathChange}
+                    error={fieldErrors.detourKm}
+                    placeName={primaryDestination?.name}
+                  />
+
                   <LocationMultiPicker
                     label="Additional Stops"
                     placeholder="Search another stop (press Enter)..."
@@ -956,7 +1061,7 @@ function CreateTripForm() {
                       }}
                       placeholder="e.g. Nashville, TN (press Enter to search)"
                       error={fieldErrors.startingCity}
-                      helperText="Type starting city and press Enter to search Google Places"
+                      helperText="Type starting city and press Enter to search locations"
                     />
 
                     <LocationPicker
@@ -973,7 +1078,7 @@ function CreateTripForm() {
                       }}
                       placeholder={isRoundTrip ? "Same as starting city (Round Trip)" : "e.g. New Orleans, LA (press Enter to search)"}
                       error={fieldErrors.endingCity}
-                      helperText={isRoundTrip ? "Automatic for round trips" : "Type ending city and press Enter to search Google Places"}
+                      helperText={isRoundTrip ? "Automatic for round trips" : "Type ending city and press Enter to search locations"}
                     />
                   </div>
 
@@ -987,71 +1092,12 @@ function CreateTripForm() {
                     }
                   />
 
-                  {/* Detour Distance (Kilometers) */}
-                  <div className="p-3.5 rounded-xl border border-stone-200 bg-stone-50/50 space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <div className="text-xs sm:text-sm font-medium text-stone-800">
-                          Detour Distance
-                        </div>
-                        <div className="text-[11px] text-stone-500 mt-0.5 leading-snug">
-                          Maximum detour corridor along your route for stops and attractions
-                        </div>
-                      </div>
-                      <span className="text-xs font-semibold text-[#C6923B] bg-white px-2.5 py-1 rounded-md border border-stone-200">
-                        {detourKm ? `${detourKm} km` : "15 km"}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-3 pt-1">
-                      <input
-                        type="range"
-                        min="1"
-                        max="50"
-                        step="1"
-                        value={detourKm || "15"}
-                        onChange={(e) => {
-                          setDetourKm(e.target.value);
-                          if (fieldErrors.detourKm) {
-                            setFieldErrors((prev) => ({ ...prev, detourKm: undefined, general: undefined }));
-                          }
-                        }}
-                        className="flex-1 accent-[#C6923B] h-1.5 bg-stone-200 rounded-lg cursor-pointer"
-                      />
-                      <div className="relative w-20 shrink-0">
-                        <input
-                          type="number"
-                          min="1"
-                          max="50"
-                          value={detourKm}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setDetourKm(val);
-                            if (fieldErrors.detourKm) {
-                              setFieldErrors((prev) => ({ ...prev, detourKm: undefined, general: undefined }));
-                            }
-                          }}
-                          placeholder="15"
-                          className={`w-full rounded-lg border bg-white px-2.5 py-1 text-center text-xs font-medium text-stone-900 focus:outline-none transition-all ${
-                            fieldErrors.detourKm
-                              ? "border-red-500 ring-2 ring-red-500/20"
-                              : "border-stone-300 focus:border-[#C6923B] focus:ring-1 focus:ring-[#C6923B]"
-                          }`}
-                        />
-                        <span className="absolute right-2 top-1.5 text-[10px] text-stone-400 pointer-events-none">km</span>
-                      </div>
-                    </div>
-                    {fieldErrors.detourKm && (
-                      <p className="text-xs text-red-600 mt-1 flex items-center gap-1 font-medium">
-                        <span>⚠️</span>
-                        <span>{fieldErrors.detourKm}</span>
-                      </p>
-                    )}
-                    <div className="flex justify-between text-[10px] text-stone-400 px-0.5">
-                      <span>1 km (tight corridor)</span>
-                      <span>15 km (default)</span>
-                      <span>50 km (broad search)</span>
-                    </div>
-                  </div>
+                  <OffPathDistanceField
+                    tripType="road_trip"
+                    value={detourKm}
+                    onChange={onOffPathChange}
+                    error={fieldErrors.detourKm}
+                  />
 
                   {/* Daily Driving Distance (Miles, Road Trip only) */}
                   <div className="p-3.5 rounded-xl border border-stone-200 bg-stone-50/50 space-y-2.5">
@@ -1248,10 +1294,15 @@ function CreateTripForm() {
                       }`}
                     />
                   </div>
-                  {fieldErrors.budget && (
+                  {fieldErrors.budget ? (
                     <p className="text-xs text-red-600 mt-1.5 flex items-center gap-1 font-medium">
                       <span>⚠️</span>
                       <span>{fieldErrors.budget}</span>
+                    </p>
+                  ) : (
+                    <p className="text-[11px] text-stone-500 mt-1.5 leading-snug">
+                      For one traveler: {tripType === "road_trip" ? "fuel" : "your flight"}, food and activities. We
+                      plan around it, picking cheaper places when needed. Hotels aren&apos;t included yet.
                     </p>
                   )}
                 </div>
@@ -1363,6 +1414,35 @@ function CreateTripForm() {
                 </p>
               </div>
 
+              {/* Must-Visit Places (story 19) */}
+              <div className="space-y-2">
+                <MustVisitPicker
+                  id="must-visit-search"
+                  context={mustVisitContext}
+                  value={mustVisit}
+                  onChange={(places) => {
+                    setMustVisit(places);
+                    setMustVisitNotice(null);
+                    if (fieldErrors.mustVisit) {
+                      setFieldErrors((prev) => ({ ...prev, mustVisit: undefined, general: undefined }));
+                    }
+                  }}
+                  missingContextText={
+                    tripType === "destination"
+                      ? "Pick your destination in Trip Basics first, then add the places you already know you want to visit."
+                      : "Pick your starting and ending cities in Trip Basics first, then add the places you want to stop at."
+                  }
+                />
+                {mustVisitNotice && (
+                  <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
+                    {mustVisitNotice}
+                  </p>
+                )}
+                {fieldErrors.mustVisit && (
+                  <p className="text-xs text-red-600 font-medium">{fieldErrors.mustVisit}</p>
+                )}
+              </div>
+
               {/* Activity Tag Pills */}
               <div className="flex flex-wrap gap-2.5">
                 {ACTIVITY_OPTIONS.map((option) => {
@@ -1467,6 +1547,15 @@ function CreateTripForm() {
                       </div>
 
                       <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
+                        <span className="text-stone-400 font-medium">Off-Path Distance</span>
+                        <span className="text-stone-900">
+                          {(clampOffPathKm("destination", detourKm) ?? 0) > 0
+                            ? `Up to ${clampOffPathKm("destination", detourKm)} km outside ${primaryDestination?.name ?? "the destination"}`
+                            : "Destination only"}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
                         <span className="text-stone-400 font-medium">Preferred Airline</span>
                         <span className="text-stone-900">
                           {preferredAirline || "No Preference"}
@@ -1559,9 +1648,9 @@ function CreateTripForm() {
                       </div>
 
                       <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                        <span className="text-stone-400 font-medium">Detour Distance</span>
+                        <span className="text-stone-400 font-medium">Off-Path Distance</span>
                         <span className="text-stone-900">
-                          {detourKm ? `${detourKm} km` : "15 km (default)"}
+                          {`${clampOffPathKm("road_trip", detourKm) ?? OFF_PATH_LIMITS.road_trip.default} km off the route`}
                         </span>
                       </div>
 
@@ -1613,6 +1702,27 @@ function CreateTripForm() {
                     <span className="text-stone-900">
                       {selectedActivities.length > 0 ? selectedActivities.join(", ") : "—"}
                     </span>
+                  </div>
+
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
+                    <span className="text-stone-400 font-medium">Must-Visit Places</span>
+                    <div className="text-stone-900">
+                      {mustVisit.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          {mustVisit.map((place) => (
+                            <span
+                              key={place.placeId}
+                              className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs bg-[#FDF9F2] text-[#A27228] border border-[#C6923B]/30"
+                              title={place.address ?? undefined}
+                            >
+                              ★ {place.name}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        "—"
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>

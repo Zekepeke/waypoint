@@ -19,12 +19,33 @@ from recommendation_system.schemas.common import (
 )
 
 
+def check_off_path(trip_type: TripType, detour_km: Optional[float]) -> None:
+    """preferences.detourKm must be within off_path's bounds for the trip type: a sane amount of surroundings,
+    not half a country (every extra km is more area for the same searches)."""
+    if detour_km is None:
+        return
+    allowed = get_recommender_config().off_path.of(trip_type)
+    if not allowed.min_km <= detour_km <= allowed.max_km:
+        what = "off the route" if trip_type == "road_trip" else "outside the destination"
+        raise ValueError(f"detourKm (how far {what} the trip may go) must be between {allowed.min_km:g} and "
+                         f"{allowed.max_km:g} km for a {trip_type.replace('_', ' ')} trip")
+
+
 class StopInput(CamelModel):
     """A stop the user picked from GET /locations/autocomplete. The place ID is the source of
     truth; free text is never re-interpreted, so "Barcelona" can't turn into a stadium."""
 
     place_id: PlaceId
     name: ShortText  # the option's name as shown to the user, e.g. "Barcelona"
+
+
+class MustVisitInput(CamelModel):
+    """A specific place (sight, restaurant, shop...) the traveler wants on the trip no matter what,
+    picked from POST /locations/must-visit/search. It must lie inside the trip: the destination, or
+    near enough to a road trip's route (must_visit.road_trip_off_route, scaled to the drive's length)."""
+
+    place_id: PlaceId
+    name: ShortText
 
 
 class TripPreferences(CamelModel):
@@ -34,11 +55,16 @@ class TripPreferences(CamelModel):
     # Validated against the styles in defaults.yaml, so a new style is a config-only change.
     styles: list[str] = Field(default_factory=list)
     pace: Pace = "moderate"
+    # How far off the trip the traveler will go, km: off the route on a road trip, past the destination's bounds
+    # on a destination trip. Bounds and default per trip type in off_path (checked by GenerateRequest).
+    detour_km: Optional[float] = Field(default=None, ge=0)
     # Road trips only:
     max_drive_hours_per_day: Optional[float] = Field(default=None, gt=0, le=16)
     stop_frequency: StopFrequency = "some"  # how often to stop on driving days
-    detour_km: Optional[float] = Field(default=None, gt=0, le=50)  # how far off the route a stop may be
     route_style: RouteStyle = "fastest"  # "scenic": the route with the most to see, if not much slower
+    # What one traveler means to spend on the trip, USD: getting there (flight or fuel), food and activities
+    # (hotels aren't planned yet). The plan is fitted to it (budget/fit.py). None: planned without a budget.
+    budget_usd: Optional[float] = Field(default=None, gt=0, le=1_000_000)
 
     @field_validator("styles")
     @classmethod
@@ -57,7 +83,16 @@ class GenerateRequest(CamelModel):
     stops: list[StopInput] = Field(min_length=1)
     round_trip: bool = False
     preferences: TripPreferences = Field(default_factory=TripPreferences)
+    must_visit: list[MustVisitInput] = Field(default_factory=list)
+    # Destination trips: the city the traveler flies from, picked like a stop. Only used to price the flight;
+    # never searched.
+    departure: Optional[StopInput] = None
     refresh_search: bool = False
+
+    @field_validator("must_visit")
+    @classmethod
+    def _dedupe_must_visit(cls, value: list[MustVisitInput]) -> list[MustVisitInput]:
+        return list({m.place_id: m for m in value}.values())
 
     @model_validator(mode="after")
     def _check_shape(self) -> "GenerateRequest":
@@ -72,6 +107,10 @@ class GenerateRequest(CamelModel):
             raise ValueError("a road trip needs at least two stops")
         if len(self.stops) > limits.max_stops:
             raise ValueError(f"trips are limited to {limits.max_stops} stops")
+        check_off_path(self.trip_type, self.preferences.detour_km)
+        max_must_visit = get_recommender_config().must_visit.max_places
+        if len(self.must_visit) > max_must_visit:
+            raise ValueError(f"trips are limited to {max_must_visit} must-visit places")
         return self
 
     @property

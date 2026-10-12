@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Optional
+from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, BeforeValidator, model_validator
+from pydantic import BaseModel, BeforeValidator, Field, model_validator
 
 
 def _parse_clock(value: object) -> object:
@@ -20,14 +20,15 @@ ClockMinutes = Annotated[int, BeforeValidator(_parse_clock)]
 
 class Weights(BaseModel):
     style: float
-    quality: float
-    popularity: float
+    notability: float
     prominence: float
+    completeness: float
     proximity: float
+    quality: float = 0.0
 
     @model_validator(mode="after")
     def _normalize(self) -> "Weights":
-        names = ("style", "quality", "popularity", "prominence", "proximity")
+        names = list(type(self).model_fields)
         total = sum(getattr(self, n) for n in names)
         if total <= 0:
             raise ValueError("scoring weights must sum to more than 0")
@@ -46,23 +47,22 @@ class ScoringConfig(BaseModel):
     weights: Weights
     prominence: ProminenceConfig
     require_style_match: bool
+    notability_cap: int
     prior_mean: float
     prior_votes: float
-    popularity_cap_reviews: int
     primary_type_affinity: float
     secondary_type_affinity: float
     max_reasons: int
-    strong_rating: float
-    strong_rating_min_reviews: int
+    strong_notability: int
 
 
 class MealWeights(BaseModel):
-    quality: float
     local_cuisine: float
-    local_pick: float
-    popularity: float
+    notability: float
+    completeness: float
     independent: float
     proximity: float
+    quality: float = 0.0
 
     @model_validator(mode="after")
     def _normalize(self) -> "MealWeights":
@@ -79,9 +79,7 @@ class MealScoringConfig(BaseModel):
     threshold: float
     weights: MealWeights
     quality_floor: float
-    popularity_cap_reviews: int
-    local_cuisine_min_share: float
-    max_local_cuisines: int
+    notability_cap: int
     generic_types: list[str]
     chain_min_branches: int
 
@@ -150,10 +148,21 @@ class SearchConfig(BaseModel):
     min_bubble_radius_km: float
     min_span_km: float
     default_span_km: float
-    landmark_queries: list[str]
-    food_queries: list[str]
+    max_span_km: float
+    landmark_radius_km: float
+    landmark_sorts: list[Literal["distance", "relevance"]]
     area_types: list[str]
-    max_results_per_call: int
+    area_categories: list[str]
+    park_suffix: str
+    photon_area_tags: list[str]
+    autocomplete_timeout_s: float
+    geoapify_autocomplete_wait_s: float
+    max_bubbles_per_stop: int
+    max_landmark_searches_per_stop: int
+    deadline_s: float
+    landmark_grace_s: float
+    max_activity_results: int
+    max_meal_results: int
     max_types_per_call: int
     max_radius_km: float
     concurrency: int
@@ -161,7 +170,6 @@ class SearchConfig(BaseModel):
 
 
 class RoadTripConfig(BaseModel):
-    detour_km: float
     route_resolution_km: float
     max_drive_hours_per_day: float
     min_drive_hours_per_day: float
@@ -177,9 +185,9 @@ class RoadTripConfig(BaseModel):
     destination_activities: int
     always_styles: list[str]
     route_query_every_km: float
-    route_query_radius_km: float
-    route_attraction_query: str
-    route_food_query: str
+    max_route_landmark_searches: int
+    max_corridor_circles: int
+    max_lodging_searches: int
     meal_timing_penalty_per_hour: float
     meal_flex_min: int
     lodging_every_km: float
@@ -188,6 +196,32 @@ class RoadTripConfig(BaseModel):
     town_radius_km: float
     scenic_max_extra_time: float
     scenic_probe_every_km: float
+
+
+class KeywordRule(BaseModel):
+    type: str
+    keywords: list[str]
+
+
+class SourcesConfig(BaseModel):
+    geoapify_types: dict[str, list[str]]
+    geoapify_require_wikidata: list[str]
+    wikipedia_famous_only: list[str]
+    landmark_famous_notability: int
+    wikipedia_exclude: list[str]
+    wikipedia_gone: list[str]
+    wikipedia_extra_types: dict[str, list[str]]
+    wikipedia_location_words: list[str]
+    landmark_merge_m: float
+    wikipedia_types: list[KeywordRule]
+    landmark_min_notability: int
+    landmark_fame_lookups: int
+    osm_fame_lookups: bool
+    local_cuisines: dict[str, list[str]]
+
+    def geoapify_categories(self, types: list[str]) -> list[str]:
+        """Geoapify categories to search for these Waypoint types, in order, without repeats."""
+        return list(dict.fromkeys(c for t in types for c in self.geoapify_types.get(t, [])))
 
 
 class TravelConfig(BaseModel):
@@ -201,6 +235,104 @@ class TravelConfig(BaseModel):
 class LimitsConfig(BaseModel):
     max_trip_days: int
     max_stops: int
+
+
+class ScaledDistance(BaseModel):
+    """ratio * a size (km), kept within [min_km, max_km]."""
+
+    ratio: float = Field(ge=0)
+    min_km: float = Field(ge=0)
+    max_km: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> "ScaledDistance":
+        if self.min_km > self.max_km:
+            raise ValueError("min_km must not exceed max_km")
+        return self
+
+    def of(self, size_km: float) -> float:
+        return min(self.max_km, max(self.min_km, self.ratio * size_km))
+
+
+class OffPathRange(BaseModel):
+    """What the traveler may pick for preferences.detourKm on one trip type, and what they get by default."""
+
+    default_km: float = Field(ge=0)
+    min_km: float = Field(ge=0)
+    max_km: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> "OffPathRange":
+        if not self.min_km <= self.default_km <= self.max_km:
+            raise ValueError("off_path needs min_km <= default_km <= max_km")
+        return self
+
+
+class OffPathConfig(BaseModel):
+    road_trip: OffPathRange
+    destination: OffPathRange
+
+    def of(self, trip_type: str) -> OffPathRange:
+        return self.road_trip if trip_type == "road_trip" else self.destination
+
+
+class MustVisitConfig(BaseModel):
+    max_places: int = Field(gt=0)
+    destination_buffer: ScaledDistance
+    road_trip_off_route: ScaledDistance
+    search_results: int = Field(gt=0, le=20)
+    settlement_tags: list[str]  # Photon / OSM key=value
+    settlement_categories: list[str]  # Geoapify categories (matched as parents)
+    excluded_tags: list[str]  # search results never offered (OSM key=value, or a bare key)
+
+
+class PriceRule(BaseModel):
+    """Entry for one person, USD at US prices: `price` normally, `famous_price` for famous places when set."""
+
+    price: float = Field(ge=0)
+    famous_price: Optional[float] = Field(default=None, ge=0)
+
+
+class BudgetConfig(BaseModel):
+    """What a trip costs and how the plan is fitted to the traveler's budget (budget/ in the package)."""
+
+    price_index: dict[str, float]
+    default_price_index: float = Field(gt=0)
+    activity_prices: dict[str, PriceRule]
+    type_prices: dict[str, PriceRule]
+    famous_notability: int
+    free_kinds: list[str]
+    paid_kinds: dict[str, float]
+    paid_price: float = Field(ge=0)
+    meal_prices: dict[Literal["breakfast", "lunch", "dinner"], float]
+    meal_type_multipliers: dict[str, float]
+    famous_meal_multiplier: float
+    chain_meal_multiplier: float
+    placeholder_meal_multiplier: float
+    flight_base_usd: float = Field(ge=0)
+    flight_usd_per_km: float = Field(ge=0)
+    flight_min_km: float = Field(ge=0)
+    ground_usd_per_km: float = Field(ge=0)
+    fuel_usd_per_km: float = Field(ge=0)
+    local_transit_per_day: float = Field(ge=0)
+    fit_strengths: list[float]
+    price_reference_usd: float = Field(gt=0)
+    cost_penalty_cap: float = Field(gt=0)
+    min_per_day_usd: float = Field(ge=0)
+    usd_per_currency: dict[str, float]
+    currency_symbols: dict[str, str]
+
+    @model_validator(mode="after")
+    def _check(self) -> "BudgetConfig":
+        if self.fit_strengths != sorted(self.fit_strengths) or any(s <= 0 for s in self.fit_strengths):
+            raise ValueError("budget.fit_strengths must be positive and increasing")
+        unknown = set(self.currency_symbols.values()) - self.usd_per_currency.keys()
+        if unknown:
+            raise ValueError(f"budget.currency_symbols references unknown currencies {sorted(unknown)}")
+        return self
+
+    def index_of(self, country_code: Optional[str]) -> float:
+        return self.price_index.get((country_code or "").lower(), self.default_price_index)
 
 
 class RecommenderConfig(BaseModel):
@@ -218,8 +350,12 @@ class RecommenderConfig(BaseModel):
     default_styles: list[str]
     search: SearchConfig
     road_trip: RoadTripConfig
+    off_path: OffPathConfig
+    sources: SourcesConfig
     travel: TravelConfig
     limits: LimitsConfig
+    must_visit: MustVisitConfig
+    budget: BudgetConfig
 
     @model_validator(mode="after")
     def _check_references(self) -> "RecommenderConfig":
@@ -236,6 +372,9 @@ class RecommenderConfig(BaseModel):
         unknown = set(self.road_trip.always_styles) - self.styles.keys()
         if unknown:
             raise ValueError(f"road_trip.always_styles references unknown styles {sorted(unknown)}")
+        unknown = set(self.budget.activity_prices) - self.categories.keys() - {"other"}
+        if unknown:
+            raise ValueError(f"budget.activity_prices references unknown categories {sorted(unknown)}")
         return self
 
     def category_of(self, primary_type: Optional[str], types: tuple[str, ...]) -> str:
@@ -261,7 +400,7 @@ class RecommenderConfig(BaseModel):
         return cat.duration_min if cat else self.default_category_duration_min
 
     def style_types(self, style: str) -> list[str]:
-        """Google types searched for a style: the union of its categories' types, in order."""
+        """Waypoint types searched for a style: the union of its categories' types, in order."""
         seen: dict[str, None] = {}
         for category in self.styles[style].categories:
             for place_type in self.categories[category].types:
