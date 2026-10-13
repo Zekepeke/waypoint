@@ -9,6 +9,7 @@ import {
   type TripResponse,
 } from "@/lib/api";
 import { auth } from "@/lib/firebase";
+import { useAuth } from "@/context/AuthContext";
 import Logo from "@/components/Logo";
 
 const TIPS = [
@@ -22,6 +23,7 @@ function TripLoadingContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const tripId = searchParams.get("id");
+  const { firebaseUser, loading: authLoading } = useAuth();
 
   const [trip, setTrip] = useState<TripResponse | null>(() => {
     if (typeof window === "undefined" || !tripId) return null;
@@ -43,8 +45,17 @@ function TripLoadingContent() {
   const [error, setError] = useState<string | null>(null);
   const [isComplete, setIsComplete] = useState<boolean>(false);
   const [tipIndex, setTipIndex] = useState<number>(0);
+  const [retryCount, setRetryCount] = useState<number>(0);
 
-  const generationStartedRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const activeRunKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   // Rotate helpful tips while waiting
   useEffect(() => {
@@ -54,7 +65,7 @@ function TripLoadingContent() {
     return () => clearInterval(tipInterval);
   }, []);
 
-  // Smoothly increment progress bar toward 90% while generation is in flight
+  // Smoothly increment progress bar while generation is in flight
   useEffect(() => {
     if (isComplete || error) return;
 
@@ -66,9 +77,12 @@ function TripLoadingContent() {
         } else if (prev < 60) {
           setStatusMessage("Finding curated attractions and local places...");
           return prev + 3;
-        } else if (prev < 88) {
+        } else if (prev < 90) {
           setStatusMessage("Generating personalized itinerary recommendations...");
           return prev + 1.5;
+        } else if (prev < 96) {
+          setStatusMessage("Finalizing daily schedule and weather forecasts...");
+          return prev + 0.5;
         }
         return prev;
       });
@@ -77,19 +91,38 @@ function TripLoadingContent() {
     return () => clearInterval(timer);
   }, [isComplete, error]);
 
-  // Load trip metadata & trigger generation
+  // Redirect automatically to the planning page as soon as generation completes
   useEffect(() => {
-    if (!tripId || generationStartedRef.current) return;
-    generationStartedRef.current = true;
+    if (!isComplete) return;
+    const targetUrl = tripId
+      ? `/trip-planning?id=${encodeURIComponent(tripId)}`
+      : "/trip-planning";
+    const redirectTimer = window.setTimeout(() => {
+      router.replace(targetUrl);
+    }, 350);
+    return () => window.clearTimeout(redirectTimer);
+  }, [isComplete, tripId, router]);
 
-    let isMounted = true;
+  // Load trip metadata & trigger generation once auth state is ready
+  useEffect(() => {
+    if (authLoading) return;
+    if (!tripId) {
+      setProgress(100);
+      setIsComplete(true);
+      return;
+    }
+
+    const runKey = `${tripId}:${retryCount}`;
+    if (activeRunKeyRef.current === runKey) return;
+    activeRunKeyRef.current = runKey;
 
     async function runGeneration() {
       try {
         let token: string | undefined = undefined;
         try {
-          if (auth.currentUser) {
-            token = await auth.currentUser.getIdToken();
+          const user = firebaseUser ?? auth.currentUser;
+          if (user) {
+            token = await user.getIdToken();
           }
         } catch {
           // guest or unauthenticated
@@ -98,32 +131,25 @@ function TripLoadingContent() {
         // Fetch official trip from API
         try {
           const tripData = await getTrip(tripId!, token);
-          if (isMounted && tripData) {
+          if (isMountedRef.current && tripData) {
             setTrip(tripData);
           }
         } catch {
           // Proceed with draft or stored metadata
         }
 
-        if (!isMounted) return;
-
         // Generate recommendations on-demand
         await generateTripPlan(tripId!, undefined, token);
 
-        if (!isMounted) return;
+        if (!isMountedRef.current) return;
 
-        // Complete progress to 100%
+        // Complete progress to 100% and trigger redirect
         setProgress(100);
         setStatusMessage("Itinerary ready! Opening your planner...");
         setIsComplete(true);
-
-        setTimeout(() => {
-          if (isMounted) {
-            router.push(`/trip-planning?id=${encodeURIComponent(tripId!)}`);
-          }
-        }, 600);
+        router.replace(`/trip-planning?id=${encodeURIComponent(tripId!)}`);
       } catch (err: unknown) {
-        if (!isMounted) return;
+        if (!isMountedRef.current) return;
         console.error("Trip plan generation error:", err);
 
         const errMsg =
@@ -137,18 +163,15 @@ function TripLoadingContent() {
       }
     }
 
-    runGeneration();
-
-    return () => {
-      isMounted = false;
-    };
-  }, [tripId, router]);
+    void runGeneration();
+  }, [tripId, authLoading, firebaseUser, retryCount, router]);
 
   function handleRetry() {
     setError(null);
     setProgress(15);
     setStatusMessage("Retrying recommendation generation...");
-    generationStartedRef.current = false;
+    activeRunKeyRef.current = null;
+    setRetryCount((prev) => prev + 1);
   }
 
   const tripDisplayName = trip?.name || "Your New Trip";

@@ -28,6 +28,11 @@ export {
 } from "@/components/itinerary/TimeRangeEditor";
 
 export {
+  default as InsertStopPicker,
+  type InsertStopPickerProps,
+} from "@/components/itinerary/InsertStopPicker";
+
+export {
   DayWeatherTile,
   ActivityWeatherTile,
   TransitWeatherTile,
@@ -46,6 +51,14 @@ export {
   insertVisit,
   removeVisit,
   replaceVisit,
+  visitFromSuggestion,
+  visitsOn,
+  planDays,
+  suggestionsForSlot,
+  toMinutes,
+  toClock,
+  withTimes,
+  toPlanEdit,
   validateVisitSchedule,
   validateModifiedLocations,
   validateActivityDateInTrip,
@@ -58,3 +71,10 @@ export {
   type ScheduleValidationResult,
   type ActivityDateValidationResult,
 } from "@/lib/itineraryEdits";
+
+export {
+  readSharedTripWorkspace,
+  saveSharedTripWorkspace,
+  type SharedTripWorkspaceData,
+} from "@/lib/tripPlanCache";
+

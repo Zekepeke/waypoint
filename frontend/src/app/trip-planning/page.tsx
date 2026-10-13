@@ -19,12 +19,17 @@ import {
   type MustVisitPlace,
   type MustVisitTripContext,
   type BudgetSummary,
+  type PlanDay,
   type PlanDayEdit,
   type TripRouteResult,
   type TripResponse,
   type TripType,
 } from "@/lib/api";
 import { auth } from "@/lib/firebase";
+import {
+  readSharedTripWorkspace,
+  saveSharedTripWorkspace,
+} from "@/lib/tripPlanCache";
 import {
   adaptPlanToTripLocations,
   buildRecommenderStops,
@@ -210,22 +215,46 @@ function TripPlanningContent({
     incomingOnTempUnitChange?.(unit);
   };
 
-  // Real itinerary locations and suggested stops; default empty until loaded from backend API
+  const initialCachedWorkspace = React.useMemo(
+    () => readSharedTripWorkspace(tripId),
+    [tripId]
+  );
+
+  // Real itinerary locations and suggested stops; hydrated from shared workspace cache when available
   const [locations, setLocations] = useState<TripLocation[]>(
-    incomingLocations ?? []
+    () => incomingLocations ?? initialCachedWorkspace?.locations ?? []
   );
   const [additionalStops, setAdditionalStops] = useState<SwapSuggestion[]>(
-    incomingAdditionalSuggestions ?? []
+    () => incomingAdditionalSuggestions ?? initialCachedWorkspace?.additionalStops ?? []
   );
   const [currentTripTitle, setCurrentTripTitle] = useState<string>(
-    tripTitle ?? "Trip Itinerary"
+    () =>
+      tripTitle ??
+      initialCachedWorkspace?.tripTitle ??
+      initialCachedWorkspace?.trip?.name ??
+      "Trip Itinerary"
   );
-  const [tripType, setTripType] = useState<string>(incomingTripType ?? "road_trip");
+  const [tripType, setTripType] = useState<string>(
+    () =>
+      incomingTripType ??
+      initialCachedWorkspace?.tripType ??
+      initialCachedWorkspace?.trip?.tripType ??
+      "road_trip"
+  );
   const [currentSaveStatus, setCurrentSaveStatus] = useState<string>(
     saveStatus ?? "Saved to cloud"
   );
-  // Do not complete mapping API calls until data is returned from backend API
-  const [pageLoading, setPageLoading] = useState<boolean>(Boolean(tripId));
+  // Skip loading state if the trip plan is already in the shared workspace cache
+  const [pageLoading, setPageLoading] = useState<boolean>(() =>
+    Boolean(
+      tripId &&
+        !(
+          initialCachedWorkspace &&
+          (initialCachedWorkspace.locations.length > 0 ||
+            initialCachedWorkspace.days.length > 0)
+        )
+    )
+  );
   const [pageError, setPageError] = useState<string | null>(null);
 
   const [isAddStopsOpen, setIsAddStopsOpen] = useState(true);
@@ -237,7 +266,12 @@ function TripPlanningContent({
   const [swappingId, setSwappingId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   // The plan's days, kept even when every visit is removed from one, so it can be filled again.
-  const [planDaysState, setPlanDays] = useState<PlanDaySummary[]>([]);
+  const [planDaysState, setPlanDays] = useState<PlanDaySummary[]>(
+    () => initialCachedWorkspace?.days ?? []
+  );
+  const [rawPlanDays, setRawPlanDays] = useState<PlanDay[]>(
+    () => initialCachedWorkspace?.rawPlanDays ?? []
+  );
   // Editing the itinerary: where a place is being added, whose times are being changed, and what's being dragged.
   const [insertAt, setInsertAt] = useState<{ dayNumber: number; index: number } | null>(null);
   const [editingTimeId, setEditingTimeId] = useState<string | null>(null);
@@ -332,10 +366,15 @@ function TripPlanningContent({
     };
   }, [isDragging]);
 
-  const [routeData, setRouteData] = useState<TripRouteResult | null>(null);
+  const [routeData, setRouteData] = useState<TripRouteResult | null>(
+    () => initialCachedWorkspace?.routeData ?? null
+  );
   // What the generated plan costs against the trip's budget; the tracker adds up edits on top of it.
-  const [planBudget, setPlanBudget] = useState<BudgetSummary | null>(null);
+  const [planBudget, setPlanBudget] = useState<BudgetSummary | null>(
+    () => initialCachedWorkspace?.planBudget ?? null
+  );
   const [loadedTrip, setLoadedTrip] = useState<TripResponse | null>(() => {
+    if (initialCachedWorkspace?.trip) return initialCachedWorkspace.trip;
     if (typeof window === "undefined" || !tripId) return null;
     try {
       const stored = JSON.parse(localStorage.getItem("waypoint_trips") || "[]");
@@ -429,6 +468,7 @@ function TripPlanningContent({
       const plan = await getTripPlan(tripId, token);
       const adapted = adaptPlanToTripLocations(plan, updated);
       setPlanBudget(plan.budget ?? null);
+      setRawPlanDays(plan.days ?? []);
       setLocations(adapted.locations);
       onLocationsChange?.(adapted.locations);
       setAdditionalStops(adapted.additionalStops);
@@ -466,6 +506,7 @@ function TripPlanningContent({
       const plan = await getTripPlan(tripId, token);
       const adapted = adaptPlanToTripLocations(plan, updated);
       setPlanBudget(plan.budget ?? null);
+      setRawPlanDays(plan.days ?? []);
       setLocations(adapted.locations);
       onLocationsChange?.(adapted.locations);
       setAdditionalStops(adapted.additionalStops);
@@ -525,6 +566,7 @@ function TripPlanningContent({
       const plan = await getTripPlan(tripId, token);
       const adapted = adaptPlanToTripLocations(plan, updated);
       setPlanBudget(plan.budget ?? null);
+      setRawPlanDays(plan.days ?? []);
       if (adapted.locations.length > 0) {
         setLocations(adapted.locations);
         onLocationsChange?.(adapted.locations);
@@ -550,9 +592,32 @@ function TripPlanningContent({
     }
   }
 
-  // Load real trip and recommendation plan dynamically if ?id=tripId is in URL
+  // Load real trip and recommendation plan dynamically if ?id=tripId is in URL and not already in shared cache
   useEffect(() => {
     if (!tripId) return;
+
+    const cached = readSharedTripWorkspace(tripId);
+    if (cached && (cached.locations.length > 0 || cached.days.length > 0)) {
+      if (cached.trip) {
+        setLoadedTrip(cached.trip);
+        if (cached.trip.name) setCurrentTripTitle(cached.trip.name);
+        if (cached.trip.tripType) setTripType(cached.trip.tripType);
+      } else if (cached.tripTitle) {
+        setCurrentTripTitle(cached.tripTitle);
+      }
+      if (cached.startDate && cached.endDate) {
+        setCustomTripDates({ startDate: cached.startDate, endDate: cached.endDate });
+      }
+      setLocations(cached.locations);
+      onLocationsChange?.(cached.locations);
+      setPlanDays(cached.days);
+      setAdditionalStops(cached.additionalStops);
+      setRawPlanDays(cached.rawPlanDays);
+      if (cached.planBudget !== undefined) setPlanBudget(cached.planBudget);
+      if (cached.routeData !== undefined) setRouteData(cached.routeData);
+      setPageLoading(false);
+      return;
+    }
 
     let isMounted = true;
     async function loadTripAndPlan() {
@@ -605,6 +670,7 @@ function TripPlanningContent({
 
         const adapted = adaptPlanToTripLocations(plan, trip);
         setPlanBudget(plan.budget ?? null);
+        setRawPlanDays(plan.days ?? []);
         setPlanDays(adapted.days);
         if (adapted.locations.length > 0) {
           setLocations(adapted.locations);
@@ -615,16 +681,32 @@ function TripPlanningContent({
         }
 
         // Only fetch driving route from the backend router for road trips with multiple stops
+        let fetchedRoute: TripRouteResult | null = null;
         if (trip?.tripType !== "destination" && adapted.locations.length >= 2) {
           try {
             const route = await getTripRoute(tripId!, token);
             if (isMounted && route) {
+              fetchedRoute = route;
               setRouteData(route);
             }
           } catch (routeErr) {
             console.warn("Could not fetch route from backend for trip:", routeErr);
           }
         }
+
+        saveSharedTripWorkspace(tripId, {
+          trip,
+          tripTitle: trip?.name || currentTripTitle,
+          tripType: trip?.tripType || tripType,
+          startDate: trip?.startDate || customTripDates?.startDate,
+          endDate: trip?.endDate || customTripDates?.endDate,
+          locations: adapted.locations,
+          days: adapted.days,
+          additionalStops: adapted.additionalStops,
+          rawPlanDays: plan.days ?? [],
+          planBudget: plan.budget ?? null,
+          routeData: fetchedRoute,
+        });
 
         setCurrentSaveStatus("Saved to cloud");
       } catch (err: unknown) {
@@ -702,10 +784,22 @@ function TripPlanningContent({
   const handleViewCalendar =
     onViewCalendar ??
     (() => {
-      // The calendar reads the saved plan: store the latest edit first so it shows there.
-      void flushPlanSave().finally(() => {
-        router.push(tripId ? `/calendar?id=${encodeURIComponent(tripId)}` : "/calendar");
+      // Save current state to shared workspace immediately so /calendar opens instantaneously without API reloads
+      saveSharedTripWorkspace(tripId, {
+        trip: loadedTrip,
+        tripTitle: currentTripTitle,
+        tripType,
+        startDate: tripStartDate,
+        endDate: tripEndDate,
+        locations,
+        days: planDaysState,
+        additionalStops,
+        rawPlanDays,
+        planBudget,
+        routeData,
       });
+      void flushPlanSave();
+      router.push(tripId ? `/calendar?id=${encodeURIComponent(tripId)}` : "/calendar");
     });
 
   // Owners and editors can rearrange the plan (and a preview without a saved trip is the viewer's own).
@@ -735,6 +829,39 @@ function TripPlanningContent({
   );
   const tripStartDate = customTripDates?.startDate || loadedTrip?.startDate || defaultPreviewStart;
   const tripEndDate = customTripDates?.endDate || loadedTrip?.endDate || defaultPreviewEnd;
+
+  // Keep shared workspace cache synchronized with any state changes on the trip-planning page
+  useEffect(() => {
+    if (pageLoading) return;
+    if (locations.length === 0 && planDaysState.length === 0 && !loadedTrip) return;
+    saveSharedTripWorkspace(tripId, {
+      trip: loadedTrip,
+      tripTitle: currentTripTitle,
+      tripType,
+      startDate: tripStartDate,
+      endDate: tripEndDate,
+      locations,
+      days: planDaysState,
+      additionalStops,
+      rawPlanDays,
+      planBudget,
+      routeData,
+    });
+  }, [
+    tripId,
+    pageLoading,
+    loadedTrip,
+    currentTripTitle,
+    tripType,
+    tripStartDate,
+    tripEndDate,
+    locations,
+    planDaysState,
+    additionalStops,
+    rawPlanDays,
+    planBudget,
+    routeData,
+  ]);
 
   // Extract calendar dates for the navigation bar
   const dayNavItems: DayNavItem[] = React.useMemo(() => {
@@ -828,6 +955,7 @@ function TripPlanningContent({
       try {
         const token = (await firebaseUser?.getIdToken()) ?? undefined;
         const saved = await savePlanDays(tripId, days, token);
+        setRawPlanDays(saved);
         const mealCosts = new Map(
           saved.flatMap((day) => day.activities)
             .filter((a) => a.isMeal && a.placeId && a.estimatedCostUsd != null)
