@@ -16,6 +16,7 @@ export interface LocationPickerProps {
   required?: boolean;
   value: VerifiedPlace | null;
   onChange: (place: VerifiedPlace | null) => void;
+  onQueryChange?: (query: string) => void;
   placeholder?: string;
   error?: string;
   disabled?: boolean;
@@ -28,6 +29,7 @@ export function LocationPicker({
   required = false,
   value,
   onChange,
+  onQueryChange,
   placeholder = "Search for a city or destination...",
   error,
   disabled = false,
@@ -95,6 +97,7 @@ export function LocationPicker({
       types: item.types,
     });
     setQuery("");
+    onQueryChange?.("");
     setSuggestions([]);
     setIsOpen(false);
     setHasSearched(false);
@@ -104,6 +107,7 @@ export function LocationPicker({
   function handleClear() {
     onChange(null);
     setQuery("");
+    onQueryChange?.("");
     setSuggestions([]);
     setIsOpen(false);
     setHasSearched(false);
@@ -227,8 +231,9 @@ export function LocationPicker({
               onChange={(e) => {
                 const val = e.target.value;
                 setQuery(val);
+                onQueryChange?.(val);
                 // User is actively editing text; close old results until they press Enter
-                if (isOpen) {
+                if (isOpen || hasSearched) {
                   setIsOpen(false);
                   setSuggestions([]);
                   setHasSearched(false);
@@ -237,7 +242,7 @@ export function LocationPicker({
               onKeyDown={handleKeyDown}
               placeholder={placeholder}
               className={`w-full rounded-lg border bg-white pl-10 pr-24 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none transition-all ${
-                error
+                error || (!value && hasSearched && !isLoading && suggestions.length === 0 && query.trim().length >= 2)
                   ? "border-red-500 ring-2 ring-red-500/20"
                   : "border-stone-300 focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20"
               }`}
@@ -261,6 +266,7 @@ export function LocationPicker({
                   type="button"
                   onClick={() => {
                     setQuery("");
+                    onQueryChange?.("");
                     setIsOpen(false);
                     setSuggestions([]);
                     setHasSearched(false);
@@ -355,6 +361,13 @@ export function LocationPicker({
         <p className="text-xs text-red-600 mt-1.5 flex items-center gap-1 font-medium">
           <span>⚠️</span>
           <span>{error}</span>
+        </p>
+      ) : !value && hasSearched && !isLoading && suggestions.length === 0 && query.trim().length >= 2 ? (
+        <p className="text-xs text-red-600 mt-1.5 flex items-center gap-1 font-medium">
+          <span>⚠️</span>
+          <span>
+            Invalid location &ldquo;{query.trim()}&rdquo;. Please enter a valid city or destination and select from the search results.
+          </span>
         </p>
       ) : helperText && !value ? (
         <p className="text-xs text-stone-400 mt-1">{helperText}</p>

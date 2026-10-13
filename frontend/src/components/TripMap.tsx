@@ -310,12 +310,92 @@ const ROUTE_PAINT_DOTTED: LineLayerSpecification["paint"] = {
   "line-width": 5,
   "line-dasharray": [0.1, 2.5],
 };
+const ROUTE_PAINT_GRAY: LineLayerSpecification["paint"] = {
+  "line-color": "#94a3b8", // Grayed-out route for other days
+  "line-opacity": 0.6,
+  "line-width": 4,
+  "line-dasharray": [1, 0],
+};
+const ROUTE_PAINT_GRAY_DOTTED: LineLayerSpecification["paint"] = {
+  "line-color": "#94a3b8",
+  "line-opacity": 0.65,
+  "line-width": 4,
+  "line-dasharray": [0.1, 2.5],
+};
+const ROUTE_PAINT_DAY_HIGHLIGHT: LineLayerSpecification["paint"] = {
+  "line-color": "#d97706", // Highlighted route for the selected day
+  "line-opacity": 0.95,
+  "line-width": 5.5,
+  "line-dasharray": [1, 0],
+};
+const ROUTE_PAINT_DAY_DOTTED: LineLayerSpecification["paint"] = {
+  "line-color": "#d97706",
+  "line-opacity": 1,
+  "line-width": 5.5,
+  "line-dasharray": [0.1, 2.5],
+};
 const FLIGHT_PAINT: LineLayerSpecification["paint"] = {
   "line-color": "#0284c7", // Sky Blue
   "line-opacity": 1,
   "line-width": 4,
   "line-dasharray": [0.1, 2.5],
 };
+
+/** Extract the contiguous sub-polyline from `fullPoints` spanning `dayStops[0]` through `dayStops[last]`. */
+function sliceRoutePolylineForStops(
+  fullPoints: LatLng[],
+  dayStops: { coords: LatLng }[]
+): LatLng[] {
+  if (dayStops.length < 2) return [];
+  if (fullPoints.length < 2) return dayStops.map((s) => s.coords);
+
+  const distSq = (a: LatLng, b: LatLng) => {
+    const dLat = a.lat - b.lat;
+    const dLng = a.lng - b.lng;
+    return dLat * dLat + dLng * dLng;
+  };
+
+  const firstCoord = dayStops[0].coords;
+  const lastCoord = dayStops[dayStops.length - 1].coords;
+
+  let startIdx = 0;
+  let bestStartDist = Infinity;
+  for (let i = 0; i < fullPoints.length; i++) {
+    const d = distSq(fullPoints[i], firstCoord);
+    if (d < bestStartDist) {
+      bestStartDist = d;
+      startIdx = i;
+    }
+  }
+
+  let endIdx = startIdx;
+  let bestEndDist = Infinity;
+  for (let i = startIdx; i < fullPoints.length; i++) {
+    const d = distSq(fullPoints[i], lastCoord);
+    if (d <= bestEndDist) {
+      bestEndDist = d;
+      endIdx = i;
+    }
+  }
+
+  if (endIdx <= startIdx) {
+    // Fallback global search if stop order in polyline is reversed
+    for (let i = 0; i < fullPoints.length; i++) {
+      const d = distSq(fullPoints[i], lastCoord);
+      if (d < bestEndDist) {
+        bestEndDist = d;
+        endIdx = i;
+      }
+    }
+  }
+
+  const lo = Math.min(startIdx, endIdx);
+  const hi = Math.max(startIdx, endIdx);
+  if (hi - lo >= 1) {
+    return fullPoints.slice(lo, hi + 1);
+  }
+  return dayStops.map((s) => s.coords);
+}
 
 const DEFAULT_CENTER = { lat: 39.8283, lng: -98.5795 }; // Geographic center of USA
 // Road-trip pins combine into clusters only when zoomed far out (< 7.5); destination city clusters only below zoom 10.
@@ -344,6 +424,7 @@ export default function TripMap({
   const mapRef = useRef<mapboxgl.Map | null>(null);
   const markersRef = useRef<mapboxgl.Marker[]>([]);
   const currentRoutePointsRef = useRef<LatLng[] | null>(null);
+  const currentDayRoutePointsRef = useRef<LatLng[] | null>(null);
   const flightMarkersRef = useRef<mapboxgl.Marker[]>([]);
   const flightEndpointsRef = useRef<{ start: LatLng; dest: LatLng } | null>(null);
   const [flightActive, setFlightActive] = useState<boolean>(false);
@@ -439,9 +520,11 @@ export default function TripMap({
         if (coords) extend(coords);
       });
 
-      // 2. Include driving route polyline points when viewing full trip (ensures highway arcs/curves are not clipped)
-      const pointsToInclude = options.extraRoutePoints ?? currentRoutePointsRef.current;
-      if (pointsToInclude && pointsToInclude.length > 0 && !isDayFiltered) {
+      // 2. Include driving route polyline points (full trip route when viewing all days, or day route when viewing a specific day)
+      const pointsToInclude = isDayFiltered
+        ? (options.extraRoutePoints ?? currentDayRoutePointsRef.current)
+        : (options.extraRoutePoints ?? currentRoutePointsRef.current);
+      if (pointsToInclude && pointsToInclude.length > 0) {
         const step = Math.max(1, Math.floor(pointsToInclude.length / 40));
         for (let i = 0; i < pointsToInclude.length; i += step) {
           extend(pointsToInclude[i]);
@@ -758,7 +841,8 @@ export default function TripMap({
     }
   }, [mapInstance, selectedLocation, fitMapToRouteAndPins]);
 
-  // 4. Driving route: from props, the session cache, or the backend (Mapbox Directions), drawn as a line layer
+  // 4. Driving route: from props, the session cache, or the backend (Mapbox Directions), drawn as a line layer.
+  // When a specific day is selected, the full trip route is grayed out and the selected day's route is highlighted on top.
   useEffect(() => {
     const map = mapInstance;
     if (!map) return;
@@ -771,10 +855,12 @@ export default function TripMap({
           item.coords !== null
       );
 
-    // If destination trip or fewer than 2 stops, remove polyline and skip driving route
+    // If destination trip or fewer than 2 stops, remove polylines and skip driving route
     if (tripType === "destination" || validStops.length < 2) {
       if (map.getSource("route")) setLine(map, "route", null, ROUTE_PAINT_SOLID);
+      if (map.getSource("route-day")) setLine(map, "route-day", null, ROUTE_PAINT_DAY_HIGHLIGHT);
       currentRoutePointsRef.current = null;
+      currentDayRoutePointsRef.current = null;
       queueMicrotask(() => {
         setIsFromCache(false);
         setRouteInfo(null);
@@ -782,74 +868,187 @@ export default function TripMap({
       return;
     }
 
-    const cacheKey = generateRouteCacheKey(locations);
+    const isDayFiltered = selectedDay != null;
+    const fullCacheKey = generateRouteCacheKey(locations);
+    let isCancelled = false;
 
-    // Helper: Render route line on map and auto-fit viewport
-    const renderPolyline = (points: LatLng[], isDirectFallback = false) => {
+    // Determine stops belonging to the selected day (pairing a single-stop day with its adjacent stop so its leg is shown)
+    const rawDayStops = isDayFiltered
+      ? validStops.filter((s) => (s.loc.dayNumber ?? 1) === selectedDay)
+      : [];
+    let dayRouteStops = rawDayStops;
+    if (isDayFiltered && rawDayStops.length === 1 && validStops.length >= 2) {
+      const idx = validStops.findIndex((s) => s.loc.id === rawDayStops[0].loc.id);
+      if (idx > 0) {
+        dayRouteStops = [validStops[idx - 1], rawDayStops[0]];
+      } else if (idx === 0 && validStops.length > 1) {
+        dayRouteStops = [rawDayStops[0], validStops[1]];
+      }
+    }
+
+    // Helper: Render full route line (amber when viewing all days, grayed-out when viewing a specific day)
+    const renderFullPolyline = (points: LatLng[], isDirectFallback = false) => {
       currentRoutePointsRef.current = points;
-      // Dotted line for the straight-line fallback between stops; solid for a real driving route
-      setLine(map, "route", points, isDirectFallback ? ROUTE_PAINT_DOTTED : ROUTE_PAINT_SOLID);
+      const paint = isDayFiltered
+        ? isDirectFallback
+          ? ROUTE_PAINT_GRAY_DOTTED
+          : ROUTE_PAINT_GRAY
+        : isDirectFallback
+          ? ROUTE_PAINT_DOTTED
+          : ROUTE_PAINT_SOLID;
+      setLine(map, "route", points, paint);
 
-      // Frame pins and the route line, unless the traveler has already moved the map
+      if (!isDayFiltered) {
+        if (map.getSource("route-day")) setLine(map, "route-day", null, ROUTE_PAINT_DAY_HIGHLIGHT);
+        currentDayRoutePointsRef.current = null;
+        fitMapToRouteAndPins({ extraRoutePoints: points, onlyIfUntouched: true });
+      }
+    };
+
+    // Helper: Render the highlighted route for the selected day on top of the grayed-out full route
+    const renderDayPolyline = (points: LatLng[], isDirectFallback = false) => {
+      currentDayRoutePointsRef.current = points;
+      setLine(
+        map,
+        "route-day",
+        points,
+        isDirectFallback ? ROUTE_PAINT_DAY_DOTTED : ROUTE_PAINT_DAY_HIGHLIGHT
+      );
       fitMapToRouteAndPins({ extraRoutePoints: points, onlyIfUntouched: true });
     };
 
-    // Step A: Explicit route points provided via props (e.g. from backend two-tier response)
-    if (routePoints && routePoints.length > 0 && selectedDay == null) {
-      renderPolyline(routePoints, false);
-      queueMicrotask(() => {
-        setIsFromCache(true);
-        setRouteInfo({
-          distance: routeDistance || undefined,
-          duration: routeDuration || undefined,
+    // 1. Resolve & draw the full trip route first (so other days are always visible in gray when a day is selected)
+    const applyDayHighlight = (fullPoints: LatLng[]) => {
+      if (!isDayFiltered) return;
+      if (dayRouteStops.length < 2) {
+        if (map.getSource("route-day")) setLine(map, "route-day", null, ROUTE_PAINT_DAY_HIGHLIGHT);
+        currentDayRoutePointsRef.current = null;
+        return;
+      }
+
+      // Immediately draw the sliced segment from the full polyline so the day route highlights without delay
+      const initialDaySlice = sliceRoutePolylineForStops(fullPoints, dayRouteStops);
+      if (initialDaySlice.length >= 2) {
+        renderDayPolyline(initialDaySlice, false);
+      }
+
+      const dayCacheKey = `day-${selectedDay}::${generateRouteCacheKey(dayRouteStops.map((s) => s.loc))}`;
+      const cachedDayRoute = getCachedRoute(dayCacheKey);
+      if (cachedDayRoute && cachedDayRoute.points.length > 0) {
+        renderDayPolyline(cachedDayRoute.points, false);
+        queueMicrotask(() => {
+          setIsFromCache(true);
+          setRouteInfo({
+            distance: cachedDayRoute.totalDistance,
+            duration: cachedDayRoute.totalDuration,
+          });
         });
-      });
-      return;
+        return;
+      }
+
+      computeDrivingRoute(
+        dayRouteStops.map((s) => ({ latitude: s.coords.lat, longitude: s.coords.lng }))
+      )
+        .then((dayData) => {
+          if (isCancelled) return;
+          if (dayData && dayData.points && dayData.points.length > 0) {
+            setCachedRouteData(dayCacheKey, {
+              points: dayData.points,
+              overviewPolyline: dayData.overviewPolyline,
+              totalDistance: dayData.distanceText,
+              totalDuration: dayData.durationText,
+            });
+            renderDayPolyline(dayData.points, false);
+            setRouteInfo({
+              distance: dayData.distanceText,
+              duration: dayData.durationText,
+            });
+          } else if (initialDaySlice.length < 2) {
+            renderDayPolyline(dayRouteStops.map((s) => s.coords), true);
+          }
+        })
+        .catch(() => {
+          if (isCancelled) return;
+          if (initialDaySlice.length < 2) {
+            renderDayPolyline(dayRouteStops.map((s) => s.coords), true);
+          }
+        });
+    };
+
+    // Step A: Explicit route points provided via props (e.g. from backend two-tier response)
+    if (routePoints && routePoints.length > 0) {
+      renderFullPolyline(routePoints, false);
+      if (!isDayFiltered) {
+        queueMicrotask(() => {
+          setIsFromCache(true);
+          setRouteInfo({
+            distance: routeDistance || undefined,
+            duration: routeDuration || undefined,
+          });
+        });
+      } else {
+        applyDayHighlight(routePoints);
+      }
+      return () => {
+        isCancelled = true;
+      };
     }
 
     // Step B: Check Cache First! (Zero network requests)
-    const cachedRoute = getCachedRoute(cacheKey);
+    const cachedRoute = getCachedRoute(fullCacheKey);
     if (cachedRoute && cachedRoute.points.length > 0) {
-      renderPolyline(cachedRoute.points, false);
-      queueMicrotask(() => {
-        setIsFromCache(true);
-        setRouteInfo({
-          distance: cachedRoute.totalDistance,
-          duration: cachedRoute.totalDuration,
+      renderFullPolyline(cachedRoute.points, false);
+      if (!isDayFiltered) {
+        queueMicrotask(() => {
+          setIsFromCache(true);
+          setRouteInfo({
+            distance: cachedRoute.totalDistance,
+            duration: cachedRoute.totalDuration,
+          });
         });
-      });
-      return;
+      } else {
+        applyDayHighlight(cachedRoute.points);
+      }
+      return () => {
+        isCancelled = true;
+      };
     }
 
     // Step C: Cache miss -> Request driving route from the backend (routing keys stay server-side)
     queueMicrotask(() => setIsFromCache(false));
 
-    let isCancelled = false;
-
     computeDrivingRoute(validStops.map((s) => ({ latitude: s.coords.lat, longitude: s.coords.lng })))
       .then((data) => {
         if (isCancelled) return;
         if (data && data.points && data.points.length > 0) {
-          setCachedRouteData(cacheKey, {
+          setCachedRouteData(fullCacheKey, {
             points: data.points,
             overviewPolyline: data.overviewPolyline,
             totalDistance: data.distanceText,
             totalDuration: data.durationText,
           });
-          renderPolyline(data.points, false);
-          setRouteInfo({
-            distance: data.distanceText,
-            duration: data.durationText,
-          });
+          renderFullPolyline(data.points, false);
+          if (!isDayFiltered) {
+            setRouteInfo({
+              distance: data.distanceText,
+              duration: data.durationText,
+            });
+          } else {
+            applyDayHighlight(data.points);
+          }
         } else {
           // Direct fallback connecting stops if backend returned no points (dotted line)
-          renderPolyline(validStops.map((s) => s.coords), true);
+          const fallbackPts = validStops.map((s) => s.coords);
+          renderFullPolyline(fallbackPts, true);
+          if (isDayFiltered) applyDayHighlight(fallbackPts);
         }
       })
       .catch(() => {
         if (isCancelled) return;
         // Direct fallback connecting stops (dotted line)
-        renderPolyline(validStops.map((s) => s.coords), true);
+        const fallbackPts = validStops.map((s) => s.coords);
+        renderFullPolyline(fallbackPts, true);
+        if (isDayFiltered) applyDayHighlight(fallbackPts);
       });
 
     return () => {

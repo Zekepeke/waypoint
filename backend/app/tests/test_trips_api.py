@@ -926,3 +926,84 @@ def test_create_road_trip_no_available_route_is_422():
     finally:
         app.dependency_overrides.clear()
 
+
+def test_create_destination_trip_invalid_or_unresolvable_location_is_422():
+    import httpx
+    from app.services.places import PlacesService
+
+    client = TestClient(app)
+    user = make_profile(uid="user-dest-invalid", username="traveler")
+    app.dependency_overrides[dependencies.require_profile] = lambda: user
+    mock_db = MagicMock()
+    app.dependency_overrides[get_db] = lambda: mock_db
+
+    async def mock_handler(request: httpx.Request) -> httpx.Response:
+        # Return empty features for unknown/invalid location
+        return httpx.Response(200, json={"features": []})
+
+    service = PlacesService(
+        geoapify_key="fake-geo",
+        mapbox_token="fake-mapbox",
+        client=httpx.AsyncClient(transport=httpx.MockTransport(mock_handler)),
+    )
+    app.dependency_overrides[dependencies.get_places_service] = lambda: service
+
+    try:
+        # 1. Unresolvable destination place ID / name
+        res_unknown = client.post(
+            "/trips",
+            json={
+                "name": "Invalid Destination Trip",
+                "tripType": "destination",
+                "startDate": "2026-08-01",
+                "endDate": "2026-08-05",
+                "startingCity": "New York, NY",
+                "startingCityPlaceId": "osm_R175905",
+                "primaryDestination": "NonexistentAtlantisXYZ",
+                "primaryDestinationPlaceId": "osm_R00000000",
+                "stops": [{"placeId": "osm_R00000000", "name": "NonexistentAtlantisXYZ"}],
+                "preferences": {"budget": 2000},
+            },
+        )
+        assert res_unknown.status_code == 422
+        body_unknown = res_unknown.json()
+        assert body_unknown["error"]["code"] == "ROUTE_NOT_COMPUTABLE"
+        assert "invalid or cannot be reached" in body_unknown["error"]["message"].lower()
+
+        # 2. Same starting city and destination
+        res_same = client.post(
+            "/trips",
+            json={
+                "name": "Same Start And Dest",
+                "tripType": "destination",
+                "startDate": "2026-08-01",
+                "endDate": "2026-08-05",
+                "startingCity": "Barcelona, Spain",
+                "startingCityPlaceId": "osm_R347950",
+                "primaryDestination": "Barcelona, Spain",
+                "primaryDestinationPlaceId": "osm_R347950",
+                "preferences": {"budget": 2000},
+            },
+        )
+        assert res_same.status_code == 422
+        assert "same as the starting city" in res_same.text.lower()
+
+        # 3. Custom unverified place ID
+        res_custom = client.post(
+            "/trips",
+            json={
+                "name": "Unverified Custom Place",
+                "tripType": "destination",
+                "startDate": "2026-08-01",
+                "endDate": "2026-08-05",
+                "primaryDestination": "RandomFreeText",
+                "primaryDestinationPlaceId": "custom_RandomFreeText",
+                "preferences": {"budget": 2000},
+            },
+        )
+        assert res_custom.status_code == 422
+        mock_db.batch.assert_not_called()
+    finally:
+        app.dependency_overrides.clear()
+
+

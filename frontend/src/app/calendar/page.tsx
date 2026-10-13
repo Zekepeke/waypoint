@@ -7,15 +7,53 @@ import {
   getTrip,
   getTripPlan,
   generateTripPlan,
+  updateTripDates,
+  savePlanDays,
   cancelPlacePhotoLookups,
   prefetchPlacePhotos,
   setPhotoTrip,
   type TripResponse,
   type TripPlanResponse,
   type PlanDay,
-  type PlanActivity,
+  type PlanDayWeather,
+  type PlanActivityWeather,
 } from "@/lib/api";
 import PlaceImage from "@/components/PlaceImage";
+import PlaceFacts from "@/components/PlaceFacts";
+import { useAuth } from "@/context/AuthContext";
+import {
+  TripDateRangePicker,
+  getTodayDateString,
+  getTripDayCount,
+  persistTripDatesToStorage,
+  readPersistedTripDates,
+  validateTripDateRange,
+  DayWeatherTile,
+  ActivityWeatherTile,
+  TemperatureUnitToggle,
+  useTemperatureUnit,
+  TimeRangeEditor,
+  InsertStopPicker,
+  insertVisit,
+  removeVisit,
+  retimeVisit,
+  visitFromSuggestion,
+  visitsOn,
+  planDays,
+  suggestionsForSlot,
+  toMinutes,
+  toClock,
+  toPlanEdit,
+  validateModifiedLocations,
+  readSharedTripWorkspace,
+  saveSharedTripWorkspace,
+} from "@/components/calendar";
+import {
+  adaptPlanToTripLocations,
+  formatPlanDate,
+  type PlanDaySummary,
+} from "@/lib/tripAdapter";
+import type { TripLocation, SwapSuggestion } from "@/app/trip-planning/page";
 
 // Types for Calendar Timeline
 export type CalendarItemType = "activity" | "meal" | "transit";
@@ -23,6 +61,8 @@ export type CalendarItemType = "activity" | "meal" | "transit";
 export interface CalendarActivityItem {
   id: string;
   type: "activity";
+  dayNumber: number;
+  planDate?: string;
   name: string;
   category: string;
   startTime: string;
@@ -41,16 +81,26 @@ export interface CalendarActivityItem {
   travelMode?: "drive" | "walk";
   latitude?: number | null;
   longitude?: number | null;
-  weather?: {
-    temperature?: number | null;
-    condition?: string | null;
-  } | null;
+  weather?: PlanActivityWeather | null;
+  dayWeather?: PlanDayWeather | null;
+  openingHours?: string | null;
+  mustVisit?: boolean;
+  summary?: string | null;
+  about?: string | null;
+  website?: string | null;
+  phone?: string | null;
+  wikipediaUrl?: string | null;
+  estimatedCostUsd?: number | null;
+  costNote?: string | null;
 }
 
 export interface CalendarMealItem {
   id: string;
   type: "meal";
+  dayNumber: number;
+  planDate?: string;
   name: string;
+  category: string;
   mealType: "Breakfast" | "Lunch" | "Dinner" | "Meal Break";
   startTime: string;
   endTime: string;
@@ -68,6 +118,17 @@ export interface CalendarMealItem {
   travelMinutesFromPrevious?: number;
   travelMode?: "drive" | "walk";
   reasons?: string[];
+  weather?: PlanActivityWeather | null;
+  dayWeather?: PlanDayWeather | null;
+  openingHours?: string | null;
+  mustVisit?: boolean;
+  summary?: string | null;
+  about?: string | null;
+  website?: string | null;
+  phone?: string | null;
+  wikipediaUrl?: string | null;
+  estimatedCostUsd?: number | null;
+  costNote?: string | null;
 }
 
 export interface CalendarTransitItem {
@@ -91,12 +152,7 @@ export interface CalendarDayData {
   formattedDate: string;
   weekday: string;
   stopName: string;
-  weather?: {
-    summary?: string | null;
-    condition?: string | null;
-    maxTemperature?: number | null;
-    minTemperature?: number | null;
-  } | null;
+  weather?: PlanDayWeather | null;
   items: CalendarTimelineItem[];
   totalActivities: number;
   totalMeals: number;
@@ -176,58 +232,36 @@ function determineTransitMode(
   return (durationMinutes ?? 0) <= 15 ? "walk" : "drive";
 }
 
-// Helper to extract rating & review count from reasons if top-level fields are missing
-function parseRatingInfo(
-  explicitRating?: number | null,
-  explicitCount?: number | null,
-  reasons?: string[]
-): { rating: number | null; userRatingsTotal: number | null; filteredReasons: string[] } {
-  let rating = (explicitRating !== undefined && explicitRating !== null && explicitRating > 0) ? explicitRating : null;
-  let userRatingsTotal = (explicitCount !== undefined && explicitCount !== null && explicitCount > 0) ? explicitCount : null;
-  const filteredReasons: string[] = [];
+function buildCalendarDaysFromLocations(
+  locations: TripLocation[],
+  daysSummary: PlanDaySummary[],
+  rawPlanDays?: PlanDay[]
+): CalendarDayData[] {
+  const orderedDays = planDays(daysSummary, locations);
+  if (orderedDays.length === 0) return [];
 
-  const ratingRegex = /([\d.]+)★\s+from\s+([\d.]+[kK]?)\s+reviews/i;
-
-  if (reasons) {
-    for (const r of reasons) {
-      const match = r.match(ratingRegex);
-      if (match) {
-        if (rating == null) {
-          const parsedR = parseFloat(match[1]);
-          if (!isNaN(parsedR)) rating = parsedR;
-        }
-        if (userRatingsTotal == null || userRatingsTotal <= 0) {
-          const rawCount = match[2].toLowerCase();
-          if (rawCount.endsWith("k")) {
-            const countNum = parseFloat(rawCount.replace("k", ""));
-            if (!isNaN(countNum)) userRatingsTotal = Math.round(countNum * 1000);
-          } else {
-            const countNum = parseInt(rawCount, 10);
-            if (!isNaN(countNum)) userRatingsTotal = countNum;
-          }
-        }
-        // Exclude the redundant rating bullet so it's not rendered twice
-        continue;
+  // Map placeId pairs to backend travelMinutesFromPrevious when available
+  const travelMinutesMap = new Map<string, number>();
+  (rawPlanDays ?? []).forEach((rDay) => {
+    const acts = rDay.activities ?? [];
+    for (let i = 1; i < acts.length; i++) {
+      const prevKey = acts[i - 1].placeId || acts[i - 1].name;
+      const currKey = acts[i].placeId || acts[i].name;
+      if (acts[i].travelMinutesFromPrevious != null) {
+        travelMinutesMap.set(`${prevKey}:::${currKey}`, acts[i].travelMinutesFromPrevious!);
       }
-      filteredReasons.push(r);
     }
-  }
+  });
 
-  return { rating, userRatingsTotal, filteredReasons };
-}
-
-// Helper to convert real PlanDay array into structured CalendarDayData
-function buildCalendarDaysFromPlan(days: PlanDay[]): CalendarDayData[] {
-  if (!days || days.length === 0) return [];
-
-  return days.map((day, dayIdx) => {
-    const dayNumber = (day.dayIndex ?? dayIdx) + 1;
-    let formattedDate = `Day ${dayNumber}`;
+  return orderedDays.map((day, dayIdx) => {
+    const dayNumber = day.dayNumber;
+    const dateStr = day.planDate || "";
+    let formattedDate = day.dayDate || `Day ${dayNumber}`;
     let weekday = `Day ${dayNumber}`;
 
-    if (day.date) {
+    if (dateStr) {
       try {
-        const parts = day.date.split("-");
+        const parts = dateStr.split("-");
         if (parts.length === 3) {
           const d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
           if (!isNaN(d.getTime())) {
@@ -240,156 +274,161 @@ function buildCalendarDaysFromPlan(days: PlanDay[]): CalendarDayData[] {
       }
     }
 
+    const stopName =
+      day.dayTitle.replace(/^Day\s+\d+\s*[·•-]\s*/i, "").trim() ||
+      rawPlanDays?.[dayIdx]?.stopName ||
+      `Day ${dayNumber}`;
+
+    const dayVisits = visitsOn(locations, dayNumber);
     const items: CalendarTimelineItem[] = [];
-    let prevActivity: PlanActivity | null = null;
+    let prevLoc: TripLocation | null = null;
     let totalActivities = 0;
     let totalMeals = 0;
     let totalTransitMinutes = 0;
 
-    const rawActivities = day.activities || [];
-
-    rawActivities.forEach((act, actIdx) => {
-      const isMeal = Boolean(act.isMeal || act.category?.toLowerCase() === "meal" || act.category?.toLowerCase() === "food");
-      const startTime = act.startTime || (actIdx === 0 ? "09:00" : "13:00");
-      const endTime = act.endTime || (actIdx === 0 ? "11:30" : "15:30");
+    dayVisits.forEach((loc, actIdx) => {
+      const isMeal = Boolean(
+        loc.isMeal ||
+          loc.category?.toLowerCase() === "meal" ||
+          loc.category?.toLowerCase() === "food"
+      );
+      const startTime = loc.startTime || (actIdx === 0 ? "09:00" : "13:00");
+      const endTime = loc.endTime || (actIdx === 0 ? "11:00" : "15:00");
       const startMin = timeToMinutes(startTime);
       const endMin = timeToMinutes(endTime);
-      const durationMinutes = Math.max(30, endMin > startMin ? endMin - startMin : 90);
+      const durationMinutes = Math.max(15, endMin > startMin ? endMin - startMin : 60);
 
-      // Extract real rating/count and deduplicate reasons
-      const { rating, userRatingsTotal, filteredReasons } = parseRatingInfo(
-        act.rating,
-        act.userRatingCount ?? act.user_rating_count,
-        act.reasons
-      );
-
-      // 1. Check for Travel Time before this activity
-      let transitMin = act.travelMinutesFromPrevious;
-      if ((transitMin === undefined || transitMin === null) && prevActivity) {
-        const prevEnd = timeToMinutes(prevActivity.endTime);
-        const currStart = timeToMinutes(startTime);
-        if (currStart > prevEnd) {
-          transitMin = Math.min(120, currStart - prevEnd);
+      let transitMin: number | undefined;
+      if (prevLoc) {
+        const pairKey = `${prevLoc.placeId || prevLoc.name}:::${loc.placeId || loc.name}`;
+        if (travelMinutesMap.has(pairKey)) {
+          transitMin = travelMinutesMap.get(pairKey);
+        } else if (
+          prevLoc.latitude != null &&
+          prevLoc.longitude != null &&
+          loc.latitude != null &&
+          loc.longitude != null
+        ) {
+          const distKm = haversineKm(prevLoc.latitude, prevLoc.longitude, loc.latitude, loc.longitude) * 1.3;
+          transitMin = distKm <= 1.5 ? Math.max(5, Math.round((distKm / 4.8) * 60)) : Math.max(8, Math.round((distKm / 35) * 60));
         } else {
-          transitMin = 15; // default reasonable transit buffer
+          const prevEnd = timeToMinutes(prevLoc.endTime);
+          transitMin = startMin > prevEnd ? Math.min(60, startMin - prevEnd) : 15;
         }
       }
 
       const transitMode = determineTransitMode(
-        prevActivity?.location,
-        act.location,
+        prevLoc ? { lat: prevLoc.latitude, lng: prevLoc.longitude } : null,
+        { lat: loc.latitude, lng: loc.longitude },
         transitMin
       );
 
-      if (prevActivity && transitMin && transitMin > 0) {
+      if (prevLoc && transitMin && transitMin > 0) {
         items.push({
-          id: `transit-${dayNumber}-${actIdx}`,
+          id: `transit-${dayNumber}-${actIdx}-${loc.id}`,
           type: "transit",
-          fromName: prevActivity.name,
-          toName: act.name,
+          fromName: prevLoc.name,
+          toName: loc.name,
           durationMinutes: transitMin,
           mode: transitMode,
         });
         totalTransitMinutes += transitMin;
       }
 
-      // 2. Add as Meal or Activity
+      const storedPhoto = {
+        placeId: loc.placeId,
+        imageCredit: loc.imageCredit,
+        imageCreditUrl: loc.imageCreditUrl,
+        photoChecked: loc.photoChecked,
+      };
+
       if (isMeal) {
         totalMeals++;
         const mealType = getMealTypeFromTime(startTime);
         items.push({
-          id: act.placeId || `meal-${dayNumber}-${actIdx}`,
+          id: loc.id,
           type: "meal",
-          name: act.name || `${mealType} Break`,
+          dayNumber,
+          planDate: dateStr,
+          name: loc.name || `${mealType} Break`,
+          category: loc.category || "restaurant",
           mealType,
           startTime,
           endTime,
           durationMinutes,
-          placeId: act.placeId,
-          formattedAddress: act.location ? `${act.name}, ${day.stopName}` : day.stopName,
-          description: filteredReasons.length > 0 ? filteredReasons.join(" • ") : `Recommended ${mealType.toLowerCase()} stop in ${day.stopName}.`,
-          imageUrl: act.imageUrl || null, // PlaceImage finds a photo of the place itself, or maps it
-          stored: { placeId: act.placeId, imageCredit: act.imageCredit, imageCreditUrl: act.imageCreditUrl, photoChecked: act.photoChecked },
-          latitude: act.location?.lat,
-          longitude: act.location?.lng,
-          rating,
-          userRatingsTotal,
+          placeId: loc.placeId,
+          formattedAddress: loc.formattedAddress || stopName,
+          description: loc.description || `Recommended ${mealType.toLowerCase()} stop in ${stopName}.`,
+          imageUrl: loc.imageUrl || null,
+          stored: storedPhoto,
+          latitude: loc.latitude,
+          longitude: loc.longitude,
+          rating: loc.rating,
+          userRatingsTotal: loc.userRatingsTotal,
           travelMinutesFromPrevious: transitMin,
           travelMode: transitMode,
-          reasons: filteredReasons,
+          reasons: loc.reasons ?? undefined,
+          weather: loc.weather ?? null,
+          dayWeather: day.dayWeather ?? null,
+          openingHours: loc.openingHours ?? null,
+          mustVisit: loc.mustVisit,
+          summary: loc.summary,
+          about: loc.about,
+          website: loc.website,
+          phone: loc.phone,
+          wikipediaUrl: loc.wikipediaUrl,
+          estimatedCostUsd: loc.estimatedCostUsd,
+          costNote: loc.costNote,
         });
       } else {
         totalActivities++;
         items.push({
-          id: act.placeId || `act-${dayNumber}-${actIdx}`,
+          id: loc.id,
           type: "activity",
-          name: act.name,
-          category: act.category || "Sightseeing",
+          dayNumber,
+          planDate: dateStr,
+          name: loc.name,
+          category: loc.category || loc.type || "Sightseeing",
           startTime,
           endTime,
           durationMinutes,
-          placeId: act.placeId,
-          formattedAddress: act.location ? `${act.name}, ${day.stopName}` : day.stopName,
-          description:
-            filteredReasons.length > 0
-              ? filteredReasons.join(" • ")
-              : `Highlights and curated sights in ${day.stopName}.`,
-          reasons: filteredReasons,
-          imageUrl: act.imageUrl || null,
-          stored: { placeId: act.placeId, imageCredit: act.imageCredit, imageCreditUrl: act.imageCreditUrl, photoChecked: act.photoChecked },
-          rating,
-          userRatingsTotal,
+          placeId: loc.placeId,
+          formattedAddress: loc.formattedAddress || stopName,
+          description: loc.description || `Highlights and curated sights in ${stopName}.`,
+          reasons: loc.reasons ?? undefined,
+          imageUrl: loc.imageUrl || null,
+          stored: storedPhoto,
+          rating: loc.rating,
+          userRatingsTotal: loc.userRatingsTotal,
           travelMinutesFromPrevious: transitMin,
           travelMode: transitMode,
-          latitude: act.location?.lat,
-          longitude: act.location?.lng,
-          weather: act.weather
-            ? {
-                temperature: act.weather.temperature,
-                condition: act.weather.condition,
-              }
-            : null,
+          latitude: loc.latitude,
+          longitude: loc.longitude,
+          weather: loc.weather ?? null,
+          dayWeather: day.dayWeather ?? null,
+          openingHours: loc.openingHours ?? null,
+          mustVisit: loc.mustVisit,
+          summary: loc.summary,
+          about: loc.about,
+          website: loc.website,
+          phone: loc.phone,
+          wikipediaUrl: loc.wikipediaUrl,
+          estimatedCostUsd: loc.estimatedCostUsd,
+          costNote: loc.costNote,
         });
       }
 
-      prevActivity = act;
+      prevLoc = loc;
     });
-
-    // If day has activities but no meal was planned, inject a realistic midday lunch break
-    if (totalMeals === 0 && totalActivities >= 2) {
-      // Insert lunch around middle
-      const midIndex = Math.max(1, Math.floor(items.length / 2));
-      const lunchItem: CalendarMealItem = {
-        id: `synth-lunch-${dayNumber}`,
-        type: "meal",
-        name: `Lunch Break in ${day.stopName}`,
-        mealType: "Lunch",
-        startTime: "12:30",
-        endTime: "13:45",
-        durationMinutes: 75,
-        formattedAddress: day.stopName,
-        description: `Local dining and cuisine break in ${day.stopName}.`,
-        imageUrl: null, // not a real place yet: no picture rather than someone else's restaurant
-      };
-      items.splice(midIndex, 0, lunchItem);
-      totalMeals++;
-    }
 
     return {
       dayNumber,
-      dayIndex: day.dayIndex ?? dayIdx,
-      dateStr: day.date || `2026-10-${10 + dayIdx}`,
+      dayIndex: dayIdx,
+      dateStr,
       formattedDate,
       weekday,
-      stopName: day.stopName || `Stop ${dayNumber}`,
-      weather: day.weather
-        ? {
-            summary: day.weather.condition ?? null,
-            condition: day.weather.condition ?? null,
-            maxTemperature: day.weather.maxTemperature,
-            minTemperature: day.weather.minTemperature,
-          }
-        : null,
+      stopName,
+      weather: day.dayWeather ?? null,
       items,
       totalActivities,
       totalMeals,
@@ -402,22 +441,380 @@ function CalendarPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const tripId = searchParams.get("id");
+  const { firebaseUser } = useAuth();
+  const [tempUnit, setTempUnit] = useTemperatureUnit();
 
-  const [trip, setTrip] = useState<TripResponse | null>(null);
-  const [loading, setLoading] = useState<boolean>(Boolean(tripId));
+  const initialCachedWorkspace = useMemo(
+    () => readSharedTripWorkspace(tripId),
+    [tripId]
+  );
+
+  const [trip, setTrip] = useState<TripResponse | null>(
+    () => initialCachedWorkspace?.trip ?? null
+  );
+  const [loading, setLoading] = useState<boolean>(() =>
+    Boolean(
+      tripId &&
+        !(
+          initialCachedWorkspace &&
+          (initialCachedWorkspace.locations.length > 0 ||
+            initialCachedWorkspace.days.length > 0)
+        )
+    )
+  );
   const [error, setError] = useState<string | null>(null);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [editWarning, setEditWarning] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [isUpdatingDates, setIsUpdatingDates] = useState(false);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [customDates, setCustomDates] = useState<{ startDate: string; endDate: string } | null>(() => {
+    const persisted = readPersistedTripDates(tripId);
+    if (persisted) return persisted;
+    if (initialCachedWorkspace?.startDate && initialCachedWorkspace?.endDate) {
+      return {
+        startDate: initialCachedWorkspace.startDate,
+        endDate: initialCachedWorkspace.endDate,
+      };
+    }
+    return null;
+  });
+
+  // Shared itinerary state (hydrated immediately from shared workspace cache when available)
+  const [locations, setLocations] = useState<TripLocation[]>(
+    () => initialCachedWorkspace?.locations ?? []
+  );
+  const [planDaysState, setPlanDaysState] = useState<PlanDaySummary[]>(
+    () => initialCachedWorkspace?.days ?? []
+  );
+  const [additionalStops, setAdditionalStops] = useState<SwapSuggestion[]>(
+    () => initialCachedWorkspace?.additionalStops ?? []
+  );
+  const [rawPlanDays, setRawPlanDays] = useState<PlanDay[]>(
+    () => initialCachedWorkspace?.rawPlanDays ?? []
+  );
+
+  // Inline editing state on calendar cards
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [insertSlotIndex, setInsertSlotIndex] = useState<number | null>(null);
+  const [draggedSuggestion, setDraggedSuggestion] = useState<SwapSuggestion | null>(null);
+  const [isDragOverTimeline, setIsDragOverTimeline] = useState(false);
 
   // View state: 'day' (detailed daily timeline), 'full' (all days multi-column overview), 'month' (classic monthly calendar grid)
   const [viewMode, setViewMode] = useState<"day" | "full" | "month">("day");
   const [selectedDayNumber, setSelectedDayNumber] = useState<number>(1);
-  const [selectedItem, setSelectedItem] = useState<
-    CalendarActivityItem | CalendarMealItem | null
-  >(null);
+  const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
 
   // Month grid view state: year and month index (0-11)
-  const [gridMonthDate, setGridMonthDate] = useState<Date>(() => new Date());
+  const [gridMonthDate, setGridMonthDate] = useState<Date>(() => {
+    const firstIso =
+      initialCachedWorkspace?.days?.[0]?.planDate ||
+      initialCachedWorkspace?.startDate ||
+      initialCachedWorkspace?.trip?.startDate;
+    if (firstIso) {
+      const parts = firstIso.split("-");
+      if (parts.length === 3) {
+        const parsed = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, 1);
+        if (!isNaN(parsed.getTime())) return parsed;
+      }
+    }
+    return new Date();
+  });
 
-  const [calendarDays, setCalendarDays] = useState<CalendarDayData[]>([]);
+  const calendarDays = useMemo(
+    () => buildCalendarDaysFromLocations(locations, planDaysState, rawPlanDays),
+    [locations, planDaysState, rawPlanDays]
+  );
+
+  const selectedItem = useMemo(() => {
+    if (!selectedItemId) return null;
+    for (const day of calendarDays) {
+      for (const item of day.items) {
+        if (item.type !== "transit" && item.id === selectedItemId) {
+          return item;
+        }
+      }
+    }
+    return null;
+  }, [calendarDays, selectedItemId]);
+
+  const selectedLocation = useMemo(() => {
+    if (!selectedItemId) return null;
+    return locations.find((l) => l.id === selectedItemId) ?? null;
+  }, [locations, selectedItemId]);
+
+  function applyPlanToCalendarState(plan: TripPlanResponse | null, tripObj: TripResponse | null) {
+    const adapted = adaptPlanToTripLocations(plan, tripObj);
+    setLocations(adapted.locations);
+    setPlanDaysState(adapted.days);
+    setAdditionalStops(adapted.additionalStops);
+    setRawPlanDays(plan?.days ?? []);
+  }
+
+  /**
+   * Validates and saves schedule edits made on the Calendar page,
+   * enforcing opening-hours checks, conflict shift warnings, and backend persistence.
+   */
+  async function commitCalendarEdit(
+    nextLocations: TripLocation[],
+    primaryIds: string[],
+    statusMessage?: string,
+    daysOverride?: PlanDaySummary[]
+  ): Promise<boolean> {
+    const editDays = planDays(daysOverride ?? planDaysState, nextLocations);
+    const startDateRef = customDates?.startDate || trip?.startDate || editDays[0]?.planDate;
+    const issues = validateModifiedLocations(
+      locations,
+      nextLocations,
+      primaryIds,
+      editDays,
+      startDateRef
+    );
+    if (issues.error) {
+      setEditError(issues.error);
+      return false;
+    }
+
+    setEditError(null);
+    if (issues.warning) {
+      setEditWarning(issues.warning);
+    } else {
+      setEditWarning(null);
+    }
+
+    setLocations(nextLocations);
+    if (statusMessage) setNotice(statusMessage);
+
+    if (!tripId || editDays.some((d) => !d.planDate)) return true;
+
+    setIsSavingEdit(true);
+    try {
+      const token = (await firebaseUser?.getIdToken()) ?? undefined;
+      const savedDays = await savePlanDays(tripId, toPlanEdit(nextLocations, editDays), token);
+      if (savedDays && savedDays.length > 0) {
+        const adapted = adaptPlanToTripLocations(
+          {
+            tripId,
+            status: "ready",
+            stops: [],
+            days: savedDays,
+            legs: [],
+            suggestions: [],
+          },
+          trip
+        );
+        setLocations(adapted.locations);
+        setPlanDaysState(adapted.days);
+        setRawPlanDays(savedDays);
+      }
+    } catch (err) {
+      setEditError(
+        err instanceof Error ? err.message : "Could not save calendar change to the server."
+      );
+    } finally {
+      setIsSavingEdit(false);
+    }
+    return true;
+  }
+
+  async function handleRetimeItem(
+    itemId: string,
+    nextStartTime: string,
+    nextEndTime: string,
+    nextDayNumber?: number
+  ) {
+    const target = locations.find((l) => l.id === itemId);
+    if (!target) return;
+    const currentDay = target.dayNumber ?? selectedDayNumber;
+    const targetDay = nextDayNumber ?? currentDay;
+    const allDays = planDays(planDaysState, locations);
+    const dayMeta = allDays.find((d) => d.dayNumber === targetDay);
+    const result = retimeVisit(
+      locations,
+      planDaysState,
+      itemId,
+      nextStartTime,
+      nextEndTime,
+      targetDay
+    );
+    const movedDays = targetDay !== currentDay;
+    const ok = await commitCalendarEdit(
+      result.locations,
+      [itemId],
+      movedDays
+        ? `Moved "${target.name}" to Day ${targetDay} (${dayMeta?.dayDate || `Day ${targetDay}`}).`
+        : `Updated schedule for "${target.name}".`
+    );
+    if (ok) {
+      setEditingItemId(null);
+      if (movedDays) {
+        setSelectedDayNumber(targetDay);
+      }
+    }
+  }
+
+  async function handleMoveItemOrder(itemId: string, direction: -1 | 1) {
+    const target = locations.find((l) => l.id === itemId);
+    if (!target) return;
+    const dayNum = target.dayNumber ?? selectedDayNumber;
+    const dayList = visitsOn(locations, dayNum);
+    const idx = dayList.findIndex((v) => v.id === itemId);
+    const swapIdx = idx + direction;
+    if (idx < 0 || swapIdx < 0 || swapIdx >= dayList.length) return;
+
+    const currentVisit = dayList[idx];
+    const neighborVisit = dayList[swapIdx];
+    const currDur = Math.max(
+      30,
+      (toMinutes(currentVisit.endTime) ?? 600) - (toMinutes(currentVisit.startTime) ?? 540)
+    );
+    const neighborStart = toMinutes(neighborVisit.startTime) ?? 540;
+    const nextStartMin =
+      direction < 0
+        ? neighborStart
+        : Math.max(neighborStart + 15, (toMinutes(neighborVisit.endTime) ?? 600) - currDur + 15);
+    const result = retimeVisit(
+      locations,
+      planDaysState,
+      itemId,
+      toClock(nextStartMin),
+      toClock(nextStartMin + currDur),
+      dayNum
+    );
+    await commitCalendarEdit(
+      result.locations,
+      [itemId],
+      `Moved "${currentVisit.name}" ${direction < 0 ? "earlier" : "later"} on Day ${dayNum}.`
+    );
+  }
+
+  async function handleDeleteItem(itemId: string) {
+    const target = locations.find((l) => l.id === itemId);
+    if (!target) return;
+    const updated = removeVisit(locations, itemId);
+    const ok = await commitCalendarEdit(updated, [], `Removed "${target.name}" from the trip plan.`);
+    if (ok) {
+      if (selectedItemId === itemId) setSelectedItemId(null);
+      if (editingItemId === itemId) setEditingItemId(null);
+    }
+  }
+
+  async function handleInsertSuggestedStop(place: SwapSuggestion, dayNumber: number, indexInDay: number) {
+    const visit = visitFromSuggestion(place);
+    const result = insertVisit(locations, planDaysState, dayNumber, indexInDay, visit);
+    const ok = await commitCalendarEdit(
+      result.locations,
+      [visit.id],
+      `Added "${place.name}" to Day ${dayNumber} and adjusted the schedule.`
+    );
+    if (ok) {
+      setInsertSlotIndex(null);
+    }
+  }
+
+  function adjustPlanDaysForRange(
+    days: PlanDaySummary[],
+    locs: TripLocation[],
+    nextStartDate: string,
+    nextEndDate: string
+  ): { nextDays: PlanDaySummary[]; nextLocs: TripLocation[] } {
+    const count = getTripDayCount(nextStartDate, nextEndDate) ?? Math.max(1, days.length);
+    const addDays = (iso: string, offset: number) => {
+      const [y, m, d] = iso.split("-").map(Number);
+      const dt = new Date(Date.UTC(y, m - 1, d + offset));
+      return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(
+        dt.getUTCDate()
+      ).padStart(2, "0")}`;
+    };
+
+    const nextDays: PlanDaySummary[] = [];
+    for (let idx = 0; idx < count; idx++) {
+      const dayNumber = idx + 1;
+      const planDate = addDays(nextStartDate, idx);
+      const dayDate = formatPlanDate(planDate) || `Day ${dayNumber}`;
+      const existing = days[idx];
+      const fallbackStop =
+        existing?.dayTitle?.replace(/^Day\s+\d+\s*·\s*/i, "") ||
+        days[days.length - 1]?.dayTitle?.replace(/^Day\s+\d+\s*·\s*/i, "") ||
+        trip?.destinationSummary ||
+        `Stop ${dayNumber}`;
+      nextDays.push({
+        dayNumber,
+        planDate,
+        dayTitle: `Day ${dayNumber} · ${fallbackStop}`,
+        dayDate,
+        dayWeather: existing?.dayWeather ?? null,
+      });
+    }
+
+    const byDay = new Map(nextDays.map((d) => [d.dayNumber, d]));
+    const nextLocs = locs
+      .filter((l) => (l.dayNumber ?? 1) <= count)
+      .map((l) => {
+        const d = byDay.get(l.dayNumber ?? 1);
+        return d
+          ? {
+              ...l,
+              planDate: d.planDate,
+              dayDate: d.dayDate,
+              dayTitle: d.dayTitle,
+            }
+          : l;
+      });
+
+    return { nextDays, nextLocs };
+  }
+
+  async function handleCalendarDatesChange(nextStartDate: string, nextEndDate: string) {
+    const check = validateTripDateRange(nextStartDate, nextEndDate);
+    if (!check.valid) {
+      setError(check.error || "Please select a valid date range.");
+      return;
+    }
+
+    setIsUpdatingDates(true);
+    setError(null);
+    persistTripDatesToStorage(tripId, nextStartDate, nextEndDate);
+    setCustomDates({ startDate: nextStartDate, endDate: nextEndDate });
+    setTrip((prev) => (prev ? { ...prev, startDate: nextStartDate, endDate: nextEndDate } : prev));
+
+    const { nextDays, nextLocs } = adjustPlanDaysForRange(
+      planDaysState,
+      locations,
+      nextStartDate,
+      nextEndDate
+    );
+    setPlanDaysState(nextDays);
+    setLocations(nextLocs);
+    if (selectedDayNumber > nextDays.length) {
+      setSelectedDayNumber(Math.max(1, nextDays.length));
+    }
+
+    const [y, m] = nextStartDate.split("-").map(Number);
+    if (y && m) {
+      setGridMonthDate(new Date(y, m - 1, 1));
+    }
+
+    if (!tripId) {
+      setIsUpdatingDates(false);
+      return;
+    }
+
+    try {
+      const token = (await firebaseUser?.getIdToken()) ?? undefined;
+      const updated = await updateTripDates(tripId, nextStartDate, nextEndDate, token);
+      setTrip(updated);
+      await generateTripPlan(tripId, undefined, token);
+      const plan = await getTripPlan(tripId, token);
+      if (plan?.days && plan.days.length > 0) {
+        applyPlanToCalendarState(plan, updated);
+      }
+    } catch {
+      // Local adjustment already applied
+    } finally {
+      setIsUpdatingDates(false);
+    }
+  }
 
   // Every day's photos are looked up as soon as the plan loads, not when its day is opened.
   useEffect(() => {
@@ -440,8 +837,30 @@ function CalendarPageContent() {
     };
   }, [tripId]);
 
-  // Load real trip and itinerary if ?id= is given
+  // Load real trip and itinerary only if ?id= is given and not already loaded in shared workspace cache
   useEffect(() => {
+    const cached = readSharedTripWorkspace(tripId);
+    if (cached && (cached.locations.length > 0 || cached.days.length > 0)) {
+      if (cached.trip) setTrip(cached.trip);
+      if (cached.startDate && cached.endDate) {
+        setCustomDates({ startDate: cached.startDate, endDate: cached.endDate });
+      }
+      setLocations(cached.locations);
+      setPlanDaysState(cached.days);
+      setAdditionalStops(cached.additionalStops);
+      setRawPlanDays(cached.rawPlanDays);
+      const firstDate = cached.days[0]?.planDate || cached.startDate || cached.trip?.startDate;
+      if (firstDate) {
+        const parts = firstDate.split("-");
+        if (parts.length === 3) {
+          const parsed = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, 1);
+          if (!isNaN(parsed.getTime())) setGridMonthDate(parsed);
+        }
+      }
+      setLoading(false);
+      return;
+    }
+
     if (!tripId) {
       return;
     }
@@ -492,6 +911,10 @@ function CalendarPageContent() {
         if (!isMounted) return;
         if (loadedTripObj) {
           setTrip(loadedTripObj);
+          if (loadedTripObj.startDate && loadedTripObj.endDate) {
+            setCustomDates({ startDate: loadedTripObj.startDate, endDate: loadedTripObj.endDate });
+            persistTripDatesToStorage(tripId, loadedTripObj.startDate, loadedTripObj.endDate);
+          }
         }
 
         // Fetch plan
@@ -514,12 +937,13 @@ function CalendarPageContent() {
           console.warn("Could not load plan:", planErr);
         }
 
+        if (!isMounted) return;
         if (plan?.days && plan.days.length > 0) {
-          const structured = buildCalendarDaysFromPlan(plan.days);
-          setCalendarDays(structured);
+          applyPlanToCalendarState(plan, loadedTripObj);
           // Sync gridMonthDate to the trip's starting month if valid
-          if (structured[0]?.dateStr) {
-            const dateParts = structured[0].dateStr.split("-");
+          const firstDate = plan.days[0]?.date;
+          if (firstDate) {
+            const dateParts = firstDate.split("-");
             if (dateParts.length === 3) {
               const parsedFirstDay = new Date(
                 parseInt(dateParts[0], 10),
@@ -532,13 +956,12 @@ function CalendarPageContent() {
             }
           }
         } else {
-          setCalendarDays([]);
+          applyPlanToCalendarState(null, loadedTripObj);
         }
       } catch (err: unknown) {
         if (!isMounted) return;
         console.error("Calendar load error:", err);
         setError(err instanceof Error ? err.message : "Failed to load itinerary");
-        setCalendarDays([]);
       } finally {
         if (isMounted) setLoading(false);
       }
@@ -559,6 +982,11 @@ function CalendarPageContent() {
     );
   }, [calendarDays, selectedDayNumber]);
 
+  const orderedPlanDays = useMemo(
+    () => planDays(planDaysState, locations),
+    [planDaysState, locations]
+  );
+
   // Overall statistics for full-trip view
   const tripStats = useMemo(() => {
     let activities = 0;
@@ -577,19 +1005,69 @@ function CalendarPageContent() {
     };
   }, [calendarDays]);
 
-  const tripTitle = trip?.name || (loading ? "Loading Trip..." : "Trip Itinerary");
+  const tripTitle =
+    trip?.name ||
+    initialCachedWorkspace?.tripTitle ||
+    (loading ? "Loading Trip..." : "Trip Itinerary");
+  const effectiveStartDate =
+    customDates?.startDate ||
+    trip?.startDate ||
+    calendarDays[0]?.dateStr ||
+    getTodayDateString();
+  const effectiveEndDate =
+    customDates?.endDate ||
+    trip?.endDate ||
+    calendarDays[calendarDays.length - 1]?.dateStr ||
+    effectiveStartDate;
+
+  // Keep shared workspace cache synchronized with any edits made on the Calendar page
+  useEffect(() => {
+    if (loading) return;
+    if (locations.length === 0 && planDaysState.length === 0 && !trip) return;
+    saveSharedTripWorkspace(tripId, {
+      trip,
+      tripTitle,
+      startDate: effectiveStartDate,
+      endDate: effectiveEndDate,
+      locations,
+      days: planDaysState,
+      additionalStops,
+      rawPlanDays,
+    });
+  }, [
+    tripId,
+    loading,
+    trip,
+    tripTitle,
+    effectiveStartDate,
+    effectiveEndDate,
+    locations,
+    planDaysState,
+    additionalStops,
+    rawPlanDays,
+  ]);
 
   return (
     <div className="min-h-screen bg-ground font-body text-ink flex flex-col antialiased selection:bg-amber/20 selection:text-ink">
       {/* Top Application Header */}
-      <header className="sticky top-0 z-30 h-16 shrink-0 border-b border-border bg-panel/95 backdrop-blur-md px-4 sm:px-6 flex items-center justify-between gap-4">
+      <header className="sticky top-0 z-30 min-h-16 py-2 shrink-0 border-b border-border bg-panel/95 backdrop-blur-md px-4 sm:px-6 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <button
             onClick={() => {
+              saveSharedTripWorkspace(tripId, {
+                trip,
+                tripTitle,
+                startDate: effectiveStartDate,
+                endDate: effectiveEndDate,
+                locations,
+                days: planDaysState,
+                additionalStops,
+                rawPlanDays,
+              });
               if (tripId) {
                 router.push(`/trip-planning?id=${encodeURIComponent(tripId)}`);
               } else {
-                router.push("/trips");
+                router.push("/trip-planning");
               }
             }}
             className="flex items-center gap-1.5 text-xs font-semibold text-muted hover:text-ink transition-colors bg-transparent border border-border/80 hover:border-amber rounded-lg px-2.5 py-1.5 cursor-pointer"
@@ -622,8 +1100,21 @@ function CalendarPageContent() {
           </div>
         </div>
 
-        {/* View Mode Switcher: Day View vs Full Trip View */}
-        <div className="flex items-center gap-3">
+        {/* Center: Date Range Picker */}
+        <div className="flex items-center justify-center">
+          <TripDateRangePicker
+            startDate={effectiveStartDate}
+            endDate={effectiveEndDate}
+            isSaving={isUpdatingDates}
+            onConfirmDates={handleCalendarDatesChange}
+            onValidationError={(err) => setError(err)}
+          />
+        </div>
+
+        {/* View Mode Switcher + Temperature Unit Toggle */}
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <TemperatureUnitToggle unit={tempUnit} onChange={setTempUnit} />
+
           <div className="wp-segmented bg-surface-muted p-1 rounded-lg border border-border/70 flex items-center">
             <button
               onClick={() => setViewMode("day")}
@@ -731,6 +1222,7 @@ function CalendarPageContent() {
           </div>
         ) : (
           <>
+            {/* Status / Validation Banners */}
             {error && (
               <div className="bg-amber/10 border border-amber/30 text-ink rounded-lg p-3 text-xs flex items-center justify-between">
                 <span>Notice: {error}</span>
@@ -743,279 +1235,586 @@ function CalendarPageContent() {
               </div>
             )}
 
+            {editError && (
+              <div
+                role="alert"
+                className="bg-rose-500/10 border border-rose-500/30 text-rose-700 rounded-lg p-3 text-xs flex items-center justify-between gap-3"
+              >
+                <span>⚠️ Schedule Error: {editError}</span>
+                <button
+                  onClick={() => setEditError(null)}
+                  className="text-rose-700 hover:opacity-80 bg-transparent border-0 cursor-pointer shrink-0"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+
+            {editWarning && (
+              <div
+                role="status"
+                className="bg-amber/15 border border-amber/40 text-ink rounded-lg p-3 text-xs flex items-center justify-between gap-3"
+              >
+                <span>⚠️ {editWarning}</span>
+                <button
+                  onClick={() => setEditWarning(null)}
+                  className="text-muted hover:text-ink bg-transparent border-0 cursor-pointer shrink-0"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+
+            {notice && (
+              <div className="bg-emerald-500/10 border border-emerald-500/30 text-emerald-800 rounded-lg p-3 text-xs flex items-center justify-between gap-3">
+                <span>
+                  ✓ {notice}
+                  {isSavingEdit ? " (Saving...)" : ""}
+                </span>
+                <button
+                  onClick={() => setNotice(null)}
+                  className="text-emerald-800 hover:opacity-80 bg-transparent border-0 cursor-pointer shrink-0"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+
             {/* ---------------- DAY VIEW ---------------- */}
-            {viewMode === "day" && activeDay && (
-              <div className="flex flex-col gap-6">
-                {/* Day Navigation Bar */}
-                <div className="bg-panel rounded-xl border border-border p-4 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-4">
-              {/* Prev / Next controls */}
-              <div className="flex items-center gap-2 w-full sm:w-auto justify-between sm:justify-start">
-                <button
-                  disabled={selectedDayNumber <= 1}
-                  onClick={() => setSelectedDayNumber((prev) => Math.max(1, prev - 1))}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-border text-xs font-semibold bg-panel hover:bg-surface-muted disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                  aria-label="Previous Day"
-                >
-                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M10 3L5 8l5 5" />
-                  </svg>
-                  <span>Prev Day</span>
-                </button>
+            {viewMode === "day" && activeDay && (() => {
+              const activeDayVisits = visitsOn(locations, activeDay.dayNumber);
+              const availableSlotSuggestions = suggestionsForSlot(
+                additionalStops,
+                locations,
+                activeDayVisits
+              );
 
-                <div className="sm:hidden text-xs font-bold text-ink">
-                  Day {activeDay.dayNumber} of {calendarDays.length}
-                </div>
-
-                <button
-                  disabled={selectedDayNumber >= calendarDays.length}
-                  onClick={() => setSelectedDayNumber((prev) => Math.min(calendarDays.length, prev + 1))}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-border text-xs font-semibold bg-panel hover:bg-surface-muted disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                  aria-label="Next Day"
-                >
-                  <span>Next Day</span>
-                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M6 3l5 5-5 5" />
-                  </svg>
-                </button>
-              </div>
-
-              {/* Day selection pills */}
-              <div className="flex items-center gap-1.5 overflow-x-auto w-full sm:w-auto pb-1 sm:pb-0 scrollbar-none">
-                {calendarDays.map((day) => {
-                  const isActive = day.dayNumber === selectedDayNumber;
-                  return (
-                    <button
-                      key={`pill-${day.dayNumber}`}
-                      onClick={() => setSelectedDayNumber(day.dayNumber)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-all cursor-pointer border ${
-                        isActive
-                          ? "bg-amber text-white border-amber shadow-xs"
-                          : "bg-surface-muted text-muted hover:text-ink border-transparent hover:border-border"
-                      }`}
-                    >
-                      Day {day.dayNumber}
-                      <span className="ml-1.5 text-[10px] opacity-80 font-normal">
-                        {day.weekday.slice(0, 3)}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Selected Day Header Banner */}
-            <div className="bg-panel rounded-xl border border-border p-5 md:p-6 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
-              <div className="flex items-start gap-4">
-                <div className="w-12 h-12 rounded-xl bg-amber/15 border border-amber/30 text-amber font-display font-bold text-lg flex items-center justify-center shrink-0">
-                  D{activeDay.dayNumber}
-                </div>
-                <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h2 className="font-display text-xl font-bold text-ink">
-                      {activeDay.stopName}
-                    </h2>
-                    <span className="text-xs px-2.5 py-0.5 rounded-full bg-surface-muted border border-border font-medium text-muted">
-                      {activeDay.weekday}, {activeDay.formattedDate}
-                    </span>
-                  </div>
-                  <p className="text-xs text-muted mt-1 flex items-center gap-3">
-                    <span>📍 {activeDay.totalActivities} Planned Stops</span>
-                    <span>•</span>
-                    <span>🍽️ {activeDay.totalMeals} Meal Breaks</span>
-                    <span>•</span>
-                    <span>🚗 {formatDuration(activeDay.totalTransitMinutes)} Travel Time</span>
-                  </p>
-                </div>
-              </div>
-
-              {/* Day Weather Indicator */}
-              {activeDay.weather && (
-                <div className="flex items-center gap-3 bg-surface-muted/60 border border-border/80 px-4 py-2.5 rounded-xl self-start md:self-auto">
-                  <div className="text-2xl">
-                    {activeDay.weather.condition?.toLowerCase().includes("rain")
-                      ? "🌧️"
-                      : activeDay.weather.condition?.toLowerCase().includes("cloud")
-                      ? "⛅"
-                      : "☀️"}
-                  </div>
-                  <div>
-                    <p className="text-xs font-bold text-ink leading-tight">
-                      {activeDay.weather.condition || "Pleasant"}
-                    </p>
-                    <p className="text-[11px] text-muted leading-tight mt-0.5">
-                      {activeDay.weather.maxTemperature
-                        ? `${activeDay.weather.maxTemperature}°F High`
-                        : "Ideal travel conditions"}
-                    </p>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Single Day Chronological Timeline */}
-            <div className="bg-panel rounded-xl border border-border p-4 sm:p-6 shadow-xs">
-              <div className="relative pl-4 sm:pl-8 before:absolute before:left-6 sm:before:left-10 before:top-4 before:bottom-4 before:w-0.5 before:bg-border/80">
-                <div className="space-y-4">
-                  {activeDay.items.map((item, itemIdx) => {
-                    // 1. TRAVEL TIME BLOCK
-                    if (item.type === "transit") {
-                      return (
-                        <div
-                          key={`transit-${itemIdx}`}
-                          className="relative flex items-center gap-3 pl-8 sm:pl-10 my-2"
-                        >
-                          {/* Transit icon dot on vertical axis */}
-                          <div className="absolute left-[3px] sm:left-[7px] w-5 h-5 rounded-full bg-surface-muted border border-border text-muted flex items-center justify-center text-[10px] shadow-xs">
-                            {item.mode === "walk" ? "🚶" : "🚗"}
-                          </div>
-
-                          {/* Transit Block Card */}
-                          <div className="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-lg border border-dashed border-border bg-surface-muted/50 text-muted hover:border-amber/60 hover:text-ink transition-colors text-xs">
-                            <span className="font-semibold text-ink">
-                              {formatDuration(item.durationMinutes)} {item.mode === "walk" ? "walk" : "drive"}
-                            </span>
-                            <span className="text-[11px] text-muted">
-                              between {item.fromName} and {item.toName}
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    }
-
-                    // 2. MEAL BREAK BLOCK
-                    if (item.type === "meal") {
-                      return (
-                        <div
-                          key={item.id}
-                          onClick={() => setSelectedItem(item)}
-                          className="relative pl-8 sm:pl-10 group cursor-pointer"
-                        >
-                          {/* Dot on timeline */}
-                          <div className="absolute left-[2px] sm:left-[6px] top-4 w-5 h-5 rounded-full bg-amber text-white flex items-center justify-center text-[10px] shadow-xs font-bold ring-4 ring-panel">
-                            🍽️
-                          </div>
-
-                          {/* Meal Block Card */}
-                          <div className="rounded-xl border border-amber/30 bg-amber/5 hover:bg-amber/10 hover:border-amber/60 p-4 transition-all shadow-xs group-hover:shadow-md">
-                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-amber/20">
-                              <div className="flex items-center gap-2">
-                                <span className="px-2 py-0.5 rounded-md bg-amber text-white text-[10px] font-bold tracking-wide uppercase">
-                                  {item.mealType}
-                                </span>
-                                <span className="text-xs font-semibold text-amber">
-                                  Meal Break • {formatDuration(item.durationMinutes)}
-                                </span>
-                              </div>
-                              <span className="text-xs font-mono font-medium text-muted bg-panel px-2.5 py-1 rounded-md border border-border/60">
-                                {formatTime(item.startTime)} – {formatTime(item.endTime)}
-                              </span>
-                            </div>
-
-                            <div className="flex items-start gap-3 mt-3">
-                              {(item.imageUrl || item.latitude != null) && (
-                                <PlaceImage
-                                  name={item.name}
-                                  lat={item.latitude}
-                                  lng={item.longitude}
-                                  imageUrl={item.imageUrl}
-                                  stored={item.stored}
-                                  className="w-14 h-14 rounded-lg border border-amber/20 shrink-0"
-                                  showCredit={false}
-                                />
-                              )}
-                              <div className="min-w-0">
-                                <h3 className="text-sm font-bold text-ink group-hover:text-amber transition-colors truncate">
-                                  {item.name}
-                                </h3>
-                                {item.description && (
-                                  <p className="text-xs text-muted mt-0.5 line-clamp-2">
-                                    {item.description}
-                                  </p>
-                                )}
-                                {item.formattedAddress && (
-                                  <p className="text-[11px] text-muted/80 mt-1 flex items-center gap-1 truncate">
-                                    <span>📍</span> {item.formattedAddress}
-                                  </p>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    }
-
-                    // 3. REGULAR ACTIVITY BLOCK
-                    return (
-                      <div
-                        key={item.id}
-                        onClick={() => setSelectedItem(item)}
-                        className="relative pl-8 sm:pl-10 group cursor-pointer"
+              return (
+                <div className="flex flex-col gap-6">
+                  {/* Day Navigation Bar */}
+                  <div className="bg-panel rounded-xl border border-border p-4 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-4">
+                    {/* Prev / Next controls */}
+                    <div className="flex items-center gap-2 w-full sm:w-auto justify-between sm:justify-start">
+                      <button
+                        disabled={selectedDayNumber <= 1}
+                        onClick={() => setSelectedDayNumber((prev) => Math.max(1, prev - 1))}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-border text-xs font-semibold bg-panel hover:bg-surface-muted disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                        aria-label="Previous Day"
                       >
-                        {/* Dot on timeline */}
-                        <div className="absolute left-[3px] sm:left-[7px] top-4 w-4 h-4 rounded-full bg-ink text-white flex items-center justify-center text-[9px] shadow-xs ring-4 ring-panel">
-                          •
-                        </div>
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
+                          <path d="M10 3L5 8l5 5" />
+                        </svg>
+                        <span>Prev Day</span>
+                      </button>
 
-                        {/* Activity Card */}
-                        <div className="rounded-xl border border-border bg-panel hover:border-amber hover:shadow-md p-4 transition-all">
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-border/70">
-                            <div className="flex items-center gap-2">
-                              <span className="px-2 py-0.5 rounded-md bg-surface-muted text-ink text-[10px] font-semibold border border-border/80 uppercase tracking-wide">
-                                {item.category}
-                              </span>
-                              <span className="text-xs text-muted">
-                                {formatDuration(item.durationMinutes)}
-                              </span>
-                            </div>
-                            <span className="text-xs font-mono font-medium text-muted bg-surface-muted px-2.5 py-1 rounded-md border border-border/60">
-                              {formatTime(item.startTime)} – {formatTime(item.endTime)}
+                      <div className="sm:hidden text-xs font-bold text-ink">
+                        Day {activeDay.dayNumber} of {calendarDays.length}
+                      </div>
+
+                      <button
+                        disabled={selectedDayNumber >= calendarDays.length}
+                        onClick={() => setSelectedDayNumber((prev) => Math.min(calendarDays.length, prev + 1))}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-border text-xs font-semibold bg-panel hover:bg-surface-muted disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                        aria-label="Next Day"
+                      >
+                        <span>Next Day</span>
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
+                          <path d="M6 3l5 5-5 5" />
+                        </svg>
+                      </button>
+                    </div>
+
+                    {/* Day selection pills */}
+                    <div className="flex items-center gap-1.5 overflow-x-auto w-full sm:w-auto pb-1 sm:pb-0 scrollbar-none">
+                      {calendarDays.map((day) => {
+                        const isActive = day.dayNumber === selectedDayNumber;
+                        return (
+                          <button
+                            key={`pill-${day.dayNumber}`}
+                            onClick={() => setSelectedDayNumber(day.dayNumber)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-all cursor-pointer border ${
+                              isActive
+                                ? "bg-amber text-white border-amber shadow-xs"
+                                : "bg-surface-muted text-muted hover:text-ink border-transparent hover:border-border"
+                            }`}
+                          >
+                            Day {day.dayNumber}
+                            <span className="ml-1.5 text-[10px] opacity-80 font-normal">
+                              {day.weekday.slice(0, 3)}
                             </span>
-                          </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
 
-                          <div className="flex items-start gap-3 mt-3">
-                            {(item.imageUrl || item.latitude != null) && (
-                              <PlaceImage
-                                name={item.name}
-                                lat={item.latitude}
-                                lng={item.longitude}
-                                imageUrl={item.imageUrl}
-                                stored={item.stored}
-                                className="w-16 h-16 rounded-lg border border-border shrink-0"
-                                showCredit={false}
-                              />
-                            )}
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center justify-between gap-2">
-                                <h3 className="text-sm font-bold text-ink group-hover:text-amber transition-colors truncate">
-                                  {item.name}
-                                </h3>
-                                {item.rating && (
-                                  <span className="text-xs font-semibold text-amber shrink-0 flex items-center gap-1">
-                                    ★ {item.rating.toFixed(1)}
+                  {/* Selected Day Header Banner + DayWeatherTile */}
+                  <div className="bg-panel rounded-xl border border-border p-5 md:p-6 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                    <div className="flex items-start gap-4">
+                      <div className="w-12 h-12 rounded-xl bg-amber/15 border border-amber/30 text-amber font-display font-bold text-lg flex items-center justify-center shrink-0">
+                        D{activeDay.dayNumber}
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h2 className="font-display text-xl font-bold text-ink">
+                            {activeDay.stopName}
+                          </h2>
+                          <span className="text-xs px-2.5 py-0.5 rounded-full bg-surface-muted border border-border font-medium text-muted">
+                            {activeDay.weekday}, {activeDay.formattedDate}
+                          </span>
+                        </div>
+                        <p className="text-xs text-muted mt-1 flex flex-wrap items-center gap-3">
+                          <span>📍 {activeDay.totalActivities} Planned Stops</span>
+                          <span>•</span>
+                          <span>🍽️ {activeDay.totalMeals} Meal Breaks</span>
+                          <span>•</span>
+                          <span>🚗 {formatDuration(activeDay.totalTransitMinutes)} Travel Time</span>
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Full Day Weather Summary (supports °F/°C, Historical vs 14-day Forecast, and missing fallback) */}
+                    <div className="w-full lg:w-auto lg:min-w-[320px]">
+                      <DayWeatherTile
+                        weather={activeDay.weather}
+                        variant="detailed"
+                        unit={tempUnit}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Single Day Chronological Timeline (Drop zone for suggested stops) */}
+                  <div
+                    onDragOver={(e) => {
+                      if (draggedSuggestion) {
+                        e.preventDefault();
+                        setIsDragOverTimeline(true);
+                      }
+                    }}
+                    onDragLeave={() => setIsDragOverTimeline(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setIsDragOverTimeline(false);
+                      if (draggedSuggestion) {
+                        void handleInsertSuggestedStop(
+                          draggedSuggestion,
+                          activeDay.dayNumber,
+                          activeDayVisits.length
+                        );
+                        setDraggedSuggestion(null);
+                      }
+                    }}
+                    className={`bg-panel rounded-xl border p-4 sm:p-6 shadow-xs transition-colors ${
+                      isDragOverTimeline
+                        ? "border-amber ring-2 ring-amber/30 bg-amber/5"
+                        : "border-border"
+                    }`}
+                  >
+                    <div className="relative pl-4 sm:pl-8 before:absolute before:left-6 sm:before:left-10 before:top-4 before:bottom-4 before:w-0.5 before:bg-border/80">
+                      <div className="space-y-4">
+                        {activeDay.items.map((item, itemIdx) => {
+                          // 1. TRAVEL TIME BLOCK
+                          if (item.type === "transit") {
+                            return (
+                              <div
+                                key={item.id || `transit-${itemIdx}`}
+                                className="relative flex items-center gap-3 pl-8 sm:pl-10 my-2"
+                              >
+                                <div className="absolute left-[3px] sm:left-[7px] w-5 h-5 rounded-full bg-surface-muted border border-border text-muted flex items-center justify-center text-[10px] shadow-xs">
+                                  {item.mode === "walk" ? "🚶" : "🚗"}
+                                </div>
+
+                                <div className="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-lg border border-dashed border-border bg-surface-muted/50 text-muted hover:border-amber/60 hover:text-ink transition-colors text-xs">
+                                  <span className="font-semibold text-ink">
+                                    {formatDuration(item.durationMinutes)} {item.mode === "walk" ? "walk" : "drive"}
                                   </span>
-                                )}
+                                  <span className="text-[11px] text-muted">
+                                    between {item.fromName} and {item.toName}
+                                  </span>
+                                </div>
                               </div>
-                              {item.description && (
-                                <p className="text-xs text-muted mt-0.5 line-clamp-2">
-                                  {item.description}
-                                </p>
-                              )}
-                              {item.formattedAddress && (
-                                <p className="text-[11px] text-muted/80 mt-1 flex items-center gap-1 truncate">
-                                  <span>📍</span> {item.formattedAddress}
-                                </p>
-                              )}
+                            );
+                          }
+
+                          const visitIndex = activeDayVisits.findIndex((v) => v.id === item.id);
+                          const isEditingThis = editingItemId === item.id;
+
+                          // 2. MEAL BREAK BLOCK
+                          if (item.type === "meal") {
+                            return (
+                              <div
+                                key={item.id}
+                                onClick={() => setSelectedItemId(item.id)}
+                                className="relative pl-8 sm:pl-10 group cursor-pointer"
+                              >
+                                <div className="absolute left-[2px] sm:left-[6px] top-4 w-5 h-5 rounded-full bg-amber text-white flex items-center justify-center text-[10px] shadow-xs font-bold ring-4 ring-panel">
+                                  🍽️
+                                </div>
+
+                                <div className="rounded-xl border border-amber/30 bg-amber/5 hover:bg-amber/10 hover:border-amber/60 p-4 transition-all shadow-xs group-hover:shadow-md">
+                                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-amber/20">
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      <span className="px-2 py-0.5 rounded-md bg-amber text-white text-[10px] font-bold tracking-wide uppercase">
+                                        {item.mealType}
+                                      </span>
+                                      <span className="text-xs font-semibold text-amber">
+                                        Meal Break • {formatDuration(item.durationMinutes)}
+                                      </span>
+                                      {/* Weather Summary Pill */}
+                                      <ActivityWeatherTile
+                                        weather={item.weather}
+                                        dayWeather={activeDay.weather}
+                                        startTime={item.startTime}
+                                        endTime={item.endTime}
+                                        variant="pill"
+                                        unit={tempUnit}
+                                      />
+                                    </div>
+
+                                    <div
+                                      className="flex items-center gap-1.5"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setEditingItemId(isEditingThis ? null : item.id)
+                                        }
+                                        title="Edit time or date"
+                                        className="text-xs font-mono font-medium text-muted hover:text-ink bg-panel px-2.5 py-1 rounded-md border border-border/60 hover:border-amber cursor-pointer transition-colors"
+                                      >
+                                        🕒 {formatTime(item.startTime)} – {formatTime(item.endTime)}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={visitIndex <= 0}
+                                        onClick={() => void handleMoveItemOrder(item.id, -1)}
+                                        title="Move earlier"
+                                        className="px-2 py-1 rounded-md border border-border/60 bg-panel text-xs text-muted hover:text-ink hover:border-amber disabled:opacity-35 cursor-pointer"
+                                      >
+                                        ↑
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={visitIndex < 0 || visitIndex >= activeDayVisits.length - 1}
+                                        onClick={() => void handleMoveItemOrder(item.id, 1)}
+                                        title="Move later"
+                                        className="px-2 py-1 rounded-md border border-border/60 bg-panel text-xs text-muted hover:text-ink hover:border-amber disabled:opacity-35 cursor-pointer"
+                                      >
+                                        ↓
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleDeleteItem(item.id)}
+                                        title="Remove from trip"
+                                        className="px-2 py-1 rounded-md border border-border/60 bg-panel text-xs text-muted hover:text-rose-600 hover:border-rose-400 cursor-pointer"
+                                      >
+                                        ✕
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  {isEditingThis && (
+                                    <div
+                                      className="mt-3"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      <TimeRangeEditor
+                                        start={item.startTime}
+                                        end={item.endTime}
+                                        date={item.planDate || activeDay.dateStr}
+                                        dayNumber={activeDay.dayNumber}
+                                        days={orderedPlanDays}
+                                        tripStartDate={effectiveStartDate}
+                                        tripEndDate={effectiveEndDate}
+                                        activityName={item.name}
+                                        onDateWarning={(msg) => setEditWarning(msg)}
+                                        onSave={(nextStart, nextEnd, nextDay) =>
+                                          void handleRetimeItem(item.id, nextStart, nextEnd, nextDay)
+                                        }
+                                        onCancel={() => setEditingItemId(null)}
+                                      />
+                                    </div>
+                                  )}
+
+                                  <div className="flex items-start gap-3 mt-3">
+                                    {(item.imageUrl || item.latitude != null) && (
+                                      <PlaceImage
+                                        name={item.name}
+                                        lat={item.latitude}
+                                        lng={item.longitude}
+                                        imageUrl={item.imageUrl}
+                                        stored={item.stored}
+                                        className="w-14 h-14 rounded-lg border border-amber/20 shrink-0"
+                                        showCredit={false}
+                                      />
+                                    )}
+                                    <div className="min-w-0 flex-1">
+                                      <h3 className="text-sm font-bold text-ink group-hover:text-amber transition-colors truncate">
+                                        {item.name}
+                                      </h3>
+                                      {item.description && (
+                                        <p className="text-xs text-muted mt-0.5 line-clamp-2">
+                                          {item.description}
+                                        </p>
+                                      )}
+                                      {item.formattedAddress && (
+                                        <p className="text-[11px] text-muted/80 mt-1 flex items-center gap-1 truncate">
+                                          <span>📍</span> {item.formattedAddress}
+                                        </p>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          // 3. REGULAR ACTIVITY BLOCK
+                          return (
+                            <div
+                              key={item.id}
+                              onClick={() => setSelectedItemId(item.id)}
+                              className="relative pl-8 sm:pl-10 group cursor-pointer"
+                            >
+                              <div className="absolute left-[3px] sm:left-[7px] top-4 w-4 h-4 rounded-full bg-ink text-white flex items-center justify-center text-[9px] shadow-xs ring-4 ring-panel">
+                                •
+                              </div>
+
+                              <div className="rounded-xl border border-border bg-panel hover:border-amber hover:shadow-md p-4 transition-all">
+                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-border/70">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="px-2 py-0.5 rounded-md bg-surface-muted text-ink text-[10px] font-semibold border border-border/80 uppercase tracking-wide">
+                                      {item.category}
+                                    </span>
+                                    <span className="text-xs text-muted">
+                                      {formatDuration(item.durationMinutes)}
+                                    </span>
+                                    {/* Weather Summary Pill */}
+                                    <ActivityWeatherTile
+                                      weather={item.weather}
+                                      dayWeather={activeDay.weather}
+                                      startTime={item.startTime}
+                                      endTime={item.endTime}
+                                      variant="pill"
+                                      unit={tempUnit}
+                                    />
+                                  </div>
+
+                                  <div
+                                    className="flex items-center gap-1.5"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setEditingItemId(isEditingThis ? null : item.id)
+                                      }
+                                      title="Edit time or date"
+                                      className="text-xs font-mono font-medium text-muted hover:text-ink bg-surface-muted px-2.5 py-1 rounded-md border border-border/60 hover:border-amber cursor-pointer transition-colors"
+                                    >
+                                      🕒 {formatTime(item.startTime)} – {formatTime(item.endTime)}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={visitIndex <= 0}
+                                      onClick={() => void handleMoveItemOrder(item.id, -1)}
+                                      title="Move earlier"
+                                      className="px-2 py-1 rounded-md border border-border/60 bg-surface-muted text-xs text-muted hover:text-ink hover:border-amber disabled:opacity-35 cursor-pointer"
+                                    >
+                                      ↑
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={visitIndex < 0 || visitIndex >= activeDayVisits.length - 1}
+                                      onClick={() => void handleMoveItemOrder(item.id, 1)}
+                                      title="Move later"
+                                      className="px-2 py-1 rounded-md border border-border/60 bg-surface-muted text-xs text-muted hover:text-ink hover:border-amber disabled:opacity-35 cursor-pointer"
+                                    >
+                                      ↓
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleDeleteItem(item.id)}
+                                      title="Remove from trip"
+                                      className="px-2 py-1 rounded-md border border-border/60 bg-surface-muted text-xs text-muted hover:text-rose-600 hover:border-rose-400 cursor-pointer"
+                                    >
+                                      ✕
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {isEditingThis && (
+                                  <div
+                                    className="mt-3"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <TimeRangeEditor
+                                      start={item.startTime}
+                                      end={item.endTime}
+                                      date={item.planDate || activeDay.dateStr}
+                                      dayNumber={activeDay.dayNumber}
+                                      days={orderedPlanDays}
+                                      tripStartDate={effectiveStartDate}
+                                      tripEndDate={effectiveEndDate}
+                                      activityName={item.name}
+                                      onDateWarning={(msg) => setEditWarning(msg)}
+                                      onSave={(nextStart, nextEnd, nextDay) =>
+                                        void handleRetimeItem(item.id, nextStart, nextEnd, nextDay)
+                                      }
+                                      onCancel={() => setEditingItemId(null)}
+                                    />
+                                  </div>
+                                )}
+
+                                <div className="flex items-start gap-3 mt-3">
+                                  {(item.imageUrl || item.latitude != null) && (
+                                    <PlaceImage
+                                      name={item.name}
+                                      lat={item.latitude}
+                                      lng={item.longitude}
+                                      imageUrl={item.imageUrl}
+                                      stored={item.stored}
+                                      className="w-16 h-16 rounded-lg border border-border shrink-0"
+                                      showCredit={false}
+                                    />
+                                  )}
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <h3 className="text-sm font-bold text-ink group-hover:text-amber transition-colors truncate">
+                                        {item.name}
+                                      </h3>
+                                      {item.rating && (
+                                        <span className="text-xs font-semibold text-amber shrink-0 flex items-center gap-1">
+                                          ★ {item.rating.toFixed(1)}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {item.description && (
+                                      <p className="text-xs text-muted mt-0.5 line-clamp-2">
+                                        {item.description}
+                                      </p>
+                                    )}
+                                    {item.formattedAddress && (
+                                      <p className="text-[11px] text-muted/80 mt-1 flex items-center gap-1 truncate">
+                                        <span>📍</span> {item.formattedAddress}
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
                             </div>
+                          );
+                        })}
+
+                        {/* + Add Stop Slot at bottom of Day Timeline */}
+                        <div className="relative pl-8 sm:pl-10 pt-2">
+                          <div className="absolute left-[3px] sm:left-[7px] top-4 w-4 h-4 rounded-full bg-surface-muted border border-border text-muted flex items-center justify-center text-[10px]">
+                            +
                           </div>
+                          {insertSlotIndex === activeDayVisits.length ? (
+                            <InsertStopPicker
+                              label={`Day ${activeDay.dayNumber} · ${activeDay.stopName}`}
+                              options={availableSlotSuggestions}
+                              onPick={(place) =>
+                                void handleInsertSuggestedStop(
+                                  place,
+                                  activeDay.dayNumber,
+                                  activeDayVisits.length
+                                )
+                              }
+                              onClose={() => setInsertSlotIndex(null)}
+                            />
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setInsertSlotIndex(activeDayVisits.length)}
+                              className="w-full py-2.5 px-4 rounded-xl border border-dashed border-border hover:border-amber text-xs font-semibold text-muted hover:text-amber bg-surface-muted/30 hover:bg-amber/5 transition-colors cursor-pointer text-left flex items-center justify-between"
+                            >
+                              <span>+ Add a suggested stop to Day {activeDay.dayNumber}</span>
+                              <span className="text-[11px] font-normal">
+                                {availableSlotSuggestions.length} suggestions available
+                              </span>
+                            </button>
+                          )}
                         </div>
                       </div>
-                    );
-                  })}
+                    </div>
+                  </div>
+
+                  {/* Suggested Stops Drawer (Supports Drag-to-Schedule and Click-to-Add) */}
+                  {availableSlotSuggestions.length > 0 && (
+                    <div className="bg-panel rounded-xl border border-border p-5 shadow-xs">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+                        <div>
+                          <h3 className="font-display text-sm font-bold text-ink">
+                            Suggested Stops Near {activeDay.stopName}
+                          </h3>
+                          <p className="text-xs text-muted">
+                            Drag any suggestion into the timeline above or click &ldquo;+ Add to Day {activeDay.dayNumber}&rdquo; to automatically fit it into the schedule.
+                          </p>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                        {availableSlotSuggestions.slice(0, 6).map((sug) => (
+                          <div
+                            key={sug.id}
+                            draggable
+                            onDragStart={() => setDraggedSuggestion(sug)}
+                            onDragEnd={() => {
+                              setDraggedSuggestion(null);
+                              setIsDragOverTimeline(false);
+                            }}
+                            className="p-3 rounded-xl border border-border bg-surface-muted/30 hover:border-amber/70 transition-all flex flex-col justify-between gap-2 cursor-grab active:cursor-grabbing"
+                          >
+                            <div className="flex items-start gap-2.5">
+                              <PlaceImage
+                                name={sug.name}
+                                lat={sug.latitude}
+                                lng={sug.longitude}
+                                imageUrl={sug.imageUrl}
+                                stored={{
+                                  placeId: sug.placeId,
+                                  imageCredit: sug.imageCredit,
+                                  imageCreditUrl: sug.imageCreditUrl,
+                                  photoChecked: sug.photoChecked,
+                                }}
+                                className="w-12 h-12 rounded-lg border border-border shrink-0"
+                                showCredit={false}
+                              />
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-bold text-ink truncate">{sug.name}</p>
+                                <p className="text-[11px] text-muted line-clamp-2 mt-0.5">
+                                  {sug.description}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="flex items-center justify-between pt-2 border-t border-border/60">
+                              <span className="text-[10px] font-medium text-muted uppercase">
+                                {sug.category || "Suggested"}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleInsertSuggestedStop(
+                                    sug,
+                                    activeDay.dayNumber,
+                                    activeDayVisits.length
+                                  )
+                                }
+                                className="px-2.5 py-1 rounded-md bg-amber text-white text-[11px] font-semibold hover:bg-amber-hover transition-colors border-0 cursor-pointer"
+                              >
+                                + Add to Day {activeDay.dayNumber}
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
-              </div>
-            </div>
-          </div>
-        )}
+              );
+            })()}
 
         {/* ---------------- FULL TRIP VIEW ---------------- */}
         {viewMode === "full" && (
@@ -1030,7 +1829,7 @@ function CalendarPageContent() {
                   All {tripStats.daysCount} Days at a Glance
                 </h2>
                 <p className="text-xs text-muted mt-1">
-                  Click any activity to view details or click a day header to jump to Day View.
+                  Click any activity to view detailed weather or edit its schedule, or click a day header to jump to Day View.
                 </p>
               </div>
 
@@ -1058,30 +1857,39 @@ function CalendarPageContent() {
                   className="bg-panel rounded-xl border border-border shadow-xs flex flex-col overflow-hidden hover:border-amber/50 transition-colors"
                 >
                   {/* Column Header */}
-                  <div className="bg-surface-muted/80 border-b border-border p-4 flex items-center justify-between">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="w-6 h-6 rounded-md bg-amber text-white text-xs font-bold flex items-center justify-center shrink-0">
-                          D{day.dayNumber}
-                        </span>
-                        <h3 className="font-display text-sm font-bold text-ink truncate">
-                          {day.stopName}
-                        </h3>
+                  <div className="bg-surface-muted/80 border-b border-border p-4 flex flex-col gap-2">
+                    <div className="flex items-center justify-between">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="w-6 h-6 rounded-md bg-amber text-white text-xs font-bold flex items-center justify-center shrink-0">
+                            D{day.dayNumber}
+                          </span>
+                          <h3 className="font-display text-sm font-bold text-ink truncate">
+                            {day.stopName}
+                          </h3>
+                        </div>
+                        <p className="text-[11px] text-muted mt-0.5 pl-8">
+                          {day.weekday}, {day.formattedDate}
+                        </p>
                       </div>
-                      <p className="text-[11px] text-muted mt-0.5 pl-8">
-                        {day.weekday}, {day.formattedDate}
-                      </p>
+
+                      <button
+                        onClick={() => {
+                          setSelectedDayNumber(day.dayNumber);
+                          setViewMode("day");
+                        }}
+                        className="text-xs font-semibold text-amber hover:underline bg-transparent border-0 cursor-pointer p-0 shrink-0"
+                      >
+                        Open Day →
+                      </button>
                     </div>
 
-                    <button
-                      onClick={() => {
-                        setSelectedDayNumber(day.dayNumber);
-                        setViewMode("day");
-                      }}
-                      className="text-xs font-semibold text-amber hover:underline bg-transparent border-0 cursor-pointer p-0 shrink-0"
-                    >
-                      Open Day →
-                    </button>
+                    {/* Day Weather Compact Summary */}
+                    <DayWeatherTile
+                      weather={day.weather}
+                      variant="compact"
+                      unit={tempUnit}
+                    />
                   </div>
 
                   {/* Day Content Timeline */}
@@ -1091,7 +1899,7 @@ function CalendarPageContent() {
                       if (item.type === "transit") {
                         return (
                           <div
-                            key={`col-transit-${idx}`}
+                            key={item.id || `col-transit-${idx}`}
                             className="flex items-center justify-center py-1"
                           >
                             <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-dashed border-border bg-surface-muted/40 text-[11px] text-muted">
@@ -1107,20 +1915,28 @@ function CalendarPageContent() {
                         return (
                           <div
                             key={item.id}
-                            onClick={() => setSelectedItem(item)}
-                            className="rounded-lg border border-amber/30 bg-amber/5 hover:bg-amber/10 p-3 cursor-pointer transition-all hover:shadow-xs"
+                            onClick={() => setSelectedItemId(item.id)}
+                            className="rounded-lg border border-amber/30 bg-amber/5 hover:bg-amber/10 p-3 cursor-pointer transition-all hover:shadow-xs space-y-1.5"
                           >
                             <div className="flex items-center justify-between text-[11px]">
                               <span className="font-bold text-amber flex items-center gap-1">
                                 <span>🍽️</span> {item.mealType}
                               </span>
                               <span className="font-mono text-muted text-[10px]">
-                                {formatTime(item.startTime)}
+                                {formatTime(item.startTime)} – {formatTime(item.endTime)}
                               </span>
                             </div>
-                            <p className="text-xs font-semibold text-ink mt-1 truncate">
+                            <p className="text-xs font-semibold text-ink truncate">
                               {item.name}
                             </p>
+                            <ActivityWeatherTile
+                              weather={item.weather}
+                              dayWeather={day.weather}
+                              startTime={item.startTime}
+                              endTime={item.endTime}
+                              variant="pill"
+                              unit={tempUnit}
+                            />
                           </div>
                         );
                       }
@@ -1129,25 +1945,35 @@ function CalendarPageContent() {
                       return (
                         <div
                           key={item.id}
-                          onClick={() => setSelectedItem(item)}
-                          className="rounded-lg border border-border bg-surface-muted/20 hover:bg-surface-muted/60 hover:border-amber/80 p-3 cursor-pointer transition-all hover:shadow-xs"
+                          onClick={() => setSelectedItemId(item.id)}
+                          className="rounded-lg border border-border bg-surface-muted/20 hover:bg-surface-muted/60 hover:border-amber/80 p-3 cursor-pointer transition-all hover:shadow-xs space-y-1.5"
                         >
                           <div className="flex items-center justify-between text-[11px]">
                             <span className="px-1.5 py-0.5 rounded bg-surface-muted text-muted font-medium text-[10px] uppercase">
                               {item.category}
                             </span>
                             <span className="font-mono text-muted text-[10px]">
-                              {formatTime(item.startTime)}
+                              {formatTime(item.startTime)} – {formatTime(item.endTime)}
                             </span>
                           </div>
-                          <p className="text-xs font-bold text-ink mt-1 truncate">
-                            {item.name}
-                          </p>
-                          {item.rating && (
-                            <p className="text-[11px] text-amber mt-0.5 font-medium">
-                              ★ {item.rating.toFixed(1)}
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-xs font-bold text-ink truncate">
+                              {item.name}
                             </p>
-                          )}
+                            {item.rating && (
+                              <span className="text-[11px] text-amber font-medium shrink-0">
+                                ★ {item.rating.toFixed(1)}
+                              </span>
+                            )}
+                          </div>
+                          <ActivityWeatherTile
+                            weather={item.weather}
+                            dayWeather={day.weather}
+                            startTime={item.startTime}
+                            endTime={item.endTime}
+                            variant="pill"
+                            unit={tempUnit}
+                          />
                         </div>
                       );
                     })}
@@ -1248,7 +2074,7 @@ function CalendarPageContent() {
                       {monthTitle}
                     </h2>
                     <p className="text-xs text-muted">
-                      Select any scheduled day to open its timeline or click an activity directly.
+                      Select any scheduled day to open its timeline or click an activity directly to view weather & edit schedule.
                     </p>
                   </div>
                 </div>
@@ -1363,7 +2189,7 @@ function CalendarPageContent() {
                                   key={item.id}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    setSelectedItem(item);
+                                    setSelectedItemId(item.id);
                                   }}
                                   className={`px-1.5 py-0.5 rounded text-[10px] truncate cursor-pointer transition-colors ${
                                     item.type === "meal"
@@ -1401,156 +2227,223 @@ function CalendarPageContent() {
         )}
       </main>
 
-      {/* ---------------- ACTIVITY / MEAL DETAILS MODAL ---------------- */}
-      {selectedItem && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-ink/50 backdrop-blur-xs"
-          onClick={() => setSelectedItem(null)}
-        >
+      {/* ---------------- ACTIVITY / MEAL DETAILS & SCHEDULE EDIT MODAL ---------------- */}
+      {selectedItem && (() => {
+        const itemDayVisits = visitsOn(locations, selectedItem.dayNumber);
+        const modalVisitIdx = itemDayVisits.findIndex((v) => v.id === selectedItem.id);
+
+        return (
           <div
-            className="bg-panel rounded-2xl border border-border shadow-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto overflow-x-hidden relative animate-fade-in"
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-ink/50 backdrop-blur-xs"
+            onClick={() => setSelectedItemId(null)}
           >
-            {/* Close button */}
-            <button
-              onClick={() => setSelectedItem(null)}
-              className="absolute top-4 right-4 z-10 w-8 h-8 rounded-full bg-ink/70 hover:bg-ink text-white flex items-center justify-center border-0 cursor-pointer transition-colors"
-              aria-label="Close modal"
+            <div
+              className="bg-panel rounded-2xl border border-border shadow-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto overflow-x-hidden relative animate-fade-in"
+              onClick={(e) => e.stopPropagation()}
             >
-              ✕
-            </button>
-
-            {/* Header Image */}
-            <div className="relative h-48 sm:h-56 w-full bg-surface-muted overflow-hidden">
-              <PlaceImage
-                key={selectedItem.id}
-                name={selectedItem.name}
-                lat={selectedItem.latitude}
-                lng={selectedItem.longitude}
-                imageUrl={selectedItem.imageUrl}
-                stored={selectedItem.stored}
-                className="w-full h-full"
-                creditPosition="top-left"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-ink/80 via-ink/20 to-transparent" />
-              <div className="absolute bottom-4 left-4 right-4 text-white">
-                <span className="px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider bg-amber text-white">
-                  {selectedItem.type === "meal" ? selectedItem.mealType : selectedItem.category}
-                </span>
-                <h2 className="font-display text-xl sm:text-2xl font-bold leading-tight mt-1 text-white">
-                  {selectedItem.name}
-                </h2>
-              </div>
-            </div>
-
-            {/* Details Content */}
-            <div className="p-6 space-y-4">
-              {/* Timing and Duration bar */}
-              <div className="flex items-center justify-between p-3 rounded-xl bg-surface-muted border border-border/80 text-xs">
-                <div>
-                  <p className="text-[10px] uppercase tracking-wider text-muted font-semibold">
-                    Scheduled Window
-                  </p>
-                  <p className="font-mono font-bold text-ink mt-0.5">
-                    {formatTime(selectedItem.startTime)} – {formatTime(selectedItem.endTime)}
-                  </p>
-                </div>
-                <div className="text-right">
-                  <p className="text-[10px] uppercase tracking-wider text-muted font-semibold">
-                    Duration
-                  </p>
-                  <p className="font-bold text-ink mt-0.5">
-                    {formatDuration(selectedItem.durationMinutes)}
-                  </p>
-                </div>
-              </div>
-
-              {/* Transit travel info if available */}
-              {selectedItem.travelMinutesFromPrevious !== undefined && (
-                <div className="flex items-center gap-2 text-xs text-muted bg-amber/5 border border-amber/20 px-3 py-2 rounded-lg">
-                  <span>{selectedItem.travelMode === "walk" ? "🚶" : "🚗"}</span>
-                  <span>
-                    Estimated {formatDuration(selectedItem.travelMinutesFromPrevious)}{" "}
-                    {selectedItem.travelMode === "walk" ? "walk" : "drive"} from previous stop
-                  </span>
-                </div>
-              )}
-
-              {/* Rating */}
-              {selectedItem.rating && (
-                <div className="flex items-center gap-2 text-xs">
-                  <span className="font-bold text-amber">★ {selectedItem.rating.toFixed(1)}</span>
-                  {selectedItem.userRatingsTotal && (
-                    <span className="text-muted">
-                      ({selectedItem.userRatingsTotal.toLocaleString()} reviews)
-                    </span>
-                  )}
-                </div>
-              )}
-
-              {/* Description */}
-              {selectedItem.description && (
-                <div>
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-muted">
-                    About this stop
-                  </h3>
-                  <p className="text-sm text-ink/90 mt-1 leading-relaxed">
-                    {selectedItem.description}
-                  </p>
-                </div>
-              )}
-
-              {/* Why Waypoint Recommends */}
-              {selectedItem.reasons && selectedItem.reasons.length > 0 && (
-                <div>
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-muted">
-                    Why Waypoint Recommended This
-                  </h3>
-                  <ul className="mt-1.5 space-y-1.5">
-                    {selectedItem.reasons.map((reason, rIdx) => (
-                      <li key={rIdx} className="text-xs text-ink/80 flex items-start gap-2">
-                        <span className="text-amber mt-0.5">✓</span>
-                        <span>{reason}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {/* Location Address */}
-              {selectedItem.formattedAddress && (
-                <div className="pt-2 border-t border-border">
-                  <p className="text-xs text-muted flex items-center gap-1.5">
-                    <span>📍</span>
-                    <span>{selectedItem.formattedAddress}</span>
-                  </p>
-                  <a
-                    href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
-                      selectedItem.name + " " + selectedItem.formattedAddress
-                    )}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber hover:underline mt-2 cursor-pointer"
-                  >
-                    <span>View on Google Maps</span>
-                    <span>↗</span>
-                  </a>
-                </div>
-              )}
-            </div>
-
-            {/* Footer */}
-            <div className="p-4 border-t border-border bg-surface-muted/40 flex justify-end">
+              {/* Close button */}
               <button
-                onClick={() => setSelectedItem(null)}
-                className="px-4 py-2 rounded-lg bg-ink text-white text-xs font-semibold hover:bg-amber transition-colors cursor-pointer border-0"
+                onClick={() => setSelectedItemId(null)}
+                className="absolute top-4 right-4 z-10 w-8 h-8 rounded-full bg-ink/70 hover:bg-ink text-white flex items-center justify-center border-0 cursor-pointer transition-colors"
+                aria-label="Close modal"
               >
-                Close
+                ✕
               </button>
+
+              {/* Header Image */}
+              <div className="relative h-48 sm:h-56 w-full bg-surface-muted overflow-hidden">
+                <PlaceImage
+                  key={selectedItem.id}
+                  name={selectedItem.name}
+                  lat={selectedItem.latitude}
+                  lng={selectedItem.longitude}
+                  imageUrl={selectedItem.imageUrl}
+                  stored={selectedItem.stored}
+                  className="w-full h-full"
+                  creditPosition="top-left"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-ink/80 via-ink/20 to-transparent" />
+                <div className="absolute bottom-4 left-4 right-4 text-white">
+                  <span className="px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider bg-amber text-white">
+                    {selectedItem.type === "meal" ? selectedItem.mealType : selectedItem.category}
+                  </span>
+                  <h2 className="font-display text-xl sm:text-2xl font-bold leading-tight mt-1 text-white">
+                    {selectedItem.name}
+                  </h2>
+                </div>
+              </div>
+
+              {/* Details & Editing Content */}
+              <div className="p-6 space-y-4">
+                {/* Detailed Weather Preview for Selected Activity */}
+                <div>
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-muted mb-2">
+                    Weather Forecast During Visit
+                  </h3>
+                  <ActivityWeatherTile
+                    weather={selectedItem.weather}
+                    dayWeather={selectedItem.dayWeather}
+                    startTime={selectedItem.startTime}
+                    endTime={selectedItem.endTime}
+                    variant="detail"
+                    unit={tempUnit}
+                  />
+                </div>
+
+                {/* Schedule & Calendar Date Editor */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-muted">
+                      Edit Schedule & Date
+                    </h3>
+                    <span className="text-[11px] font-mono text-muted">
+                      Day {selectedItem.dayNumber} • {formatTime(selectedItem.startTime)} – {formatTime(selectedItem.endTime)}
+                    </span>
+                  </div>
+                  <TimeRangeEditor
+                    start={selectedItem.startTime}
+                    end={selectedItem.endTime}
+                    date={selectedItem.planDate}
+                    dayNumber={selectedItem.dayNumber}
+                    days={orderedPlanDays}
+                    tripStartDate={effectiveStartDate}
+                    tripEndDate={effectiveEndDate}
+                    activityName={selectedItem.name}
+                    onDateWarning={(msg) => setEditWarning(msg)}
+                    onSave={(nextStart, nextEnd, nextDay) =>
+                      void handleRetimeItem(selectedItem.id, nextStart, nextEnd, nextDay)
+                    }
+                    onCancel={() => setSelectedItemId(null)}
+                  />
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={modalVisitIdx <= 0}
+                        onClick={() => void handleMoveItemOrder(selectedItem.id, -1)}
+                        className="px-2.5 py-1.5 rounded-lg border border-border bg-surface-muted text-xs font-semibold text-ink hover:border-amber disabled:opacity-40 cursor-pointer"
+                      >
+                        ↑ Move Earlier
+                      </button>
+                      <button
+                        type="button"
+                        disabled={modalVisitIdx < 0 || modalVisitIdx >= itemDayVisits.length - 1}
+                        onClick={() => void handleMoveItemOrder(selectedItem.id, 1)}
+                        className="px-2.5 py-1.5 rounded-lg border border-border bg-surface-muted text-xs font-semibold text-ink hover:border-amber disabled:opacity-40 cursor-pointer"
+                      >
+                        ↓ Move Later
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteItem(selectedItem.id)}
+                      className="px-3 py-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-700 text-xs font-semibold hover:bg-rose-500/20 transition-colors cursor-pointer"
+                    >
+                      Remove from Trip
+                    </button>
+                  </div>
+                </div>
+
+                {/* Transit travel info if available */}
+                {selectedItem.travelMinutesFromPrevious !== undefined && (
+                  <div className="flex items-center gap-2 text-xs text-muted bg-amber/5 border border-amber/20 px-3 py-2 rounded-lg">
+                    <span>{selectedItem.travelMode === "walk" ? "🚶" : "🚗"}</span>
+                    <span>
+                      Estimated {formatDuration(selectedItem.travelMinutesFromPrevious)}{" "}
+                      {selectedItem.travelMode === "walk" ? "walk" : "drive"} from previous stop
+                    </span>
+                  </div>
+                )}
+
+                {/* Rating */}
+                {selectedItem.rating && (
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="font-bold text-amber">★ {selectedItem.rating.toFixed(1)}</span>
+                    {selectedItem.userRatingsTotal && (
+                      <span className="text-muted">
+                        ({selectedItem.userRatingsTotal.toLocaleString()} reviews)
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {/* Rich Place Facts */}
+                {selectedLocation && (
+                  <PlaceFacts
+                    reasons={selectedLocation.reasons}
+                    about={selectedLocation.about}
+                    address={selectedLocation.address || selectedLocation.formattedAddress}
+                    openingHours={selectedLocation.openingHours}
+                    phone={selectedLocation.phone}
+                    website={selectedLocation.website}
+                    wikipediaUrl={selectedLocation.wikipediaUrl}
+                  />
+                )}
+
+                {/* Description */}
+                {selectedItem.description && (
+                  <div>
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-muted">
+                      About this stop
+                    </h3>
+                    <p className="text-sm text-ink/90 mt-1 leading-relaxed">
+                      {selectedItem.description}
+                    </p>
+                  </div>
+                )}
+
+                {/* Why Waypoint Recommends */}
+                {selectedItem.reasons && selectedItem.reasons.length > 0 && (
+                  <div>
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-muted">
+                      Why Waypoint Recommended This
+                    </h3>
+                    <ul className="mt-1.5 space-y-1.5">
+                      {selectedItem.reasons.map((reason, rIdx) => (
+                        <li key={rIdx} className="text-xs text-ink/80 flex items-start gap-2">
+                          <span className="text-amber mt-0.5">✓</span>
+                          <span>{reason}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {/* Location Address */}
+                {selectedItem.formattedAddress && (
+                  <div className="pt-2 border-t border-border">
+                    <p className="text-xs text-muted flex items-center gap-1.5">
+                      <span>📍</span>
+                      <span>{selectedItem.formattedAddress}</span>
+                    </p>
+                    <a
+                      href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                        selectedItem.name + " " + selectedItem.formattedAddress
+                      )}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber hover:underline mt-2 cursor-pointer"
+                    >
+                      <span>View on Google Maps</span>
+                      <span>↗</span>
+                    </a>
+                  </div>
+                )}
+              </div>
+
+              {/* Footer */}
+              <div className="p-4 border-t border-border bg-surface-muted/40 flex justify-end">
+                <button
+                  onClick={() => setSelectedItemId(null)}
+                  className="px-4 py-2 rounded-lg bg-ink text-white text-xs font-semibold hover:bg-amber transition-colors cursor-pointer border-0"
+                >
+                  Close
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

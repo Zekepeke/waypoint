@@ -14,16 +14,22 @@ import {
   savePlanDays,
   toStoredMustVisit,
   updateTripBudget,
+  updateTripDates,
   updateTripMustVisit,
   type MustVisitPlace,
   type MustVisitTripContext,
   type BudgetSummary,
+  type PlanDay,
   type PlanDayEdit,
   type TripRouteResult,
   type TripResponse,
   type TripType,
 } from "@/lib/api";
 import { auth } from "@/lib/firebase";
+import {
+  readSharedTripWorkspace,
+  saveSharedTripWorkspace,
+} from "@/lib/tripPlanCache";
 import {
   adaptPlanToTripLocations,
   buildRecommenderStops,
@@ -32,6 +38,7 @@ import {
   type PlanDaySummary,
 } from "@/lib/tripAdapter";
 import {
+  formatIsoDateDisplay,
   insertVisit,
   isPlanned,
   milesLabel,
@@ -40,11 +47,13 @@ import {
   planDays,
   removeVisit,
   replaceVisit,
+  resolveIsoDateForDay,
   retimeVisit,
   suggestionFromVisit,
   suggestionsForSlot,
   toMinutes,
   toPlanEdit,
+  validateActivityDateInTrip,
   validateModifiedLocations,
   visitFromSuggestion,
   visitsOn,
@@ -65,6 +74,11 @@ import {
   PlanningHeader,
   DayNavigationRow,
   PlanningMapArea,
+  getTodayDateString,
+  getTripDayCount,
+  validateTripDateRange,
+  persistTripDatesToStorage,
+  readPersistedTripDates,
   type PlaceGeometry,
   type GooglePlacesGeometry,
   type PlaceInfo,
@@ -98,6 +112,64 @@ function crumbMask(edges: { left: boolean; right: boolean }): React.CSSPropertie
 
 /** Suggestions whose photos load with the plan; the rest load as their cards are scrolled to. */
 const PREFETCHED_SUGGESTIONS = 24;
+
+function addDaysIso(baseIso: string, offsetDays: number): string {
+  const d = new Date(`${baseIso.slice(0, 10)}T12:00:00Z`);
+  if (isNaN(d.getTime())) return baseIso;
+  d.setUTCDate(d.getUTCDate() + offsetDays);
+  return d.toISOString().slice(0, 10);
+}
+
+function formatDayDateLabel(isoDate: string): string {
+  const d = new Date(`${isoDate.slice(0, 10)}T12:00:00`);
+  if (isNaN(d.getTime())) return isoDate;
+  return d.toLocaleDateString("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  });
+}
+
+function adjustLocalPlanForDates(
+  startDate: string,
+  endDate: string,
+  prevDays: PlanDaySummary[],
+  prevLocations: TripLocation[]
+): { days: PlanDaySummary[]; locations: TripLocation[] } {
+  const dayCount = getTripDayCount(startDate, endDate) ?? Math.max(1, prevDays.length);
+  const existingDays = planDays(prevDays, prevLocations);
+
+  const nextDays: PlanDaySummary[] = Array.from({ length: dayCount }, (_, idx) => {
+    const dayNumber = idx + 1;
+    const isoDate = addDaysIso(startDate, idx);
+    const formattedDate = formatDayDateLabel(isoDate);
+    const existing = existingDays.find((d) => d.dayNumber === dayNumber);
+    const fallbackWeather =
+      existing?.dayWeather ?? existingDays[existingDays.length - 1]?.dayWeather ?? null;
+    return {
+      dayNumber,
+      planDate: isoDate,
+      dayTitle: existing?.dayTitle || `Day ${dayNumber}`,
+      dayDate: formattedDate,
+      dayWeather: fallbackWeather,
+    };
+  });
+
+  const dayMap = new Map(nextDays.map((d) => [d.dayNumber, d]));
+  const nextLocations = prevLocations.map((loc) => {
+    const clampedDayNum = Math.max(1, Math.min(dayCount, loc.dayNumber ?? 1));
+    const targetDay = dayMap.get(clampedDayNum);
+    return {
+      ...loc,
+      dayNumber: clampedDayNum,
+      planDate: targetDay?.planDate ?? loc.planDate,
+      dayDate: targetDay?.dayDate ?? loc.dayDate,
+      dayTitle: targetDay?.dayTitle ?? loc.dayTitle,
+    };
+  });
+
+  return { days: nextDays, locations: nextLocations };
+}
 
 function TripPlanningContent({
   locations: incomingLocations,
@@ -143,22 +215,46 @@ function TripPlanningContent({
     incomingOnTempUnitChange?.(unit);
   };
 
-  // Real itinerary locations and suggested stops; default empty until loaded from backend API
+  const initialCachedWorkspace = React.useMemo(
+    () => readSharedTripWorkspace(tripId),
+    [tripId]
+  );
+
+  // Real itinerary locations and suggested stops; hydrated from shared workspace cache when available
   const [locations, setLocations] = useState<TripLocation[]>(
-    incomingLocations ?? []
+    () => incomingLocations ?? initialCachedWorkspace?.locations ?? []
   );
   const [additionalStops, setAdditionalStops] = useState<SwapSuggestion[]>(
-    incomingAdditionalSuggestions ?? []
+    () => incomingAdditionalSuggestions ?? initialCachedWorkspace?.additionalStops ?? []
   );
   const [currentTripTitle, setCurrentTripTitle] = useState<string>(
-    tripTitle ?? "Trip Itinerary"
+    () =>
+      tripTitle ??
+      initialCachedWorkspace?.tripTitle ??
+      initialCachedWorkspace?.trip?.name ??
+      "Trip Itinerary"
   );
-  const [tripType, setTripType] = useState<string>(incomingTripType ?? "road_trip");
+  const [tripType, setTripType] = useState<string>(
+    () =>
+      incomingTripType ??
+      initialCachedWorkspace?.tripType ??
+      initialCachedWorkspace?.trip?.tripType ??
+      "road_trip"
+  );
   const [currentSaveStatus, setCurrentSaveStatus] = useState<string>(
     saveStatus ?? "Saved to cloud"
   );
-  // Do not complete mapping API calls until data is returned from backend API
-  const [pageLoading, setPageLoading] = useState<boolean>(Boolean(tripId));
+  // Skip loading state if the trip plan is already in the shared workspace cache
+  const [pageLoading, setPageLoading] = useState<boolean>(() =>
+    Boolean(
+      tripId &&
+        !(
+          initialCachedWorkspace &&
+          (initialCachedWorkspace.locations.length > 0 ||
+            initialCachedWorkspace.days.length > 0)
+        )
+    )
+  );
   const [pageError, setPageError] = useState<string | null>(null);
 
   const [isAddStopsOpen, setIsAddStopsOpen] = useState(true);
@@ -170,10 +266,16 @@ function TripPlanningContent({
   const [swappingId, setSwappingId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   // The plan's days, kept even when every visit is removed from one, so it can be filled again.
-  const [planDaysState, setPlanDays] = useState<PlanDaySummary[]>([]);
+  const [planDaysState, setPlanDays] = useState<PlanDaySummary[]>(
+    () => initialCachedWorkspace?.days ?? []
+  );
+  const [rawPlanDays, setRawPlanDays] = useState<PlanDay[]>(
+    () => initialCachedWorkspace?.rawPlanDays ?? []
+  );
   // Editing the itinerary: where a place is being added, whose times are being changed, and what's being dragged.
   const [insertAt, setInsertAt] = useState<{ dayNumber: number; index: number } | null>(null);
   const [editingTimeId, setEditingTimeId] = useState<string | null>(null);
+  const [editingFocusField, setEditingFocusField] = useState<"date" | "time">("time");
   const [dragging, setDragging] = useState<{ kind: "visit" | "suggestion"; id: string } | null>(null);
   const [dropAt, setDropAt] = useState<{ dayNumber: number; index: number } | null>(null);
   // A suggested stop waiting for the traveler to pick where it goes (from the suggested stops panel).
@@ -264,10 +366,15 @@ function TripPlanningContent({
     };
   }, [isDragging]);
 
-  const [routeData, setRouteData] = useState<TripRouteResult | null>(null);
+  const [routeData, setRouteData] = useState<TripRouteResult | null>(
+    () => initialCachedWorkspace?.routeData ?? null
+  );
   // What the generated plan costs against the trip's budget; the tracker adds up edits on top of it.
-  const [planBudget, setPlanBudget] = useState<BudgetSummary | null>(null);
+  const [planBudget, setPlanBudget] = useState<BudgetSummary | null>(
+    () => initialCachedWorkspace?.planBudget ?? null
+  );
   const [loadedTrip, setLoadedTrip] = useState<TripResponse | null>(() => {
+    if (initialCachedWorkspace?.trip) return initialCachedWorkspace.trip;
     if (typeof window === "undefined" || !tripId) return null;
     try {
       const stored = JSON.parse(localStorage.getItem("waypoint_trips") || "[]");
@@ -361,6 +468,7 @@ function TripPlanningContent({
       const plan = await getTripPlan(tripId, token);
       const adapted = adaptPlanToTripLocations(plan, updated);
       setPlanBudget(plan.budget ?? null);
+      setRawPlanDays(plan.days ?? []);
       setLocations(adapted.locations);
       onLocationsChange?.(adapted.locations);
       setAdditionalStops(adapted.additionalStops);
@@ -380,6 +488,11 @@ function TripPlanningContent({
     }
   }
 
+  const [isUpdatingDates, setIsUpdatingDates] = useState(false);
+  const [customTripDates, setCustomTripDates] = useState<{ startDate: string; endDate: string } | null>(() =>
+    readPersistedTripDates(tripId)
+  );
+
   /** Story 14: change the budget and re-plan to fit it. Only re-plans (the search is reused), so it's quick. */
   async function handleBudgetChange(budgetUsd: number) {
     if (!tripId) return;
@@ -393,6 +506,7 @@ function TripPlanningContent({
       const plan = await getTripPlan(tripId, token);
       const adapted = adaptPlanToTripLocations(plan, updated);
       setPlanBudget(plan.budget ?? null);
+      setRawPlanDays(plan.days ?? []);
       setLocations(adapted.locations);
       onLocationsChange?.(adapted.locations);
       setAdditionalStops(adapted.additionalStops);
@@ -406,9 +520,104 @@ function TripPlanningContent({
     }
   }
 
-  // Load real trip and recommendation plan dynamically if ?id=tripId is in URL
+  /** Update the trip's start and end dates, persist to storage/backend, and adjust the trip plan dates. */
+  async function handleDatesChange(nextStartDate: string, nextEndDate: string) {
+    const check = validateTripDateRange(nextStartDate, nextEndDate);
+    if (!check.valid) {
+      showEditError(check.error || "Please select a valid date range.");
+      return;
+    }
+
+    setIsUpdatingDates(true);
+    setEditError(null);
+    setCurrentSaveStatus("Replanning…");
+
+    // Persist immediately to localStorage so Trip Creation, Trip Planning, and Calendar reflect the new range
+    persistTripDatesToStorage(tripId, nextStartDate, nextEndDate);
+    setCustomTripDates({ startDate: nextStartDate, endDate: nextEndDate });
+    setLoadedTrip((prev) =>
+      prev ? { ...prev, startDate: nextStartDate, endDate: nextEndDate } : prev
+    );
+
+    // Adjust local days and locations immediately for instant UI responsiveness
+    const adjustedLocal = adjustLocalPlanForDates(
+      nextStartDate,
+      nextEndDate,
+      planDaysState,
+      locations
+    );
+    setPlanDays(adjustedLocal.days);
+    setLocations(adjustedLocal.locations);
+    onLocationsChange?.(adjustedLocal.locations);
+
+    if (!tripId || !canEditMustVisit) {
+      setIsUpdatingDates(false);
+      setCurrentSaveStatus("Saved to cloud");
+      flash("Updated trip dates and adjusted your itinerary.", 4000);
+      return;
+    }
+
+    try {
+      await flushPlanSave();
+      const token = (await firebaseUser?.getIdToken()) ?? undefined;
+      const updated = await updateTripDates(tripId, nextStartDate, nextEndDate, token);
+      setLoadedTrip(updated);
+      await generateTripPlan(tripId, undefined, token);
+      const plan = await getTripPlan(tripId, token);
+      const adapted = adaptPlanToTripLocations(plan, updated);
+      setPlanBudget(plan.budget ?? null);
+      setRawPlanDays(plan.days ?? []);
+      if (adapted.locations.length > 0) {
+        setLocations(adapted.locations);
+        onLocationsChange?.(adapted.locations);
+      }
+      if (adapted.additionalStops.length > 0) {
+        setAdditionalStops(adapted.additionalStops);
+      }
+      if (adapted.days.length > 0) {
+        setPlanDays(adapted.days);
+      }
+      setEditedByHand(false);
+      setCurrentSaveStatus("Saved to cloud");
+      flash("Updated trip dates and replanned your itinerary.", 4000);
+    } catch (err) {
+      setCurrentSaveStatus("Saved locally");
+      if (err instanceof ApiError && err.status === 422) {
+        showEditError(err.message);
+      } else {
+        flash("Updated trip dates and adjusted your itinerary.", 4000);
+      }
+    } finally {
+      setIsUpdatingDates(false);
+    }
+  }
+
+  // Load real trip and recommendation plan dynamically if ?id=tripId is in URL and not already in shared cache
   useEffect(() => {
     if (!tripId) return;
+
+    const cached = readSharedTripWorkspace(tripId);
+    if (cached && (cached.locations.length > 0 || cached.days.length > 0)) {
+      if (cached.trip) {
+        setLoadedTrip(cached.trip);
+        if (cached.trip.name) setCurrentTripTitle(cached.trip.name);
+        if (cached.trip.tripType) setTripType(cached.trip.tripType);
+      } else if (cached.tripTitle) {
+        setCurrentTripTitle(cached.tripTitle);
+      }
+      if (cached.startDate && cached.endDate) {
+        setCustomTripDates({ startDate: cached.startDate, endDate: cached.endDate });
+      }
+      setLocations(cached.locations);
+      onLocationsChange?.(cached.locations);
+      setPlanDays(cached.days);
+      setAdditionalStops(cached.additionalStops);
+      setRawPlanDays(cached.rawPlanDays);
+      if (cached.planBudget !== undefined) setPlanBudget(cached.planBudget);
+      if (cached.routeData !== undefined) setRouteData(cached.routeData);
+      setPageLoading(false);
+      return;
+    }
 
     let isMounted = true;
     async function loadTripAndPlan() {
@@ -435,6 +644,10 @@ function TripPlanningContent({
         if (trip?.tripType) {
           setTripType(trip.tripType);
         }
+        if (trip?.startDate && trip?.endDate) {
+          setCustomTripDates({ startDate: trip.startDate, endDate: trip.endDate });
+          persistTripDatesToStorage(tripId, trip.startDate, trip.endDate);
+        }
 
         let plan = await getTripPlan(tripId!, token);
         if (!isMounted) return;
@@ -457,6 +670,7 @@ function TripPlanningContent({
 
         const adapted = adaptPlanToTripLocations(plan, trip);
         setPlanBudget(plan.budget ?? null);
+        setRawPlanDays(plan.days ?? []);
         setPlanDays(adapted.days);
         if (adapted.locations.length > 0) {
           setLocations(adapted.locations);
@@ -467,16 +681,32 @@ function TripPlanningContent({
         }
 
         // Only fetch driving route from the backend router for road trips with multiple stops
+        let fetchedRoute: TripRouteResult | null = null;
         if (trip?.tripType !== "destination" && adapted.locations.length >= 2) {
           try {
             const route = await getTripRoute(tripId!, token);
             if (isMounted && route) {
+              fetchedRoute = route;
               setRouteData(route);
             }
           } catch (routeErr) {
             console.warn("Could not fetch route from backend for trip:", routeErr);
           }
         }
+
+        saveSharedTripWorkspace(tripId, {
+          trip,
+          tripTitle: trip?.name || currentTripTitle,
+          tripType: trip?.tripType || tripType,
+          startDate: trip?.startDate || customTripDates?.startDate,
+          endDate: trip?.endDate || customTripDates?.endDate,
+          locations: adapted.locations,
+          days: adapted.days,
+          additionalStops: adapted.additionalStops,
+          rawPlanDays: plan.days ?? [],
+          planBudget: plan.budget ?? null,
+          routeData: fetchedRoute,
+        });
 
         setCurrentSaveStatus("Saved to cloud");
       } catch (err: unknown) {
@@ -500,6 +730,22 @@ function TripPlanningContent({
       isMounted = false;
     };
   }, [tripId, onLocationsChange]);
+
+  // Apply persisted custom dates on mount when in local/preview mode so reloads keep the updated schedule
+  const appliedInitialDatesRef = useRef(false);
+  useEffect(() => {
+    if (appliedInitialDatesRef.current || tripId || !customTripDates) return;
+    appliedInitialDatesRef.current = true;
+    const adjusted = adjustLocalPlanForDates(
+      customTripDates.startDate,
+      customTripDates.endDate,
+      planDaysState,
+      locations
+    );
+    setPlanDays(adjusted.days);
+    setLocations(adjusted.locations);
+    onLocationsChange?.(adjusted.locations);
+  }, [tripId, customTripDates, planDaysState, locations, onLocationsChange]);
 
   const selectedLocation =
     locations.find((location) => location.id === selectedId) ?? null;
@@ -538,10 +784,22 @@ function TripPlanningContent({
   const handleViewCalendar =
     onViewCalendar ??
     (() => {
-      // The calendar reads the saved plan: store the latest edit first so it shows there.
-      void flushPlanSave().finally(() => {
-        router.push(tripId ? `/calendar?id=${encodeURIComponent(tripId)}` : "/calendar");
+      // Save current state to shared workspace immediately so /calendar opens instantaneously without API reloads
+      saveSharedTripWorkspace(tripId, {
+        trip: loadedTrip,
+        tripTitle: currentTripTitle,
+        tripType,
+        startDate: tripStartDate,
+        endDate: tripEndDate,
+        locations,
+        days: planDaysState,
+        additionalStops,
+        rawPlanDays,
+        planBudget,
+        routeData,
       });
+      void flushPlanSave();
+      router.push(tripId ? `/calendar?id=${encodeURIComponent(tripId)}` : "/calendar");
     });
 
   // Owners and editors can rearrange the plan (and a preview without a saved trip is the viewer's own).
@@ -564,7 +822,46 @@ function TripPlanningContent({
   }, [locations, planDaysState]);
 
   const [selectedDayFilter, setSelectedDayFilter] = useState<number | null>(null);
-  const tripStartDate = loadedTrip?.startDate;
+  const defaultPreviewStart = React.useMemo(() => getTodayDateString(), []);
+  const defaultPreviewEnd = React.useMemo(
+    () => addDaysIso(defaultPreviewStart, Math.max(0, dayGroups.length - 1)),
+    [defaultPreviewStart, dayGroups.length]
+  );
+  const tripStartDate = customTripDates?.startDate || loadedTrip?.startDate || defaultPreviewStart;
+  const tripEndDate = customTripDates?.endDate || loadedTrip?.endDate || defaultPreviewEnd;
+
+  // Keep shared workspace cache synchronized with any state changes on the trip-planning page
+  useEffect(() => {
+    if (pageLoading) return;
+    if (locations.length === 0 && planDaysState.length === 0 && !loadedTrip) return;
+    saveSharedTripWorkspace(tripId, {
+      trip: loadedTrip,
+      tripTitle: currentTripTitle,
+      tripType,
+      startDate: tripStartDate,
+      endDate: tripEndDate,
+      locations,
+      days: planDaysState,
+      additionalStops,
+      rawPlanDays,
+      planBudget,
+      routeData,
+    });
+  }, [
+    tripId,
+    pageLoading,
+    loadedTrip,
+    currentTripTitle,
+    tripType,
+    tripStartDate,
+    tripEndDate,
+    locations,
+    planDaysState,
+    additionalStops,
+    rawPlanDays,
+    planBudget,
+    routeData,
+  ]);
 
   // Extract calendar dates for the navigation bar
   const dayNavItems: DayNavItem[] = React.useMemo(() => {
@@ -575,7 +872,7 @@ function TripPlanningContent({
         displayDate = match ? match[1] : group.dayDate;
       } else if (tripStartDate) {
         try {
-          const base = new Date(tripStartDate);
+          const base = new Date(`${tripStartDate}T12:00:00`);
           if (!isNaN(base.getTime())) {
             const d = new Date(base);
             d.setDate(d.getDate() + (group.dayNumber - 1));
@@ -658,6 +955,7 @@ function TripPlanningContent({
       try {
         const token = (await firebaseUser?.getIdToken()) ?? undefined;
         const saved = await savePlanDays(tripId, days, token);
+        setRawPlanDays(saved);
         const mealCosts = new Map(
           saved.flatMap((day) => day.activities)
             .filter((a) => a.isMeal && a.placeId && a.estimatedCostUsd != null)
@@ -705,11 +1003,14 @@ function TripPlanningContent({
   function commitEdit(next: TripLocation[], message: string, overran = false, warning: string | null = null) {
     setLocations(next);
     onLocationsChange?.(next);
-    if (warning) {
-      showEditWarning(warning);
+    const fullWarning = overran
+      ? [warning, "The day now runs until midnight, so check its later times."].filter(Boolean).join(" ")
+      : warning;
+    if (fullWarning) {
+      showEditWarning(fullWarning);
     } else {
       setEditWarning(null);
-      flash(overran ? `${message} The day now runs until midnight, so check its later times.` : message, overran ? 5000 : 2800);
+      flash(message, 2800);
     }
     schedulePlanSave(next);
   }
@@ -792,12 +1093,37 @@ function TripPlanningContent({
     commitEdit(removeVisit(locations, location.id), `Removed ${location.name} from Day ${location.dayNumber ?? 1}.`);
   }
 
-  function saveTimes(id: string, start: string, end: string) {
+  function saveTimes(
+    id: string,
+    start: string,
+    end: string,
+    targetDayNumber?: number,
+    targetDate?: string
+  ) {
     const visit = locations.find((loc) => loc.id === id);
     if (!visit) {
       setEditingTimeId(null);
       return;
     }
+
+    let resolvedDayNumber = targetDayNumber ?? visit.dayNumber ?? 1;
+    if (targetDate) {
+      const dateCheck = validateActivityDateInTrip(
+        targetDate,
+        editDays,
+        tripStartDate,
+        tripEndDate,
+        visit.name
+      );
+      if (!dateCheck.valid || dateCheck.dayNumber == null) {
+        const msg = dateCheck.error || `That date is outside your trip plan for ${visit.name}.`;
+        setTimeEditorError(msg);
+        showEditWarning(msg);
+        return;
+      }
+      resolvedDayNumber = dateCheck.dayNumber;
+    }
+
     const startMin = toMinutes(start);
     const endMin = toMinutes(end);
     if (startMin == null || endMin == null || endMin <= startMin) {
@@ -806,7 +1132,7 @@ function TripPlanningContent({
       showEditError(msg);
       return;
     }
-    const result = retimeVisit(locations, editDays, id, start, end);
+    const result = retimeVisit(locations, editDays, id, start, end, resolvedDayNumber);
     const validation = validateModifiedLocations(
       locations,
       result.locations,
@@ -821,7 +1147,13 @@ function TripPlanningContent({
     }
     setTimeEditorError(null);
     setEditingTimeId(null);
-    commitEdit(result.locations, `Updated the time for ${visit.name}.`, result.overran, validation.warning);
+    const movedDay = resolvedDayNumber !== (visit.dayNumber ?? 1);
+    const summaryMsg = movedDay
+      ? `Moved ${visit.name} to Day ${resolvedDayNumber}${
+          targetDate ? ` (${formatIsoDateDisplay(targetDate)})` : ""
+        }.`
+      : `Updated the schedule for ${visit.name}.`;
+    commitEdit(result.locations, summaryMsg, result.overran, validation.warning);
   }
 
   /** Where a dragged visit would land: its position among the day's other visits. */
@@ -863,6 +1195,7 @@ function TripPlanningContent({
     onEditLocation ??
     ((location: TripLocation) => {
       setTimeEditorError(null);
+      setEditingFocusField("time");
       setEditingTimeId(location.id);
     });
 
@@ -1219,6 +1552,18 @@ function TripPlanningContent({
         onTempUnitChange={handleTempUnitChange}
         onBack={handleBack}
         onShare={handleShare}
+        startDate={tripStartDate}
+        endDate={tripEndDate}
+        canEditDates={canEditPlan}
+        isUpdatingDates={isUpdatingDates}
+        onConfirmDates={handleDatesChange}
+        onDateValidationError={(err) => {
+          if (err) {
+            showEditError(err);
+          } else {
+            setEditError(null);
+          }
+        }}
       />
 
       {/* Main Workspace */}
@@ -1734,7 +2079,7 @@ function TripPlanningContent({
                                         )}
                                       </div>
 
-                                      {/* Prominently show Time Window, Cost, Weather, and Type Badges */}
+                                      {/* Prominently show Date, Time Window, Cost, Weather, and Type Badges */}
                                       <div className="mt-auto pt-2 flex items-center gap-2 flex-wrap">
                                         {editingTimeId === location.id ? (
                                           <TimeRangeEditor
@@ -1743,38 +2088,98 @@ function TripPlanningContent({
                                               location.endTime?.slice(0, 5) ||
                                               `${String(Math.min(23, Math.floor((toMinutes(location.startTime) ?? 540) / 60) + 1)).padStart(2, "0")}:00`
                                             }
+                                            date={resolveIsoDateForDay(
+                                              location.dayNumber ?? dayGroup.dayNumber,
+                                              editDays,
+                                              tripStartDate,
+                                              location.planDate
+                                            )}
+                                            dayNumber={location.dayNumber ?? dayGroup.dayNumber}
+                                            days={editDays}
+                                            tripStartDate={tripStartDate}
+                                            tripEndDate={tripEndDate}
+                                            activityName={location.name}
+                                            focusField={editingFocusField}
                                             error={timeEditorError}
-                                            onSave={(start, end) => saveTimes(location.id, start, end)}
+                                            onDateWarning={(msg) => {
+                                              if (msg) showEditWarning(msg);
+                                            }}
+                                            onSave={(start, end, targetDay, targetDate) =>
+                                              saveTimes(location.id, start, end, targetDay, targetDate)
+                                            }
                                             onCancel={() => {
                                               setTimeEditorError(null);
                                               setEditingTimeId(null);
                                             }}
                                           />
-                                        ) : displayTimeWindow && (
-                                          <button
-                                            type="button"
-                                            disabled={!canEditPlan}
-                                            onClick={(event) => {
-                                              event.stopPropagation();
-                                              setTimeEditorError(null);
-                                              setEditingTimeId(location.id);
-                                            }}
-                                            title={canEditPlan ? "Change the time" : undefined}
-                                            className="inline-flex items-center gap-1 rounded-md bg-amber/10 px-2 py-0.5 text-[11px] font-semibold text-amber border border-amber/20 cursor-pointer enabled:hover:bg-amber/20 disabled:cursor-default"
-                                          >
-                                            <svg
-                                              width="11"
-                                              height="11"
-                                              viewBox="0 0 16 16"
-                                              fill="none"
-                                              stroke="currentColor"
-                                              strokeWidth="2"
-                                            >
-                                              <circle cx="8" cy="8" r="7" />
-                                              <path d="M8 4v4l2.5 2.5" />
-                                            </svg>
-                                            <span>{displayTimeWindow}</span>
-                                          </button>
+                                        ) : (
+                                          <>
+                                            {canEditPlan && (
+                                              <button
+                                                type="button"
+                                                onClick={(event) => {
+                                                  event.stopPropagation();
+                                                  setTimeEditorError(null);
+                                                  setEditingFocusField("date");
+                                                  setEditingTimeId(location.id);
+                                                }}
+                                                title="Change the date via calendar"
+                                                aria-label={`Change the date of ${location.name}`}
+                                                className="inline-flex items-center gap-1 rounded-md bg-surface px-2 py-0.5 text-[11px] font-semibold text-ink border border-border/80 cursor-pointer hover:border-amber hover:text-amber transition-colors"
+                                              >
+                                                <svg
+                                                  width="11"
+                                                  height="11"
+                                                  viewBox="0 0 16 16"
+                                                  fill="none"
+                                                  stroke="currentColor"
+                                                  strokeWidth="1.7"
+                                                  strokeLinecap="round"
+                                                  strokeLinejoin="round"
+                                                >
+                                                  <rect x="2" y="3" width="12" height="11" rx="2" />
+                                                  <path d="M2 6.5h12M5.5 1.5v3M10.5 1.5v3" />
+                                                </svg>
+                                                <span>
+                                                  {formatIsoDateDisplay(
+                                                    resolveIsoDateForDay(
+                                                      location.dayNumber ?? dayGroup.dayNumber,
+                                                      editDays,
+                                                      tripStartDate,
+                                                      location.planDate
+                                                    )
+                                                  ).replace(/,\s*\d{4}$/, "") || `Day ${location.dayNumber ?? dayGroup.dayNumber}`}
+                                                </span>
+                                              </button>
+                                            )}
+                                            {displayTimeWindow && (
+                                              <button
+                                                type="button"
+                                                disabled={!canEditPlan}
+                                                onClick={(event) => {
+                                                  event.stopPropagation();
+                                                  setTimeEditorError(null);
+                                                  setEditingFocusField("time");
+                                                  setEditingTimeId(location.id);
+                                                }}
+                                                title={canEditPlan ? "Change the date or time" : undefined}
+                                                className="inline-flex items-center gap-1 rounded-md bg-amber/10 px-2 py-0.5 text-[11px] font-semibold text-amber border border-amber/20 cursor-pointer enabled:hover:bg-amber/20 disabled:cursor-default"
+                                              >
+                                                <svg
+                                                  width="11"
+                                                  height="11"
+                                                  viewBox="0 0 16 16"
+                                                  fill="none"
+                                                  stroke="currentColor"
+                                                  strokeWidth="2"
+                                                >
+                                                  <circle cx="8" cy="8" r="7" />
+                                                  <path d="M8 4v4l2.5 2.5" />
+                                                </svg>
+                                                <span>{displayTimeWindow}</span>
+                                              </button>
+                                            )}
+                                          </>
                                         )}
                                         {location.type && (
                                           <span className="rounded bg-surface px-2 py-0.5 text-[11px] text-muted font-medium border border-border/40">
@@ -1854,8 +2259,8 @@ function TripPlanningContent({
                         onClick={() => handleEditLocation(selectedLocation)}
                         hidden={!canEditPlan}
                         className="text-muted hover:text-ink bg-transparent border-0 p-0 cursor-pointer shrink-0"
-                        aria-label={`Change the time of ${selectedLocation.name}`}
-                        title="Change the time"
+                        aria-label={`Change the date or time of ${selectedLocation.name}`}
+                        title="Change the date or time"
                       >
                         <svg
                           width="15"
@@ -1879,10 +2284,45 @@ function TripPlanningContent({
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-4 pt-3 border-t border-border">
                         {selectedLocation.dayNumber != null && (
                           <div>
-                            <p className="text-xs text-muted">Day</p>
+                            <p className="text-xs text-muted">Day &amp; Date</p>
                             <p className="text-xs font-semibold mt-0.5">
                               Day {selectedLocation.dayNumber}
+                              {(() => {
+                                const iso = resolveIsoDateForDay(
+                                  selectedLocation.dayNumber,
+                                  editDays,
+                                  tripStartDate,
+                                  selectedLocation.planDate
+                                );
+                                return iso ? ` · ${formatIsoDateDisplay(iso).replace(/,\s*\d{4}$/, "")}` : "";
+                              })()}
                             </p>
+                            {canEditPlan && editingTimeId !== selectedLocation.id && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTimeEditorError(null);
+                                  setEditingFocusField("date");
+                                  setEditingTimeId(selectedLocation.id);
+                                }}
+                                className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-semibold text-muted hover:text-amber bg-transparent border-0 p-0 cursor-pointer"
+                              >
+                                <svg
+                                  width="11"
+                                  height="11"
+                                  viewBox="0 0 16 16"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="1.7"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                >
+                                  <rect x="2" y="3" width="12" height="11" rx="2" />
+                                  <path d="M2 6.5h12M5.5 1.5v3M10.5 1.5v3" />
+                                </svg>
+                                <span>Change date</span>
+                              </button>
+                            )}
                           </div>
                         )}
                         {(selectedLocation.timeWindow || selectedLocation.startTime) && (
@@ -1910,6 +2350,7 @@ function TripPlanningContent({
                                 type="button"
                                 onClick={() => {
                                   setTimeEditorError(null);
+                                  setEditingFocusField("time");
                                   setEditingTimeId(selectedLocation.id);
                                 }}
                                 className="mt-0.5 text-[11px] font-semibold text-muted hover:text-amber bg-transparent border-0 p-0 cursor-pointer"
@@ -1944,8 +2385,25 @@ function TripPlanningContent({
                         <TimeRangeEditor
                           start={selectedLocation.startTime?.slice(0, 5) || "09:00"}
                           end={selectedLocation.endTime?.slice(0, 5) || "10:30"}
+                          date={resolveIsoDateForDay(
+                            selectedLocation.dayNumber ?? 1,
+                            editDays,
+                            tripStartDate,
+                            selectedLocation.planDate
+                          )}
+                          dayNumber={selectedLocation.dayNumber ?? 1}
+                          days={editDays}
+                          tripStartDate={tripStartDate}
+                          tripEndDate={tripEndDate}
+                          activityName={selectedLocation.name}
+                          focusField={editingFocusField}
                           error={timeEditorError}
-                          onSave={(start, end) => saveTimes(selectedLocation.id, start, end)}
+                          onDateWarning={(msg) => {
+                            if (msg) showEditWarning(msg);
+                          }}
+                          onSave={(start, end, targetDay, targetDate) =>
+                            saveTimes(selectedLocation.id, start, end, targetDay, targetDate)
+                          }
                           onCancel={() => {
                             setTimeEditorError(null);
                             setEditingTimeId(null);

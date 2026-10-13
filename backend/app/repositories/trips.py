@@ -186,6 +186,18 @@ def set_budget(db: FirestoreClient, trip_id: str, budget: float) -> Optional[Tri
     return get_trip(db, trip_id)
 
 
+def set_dates(db: FirestoreClient, trip_id: str, start_date: Any, end_date: Any) -> Optional[TripOut]:
+    """Change the trip's start and end dates (startDate, endDate). None if the trip doesn't exist."""
+    start_iso = start_date.isoformat() if hasattr(start_date, "isoformat") else str(start_date)
+    end_iso = end_date.isoformat() if hasattr(end_date, "isoformat") else str(end_date)
+    db.collection(TRIPS).document(trip_id).update({
+        "startDate": start_iso,
+        "endDate": end_iso,
+        "updatedAt": datetime.now(timezone.utc),
+    })
+    return get_trip(db, trip_id)
+
+
 def delete_trip(db: FirestoreClient, trip_id: str) -> None:
     trip_ref = db.collection(TRIPS).document(trip_id)
     members_ref = trip_ref.collection(MEMBERS)

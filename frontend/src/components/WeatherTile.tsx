@@ -1040,3 +1040,103 @@ export function TransitWeatherTile({
   );
 }
 
+// ─── Modular Temperature Unit Hook & Toggle ───────────────────────────────────
+
+const TEMP_UNIT_STORAGE_KEY = "waypoint_temp_unit";
+const TEMP_UNIT_EVENT_NAME = "waypoint:temp-unit-change";
+
+/**
+ * Modular React hook that reads and persists the user's preferred temperature unit ("F" | "C")
+ * across the Trip Planning page, Calendar page, and Settings page.
+ */
+export function useTemperatureUnit(initialUnit: "F" | "C" = "F"): [
+  "F" | "C",
+  (nextUnit: "F" | "C") => void
+] {
+  const [unit, setUnitState] = React.useState<"F" | "C">(() => {
+    if (typeof window !== "undefined") {
+      const saved = window.localStorage.getItem(TEMP_UNIT_STORAGE_KEY);
+      if (saved === "C" || saved === "F") return saved;
+    }
+    return initialUnit;
+  });
+
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const syncUnit = () => {
+      const saved = window.localStorage.getItem(TEMP_UNIT_STORAGE_KEY);
+      if (saved === "C" || saved === "F") {
+        setUnitState(saved);
+      }
+    };
+    syncUnit();
+    window.addEventListener("storage", syncUnit);
+    window.addEventListener(TEMP_UNIT_EVENT_NAME, syncUnit);
+    return () => {
+      window.removeEventListener("storage", syncUnit);
+      window.removeEventListener(TEMP_UNIT_EVENT_NAME, syncUnit);
+    };
+  }, []);
+
+  const setUnit = React.useCallback((nextUnit: "F" | "C") => {
+    setUnitState(nextUnit);
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(TEMP_UNIT_STORAGE_KEY, nextUnit);
+        window.dispatchEvent(new CustomEvent(TEMP_UNIT_EVENT_NAME, { detail: nextUnit }));
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }, []);
+
+  return [unit, setUnit];
+}
+
+export interface TemperatureUnitToggleProps {
+  unit: "F" | "C";
+  onChange: (nextUnit: "F" | "C") => void;
+  className?: string;
+}
+
+/** Modular °F / °C segmented toggle reusable in headers, calendars, and settings menus. */
+export function TemperatureUnitToggle({
+  unit,
+  onChange,
+  className = "",
+}: TemperatureUnitToggleProps) {
+  return (
+    <div
+      className={`wp-segmented bg-surface-muted p-0.5 rounded-lg border border-border/70 flex items-center ${className}`}
+      role="group"
+      aria-label="Temperature unit"
+    >
+      <button
+        type="button"
+        onClick={() => onChange("F")}
+        className={`px-2 py-1 text-[11px] font-semibold rounded-md transition-all cursor-pointer border-0 ${
+          unit === "F"
+            ? "bg-panel text-ink shadow-2xs"
+            : "bg-transparent text-muted hover:text-ink"
+        }`}
+        aria-pressed={unit === "F"}
+      >
+        °F
+      </button>
+      <button
+        type="button"
+        onClick={() => onChange("C")}
+        className={`px-2 py-1 text-[11px] font-semibold rounded-md transition-all cursor-pointer border-0 ${
+          unit === "C"
+            ? "bg-panel text-ink shadow-2xs"
+            : "bg-transparent text-muted hover:text-ink"
+        }`}
+        aria-pressed={unit === "C"}
+      >
+        °C
+      </button>
+    </div>
+  );
+}
+
+
