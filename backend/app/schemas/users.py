@@ -30,6 +30,8 @@ class _CamelModel(BaseModel):
 
 class UserPreferences(_CamelModel):
     styles: list[str] = []
+    pacing: Optional[str] = None
+    preferred_airline: Optional[str] = None
 
 
 class UserCreate(_CamelModel):

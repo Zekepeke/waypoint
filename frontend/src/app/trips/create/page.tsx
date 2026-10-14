@@ -30,6 +30,7 @@ import {
 } from "@/components/planning/TripDateRangePicker";
 import { useAuth } from "@/context/AuthContext";
 import UserMenu from "@/components/auth/UserMenu";
+import { routes } from "@/lib/routes";
 
 interface FieldErrors {
   name?: string;
@@ -219,6 +220,29 @@ function computeDefaultDates(
   };
 }
 
+const STYLE_TO_ACTIVITIES: Record<string, string[]> = {
+  sightseeing: ["Photography", "Museums"],
+  museums: ["Museums"],
+  art: ["Museums", "Photography"],
+  history: ["Museums"],
+  food: ["Food Tours", "Cooking Classes"],
+  nature: ["Hiking", "Wildlife"],
+  beaches: ["Beaches", "Water Sports"],
+  relaxation: ["Spa & Wellness"],
+  nightlife: ["Nightlife"],
+  adventure: ["Hiking", "Cycling", "Water Sports"],
+  shopping: ["Shopping"],
+  roadside: ["Photography"],
+};
+
+function matchStyleOption(style: string): string | null {
+  const norm = style.toLowerCase();
+  const direct = STYLE_OPTIONS.find((opt) => opt.value === norm && opt.value !== "");
+  if (direct) return direct.value;
+  if (norm === "art" || norm === "history") return "museums";
+  return null;
+}
+
 function computeDefaultStyle(styleParam?: string | null): string {
   if (!styleParam || styleParam === "all") return "";
   const normalized = styleParam.toLowerCase();
@@ -239,6 +263,7 @@ function computeDefaultStyle(styleParam?: string | null): string {
   return mapping[normalized] || "";
 }
 
+
 function computeDefaultTripName(
   nameParam?: string | null,
   destParam?: string | null,
@@ -257,7 +282,7 @@ function CreateTripForm() {
   const searchParams = useSearchParams();
 
   // Authentication state
-  const { firebaseUser: currentUser, loading: authLoading } = useAuth();
+  const { firebaseUser: currentUser, profile, loading: authLoading } = useAuth();
 
   const paramRegion = searchParams.get("region") || "";
   const paramDestination = searchParams.get("destination") || "";
@@ -319,7 +344,9 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
     return null;
   });
   const [additionalStops, setAdditionalStops] = useState<VerifiedPlace[]>([]);
-  const [preferredAirline, setPreferredAirline] = useState<string>("");
+  const [preferredAirline, setPreferredAirline] = useState<string>(
+    () => profile?.preferences?.preferredAirline || ""
+  );
 
   // Road Trip fields (verified OpenStreetMap locations) - default to null (empty)
   const [startingCity, setStartingCity] = useState<VerifiedPlace | null>(null);
@@ -367,9 +394,90 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
   }, [paramTripId, paramStartDate, paramEndDate]);
 
   const [isRoundTrip, setIsRoundTrip] = useState<boolean>(false);
-  const [tripStyle, setTripStyle] = useState<string>(() => computeDefaultStyle(paramStyle));
+  const [tripStyle, setTripStyle] = useState<string>(() => {
+    if (paramStyle) return computeDefaultStyle(paramStyle);
+    const userStyles = profile?.preferences?.styles;
+    if (userStyles && userStyles.length > 0) {
+      for (const s of userStyles) {
+        const match = matchStyleOption(s);
+        if (match) return match;
+      }
+    }
+    return "";
+  });
   const [budget, setBudget] = useState<string>(paramBudget || "");
-  const [pacing, setPacing] = useState<Pacing>("moderate");
+  const [pacing, setPacing] = useState<Pacing>(() => profile?.preferences?.pacing ?? "moderate");
+
+  // Auto-fill tracking to show subtle badges and prevent overwriting manual user choices
+  const [tripStyleAutoFilled, setTripStyleAutoFilled] = useState<boolean>(
+    () => !paramStyle && !!profile?.preferences?.styles?.some((s) => !!matchStyleOption(s))
+  );
+  const [pacingAutoFilled, setPacingAutoFilled] = useState<boolean>(
+    () => !!profile?.preferences?.pacing
+  );
+  const [activitiesAutoFilled, setActivitiesAutoFilled] = useState<boolean>(false);
+  const [airlineAutoFilled, setAirlineAutoFilled] = useState<boolean>(
+    () => !!profile?.preferences?.preferredAirline
+  );
+
+  const userEditedStyle = useRef<boolean>(false);
+  const userEditedPacing = useRef<boolean>(false);
+  const userEditedActivities = useRef<boolean>(false);
+  const userEditedAirline = useRef<boolean>(false);
+  const autoFilledProfileRef = useRef<boolean>(false);
+
+  // Auto-fill preferences from user profile when profile is loaded
+  useEffect(() => {
+    if (!profile || autoFilledProfileRef.current) return;
+    autoFilledProfileRef.current = true;
+
+    const userPrefs = profile.preferences;
+    if (!userPrefs) return;
+
+    // 1. Auto-fill trip style from user's preferred styles
+    const userStyles = userPrefs.styles;
+    if (userStyles && userStyles.length > 0) {
+      if (!paramStyle && !userEditedStyle.current) {
+        for (const s of userStyles) {
+          const match = matchStyleOption(s);
+          if (match) {
+            setTripStyle(match);
+            setTripStyleAutoFilled(true);
+            break;
+          }
+        }
+      }
+
+      // 2. Auto-fill activities matching the user's preferred styles
+      if (!userEditedActivities.current) {
+        setSelectedActivities((prev) => {
+          if (prev.length > 0) return prev;
+          const matched: string[] = [];
+          for (const s of userStyles) {
+            const acts = STYLE_TO_ACTIVITIES[s];
+            if (acts) matched.push(...acts);
+          }
+          if (matched.length > 0) {
+            setActivitiesAutoFilled(true);
+            return Array.from(new Set(matched));
+          }
+          return prev;
+        });
+      }
+    }
+
+    // 3. Auto-fill trip pacing
+    if (userPrefs.pacing && !userEditedPacing.current) {
+      setPacing(userPrefs.pacing);
+      setPacingAutoFilled(true);
+    }
+
+    // 4. Auto-fill preferred airline
+    if (userPrefs.preferredAirline && !userEditedAirline.current) {
+      setPreferredAirline(userPrefs.preferredAirline);
+      setAirlineAutoFilled(true);
+    }
+  }, [profile, paramStyle]);
 
   // Step 2: Accommodation
   const [selectedAccommodations, setSelectedAccommodations] = useState<string[]>([]);
@@ -451,6 +559,8 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
   }
 
   function toggleActivity(item: string) {
+    userEditedActivities.current = true;
+    setActivitiesAutoFilled(false);
     setSelectedActivities((prev) =>
       prev.includes(item) ? prev.filter((i) => i !== item) : [...prev, item]
     );
@@ -728,8 +838,14 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
         preferences: {
           budget: budget ? parseFloat(budget.replace(/[^0-9.]/g, "")) : undefined,
           pace: pacing,
-          tripStyles: tripStyle ? [tripStyle] : [],
-          styles: tripStyle ? [tripStyle] : [],
+          tripStyles: Array.from(new Set([
+            ...(tripStyle ? [tripStyle] : []),
+            ...(profile?.preferences?.styles ?? []),
+          ])),
+          styles: Array.from(new Set([
+            ...(tripStyle ? [tripStyle] : []),
+            ...(profile?.preferences?.styles ?? []),
+          ])),
           roundTrip: tripType === "road_trip" ? isRoundTrip : false,
           detourKm: parsedDetourKm,
           maxOffPathMiles: Math.round(parsedDetourKm / 1.60934),
@@ -801,7 +917,10 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
         departureDate,
         returnDate,
         style: tripStyle,
-        styles: tripStyle ? [tripStyle] : [],
+        styles: Array.from(new Set([
+          ...(tripStyle ? [tripStyle] : []),
+          ...(profile?.preferences?.styles ?? []),
+        ])),
         budget,
         pacing,
         accommodation: selectedAccommodations,
@@ -1185,7 +1304,11 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                     </label>
                     <select
                       value={preferredAirline}
-                      onChange={(e) => setPreferredAirline(e.target.value)}
+                      onChange={(e) => {
+                        userEditedAirline.current = true;
+                        setAirlineAutoFilled(false);
+                        setPreferredAirline(e.target.value);
+                      }}
                       className="w-full rounded-lg border border-stone-300 bg-white px-3.5 py-2.5 text-sm text-stone-900 focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20 focus:outline-none transition-all"
                     >
                       {AIRLINE_OPTIONS.map((airline) => (
@@ -1194,9 +1317,16 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                         </option>
                       ))}
                     </select>
-                    <p className="mt-1 text-[11px] text-stone-400">
-                      Specify an airline preference for flight discovery and booking.
-                    </p>
+                    {airlineAutoFilled ? (
+                      <p className="text-[11px] text-[#8a5b12] mt-1.5 flex items-center gap-1 font-medium">
+                        <span>✨</span>
+                        <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-[#70480d]">trip preferences</Link></span>
+                      </p>
+                    ) : (
+                      <p className="mt-1 text-[11px] text-stone-400">
+                        Specify an airline preference for flight discovery and booking.
+                      </p>
+                    )}
                   </div>
 
                   <OffPathDistanceField
@@ -1461,7 +1591,11 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                   <div className="relative">
                     <select
                       value={tripStyle}
-                      onChange={(e) => setTripStyle(e.target.value)}
+                      onChange={(e) => {
+                        userEditedStyle.current = true;
+                        setTripStyleAutoFilled(false);
+                        setTripStyle(e.target.value);
+                      }}
                       className="w-full appearance-none rounded-lg border border-stone-300 bg-white px-3.5 py-2.5 pr-8 text-sm text-stone-900 focus:outline-none focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20 transition-all"
                     >
                       {STYLE_OPTIONS.map((opt) => (
@@ -1476,6 +1610,12 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                       </svg>
                     </div>
                   </div>
+                  {tripStyleAutoFilled && (
+                    <p className="text-[11px] text-[#8a5b12] mt-1.5 flex items-center gap-1 font-medium">
+                      <span>✨</span>
+                      <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-[#70480d]">trip preferences</Link></span>
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -1525,7 +1665,11 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <button
                     type="button"
-                    onClick={() => setPacing("relaxed")}
+                    onClick={() => {
+                      userEditedPacing.current = true;
+                      setPacingAutoFilled(false);
+                      setPacing("relaxed");
+                    }}
                     className={`p-3.5 rounded-xl border text-center transition-all ${pacing === "relaxed"
                       ? "border-[#C6923B] bg-[#FDF9F2] ring-1 ring-[#C6923B] shadow-xs"
                       : "border-stone-200 bg-white hover:border-stone-300"
@@ -1537,7 +1681,11 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
 
                   <button
                     type="button"
-                    onClick={() => setPacing("moderate")}
+                    onClick={() => {
+                      userEditedPacing.current = true;
+                      setPacingAutoFilled(false);
+                      setPacing("moderate");
+                    }}
                     className={`p-3.5 rounded-xl border text-center transition-all ${pacing === "moderate"
                       ? "border-[#C6923B] bg-[#FDF9F2] ring-1 ring-[#C6923B] shadow-xs"
                       : "border-stone-200 bg-white hover:border-stone-300"
@@ -1549,7 +1697,11 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
 
                   <button
                     type="button"
-                    onClick={() => setPacing("packed")}
+                    onClick={() => {
+                      userEditedPacing.current = true;
+                      setPacingAutoFilled(false);
+                      setPacing("packed");
+                    }}
                     className={`p-3.5 rounded-xl border text-center transition-all ${pacing === "packed"
                       ? "border-[#C6923B] bg-[#FDF9F2] ring-1 ring-[#C6923B] shadow-xs"
                       : "border-stone-200 bg-white hover:border-stone-300"
@@ -1559,6 +1711,12 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                     <div className="text-[11px] text-stone-500 mt-0.5 leading-snug">Maximize every day</div>
                   </button>
                 </div>
+                {pacingAutoFilled && (
+                  <p className="text-[11px] text-[#8a5b12] mt-2 flex items-center gap-1 font-medium">
+                    <span>✨</span>
+                    <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-[#70480d]">trip preferences</Link></span>
+                  </p>
+                )}
               </div>
             </div>
           )}
@@ -1653,7 +1811,14 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
               </div>
 
               {/* Activity Tag Pills */}
-              <div className="flex flex-wrap gap-2.5">
+              <div className="space-y-2">
+                {activitiesAutoFilled && (
+                  <p className="text-[11px] text-[#8a5b12] flex items-center gap-1 font-medium">
+                    <span>✨</span>
+                    <span>Activities pre-selected based on your <Link href={routes.profile} className="underline hover:text-[#70480d]">trip preferences</Link></span>
+                  </p>
+                )}
+                <div className="flex flex-wrap gap-2.5">
                 {ACTIVITY_OPTIONS.map((option) => {
                   const isSelected = selectedActivities.includes(option);
                   return (
@@ -1670,6 +1835,7 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                     </button>
                   );
                 })}
+                </div>
               </div>
 
               {/* Anything Else You'd Like to Include */}

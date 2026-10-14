@@ -15,6 +15,7 @@ import {
   authProviderLabel,
   isUsernameAvailable,
   updateProfile,
+  type Pace,
   type User,
   type UserPreferences,
 } from "@/lib/api";
@@ -133,6 +134,9 @@ function ProfileEditor({
     const userStyles = profile.preferences?.styles;
     return userStyles && userStyles.length > 0 ? userStyles : DEFAULT_STYLES;
   });
+  const [selectedPacing, setSelectedPacing] = useState<Pace>(
+    () => profile.preferences?.pacing ?? "moderate",
+  );
   const [prefsSuccess, setPrefsSuccess] = useState<string | null>(null);
   const [prefsError, setPrefsError] = useState<string | null>(null);
   const [prefsSaving, setPrefsSaving] = useState(false);
@@ -225,6 +229,7 @@ function ProfileEditor({
     try {
       const prefsPayload: UserPreferences = {
         styles: selectedStyles,
+        pacing: selectedPacing,
       };
       await updateProfile({ preferences: prefsPayload });
       await refreshProfile();
@@ -663,6 +668,63 @@ function ProfileEditor({
                     </button>
                   );
                 })}
+              </div>
+
+              {/* Default Trip Pacing */}
+              <div className="mb-8 pt-6 border-t border-stone-100">
+                <label className="block text-xs sm:text-sm font-semibold text-stone-800 mb-1">
+                  Default Trip Pacing
+                </label>
+                <p className="text-xs text-stone-500 mb-4">
+                  How full do you like your travel days? This sets the initial pacing on the trip creation page.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedPacing("relaxed");
+                      setPrefsSuccess(null);
+                    }}
+                    className={`p-4 rounded-2xl border text-left transition-all ${
+                      selectedPacing === "relaxed"
+                        ? "border-[#C6923B] bg-[#FAF5EC] ring-1 ring-[#C6923B] shadow-xs"
+                        : "border-stone-200/80 bg-stone-50/50 hover:bg-stone-50"
+                    }`}
+                  >
+                    <div className="font-semibold text-sm text-stone-900">Relaxed</div>
+                    <div className="text-xs text-stone-500 mt-1 leading-snug">Few stops, plenty of downtime</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedPacing("moderate");
+                      setPrefsSuccess(null);
+                    }}
+                    className={`p-4 rounded-2xl border text-left transition-all ${
+                      selectedPacing === "moderate"
+                        ? "border-[#C6923B] bg-[#FAF5EC] ring-1 ring-[#C6923B] shadow-xs"
+                        : "border-stone-200/80 bg-stone-50/50 hover:bg-stone-50"
+                    }`}
+                  >
+                    <div className="font-semibold text-sm text-stone-900">Moderate</div>
+                    <div className="text-xs text-stone-500 mt-1 leading-snug">Balanced mix of activity and rest</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedPacing("packed");
+                      setPrefsSuccess(null);
+                    }}
+                    className={`p-4 rounded-2xl border text-left transition-all ${
+                      selectedPacing === "packed"
+                        ? "border-[#C6923B] bg-[#FAF5EC] ring-1 ring-[#C6923B] shadow-xs"
+                        : "border-stone-200/80 bg-stone-50/50 hover:bg-stone-50"
+                    }`}
+                  >
+                    <div className="font-semibold text-sm text-stone-900">Packed</div>
+                    <div className="text-xs text-stone-500 mt-1 leading-snug">Maximize sightseeing every day</div>
+                  </button>
+                </div>
               </div>
 
               <div className="flex items-center justify-between pt-4 border-t border-stone-100">

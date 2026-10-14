@@ -11,8 +11,12 @@ export function authProviderLabel(provider: AuthProvider): string {
   return AUTH_PROVIDER_LABELS[provider];
 }
 
+export type Pace = "relaxed" | "moderate" | "packed";
+
 export interface UserPreferences {
   styles?: string[];
+  pacing?: Pace;
+  preferredAirline?: string | null;
 }
 
 /** The app profile from the class diagram. Separate from the Firebase Auth user. */
@@ -142,7 +146,6 @@ export async function updateProfile(payload: UserUpdatePayload): Promise<User> {
 
 
 export type TripType = "destination" | "road_trip";
-export type Pace = "relaxed" | "moderate" | "packed";
 export type Visibility = "private" | "link" | "public";
 
 export interface StopInput {
