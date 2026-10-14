@@ -201,6 +201,24 @@ def test_autocomplete_answers_with_photon_when_geoapify_is_slow(config):
     assert [o.name for o in options] == ["Yosemite National Park"]
 
 
+def test_autocomplete_falls_back_to_geoapify_when_photon_fails(config):
+    fast = config.model_copy(deep=True)
+    fast.search.geoapify_autocomplete_wait_s = 0.05
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "photon.komoot.io":
+            raise httpx.ReadTimeout("timed out")
+        await asyncio.sleep(0.1)  # Geoapify took longer than wait_s
+        return httpx.Response(200, json={"features": [
+            _geoapify_option("c1", "San Diego", "city", "populated_place"),
+        ]})
+
+    client = OpenDataPlacesClient(geoapify_key="k", mapbox_token="", config=fast,
+                                  http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    options = asyncio.run(client.autocomplete("San Diego"))
+    assert [o.name for o in options] == ["San Diego"]
+
+
 def test_place_area_loads_bounds_and_country(config):
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.params["id"] == "unknown":

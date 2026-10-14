@@ -89,14 +89,49 @@ class OpenDataPlacesClient:
 
         geoapify = asyncio.create_task(self.geoapify.autocomplete_once(text))
         photon = asyncio.create_task(self.photon.autocomplete(text))
+
+        ranked: Optional[list[LocationOption]] = None
+        found: Optional[list[LocationOption]] = None
+
         await asyncio.wait([geoapify], timeout=self._config.search.geoapify_autocomplete_wait_s)
-        ranked = geoapify.result() if geoapify.done() and not geoapify.exception() else None
-        if not geoapify.done():
-            geoapify.cancel()
-        try:
-            found = await photon
-        except PlacesUnavailable:
-            found = None
+        if geoapify.done() and not geoapify.exception():
+            ranked = geoapify.result()
+            if not photon.done():
+                try:
+                    await asyncio.wait([photon], timeout=0.1)
+                except Exception:
+                    pass
+            if photon.done() and not photon.exception():
+                found = photon.result()
+            elif not photon.done():
+                photon.cancel()
+        else:
+            if not geoapify.done() and not photon.done():
+                await asyncio.wait([geoapify, photon], return_when=asyncio.FIRST_COMPLETED)
+
+            if photon.done() and not photon.exception():
+                found = photon.result()
+            elif not photon.done() and geoapify.done() and not geoapify.exception():
+                ranked = geoapify.result()
+            elif not photon.done():
+                try:
+                    found = await photon
+                except (PlacesUnavailable, Exception):
+                    found = None
+
+            if found:
+                if not geoapify.done():
+                    geoapify.cancel()
+            else:
+                if not geoapify.done():
+                    try:
+                        ranked = await geoapify
+                    except (PlacesUnavailable, Exception):
+                        ranked = None
+                elif not geoapify.cancelled() and not geoapify.exception():
+                    ranked = geoapify.result()
+                if not photon.done():
+                    photon.cancel()
 
         if ranked:
             names = {(o.name.lower(), o.description.split(", ")[-1].lower()) for o in ranked}
@@ -111,6 +146,8 @@ class OpenDataPlacesClient:
                 options = (ranked + parks)[:8]
         elif found is not None:
             options = found
+        elif ranked is not None:
+            options = ranked
         else:
             logger.warning("Autocomplete: Photon and Geoapify both unavailable")
             raise PlacesUnavailable()
