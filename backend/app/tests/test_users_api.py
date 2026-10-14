@@ -161,7 +161,14 @@ def test_patch_me_success(monkeypatch):
     try:
         res = TestClient(app).patch(
             "/user/me",
-            json={"username": "new_name", "preferences": {"styles": ["sightseeing", "food"]}},
+            json={
+                "username": "new_name",
+                "preferences": {
+                    "styles": ["sightseeing", "food"],
+                    "accommodations": ["Hotel", "Resort"],
+                    "preferredAirline": "Delta Air Lines",
+                },
+            },
         )
     finally:
         app.dependency_overrides.clear()
@@ -169,6 +176,8 @@ def test_patch_me_success(monkeypatch):
     body = res.json()
     assert body["username"] == "new_name"
     assert body["preferences"]["styles"] == ["sightseeing", "food"]
+    assert body["preferences"]["accommodations"] == ["Hotel", "Resort"]
+    assert body["preferences"]["preferredAirline"] == "Delta Air Lines"
 
 
 

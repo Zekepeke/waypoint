@@ -105,6 +105,76 @@ const AVAILABLE_STYLES: StyleOption[] = [
 ];
 
 const DEFAULT_STYLES = ["sightseeing", "museums"];
+
+interface AccommodationOption {
+  value: string;
+  label: string;
+  description: string;
+}
+
+const AVAILABLE_ACCOMMODATIONS: AccommodationOption[] = [
+  {
+    value: "Hotel",
+    label: "Hotel",
+    description: "Full-service hotels with daily housekeeping, front desk service, and standard amenities",
+  },
+  {
+    value: "Boutique Inn",
+    label: "Boutique Inn",
+    description: "Intimate lodgings offering distinct local personality, boutique design, and charm",
+  },
+  {
+    value: "Hostel",
+    label: "Hostel",
+    description: "Budget-friendly shared dorms or private rooms with social, community atmospheres",
+  },
+  {
+    value: "Vacation Rental",
+    label: "Vacation Rental",
+    description: "Private apartments, flats, and villas with kitchen and home living essentials",
+  },
+  {
+    value: "Camping",
+    label: "Camping",
+    description: "Traditional pitch-your-own-tent campsites in national parks, forests, and countryside",
+  },
+  {
+    value: "Glamping",
+    label: "Glamping",
+    description: "Comfortable outdoor stays with furnished safari tents, yurts, domes, or treehouses",
+  },
+  {
+    value: "Resort",
+    label: "Resort",
+    description: "All-in-one vacation destinations with pools, wellness spas, dining, and activities",
+  },
+  {
+    value: "Bed & Breakfast",
+    label: "Bed & Breakfast",
+    description: "Cozy accommodations featuring homemade morning breakfast and local host hospitality",
+  },
+];
+
+const AIRLINE_OPTIONS = [
+  { label: "No Preference / Any Airline", value: "" },
+  { label: "Delta Air Lines", value: "Delta Air Lines" },
+  { label: "United Airlines", value: "United Airlines" },
+  { label: "American Airlines", value: "American Airlines" },
+  { label: "Southwest Airlines", value: "Southwest Airlines" },
+  { label: "Alaska Airlines", value: "Alaska Airlines" },
+  { label: "JetBlue Airways", value: "JetBlue Airways" },
+  { label: "Spirit Airlines", value: "Spirit Airlines" },
+  { label: "British Airways", value: "British Airways" },
+  { label: "Air France", value: "Air France" },
+  { label: "Lufthansa", value: "Lufthansa" },
+  { label: "Emirates", value: "Emirates" },
+  { label: "Qatar Airways", value: "Qatar Airways" },
+  { label: "Air Canada", value: "Air Canada" },
+  { label: "ANA (All Nippon Airways)", value: "ANA" },
+  { label: "Singapore Airlines", value: "Singapore Airlines" },
+  { label: "Qantas", value: "Qantas" },
+];
+
 const MIN_PASSWORD_LENGTH = 6;
 
 interface ProfileEditorProps {
@@ -136,6 +206,12 @@ function ProfileEditor({
   });
   const [selectedPacing, setSelectedPacing] = useState<Pace>(
     () => profile.preferences?.pacing ?? "moderate",
+  );
+  const [selectedAccommodations, setSelectedAccommodations] = useState<string[]>(
+    () => profile.preferences?.accommodations ?? [],
+  );
+  const [selectedAirline, setSelectedAirline] = useState<string>(
+    () => profile.preferences?.preferredAirline ?? "",
   );
   const [prefsSuccess, setPrefsSuccess] = useState<string | null>(null);
   const [prefsError, setPrefsError] = useState<string | null>(null);
@@ -220,6 +296,27 @@ function ProfileEditor({
     setPrefsSuccess(null);
   }
 
+  // --- Handlers: Accommodation Preferences ---
+  function toggleAccommodation(accValue: string) {
+    setSelectedAccommodations((prev) =>
+      prev.includes(accValue) ? prev.filter((a) => a !== accValue) : [...prev, accValue],
+    );
+    setPrefsSuccess(null);
+    setPrefsError(null);
+  }
+
+  function selectAllAccommodations() {
+    setSelectedAccommodations(AVAILABLE_ACCOMMODATIONS.map((a) => a.value));
+    setPrefsSuccess(null);
+    setPrefsError(null);
+  }
+
+  function clearAccommodations() {
+    setSelectedAccommodations([]);
+    setPrefsSuccess(null);
+    setPrefsError(null);
+  }
+
   async function handlePreferencesSubmit(e: FormEvent) {
     e.preventDefault();
     setPrefsError(null);
@@ -230,10 +327,12 @@ function ProfileEditor({
       const prefsPayload: UserPreferences = {
         styles: selectedStyles,
         pacing: selectedPacing,
+        accommodations: selectedAccommodations,
+        preferredAirline: selectedAirline || null,
       };
       await updateProfile({ preferences: prefsPayload });
       await refreshProfile();
-      setPrefsSuccess("Trip style preferences saved! New itineraries will prioritize your choices.");
+      setPrefsSuccess("Trip preferences saved! Your preferred styles, pacing, accommodations, and airline have been updated.");
     } catch (err: unknown) {
       if (err instanceof Error) {
         setPrefsError(err.message || "Failed to save preferences. Please try again.");
@@ -427,7 +526,7 @@ function ProfileEditor({
                 <circle cx="12" cy="12" r="10" />
                 <path d="m16 12-4-4-4 4M12 16V8" />
               </svg>
-              Trip Style Preferences
+              Trip Preferences
               {selectedStyles.length > 0 && (
                 <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-semibold ${
                   activeTab === "preferences" ? "bg-white/20 text-white" : "bg-stone-200 text-stone-700"
@@ -566,42 +665,16 @@ function ProfileEditor({
           </section>
         )}
 
-        {/* Tab 2: Trip Style Preferences */}
+        {/* Tab 2: Trip Preferences */}
         {activeTab === "preferences" && (
           <section className="bg-white rounded-3xl border border-stone-200/80 shadow-xs p-6 sm:p-8">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
-              <div>
-                <h2 className="text-lg sm:text-xl font-serif text-stone-900 font-semibold">
-                  Trip Style Preferences
-                </h2>
-                <p className="mt-1 text-xs sm:text-sm text-stone-500">
-                  Select your default travel styles. Waypoint customizes recommendations, landmark ranking, and meal spots around these preferences.
-                </p>
-              </div>
-
-              <div className="flex items-center gap-2 text-xs">
-                <button
-                  type="button"
-                  onClick={selectAllStyles}
-                  className="px-2.5 py-1.5 rounded-lg border border-stone-200 text-stone-600 hover:bg-stone-50 font-medium transition-all"
-                >
-                  Select All
-                </button>
-                <button
-                  type="button"
-                  onClick={clearStyles}
-                  className="px-2.5 py-1.5 rounded-lg border border-stone-200 text-stone-600 hover:bg-stone-50 font-medium transition-all"
-                >
-                  Clear All
-                </button>
-                <button
-                  type="button"
-                  onClick={resetToDefaultStyles}
-                  className="px-2.5 py-1.5 rounded-lg border border-stone-200 text-stone-600 hover:bg-stone-50 font-medium transition-all"
-                >
-                  Defaults
-                </button>
-              </div>
+            <div className="mb-6">
+              <h2 className="text-lg sm:text-xl font-serif text-stone-900 font-semibold">
+                Trip Preferences
+              </h2>
+              <p className="mt-1 text-xs sm:text-sm text-stone-500">
+                Customize your travel defaults. Waypoint will automatically pre-fill these preferences when you create new itineraries.
+              </p>
             </div>
 
             {prefsSuccess && (
@@ -625,52 +698,38 @@ function ProfileEditor({
             )}
 
             <form onSubmit={handlePreferencesSubmit}>
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3.5 mb-8">
-                {AVAILABLE_STYLES.map((opt) => {
-                  const isChecked = selectedStyles.includes(opt.value);
-                  return (
-                    <button
-                      type="button"
-                      key={opt.value}
-                      onClick={() => toggleStyle(opt.value)}
-                      className={`text-left p-4 rounded-2xl border transition-all relative flex flex-col justify-between ${
-                        isChecked
-                          ? "bg-[#FAF5EC] border-[#C6923B] shadow-xs ring-1 ring-[#C6923B]"
-                          : "bg-stone-50/50 hover:bg-stone-50 border-stone-200/80 hover:border-stone-300"
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2 mb-2">
-                        <span className="text-xs font-semibold uppercase tracking-wider text-stone-400">
-                          {opt.category}
-                        </span>
-                        <div
-                          className={`w-5 h-5 rounded-md flex items-center justify-center transition-colors ${
-                            isChecked
-                              ? "bg-[#C6923B] text-white"
-                              : "border border-stone-300 bg-white"
-                          }`}
-                        >
-                          {isChecked && (
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
-                              <path d="M20 6L9 17l-5-5"/>
-                            </svg>
-                          )}
-                        </div>
-                      </div>
-                      <div>
-                        <h3 className={`text-sm font-semibold mb-1 ${isChecked ? "text-[#8a5b12]" : "text-stone-800"}`}>
-                          {opt.label}
-                        </h3>
-                        <p className="text-xs text-stone-500 line-clamp-2 leading-relaxed">
-                          {opt.description}
-                        </p>
-                      </div>
-                    </button>
-                  );
-                })}
+              {/* 1. Preferred Airline */}
+              <div className="mb-8">
+                <label className="block text-xs sm:text-sm font-semibold text-stone-800 mb-1">
+                  Preferred Airline
+                </label>
+                <p className="text-xs text-stone-500 mb-3">
+                  Specify a preferred airline for flight discovery and booking. This will automatically pre-fill when you create a new trip.
+                </p>
+                <div className="relative max-w-md">
+                  <select
+                    value={selectedAirline}
+                    onChange={(e) => {
+                      setSelectedAirline(e.target.value);
+                      setPrefsSuccess(null);
+                    }}
+                    className="w-full appearance-none rounded-xl border border-stone-300 bg-white px-4 py-2.5 pr-10 text-xs sm:text-sm text-stone-900 focus:outline-none focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20 transition-all cursor-pointer"
+                  >
+                    {AIRLINE_OPTIONS.map((airline) => (
+                      <option key={airline.value} value={airline.value}>
+                        {airline.label}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3.5 text-stone-400">
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                    </svg>
+                  </div>
+                </div>
               </div>
 
-              {/* Default Trip Pacing */}
+              {/* 2. Default Trip Pacing */}
               <div className="mb-8 pt-6 border-t border-stone-100">
                 <label className="block text-xs sm:text-sm font-semibold text-stone-800 mb-1">
                   Default Trip Pacing
@@ -727,9 +786,163 @@ function ProfileEditor({
                 </div>
               </div>
 
+              {/* 3. Accommodation Preferences */}
+              <div className="mb-8 pt-6 border-t border-stone-100">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
+                  <div>
+                    <label className="block text-xs sm:text-sm font-semibold text-stone-800">
+                      Accommodation Preferences
+                    </label>
+                    <p className="mt-0.5 text-xs text-stone-500">
+                      Where do you prefer to stay? These choices will automatically pre-fill when you create a new trip.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={selectAllAccommodations}
+                      className="px-2.5 py-1.5 rounded-lg border border-stone-200 text-stone-600 hover:bg-stone-50 font-medium transition-all"
+                    >
+                      Select All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={clearAccommodations}
+                      className="px-2.5 py-1.5 rounded-lg border border-stone-200 text-stone-600 hover:bg-stone-50 font-medium transition-all"
+                    >
+                      Clear All
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+                  {AVAILABLE_ACCOMMODATIONS.map((opt) => {
+                    const isChecked = selectedAccommodations.includes(opt.value);
+                    return (
+                      <button
+                        type="button"
+                        key={opt.value}
+                        onClick={() => toggleAccommodation(opt.value)}
+                        className={`text-left p-3.5 rounded-2xl border transition-all relative flex flex-col justify-between ${
+                          isChecked
+                            ? "bg-[#FAF5EC] border-[#C6923B] shadow-xs ring-1 ring-[#C6923B]"
+                            : "bg-stone-50/50 hover:bg-stone-50 border-stone-200/80 hover:border-stone-300"
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2 mb-1.5">
+                          <h3 className={`text-sm font-semibold ${isChecked ? "text-[#8a5b12]" : "text-stone-800"}`}>
+                            {opt.label}
+                          </h3>
+                          <div
+                            className={`w-4 h-4 rounded flex items-center justify-center transition-colors shrink-0 mt-0.5 ${
+                              isChecked
+                                ? "bg-[#C6923B] text-white"
+                                : "border border-stone-300 bg-white"
+                            }`}
+                          >
+                            {isChecked && (
+                              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
+                                <path d="M20 6L9 17l-5-5"/>
+                              </svg>
+                            )}
+                          </div>
+                        </div>
+                        <p className="text-xs text-stone-500 leading-relaxed">
+                          {opt.description}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 4. Trip Style Preferences */}
+              <div className="mb-8 pt-6 border-t border-stone-100">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
+                  <div>
+                    <label className="block text-xs sm:text-sm font-semibold text-stone-800">
+                      Trip Style Preferences
+                    </label>
+                    <p className="mt-0.5 text-xs text-stone-500">
+                      Select your default travel styles. Waypoint customizes recommendations, landmark ranking, and meal spots around these preferences.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={selectAllStyles}
+                      className="px-2.5 py-1.5 rounded-lg border border-stone-200 text-stone-600 hover:bg-stone-50 font-medium transition-all"
+                    >
+                      Select All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={clearStyles}
+                      className="px-2.5 py-1.5 rounded-lg border border-stone-200 text-stone-600 hover:bg-stone-50 font-medium transition-all"
+                    >
+                      Clear All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={resetToDefaultStyles}
+                      className="px-2.5 py-1.5 rounded-lg border border-stone-200 text-stone-600 hover:bg-stone-50 font-medium transition-all"
+                    >
+                      Defaults
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3.5">
+                  {AVAILABLE_STYLES.map((opt) => {
+                    const isChecked = selectedStyles.includes(opt.value);
+                    return (
+                      <button
+                        type="button"
+                        key={opt.value}
+                        onClick={() => toggleStyle(opt.value)}
+                        className={`text-left p-4 rounded-2xl border transition-all relative flex flex-col justify-between ${
+                          isChecked
+                            ? "bg-[#FAF5EC] border-[#C6923B] shadow-xs ring-1 ring-[#C6923B]"
+                            : "bg-stone-50/50 hover:bg-stone-50 border-stone-200/80 hover:border-stone-300"
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2 mb-2">
+                          <span className="text-xs font-semibold uppercase tracking-wider text-stone-400">
+                            {opt.category}
+                          </span>
+                          <div
+                            className={`w-5 h-5 rounded-md flex items-center justify-center transition-colors ${
+                              isChecked
+                                ? "bg-[#C6923B] text-white"
+                                : "border border-stone-300 bg-white"
+                            }`}
+                          >
+                            {isChecked && (
+                              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
+                                <path d="M20 6L9 17l-5-5"/>
+                              </svg>
+                            )}
+                          </div>
+                        </div>
+                        <div>
+                          <h3 className={`text-sm font-semibold mb-1 ${isChecked ? "text-[#8a5b12]" : "text-stone-800"}`}>
+                            {opt.label}
+                          </h3>
+                          <p className="text-xs text-stone-500 line-clamp-2 leading-relaxed">
+                            {opt.description}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="flex items-center justify-between pt-4 border-t border-stone-100">
                 <span className="text-xs sm:text-sm text-stone-500 font-medium">
-                  {selectedStyles.length} of {AVAILABLE_STYLES.length} styles selected
+                  {selectedStyles.length} styles • {selectedAccommodations.length} accommodations
+                  {selectedAirline ? ` • ${selectedAirline}` : ""}
                 </span>
                 <button
                   type="submit"

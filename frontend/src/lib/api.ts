@@ -17,6 +17,7 @@ export interface UserPreferences {
   styles?: string[];
   pacing?: Pace;
   preferredAirline?: string | null;
+  accommodations?: string[];
 }
 
 /** The app profile from the class diagram. Separate from the Firebase Auth user. */
@@ -158,6 +159,7 @@ export interface TripPreferencesPayload {
   pace?: Pace;
   styles?: string[];
   tripStyles?: string[];
+  accommodations?: string[];
   maxOffPathMiles?: number;
   preferredAirline?: string | null;
   preferredHotel?: string | null;

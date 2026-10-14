@@ -416,6 +416,9 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
     () => !!profile?.preferences?.pacing
   );
   const [activitiesAutoFilled, setActivitiesAutoFilled] = useState<boolean>(false);
+  const [accommodationsAutoFilled, setAccommodationsAutoFilled] = useState<boolean>(
+    () => (profile?.preferences?.accommodations?.length ?? 0) > 0
+  );
   const [airlineAutoFilled, setAirlineAutoFilled] = useState<boolean>(
     () => !!profile?.preferences?.preferredAirline
   );
@@ -423,6 +426,7 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
   const userEditedStyle = useRef<boolean>(false);
   const userEditedPacing = useRef<boolean>(false);
   const userEditedActivities = useRef<boolean>(false);
+  const userEditedAccommodations = useRef<boolean>(false);
   const userEditedAirline = useRef<boolean>(false);
   const autoFilledProfileRef = useRef<boolean>(false);
 
@@ -477,10 +481,19 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
       setPreferredAirline(userPrefs.preferredAirline);
       setAirlineAutoFilled(true);
     }
+
+    // 5. Auto-fill accommodations
+    const userAccommodations = userPrefs.accommodations;
+    if (userAccommodations && userAccommodations.length > 0 && !userEditedAccommodations.current) {
+      setSelectedAccommodations((prev) => (prev.length > 0 ? prev : userAccommodations));
+      setAccommodationsAutoFilled(true);
+    }
   }, [profile, paramStyle]);
 
   // Step 2: Accommodation
-  const [selectedAccommodations, setSelectedAccommodations] = useState<string[]>([]);
+  const [selectedAccommodations, setSelectedAccommodations] = useState<string[]>(
+    () => profile?.preferences?.accommodations ?? []
+  );
   const [accommodationRequests, setAccommodationRequests] = useState<string>("");
 
   // Step 3: Activities
@@ -553,6 +566,8 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
 
   // Toggle multi-select tags
   function toggleAccommodation(item: string) {
+    userEditedAccommodations.current = true;
+    setAccommodationsAutoFilled(false);
     setSelectedAccommodations((prev) =>
       prev.includes(item) ? prev.filter((i) => i !== item) : [...prev, item]
     );
@@ -851,6 +866,7 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
           maxOffPathMiles: Math.round(parsedDetourKm / 1.60934),
           preferredAirline:
             tripType === "destination" && preferredAirline ? preferredAirline : undefined,
+          accommodations: selectedAccommodations.length > 0 ? selectedAccommodations : undefined,
           dailyDrivingDistance:
             tripType === "road_trip" && dailyDrivingDistance
               ? parseFloat(dailyDrivingDistance)
@@ -1734,23 +1750,31 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
               </div>
 
               {/* Accommodation Tag Pills */}
-              <div className="flex flex-wrap gap-2.5">
-                {ACCOMMODATION_OPTIONS.map((option) => {
-                  const isSelected = selectedAccommodations.includes(option);
-                  return (
-                    <button
-                      key={option}
-                      type="button"
-                      onClick={() => toggleAccommodation(option)}
-                      className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-medium border transition-all ${isSelected
-                        ? "border-[#C6923B] bg-[#FDF9F2] text-[#A27228] shadow-xs ring-1 ring-[#C6923B]"
-                        : "border-stone-200 bg-white text-stone-700 hover:border-stone-300 hover:bg-stone-50/50"
-                        }`}
-                    >
-                      {option}
-                    </button>
-                  );
-                })}
+              <div className="space-y-2">
+                {accommodationsAutoFilled && (
+                  <p className="text-[11px] text-[#8a5b12] flex items-center gap-1 font-medium">
+                    <span>✨</span>
+                    <span>Pre-selected based on your <Link href={routes.profile} className="underline hover:text-[#70480d]">accommodation preferences</Link></span>
+                  </p>
+                )}
+                <div className="flex flex-wrap gap-2.5">
+                  {ACCOMMODATION_OPTIONS.map((option) => {
+                    const isSelected = selectedAccommodations.includes(option);
+                    return (
+                      <button
+                        key={option}
+                        type="button"
+                        onClick={() => toggleAccommodation(option)}
+                        className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-medium border transition-all ${isSelected
+                          ? "border-[#C6923B] bg-[#FDF9F2] text-[#A27228] shadow-xs ring-1 ring-[#C6923B]"
+                          : "border-stone-200 bg-white text-stone-700 hover:border-stone-300 hover:bg-stone-50/50"
+                          }`}
+                      >
+                        {option}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* Specific Accommodation Requests */}

@@ -25,6 +25,7 @@ class TripPreferencesInput(_CamelModel):
     pace: Pace = "moderate"
     styles: list[str] = Field(default_factory=list)
     trip_styles: list[str] = Field(default_factory=list)
+    accommodations: list[str] = Field(default_factory=list)
     max_off_path_miles: Optional[float] = Field(default=None, ge=0)  # legacy; detourKm wins
     preferred_airline: Optional[str] = None
     preferred_hotel: Optional[str] = None
@@ -57,6 +58,7 @@ class TripPreferencesOut(_CamelModel):
     pace: Pace = "moderate"
     styles: list[str] = Field(default_factory=list)
     trip_styles: list[str] = Field(default_factory=list)
+    accommodations: list[str] = Field(default_factory=list)
     max_off_path_miles: Optional[float] = None
     preferred_airline: Optional[str] = None
     preferred_hotel: Optional[str] = None
