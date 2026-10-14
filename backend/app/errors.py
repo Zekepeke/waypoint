@@ -38,6 +38,9 @@ class MissingToken(DomainError): ...
 class InvalidToken(DomainError): ...
 
 
+class RequiresRecentLogin(DomainError): ...
+
+
 class ServiceUnavailable(DomainError): ...
 
 
@@ -111,6 +114,7 @@ class RateLimited(DomainError): ...
 _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     MissingToken: (401, "MISSING_TOKEN", "Authentication is required.", None),
     InvalidToken: (401, "INVALID_TOKEN", "The authentication token is invalid or expired.", None),
+    RequiresRecentLogin: (401, "REQUIRES_RECENT_LOGIN", "For your security, sign in again to confirm this change.", None),
     ServiceUnavailable: (503, "SERVICE_UNAVAILABLE", "The service is temporarily unavailable. Please try again.", None),
     UsernameTaken: (409, "USERNAME_TAKEN", "That username is taken. Choose a different username.", "username"),
     UserAlreadyExists: (409, "USER_ALREADY_EXISTS", "This account already has a profile.", None),

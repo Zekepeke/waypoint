@@ -35,18 +35,20 @@ class AuthenticatedUser:
     auth_time: int
 
 
-def verify_token(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer),
-) -> AuthenticatedUser:
-    """Verify the Firebase ID token in the Authorization header."""
+def _verify(credentials: Optional[HTTPAuthorizationCredentials], *, check_revoked: bool) -> AuthenticatedUser:
     if credentials is None:
         raise MissingToken()
     try:
-        claims = auth.verify_id_token(credentials.credentials, app=init_app())
+        claims = auth.verify_id_token(credentials.credentials, app=init_app(), check_revoked=check_revoked)
     except auth.CertificateFetchError as exc:
         # Could not reach Google's public certs: not the caller's fault.
         raise ServiceUnavailable() from exc
-    except (auth.InvalidIdTokenError, ValueError) as exc:
+    except (
+        auth.InvalidIdTokenError,  # includes expired and revoked tokens
+        auth.UserDisabledError,
+        auth.UserNotFoundError,  # check_revoked looks the user up: a deleted account has no record
+        ValueError,
+    ) as exc:
         raise InvalidToken() from exc
 
     provider = (claims.get("firebase") or {}).get("sign_in_provider")
@@ -61,6 +63,23 @@ def verify_token(
         photo_url=claims.get("picture"),
         auth_time=int(claims.get("auth_time", 0)),
     )
+
+
+def verify_token(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer),
+) -> AuthenticatedUser:
+    """Verify the Firebase ID token in the Authorization header."""
+    return _verify(credentials, check_revoked=False)
+
+
+def verify_token_checked(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer),
+) -> AuthenticatedUser:
+    """verify_token plus a revocation/existence check against Firebase Auth (one extra lookup per call).
+
+    For POST /user only: a deleted account's ID token stays cryptographically valid for up to an hour,
+    and must not be able to create a new profile."""
+    return _verify(credentials, check_revoked=True)
 
 
 def require_profile(

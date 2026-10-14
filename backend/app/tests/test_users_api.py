@@ -27,7 +27,7 @@ def test_invalid_username_is_422(monkeypatch, bad):
     from app.firebase import get_db
     from app.main import app
 
-    app.dependency_overrides[dependencies.verify_token] = lambda: make_user()
+    app.dependency_overrides[dependencies.verify_token_checked] = lambda: make_user()
     app.dependency_overrides[get_db] = lambda: None  # FastAPI resolves deps even when the body is invalid
     try:
         res = TestClient(app).post("/user", json={"username": bad})
@@ -50,7 +50,7 @@ def test_firestore_outage_is_503(monkeypatch):
         raise gcp_exceptions.ServiceUnavailable("firestore down")
 
     monkeypatch.setattr(users_router.users_service, "register_user", boom)
-    app.dependency_overrides[dependencies.verify_token] = lambda: make_user()
+    app.dependency_overrides[dependencies.verify_token_checked] = lambda: make_user()
     app.dependency_overrides[get_db] = lambda: None
     try:
         res = TestClient(app, raise_server_exceptions=False).post("/user", json={"username": "ryan_s"})

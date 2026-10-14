@@ -6,6 +6,7 @@ from typing import Any, Optional
 from google.api_core import exceptions as gcp_exceptions
 from google.cloud import firestore
 from google.cloud.firestore import Client as FirestoreClient
+from google.cloud.firestore_v1.base_query import FieldFilter
 
 from app.errors import ProfileNotFound, ServiceUnavailable, UserAlreadyExists, UsernameTaken
 from app.schemas.users import UserOut
@@ -157,3 +158,21 @@ def update_user(
         raise
     return _to_user_out(uid, updated)
 
+
+
+def delete_user_doc(db: FirestoreClient, uid: str) -> None:
+    """Delete users/{uid}. Deleting a missing doc is a no-op, so this is safe to retry."""
+    db.collection(USERS).document(uid).delete()
+
+
+def delete_username_reservations(db: FirestoreClient, uid: str) -> list[str]:
+    """Delete every usernames/* doc held by this uid and return the names released.
+
+    Found by querying on uid, not through users/{uid}, so a retry still finds the reservation
+    after the user doc is already gone."""
+    query = db.collection(USERNAMES).where(filter=FieldFilter("uid", "==", uid))
+    released: list[str] = []
+    for snap in query.stream():
+        snap.reference.delete()
+        released.append(snap.id)
+    return released

@@ -3,10 +3,11 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Response
 from google.cloud.firestore import Client as FirestoreClient
 
-from app.dependencies import AuthenticatedUser, verify_token
+from app.dependencies import AuthenticatedUser, verify_token, verify_token_checked
 from app.errors import ErrorResponse
 from app.firebase import get_db
 from app.schemas.users import UserCreate, UserOut, UserUpdate
+from app.services import account_deletion
 from app.services import users as users_service
 
 router = APIRouter(tags=["user"])
@@ -27,7 +28,7 @@ router = APIRouter(tags=["user"])
 def create_user(
     payload: UserCreate,
     response: Response,
-    caller: AuthenticatedUser = Depends(verify_token),
+    caller: AuthenticatedUser = Depends(verify_token_checked),
     db: FirestoreClient = Depends(get_db),
 ) -> UserOut:
     user, created = users_service.register_user(db, caller, payload)
@@ -71,4 +72,23 @@ def update_me(
 ) -> UserOut:
     """Update caller's username and/or preferences."""
     return users_service.update_profile(db, caller, payload)
+
+
+@router.delete(
+    "/user/me",
+    status_code=204,
+    response_class=Response,
+    responses={
+        401: {"model": ErrorResponse, "description": "Bad token, or sign-in too old (REQUIRES_RECENT_LOGIN)."},
+        503: {"model": ErrorResponse},
+    },
+)
+def delete_me(
+    caller: AuthenticatedUser = Depends(verify_token),
+    db: FirestoreClient = Depends(get_db),
+) -> Response:
+    """Permanently delete the caller's account. Uses verify_token, not require_profile, so a retry
+    after a partial failure (profile already gone) still completes."""
+    account_deletion.delete_account(db, caller)
+    return Response(status_code=204)
 

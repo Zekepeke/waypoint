@@ -20,13 +20,13 @@ from app.firebase import get_db
 from app.main import app as real_app
 
 
-def make_user(uid: str = "uid-1", provider: str = "password") -> AuthenticatedUser:
+def make_user(uid: str = "uid-1", provider: str = "password", auth_time: int = 1_700_000_000) -> AuthenticatedUser:
     return AuthenticatedUser(
         uid=uid,
         email=f"{uid}@example.com",
         provider=provider,
         photo_url=None,
-        auth_time=1_700_000_000,
+        auth_time=auth_time,
     )
 
 
@@ -47,6 +47,7 @@ def api(emulator_db: firestore.Client) -> Iterator[TestClient]:
 
     def as_user(user: AuthenticatedUser) -> None:
         real_app.dependency_overrides[dependencies.verify_token] = lambda: user
+        real_app.dependency_overrides[dependencies.verify_token_checked] = lambda: user
 
     client.as_user = as_user  # type: ignore[attr-defined]
     yield client
