@@ -9,7 +9,7 @@ from google.cloud.firestore import Client as FirestoreClient
 from app.dependencies import AuthenticatedUser
 from app.errors import RequiresRecentLogin
 from app.firebase import auth, init_app
-from app.repositories import users as users_repo
+from app.repositories import trip_membership, trips as trips_repo, users as users_repo
 
 logger = logging.getLogger(__name__)
 
@@ -30,9 +30,21 @@ def _step(uid: str, name: str, fn: Callable[[], T]) -> T:
     return result
 
 
-def _delete_trips(db: FirestoreClient, uid: str) -> None:
-    """Trips first. Phase 2: delete solo trips, leave shared ones, hand off ownership."""
-    logger.info("account deletion uid=%s step=trips skipped (not implemented yet)", uid)
+def _delete_trips(db: FirestoreClient, uid: str) -> dict[str, int]:
+    """Solo trips are deleted with everything under them. On shared trips the user is removed, and if
+    they were the only owner the earliest-joined editor (else viewer) becomes owner. Returns counts."""
+    counts: dict[str, int] = {}
+    for trip_id in trip_membership.trip_ids_for_user(db, uid):
+        outcome, new_owner = trip_membership.leave_trip(db, trip_id, uid)
+        if outcome == "sole_member":
+            trips_repo.delete_trip(db, trip_id)
+            outcome = "deleted"  # type: ignore[assignment]
+        logger.info(
+            "account deletion uid=%s trip=%s branch=%s%s",
+            uid, trip_id, outcome, f" new_owner={new_owner}" if new_owner else "",
+        )
+        counts[outcome] = counts.get(outcome, 0) + 1
+    return counts
 
 
 def delete_account(db: FirestoreClient, caller: AuthenticatedUser, now: Optional[float] = None) -> None:
