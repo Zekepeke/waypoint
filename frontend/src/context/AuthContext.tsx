@@ -4,9 +4,11 @@ import {
   createUserWithEmailAndPassword,
   GoogleAuthProvider,
   onIdTokenChanged,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  type ActionCodeSettings,
   type User as FirebaseUser,
 } from "firebase/auth";
 import {
@@ -35,6 +37,8 @@ interface AuthState {
 /** Outcome of a profile fetch: "error" means the backend could not say either way. */
 export type ProfileStatus = "ready" | "needsProfile" | "error";
 
+export type { ActionCodeSettings };
+
 interface AuthContextValue extends AuthState {
   getIdToken: () => Promise<string | null>;
   login: (email: string, password: string) => Promise<void>;
@@ -46,6 +50,9 @@ interface AuthContextValue extends AuthState {
   discardAccount: () => Promise<void>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
+  /** Sends a password reset email using Firebase Auth sendPasswordResetEmail. */
+  sendPasswordReset: (email: string, actionCodeSettings?: ActionCodeSettings) => Promise<void>;
+  sendPasswordResetEmail: (email: string, actionCodeSettings?: ActionCodeSettings) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -142,9 +149,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (user) await loadProfile(user);
   }, [loadProfile]);
 
+  const sendPasswordReset = useCallback(
+    async (email: string, actionCodeSettings?: ActionCodeSettings) => {
+      await sendPasswordResetEmail(auth, email, actionCodeSettings);
+    },
+    [],
+  );
+
   const value = useMemo(
-    () => ({ ...state, getIdToken, login, loginWithGoogle, createAccount, discardAccount, logout, refreshProfile }),
-    [state, getIdToken, login, loginWithGoogle, createAccount, discardAccount, logout, refreshProfile],
+    () => ({
+      ...state,
+      getIdToken,
+      login,
+      loginWithGoogle,
+      createAccount,
+      discardAccount,
+      logout,
+      refreshProfile,
+      sendPasswordReset,
+      sendPasswordResetEmail: sendPasswordReset,
+    }),
+    [
+      state,
+      getIdToken,
+      login,
+      loginWithGoogle,
+      createAccount,
+      discardAccount,
+      logout,
+      refreshProfile,
+      sendPasswordReset,
+    ],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

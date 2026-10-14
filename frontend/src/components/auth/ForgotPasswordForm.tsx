@@ -1,22 +1,46 @@
 "use client";
 
+import { FirebaseError } from "firebase/app";
 import { useState, type FormEvent } from "react";
+
+import { useAuth, type ActionCodeSettings } from "@/context/AuthContext";
 
 interface ForgotPasswordFormProps {
   onBackToLogin?: () => void;
   defaultEmail?: string;
+  actionCodeSettings?: ActionCodeSettings;
+}
+
+const GENERIC_ERROR = "We couldn't send the password reset email. Please try again.";
+
+function messageFor(err: unknown): string {
+  if (err instanceof FirebaseError) {
+    switch (err.code) {
+      case "auth/invalid-email":
+        return "Enter a valid email address.";
+      case "auth/user-not-found":
+        return "No account found with this email address.";
+      case "auth/too-many-requests":
+        return "Too many attempts. Wait a moment and try again.";
+      case "auth/network-request-failed":
+        return "Network error. Check your connection and try again.";
+    }
+  }
+  return GENERIC_ERROR;
 }
 
 export default function ForgotPasswordForm({
   onBackToLogin,
   defaultEmail = "",
+  actionCodeSettings,
 }: ForgotPasswordFormProps) {
+  const { sendPasswordReset } = useAuth();
   const [email, setEmail] = useState(defaultEmail);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [submitted, setSubmitted] = useState(false);
 
-  function onSubmit(event: FormEvent) {
+  async function onSubmit(event: FormEvent) {
     event.preventDefault();
     const trimmed = email.trim();
     if (!trimmed) {
@@ -31,11 +55,14 @@ export default function ForgotPasswordForm({
     setError(null);
     setBusy(true);
 
-    // Visual simulation of sending reset link
-    setTimeout(() => {
-      setBusy(false);
+    try {
+      await sendPasswordReset(trimmed, actionCodeSettings);
       setSubmitted(true);
-    }, 600);
+    } catch (err) {
+      setError(messageFor(err));
+    } finally {
+      setBusy(false);
+    }
   }
 
   if (submitted) {
