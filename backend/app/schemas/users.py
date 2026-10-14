@@ -28,10 +28,21 @@ class _CamelModel(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
 
+class UserPreferences(_CamelModel):
+    styles: list[str] = []
+
+
 class UserCreate(_CamelModel):
     """POST /user body. Email, provider and photo come from the verified token."""
 
     username: Username
+
+
+class UserUpdate(_CamelModel):
+    """PATCH /user/me body."""
+
+    username: Optional[Username] = None
+    preferences: Optional[UserPreferences] = None
 
 
 class UserOut(_CamelModel):
@@ -41,8 +52,10 @@ class UserOut(_CamelModel):
     auth_provider: AuthProvider
     photo_url: Optional[str] = None
     created_at: datetime
+    preferences: Optional[UserPreferences] = None
 
 
 class UsernameAvailability(_CamelModel):
     username: str
     available: bool
+

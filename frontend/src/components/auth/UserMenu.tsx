@@ -44,14 +44,15 @@ export default function UserMenu({ className, usernameClassName, buttonClassName
         My Trips
       </Link>
       {profile && (
-        <span
-          className={`inline-flex items-center gap-1.5${usernameClassName ? ` ${usernameClassName}` : ""}`}
-          title={`Signed in with ${authProviderLabel(profile.authProvider)}`}
+        <Link
+          href={routes.profile}
+          className={`inline-flex items-center gap-1.5 hover:underline transition-opacity hover:opacity-80${usernameClassName ? ` ${usernameClassName}` : ""}`}
+          title={`Profile & Preferences (${authProviderLabel(profile.authProvider)})`}
         >
           {profile.authProvider === "google.com" && <GoogleLogo size={14} />}
           {profile.username}
           <span className="sr-only">{`Signed in with ${authProviderLabel(profile.authProvider)}`}</span>
-        </span>
+        </Link>
       )}
       <button type="button" className={buttonClassName} disabled={loggingOut} onClick={() => void onLogout()}>
         Log out

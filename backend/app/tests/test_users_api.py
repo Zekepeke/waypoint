@@ -110,6 +110,68 @@ def test_get_me_without_token_is_401(monkeypatch):
     assert res.json()["error"]["code"] == "MISSING_TOKEN"
 
 
+def test_patch_me_without_token_is_401():
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    res = TestClient(app).patch("/user/me", json={"username": "new_name"})
+    assert res.status_code == 401
+    assert res.json()["error"]["code"] == "MISSING_TOKEN"
+
+
+def test_patch_me_invalid_username_is_422():
+    from fastapi.testclient import TestClient
+    from app import dependencies
+    from app.firebase import get_db
+    from app.main import app
+
+    app.dependency_overrides[dependencies.verify_token] = lambda: make_user()
+    app.dependency_overrides[get_db] = lambda: None
+    try:
+        res = TestClient(app).patch("/user/me", json={"username": "ab"})
+    finally:
+        app.dependency_overrides.clear()
+    assert res.status_code == 422
+    assert res.json()["error"]["code"] == "INVALID_USERNAME"
+
+
+def test_patch_me_success(monkeypatch):
+    from datetime import datetime, timezone
+    from fastapi.testclient import TestClient
+    from app import dependencies
+    from app.firebase import get_db
+    from app.main import app
+    from app.schemas.users import UserOut, UserPreferences
+
+    monkeypatch.setattr(
+        users_router.users_service.users_repo,
+        "update_user",
+        lambda db, uid, username, preferences: UserOut(
+            uid=uid,
+            username=username or "ryan_s",
+            email="uid-1@example.com",
+            auth_provider="password",
+            photo_url=None,
+            created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            preferences=UserPreferences.model_validate(preferences) if preferences else None,
+        ),
+    )
+    app.dependency_overrides[dependencies.verify_token] = lambda: make_user()
+    app.dependency_overrides[get_db] = lambda: None
+    try:
+        res = TestClient(app).patch(
+            "/user/me",
+            json={"username": "new_name", "preferences": {"styles": ["sightseeing", "food"]}},
+        )
+    finally:
+        app.dependency_overrides.clear()
+    assert res.status_code == 200
+    body = res.json()
+    assert body["username"] == "new_name"
+    assert body["preferences"]["styles"] == ["sightseeing", "food"]
+
+
+
 def test_get_me_with_invalid_token_is_401(monkeypatch):
     from fastapi.testclient import TestClient
 

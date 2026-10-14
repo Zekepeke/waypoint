@@ -7,7 +7,7 @@ from google.api_core import exceptions as gcp_exceptions
 from google.cloud import firestore
 from google.cloud.firestore import Client as FirestoreClient
 
-from app.errors import ServiceUnavailable, UserAlreadyExists, UsernameTaken
+from app.errors import ProfileNotFound, ServiceUnavailable, UserAlreadyExists, UsernameTaken
 from app.schemas.users import UserOut
 
 USERS = "users"
@@ -89,3 +89,71 @@ def create_user_with_username(
             raise ServiceUnavailable() from exc
         raise
     return _to_user_out(uid, stored), created
+
+
+@firestore.transactional
+def _update_in_transaction(
+    transaction: firestore.Transaction,
+    user_ref: firestore.DocumentReference,
+    usernames_col: firestore.CollectionReference,
+    *,
+    new_username: Optional[str],
+    preferences: Optional[dict[str, Any]],
+) -> dict[str, Any]:
+    user_snap = user_ref.get(transaction=transaction)
+    if not user_snap.exists:
+        raise ProfileNotFound()
+
+    current_data = user_snap.to_dict() or {}
+    old_username = current_data.get("username")
+
+    new_username_ref = None
+    if new_username and new_username != old_username:
+        new_username_ref = usernames_col.document(new_username)
+        new_username_snap = new_username_ref.get(transaction=transaction)
+        if new_username_snap.exists and new_username_snap.to_dict().get("uid") != user_ref.id:
+            raise UsernameTaken()
+
+    updates: dict[str, Any] = {}
+    if new_username and new_username != old_username:
+        if old_username:
+            old_username_ref = usernames_col.document(old_username)
+            transaction.delete(old_username_ref)
+        if new_username_ref is not None:
+            transaction.set(
+                new_username_ref,
+                {"uid": user_ref.id, "createdAt": datetime.now(timezone.utc)},
+            )
+        updates["username"] = new_username
+
+    if preferences is not None:
+        updates["preferences"] = preferences
+
+    if updates:
+        transaction.update(user_ref, updates)
+        current_data.update(updates)
+
+    return current_data
+
+
+def update_user(
+    db: FirestoreClient,
+    *,
+    uid: str,
+    username: Optional[str] = None,
+    preferences: Optional[dict[str, Any]] = None,
+) -> UserOut:
+    try:
+        updated = _update_in_transaction(
+            db.transaction(max_attempts=_TRANSACTION_ATTEMPTS),
+            db.collection(USERS).document(uid),
+            db.collection(USERNAMES),
+            new_username=username,
+            preferences=preferences,
+        )
+    except ValueError as exc:
+        if isinstance(exc.__cause__, gcp_exceptions.Aborted):
+            raise ServiceUnavailable() from exc
+        raise
+    return _to_user_out(uid, updated)
+

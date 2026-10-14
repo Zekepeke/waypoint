@@ -1,0 +1,915 @@
+"use client";
+
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect, useState, type FormEvent } from "react";
+import { updatePassword, type User as FirebaseUser } from "firebase/auth";
+import { FirebaseError } from "firebase/app";
+
+import GoogleLogo from "@/components/auth/GoogleLogo";
+import UserMenu from "@/components/auth/UserMenu";
+import Logo from "@/components/Logo";
+import { useAuth } from "@/context/AuthContext";
+import {
+  ApiError,
+  authProviderLabel,
+  isUsernameAvailable,
+  updateProfile,
+  type User,
+  type UserPreferences,
+} from "@/lib/api";
+import { routes } from "@/lib/routes";
+import { normalizeUsername, USERNAME_HELP, USERNAME_TAKEN_MESSAGE, usernameFormatError } from "@/lib/username";
+
+interface StyleOption {
+  value: string;
+  label: string;
+  description: string;
+  category: string;
+}
+
+const AVAILABLE_STYLES: StyleOption[] = [
+  {
+    value: "sightseeing",
+    label: "Sightseeing",
+    description: "Historic landmarks, scenic viewpoints, iconic architecture, and city highlights",
+    category: "Classic",
+  },
+  {
+    value: "museums",
+    label: "Culture & Museums",
+    description: "World-class art galleries, historical archives, museums, and exhibitions",
+    category: "Cultural",
+  },
+  {
+    value: "food",
+    label: "Food & Dining",
+    description: "Authentic local cuisines, street food markets, regional restaurants, and bakeries",
+    category: "Culinary",
+  },
+  {
+    value: "nature",
+    label: "Nature & Outdoors",
+    description: "National parks, mountain trails, botanical gardens, and scenic viewpoints",
+    category: "Outdoors",
+  },
+  {
+    value: "beaches",
+    label: "Beaches & Coast",
+    description: "Coastal drives, ocean beaches, seaside promenades, and swimming spots",
+    category: "Outdoors",
+  },
+  {
+    value: "relaxation",
+    label: "Relaxation & Wellness",
+    description: "Thermal spas, tranquil gardens, wellness centers, and peaceful pacing",
+    category: "Leisure",
+  },
+  {
+    value: "nightlife",
+    label: "Nightlife & Social",
+    description: "Evening entertainment, live music bars, night markets, and social clubs",
+    category: "Entertainment",
+  },
+  {
+    value: "adventure",
+    label: "Adventure & Sports",
+    description: "Outdoor expeditions, cycling routes, water sports, and thrill-seeking activities",
+    category: "Active",
+  },
+  {
+    value: "shopping",
+    label: "Shopping & Markets",
+    description: "Artisan boutiques, vintage flea markets, craft bazaars, and local goods",
+    category: "Leisure",
+  },
+  {
+    value: "roadside",
+    label: "Roadside Stops",
+    description: "Quirky highway attractions, scenic overlooks, and unique road trip pitstops",
+    category: "Classic",
+  },
+  {
+    value: "art",
+    label: "Art & Architecture",
+    description: "Public art installations, sculptures, iconic design landmarks, and indie studios",
+    category: "Cultural",
+  },
+  {
+    value: "history",
+    label: "History & Heritage",
+    description: "Ancient ruins, castles, heritage trails, and UNESCO World Heritage sites",
+    category: "Cultural",
+  },
+];
+
+const DEFAULT_STYLES = ["sightseeing", "museums"];
+const MIN_PASSWORD_LENGTH = 6;
+
+interface ProfileEditorProps {
+  profile: User;
+  firebaseUser: FirebaseUser;
+  refreshProfile: () => Promise<void>;
+  sendPasswordReset: (email: string) => Promise<void>;
+}
+
+function ProfileEditor({
+  profile,
+  firebaseUser,
+  refreshProfile,
+  sendPasswordReset,
+}: ProfileEditorProps) {
+  // Tab state
+  const [activeTab, setActiveTab] = useState<"username" | "preferences" | "password">("username");
+
+  // Username form state initialized from profile
+  const [usernameInput, setUsernameInput] = useState(profile.username);
+  const [usernameError, setUsernameError] = useState<string | null>(null);
+  const [usernameSuccess, setUsernameSuccess] = useState<string | null>(null);
+  const [usernameSaving, setUsernameSaving] = useState(false);
+
+  // Preferences form state initialized from profile
+  const [selectedStyles, setSelectedStyles] = useState<string[]>(() => {
+    const userStyles = profile.preferences?.styles;
+    return userStyles && userStyles.length > 0 ? userStyles : DEFAULT_STYLES;
+  });
+  const [prefsSuccess, setPrefsSuccess] = useState<string | null>(null);
+  const [prefsError, setPrefsError] = useState<string | null>(null);
+  const [prefsSaving, setPrefsSaving] = useState(false);
+
+  // Password reset email state
+  const [resetEmailSending, setResetEmailSending] = useState(false);
+  const [resetEmailSuccess, setResetEmailSuccess] = useState<string | null>(null);
+  const [resetEmailError, setResetEmailError] = useState<string | null>(null);
+
+  // Direct password update state
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [passwordSuccess, setPasswordSuccess] = useState<string | null>(null);
+  const [passwordSaving, setPasswordSaving] = useState(false);
+
+  // --- Handlers: Username ---
+  async function handleUsernameSubmit(e: FormEvent) {
+    e.preventDefault();
+    setUsernameError(null);
+    setUsernameSuccess(null);
+
+    const normalized = normalizeUsername(usernameInput);
+    if (normalized === profile.username) {
+      setUsernameSuccess("Username is unchanged.");
+      return;
+    }
+
+    const fmtError = usernameFormatError(normalized);
+    if (fmtError) {
+      setUsernameError(fmtError);
+      return;
+    }
+
+    setUsernameSaving(true);
+    try {
+      const isAvailable = await isUsernameAvailable(normalized);
+      if (!isAvailable) {
+        setUsernameError(USERNAME_TAKEN_MESSAGE);
+        return;
+      }
+
+      await updateProfile({ username: normalized });
+      await refreshProfile();
+      setUsernameSuccess("Username successfully updated!");
+    } catch (err: unknown) {
+      if (err instanceof ApiError && (err.code === "USERNAME_TAKEN" || err.code === "INVALID_USERNAME")) {
+        setUsernameError(err.message);
+      } else if (err instanceof Error) {
+        setUsernameError(err.message || "Failed to update username. Please try again.");
+      } else {
+        setUsernameError("Failed to update username. Please try again.");
+      }
+    } finally {
+      setUsernameSaving(false);
+    }
+  }
+
+  // --- Handlers: Style Preferences ---
+  function toggleStyle(styleValue: string) {
+    setSelectedStyles((prev) =>
+      prev.includes(styleValue) ? prev.filter((s) => s !== styleValue) : [...prev, styleValue],
+    );
+    setPrefsSuccess(null);
+    setPrefsError(null);
+  }
+
+  function selectAllStyles() {
+    setSelectedStyles(AVAILABLE_STYLES.map((s) => s.value));
+    setPrefsSuccess(null);
+  }
+
+  function clearStyles() {
+    setSelectedStyles([]);
+    setPrefsSuccess(null);
+  }
+
+  function resetToDefaultStyles() {
+    setSelectedStyles(DEFAULT_STYLES);
+    setPrefsSuccess(null);
+  }
+
+  async function handlePreferencesSubmit(e: FormEvent) {
+    e.preventDefault();
+    setPrefsError(null);
+    setPrefsSuccess(null);
+    setPrefsSaving(true);
+
+    try {
+      const prefsPayload: UserPreferences = {
+        styles: selectedStyles,
+      };
+      await updateProfile({ preferences: prefsPayload });
+      await refreshProfile();
+      setPrefsSuccess("Trip style preferences saved! New itineraries will prioritize your choices.");
+    } catch (err: unknown) {
+      if (err instanceof Error) {
+        setPrefsError(err.message || "Failed to save preferences. Please try again.");
+      } else {
+        setPrefsError("Failed to save preferences. Please try again.");
+      }
+    } finally {
+      setPrefsSaving(false);
+    }
+  }
+
+  // --- Handlers: Password Reset Email ---
+  async function handleSendResetEmail() {
+    if (!firebaseUser.email) return;
+    setResetEmailError(null);
+    setResetEmailSuccess(null);
+    setResetEmailSending(true);
+
+    try {
+      await sendPasswordReset(firebaseUser.email);
+      setResetEmailSuccess(
+        `Password reset email sent to ${firebaseUser.email}. Please check your inbox and spam folder.`,
+      );
+    } catch (err: unknown) {
+      if (err instanceof FirebaseError) {
+        if (err.code === "auth/too-many-requests") {
+          setResetEmailError("Too many attempts. Please wait a moment before trying again.");
+        } else {
+          setResetEmailError(err.message);
+        }
+      } else {
+        setResetEmailError("Failed to send password reset email. Please try again.");
+      }
+    } finally {
+      setResetEmailSending(false);
+    }
+  }
+
+  // --- Handlers: Direct Password Update ---
+  async function handleDirectPasswordSubmit(e: FormEvent) {
+    e.preventDefault();
+    setPasswordError(null);
+    setPasswordSuccess(null);
+
+    if (!newPassword) {
+      setPasswordError("Please enter a new password.");
+      return;
+    }
+    if (newPassword.length < MIN_PASSWORD_LENGTH) {
+      setPasswordError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`);
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordError("Passwords do not match.");
+      return;
+    }
+
+    setPasswordSaving(true);
+    try {
+      await updatePassword(firebaseUser, newPassword);
+      setPasswordSuccess("Password updated successfully! You can use your new password next time you sign in.");
+      setNewPassword("");
+      setConfirmPassword("");
+    } catch (err: unknown) {
+      if (err instanceof FirebaseError) {
+        if (err.code === "auth/requires-recent-login") {
+          setPasswordError(
+            "For security purposes, this operation requires recent authentication. Please sign out and sign in again, or use the 'Send Password Reset Email' option above.",
+          );
+        } else if (err.code === "auth/weak-password") {
+          setPasswordError("The chosen password is too weak. Please use numbers and special characters.");
+        } else {
+          setPasswordError(err.message);
+        }
+      } else {
+        setPasswordError("Failed to update password. Please try again.");
+      }
+    } finally {
+      setPasswordSaving(false);
+    }
+  }
+
+  return (
+    <div className="min-h-screen bg-[#FAF8F5] text-stone-900 antialiased font-sans selection:bg-[#C6923B]/20 selection:text-[#885d1e]">
+      {/* Top Navigation Bar */}
+      <header className="border-b border-stone-200/60 bg-[#FAF8F5]/90 backdrop-blur-xs sticky top-0 z-30">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-6">
+            <Logo />
+            <nav className="hidden sm:flex items-center gap-4 text-xs sm:text-sm font-medium text-stone-600">
+              <Link href={routes.myTrips} className="hover:text-stone-900 transition-colors">
+                My Trips
+              </Link>
+              <Link href="/trips/create" className="hover:text-stone-900 transition-colors">
+                Plan a Trip
+              </Link>
+            </nav>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <Link
+              href={routes.myTrips}
+              className="hidden sm:inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-stone-600 hover:text-stone-900 px-3 py-1.5 rounded-lg hover:bg-stone-100 transition-all"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="m15 18-6-6 6-6"/>
+              </svg>
+              Back to Trips
+            </Link>
+            <UserMenu
+              usernameClassName="text-xs sm:text-sm text-stone-600"
+              buttonClassName="px-3 py-2 rounded-xl border border-stone-200 text-stone-700 hover:bg-stone-100 font-medium text-xs sm:text-sm transition-all"
+            />
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="max-w-4xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
+        {/* Profile Header Hero */}
+        <div className="bg-white rounded-3xl border border-stone-200/80 shadow-xs p-6 sm:p-8 mb-8">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6">
+            <div className="flex items-center gap-4 sm:gap-5">
+              <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-gradient-to-br from-[#C6923B] to-[#996a1e] flex items-center justify-center text-white font-serif text-2xl sm:text-3xl font-medium shadow-sm ring-4 ring-[#FAF8F5]">
+                {profile.username.charAt(0).toUpperCase()}
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h1 className="text-xl sm:text-2xl font-serif text-stone-900 font-semibold tracking-tight">
+                    {profile.username}
+                  </h1>
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-stone-100 text-stone-700 border border-stone-200">
+                    {profile.authProvider === "google.com" ? (
+                      <>
+                        <GoogleLogo size={12} /> Google
+                      </>
+                    ) : (
+                      <>
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                          <rect width="20" height="16" x="2" y="4" rx="2" />
+                          <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+                        </svg>
+                        Email
+                      </>
+                    )}
+                  </span>
+                </div>
+                <p className="mt-1 text-xs sm:text-sm text-stone-500 font-normal">{profile.email}</p>
+                <p className="mt-1 text-xs text-stone-400">
+                  {selectedStyles.length} trip {selectedStyles.length === 1 ? "style" : "styles"} favored
+                </p>
+              </div>
+            </div>
+
+            <Link
+              href="/trips/create"
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#C6923B] hover:bg-[#B3802F] text-white font-medium text-xs sm:text-sm transition-all shadow-xs self-start sm:self-auto"
+            >
+              <span>+</span>
+              <span>New Itinerary</span>
+            </Link>
+          </div>
+
+          {/* Tab Navigation Controls */}
+          <div className="mt-8 pt-6 border-t border-stone-100 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveTab("username")}
+              className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-medium transition-all flex items-center gap-2 ${
+                activeTab === "username"
+                  ? "bg-stone-900 text-white shadow-xs"
+                  : "bg-stone-100/80 text-stone-600 hover:bg-stone-200/70"
+              }`}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
+                <circle cx="12" cy="7" r="4" />
+              </svg>
+              Account & Username
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("preferences")}
+              className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-medium transition-all flex items-center gap-2 ${
+                activeTab === "preferences"
+                  ? "bg-stone-900 text-white shadow-xs"
+                  : "bg-stone-100/80 text-stone-600 hover:bg-stone-200/70"
+              }`}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <circle cx="12" cy="12" r="10" />
+                <path d="m16 12-4-4-4 4M12 16V8" />
+              </svg>
+              Trip Style Preferences
+              {selectedStyles.length > 0 && (
+                <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-semibold ${
+                  activeTab === "preferences" ? "bg-white/20 text-white" : "bg-stone-200 text-stone-700"
+                }`}>
+                  {selectedStyles.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("password")}
+              className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-medium transition-all flex items-center gap-2 ${
+                activeTab === "password"
+                  ? "bg-stone-900 text-white shadow-xs"
+                  : "bg-stone-100/80 text-stone-600 hover:bg-stone-200/70"
+              }`}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+              </svg>
+              Password & Security
+            </button>
+          </div>
+        </div>
+
+        {/* Tab 1: Username & Profile Details */}
+        {activeTab === "username" && (
+          <section className="bg-white rounded-3xl border border-stone-200/80 shadow-xs p-6 sm:p-8">
+            <div className="mb-6">
+              <h2 className="text-lg sm:text-xl font-serif text-stone-900 font-semibold">Change Username</h2>
+              <p className="mt-1 text-xs sm:text-sm text-stone-500">
+                Your username is unique and visible on trip invites, member rosters, and shared itineraries.
+              </p>
+            </div>
+
+            {usernameSuccess && (
+              <div className="mb-6 p-4 rounded-xl bg-emerald-50 border border-emerald-200/80 flex items-start gap-3 text-emerald-800 text-xs sm:text-sm">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-emerald-600 shrink-0 mt-0.5">
+                  <path d="M20 6L9 17l-5-5"/>
+                </svg>
+                <span>{usernameSuccess}</span>
+              </div>
+            )}
+
+            {usernameError && (
+              <div className="mb-6 p-4 rounded-xl bg-red-50 border border-red-200/80 flex items-start gap-3 text-red-800 text-xs sm:text-sm">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-red-600 shrink-0 mt-0.5">
+                  <circle cx="12" cy="12" r="10"/>
+                  <line x1="12" y1="8" x2="12" y2="12"/>
+                  <line x1="12" y1="16" x2="12.01" y2="16"/>
+                </svg>
+                <span>{usernameError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleUsernameSubmit} noValidate className="space-y-6 max-w-lg">
+              <div>
+                <label htmlFor="username-input" className="block text-xs sm:text-sm font-medium text-stone-700 mb-1.5">
+                  Username
+                </label>
+                <div className="relative">
+                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-stone-400 text-sm">@</span>
+                  <input
+                    id="username-input"
+                    type="text"
+                    value={usernameInput}
+                    onChange={(e) => {
+                      setUsernameInput(e.target.value);
+                      setUsernameError(null);
+                      setUsernameSuccess(null);
+                    }}
+                    disabled={usernameSaving}
+                    autoCapitalize="none"
+                    autoComplete="username"
+                    spellCheck={false}
+                    className="w-full pl-8 pr-4 py-2.5 rounded-xl border border-stone-200 bg-stone-50/50 text-stone-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#C6923B] focus:border-transparent transition-all"
+                    placeholder="traveler_jane"
+                  />
+                </div>
+                <p className="mt-2 text-xs text-stone-500 leading-relaxed">{USERNAME_HELP}</p>
+              </div>
+
+              <div className="pt-2 flex items-center gap-3">
+                <button
+                  type="submit"
+                  disabled={usernameSaving || normalizeUsername(usernameInput) === profile.username}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#C6923B] hover:bg-[#B3802F] text-white text-xs sm:text-sm font-medium transition-all shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {usernameSaving ? (
+                    <>
+                      <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                      <span>Saving...</span>
+                    </>
+                  ) : (
+                    "Save Username"
+                  )}
+                </button>
+                {normalizeUsername(usernameInput) !== profile.username && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUsernameInput(profile.username);
+                      setUsernameError(null);
+                      setUsernameSuccess(null);
+                    }}
+                    className="px-4 py-2.5 rounded-xl border border-stone-200 text-stone-600 hover:bg-stone-50 text-xs sm:text-sm font-medium transition-all"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+            </form>
+
+            <div className="mt-10 pt-6 border-t border-stone-100">
+              <h3 className="text-sm font-medium text-stone-800 mb-2">Account Info</h3>
+              <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs sm:text-sm">
+                <div className="p-4 rounded-2xl bg-stone-50/80 border border-stone-200/60">
+                  <dt className="text-stone-400 font-normal">Registered Email</dt>
+                  <dd className="mt-1 font-medium text-stone-800">{profile.email}</dd>
+                </div>
+                <div className="p-4 rounded-2xl bg-stone-50/80 border border-stone-200/60">
+                  <dt className="text-stone-400 font-normal">Sign-in Method</dt>
+                  <dd className="mt-1 font-medium text-stone-800 flex items-center gap-1.5">
+                    {profile.authProvider === "google.com" ? (
+                      <>
+                        <GoogleLogo size={14} /> Google Account
+                      </>
+                    ) : (
+                      `${authProviderLabel(profile.authProvider)} Account`
+                    )}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+          </section>
+        )}
+
+        {/* Tab 2: Trip Style Preferences */}
+        {activeTab === "preferences" && (
+          <section className="bg-white rounded-3xl border border-stone-200/80 shadow-xs p-6 sm:p-8">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+              <div>
+                <h2 className="text-lg sm:text-xl font-serif text-stone-900 font-semibold">
+                  Trip Style Preferences
+                </h2>
+                <p className="mt-1 text-xs sm:text-sm text-stone-500">
+                  Select your default travel styles. Waypoint customizes recommendations, landmark ranking, and meal spots around these preferences.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={selectAllStyles}
+                  className="px-2.5 py-1.5 rounded-lg border border-stone-200 text-stone-600 hover:bg-stone-50 font-medium transition-all"
+                >
+                  Select All
+                </button>
+                <button
+                  type="button"
+                  onClick={clearStyles}
+                  className="px-2.5 py-1.5 rounded-lg border border-stone-200 text-stone-600 hover:bg-stone-50 font-medium transition-all"
+                >
+                  Clear All
+                </button>
+                <button
+                  type="button"
+                  onClick={resetToDefaultStyles}
+                  className="px-2.5 py-1.5 rounded-lg border border-stone-200 text-stone-600 hover:bg-stone-50 font-medium transition-all"
+                >
+                  Defaults
+                </button>
+              </div>
+            </div>
+
+            {prefsSuccess && (
+              <div className="mb-6 p-4 rounded-xl bg-emerald-50 border border-emerald-200/80 flex items-start gap-3 text-emerald-800 text-xs sm:text-sm">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-emerald-600 shrink-0 mt-0.5">
+                  <path d="M20 6L9 17l-5-5"/>
+                </svg>
+                <span>{prefsSuccess}</span>
+              </div>
+            )}
+
+            {prefsError && (
+              <div className="mb-6 p-4 rounded-xl bg-red-50 border border-red-200/80 flex items-start gap-3 text-red-800 text-xs sm:text-sm">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-red-600 shrink-0 mt-0.5">
+                  <circle cx="12" cy="12" r="10"/>
+                  <line x1="12" y1="8" x2="12" y2="12"/>
+                  <line x1="12" y1="16" x2="12.01" y2="16"/>
+                </svg>
+                <span>{prefsError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handlePreferencesSubmit}>
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3.5 mb-8">
+                {AVAILABLE_STYLES.map((opt) => {
+                  const isChecked = selectedStyles.includes(opt.value);
+                  return (
+                    <button
+                      type="button"
+                      key={opt.value}
+                      onClick={() => toggleStyle(opt.value)}
+                      className={`text-left p-4 rounded-2xl border transition-all relative flex flex-col justify-between ${
+                        isChecked
+                          ? "bg-[#FAF5EC] border-[#C6923B] shadow-xs ring-1 ring-[#C6923B]"
+                          : "bg-stone-50/50 hover:bg-stone-50 border-stone-200/80 hover:border-stone-300"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2 mb-2">
+                        <span className="text-xs font-semibold uppercase tracking-wider text-stone-400">
+                          {opt.category}
+                        </span>
+                        <div
+                          className={`w-5 h-5 rounded-md flex items-center justify-center transition-colors ${
+                            isChecked
+                              ? "bg-[#C6923B] text-white"
+                              : "border border-stone-300 bg-white"
+                          }`}
+                        >
+                          {isChecked && (
+                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
+                              <path d="M20 6L9 17l-5-5"/>
+                            </svg>
+                          )}
+                        </div>
+                      </div>
+                      <div>
+                        <h3 className={`text-sm font-semibold mb-1 ${isChecked ? "text-[#8a5b12]" : "text-stone-800"}`}>
+                          {opt.label}
+                        </h3>
+                        <p className="text-xs text-stone-500 line-clamp-2 leading-relaxed">
+                          {opt.description}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center justify-between pt-4 border-t border-stone-100">
+                <span className="text-xs sm:text-sm text-stone-500 font-medium">
+                  {selectedStyles.length} of {AVAILABLE_STYLES.length} styles selected
+                </span>
+                <button
+                  type="submit"
+                  disabled={prefsSaving}
+                  className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[#C6923B] hover:bg-[#B3802F] text-white text-xs sm:text-sm font-medium transition-all shadow-xs disabled:opacity-50"
+                >
+                  {prefsSaving ? (
+                    <>
+                      <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                      <span>Saving Preferences...</span>
+                    </>
+                  ) : (
+                    "Save Preferences"
+                  )}
+                </button>
+              </div>
+            </form>
+          </section>
+        )}
+
+        {/* Tab 3: Password & Security */}
+        {activeTab === "password" && (
+          <section className="bg-white rounded-3xl border border-stone-200/80 shadow-xs p-6 sm:p-8">
+            <div className="mb-6">
+              <h2 className="text-lg sm:text-xl font-serif text-stone-900 font-semibold">
+                Password & Security
+              </h2>
+              <p className="mt-1 text-xs sm:text-sm text-stone-500">
+                Manage your credentials, trigger a password reset email, or update your password.
+              </p>
+            </div>
+
+            {profile.authProvider === "google.com" ? (
+              <div className="p-6 rounded-2xl bg-stone-50 border border-stone-200/80 flex items-start gap-4">
+                <div className="p-3 bg-white rounded-xl shadow-xs border border-stone-200/60">
+                  <GoogleLogo size={24} />
+                </div>
+                <div>
+                  <h3 className="text-sm font-semibold text-stone-800">Linked with Google</h3>
+                  <p className="mt-1 text-xs sm:text-sm text-stone-600 leading-relaxed">
+                    You sign in with your Google Account ({profile.email}). Passwords and two-factor authentication are managed through your Google security settings.
+                  </p>
+                  <a
+                    href="https://myaccount.google.com/security"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 mt-3 text-xs font-medium text-[#C6923B] hover:text-[#B3802F] hover:underline"
+                  >
+                    <span>Manage Google Security</span>
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+                      <polyline points="15 3 21 3 21 9"/>
+                      <line x1="10" y1="14" x2="21" y2="3"/>
+                    </svg>
+                  </a>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-10">
+                {/* Method A: Password Reset Email */}
+                <div className="p-6 rounded-2xl bg-[#FAF8F5] border border-stone-200/80">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div>
+                      <h3 className="text-sm sm:text-base font-semibold text-stone-800">
+                        Reset via Email Link
+                      </h3>
+                      <p className="mt-1 text-xs sm:text-sm text-stone-600 max-w-lg">
+                        We will send a secure password reset link to <strong>{firebaseUser.email}</strong>. Use this if you prefer resetting through your inbox.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleSendResetEmail}
+                      disabled={resetEmailSending}
+                      className="px-4 py-2.5 rounded-xl border border-stone-300 bg-white hover:bg-stone-50 text-stone-800 text-xs sm:text-sm font-medium transition-all shadow-xs shrink-0 disabled:opacity-50"
+                    >
+                      {resetEmailSending ? (
+                        <div className="flex items-center gap-2">
+                          <div className="w-3.5 h-3.5 border-2 border-stone-800 border-t-transparent rounded-full animate-spin" />
+                          <span>Sending...</span>
+                        </div>
+                      ) : (
+                        "Send Reset Link"
+                      )}
+                    </button>
+                  </div>
+
+                  {resetEmailSuccess && (
+                    <div className="mt-4 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 flex items-start gap-2.5 text-xs sm:text-sm text-emerald-800">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-emerald-600 shrink-0 mt-0.5">
+                        <path d="M20 6L9 17l-5-5"/>
+                      </svg>
+                      <span>{resetEmailSuccess}</span>
+                    </div>
+                  )}
+
+                  {resetEmailError && (
+                    <div className="mt-4 p-3.5 rounded-xl bg-red-50 border border-red-200 flex items-start gap-2.5 text-xs sm:text-sm text-red-800">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-red-600 shrink-0 mt-0.5">
+                        <circle cx="12" cy="12" r="10"/>
+                        <line x1="12" y1="8" x2="12" y2="12"/>
+                        <line x1="12" y1="16" x2="12.01" y2="16"/>
+                      </svg>
+                      <span>{resetEmailError}</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Method B: Direct Password Change */}
+                <div>
+                  <h3 className="text-sm sm:text-base font-semibold text-stone-800 mb-1">
+                    Set a New Password Now
+                  </h3>
+                  <p className="text-xs sm:text-sm text-stone-500 mb-6">
+                    Enter your new password below. It must be at least {MIN_PASSWORD_LENGTH} characters long.
+                  </p>
+
+                  {passwordSuccess && (
+                    <div className="mb-6 p-4 rounded-xl bg-emerald-50 border border-emerald-200/80 flex items-start gap-3 text-emerald-800 text-xs sm:text-sm">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-emerald-600 shrink-0 mt-0.5">
+                        <path d="M20 6L9 17l-5-5"/>
+                      </svg>
+                      <span>{passwordSuccess}</span>
+                    </div>
+                  )}
+
+                  {passwordError && (
+                    <div className="mb-6 p-4 rounded-xl bg-red-50 border border-red-200/80 flex items-start gap-3 text-red-800 text-xs sm:text-sm">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-red-600 shrink-0 mt-0.5">
+                        <circle cx="12" cy="12" r="10"/>
+                        <line x1="12" y1="8" x2="12" y2="12"/>
+                        <line x1="12" y1="16" x2="12.01" y2="16"/>
+                      </svg>
+                      <span>{passwordError}</span>
+                    </div>
+                  )}
+
+                  <form onSubmit={handleDirectPasswordSubmit} className="space-y-4 max-w-md">
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <label htmlFor="new-pwd" className="text-xs sm:text-sm font-medium text-stone-700">
+                          New Password
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((prev) => !prev)}
+                          className="text-xs text-stone-500 hover:text-stone-700 font-medium"
+                        >
+                          {showPassword ? "Hide" : "Show"}
+                        </button>
+                      </div>
+                      <input
+                        id="new-pwd"
+                        type={showPassword ? "text" : "password"}
+                        value={newPassword}
+                        onChange={(e) => {
+                          setNewPassword(e.target.value);
+                          setPasswordError(null);
+                        }}
+                        autoComplete="new-password"
+                        disabled={passwordSaving}
+                        className="w-full px-4 py-2.5 rounded-xl border border-stone-200 bg-stone-50/50 text-stone-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#C6923B] focus:border-transparent transition-all"
+                        placeholder="••••••••"
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="confirm-pwd" className="block text-xs sm:text-sm font-medium text-stone-700 mb-1.5">
+                        Confirm New Password
+                      </label>
+                      <input
+                        id="confirm-pwd"
+                        type={showPassword ? "text" : "password"}
+                        value={confirmPassword}
+                        onChange={(e) => {
+                          setConfirmPassword(e.target.value);
+                          setPasswordError(null);
+                        }}
+                        autoComplete="new-password"
+                        disabled={passwordSaving}
+                        className="w-full px-4 py-2.5 rounded-xl border border-stone-200 bg-stone-50/50 text-stone-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#C6923B] focus:border-transparent transition-all"
+                        placeholder="••••••••"
+                      />
+                    </div>
+
+                    <div className="pt-2">
+                      <button
+                        type="submit"
+                        disabled={passwordSaving || !newPassword || !confirmPassword}
+                        className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#C6923B] hover:bg-[#B3802F] text-white text-xs sm:text-sm font-medium transition-all shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        {passwordSaving ? (
+                          <>
+                            <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                            <span>Updating Password...</span>
+                          </>
+                        ) : (
+                          "Update Password"
+                        )}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+      </main>
+    </div>
+  );
+}
+
+export default function ProfilePage() {
+  const router = useRouter();
+  const { firebaseUser, profile, loading, refreshProfile, sendPasswordReset } = useAuth();
+
+  // Auth guard: redirect unauthenticated users to login
+  useEffect(() => {
+    if (!loading && !firebaseUser) {
+      router.replace(`${routes.login}?next=${encodeURIComponent(routes.profile)}`);
+    }
+  }, [loading, firebaseUser, router]);
+
+  if (loading || !firebaseUser || !profile) {
+    return (
+      <div className="min-h-screen bg-[#FAF8F5] flex items-center justify-center">
+        <div className="flex flex-col items-center gap-3 text-stone-600">
+          <div className="w-8 h-8 border-3 border-[#C6923B] border-t-transparent rounded-full animate-spin" />
+          <p className="text-sm font-medium">Loading profile...</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <ProfileEditor
+      key={`${profile.userId}-${profile.username}`}
+      profile={profile}
+      firebaseUser={firebaseUser}
+      refreshProfile={refreshProfile}
+      sendPasswordReset={sendPasswordReset}
+    />
+  );
+}
+

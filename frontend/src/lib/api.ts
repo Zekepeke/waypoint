@@ -11,6 +11,10 @@ export function authProviderLabel(provider: AuthProvider): string {
   return AUTH_PROVIDER_LABELS[provider];
 }
 
+export interface UserPreferences {
+  styles?: string[];
+}
+
 /** The app profile from the class diagram. Separate from the Firebase Auth user. */
 export interface User {
   userId: string;
@@ -18,6 +22,7 @@ export interface User {
   email: string;
   profilePictureUrl: string | null;
   authProvider: AuthProvider;
+  preferences?: UserPreferences;
 }
 
 /** Wire shape of the backend's UserOut. */
@@ -28,6 +33,7 @@ interface UserResponse {
   authProvider: AuthProvider;
   photoUrl: string | null;
   createdAt: string;
+  preferences?: UserPreferences;
 }
 
 function toUser(res: UserResponse): User {
@@ -37,6 +43,7 @@ function toUser(res: UserResponse): User {
     email: res.email,
     profilePictureUrl: res.photoUrl,
     authProvider: res.authProvider,
+    preferences: res.preferences,
   };
 }
 
@@ -119,6 +126,20 @@ export async function isUsernameAvailable(username: string): Promise<boolean> {
   );
   return res.available;
 }
+
+export interface UserUpdatePayload {
+  username?: string;
+  preferences?: UserPreferences;
+}
+
+export async function updateProfile(payload: UserUpdatePayload): Promise<User> {
+  const res = await request<UserResponse>("/user/me", {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+  return toUser(res);
+}
+
 
 export type TripType = "destination" | "road_trip";
 export type Pace = "relaxed" | "moderate" | "packed";
