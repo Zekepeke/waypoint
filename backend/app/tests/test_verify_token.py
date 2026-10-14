@@ -97,3 +97,42 @@ def test_unhandled_error_is_500_without_leaking_detail(probe_client):
     assert res.status_code == 500
     assert res.json()["error"]["code"] == "INTERNAL_ERROR"
     assert "secret" not in res.text
+
+
+# ---- verify_token_checked (POST /user only) ----
+
+def test_checked_variant_asks_firebase_to_check_revocation(monkeypatch):
+    seen = {}
+
+    def fake_verify(token, app=None, check_revoked=False):
+        seen["check_revoked"] = check_revoked
+        return _claims()
+
+    monkeypatch.setattr(dependencies.auth, "verify_id_token", fake_verify)
+    from fastapi.security import HTTPAuthorizationCredentials
+
+    creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials="t")
+    dependencies.verify_token_checked(creds)
+    assert seen["check_revoked"] is True
+    dependencies.verify_token(creds)
+    assert seen["check_revoked"] is False
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        auth.RevokedIdTokenError("revoked"),
+        auth.UserDisabledError("disabled"),
+        auth.UserNotFoundError("deleted account"),
+    ],
+)
+def test_checked_variant_rejects_revoked_disabled_and_deleted(monkeypatch, exc):
+    from app.errors import InvalidToken
+    from fastapi.security import HTTPAuthorizationCredentials
+
+    def reject(*a, **k):
+        raise exc
+
+    monkeypatch.setattr(dependencies.auth, "verify_id_token", reject)
+    with pytest.raises(InvalidToken):
+        dependencies.verify_token_checked(HTTPAuthorizationCredentials(scheme="Bearer", credentials="t"))
