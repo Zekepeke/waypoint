@@ -18,6 +18,7 @@ export interface UserPreferences {
   pacing?: Pace;
   preferredAirline?: string | null;
   accommodations?: string[];
+  temperatureUnit?: "F" | "C";
 }
 
 /** The app profile from the class diagram. Separate from the Firebase Auth user. */
@@ -956,5 +957,51 @@ export function getTripRoute(tripId: string, token?: string): Promise<TripRouteR
     token,
   );
 }
+
+export interface RoadTripRouteValidationPayload {
+  tripType?: "road_trip" | "destination";
+  startingCity?: string;
+  startingCityPlaceId?: string;
+  endingCity?: string;
+  endingCityPlaceId?: string;
+  stopsAlongWay?: string[];
+  stopsAlongWayPlaceIds?: string[];
+  isRoundTrip?: boolean;
+  stops?: Array<{ name: string; placeId: string; description?: string }>;
+}
+
+export interface RouteValidationResult {
+  valid: boolean;
+  error?: string;
+}
+
+export async function validateRoadTripRoute(
+  payload: RoadTripRouteValidationPayload,
+  token?: string,
+): Promise<RouteValidationResult> {
+  try {
+    await request<{ valid: boolean }>(
+      "/trips/validate-route",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      token,
+    );
+    return { valid: true };
+  } catch (err: unknown) {
+    if (err instanceof ApiError && err.code === "ROUTE_NOT_DRIVABLE") {
+      return { valid: false, error: err.message };
+    }
+    if (err instanceof Error) {
+      return { valid: false, error: err.message };
+    }
+    return {
+      valid: false,
+      error: "This trip has no available routes between the selected destinations.",
+    };
+  }
+}
+
 
 

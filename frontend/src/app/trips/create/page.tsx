@@ -11,6 +11,7 @@ import {
   getTripRoute,
   toStoredMustVisit,
   validateMustVisitPlaces,
+  validateRoadTripRoute,
   type MustVisitPlace,
   type MustVisitTripContext,
   type TripCreatePayload,
@@ -37,6 +38,7 @@ interface FieldErrors {
   primaryDestination?: string;
   startingCity?: string;
   endingCity?: string;
+  stopsAlongWay?: string;
   departureDate?: string;
   returnDate?: string;
   budget?: string;
@@ -322,6 +324,86 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
   return true;
 }
 
+const US_STATE_CODES = [
+  "al", "ak", "az", "ar", "ca", "co", "ct", "de", "fl", "ga",
+  "id", "il", "in", "ia", "ks", "ky", "la", "me", "md", "ma",
+  "mi", "mn", "ms", "mo", "mt", "ne", "nv", "nh", "nj", "nm",
+  "ny", "nc", "nd", "oh", "ok", "or", "pa", "ri", "sc", "sd",
+  "tn", "tx", "ut", "vt", "va", "wa", "wv", "wi", "wy", "dc",
+];
+
+const US_STATE_NAMES = [
+  "alabama", "alaska", "arizona", "arkansas", "california", "colorado",
+  "connecticut", "delaware", "florida", "georgia", "idaho", "illinois",
+  "indiana", "iowa", "kansas", "kentucky", "louisiana", "maine",
+  "maryland", "massachusetts", "michigan", "minnesota", "mississippi",
+  "missouri", "montana", "nebraska", "nevada", "new hampshire",
+  "new jersey", "new mexico", "new york", "north carolina", "north dakota",
+  "ohio", "oklahoma", "oregon", "pennsylvania", "rhode island",
+  "south carolina", "south dakota", "tennessee", "texas", "utah",
+  "vermont", "virginia", "washington", "west virginia", "wisconsin",
+  "wyoming", "district of columbia",
+];
+
+const NORTH_AMERICA_CITIES = [
+  "washington", "philadelphia", "new york", "chicago", "los angeles",
+  "san francisco", "san diego", "san jose", "seattle", "boston", "miami",
+  "austin", "dallas", "houston", "nashville", "new orleans", "denver",
+  "las vegas", "atlanta", "portland", "detroit", "phoenix", "baltimore",
+  "pittsburgh", "toronto", "vancouver", "montreal", "ottawa", "calgary",
+  "mexico city", "guadalajara", "monterrey", "cancun", "west lafayette",
+  "indianapolis",
+];
+
+function getRegionBucket(text: string): string | null {
+  const lower = text.toLowerCase().trim();
+  if (!lower) return null;
+  if (["honolulu", "hawaii", "maui", "kauai", "oahu", ", hi", " hi"].some((k) => lower.includes(k))) {
+    return "hawaii";
+  }
+  if (["puerto rico", "san juan", ", pr", " pr"].some((k) => lower.includes(k))) {
+    return "puerto_rico";
+  }
+  if (["japan", "tokyo", "kyoto", "osaka", "hokkaido", "hiroshima", "fukuoka", "sapporo"].some((k) => lower.includes(k))) {
+    return "japan";
+  }
+  if (
+    [
+      "australia", "sydney", "melbourne", "brisbane", "perth", "adelaide",
+      "new zealand", "auckland", "wellington", "christchurch", "canberra",
+      "gold coast", "hobart", "tasmania",
+    ].some((k) => lower.includes(k))
+  ) {
+    return "oceania";
+  }
+  if (["iceland", "reykjavik"].some((k) => lower.includes(k))) {
+    return "iceland";
+  }
+  if (["usa", "united states", "canada", "mexico"].some((k) => lower.includes(k))) {
+    return "north_america";
+  }
+  if (US_STATE_CODES.some((st) => lower.includes(`, ${st}`) || lower.endsWith(` ${st}`) || lower.endsWith(`,${st}`))) {
+    return "north_america";
+  }
+  if (US_STATE_NAMES.some((st) => lower.includes(st))) {
+    return "north_america";
+  }
+  if (NORTH_AMERICA_CITIES.some((c) => lower.includes(c))) {
+    return "north_america";
+  }
+  if (
+    [
+      "uk", "united kingdom", "england", "spain", "france", "germany", "italy",
+      "portugal", "netherlands", "switzerland", "austria", "greece", "china",
+      "india", "thailand", "korea", "paris", "london", "barcelona", "rome",
+      "berlin", "madrid", "amsterdam",
+    ].some((k) => lower.includes(k))
+  ) {
+    return "eurasia";
+  }
+  return null;
+}
+
   // Destination Trip fields (verified OpenStreetMap locations) - default to null (empty) unless a verified query is provided
   const [primaryDestination, setPrimaryDestination] = useState<VerifiedPlace | null>(() => {
     if (isRoad) return null;
@@ -429,6 +511,144 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
   const userEditedAccommodations = useRef<boolean>(false);
   const userEditedAirline = useRef<boolean>(false);
   const autoFilledProfileRef = useRef<boolean>(false);
+
+  const [isValidatingRoute, setIsValidatingRoute] = useState(false);
+  const [routeError, setRouteError] = useState<string | null>(null);
+  const [stopCandidateError, setStopCandidateError] = useState<string | null>(null);
+
+  async function checkRoadTripRoute(
+    start: VerifiedPlace | null,
+    end: VerifiedPlace | null,
+    stops: VerifiedPlace[],
+    roundTrip: boolean,
+  ): Promise<{ valid: boolean; error?: string }> {
+    if (tripType !== "road_trip") return { valid: true };
+    const effectiveEnd = roundTrip ? start : end;
+    const allStops = [
+      ...(start ? [start] : []),
+      ...stops,
+      ...(effectiveEnd && (!roundTrip || stops.length > 0) ? [effectiveEnd] : []),
+    ];
+    if (allStops.length < 2) {
+      setRouteError(null);
+      return { valid: true };
+    }
+
+    // Fast client-side region compatibility check
+    const names = allStops.map((s) => s.description || s.name);
+    const buckets = names.map(getRegionBucket).filter((b): b is string => b !== null);
+    if (buckets.length >= 2 && new Set(buckets).size > 1) {
+      const msg = "This trip has no available routes between the selected destinations.";
+      setRouteError(msg);
+      return { valid: false, error: msg };
+    }
+
+    setIsValidatingRoute(true);
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      const res = await validateRoadTripRoute(
+        {
+          tripType: "road_trip",
+          startingCity: start?.description || start?.name,
+          startingCityPlaceId: start?.placeId,
+          endingCity: effectiveEnd?.description || effectiveEnd?.name,
+          endingCityPlaceId: effectiveEnd?.placeId,
+          stopsAlongWay: stops.map((s) => s.description || s.name),
+          stopsAlongWayPlaceIds: stops.map((s) => s.placeId),
+          isRoundTrip: roundTrip,
+          stops: allStops.map((s) => ({
+            placeId: s.placeId,
+            name: s.name,
+            description: s.description || s.name,
+          })),
+        },
+        token || undefined,
+      );
+
+      if (!res.valid) {
+        const msg = res.error || "This trip has no available routes between the selected destinations.";
+        setRouteError(msg);
+        return { valid: false, error: msg };
+      } else {
+        setRouteError(null);
+        return { valid: true };
+      }
+    } catch (err: unknown) {
+      if (err instanceof ApiError && err.code === "ROUTE_NOT_DRIVABLE") {
+        const msg = err.message || "This trip has no available routes between the selected destinations.";
+        setRouteError(msg);
+        return { valid: false, error: msg };
+      }
+      const msg = "This trip has no available routes between the selected destinations.";
+      setRouteError(msg);
+      return { valid: false, error: msg };
+    } finally {
+      setIsValidatingRoute(false);
+    }
+  }
+
+  async function checkStopAvailability(
+    stop: VerifiedPlace,
+    start: VerifiedPlace | null,
+    end: VerifiedPlace | null,
+    roundTrip: boolean,
+  ): Promise<{ valid: boolean; error?: string }> {
+    if (tripType !== "road_trip") return { valid: true };
+    const effectiveEnd = roundTrip ? start : end;
+    const hasStart = !!start;
+    const hasEnd = !!effectiveEnd;
+
+    if (!hasStart && !hasEnd) return { valid: true };
+
+    const stopName = stop.description || stop.name;
+    const startName = start ? start.description || start.name : "";
+    const endName = effectiveEnd ? effectiveEnd.description || effectiveEnd.name : "";
+
+    // 1. Fast regional check
+    const stopRegion = getRegionBucket(stopName);
+    if (stopRegion) {
+      if (hasStart) {
+        const startRegion = getRegionBucket(startName);
+        if (startRegion && startRegion !== stopRegion) {
+          return {
+            valid: false,
+            error: "This trip has no available routes between the selected destinations.",
+          };
+        }
+      }
+      if (hasEnd) {
+        const endRegion = getRegionBucket(endName);
+        if (endRegion && endRegion !== stopRegion) {
+          return {
+            valid: false,
+            error: "This trip has no available routes between the selected destinations.",
+          };
+        }
+      }
+    }
+
+    // 2. Route check: If start and destination is available, additional stops only need to be checked
+    // against one of either start or end destination. If the start can reach the destination and any additional
+    // stop, then all of them can be reached.
+    if (hasStart && hasEnd) {
+      const resStart = await checkRoadTripRoute(start, stop, [], false);
+      if (resStart.valid) {
+        return { valid: true };
+      }
+      const resEnd = await checkRoadTripRoute(stop, effectiveEnd, [], false);
+      if (resEnd.valid) {
+        return { valid: true };
+      }
+      return {
+        valid: false,
+        error: resStart.error || "This trip has no available routes between the selected destinations.",
+      };
+    } else if (hasStart) {
+      return checkRoadTripRoute(start, stop, [], false);
+    } else {
+      return checkRoadTripRoute(stop, effectiveEnd, [], false);
+    }
+  }
 
   // Auto-fill preferences from user profile when profile is loaded
   useEffect(() => {
@@ -649,6 +869,33 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
           "Please add at least one stop along the way for a round trip starting and ending in the same city.";
       } else if (stopsAlongWay.length + 2 > 10) {
         errors.endingCity = "Road trips are limited to at most 10 total stops.";
+      }
+      if (routeError) {
+        errors.endingCity = routeError;
+      }
+      if (stopCandidateError) {
+        errors.stopsAlongWay = stopCandidateError;
+      }
+      const effectiveEnd = isRoundTrip ? startingCity : endingCity;
+      for (const stop of stopsAlongWay) {
+        const stopName = stop.description || stop.name;
+        const stopReg = getRegionBucket(stopName);
+        if (stopReg) {
+          if (startingCity) {
+            const startReg = getRegionBucket(startingCity.description || startingCity.name);
+            if (startReg && startReg !== stopReg) {
+              errors.stopsAlongWay = "This trip has no available routes between the selected destinations.";
+              break;
+            }
+          }
+          if (effectiveEnd) {
+            const endReg = getRegionBucket(effectiveEnd.description || effectiveEnd.name);
+            if (endReg && endReg !== stopReg) {
+              errors.stopsAlongWay = "This trip has no available routes between the selected destinations.";
+              break;
+            }
+          }
+        }
       }
     }
 
@@ -873,6 +1120,36 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
               : undefined,
         },
       };
+
+      if (tripType === "road_trip") {
+        for (const stop of stopsAlongWay) {
+          const check = await checkStopAvailability(stop, startingCity, finalEndingCity, isRoundTrip);
+          if (!check.valid) {
+            const msg = check.error || "This trip has no available routes between the selected destinations.";
+            setFieldErrors({
+              stopsAlongWay: msg,
+              general: msg,
+            });
+            setCurrentStep(1);
+            setIsSubmitting(false);
+            window.scrollTo({ top: 0, behavior: "smooth" });
+            return;
+          }
+        }
+
+        const fullRoute = await checkRoadTripRoute(startingCity, finalEndingCity, stopsAlongWay, isRoundTrip);
+        if (!fullRoute.valid) {
+          const msg = fullRoute.error || "This trip has no available routes between the selected destinations.";
+          setFieldErrors({
+            endingCity: msg,
+            general: msg,
+          });
+          setCurrentStep(1);
+          setIsSubmitting(false);
+          window.scrollTo({ top: 0, behavior: "smooth" });
+          return;
+        }
+      }
 
       const created = await createTrip(payload, token);
       const tripId = created.id;
@@ -1373,10 +1650,40 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                       required
                       value={startingCity}
                       onQueryChange={setStartingCityQuery}
-                      onChange={(place) => {
+                      onChange={async (place) => {
                         setStartingCity(place);
-                        if (fieldErrors.startingCity) {
-                          setFieldErrors((prev) => ({ ...prev, startingCity: undefined, general: undefined }));
+                        setFieldErrors((prev) => ({ ...prev, startingCity: undefined, general: undefined }));
+                        if (place && tripType === "road_trip") {
+                          const effectiveEnd = isRoundTrip ? place : endingCity;
+                          if (effectiveEnd || stopsAlongWay.length > 0) {
+                            const res = await checkRoadTripRoute(place, effectiveEnd, stopsAlongWay, isRoundTrip);
+                            if (!res.valid) {
+                              setFieldErrors((prev) => ({
+                                ...prev,
+                                endingCity: res.error,
+                                general: res.error,
+                              }));
+                            } else {
+                              setFieldErrors((prev) => ({
+                                ...prev,
+                                endingCity: undefined,
+                                stopsAlongWay: undefined,
+                                general: prev.general === routeError ? undefined : prev.general,
+                              }));
+                            }
+                          }
+                          for (const stop of stopsAlongWay) {
+                            const stopCheck = await checkStopAvailability(stop, place, endingCity, isRoundTrip);
+                            if (!stopCheck.valid) {
+                              const msg = stopCheck.error || "This trip has no available routes between the selected destinations.";
+                              setFieldErrors((prev) => ({
+                                ...prev,
+                                stopsAlongWay: msg,
+                                general: msg,
+                              }));
+                              break;
+                            }
+                          }
                         }
                       }}
                       placeholder="e.g. Nashville, TN"
@@ -1391,10 +1698,37 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                       disabled={isRoundTrip}
                       value={isRoundTrip ? startingCity : endingCity}
                       onQueryChange={setEndingCityQuery}
-                      onChange={(place) => {
+                      onChange={async (place) => {
                         setEndingCity(place);
-                        if (fieldErrors.endingCity) {
-                          setFieldErrors((prev) => ({ ...prev, endingCity: undefined, general: undefined }));
+                        setFieldErrors((prev) => ({ ...prev, endingCity: undefined, general: undefined }));
+                        if (place && startingCity && tripType === "road_trip") {
+                          const res = await checkRoadTripRoute(startingCity, place, stopsAlongWay, isRoundTrip);
+                          if (!res.valid) {
+                            setFieldErrors((prev) => ({
+                              ...prev,
+                              endingCity: res.error,
+                              general: res.error,
+                            }));
+                          } else {
+                            setFieldErrors((prev) => ({
+                              ...prev,
+                              endingCity: undefined,
+                              stopsAlongWay: undefined,
+                              general: prev.general === routeError ? undefined : prev.general,
+                            }));
+                          }
+                          for (const stop of stopsAlongWay) {
+                            const stopCheck = await checkStopAvailability(stop, startingCity, place, isRoundTrip);
+                            if (!stopCheck.valid) {
+                              const msg = stopCheck.error || "This trip has no available routes between the selected destinations.";
+                              setFieldErrors((prev) => ({
+                                ...prev,
+                                stopsAlongWay: msg,
+                                general: msg,
+                              }));
+                              break;
+                            }
+                          }
                         }
                       }}
                       placeholder={isRoundTrip ? "Same as starting city (Round Trip)" : "e.g. New Orleans, LA"}
@@ -1407,10 +1741,75 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                     label="Stops Along the Way"
                     placeholder="Search waypoint or attraction..."
                     places={stopsAlongWay}
-                    onAddPlace={(place) => setStopsAlongWay((prev) => [...prev, place])}
-                    onRemovePlace={(placeId) =>
-                      setStopsAlongWay((prev) => prev.filter((p) => p.placeId !== placeId))
-                    }
+                    error={fieldErrors.stopsAlongWay}
+                    candidateError={stopCandidateError}
+                    isLoading={isValidatingRoute}
+                    onCandidateChange={async (place) => {
+                      if (!place || tripType !== "road_trip") {
+                        setStopCandidateError(null);
+                        return;
+                      }
+                      const res = await checkStopAvailability(
+                        place,
+                        startingCity,
+                        endingCity,
+                        isRoundTrip,
+                      );
+                      if (!res.valid) {
+                        setStopCandidateError(res.error || "This trip has no available routes between the selected destinations.");
+                      } else {
+                        setStopCandidateError(null);
+                      }
+                    }}
+                    onAddPlace={async (place) => {
+                      if (tripType === "road_trip") {
+                        const res = await checkStopAvailability(
+                          place,
+                          startingCity,
+                          endingCity,
+                          isRoundTrip,
+                        );
+                        if (!res.valid) {
+                          const msg = res.error || "This trip has no available routes between the selected destinations.";
+                          setStopCandidateError(msg);
+                          setFieldErrors((prev) => ({
+                            ...prev,
+                            stopsAlongWay: msg,
+                            general: msg,
+                          }));
+                          return;
+                        }
+                      }
+                      setStopCandidateError(null);
+                      setStopsAlongWay((prev) => [...prev, place]);
+                      setFieldErrors((prev) => ({
+                        ...prev,
+                        stopsAlongWay: undefined,
+                        endingCity: undefined,
+                        general: prev.general === routeError ? undefined : prev.general,
+                      }));
+                    }}
+                    onRemovePlace={async (placeId) => {
+                      const remaining = stopsAlongWay.filter((p) => p.placeId !== placeId);
+                      setStopsAlongWay(remaining);
+                      if (tripType === "road_trip") {
+                        const effectiveEnd = isRoundTrip ? startingCity : endingCity;
+                        const res = await checkRoadTripRoute(
+                          startingCity,
+                          effectiveEnd,
+                          remaining,
+                          isRoundTrip,
+                        );
+                        if (res.valid) {
+                          setFieldErrors((prev) => ({
+                            ...prev,
+                            stopsAlongWay: undefined,
+                            endingCity: undefined,
+                            general: prev.general === routeError ? undefined : prev.general,
+                          }));
+                        }
+                      }
+                    }}
                   />
 
                   <OffPathDistanceField
@@ -1480,13 +1879,31 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                     type="button"
                     role="switch"
                     aria-checked={isRoundTrip}
-                    onClick={() => {
+                    onClick={async () => {
                       const next = !isRoundTrip;
                       setIsRoundTrip(next);
                       if (next && startingCity && !endingCity) {
                         setEndingCity(startingCity);
                         if (fieldErrors.endingCity) {
                           setFieldErrors((prev) => ({ ...prev, endingCity: undefined, general: undefined }));
+                        }
+                      }
+                      if (tripType === "road_trip" && startingCity) {
+                        const effectiveEnd = next ? startingCity : (endingCity || startingCity);
+                        const res = await checkRoadTripRoute(startingCity, effectiveEnd, stopsAlongWay, next);
+                        if (!res.valid) {
+                          setFieldErrors((prev) => ({
+                            ...prev,
+                            endingCity: res.error,
+                            general: res.error,
+                          }));
+                        } else {
+                          setFieldErrors((prev) => ({
+                            ...prev,
+                            endingCity: undefined,
+                            stopsAlongWay: undefined,
+                            general: prev.general === routeError ? undefined : prev.general,
+                          }));
                         }
                       }
                     }}

@@ -7,7 +7,13 @@ from google.cloud.firestore import Client as FirestoreClient
 from app.errors import RouteNotComputable, RouteNotDrivable, TripAccessDenied, TripNotFound
 from app.repositories import trips as trips_repo
 from app.schemas.places import TripRouteResult, TripRouteStop
-from app.schemas.trips import TripCreate, TripOut
+from app.schemas.trips import (
+    PlaceItem,
+    RoadTripRouteValidationRequest,
+    RoadTripRouteValidationResponse,
+    TripCreate,
+    TripOut,
+)
 from app.schemas.users import UserOut
 
 if TYPE_CHECKING:
@@ -42,7 +48,14 @@ _KNOWN_CITY_COORDS: dict[str, tuple[float, float]] = {
     "girona": (41.9794, 2.8214),
     "montserrat": (41.5933, 1.8377),
     "sydney": (-33.8688, 151.2093),
+    "sydney, australia": (-33.8688, 151.2093),
     "tokyo": (35.6762, 139.6503),
+    "washington": (38.9072, -77.0369),
+    "washington, dc": (38.9072, -77.0369),
+    "philadelphia": (39.9526, -75.1652),
+    "philadelphia, pa": (39.9526, -75.1652),
+    "memphis": (35.1495, -90.0490),
+    "jackson": (32.2988, -90.1848),
     "new york": (40.7128, -74.0060),
     "chicago": (41.8781, -87.6298),
     "nashville": (36.1627, -86.7816),
@@ -63,7 +76,7 @@ def _lookup_known_city_coords(text: Optional[str]) -> Optional[tuple[float, floa
         return None
     lower = text.strip().lower()
     for city, coords in _KNOWN_CITY_COORDS.items():
-        if lower == city or lower.startswith(f"{city},"):
+        if lower == city or lower.startswith(f"{city},") or f" {city}" in lower or f"{city} " in lower:
             return coords
     return None
 
@@ -97,22 +110,75 @@ def _check_coordinates_drivable(stop_coords: list[tuple[float, float]]) -> None:
             raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
 
 
+_US_STATE_CODES = (
+    "al", "ak", "az", "ar", "ca", "co", "ct", "de", "fl", "ga",
+    "id", "il", "in", "ia", "ks", "ky", "la", "me", "md", "ma",
+    "mi", "mn", "ms", "mo", "mt", "ne", "nv", "nh", "nj", "nm",
+    "ny", "nc", "nd", "oh", "ok", "or", "pa", "ri", "sc", "sd",
+    "tn", "tx", "ut", "vt", "va", "wa", "wv", "wi", "wy", "dc",
+)
+
+_US_STATE_NAMES = (
+    "alabama", "alaska", "arizona", "arkansas", "california", "colorado",
+    "connecticut", "delaware", "florida", "georgia", "idaho", "illinois",
+    "indiana", "iowa", "kansas", "kentucky", "louisiana", "maine",
+    "maryland", "massachusetts", "michigan", "minnesota", "mississippi",
+    "missouri", "montana", "nebraska", "nevada", "new hampshire",
+    "new jersey", "new mexico", "new york", "north carolina", "north dakota",
+    "ohio", "oklahoma", "oregon", "pennsylvania", "rhode island",
+    "south carolina", "south dakota", "tennessee", "texas", "utah",
+    "vermont", "virginia", "washington", "west virginia", "wisconsin",
+    "wyoming", "district of columbia",
+)
+
+_NORTH_AMERICA_CITIES = (
+    "washington", "philadelphia", "new york", "chicago", "los angeles",
+    "san francisco", "san diego", "san jose", "seattle", "boston", "miami",
+    "austin", "dallas", "houston", "nashville", "new orleans", "denver",
+    "las vegas", "atlanta", "portland", "detroit", "phoenix", "baltimore",
+    "pittsburgh", "toronto", "vancouver", "montreal", "ottawa", "calgary",
+    "mexico city", "guadalajara", "monterrey", "cancun", "west lafayette",
+    "indianapolis",
+)
+
+
 def _region_bucket(text: str) -> Optional[str]:
-    lower = text.lower()
-    if any(k in lower for k in ("honolulu", "hawaii", "maui", "kauai", "oahu")):
+    lower = text.lower().strip()
+    if any(k in lower for k in ("honolulu", "hawaii", "maui", "kauai", "oahu", ", hi", " hi")):
         return "hawaii"
-    if any(k in lower for k in ("puerto rico", "san juan")):
+    if any(k in lower for k in ("puerto rico", "san juan", ", pr", " pr")):
         return "puerto_rico"
-    if any(k in lower for k in ("japan", "tokyo", "kyoto", "osaka")):
+    if any(k in lower for k in ("japan", "tokyo", "kyoto", "osaka", "hokkaido", "hiroshima", "fukuoka", "sapporo")):
         return "japan"
-    if any(k in lower for k in ("australia", "sydney", "melbourne", "brisbane", "new zealand", "auckland")):
+    if any(
+        k in lower
+        for k in (
+            "australia",
+            "sydney",
+            "melbourne",
+            "brisbane",
+            "perth",
+            "adelaide",
+            "new zealand",
+            "auckland",
+            "wellington",
+            "christchurch",
+            "canberra",
+            "gold coast",
+            "hobart",
+            "tasmania",
+        )
+    ):
         return "oceania"
     if any(k in lower for k in ("iceland", "reykjavik")):
         return "iceland"
-    if any(
-        k in lower
-        for k in ("usa", "united states", "canada", "mexico", ", ny", ", ca", ", tx", ", fl", ", il", ", wa", ", tn", ", la")
-    ):
+    if any(k in lower for k in ("usa", "united states", "canada", "mexico")):
+        return "north_america"
+    if any(f", {st}" in lower or lower.endswith(f" {st}") or lower.endswith(f",{st}") for st in _US_STATE_CODES):
+        return "north_america"
+    if any(st in lower for st in _US_STATE_NAMES):
+        return "north_america"
+    if any(c in lower for c in _NORTH_AMERICA_CITIES):
         return "north_america"
     if any(
         k in lower
@@ -133,6 +199,13 @@ def _region_bucket(text: str) -> Optional[str]:
             "india",
             "thailand",
             "korea",
+            "paris",
+            "london",
+            "barcelona",
+            "rome",
+            "berlin",
+            "madrid",
+            "amsterdam",
         )
     ):
         return "eurasia"
@@ -256,13 +329,17 @@ async def verify_destination_trip(
             )
 
 
-async def verify_road_trip_route(
-    payload: TripCreate,
+async def validate_road_trip_route(
+    payload: RoadTripRouteValidationRequest,
     places_service: Optional[PlacesService] = None,
-) -> None:
-    """Verify that a drivable route exists between the stops of a road trip before creating it."""
+) -> RoadTripRouteValidationResponse:
+    """Validate that a road trip's destinations and stops have a drivable route between them.
+
+    If the start and destination is available, additional stops only need to be checked against
+    one of either start or end destination.
+    """
     if payload.trip_type != "road_trip":
-        return
+        return RoadTripRouteValidationResponse(valid=True)
 
     city_texts = [
         payload.starting_city or "",
@@ -272,23 +349,132 @@ async def verify_road_trip_route(
     ]
     _check_names_drivable(city_texts)
 
-    has_real_place_ids = any(not _is_placeholder_stop_id(s.place_id) for s in payload.stops)
-    has_injected_client = places_service is not None and getattr(places_service, "_client", None) is not None
+    start_item: Optional[PlaceItem] = None
+    if payload.starting_city:
+        start_item = PlaceItem(
+            name=payload.starting_city.split(",")[0].strip(),
+            place_id=payload.starting_city_place_id or "start_city_id",
+            description=payload.starting_city,
+        )
+    elif payload.stops:
+        start_item = payload.stops[0]
 
-    if not has_real_place_ids and not has_injected_client:
-        return
+    end_item: Optional[PlaceItem] = None
+    end_city = payload.starting_city if payload.is_round_trip else payload.ending_city
+    end_pid = payload.starting_city_place_id if payload.is_round_trip else payload.ending_city_place_id
+    if end_city:
+        end_item = PlaceItem(
+            name=end_city.split(",")[0].strip(),
+            place_id=end_pid or "end_city_id",
+            description=end_city,
+        )
+    elif len(payload.stops) >= 2:
+        end_item = payload.stops[-1]
 
-    stop_coords, _ = await _resolve_trip_stops(payload.stops, places_service)
-    if len(stop_coords) < 2 or len(stop_coords) < len(payload.stops):
-        raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
-    _check_coordinates_drivable(stop_coords)
-    if places_service is not None and places_service.is_configured():
+    waypoint_items: list[PlaceItem] = []
+    if payload.stops_along_way:
+        for idx, name in enumerate(payload.stops_along_way):
+            pid = (
+                payload.stops_along_way_place_ids[idx]
+                if idx < len(payload.stops_along_way_place_ids)
+                else f"waypoint_{idx + 1}"
+            )
+            waypoint_items.append(
+                PlaceItem(
+                    name=name.split(",")[0].strip(),
+                    place_id=pid,
+                    description=name,
+                )
+            )
+    elif len(payload.stops) > 2:
+        waypoint_items = list(payload.stops[1:-1])
+
+    total_locations = (1 if start_item else 0) + (1 if end_item else 0) + len(waypoint_items)
+    if total_locations < 2:
+        return RoadTripRouteValidationResponse(valid=True)
+
+    async def _is_drivable_pair(coord_a: tuple[float, float], coord_b: tuple[float, float]) -> bool:
         try:
-            await places_service.calculate_multi_stop_route(stop_coords, raise_on_unroutable=True)
-        except RouteNotDrivable as exc:
-            raise RouteNotDrivable(
-                "This trip has no available routes between the selected destinations."
-            ) from exc
+            _check_coordinates_drivable([coord_a, coord_b])
+        except RouteNotDrivable:
+            return False
+        if places_service is not None and places_service.is_configured():
+            try:
+                await places_service.calculate_multi_stop_route([coord_a, coord_b], raise_on_unroutable=True)
+            except RouteNotDrivable:
+                return False
+        return True
+
+    start_coords, _ = await _resolve_trip_stops([start_item], places_service) if start_item else ([], [])
+    end_coords, _ = await _resolve_trip_stops([end_item], places_service) if end_item else ([], [])
+    waypoint_coords, _ = await _resolve_trip_stops(waypoint_items, places_service) if waypoint_items else ([], [])
+
+    has_injected_client = places_service is not None and getattr(places_service, "_client", None) is not None
+    if has_injected_client:
+        if start_item and not start_coords:
+            raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
+        if end_item and not end_coords:
+            raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
+        if len(waypoint_coords) < len(waypoint_items):
+            raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
+
+    start_c = start_coords[0] if start_coords else None
+    end_c = end_coords[0] if end_coords else None
+
+    # Case A: Both start and destination are available
+    if start_c and end_c:
+        if not await _is_drivable_pair(start_c, end_c):
+            raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
+
+        # If start and destination is available, additional stops only need to be checked against
+        # one of either start or end destination
+        for wp_c in waypoint_coords:
+            drivable_to_start = await _is_drivable_pair(start_c, wp_c)
+            if drivable_to_start:
+                continue
+            drivable_to_end = await _is_drivable_pair(wp_c, end_c)
+            if not drivable_to_end:
+                raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
+
+    # Case B: Only start is available
+    elif start_c and waypoint_coords:
+        for wp_c in waypoint_coords:
+            if not await _is_drivable_pair(start_c, wp_c):
+                raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
+
+    # Case C: Only end destination is available
+    elif end_c and waypoint_coords:
+        for wp_c in waypoint_coords:
+            if not await _is_drivable_pair(wp_c, end_c):
+                raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
+
+    # Case D: Only waypoints are available
+    elif len(waypoint_coords) >= 2:
+        for i in range(len(waypoint_coords) - 1):
+            if not await _is_drivable_pair(waypoint_coords[i], waypoint_coords[i + 1]):
+                raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
+
+    return RoadTripRouteValidationResponse(valid=True)
+
+
+async def verify_road_trip_route(
+    payload: TripCreate,
+    places_service: Optional[PlacesService] = None,
+) -> None:
+    """Verify that a drivable route exists between the stops of a road trip before creating it."""
+    req = RoadTripRouteValidationRequest(
+        trip_type=payload.trip_type,
+        starting_city=payload.starting_city,
+        starting_city_place_id=payload.starting_city_place_id,
+        ending_city=payload.ending_city,
+        ending_city_place_id=payload.ending_city_place_id,
+        stops_along_way=payload.stops_along_way,
+        stops_along_way_place_ids=payload.stops_along_way_place_ids,
+        is_round_trip=payload.is_round_trip or (payload.round_trip is True),
+        stops=payload.stops,
+    )
+    await validate_road_trip_route(req, places_service)
+
 
 
 async def create_trip(

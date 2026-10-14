@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useState, type FormEvent } from "react";
 import { updatePassword, type User as FirebaseUser } from "firebase/auth";
 import { FirebaseError } from "firebase/app";
 
@@ -190,8 +190,30 @@ function ProfileEditor({
   refreshProfile,
   sendPasswordReset,
 }: ProfileEditorProps) {
-  // Tab state
-  const [activeTab, setActiveTab] = useState<"username" | "preferences" | "password">("username");
+  const router = useRouter();
+
+  const handleBack = () => {
+    if (typeof window !== "undefined" && window.history.length > 1) {
+      router.back();
+    } else {
+      router.push(routes.myTrips);
+    }
+  };
+
+  // Tab state (supports direct linking to ?tab=preferences)
+  const searchParams = useSearchParams();
+  const tabParam = searchParams.get("tab");
+  const [activeTab, setActiveTab] = useState<"username" | "preferences" | "password">(() => {
+    if (tabParam === "preferences" || tabParam === "password") return tabParam;
+    return "username";
+  });
+
+  useEffect(() => {
+    const currentTab = searchParams.get("tab");
+    if (currentTab === "preferences" || currentTab === "password" || currentTab === "username") {
+      setActiveTab(currentTab);
+    }
+  }, [searchParams]);
 
   // Username form state initialized from profile
   const [usernameInput, setUsernameInput] = useState(profile.username);
@@ -213,9 +235,32 @@ function ProfileEditor({
   const [selectedAirline, setSelectedAirline] = useState<string>(
     () => profile.preferences?.preferredAirline ?? "",
   );
+  const [selectedTempUnit, setSelectedTempUnit] = useState<"F" | "C">(() => {
+    const prefUnit = profile.preferences?.temperatureUnit;
+    if (prefUnit === "F" || prefUnit === "C") return prefUnit;
+    if (typeof window !== "undefined") {
+      const saved = localStorage.getItem("waypoint_temp_unit");
+      if (saved === "C" || saved === "F") return saved;
+    }
+    return "F";
+  });
   const [prefsSuccess, setPrefsSuccess] = useState<string | null>(null);
   const [prefsError, setPrefsError] = useState<string | null>(null);
   const [prefsSaving, setPrefsSaving] = useState(false);
+
+  function handleTempUnitSelect(unit: "F" | "C") {
+    setSelectedTempUnit(unit);
+    if (typeof window !== "undefined") {
+      try {
+        localStorage.setItem("waypoint_temp_unit", unit);
+        window.dispatchEvent(new CustomEvent("waypoint:temp-unit-change", { detail: unit }));
+      } catch {
+        // ignore storage errors
+      }
+    }
+    setPrefsSuccess(null);
+    setPrefsError(null);
+  }
 
   // Password reset email state
   const [resetEmailSending, setResetEmailSending] = useState(false);
@@ -329,10 +374,19 @@ function ProfileEditor({
         pacing: selectedPacing,
         accommodations: selectedAccommodations,
         preferredAirline: selectedAirline || null,
+        temperatureUnit: selectedTempUnit,
       };
       await updateProfile({ preferences: prefsPayload });
+      if (typeof window !== "undefined") {
+        try {
+          localStorage.setItem("waypoint_temp_unit", selectedTempUnit);
+          window.dispatchEvent(new CustomEvent("waypoint:temp-unit-change", { detail: selectedTempUnit }));
+        } catch {
+          // ignore storage errors
+        }
+      }
       await refreshProfile();
-      setPrefsSuccess("Trip preferences saved! Your preferred styles, pacing, accommodations, and airline have been updated.");
+      setPrefsSuccess("Trip preferences saved! Your preferred temperature unit, styles, pacing, accommodations, and airline have been updated.");
     } catch (err: unknown) {
       if (err instanceof Error) {
         setPrefsError(err.message || "Failed to save preferences. Please try again.");
@@ -420,7 +474,26 @@ function ProfileEditor({
       {/* Top Navigation Bar */}
       <header className="border-b border-stone-200/60 bg-[#FAF8F5]/90 backdrop-blur-xs sticky top-0 z-30">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-6">
+          <div className="flex items-center gap-4 sm:gap-6">
+            <button
+              type="button"
+              onClick={handleBack}
+              className="flex items-center gap-2 text-sm text-stone-600 hover:text-stone-900 transition-colors cursor-pointer bg-transparent border-0 p-0"
+              aria-label="Back"
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+              >
+                <path d="M13 8H3M7 4 3 8l4 4" />
+              </svg>
+              <span>Back</span>
+            </button>
+            <div className="h-5 w-px bg-stone-200" />
             <Logo />
             <nav className="hidden sm:flex items-center gap-4 text-xs sm:text-sm font-medium text-stone-600">
               <Link href={routes.myTrips} className="hover:text-stone-900 transition-colors">
@@ -433,15 +506,6 @@ function ProfileEditor({
           </div>
 
           <div className="flex items-center gap-3">
-            <Link
-              href={routes.myTrips}
-              className="hidden sm:inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-stone-600 hover:text-stone-900 px-3 py-1.5 rounded-lg hover:bg-stone-100 transition-all"
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="m15 18-6-6 6-6"/>
-              </svg>
-              Back to Trips
-            </Link>
             <UserMenu
               usernameClassName="text-xs sm:text-sm text-stone-600"
               buttonClassName="px-3 py-2 rounded-xl border border-stone-200 text-stone-700 hover:bg-stone-100 font-medium text-xs sm:text-sm transition-all"
@@ -698,8 +762,50 @@ function ProfileEditor({
             )}
 
             <form onSubmit={handlePreferencesSubmit}>
-              {/* 1. Preferred Airline */}
+              {/* 1. Temperature Unit Preference */}
               <div className="mb-8">
+                <label className="block text-xs sm:text-sm font-semibold text-stone-800 mb-1">
+                  Temperature Unit
+                </label>
+                <p className="text-xs text-stone-500 mb-4">
+                  Choose how temperatures and weather forecasts appear across your trip itineraries and calendars.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-md">
+                  <button
+                    type="button"
+                    onClick={() => handleTempUnitSelect("F")}
+                    className={`p-4 rounded-2xl border text-left transition-all cursor-pointer ${
+                      selectedTempUnit === "F"
+                        ? "border-[#C6923B] bg-[#FAF5EC] ring-1 ring-[#C6923B] shadow-xs"
+                        : "border-stone-200/80 bg-stone-50/50 hover:bg-stone-50"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <div className="font-semibold text-sm text-stone-900">Fahrenheit (°F)</div>
+                      <span className="text-xs font-bold text-[#885d1e] bg-[#C6923B]/15 px-2 py-0.5 rounded-full">°F</span>
+                    </div>
+                    <div className="text-xs text-stone-500 mt-1 leading-snug">Standard US temperature format</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleTempUnitSelect("C")}
+                    className={`p-4 rounded-2xl border text-left transition-all cursor-pointer ${
+                      selectedTempUnit === "C"
+                        ? "border-[#C6923B] bg-[#FAF5EC] ring-1 ring-[#C6923B] shadow-xs"
+                        : "border-stone-200/80 bg-stone-50/50 hover:bg-stone-50"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <div className="font-semibold text-sm text-stone-900">Celsius (°C)</div>
+                      <span className="text-xs font-bold text-[#885d1e] bg-[#C6923B]/15 px-2 py-0.5 rounded-full">°C</span>
+                    </div>
+                    <div className="text-xs text-stone-500 mt-1 leading-snug">Standard metric temperature format</div>
+                  </button>
+                </div>
+              </div>
+
+              {/* 2. Preferred Airline */}
+              <div className="mb-8 pt-6 border-t border-stone-100">
                 <label className="block text-xs sm:text-sm font-semibold text-stone-800 mb-1">
                   Preferred Airline
                 </label>
@@ -1155,7 +1261,7 @@ function ProfileEditor({
   );
 }
 
-export default function ProfilePage() {
+function ProfileContent() {
   const router = useRouter();
   const { firebaseUser, profile, loading, refreshProfile, sendPasswordReset } = useAuth();
 
@@ -1185,6 +1291,23 @@ export default function ProfilePage() {
       refreshProfile={refreshProfile}
       sendPasswordReset={sendPasswordReset}
     />
+  );
+}
+
+export default function ProfilePage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-[#FAF8F5] flex items-center justify-center">
+          <div className="flex flex-col items-center gap-3 text-stone-600">
+            <div className="w-8 h-8 border-3 border-[#C6923B] border-t-transparent rounded-full animate-spin" />
+            <p className="text-sm font-medium">Loading profile...</p>
+          </div>
+        </div>
+      }
+    >
+      <ProfileContent />
+    </Suspense>
   );
 }
 

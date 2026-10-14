@@ -10,7 +10,12 @@ from app.errors import ErrorResponse
 from app.firebase import get_db
 from app.rate_limit import limit_places_optional
 from app.schemas.places import TripRouteResult
-from app.schemas.trips import TripCreate, TripOut
+from app.schemas.trips import (
+    RoadTripRouteValidationRequest,
+    RoadTripRouteValidationResponse,
+    TripCreate,
+    TripOut,
+)
 from app.schemas.users import UserOut
 from app.services import trips as trips_service
 from app.services.places import PlacesService
@@ -53,6 +58,22 @@ def list_trips(
 ) -> list[TripOut]:
     """List all trips that the caller owns or belongs to."""
     return trips_service.list_user_trips(db, caller)
+
+
+@router.post(
+    "/validate-route",
+    response_model=RoadTripRouteValidationResponse,
+    responses={
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def validate_road_trip_route(
+    payload: RoadTripRouteValidationRequest,
+    places_service: PlacesService = Depends(get_places_service),
+) -> RoadTripRouteValidationResponse:
+    """Validate that a road trip's destinations and stops have a drivable route between them."""
+    return await trips_service.validate_road_trip_route(payload, places_service)
 
 
 @router.get(

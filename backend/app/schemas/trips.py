@@ -304,3 +304,21 @@ class TripOut(_CamelModel):
                         norm[uid] = m
                 data["trip_members"] = norm
         return data
+
+
+class RoadTripRouteValidationRequest(_CamelModel):
+    trip_type: TripType = "road_trip"
+    starting_city: Optional[str] = None
+    starting_city_place_id: Optional[str] = None
+    ending_city: Optional[str] = None
+    ending_city_place_id: Optional[str] = None
+    stops_along_way: list[str] = Field(default_factory=list)
+    stops_along_way_place_ids: list[str] = Field(default_factory=list)
+    is_round_trip: bool = False
+    stops: list[PlaceItem] = Field(default_factory=list)
+
+
+class RoadTripRouteValidationResponse(_CamelModel):
+    valid: bool = True
+    message: Optional[str] = None
+

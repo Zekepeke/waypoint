@@ -7,6 +7,7 @@ export const routes = {
   resetPassword: "/reset-password",
   myTrips: "/trips",
   profile: "/profile",
+  preferences: "/profile?tab=preferences",
   completeProfile: "/complete-profile",
   calendar: "/calendar",
   tripCalendar: (id: string) => `/calendar?id=${encodeURIComponent(id)}`,
