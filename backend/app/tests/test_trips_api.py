@@ -1005,3 +1005,158 @@ def test_create_destination_trip_invalid_or_unresolvable_location_is_422():
         app.dependency_overrides.clear()
 
 
+def test_validate_road_trip_route():
+    import httpx
+    from app.services.places import PlacesService
+
+    client = TestClient(app)
+
+    # 1. Single stop or empty stops is valid
+    res_single = client.post(
+        "/trips/validate-route",
+        json={"startingCity": "Los Angeles, CA", "startingCityPlaceId": "osm_R207359"},
+    )
+    assert res_single.status_code == 200
+    assert res_single.json()["valid"] is True
+
+    # 2. Known valid route (LA to SF)
+    res_valid = client.post(
+        "/trips/validate-route",
+        json={
+            "startingCity": "Los Angeles, CA",
+            "startingCityPlaceId": "osm_R207359",
+            "endingCity": "San Francisco, CA",
+            "endingCityPlaceId": "osm_R111968",
+        },
+    )
+    assert res_valid.status_code == 200
+    assert res_valid.json()["valid"] is True
+
+    # 3. Disjoint region (Honolulu to Los Angeles) returns 422 ROUTE_NOT_DRIVABLE
+    res_disjoint = client.post(
+        "/trips/validate-route",
+        json={
+            "startingCity": "Honolulu, HI",
+            "endingCity": "Los Angeles, CA",
+        },
+    )
+    assert res_disjoint.status_code == 422
+    assert res_disjoint.json()["error"]["code"] == "ROUTE_NOT_DRIVABLE"
+
+    # 4. Disjoint stop along the way (LA -> Honolulu -> SF)
+    res_stop_disjoint = client.post(
+        "/trips/validate-route",
+        json={
+            "startingCity": "Los Angeles, CA",
+            "endingCity": "San Francisco, CA",
+            "stopsAlongWay": ["Honolulu, HI"],
+        },
+    )
+    assert res_stop_disjoint.status_code == 422
+    assert res_stop_disjoint.json()["error"]["code"] == "ROUTE_NOT_DRIVABLE"
+
+    # 5. Unroutable coordinates via PlacesService
+    async def mock_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.geoapify.com" and request.url.path == "/v2/place-details":
+            osm_id = request.url.params.get("osm_id")
+            if osm_id == "207359":
+                return httpx.Response(
+                    200,
+                    json={"features": [{"properties": {"name": "Los Angeles", "lat": 34.0522, "lon": -118.2437}}]},
+                )
+            return httpx.Response(
+                200,
+                json={"features": [{"properties": {"name": "Juneau", "lat": 58.3019, "lon": -134.4197}}]},
+            )
+        if request.url.host == "api.mapbox.com":
+            return httpx.Response(200, json={"code": "NoRoute", "routes": []})
+        return httpx.Response(400, json={"message": "No route found"})
+
+    service = PlacesService(
+        geoapify_key="fake-geo",
+        mapbox_token="fake-mapbox",
+        client=httpx.AsyncClient(transport=httpx.MockTransport(mock_handler)),
+    )
+    app.dependency_overrides[dependencies.get_places_service] = lambda: service
+
+    try:
+        res_unroutable = client.post(
+            "/trips/validate-route",
+            json={
+                "startingCity": "Los Angeles, CA",
+                "startingCityPlaceId": "osm_R207359",
+                "endingCity": "Juneau, AK",
+                "endingCityPlaceId": "osm_R999999",
+                "stops": [
+                    {"placeId": "osm_R207359", "name": "Los Angeles"},
+                    {"placeId": "osm_R999999", "name": "Juneau"},
+                ],
+            },
+        )
+        assert res_unroutable.status_code == 422
+        assert res_unroutable.json()["error"]["code"] == "ROUTE_NOT_DRIVABLE"
+    finally:
+        app.dependency_overrides.clear()
+
+    # 6. Additional stop checked against one of start or end destination when both available
+    # Start: LA, End: SF (both in _KNOWN_PLACE_COORDS)
+    # Stop: Chicago (in _KNOWN_PLACE_COORDS, routable to start)
+    res_with_wp = client.post(
+        "/trips/validate-route",
+        json={
+            "startingCity": "Los Angeles, CA",
+            "startingCityPlaceId": "osm_R207359",
+            "endingCity": "San Francisco, CA",
+            "endingCityPlaceId": "osm_R111968",
+            "stopsAlongWay": ["Chicago, IL"],
+            "stopsAlongWayPlaceIds": ["osm_R122604"],
+        },
+    )
+    assert res_with_wp.status_code == 200
+    assert res_with_wp.json()["valid"] is True
+
+    # 7. Washington DC to Philadelphia with Sydney Australia as a stop fails
+    res_sydney = client.post(
+        "/trips/validate-route",
+        json={
+            "startingCity": "Washington, DC",
+            "endingCity": "Philadelphia, PA",
+            "stopsAlongWay": ["Sydney, Australia"],
+        },
+    )
+    assert res_sydney.status_code == 422
+    assert res_sydney.json()["error"]["code"] == "ROUTE_NOT_DRIVABLE"
+
+
+def test_create_road_trip_unroutable_stop_fails():
+    client = TestClient(app)
+    user = make_profile()
+    app.dependency_overrides[dependencies.require_profile] = lambda: user
+
+    mock_db = MagicMock()
+    app.dependency_overrides[get_db] = lambda: mock_db
+    try:
+        payload = {
+            "name": "DC to Philly via Sydney",
+            "tripType": "road_trip",
+            "startDate": "2026-07-01",
+            "endDate": "2026-07-07",
+            "startingCity": "Washington, DC",
+            "endingCity": "Philadelphia, PA",
+            "stopsAlongWay": ["Sydney, Australia"],
+            "preferences": {
+                "budget": 3000,
+                "pace": "packed",
+                "detourKm": 25,
+            },
+        }
+        res = client.post("/trips", json=payload)
+        assert res.status_code == 422
+        assert res.json()["error"]["code"] == "ROUTE_NOT_DRIVABLE"
+    finally:
+        app.dependency_overrides.clear()
+
+
+
+
+

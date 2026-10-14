@@ -33,6 +33,7 @@ class UserPreferences(_CamelModel):
     pacing: Optional[str] = None
     preferred_airline: Optional[str] = None
     accommodations: list[str] = []
+    temperature_unit: Optional[str] = None
 
 
 class UserCreate(_CamelModel):

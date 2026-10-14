@@ -62,6 +62,7 @@ import InsertStopPicker from "@/components/itinerary/InsertStopPicker";
 import TimeRangeEditor from "@/components/itinerary/TimeRangeEditor";
 import { MustVisitPicker } from "@/components/MustVisitPicker";
 import { useAuth } from "@/context/AuthContext";
+import { routes } from "@/lib/routes";
 import { DayWeatherTile, ActivityWeatherTile } from "@/components/WeatherTile";
 import PlaceImage from "@/components/PlaceImage";
 import PlaceFacts from "@/components/PlaceFacts";
@@ -801,6 +802,24 @@ function TripPlanningContent({
       void flushPlanSave();
       router.push(tripId ? `/calendar?id=${encodeURIComponent(tripId)}` : "/calendar");
     });
+
+  const handleSettings = () => {
+    saveSharedTripWorkspace(tripId, {
+      trip: loadedTrip,
+      tripTitle: currentTripTitle,
+      tripType,
+      startDate: tripStartDate,
+      endDate: tripEndDate,
+      locations,
+      days: planDaysState,
+      additionalStops,
+      rawPlanDays,
+      planBudget,
+      routeData,
+    });
+    void flushPlanSave();
+    router.push(routes.preferences);
+  };
 
   // Owners and editors can rearrange the plan (and a preview without a saved trip is the viewer's own).
   const canEditPlan = !tripId || canEditMustVisit;
@@ -1552,6 +1571,7 @@ function TripPlanningContent({
         onTempUnitChange={handleTempUnitChange}
         onBack={handleBack}
         onShare={handleShare}
+        onSettings={handleSettings}
         startDate={tripStartDate}
         endDate={tripEndDate}
         canEditDates={canEditPlan}

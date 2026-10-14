@@ -380,9 +380,13 @@ export interface LocationMultiPickerProps {
   label: string;
   placeholder?: string;
   places: VerifiedPlace[];
-  onAddPlace: (place: VerifiedPlace) => void;
-  onRemovePlace: (placeId: string) => void;
+  onAddPlace: (place: VerifiedPlace) => void | Promise<void>;
+  onRemovePlace: (placeId: string) => void | Promise<void>;
   disabled?: boolean;
+  error?: string;
+  isLoading?: boolean;
+  onCandidateChange?: (place: VerifiedPlace | null) => void;
+  candidateError?: string | null;
 }
 
 export function LocationMultiPicker({
@@ -392,15 +396,26 @@ export function LocationMultiPicker({
   onAddPlace,
   onRemovePlace,
   disabled = false,
+  error,
+  isLoading = false,
+  onCandidateChange,
+  candidateError,
 }: LocationMultiPickerProps) {
   const [selectedCandidate, setSelectedCandidate] = useState<VerifiedPlace | null>(null);
+  const [isAdding, setIsAdding] = useState(false);
 
-  function handleAdd() {
-    if (!selectedCandidate) return;
+  async function handleAdd() {
+    if (!selectedCandidate || candidateError || isAdding) return;
     if (!places.some((p) => p.placeId === selectedCandidate.placeId)) {
-      onAddPlace(selectedCandidate);
+      setIsAdding(true);
+      try {
+        await onAddPlace(selectedCandidate);
+      } finally {
+        setIsAdding(false);
+      }
     }
     setSelectedCandidate(null);
+    onCandidateChange?.(null);
   }
 
   return (
@@ -413,22 +428,37 @@ export function LocationMultiPicker({
             value={selectedCandidate}
             onChange={(place) => {
               setSelectedCandidate(place);
+              onCandidateChange?.(place);
             }}
-            disabled={disabled}
+            disabled={disabled || isLoading || isAdding}
+            error={candidateError ?? undefined}
           />
         </div>
         <div className="pt-7">
           <button
             type="button"
-            disabled={!selectedCandidate || disabled}
+            disabled={!selectedCandidate || !!candidateError || disabled || isLoading || isAdding}
             onClick={handleAdd}
             aria-label="Add stop"
             className="w-10 h-10 rounded-lg bg-[#C6923B] hover:bg-[#B3802F] disabled:opacity-40 disabled:pointer-events-none text-white flex items-center justify-center font-bold text-lg transition-colors shrink-0 shadow-xs cursor-pointer"
           >
-            +
+            {isLoading || isAdding ? (
+              <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+            ) : (
+              "+"
+            )}
           </button>
         </div>
       </div>
+
+      {error && (
+        <p className="text-xs text-red-600 flex items-center gap-1 mt-1">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
+            <path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zm0 10.5a.75.75 0 1 1 0-1.5.75.75 0 0 1 0 1.5zM8.75 4.5v4a.75.75 0 0 1-1.5 0v-4a.75.75 0 0 1 1.5 0z" />
+          </svg>
+          {error}
+        </p>
+      )}
 
       {places.length > 0 && (
         <div className="flex flex-wrap gap-2 pt-1">
