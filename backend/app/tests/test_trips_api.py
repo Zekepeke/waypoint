@@ -388,13 +388,11 @@ def test_delete_trip_as_owner_success():
         "updatedAt": datetime.now(timezone.utc),
     }
     mock_db.collection.return_value.document.return_value.get.return_value = mock_doc
-    mock_batch = MagicMock()
-    mock_db.batch.return_value = mock_batch
     app.dependency_overrides[get_db] = lambda: mock_db
     try:
         res = client.delete("/trips/trip-del-1")
         assert res.status_code == 204
-        mock_batch.commit.assert_called_once()
+        mock_db.recursive_delete.assert_called_once_with(mock_db.collection.return_value.document.return_value)
     finally:
         app.dependency_overrides.clear()
 

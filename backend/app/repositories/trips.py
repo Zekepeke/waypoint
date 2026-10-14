@@ -199,10 +199,8 @@ def set_dates(db: FirestoreClient, trip_id: str, start_date: Any, end_date: Any)
 
 
 def delete_trip(db: FirestoreClient, trip_id: str) -> None:
-    trip_ref = db.collection(TRIPS).document(trip_id)
-    members_ref = trip_ref.collection(MEMBERS)
-    batch = db.batch()
-    for m in members_ref.stream():
-        batch.delete(m.reference)
-    batch.delete(trip_ref)
-    batch.commit()
+    """Delete the trip and every subcollection under it (members, recommendations, days, generation).
+
+    Firestore does not cascade, and recursive_delete batches the writes itself. Deleting a missing
+    trip is a no-op, so this is safe to retry."""
+    db.recursive_delete(db.collection(TRIPS).document(trip_id))
