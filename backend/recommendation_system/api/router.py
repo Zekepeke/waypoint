@@ -115,9 +115,7 @@ async def get_plan(
         raise TripNotFound()
 
     if (
-        not trip.is_public
-        and trip.visibility == "private"
-        and caller.uid not in trip.trip_members
+        caller.uid not in trip.trip_members
         and caller.uid not in trip.shared_user_ids
     ):
         raise TripAccessDenied()

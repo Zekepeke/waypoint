@@ -357,6 +357,47 @@ def test_get_private_trip_as_non_member_forbidden():
         app.dependency_overrides.clear()
 
 
+def test_get_trip_as_non_member_forbidden_regardless_of_visibility_or_link():
+    client = TestClient(app)
+    user = make_profile(uid="non-member")
+    app.dependency_overrides[dependencies.optional_profile] = lambda: user
+
+    mock_db = MagicMock()
+    mock_doc = MagicMock()
+    mock_doc.exists = True
+    mock_doc.to_dict.return_value = {
+        "id": "trip-other",
+        "name": "Other Trip",
+        "tripType": "destination",
+        "startDate": "2026-06-01",
+        "endDate": "2026-06-10",
+        "isRoundTrip": False,
+        "visibility": "link",
+        "isPublic": True,
+        "destinationSummary": "Other Place",
+        "preferences": {"budget": 1000},
+        "tripMembers": {
+            "owner-user": {
+                "role": "owner",
+                "joinedAt": datetime.now(timezone.utc).isoformat(),
+                "sharingLocation": False,
+                "lastLatitude": None,
+                "lastLongitude": None,
+            }
+        },
+        "createdAt": datetime.now(timezone.utc),
+        "updatedAt": datetime.now(timezone.utc),
+    }
+    mock_db.collection.return_value.document.return_value.get.return_value = mock_doc
+    app.dependency_overrides[get_db] = lambda: mock_db
+    try:
+        res = client.get("/trips/trip-other")
+        assert res.status_code == 403
+        assert res.json()["error"]["code"] == "TRIP_ACCESS_DENIED"
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_delete_trip_as_owner_success():
     client = TestClient(app)
     user = make_profile(uid="user-1")

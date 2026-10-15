@@ -501,8 +501,8 @@ def get_trip(
     if trip is None:
         raise TripNotFound()
 
-    # Access is allowed if the user is a member, in shared_user_ids, or if the trip is public
-    if not trip.is_public and trip.visibility == "private" and caller.uid not in trip.trip_members and caller.uid not in trip.shared_user_ids:
+    # Access is allowed only if the user is a member or in shared_user_ids
+    if caller.uid not in trip.trip_members and caller.uid not in trip.shared_user_ids:
         raise TripAccessDenied()
 
     return trip

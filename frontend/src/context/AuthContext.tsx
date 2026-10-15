@@ -24,6 +24,7 @@ import {
 
 import { getMe, type User } from "@/lib/api";
 import { auth } from "@/lib/firebase";
+import { clearSharedTripWorkspace } from "@/lib/tripPlanCache";
 
 interface AuthState {
   firebaseUser: FirebaseUser | null;
@@ -141,6 +142,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await signOut(auth);
     latestFetch.current++;
     profileUid.current = null;
+    clearSharedTripWorkspace();
     setState({ firebaseUser: null, profile: null, loading: false, needsProfile: false });
   }, []);
 

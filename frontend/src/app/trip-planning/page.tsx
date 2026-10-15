@@ -216,9 +216,12 @@ function TripPlanningContent({
     incomingOnTempUnitChange?.(unit);
   };
 
+  const { firebaseUser } = useAuth();
+  const [isAccessDenied, setIsAccessDenied] = useState<boolean>(false);
+
   const initialCachedWorkspace = React.useMemo(
-    () => readSharedTripWorkspace(tripId),
-    [tripId]
+    () => readSharedTripWorkspace(tripId, firebaseUser?.uid),
+    [tripId, firebaseUser?.uid]
   );
 
   // Real itinerary locations and suggested stops; hydrated from shared workspace cache when available
@@ -436,7 +439,6 @@ function TripPlanningContent({
   const activeError = error || pageError;
 
   // Must-visit places (story 19): editable by the trip's owner and editors, replanned on every change.
-  const { firebaseUser } = useAuth();
   const [isMustVisitOpen, setIsMustVisitOpen] = useState(false);
   // A search handed over from the suggestions panel when it had no match (story 15).
   const [mustVisitQuery, setMustVisitQuery] = useState<string | null>(null);
@@ -457,7 +459,7 @@ function TripPlanningContent({
   }, [loadedTrip]);
 
   async function handleMustVisitChange(next: MustVisitPlace[]) {
-    if (!tripId || mustVisitSaving) return;
+    if (!tripId || !canEditMustVisit || mustVisitSaving) return;
     setMustVisitSaving(true);
     setMustVisitError(null);
     setCurrentSaveStatus("Replanning…");
@@ -496,7 +498,7 @@ function TripPlanningContent({
 
   /** Story 14: change the budget and re-plan to fit it. Only re-plans (the search is reused), so it's quick. */
   async function handleBudgetChange(budgetUsd: number) {
-    if (!tripId) return;
+    if (!tripId || !canEditMustVisit) return;
     await flushPlanSave();
     setCurrentSaveStatus("Replanning…");
     try {
@@ -523,6 +525,7 @@ function TripPlanningContent({
 
   /** Update the trip's start and end dates, persist to storage/backend, and adjust the trip plan dates. */
   async function handleDatesChange(nextStartDate: string, nextEndDate: string) {
+    if (!canEditPlan) return;
     const check = validateTripDateRange(nextStartDate, nextEndDate);
     if (!check.valid) {
       showEditError(check.error || "Please select a valid date range.");
@@ -597,7 +600,7 @@ function TripPlanningContent({
   useEffect(() => {
     if (!tripId) return;
 
-    const cached = readSharedTripWorkspace(tripId);
+    const cached = readSharedTripWorkspace(tripId, firebaseUser?.uid);
     if (cached && (cached.locations.length > 0 || cached.days.length > 0)) {
       if (cached.trip) {
         setLoadedTrip(cached.trip);
@@ -624,11 +627,14 @@ function TripPlanningContent({
     async function loadTripAndPlan() {
       setPageLoading(true);
       setPageError(null);
+      setIsAccessDenied(false);
 
       try {
         let token: string | undefined = undefined;
         try {
-          if (auth.currentUser) {
+          if (firebaseUser) {
+            token = await firebaseUser.getIdToken();
+          } else if (auth.currentUser) {
             token = await auth.currentUser.getIdToken();
           }
         } catch {
@@ -637,6 +643,21 @@ function TripPlanningContent({
 
         const trip = await getTrip(tripId!, token);
         if (!isMounted) return;
+
+        const currentUid = firebaseUser?.uid ?? auth.currentUser?.uid;
+        const isMember = currentUid
+          ? Boolean(
+              (trip?.tripMembers && currentUid in trip.tripMembers) ||
+              (trip?.sharedUserIds && trip.sharedUserIds.includes(currentUid))
+            )
+          : false;
+
+        if (!isMember) {
+          setIsAccessDenied(true);
+          setPageError("You do not have permission to view or edit this trip.");
+          setPageLoading(false);
+          return;
+        }
 
         setLoadedTrip(trip);
         if (trip?.name) {
@@ -713,11 +734,23 @@ function TripPlanningContent({
       } catch (err: unknown) {
         if (!isMounted) return;
         console.error("Error loading trip data:", err);
-        setPageError(
-          err instanceof Error
-            ? err.message
-            : "Failed to load itinerary. Showing baseline preview."
-        );
+        const isForbidden =
+          (err instanceof ApiError && (err.status === 403 || err.status === 401)) ||
+          (err instanceof Error &&
+            (err.message.includes("403") ||
+              err.message.toLowerCase().includes("access denied") ||
+              err.message.toLowerCase().includes("permission")));
+
+        if (isForbidden) {
+          setIsAccessDenied(true);
+          setPageError("You do not have permission to view or edit this trip.");
+        } else {
+          setPageError(
+            err instanceof Error
+              ? err.message
+              : "Failed to load itinerary. Showing baseline preview."
+          );
+        }
       } finally {
         if (isMounted) {
           setPageLoading(false);
@@ -730,7 +763,7 @@ function TripPlanningContent({
     return () => {
       isMounted = false;
     };
-  }, [tripId, onLocationsChange]);
+  }, [tripId, firebaseUser?.uid, onLocationsChange]);
 
   // Apply persisted custom dates on mount when in local/preview mode so reloads keep the updated schedule
   const appliedInitialDatesRef = useRef(false);
@@ -1401,6 +1434,8 @@ function TripPlanningContent({
   function renderSlot(day: DayGroupedLocations, slot: number): ReactNode {
     const visits = day.locations;
     const isEnd = slot === visits.length;
+    if (!canEditPlan) return isEnd ? null : <div className="h-3" />;
+
     if (insertAt?.dayNumber === day.dayNumber && insertAt.index === slot) {
       const before = visits[slot - 1];
       const after = visits[slot];
@@ -1553,6 +1588,52 @@ function TripPlanningContent({
   useEffect(() => {
     scrollSidebarToTop();
   }, [selectedId, showDetails, activeDayFilter, scrollSidebarToTop]);
+
+  if (isAccessDenied) {
+    return (
+      <div className="min-h-screen bg-ground font-body text-ink flex flex-col items-center justify-center p-6 text-center">
+        <div className="max-w-md w-full bg-panel border border-border rounded-xl p-8 shadow-sm">
+          <div className="w-12 h-12 mx-auto mb-4 rounded-full bg-red-500/10 text-red-500 flex items-center justify-center">
+            <svg
+              className="w-6 h-6"
+              fill="none"
+              stroke="currentColor"
+              viewBox="0 0 24 24"
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth={2}
+                d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"
+              />
+            </svg>
+          </div>
+          <h2 className="font-serif text-2xl font-normal text-stone-900 mb-2">
+            Access Denied
+          </h2>
+          <p className="text-sm text-muted mb-6">
+            You do not have permission to view or edit this trip. Make sure you are signed in to the correct account or ask the trip owner for an invitation.
+          </p>
+          <div className="flex flex-col sm:flex-row gap-3 justify-center">
+            <button
+              type="button"
+              onClick={() => router.push("/trips")}
+              className="rounded-md bg-stone-900 px-4 py-2 text-xs font-semibold text-white hover:bg-stone-800 transition-colors border-0 cursor-pointer"
+            >
+              Back to My Trips
+            </button>
+            <button
+              type="button"
+              onClick={() => router.push("/")}
+              className="rounded-md border border-border bg-surface px-4 py-2 text-xs font-semibold text-ink hover:bg-stone-100 transition-colors cursor-pointer"
+            >
+              Home
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

@@ -41,16 +41,66 @@ function normalizeKey(tripId?: string | null): string {
   return trimmed ? trimmed : DEFAULT_KEY;
 }
 
+export function isUserTripMember(
+  trip: TripResponse | null | undefined,
+  userUid: string | null | undefined
+): boolean {
+  if (!trip || !userUid) return false;
+  if (trip.tripMembers && userUid in trip.tripMembers) return true;
+  if (trip.sharedUserIds && trip.sharedUserIds.includes(userUid)) return true;
+  return false;
+}
+
+/**
+ * Clears cached workspace in memory and session storage for a trip, or all trips if tripId is omitted.
+ */
+export function clearSharedTripWorkspace(tripId?: string | null): void {
+  if (tripId) {
+    const key = normalizeKey(tripId);
+    memoryCache.delete(key);
+    if (typeof window !== "undefined") {
+      try {
+        window.sessionStorage.removeItem(`${STORAGE_PREFIX}${key}`);
+      } catch {
+        // ignore
+      }
+    }
+  } else {
+    memoryCache.clear();
+    if (typeof window !== "undefined") {
+      try {
+        const keysToRemove: string[] = [];
+        for (let i = 0; i < window.sessionStorage.length; i++) {
+          const k = window.sessionStorage.key(i);
+          if (k && k.startsWith(STORAGE_PREFIX)) {
+            keysToRemove.push(k);
+          }
+        }
+        for (const k of keysToRemove) {
+          window.sessionStorage.removeItem(k);
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
 /**
  * Reads the shared trip workspace for `tripId` (or the default preview workspace if `tripId` is null).
- * Returns `null` if no workspace with planned locations or days has been cached yet.
+ * Returns `null` if no workspace with planned locations or days has been cached yet,
+ * or if userUid is provided and the cached trip belongs to other users.
  */
 export function readSharedTripWorkspace(
-  tripId?: string | null
+  tripId?: string | null,
+  userUid?: string | null
 ): SharedTripWorkspaceData | null {
   const key = normalizeKey(tripId);
   const inMemory = memoryCache.get(key);
   if (inMemory && (inMemory.locations.length > 0 || inMemory.days.length > 0)) {
+    if (userUid && inMemory.trip && !isUserTripMember(inMemory.trip, userUid)) {
+      return null;
+    }
     return inMemory;
   }
 
@@ -65,6 +115,9 @@ export function readSharedTripWorkspace(
       Array.isArray(parsed.days) &&
       (parsed.locations.length > 0 || parsed.days.length > 0)
     ) {
+      if (userUid && parsed.trip && !isUserTripMember(parsed.trip, userUid)) {
+        return null;
+      }
       memoryCache.set(key, parsed);
       return parsed;
     }

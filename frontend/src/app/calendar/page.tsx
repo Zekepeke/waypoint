@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import UserMenu from "@/components/auth/UserMenu";
 import { routes } from "@/lib/routes";
 import {
+  ApiError,
   getTrip,
   getTripPlan,
   generateTripPlan,
@@ -19,6 +20,7 @@ import {
   type PlanDayWeather,
   type PlanActivityWeather,
 } from "@/lib/api";
+import { auth } from "@/lib/firebase";
 import PlaceImage from "@/components/PlaceImage";
 import PlaceFacts from "@/components/PlaceFacts";
 import { useAuth } from "@/context/AuthContext";
@@ -443,16 +445,19 @@ function CalendarPageContent() {
   const searchParams = useSearchParams();
   const tripId = searchParams.get("id");
   const { firebaseUser } = useAuth();
+  const [isAccessDenied, setIsAccessDenied] = useState<boolean>(false);
   const [tempUnit, setTempUnit] = useTemperatureUnit();
 
   const initialCachedWorkspace = useMemo(
-    () => readSharedTripWorkspace(tripId),
-    [tripId]
+    () => readSharedTripWorkspace(tripId, firebaseUser?.uid),
+    [tripId, firebaseUser?.uid]
   );
 
   const [trip, setTrip] = useState<TripResponse | null>(
     () => initialCachedWorkspace?.trip ?? null
   );
+  const myRole = firebaseUser ? trip?.tripMembers?.[firebaseUser.uid]?.role : undefined;
+  const canEditPlan = Boolean(!tripId || myRole === "owner" || myRole === "editor");
   const [loading, setLoading] = useState<boolean>(() =>
     Boolean(
       tripId &&
@@ -562,6 +567,10 @@ function CalendarPageContent() {
     statusMessage?: string,
     daysOverride?: PlanDaySummary[]
   ): Promise<boolean> {
+    if (!canEditPlan) {
+      setEditError("You have view-only access to this trip.");
+      return false;
+    }
     const editDays = planDays(daysOverride ?? planDaysState, nextLocations);
     const startDateRef = customDates?.startDate || trip?.startDate || editDays[0]?.planDate;
     const issues = validateModifiedLocations(
@@ -767,6 +776,10 @@ function CalendarPageContent() {
   }
 
   async function handleCalendarDatesChange(nextStartDate: string, nextEndDate: string) {
+    if (!canEditPlan) {
+      setError("You have view-only access to this trip.");
+      return;
+    }
     const check = validateTripDateRange(nextStartDate, nextEndDate);
     if (!check.valid) {
       setError(check.error || "Please select a valid date range.");
@@ -840,7 +853,7 @@ function CalendarPageContent() {
 
   // Load real trip and itinerary only if ?id= is given and not already loaded in shared workspace cache
   useEffect(() => {
-    const cached = readSharedTripWorkspace(tripId);
+    const cached = readSharedTripWorkspace(tripId, firebaseUser?.uid);
     if (cached && (cached.locations.length > 0 || cached.days.length > 0)) {
       if (cached.trip) setTrip(cached.trip);
       if (cached.startDate && cached.endDate) {
@@ -871,10 +884,33 @@ function CalendarPageContent() {
       setLoading(true);
       setError(null);
       try {
+        let token: string | undefined;
+        try {
+          token = (await (firebaseUser ?? auth.currentUser)?.getIdToken()) ?? undefined;
+        } catch {
+          // guest or unauthenticated
+        }
+
         let loadedTripObj: TripResponse | null = null;
         try {
-          loadedTripObj = await getTrip(tripId!);
-        } catch (fetchErr) {
+          loadedTripObj = await getTrip(tripId!, token);
+        } catch (fetchErr: unknown) {
+          const isForbidden =
+            (fetchErr instanceof ApiError && (fetchErr.status === 403 || fetchErr.status === 401)) ||
+            (fetchErr instanceof Error &&
+              (fetchErr.message.includes("403") ||
+                fetchErr.message.toLowerCase().includes("access denied") ||
+                fetchErr.message.toLowerCase().includes("permission")));
+
+          if (isForbidden) {
+            if (isMounted) {
+              setIsAccessDenied(true);
+              setError("You do not have permission to view or edit this trip.");
+              setLoading(false);
+            }
+            return;
+          }
+
           // Check localStorage draft fallback
           try {
             const stored = JSON.parse(localStorage.getItem("waypoint_trips") || "[]");
@@ -911,6 +947,21 @@ function CalendarPageContent() {
 
         if (!isMounted) return;
         if (loadedTripObj) {
+          const currentUid = firebaseUser?.uid ?? auth.currentUser?.uid;
+          const isMember = currentUid
+            ? Boolean(
+                (loadedTripObj.tripMembers && currentUid in loadedTripObj.tripMembers) ||
+                (loadedTripObj.sharedUserIds && loadedTripObj.sharedUserIds.includes(currentUid))
+              )
+            : false;
+
+          if (loadedTripObj.id !== "draft" && !isMember) {
+            setIsAccessDenied(true);
+            setError("You do not have permission to view or edit this trip.");
+            setLoading(false);
+            return;
+          }
+
           setTrip(loadedTripObj);
           if (loadedTripObj.startDate && loadedTripObj.endDate) {
             setCustomDates({ startDate: loadedTripObj.startDate, endDate: loadedTripObj.endDate });
@@ -921,20 +972,35 @@ function CalendarPageContent() {
         // Fetch plan
         let plan: TripPlanResponse | null = null;
         try {
-          plan = await getTripPlan(tripId!);
+          plan = await getTripPlan(tripId!, token);
           if (
             plan.status === "not_generated" ||
             !plan.days ||
             plan.days.length === 0
           ) {
             try {
-              await generateTripPlan(tripId!);
-              plan = await getTripPlan(tripId!);
+              await generateTripPlan(tripId!, undefined, token);
+              plan = await getTripPlan(tripId!, token);
             } catch {
               // ignore generation failure
             }
           }
-        } catch (planErr) {
+        } catch (planErr: unknown) {
+          const isForbidden =
+            (planErr instanceof ApiError && (planErr.status === 403 || planErr.status === 401)) ||
+            (planErr instanceof Error &&
+              (planErr.message.includes("403") ||
+                planErr.message.toLowerCase().includes("access denied") ||
+                planErr.message.toLowerCase().includes("permission")));
+
+          if (isForbidden) {
+            if (isMounted) {
+              setIsAccessDenied(true);
+              setError("You do not have permission to view or edit this trip.");
+              setLoading(false);
+            }
+            return;
+          }
           console.warn("Could not load plan:", planErr);
         }
 
@@ -962,7 +1028,19 @@ function CalendarPageContent() {
       } catch (err: unknown) {
         if (!isMounted) return;
         console.error("Calendar load error:", err);
-        setError(err instanceof Error ? err.message : "Failed to load itinerary");
+        const isForbidden =
+          (err instanceof ApiError && (err.status === 403 || err.status === 401)) ||
+          (err instanceof Error &&
+            (err.message.includes("403") ||
+              err.message.toLowerCase().includes("access denied") ||
+              err.message.toLowerCase().includes("permission")));
+
+        if (isForbidden) {
+          setIsAccessDenied(true);
+          setError("You do not have permission to view or edit this trip.");
+        } else {
+          setError(err instanceof Error ? err.message : "Failed to load itinerary");
+        }
       } finally {
         if (isMounted) setLoading(false);
       }
@@ -972,7 +1050,7 @@ function CalendarPageContent() {
     return () => {
       isMounted = false;
     };
-  }, [tripId]);
+  }, [tripId, firebaseUser]);
 
   // Active day object for Day View
   const activeDay = useMemo(() => {
@@ -1023,7 +1101,7 @@ function CalendarPageContent() {
 
   // Keep shared workspace cache synchronized with any edits made on the Calendar page
   useEffect(() => {
-    if (loading) return;
+    if (loading || isAccessDenied) return;
     if (locations.length === 0 && planDaysState.length === 0 && !trip) return;
     saveSharedTripWorkspace(tripId, {
       trip,
@@ -1038,6 +1116,7 @@ function CalendarPageContent() {
   }, [
     tripId,
     loading,
+    isAccessDenied,
     trip,
     tripTitle,
     effectiveStartDate,
@@ -1047,6 +1126,52 @@ function CalendarPageContent() {
     additionalStops,
     rawPlanDays,
   ]);
+
+  if (isAccessDenied) {
+    return (
+      <div className="min-h-screen bg-ground font-body text-ink flex flex-col items-center justify-center p-6 text-center">
+        <div className="max-w-md w-full bg-panel border border-border rounded-xl p-8 shadow-sm">
+          <div className="w-12 h-12 mx-auto mb-4 rounded-full bg-red-500/10 text-red-500 flex items-center justify-center">
+            <svg
+              className="w-6 h-6"
+              fill="none"
+              stroke="currentColor"
+              viewBox="0 0 24 24"
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth={2}
+                d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"
+              />
+            </svg>
+          </div>
+          <h2 className="font-serif text-2xl font-normal text-stone-900 mb-2">
+            Access Denied
+          </h2>
+          <p className="text-sm text-muted mb-6">
+            You do not have permission to view or edit this trip. Make sure you are signed in to the correct account or ask the trip owner for an invitation.
+          </p>
+          <div className="flex flex-col sm:flex-row gap-3 justify-center">
+            <button
+              type="button"
+              onClick={() => router.push("/trips")}
+              className="rounded-md bg-stone-900 px-4 py-2 text-xs font-semibold text-white hover:bg-stone-800 transition-colors border-0 cursor-pointer"
+            >
+              Back to My Trips
+            </button>
+            <button
+              type="button"
+              onClick={() => router.push("/")}
+              className="rounded-md border border-border bg-surface px-4 py-2 text-xs font-semibold text-ink hover:bg-stone-100 transition-colors cursor-pointer"
+            >
+              Home
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-ground font-body text-ink flex flex-col antialiased selection:bg-amber/20 selection:text-ink">
@@ -1106,6 +1231,7 @@ function CalendarPageContent() {
           <TripDateRangePicker
             startDate={effectiveStartDate}
             endDate={effectiveEndDate}
+            disabled={!canEditPlan}
             isSaving={isUpdatingDates}
             onConfirmDates={handleCalendarDatesChange}
             onValidationError={(err) => setError(err)}
@@ -1420,7 +1546,7 @@ function CalendarPageContent() {
                   {/* Single Day Chronological Timeline (Drop zone for suggested stops) */}
                   <div
                     onDragOver={(e) => {
-                      if (draggedSuggestion) {
+                      if (canEditPlan && draggedSuggestion) {
                         e.preventDefault();
                         setIsDragOverTimeline(true);
                       }
@@ -1429,7 +1555,7 @@ function CalendarPageContent() {
                     onDrop={(e) => {
                       e.preventDefault();
                       setIsDragOverTimeline(false);
-                      if (draggedSuggestion) {
+                      if (canEditPlan && draggedSuggestion) {
                         void handleInsertSuggestedStop(
                           draggedSuggestion,
                           activeDay.dayNumber,
@@ -1505,50 +1631,59 @@ function CalendarPageContent() {
                                       />
                                     </div>
 
-                                    <div
-                                      className="flex items-center gap-1.5"
-                                      onClick={(e) => e.stopPropagation()}
-                                    >
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setEditingItemId(isEditingThis ? null : item.id)
-                                        }
-                                        title="Edit time or date"
-                                        className="text-xs font-mono font-medium text-muted hover:text-ink bg-panel px-2.5 py-1 rounded-md border border-border/60 hover:border-amber cursor-pointer transition-colors"
+                                    {canEditPlan ? (
+                                      <div
+                                        className="flex items-center gap-1.5"
+                                        onClick={(e) => e.stopPropagation()}
+                                      >
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setEditingItemId(isEditingThis ? null : item.id)
+                                          }
+                                          title="Edit time or date"
+                                          className="text-xs font-mono font-medium text-muted hover:text-ink bg-panel px-2.5 py-1 rounded-md border border-border/60 hover:border-amber cursor-pointer transition-colors"
+                                        >
+                                          🕒 {formatTime(item.startTime)} – {formatTime(item.endTime)}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={visitIndex <= 0}
+                                          onClick={() => void handleMoveItemOrder(item.id, -1)}
+                                          title="Move earlier"
+                                          className="px-2 py-1 rounded-md border border-border/60 bg-panel text-xs text-muted hover:text-ink hover:border-amber disabled:opacity-35 cursor-pointer"
+                                        >
+                                          ↑
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={visitIndex < 0 || visitIndex >= activeDayVisits.length - 1}
+                                          onClick={() => void handleMoveItemOrder(item.id, 1)}
+                                          title="Move later"
+                                          className="px-2 py-1 rounded-md border border-border/60 bg-panel text-xs text-muted hover:text-ink hover:border-amber disabled:opacity-35 cursor-pointer"
+                                        >
+                                          ↓
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleDeleteItem(item.id)}
+                                          title="Remove from trip"
+                                          className="px-2 py-1 rounded-md border border-border/60 bg-panel text-xs text-muted hover:text-rose-600 hover:border-rose-400 cursor-pointer"
+                                        >
+                                          ✕
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <div
+                                        className="text-xs font-mono font-medium text-muted bg-panel px-2.5 py-1 rounded-md border border-border/60"
+                                        onClick={(e) => e.stopPropagation()}
                                       >
                                         🕒 {formatTime(item.startTime)} – {formatTime(item.endTime)}
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={visitIndex <= 0}
-                                        onClick={() => void handleMoveItemOrder(item.id, -1)}
-                                        title="Move earlier"
-                                        className="px-2 py-1 rounded-md border border-border/60 bg-panel text-xs text-muted hover:text-ink hover:border-amber disabled:opacity-35 cursor-pointer"
-                                      >
-                                        ↑
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={visitIndex < 0 || visitIndex >= activeDayVisits.length - 1}
-                                        onClick={() => void handleMoveItemOrder(item.id, 1)}
-                                        title="Move later"
-                                        className="px-2 py-1 rounded-md border border-border/60 bg-panel text-xs text-muted hover:text-ink hover:border-amber disabled:opacity-35 cursor-pointer"
-                                      >
-                                        ↓
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => void handleDeleteItem(item.id)}
-                                        title="Remove from trip"
-                                        className="px-2 py-1 rounded-md border border-border/60 bg-panel text-xs text-muted hover:text-rose-600 hover:border-rose-400 cursor-pointer"
-                                      >
-                                        ✕
-                                      </button>
-                                    </div>
+                                      </div>
+                                    )}
                                   </div>
 
-                                  {isEditingThis && (
+                                  {isEditingThis && canEditPlan && (
                                     <div
                                       className="mt-3"
                                       onClick={(e) => e.stopPropagation()}
@@ -1635,50 +1770,59 @@ function CalendarPageContent() {
                                     />
                                   </div>
 
-                                  <div
-                                    className="flex items-center gap-1.5"
-                                    onClick={(e) => e.stopPropagation()}
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setEditingItemId(isEditingThis ? null : item.id)
-                                      }
-                                      title="Edit time or date"
-                                      className="text-xs font-mono font-medium text-muted hover:text-ink bg-surface-muted px-2.5 py-1 rounded-md border border-border/60 hover:border-amber cursor-pointer transition-colors"
+                                  {canEditPlan ? (
+                                    <div
+                                      className="flex items-center gap-1.5"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setEditingItemId(isEditingThis ? null : item.id)
+                                        }
+                                        title="Edit time or date"
+                                        className="text-xs font-mono font-medium text-muted hover:text-ink bg-surface-muted px-2.5 py-1 rounded-md border border-border/60 hover:border-amber cursor-pointer transition-colors"
+                                      >
+                                        🕒 {formatTime(item.startTime)} – {formatTime(item.endTime)}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={visitIndex <= 0}
+                                        onClick={() => void handleMoveItemOrder(item.id, -1)}
+                                        title="Move earlier"
+                                        className="px-2 py-1 rounded-md border border-border/60 bg-surface-muted text-xs text-muted hover:text-ink hover:border-amber disabled:opacity-35 cursor-pointer"
+                                      >
+                                        ↑
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={visitIndex < 0 || visitIndex >= activeDayVisits.length - 1}
+                                        onClick={() => void handleMoveItemOrder(item.id, 1)}
+                                        title="Move later"
+                                        className="px-2 py-1 rounded-md border border-border/60 bg-surface-muted text-xs text-muted hover:text-ink hover:border-amber disabled:opacity-35 cursor-pointer"
+                                      >
+                                        ↓
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleDeleteItem(item.id)}
+                                        title="Remove from trip"
+                                        className="px-2 py-1 rounded-md border border-border/60 bg-surface-muted text-xs text-muted hover:text-rose-600 hover:border-rose-400 cursor-pointer"
+                                      >
+                                        ✕
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <div
+                                      className="text-xs font-mono font-medium text-muted bg-surface-muted px-2.5 py-1 rounded-md border border-border/60"
+                                      onClick={(e) => e.stopPropagation()}
                                     >
                                       🕒 {formatTime(item.startTime)} – {formatTime(item.endTime)}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={visitIndex <= 0}
-                                      onClick={() => void handleMoveItemOrder(item.id, -1)}
-                                      title="Move earlier"
-                                      className="px-2 py-1 rounded-md border border-border/60 bg-surface-muted text-xs text-muted hover:text-ink hover:border-amber disabled:opacity-35 cursor-pointer"
-                                    >
-                                      ↑
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={visitIndex < 0 || visitIndex >= activeDayVisits.length - 1}
-                                      onClick={() => void handleMoveItemOrder(item.id, 1)}
-                                      title="Move later"
-                                      className="px-2 py-1 rounded-md border border-border/60 bg-surface-muted text-xs text-muted hover:text-ink hover:border-amber disabled:opacity-35 cursor-pointer"
-                                    >
-                                      ↓
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleDeleteItem(item.id)}
-                                      title="Remove from trip"
-                                      className="px-2 py-1 rounded-md border border-border/60 bg-surface-muted text-xs text-muted hover:text-rose-600 hover:border-rose-400 cursor-pointer"
-                                    >
-                                      ✕
-                                    </button>
-                                  </div>
+                                    </div>
+                                  )}
                                 </div>
 
-                                {isEditingThis && (
+                                {isEditingThis && canEditPlan && (
                                   <div
                                     className="mt-3"
                                     onClick={(e) => e.stopPropagation()}
@@ -1742,42 +1886,44 @@ function CalendarPageContent() {
                         })}
 
                         {/* + Add Stop Slot at bottom of Day Timeline */}
-                        <div className="relative pl-8 sm:pl-10 pt-2">
-                          <div className="absolute left-[3px] sm:left-[7px] top-4 w-4 h-4 rounded-full bg-surface-muted border border-border text-muted flex items-center justify-center text-[10px]">
-                            +
+                        {canEditPlan && (
+                          <div className="relative pl-8 sm:pl-10 pt-2">
+                            <div className="absolute left-[3px] sm:left-[7px] top-4 w-4 h-4 rounded-full bg-surface-muted border border-border text-muted flex items-center justify-center text-[10px]">
+                              +
+                            </div>
+                            {insertSlotIndex === activeDayVisits.length ? (
+                              <InsertStopPicker
+                                label={`Day ${activeDay.dayNumber} · ${activeDay.stopName}`}
+                                options={availableSlotSuggestions}
+                                onPick={(place) =>
+                                  void handleInsertSuggestedStop(
+                                    place,
+                                    activeDay.dayNumber,
+                                    activeDayVisits.length
+                                  )
+                                }
+                                onClose={() => setInsertSlotIndex(null)}
+                              />
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setInsertSlotIndex(activeDayVisits.length)}
+                                className="w-full py-2.5 px-4 rounded-xl border border-dashed border-border hover:border-amber text-xs font-semibold text-muted hover:text-amber bg-surface-muted/30 hover:bg-amber/5 transition-colors cursor-pointer text-left flex items-center justify-between"
+                              >
+                                <span>+ Add a suggested stop to Day {activeDay.dayNumber}</span>
+                                <span className="text-[11px] font-normal">
+                                  {availableSlotSuggestions.length} suggestions available
+                                </span>
+                              </button>
+                            )}
                           </div>
-                          {insertSlotIndex === activeDayVisits.length ? (
-                            <InsertStopPicker
-                              label={`Day ${activeDay.dayNumber} · ${activeDay.stopName}`}
-                              options={availableSlotSuggestions}
-                              onPick={(place) =>
-                                void handleInsertSuggestedStop(
-                                  place,
-                                  activeDay.dayNumber,
-                                  activeDayVisits.length
-                                )
-                              }
-                              onClose={() => setInsertSlotIndex(null)}
-                            />
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setInsertSlotIndex(activeDayVisits.length)}
-                              className="w-full py-2.5 px-4 rounded-xl border border-dashed border-border hover:border-amber text-xs font-semibold text-muted hover:text-amber bg-surface-muted/30 hover:bg-amber/5 transition-colors cursor-pointer text-left flex items-center justify-between"
-                            >
-                              <span>+ Add a suggested stop to Day {activeDay.dayNumber}</span>
-                              <span className="text-[11px] font-normal">
-                                {availableSlotSuggestions.length} suggestions available
-                              </span>
-                            </button>
-                          )}
-                        </div>
+                        )}
                       </div>
                     </div>
                   </div>
 
                   {/* Suggested Stops Drawer (Supports Drag-to-Schedule and Click-to-Add) */}
-                  {availableSlotSuggestions.length > 0 && (
+                  {availableSlotSuggestions.length > 0 && canEditPlan && (
                     <div className="bg-panel rounded-xl border border-border p-5 shadow-xs">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
                         <div>
@@ -2325,58 +2471,69 @@ function CalendarPageContent() {
                 </div>
 
                 {/* Schedule & Calendar Date Editor */}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-muted">
-                      Edit Schedule & Date
-                    </h3>
-                    <span className="text-[11px] font-mono text-muted">
-                      Day {selectedItem.dayNumber} • {formatTime(selectedItem.startTime)} – {formatTime(selectedItem.endTime)}
-                    </span>
-                  </div>
-                  <TimeRangeEditor
-                    start={selectedItem.startTime}
-                    end={selectedItem.endTime}
-                    date={selectedItem.planDate}
-                    dayNumber={selectedItem.dayNumber}
-                    days={orderedPlanDays}
-                    tripStartDate={effectiveStartDate}
-                    tripEndDate={effectiveEndDate}
-                    activityName={selectedItem.name}
-                    onDateWarning={(msg) => setEditWarning(msg)}
-                    onSave={(nextStart, nextEnd, nextDay) =>
-                      void handleRetimeItem(selectedItem.id, nextStart, nextEnd, nextDay)
-                    }
-                    onCancel={() => setSelectedItemId(null)}
-                  />
-                  <div className="flex items-center justify-between gap-2 pt-1">
-                    <div className="flex items-center gap-1.5">
+                {canEditPlan ? (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-muted">
+                        Edit Schedule & Date
+                      </h3>
+                      <span className="text-[11px] font-mono text-muted">
+                        Day {selectedItem.dayNumber} • {formatTime(selectedItem.startTime)} – {formatTime(selectedItem.endTime)}
+                      </span>
+                    </div>
+                    <TimeRangeEditor
+                      start={selectedItem.startTime}
+                      end={selectedItem.endTime}
+                      date={selectedItem.planDate}
+                      dayNumber={selectedItem.dayNumber}
+                      days={orderedPlanDays}
+                      tripStartDate={effectiveStartDate}
+                      tripEndDate={effectiveEndDate}
+                      activityName={selectedItem.name}
+                      onDateWarning={(msg) => setEditWarning(msg)}
+                      onSave={(nextStart, nextEnd, nextDay) =>
+                        void handleRetimeItem(selectedItem.id, nextStart, nextEnd, nextDay)
+                      }
+                      onCancel={() => setSelectedItemId(null)}
+                    />
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={modalVisitIdx <= 0}
+                          onClick={() => void handleMoveItemOrder(selectedItem.id, -1)}
+                          className="px-2.5 py-1.5 rounded-lg border border-border bg-surface-muted text-xs font-semibold text-ink hover:border-amber disabled:opacity-40 cursor-pointer"
+                        >
+                          ↑ Move Earlier
+                        </button>
+                        <button
+                          type="button"
+                          disabled={modalVisitIdx < 0 || modalVisitIdx >= itemDayVisits.length - 1}
+                          onClick={() => void handleMoveItemOrder(selectedItem.id, 1)}
+                          className="px-2.5 py-1.5 rounded-lg border border-border bg-surface-muted text-xs font-semibold text-ink hover:border-amber disabled:opacity-40 cursor-pointer"
+                        >
+                          ↓ Move Later
+                        </button>
+                      </div>
                       <button
                         type="button"
-                        disabled={modalVisitIdx <= 0}
-                        onClick={() => void handleMoveItemOrder(selectedItem.id, -1)}
-                        className="px-2.5 py-1.5 rounded-lg border border-border bg-surface-muted text-xs font-semibold text-ink hover:border-amber disabled:opacity-40 cursor-pointer"
+                        onClick={() => void handleDeleteItem(selectedItem.id)}
+                        className="px-3 py-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-700 text-xs font-semibold hover:bg-rose-500/20 transition-colors cursor-pointer"
                       >
-                        ↑ Move Earlier
-                      </button>
-                      <button
-                        type="button"
-                        disabled={modalVisitIdx < 0 || modalVisitIdx >= itemDayVisits.length - 1}
-                        onClick={() => void handleMoveItemOrder(selectedItem.id, 1)}
-                        className="px-2.5 py-1.5 rounded-lg border border-border bg-surface-muted text-xs font-semibold text-ink hover:border-amber disabled:opacity-40 cursor-pointer"
-                      >
-                        ↓ Move Later
+                        Remove from Trip
                       </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleDeleteItem(selectedItem.id)}
-                      className="px-3 py-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-700 text-xs font-semibold hover:bg-rose-500/20 transition-colors cursor-pointer"
-                    >
-                      Remove from Trip
-                    </button>
                   </div>
-                </div>
+                ) : (
+                  <div className="space-y-1">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-muted">
+                      Schedule
+                    </h3>
+                    <p className="text-xs font-mono text-ink">
+                      Day {selectedItem.dayNumber} • {formatTime(selectedItem.startTime)} – {formatTime(selectedItem.endTime)} ({formatDuration(selectedItem.durationMinutes)})
+                    </p>
+                  </div>
+                )}
 
                 {/* Transit travel info if available */}
                 {selectedItem.travelMinutesFromPrevious !== undefined && (

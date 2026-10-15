@@ -238,8 +238,7 @@ def _store_trip_photos(trip_id: str, photos: dict[str, PlacePhotoOut], caller: U
         trip = trips_repo.get_trip(db, trip_id)
         if trip is None:
             return
-        if (not trip.is_public and trip.visibility == "private" and caller.uid not in trip.trip_members
-                and caller.uid not in trip.shared_user_ids):
+        if caller.uid not in trip.trip_members and caller.uid not in trip.shared_user_ids:
             return
         repo.save_place_photos(db, trip_id, {
             pid: repo.photo_fields(p.image_url, p.credit, p.credit_url) for pid, p in photos.items()})
