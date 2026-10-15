@@ -48,3 +48,15 @@ def test_found_photos_are_stored_with_the_trip_and_kept_on_replan(emulator_db, c
     assert again.reused_search_pool
     recs = {r.place_id: r for r in repository.load_recommendations(emulator_db, trip_id)}
     assert recs[visit.place_id].image_url == "https://img/x.jpg"
+
+
+def test_late_place_details_fill_only_what_is_missing(emulator_db, config):
+    trip_id = "t-" + uuid.uuid4().hex[:10]
+    response = asyncio.run(service.generate_for_trip(emulator_db, trip_id, make_request(), FakePlacesClient(config), config))
+    visit = next(a for d in response.days for a in d.activities if a.place_id)
+    repository.save_place_details(emulator_db, trip_id, {
+        visit.place_id: {"about": "Late paragraph.", "website": "https://late.example", "wikipediaUrl": None},
+    })
+    stored = {a.place_id: a for d in repository.load_days(emulator_db, trip_id) for a in d.activities if a.place_id}
+    assert stored[visit.place_id].about == visit.about  # already had one: kept
+    assert stored[visit.place_id].website == (visit.website or "https://late.example")

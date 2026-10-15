@@ -1,12 +1,17 @@
 "use client";
 
 import React from "react";
+import EditableTripTitle from "@/components/EditableTripTitle";
 import Link from "next/link";
 import { routes } from "@/lib/routes";
 import TripDateRangePicker from "./TripDateRangePicker";
 
 export interface PlanningHeaderProps {
   tripTitle?: string | null;
+  /** Owners and editors can rename the trip: click the title to edit it. */
+  canEditTitle?: boolean;
+  /** Save a new name (already trimmed and non-empty); throw to keep the editor open with the error. */
+  onRenameTrip?: (name: string) => Promise<void> | void;
   tripType?: string | null;
   stopCount: number;
   saveStatus?: string | null;
@@ -26,6 +31,8 @@ export interface PlanningHeaderProps {
 
 export default function PlanningHeader({
   tripTitle,
+  canEditTitle = false,
+  onRenameTrip,
   tripType = "road_trip",
   stopCount,
   saveStatus,
@@ -72,9 +79,7 @@ export default function PlanningHeader({
           </svg>
         </div>
         <div className="min-w-0">
-          <p className="font-display font-semibold leading-none truncate">
-            {tripTitle || "Waypoint"}
-          </p>
+          <EditableTripTitle title={tripTitle || "Waypoint"} canEdit={canEditTitle} onRename={onRenameTrip} />
           <span className="mt-1 inline-flex items-center rounded-md bg-amber/15 text-amber border border-amber/30 px-2 py-0.5 text-[11px] font-semibold leading-none">
             {tripTypeLabel}
           </span>

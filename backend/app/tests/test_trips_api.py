@@ -1160,3 +1160,130 @@ def test_create_road_trip_unroutable_stop_fails():
 
 
 
+
+
+def _workspace_trip(trip_type: str, owner: str) -> TripOut:
+    from app.schemas.trips import PlaceItem
+    return TripOut(
+        id="trip-ws-1",
+        name="Workspace Trip",
+        trip_type=trip_type,
+        start_date=date(2026, 7, 1),
+        end_date=date(2026, 7, 3),
+        is_round_trip=False,
+        round_trip=False,
+        visibility="private",
+        is_public=False,
+        shared_user_ids=[],
+        is_shared_on_homepage=False,
+        destination_summary="Chicago → Nashville",
+        stops=[PlaceItem(place_id="place-chicago", name="Chicago, IL"),
+               PlaceItem(place_id="place-nashville", name="Nashville, TN")],
+        preferences=TripPreferencesOut(budget=1200, pace="moderate"),
+        trip_members={owner: TripMember(role="owner", joined_at=datetime.now(timezone.utc))},
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+    )
+
+
+def test_trip_workspace_has_the_trip_plan_and_route_in_one_response(monkeypatch):
+    from app.schemas.places import TripRouteResult
+    from recommendation_system.schemas import TripPlanResponse
+
+    owner = make_profile(uid="ws-owner")
+    app.dependency_overrides[dependencies.optional_profile] = lambda: owner
+    app.dependency_overrides[get_db] = lambda: MagicMock()
+    monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, tid: _workspace_trip("road_trip", owner.uid))
+
+    async def plan(db, trip_id, **kwargs):
+        return TripPlanResponse(trip_id=trip_id, status="complete")
+
+    async def route(db, caller, trip_id, places_service, trip=None):
+        assert trip is not None  # the trip already read is passed on, not read again
+        return TripRouteResult(trip_id=trip_id, distance_meters=760000, duration_seconds=25200,
+                               duration_text="7h", distance_text="472.2 mi", points=[{"lat": 41.9, "lng": -87.6}])
+
+    monkeypatch.setattr("recommendation_system.api.service.get_plan_for_trip", plan)
+    monkeypatch.setattr("app.services.trips.get_trip_route", route)
+    try:
+        res = TestClient(app).get("/trips/trip-ws-1/workspace")
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["trip"]["id"] == "trip-ws-1" and body["plan"]["status"] == "complete"
+        assert body["route"]["distanceText"] == "472.2 mi"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_trip_workspace_without_a_route_still_answers(monkeypatch):
+    from recommendation_system.schemas import TripPlanResponse
+
+    owner = make_profile(uid="ws-owner")
+    app.dependency_overrides[dependencies.optional_profile] = lambda: owner
+    app.dependency_overrides[get_db] = lambda: MagicMock()
+    monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, tid: _workspace_trip("road_trip", owner.uid))
+
+    async def plan(db, trip_id, **kwargs):
+        return TripPlanResponse(trip_id=trip_id, status="complete")
+
+    async def no_route(*args, **kwargs):
+        from app.errors import RouteNotDrivable
+        raise RouteNotDrivable()
+
+    monkeypatch.setattr("recommendation_system.api.service.get_plan_for_trip", plan)
+    monkeypatch.setattr("app.services.trips.get_trip_route", no_route)
+    try:
+        res = TestClient(app).get("/trips/trip-ws-1/workspace")
+        assert res.status_code == 200 and res.json()["route"] is None
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_trip_workspace_of_someone_elses_private_trip_is_403(monkeypatch):
+    from recommendation_system.schemas import TripPlanResponse
+
+    app.dependency_overrides[dependencies.optional_profile] = lambda: make_profile(uid="stranger")
+    app.dependency_overrides[get_db] = lambda: MagicMock()
+    monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, tid: _workspace_trip("destination", "ws-owner"))
+
+    async def plan(db, trip_id, **kwargs):
+        return TripPlanResponse(trip_id=trip_id, status="complete")
+
+    monkeypatch.setattr("recommendation_system.api.service.get_plan_for_trip", plan)
+    try:
+        res = TestClient(app).get("/trips/trip-ws-1/workspace")
+        assert res.status_code == 403
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_owner_renames_the_trip(monkeypatch):
+    owner = make_profile(uid="ws-owner")
+    renamed: dict[str, str] = {}
+    app.dependency_overrides[dependencies.require_profile] = lambda: owner
+    app.dependency_overrides[get_db] = lambda: MagicMock()
+    monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, tid: _workspace_trip("destination", owner.uid))
+
+    def set_name(db, trip_id, name):
+        renamed[trip_id] = name
+        return _workspace_trip("destination", owner.uid).model_copy(update={"name": name})
+
+    monkeypatch.setattr("app.repositories.trips.set_name", set_name)
+    try:
+        res = TestClient(app).put("/trips/trip-ws-1/name", json={"name": "  Summer in Barcelona  "})
+        assert res.status_code == 200, res.text
+        assert res.json()["name"] == "Summer in Barcelona" and renamed == {"trip-ws-1": "Summer in Barcelona"}
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_only_owners_and_editors_rename_and_names_cant_be_blank(monkeypatch):
+    app.dependency_overrides[dependencies.require_profile] = lambda: make_profile(uid="stranger")
+    app.dependency_overrides[get_db] = lambda: MagicMock()
+    monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, tid: _workspace_trip("destination", "ws-owner"))
+    try:
+        client = TestClient(app)
+        assert client.put("/trips/trip-ws-1/name", json={"name": "Mine now"}).status_code == 403
+        assert client.put("/trips/trip-ws-1/name", json={"name": "   "}).status_code == 422
+    finally:
+        app.dependency_overrides.clear()

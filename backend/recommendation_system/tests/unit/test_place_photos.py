@@ -115,6 +115,13 @@ def test_a_throttled_lookup_is_not_remembered():
     assert photo is not None and photo.source == "wikimedia"
 
 
+def test_a_failed_lookup_is_not_settled_but_nothing_found_is():
+    failed = _finder(lambda request: httpx.Response(429))
+    assert asyncio.run(failed.find_settled("Les Truites", XAMPANYET)) == (None, False)
+    empty = _finder(lambda request: httpx.Response(200, json={"query": {"pages": {}}}))
+    assert asyncio.run(empty.find_settled("Els Quatre Gats", XAMPANYET)) == (None, True)
+
+
 def test_place_photo_endpoint(monkeypatch):
     from app import dependencies
     from app.main import app

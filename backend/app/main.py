@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from google.cloud.firestore import Client as FirestoreClient
 
 from app.config import get_settings
@@ -10,6 +11,7 @@ from app.firebase import get_db, init_app
 from app.routers import places, trips, usernames, users
 from recommendation_system.api import locations
 from recommendation_system.api import router as recommendations
+from recommendation_system.api import service as recommendation_service
 from recommendation_system.places.http import close_shared_http
 
 
@@ -17,10 +19,14 @@ from recommendation_system.places.http import close_shared_http
 async def lifespan(app: FastAPI):
     init_app()
     yield
+    await recommendation_service.flush_pending_saves()  # plans generated but not yet saved
     await close_shared_http()
 
 
 app = FastAPI(title="Waypoint API", lifespan=lifespan)
+
+# A trip's plan is ~1 MB of JSON (every suggestion with its details); compressed it's a tenth of that.
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 app.add_middleware(
     CORSMiddleware,

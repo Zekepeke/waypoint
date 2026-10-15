@@ -8,6 +8,7 @@ import {
   ApiError,
   createTrip,
   deleteTrip,
+  generateAndGetPlan,
   getTripRoute,
   toStoredMustVisit,
   validateMustVisitPlaces,
@@ -23,6 +24,8 @@ import {
   type VerifiedPlace,
 } from "@/components/LocationPicker";
 import { MustVisitPicker } from "@/components/MustVisitPicker";
+import { saveSharedTripWorkspace, workspaceFromPlan } from "@/lib/tripPlanCache";
+import TripCreationProgress, { type CreationStage } from "@/components/TripCreationProgress";
 import { OFF_PATH_LIMITS, buildRecommenderStops, clampOffPathKm } from "@/lib/tripAdapter";
 import OffPathDistanceField from "@/components/OffPathDistanceField";
 import {
@@ -781,7 +784,13 @@ function getRegionBucket(text: string): string | null {
 
   // Submission state
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
-  const [submitSuccess, setSubmitSuccess] = useState<boolean>(false);
+  // How far creating the trip has got (null when not creating): shown as a progress bar under the form.
+  const [creationStage, setCreationStage] = useState<CreationStage | null>(null);
+
+  // Load the planner's code while the form is filled in, so it opens the moment the trip is ready.
+  useEffect(() => {
+    router.prefetch("/trip-planning");
+  }, [router]);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
 
   // Toggle multi-select tags
@@ -1019,6 +1028,7 @@ function getRegionBucket(text: string): string | null {
     }
 
     setIsSubmitting(true);
+    setCreationStage("checking");
 
     try {
       let token: string;
@@ -1122,8 +1132,17 @@ function getRegionBucket(text: string): string | null {
       };
 
       if (tripType === "road_trip") {
-        for (const stop of stopsAlongWay) {
-          const check = await checkStopAvailability(stop, startingCity, finalEndingCity, isRoundTrip);
+        // Every stop and the whole route are independent checks: asked side by side, reported in the same order.
+        const [stopChecks, fullRoute] = await Promise.all([
+          Promise.all(
+            stopsAlongWay.map((stop) => checkStopAvailability(stop, startingCity, finalEndingCity, isRoundTrip))
+          ),
+          checkRoadTripRoute(startingCity, finalEndingCity, stopsAlongWay, isRoundTrip),
+        ]);
+        // Each check sets the route error as it finishes; show the one that decides, as checking in turn would.
+        const failedStop = stopChecks.find((check) => !check.valid);
+        setRouteError(failedStop ? failedStop.error ?? null : fullRoute.valid ? null : fullRoute.error ?? null);
+        for (const check of stopChecks) {
           if (!check.valid) {
             const msg = check.error || "This trip has no available routes between the selected destinations.";
             setFieldErrors({
@@ -1137,7 +1156,6 @@ function getRegionBucket(text: string): string | null {
           }
         }
 
-        const fullRoute = await checkRoadTripRoute(startingCity, finalEndingCity, stopsAlongWay, isRoundTrip);
         if (!fullRoute.valid) {
           const msg = fullRoute.error || "This trip has no available routes between the selected destinations.";
           setFieldErrors({
@@ -1151,6 +1169,7 @@ function getRegionBucket(text: string): string | null {
         }
       }
 
+      setCreationStage("creating");
       const created = await createTrip(payload, token);
       const tripId = created.id;
 
@@ -1158,7 +1177,8 @@ function getRegionBucket(text: string): string | null {
       // sending the trip to the recommendation system / navigating to the loading screen.
       if (tripType === "road_trip") {
         try {
-          await getTripRoute(tripId, token);
+          const route = await getTripRoute(tripId, token);
+          saveSharedTripWorkspace(tripId, { routeData: route }); // the planner draws it without asking again
         } catch (routeErr: unknown) {
           try {
             await deleteTrip(tripId, token);
@@ -1167,6 +1187,22 @@ function getRegionBucket(text: string): string | null {
           }
           throw routeErr;
         }
+      }
+
+      // Generate the plan here and hand it to the planner, so it opens with the whole itinerary at once (it
+      // refreshes it in the background for anything still coming in, like late weather or photos). A trip
+      // whose plan can't be made is removed again, so fixing the form and resubmitting doesn't leave a copy.
+      setCreationStage("planning");
+      try {
+        const { plan } = await generateAndGetPlan(tripId, token);
+        saveSharedTripWorkspace(tripId, workspaceFromPlan(created, plan));
+      } catch (genErr: unknown) {
+        try {
+          await deleteTrip(tripId, token);
+        } catch {
+          // Ignore cleanup failure
+        }
+        throw genErr;
       }
 
       // Save draft trip to localStorage for client-side persistence
@@ -1230,11 +1266,11 @@ function getRegionBucket(text: string): string | null {
         persistTripDatesToStorage(tripId, departureDate, returnDate);
       }
 
-      setSubmitSuccess(true);
-      // Navigate to dedicated loading screen page with progress bar to generate recommendations
-      router.push(`/trips/loading?id=${encodeURIComponent(tripId)}`);
+      setCreationStage("opening");
+      router.push(`/trip-planning?id=${encodeURIComponent(tripId)}`);
     } catch (err: unknown) {
       setIsSubmitting(false);
+      setCreationStage(null);
       let errorMsg = "Failed to create trip. Please check your fields and try again.";
       let errorField: string | undefined = undefined;
 
@@ -2543,15 +2579,7 @@ function getRegionBucket(text: string): string | null {
                 </div>
               </div>
 
-              {submitSuccess && (
-                <div className="mt-4 p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm rounded-lg text-center animate-in fade-in flex items-center justify-center gap-2">
-                  <svg className="animate-spin h-4 w-4 text-emerald-600" fill="none" viewBox="0 0 24 24">
-                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" />
-                  </svg>
-                  <span>Trip created! Generating recommendations & opening your itinerary map...</span>
-                </div>
-              )}
+              {creationStage && <TripCreationProgress key={creationStage} stage={creationStage} />}
             </div>
           )}
 

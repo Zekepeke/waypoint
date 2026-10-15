@@ -22,7 +22,7 @@ def test_matching_notable_place_scores_high_and_explains_why(config):
     assert sc.score > 3.0  # strong, though not a headline sight (prominence 0)
     assert sc.status == "suggested"
     assert set(sc.breakdown) == {"style", "notability", "prominence", "completeness", "proximity"}  # no ratings
-    assert "Matches your Museums preference" in sc.reasons
+    assert sc.reasons[0] == "Matches your Museums preference"  # the preference line always comes first
     assert "Widely known beyond the area" in sc.reasons
 
 
@@ -96,8 +96,15 @@ def test_local_food_beats_a_famous_tourist_chain(config):
     by_id = {sc.place.id: sc for sc in score_candidates([hard_rock, tapas_bar, famous_local], ["museums"], config)}
     assert by_id["tapas bar"].score > by_id["Hard Rock Cafe"].score
     assert by_id["Els Quatre Gats"].score > by_id["tapas bar"].score  # famous for Wikipedia too
-    assert "Local cuisine: Spanish" in by_id["tapas bar"].reasons
+    assert by_id["tapas bar"].reasons[0] == "Planned as a meal stop: local Spanish cuisine"
     assert "A well-known local spot" in by_id["Els Quatre Gats"].reasons
+
+
+def test_a_meal_spot_lines_up_with_the_food_preference_when_it_was_picked(config):
+    tapas_bar = restaurant(config, "tapas bar", "spanish_restaurant")
+    paella = restaurant(config, "paella", "spanish_restaurant")
+    [sc, _] = score_candidates([tapas_bar, paella], ["food", "museums"], config)
+    assert sc.reasons[0] == "Matches your Food preference: local Spanish cuisine"
 
 
 def test_chains_rank_below_independent_spots(config):
@@ -139,7 +146,7 @@ def test_headline_sights_are_boosted_and_always_in_play(config):
     plain = candidate(config, "Some Park", types=("park",), primary_type="park", notability=0, wikidata=None)
     by_id = {sc.place.id: sc for sc in score_candidates([park, plain], ["museums"], config)}
     assert by_id["Park Güell"].status == "suggested"  # no style match, but a top sight
-    assert by_id["Park Güell"].reasons[0] == "One of the area's top sights"
+    assert by_id["Park Güell"].reasons[0] == "One of the area's top sights, outside the styles you picked"
     assert by_id["Park Güell"].score > by_id["Some Park"].score
 
 

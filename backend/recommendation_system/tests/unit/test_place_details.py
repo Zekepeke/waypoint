@@ -14,9 +14,11 @@ SAGRADA = "Q48435"
 SPARQL_ROWS = {"results": {"bindings": [{
     "item": {"value": f"http://www.wikidata.org/entity/{SAGRADA}"},
     "site": {"value": "https://sagradafamilia.org/"},
-    "article": {"value": "https://en.wikipedia.org/wiki/Sagrada_Fam%C3%ADlia"},
-    "desc": {"value": "basilica under construction since 1882 in Barcelona, Spain"},
 }]}}
+ENTITIES = {"entities": {SAGRADA: {
+    "sitelinks": {"enwiki": {"title": "Sagrada Família"}},
+    "descriptions": {"en": {"value": "basilica under construction since 1882 in Barcelona, Spain"}},
+}}}
 EXTRACT = "Sagrada Família is a Catholic church in the Eixample district of Barcelona."
 
 
@@ -25,6 +27,9 @@ def _handler(calls: list[str]):
         calls.append(request.url.host)
         if request.url.host == "query.wikidata.org":
             return httpx.Response(200, json=SPARQL_ROWS)
+        if request.url.host == "www.wikidata.org":
+            assert request.url.params["ids"] == SAGRADA
+            return httpx.Response(200, json=ENTITIES)
         assert request.url.params["titles"] == "Sagrada Família"
         return httpx.Response(200, json={"query": {"pages": [{"title": "Sagrada Família", "extract": EXTRACT}]}})
     return handle
@@ -55,7 +60,7 @@ def test_fetch_gets_article_lead_website_and_link_then_caches() -> None:
     assert "not-a-qid" not in found
 
     asyncio.run(_client(calls).fetch([SAGRADA]))
-    assert len(calls) == 2  # the second plan reused the first one's lookup
+    assert len(calls) == 3  # the second plan reused the first one's lookup
 
 
 def test_fetch_failure_returns_nothing_and_is_not_cached() -> None:
@@ -64,6 +69,29 @@ def test_fetch_failure_returns_nothing_and_is_not_cached() -> None:
     client = WikiDetailsClient(httpx.AsyncClient(transport=httpx.MockTransport(down)), "test")
     assert asyncio.run(client.fetch([SAGRADA]))[SAGRADA].about is None
     assert details._cache.get(SAGRADA) is None
+
+
+def test_a_slow_query_service_leaves_out_only_websites_and_is_asked_again() -> None:
+    def no_sparql(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "query.wikidata.org":
+            raise httpx.ReadTimeout("overloaded")
+        return _handler([])(request)
+    client = WikiDetailsClient(httpx.AsyncClient(transport=httpx.MockTransport(no_sparql)), "test")
+    info = asyncio.run(client.fetch([SAGRADA]))[SAGRADA]
+    assert info.about == EXTRACT and info.description.startswith("basilica")
+    assert info.website is None
+    assert details._cache.get(SAGRADA) is None  # asked again next time, websites included
+
+
+def test_failed_article_leads_are_not_cached() -> None:
+    def no_extracts(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "en.wikipedia.org":
+            raise httpx.ReadTimeout("slow")
+        return _handler([])(request)
+    client = WikiDetailsClient(httpx.AsyncClient(transport=httpx.MockTransport(no_extracts)), "test")
+    info = asyncio.run(client.fetch([SAGRADA]))[SAGRADA]
+    assert info.about is None and info.website == "https://sagradafamilia.org/"
+    assert details._cache.get(SAGRADA) is None  # its lead is asked for again next time
 
 
 def test_describe_builds_a_paragraph_from_osm_data() -> None:

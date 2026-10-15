@@ -1,14 +1,67 @@
 "use client";
 
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { fetchLocationAutocomplete, type LocationOptionItem } from "@/lib/api";
-import { auth } from "@/lib/firebase";
+import {
+  fetchLocationAutocomplete,
+  isInstantSuggestion,
+  resolveLocation,
+  type LocationOptionItem,
+} from "@/lib/api";
 
 export interface VerifiedPlace {
   name: string;
   placeId: string;
   description: string;
   types?: string[];
+}
+
+/** Wait after the last keystroke before searching: long enough to skip the letters of a word typed quickly. */
+const SEARCH_DELAY_MS = 200;
+
+// What each search found this session, by normalized query (shared by every picker on the page): retyping or
+// backspacing to a query searched before shows its results at once, with no request.
+const searchedPlaces = new Map<string, LocationOptionItem[]>();
+
+function normalizeQuery(text: string): string {
+  return text.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+/** Whether every word typed starts a word of the place's name or description ("barce" -> Barcelona, Spain). */
+function stillMatches(item: LocationOptionItem, key: string): boolean {
+  const words = `${item.name} ${item.description}`.toLowerCase().split(/[\s,]+/);
+  return key.split(" ").every((typed) => words.some((word) => word.startsWith(typed)));
+}
+
+function plain(text: string): string {
+  return text.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
+}
+
+/** The verified place a full search already offered for an instant suggestion (same name, same country), so
+ * picking the suggestion needs no lookup. */
+function verifiedTwin(item: LocationOptionItem): LocationOptionItem | null {
+  const name = plain(item.name);
+  const country = plain(item.description.split(",").pop() ?? "");
+  for (const items of searchedPlaces.values()) {
+    for (const option of items) {
+      if (isInstantSuggestion(option.placeId) || plain(option.name) !== name) continue;
+      const theirs = plain(option.description.split(",").pop() ?? "");
+      if (theirs.startsWith(country) || country.startsWith(theirs)) return option;
+    }
+  }
+  return null;
+}
+
+/** Results to show while the search for `key` runs: the last search of a shorter prefix, narrowed to what still
+ * matches ("barc" -> "barce" keeps Barcelona). Null when nothing earlier applies. */
+function earlierResults(key: string): LocationOptionItem[] | null {
+  for (let length = key.length - 1; length >= 2; length--) {
+    const earlier = searchedPlaces.get(key.slice(0, length));
+    if (earlier) {
+      const narrowed = earlier.filter((item) => stillMatches(item, key));
+      return narrowed.length > 0 ? narrowed : null;
+    }
+  }
+  return null;
 }
 
 export interface LocationPickerProps {
@@ -24,6 +77,11 @@ export interface LocationPickerProps {
   id?: string;
 }
 
+/**
+ * Pick a verified city, region or park. Searches as the traveler types (shortly after they pause), showing what
+ * an earlier search already found for the start of the word while the new one runs; Enter picks the top result
+ * for exactly what was typed (waiting for it if it's still coming).
+ */
 export function LocationPicker({
   label,
   required = false,
@@ -40,9 +98,20 @@ export function LocationPicker({
   const [suggestions, setSuggestions] = useState<LocationOptionItem[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isOpen, setIsOpen] = useState<boolean>(false);
+  // A search for what's typed now has finished (an empty list then means nothing matches).
   const [hasSearched, setHasSearched] = useState<boolean>(false);
+  const [searchFailed, setSearchFailed] = useState<boolean>(false);
   const [activeIndex, setActiveIndex] = useState<number>(-1);
+  // An instant suggestion picked and being verified (not picked until it is), or why it couldn't be.
+  const [resolving, setResolving] = useState<LocationOptionItem | null>(null);
+  const [resolveError, setResolveError] = useState<string | null>(null);
+  const resolvingRef = useRef<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const requestRef = useRef<AbortController | null>(null);
+  const currentKeyRef = useRef<string>("");
+  // Enter was pressed while the search for the current text was still running: pick its top result.
+  const pickWhenReadyRef = useRef<boolean>(false);
 
   // Click outside to close dropdown
   useEffect(() => {
@@ -55,47 +124,174 @@ export function LocationPicker({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  async function handleSearch() {
-    const trimmed = query.trim();
-    if (trimmed.length < 2) {
-      setSuggestions([]);
-      setIsOpen(false);
-      setHasSearched(false);
-      return;
-    }
+  // Drop a pending search when the picker goes away.
+  useEffect(
+    () => () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+      requestRef.current?.abort();
+    },
+    []
+  );
 
-    setIsLoading(true);
-    setIsOpen(true);
+  function cancelSearch() {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = null;
+    requestRef.current?.abort();
+    requestRef.current = null;
+  }
+
+  function showFinal(items: LocationOptionItem[]) {
+    setSuggestions(items);
+    setIsLoading(false);
     setHasSearched(true);
-    setActiveIndex(0);
+    setSearchFailed(false);
+    setIsOpen(true);
+    setActiveIndex(items.length > 0 ? 0 : -1);
+  }
 
-    let token: string | undefined = undefined;
+  async function runSearch(key: string) {
+    timerRef.current = null;
+    requestRef.current?.abort();
+    const controller = new AbortController();
+    requestRef.current = controller;
+    const stale = () => controller.signal.aborted || currentKeyRef.current !== key;
     try {
-      if (auth.currentUser) {
-        token = await auth.currentUser.getIdToken();
+      // Instant suggestions first (~0.2 s), then, if they weren't the full search's, the full list.
+      const quick = await fetchLocationAutocomplete(key, undefined, controller.signal, { fast: true });
+      if (quick.complete) searchedPlaces.set(key, quick.items);
+      if (stale()) return;
+      if (pickWhenReadyRef.current && quick.items.length > 0) {
+        pickWhenReadyRef.current = false;
+        requestRef.current = null;
+        handleSelect(quick.items[0]);
+        return;
       }
-    } catch {
-      // Continue as guest
-    }
-
-    try {
-      const results = await fetchLocationAutocomplete(trimmed, token);
-      setSuggestions(results);
+      if (quick.complete || quick.items.length === 0) {
+        requestRef.current = quick.complete ? null : requestRef.current;
+        if (quick.complete) {
+          pickWhenReadyRef.current = false;
+          showFinal(quick.items);
+          return;
+        }
+      } else {
+        setSuggestions(quick.items);
+        setIsOpen(true);
+        setSearchFailed(false);
+        setActiveIndex((index) => (index >= 0 && index < quick.items.length ? index : 0));
+      }
+      const full = await fetchLocationAutocomplete(key, undefined, controller.signal);
+      searchedPlaces.set(key, full.items.length > 0 ? full.items : quick.items);
+      if (stale()) return;
+      requestRef.current = null;
+      const items = full.items.length > 0 ? full.items : quick.items;
+      if (pickWhenReadyRef.current && items.length > 0) {
+        pickWhenReadyRef.current = false;
+        handleSelect(items[0]);
+        return;
+      }
+      pickWhenReadyRef.current = false;
+      showFinal(items);
     } catch (err) {
+      if (stale()) return;
       console.warn("Location search error:", err);
-      setSuggestions([]);
-    } finally {
+      requestRef.current = null;
+      pickWhenReadyRef.current = false;
+      // Keep whatever is showing; the traveler can press Enter to try again.
       setIsLoading(false);
+      setSearchFailed(true);
     }
   }
 
+  /** React to the text changing: show what's already known for it at once, and search shortly after. */
+  function searchFor(text: string, delayMs: number) {
+    cancelSearch();
+    const key = normalizeQuery(text);
+    currentKeyRef.current = key;
+    pickWhenReadyRef.current = false;
+    if (key.length < 2) {
+      setSuggestions([]);
+      setIsOpen(false);
+      setHasSearched(false);
+      setSearchFailed(false);
+      setIsLoading(false);
+      return;
+    }
+    const known = searchedPlaces.get(key);
+    if (known) {
+      showFinal(known);
+      return;
+    }
+    const earlier = earlierResults(key);
+    setSuggestions(earlier ?? []);
+    setActiveIndex(earlier ? 0 : -1);
+    setIsOpen(Boolean(earlier));
+    setHasSearched(false);
+    setSearchFailed(false);
+    setIsLoading(true);
+    if (delayMs > 0) {
+      timerRef.current = setTimeout(() => void runSearch(key), delayMs);
+    } else {
+      void runSearch(key);
+    }
+  }
+
+  /** Search now (Enter or the Search button), without waiting for the typing pause; with `pickTop`, pick the top
+   * result as soon as it's in. */
+  function handleSearch(pickTop = false) {
+    const key = normalizeQuery(query);
+    if (key.length < 2) return;
+    if (!(requestRef.current && currentKeyRef.current === key)) {
+      searchFor(query, 0); // unless it's already on its way
+    }
+    pickWhenReadyRef.current = pickTop;
+    setIsOpen(true);
+  }
+
   function handleSelect(item: LocationOptionItem) {
-    onChange({
-      name: item.name,
-      placeId: item.placeId,
-      description: item.description,
-      types: item.types,
-    });
+    cancelSearch();
+    currentKeyRef.current = "";
+    pickWhenReadyRef.current = false;
+    setIsLoading(false);
+    setSearchFailed(false);
+    setResolveError(null);
+    const verified = isInstantSuggestion(item.placeId) ? verifiedTwin(item) : item;
+    if (verified) {
+      resolvingRef.current = null;
+      setResolving(null);
+      onChange({
+        name: verified.name,
+        placeId: verified.placeId,
+        description: verified.description,
+        types: verified.types,
+      });
+    } else {
+      // Not picked until it's verified: the input keeps its name, with a spinner, until the backend confirms the
+      // real place (then it's picked) or can't (then it says so and nothing is picked).
+      resolvingRef.current = item.placeId;
+      setResolving(item);
+      setQuery(item.name);
+      onQueryChange?.(item.name);
+      resolveLocation(item.placeId)
+        .then((place) => {
+          if (resolvingRef.current !== item.placeId) return; // changed or cleared meanwhile
+          resolvingRef.current = null;
+          setResolving(null);
+          setQuery("");
+          onQueryChange?.("");
+          onChange({ name: place.name, placeId: place.placeId, description: place.description, types: place.types });
+        })
+        .catch(() => {
+          if (resolvingRef.current !== item.placeId) return;
+          resolvingRef.current = null;
+          setResolving(null);
+          setResolveError(`Couldn't verify “${item.name}”. Please search for it again.`);
+        });
+      setSuggestions([]);
+      setIsOpen(false);
+      setHasSearched(false);
+      setActiveIndex(-1);
+      return;
+    }
     setQuery("");
     onQueryChange?.("");
     setSuggestions([]);
@@ -105,6 +301,13 @@ export function LocationPicker({
   }
 
   function handleClear() {
+    resolvingRef.current = null;
+    setResolving(null);
+    setResolveError(null);
+    cancelSearch();
+    currentKeyRef.current = "";
+    setIsLoading(false);
+    setSearchFailed(false);
     onChange(null);
     setQuery("");
     onQueryChange?.("");
@@ -117,13 +320,14 @@ export function LocationPicker({
   function handleKeyDown(e: KeyboardEvent<HTMLInputElement>) {
     if (e.key === "Enter") {
       e.preventDefault();
-      // If dropdown is open and results exist, select highlighted item or top result
-      if (isOpen && suggestions.length > 0) {
+      const stillSearching = isLoading || timerRef.current != null;
+      // Arrowed to a result: that one, even while the search for the full text is still coming in.
+      if (isOpen && suggestions.length > 0 && (!stillSearching || activeIndex > 0)) {
         const targetIndex = activeIndex >= 0 && activeIndex < suggestions.length ? activeIndex : 0;
         handleSelect(suggestions[targetIndex]);
-      } else {
-        // Query the API when user finishes typing and presses Enter
-        handleSearch();
+      } else if (normalizeQuery(query).length >= 2) {
+        // The top result for exactly what was typed, as soon as it's in.
+        handleSearch(true);
       }
       return;
     }
@@ -149,6 +353,7 @@ export function LocationPicker({
       return;
     }
   }
+
 
   return (
     <div ref={containerRef} className="relative w-full">
@@ -226,23 +431,22 @@ export function LocationPicker({
             <input
               id={id}
               type="text"
-              disabled={disabled}
+              disabled={disabled || resolving != null}
               value={query}
               onChange={(e) => {
                 const val = e.target.value;
                 setQuery(val);
                 onQueryChange?.(val);
-                // User is actively editing text; close old results until they press Enter
-                if (isOpen || hasSearched) {
-                  setIsOpen(false);
-                  setSuggestions([]);
-                  setHasSearched(false);
-                }
+                setResolveError(null);
+                searchFor(val, SEARCH_DELAY_MS);
+              }}
+              onFocus={() => {
+                if (suggestions.length > 0 || hasSearched) setIsOpen(true);
               }}
               onKeyDown={handleKeyDown}
               placeholder={placeholder}
               className={`w-full rounded-lg border bg-white pl-10 pr-24 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none transition-all ${
-                error || (!value && hasSearched && !isLoading && suggestions.length === 0 && query.trim().length >= 2)
+                error || (!value && hasSearched && !isLoading && !searchFailed && suggestions.length === 0 && query.trim().length >= 2)
                   ? "border-red-500 ring-2 ring-red-500/20"
                   : "border-stone-300 focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20"
               }`}
@@ -250,7 +454,7 @@ export function LocationPicker({
             />
 
             <div className="absolute right-2 flex items-center gap-1">
-              {isLoading ? (
+              {isLoading || resolving ? (
                 <span className="p-1 text-stone-400 flex items-center justify-center">
                   <svg className="animate-spin h-4 w-4 text-[#C6923B]" viewBox="0 0 24 24" fill="none">
                     <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
@@ -267,9 +471,7 @@ export function LocationPicker({
                   onClick={() => {
                     setQuery("");
                     onQueryChange?.("");
-                    setIsOpen(false);
-                    setSuggestions([]);
-                    setHasSearched(false);
+                    searchFor("", 0);
                   }}
                   className="text-stone-400 hover:text-stone-600 p-1 text-xs cursor-pointer rounded hover:bg-stone-100"
                   aria-label="Clear input"
@@ -281,7 +483,7 @@ export function LocationPicker({
               <button
                 type="button"
                 onClick={() => handleSearch()}
-                disabled={isLoading || query.trim().length < 2 || disabled}
+                disabled={query.trim().length < 2 || disabled || resolving != null}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-stone-100 hover:bg-[#C6923B] text-stone-700 hover:text-white disabled:opacity-40 disabled:pointer-events-none transition-all cursor-pointer shadow-2xs"
                 title="Press Enter to search"
               >
@@ -292,9 +494,9 @@ export function LocationPicker({
           </div>
 
           {/* Autocomplete Dropdown List */}
-          {isOpen && hasSearched && (
+          {isOpen && (hasSearched || suggestions.length > 0 || isLoading) && (
             <div className="absolute z-50 left-0 right-0 mt-1.5 bg-white border border-stone-200 rounded-xl shadow-xl overflow-hidden divide-y divide-stone-100 max-h-64 overflow-y-auto animate-in fade-in slide-in-from-top-1 duration-150">
-              {isLoading ? (
+              {isLoading && suggestions.length === 0 ? (
                 <div className="p-4 text-center text-xs text-stone-500 flex items-center justify-center gap-2">
                   <svg className="animate-spin h-4 w-4 text-[#C6923B]" viewBox="0 0 24 24" fill="none">
                     <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
@@ -340,6 +542,10 @@ export function LocationPicker({
                     </button>
                   );
                 })
+              ) : searchFailed ? (
+                <div className="p-4 text-center text-xs text-stone-500">
+                  <p>Couldn&rsquo;t search right now. Press Enter to try again.</p>
+                </div>
               ) : (
                 <div className="p-4 text-center text-xs text-stone-500">
                   <p>No verified locations found matching &ldquo;{query}&rdquo;.</p>
@@ -350,19 +556,19 @@ export function LocationPicker({
               )}
 
               <div className="px-3 py-1.5 bg-stone-50/80 text-[10px] text-stone-400 flex items-center justify-between">
-                <span>Press Enter or click to select</span>
+                <span>{isLoading ? "Updating results…" : "Press Enter or click to select"}</span>
               </div>
             </div>
           )}
         </div>
       )}
 
-      {error ? (
+      {error || resolveError ? (
         <p className="text-xs text-red-600 mt-1.5 flex items-center gap-1 font-medium">
           <span>⚠️</span>
-          <span>{error}</span>
+          <span>{error || resolveError}</span>
         </p>
-      ) : !value && hasSearched && !isLoading && suggestions.length === 0 && query.trim().length >= 2 ? (
+      ) : !value && hasSearched && !isLoading && !searchFailed && suggestions.length === 0 && query.trim().length >= 2 ? (
         <p className="text-xs text-red-600 mt-1.5 flex items-center gap-1 font-medium">
           <span>⚠️</span>
           <span>

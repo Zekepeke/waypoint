@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import unicodedata
 from typing import Any, Optional
 
 import httpx
@@ -33,6 +34,12 @@ BASE_URL = "https://api.geoapify.com"
 # Autocomplete is user-facing but outside the generation budget, and Geoapify's answers to it vary
 # (1-7 s for a new query), so it gets more time than the place searches (search.timeout_s).
 AUTOCOMPLETE_TIMEOUT_S = 8.0
+SAME_PLACE_M = 300  # must-visit search: same name this close is the same place
+
+
+def _plain(text: str) -> str:
+    """Lowercase without accents: "Sagrada Família" and "Sagrada Familia" are the same name."""
+    return "".join(c for c in unicodedata.normalize("NFKD", text.lower()) if not unicodedata.combining(c)).strip()
 UNSUPPORTED_CATEGORY = re.compile(r'Category \\?"([\w.\-]+)\\?" is not supported')
 
 
@@ -113,6 +120,21 @@ class GeoapifyClient:
     async def _autocomplete(self, text: str) -> list[LocationOption]:
         data = await self._get_json("/v1/geocode/autocomplete", {"text": text, "limit": 8},
                                     timeout_s=AUTOCOMPLETE_TIMEOUT_S)
+        return self._area_options(data)
+
+    async def reverse_area(self, lat: float, lng: float, area_type: str) -> list[LocationOption]:
+        """The areas of this kind ("city", "state", "county", "country") at a point, as autocomplete options."""
+        data = await self._get_json("/v1/geocode/reverse", {"lat": lat, "lon": lng, "type": area_type, "limit": 3},
+                                    timeout_s=AUTOCOMPLETE_TIMEOUT_S)
+        return self._area_options(data)
+
+    async def search_areas(self, text: str, area_type: str) -> list[LocationOption]:
+        """Areas of this kind named by the text ("Dallas, Texas, United States"), as autocomplete options."""
+        data = await self._get_json("/v1/geocode/search", {"text": text, "type": area_type, "limit": 5},
+                                    timeout_s=AUTOCOMPLETE_TIMEOUT_S)
+        return self._area_options(data)
+
+    def _area_options(self, data: dict[str, Any]) -> list[LocationOption]:
         options: list[LocationOption] = []
         for feature in data.get("features") or []:
             props = feature.get("properties") or {}
@@ -169,15 +191,48 @@ class GeoapifyClient:
         self, query: str, bounds: Optional[tuple[LatLng, LatLng]], near: Optional[LatLng] = None,
     ) -> list[Place]:
         """Any kind of place named like `query` (geocoding), inside `bounds` when given, else ranked toward
-        `near`. The must-visit search's fallback when Photon is unavailable: 1 credit a call."""
+        `near`. The must-visit search's fallback when Photon is unavailable: 2 credits a call.
+
+        Geoapify's plain search prefers areas: "Sagrada Familia" finds two neighborhoods of that name in Manresa
+        and not the basilica. So sights and businesses (type=amenity) are asked for too, at the same time, and
+        listed first; a place found twice, or named the same within SAME_PLACE_M of one listed already (a metro
+        stop named after the sight), is listed once."""
         params: dict[str, Any] = {"text": query, "limit": 10}
         if bounds is not None:
             params["filter"] = rect_filter(bounds)
         elif near is not None:
             params["bias"] = f"proximity:{near.lng},{near.lat}"
-        data = await self._get_json("/v1/geocode/search", params)
+        sights, anything = await asyncio.gather(self._get_json("/v1/geocode/search", {**params, "type": "amenity"}),
+                                                self._get_json("/v1/geocode/search", params),
+                                                return_exceptions=True)
+        if isinstance(sights, BaseException) and isinstance(anything, BaseException):
+            raise anything
         places: list[Place] = []
-        for feature in data.get("features") or []:
+        for data in (sights, anything):
+            if isinstance(data, BaseException):
+                continue
+            for place in self._search_results(data, query):
+                if any(p.id == place.id or (_plain(p.name) == _plain(place.name)
+                                            and haversine_km(p.location, place.location) * 1000 < SAME_PLACE_M)
+                       for p in places):
+                    continue
+                places.append(place)
+        return places
+
+    def _search_results(self, data: dict[str, Any], query: str) -> list[Place]:
+        """Places in the answer, best first: the more of the words typed in the name, then the more important
+        (Geoapify's rank.importance: "Casa Batllo" puts a furniture shop called CASA before Batlló House)."""
+        wanted = _plain(query).split()
+
+        def best_first(feature: dict[str, Any]) -> tuple[float, float]:
+            props = feature.get("properties") or {}
+            words = _plain(str(props.get("name") or "")).split()
+            matched = sum(1 for w in wanted if any(word.startswith(w) or w.startswith(word) for word in words))
+            importance = float(((props.get("rank") or {}).get("importance")) or 0.0)
+            return (-(matched / len(wanted) if wanted else 0.0), -importance)
+
+        places: list[Place] = []
+        for feature in sorted(data.get("features") or [], key=best_first):
             props = feature.get("properties") or {}
             raw = (props.get("datasource") or {}).get("raw") or {}
             name = text(props.get("name"), raw.get("name"))

@@ -4,15 +4,21 @@
  * Allows `/trip-planning` and `/calendar` to share the exact same loaded trip,
  * planned locations, day summaries (with weather), suggested stops, and route data
  * without reloading or making redundant API calls when navigating between pages.
+ *
+ * Three layers: memory and sessionStorage (read synchronously, so a page renders from them on its first paint),
+ * and IndexedDB, which outlives the tab, so a trip opened before shows at once in a new tab or session too
+ * (`readSharedTripWorkspaceAsync`). Pages refresh a workspace from the backend after showing it.
  */
 
-import type {
-  BudgetSummary,
-  PlanDay,
-  TripRouteResult,
-  TripResponse,
+import {
+  getTripWorkspace,
+  type BudgetSummary,
+  type PlanDay,
+  type TripPlanResponse,
+  type TripRouteResult,
+  type TripResponse,
 } from "@/lib/api";
-import type { PlanDaySummary } from "@/lib/tripAdapter";
+import { adaptPlanToTripLocations, type PlanDaySummary } from "@/lib/tripAdapter";
 import type { SwapSuggestion, TripLocation } from "@/app/trip-planning/page";
 
 export interface SharedTripWorkspaceData {
@@ -33,6 +39,10 @@ export interface SharedTripWorkspaceData {
 
 const STORAGE_PREFIX = "waypoint_shared_workspace_v1:";
 const DEFAULT_KEY = "__default__";
+const IDB_NAME = "waypoint";
+const IDB_STORE = "tripWorkspaces";
+/** Trips kept in IndexedDB; the least recently saved go first. */
+const IDB_MAX_TRIPS = 20;
 
 const memoryCache = new Map<string, SharedTripWorkspaceData>();
 
@@ -115,7 +125,159 @@ export function saveSharedTripWorkspace(
     } catch {
       // Ignore storage quota errors
     }
+    if (key !== DEFAULT_KEY) void idbPut(key, next);
   }
 
   return next;
+}
+
+/**
+ * The workspace for `tripId` from any layer, IndexedDB included: what a page shows while it fetches the trip
+ * when the synchronous layers (`readSharedTripWorkspace`) have nothing. Null when no layer has it.
+ */
+export async function readSharedTripWorkspaceAsync(
+  tripId?: string | null
+): Promise<SharedTripWorkspaceData | null> {
+  const fast = readSharedTripWorkspace(tripId);
+  if (fast) return fast;
+  const key = normalizeKey(tripId);
+  if (key === DEFAULT_KEY) return null;
+  const stored = await idbGet(key);
+  if (!stored || !Array.isArray(stored.locations) || !Array.isArray(stored.days)) return null;
+  if (stored.locations.length === 0 && stored.days.length === 0) return null;
+  memoryCache.set(key, stored);
+  return stored;
+}
+
+/** The workspace fields for a trip as the backend sent it (GET /trips/{id}/workspace, or a generate's plan). */
+export function workspaceFromPlan(
+  trip: TripResponse | null,
+  plan: TripPlanResponse,
+  routeData?: TripRouteResult | null
+): Partial<Omit<SharedTripWorkspaceData, "tripId" | "updatedAt">> {
+  const adapted = adaptPlanToTripLocations(plan, trip);
+  return {
+    ...(trip ? { trip, tripTitle: trip.name, tripType: trip.tripType } : {}),
+    ...(trip?.startDate ? { startDate: trip.startDate } : {}),
+    ...(trip?.endDate ? { endDate: trip.endDate } : {}),
+    locations: adapted.locations,
+    days: adapted.days,
+    additionalStops: adapted.additionalStops,
+    rawPlanDays: plan.days ?? [],
+    planBudget: plan.budget ?? null,
+    ...(routeData !== undefined ? { routeData } : {}),
+  };
+}
+
+/** A trip was renamed: cached copies show the new name (in this tab now, elsewhere when next saved). */
+export function renameSharedTripWorkspace(tripId: string, name: string): void {
+  const cached = readSharedTripWorkspace(tripId);
+  if (!cached) return;
+  saveSharedTripWorkspace(tripId, { tripTitle: name, trip: cached.trip ? { ...cached.trip, name } : null });
+}
+
+/** Drop a trip from every layer (it was deleted, or the traveler lost access to it). */
+export function forgetSharedTripWorkspace(tripId: string): void {
+  const key = normalizeKey(tripId);
+  memoryCache.delete(key);
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(`${STORAGE_PREFIX}${key}`);
+  } catch {
+    // Ignore storage errors
+  }
+  void idb().then((db) => {
+    try {
+      db?.transaction(IDB_STORE, "readwrite").objectStore(IDB_STORE).delete(key);
+    } catch {
+      // Ignore storage errors
+    }
+  });
+}
+
+const prefetching = new Map<string, Promise<void>>();
+
+/**
+ * Load a trip into the cache ahead of opening it (e.g. when the pointer rests on its card), so the planner shows it
+ * on its first paint. Does nothing for a trip already cached in this tab or one with no plan yet; never throws.
+ */
+export function prefetchTripWorkspace(tripId: string): Promise<void> {
+  if (readSharedTripWorkspace(tripId)) return Promise.resolve();
+  const inFlight = prefetching.get(tripId);
+  if (inFlight) return inFlight;
+  const run = getTripWorkspace(tripId)
+    .then(({ trip, plan, route }) => {
+      if (plan.days && plan.days.length > 0 && !readSharedTripWorkspace(tripId)) {
+        saveSharedTripWorkspace(tripId, workspaceFromPlan(trip, plan, route ?? null));
+      }
+    })
+    .catch(() => {
+      // The planner loads it itself
+    })
+    .finally(() => prefetching.delete(tripId));
+  prefetching.set(tripId, run);
+  return run;
+}
+
+function openIdb(): Promise<IDBDatabase | null> {
+  return new Promise((resolve) => {
+    try {
+      if (typeof indexedDB === "undefined") return resolve(null);
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(IDB_STORE)) req.result.createObjectStore(IDB_STORE);
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+let idbPromise: Promise<IDBDatabase | null> | null = null;
+
+function idb(): Promise<IDBDatabase | null> {
+  idbPromise ??= openIdb();
+  return idbPromise;
+}
+
+async function idbGet(key: string): Promise<SharedTripWorkspaceData | null> {
+  const db = await idb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const req = db.transaction(IDB_STORE, "readonly").objectStore(IDB_STORE).get(key);
+      req.onsuccess = () => resolve((req.result as SharedTripWorkspaceData | undefined) ?? null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function idbPut(key: string, value: SharedTripWorkspaceData): Promise<void> {
+  const db = await idb();
+  if (!db) return;
+  try {
+    const store = db.transaction(IDB_STORE, "readwrite").objectStore(IDB_STORE);
+    store.put(value, key);
+    // Keep only the most recently saved trips (keys and values come back in the same order).
+    const all = store.getAll();
+    const keys = store.getAllKeys();
+    let pending = 2;
+    const prune = () => {
+      if (--pending > 0) return;
+      (all.result as SharedTripWorkspaceData[])
+        .map((v, i) => ({ key: keys.result[i], at: v?.updatedAt ?? 0 }))
+        .sort((a, b) => b.at - a.at)
+        .slice(IDB_MAX_TRIPS)
+        .forEach((e) => store.delete(e.key));
+    };
+    all.onsuccess = prune;
+    keys.onsuccess = prune;
+  } catch {
+    // Storage unavailable or full: the memory and session layers still work
+  }
 }

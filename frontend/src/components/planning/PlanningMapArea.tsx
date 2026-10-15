@@ -1,9 +1,17 @@
 "use client";
 
-import React, { type ReactNode } from "react";
-import TripMap from "@/components/TripMap";
+import React, { useEffect, type ReactNode } from "react";
+import dynamic from "next/dynamic";
 import type { TripLocation, TripMapRenderProps } from "./types";
 import type { TripRouteResult } from "@/lib/api";
+
+// The map (and mapbox-gl, the page's largest library) loads in its own bundle: the itinerary shows without waiting
+// for it, and its download starts as soon as this area mounts, alongside the trip's data.
+const loadTripMap = () => import("@/components/TripMap");
+const TripMap = dynamic(loadTripMap, {
+  ssr: false,
+  loading: () => <div className="w-full h-full bg-surface" aria-hidden="true" />,
+});
 
 export interface PlanningMapAreaProps {
   locations: TripLocation[];
@@ -36,6 +44,10 @@ export default function PlanningMapArea({
   renderMap,
   children,
 }: PlanningMapAreaProps) {
+  useEffect(() => {
+    void loadTripMap();
+  }, []);
+
   return (
     <section
       className="order-1 lg:order-2 flex-1 min-h-0 relative bg-surface overflow-hidden"

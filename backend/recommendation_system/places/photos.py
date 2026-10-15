@@ -159,12 +159,17 @@ class PlacePhotoFinder:
         self._mapillary_token = mapillary_token
 
     async def find(self, name: str, location: LatLng) -> Optional[PlacePhoto]:
+        return (await self.find_settled(name, location))[0]
+
+    async def find_settled(self, name: str, location: LatLng) -> tuple[Optional[PlacePhoto], bool]:
+        """The photo (None: none) and whether that's settled: False when a source failed (a 429, a timeout) and
+        found nothing else, so asking again later may find one."""
         key = (" ".join(_words(name)), round(location.lat, 4), round(location.lng, 4))
         if (found := _commons_found.get(key)) is not None:
-            return found
+            return found, True
         cached = _cache.get(key)
         if cached is not None:
-            return cached[0]
+            return cached[0], True
         commons, street = await asyncio.gather(self._commons(name, location), self._mapillary(location),
                                                return_exceptions=True)
         photo = next((p for p in (commons, street) if isinstance(p, PlacePhoto)), None)
@@ -173,9 +178,11 @@ class PlacePhotoFinder:
                 logger.warning("Place photo lookup failed for %r: %r", name, failure)
         if isinstance(commons, PlacePhoto):
             _commons_found.put(key, commons)
-        elif not any(isinstance(r, Exception) for r in (commons, street)):  # don't remember a transient failure
+            return commons, True
+        failed = any(isinstance(r, Exception) for r in (commons, street))
+        if not failed:  # don't remember a transient failure
             _cache.put(key, (photo,))
-        return photo
+        return photo, photo is not None or not failed
 
     async def _commons(self, name: str, location: LatLng) -> Optional[PlacePhoto]:
         if not name_words(name):

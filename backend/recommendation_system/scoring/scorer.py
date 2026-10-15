@@ -31,7 +31,7 @@ def score_candidates(
 
     for candidate in candidates:
         if candidate.category in meal_categories:
-            scored.append(_score_meal(candidate, local.get(candidate.segment, set()), chains, config))
+            scored.append(_score_meal(candidate, local.get(candidate.segment, set()), chains, config, styles))
             continue
         style, style_label = components.style_match(candidate, styles, config)
         breakdown = {
@@ -51,7 +51,7 @@ def score_candidates(
             candidate=candidate,
             score=round(score, 3),
             breakdown={k: round(v, 3) for k, v in breakdown.items()},
-            reasons=build_reasons(candidate, breakdown, style_label, config),
+            reasons=build_reasons(candidate, breakdown, style_label, config, styles),
             status="suggested" if eligible else "below_threshold",
         ))
 
@@ -66,7 +66,8 @@ def _shown(breakdown: dict[str, float], weights: dict[str, float]) -> dict[str, 
     return {k: v for k, v in breakdown.items() if weights[k] > 0}
 
 
-def _score_meal(candidate: Candidate, local: set[str], chains: set[str], config: RecommenderConfig) -> ScoredCandidate:
+def _score_meal(candidate: Candidate, local: set[str], chains: set[str], config: RecommenderConfig,
+                styles: list[str]) -> ScoredCandidate:
     """Meals are always planned, whatever the styles, so only the meal threshold decides eligibility."""
     m = config.meal_scoring
     breakdown = {
@@ -84,6 +85,6 @@ def _score_meal(candidate: Candidate, local: set[str], chains: set[str], config:
         candidate=candidate,
         score=round(score, 3),
         breakdown={k: round(v, 3) for k, v in breakdown.items()},
-        reasons=build_meal_reasons(candidate, local, config),
+        reasons=build_meal_reasons(candidate, local, config, styles),
         status="suggested" if candidate.must_visit or score >= m.threshold else "below_threshold",
     )

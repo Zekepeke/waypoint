@@ -11,6 +11,7 @@ same element up at generation time, so a picked stop resolves to the same place 
 from __future__ import annotations
 
 import logging
+import time
 import re
 from typing import Any, Optional
 
@@ -44,6 +45,38 @@ def _address(props: dict[str, Any]) -> Optional[str]:
     return joined or None
 
 
+# Photon's public server is free but sometimes down or overloaded, and every request then waits out its timeout:
+# after a failure it's skipped (callers fall back to Geoapify at once) until PHOTON_RETRY_AFTER_S has passed,
+# when the next request tries it again.
+PHOTON_RETRY_AFTER_S = 60.0
+# After a failure, Photon stays "unreliable" this long: callers that try it again don't wait on it first.
+PHOTON_UNRELIABLE_FOR_S = 600.0
+_down_until = 0.0
+_failed_at: float | None = None
+
+
+def photon_available() -> bool:
+    return time.monotonic() >= _down_until
+
+
+def photon_unreliable() -> bool:
+    """Photon failed in the last PHOTON_UNRELIABLE_FOR_S: worth trying, not worth waiting for."""
+    return _failed_at is not None and time.monotonic() - _failed_at < PHOTON_UNRELIABLE_FOR_S
+
+
+def _mark_down() -> None:
+    global _down_until, _failed_at
+    _failed_at = time.monotonic()
+    _down_until = _failed_at + PHOTON_RETRY_AFTER_S
+
+
+def reset_availability() -> None:
+    """Forget a remembered outage (tests)."""
+    global _down_until, _failed_at
+    _down_until = 0.0
+    _failed_at = None
+
+
 class PhotonClient:
     def __init__(self, http: httpx.AsyncClient, config: RecommenderConfig, user_agent: str) -> None:
         self._http = http
@@ -58,15 +91,20 @@ class PhotonClient:
         return tag in allowed or str(props.get("osm_key")) in allowed
 
     async def _features(self, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if not photon_available():
+            raise PlacesUnavailable()  # failed moments ago: don't wait out another timeout
         self.request_count += 1
         try:
             res = await self._http.get(PHOTON_URL, params={"limit": 15, "lang": "en", **params},
                                        headers=self._headers, timeout=self._config.search.autocomplete_timeout_s)
         except httpx.HTTPError as exc:
             logger.warning("Photon request failed: %r", exc)
+            _mark_down()
             raise PlacesUnavailable() from exc
         if res.status_code != 200:
             logger.warning("Photon returned %s: %s", res.status_code, res.text[:200])
+            if res.status_code >= 500 or res.status_code == 429:
+                _mark_down()
             raise PlacesUnavailable()
         return list(res.json().get("features") or [])
 

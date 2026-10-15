@@ -31,6 +31,9 @@ class GenerateResponse(CamelModel):
     suggestions: list[Recommendation]
     warnings: list[str] = Field(default_factory=list)
     budget: Optional[BudgetSummary] = None
+    # Only when asked for (?includePlan=true): the plan exactly as GET /plan returns it, so the client needn't
+    # read it back. Status "enriching" when some weather, photos or details were still coming: GET /plan has them.
+    plan: Optional["TripPlanResponse"] = None
 
 
 class RecommendationList(CamelModel):
@@ -53,4 +56,5 @@ class TripPlanResponse(CamelModel):
 
 
 TripPlanResponse.model_rebuild()
+GenerateResponse.model_rebuild()
 

@@ -89,3 +89,18 @@ def _fresh_rate_limits() -> None:
     rate_limit.places_window.reset()
     rate_limit.photos_window.reset()
     rate_limit.generation_window.reset()
+
+
+@pytest.fixture(autouse=True)
+def _saves_before_responding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """TestClient runs each request on an event loop that ends with it, so a save left running after the response
+    would never finish: tests save before answering."""
+    from recommendation_system.api import service
+    monkeypatch.setattr(service, "DEFER_SAVES", False)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_route_caches() -> None:
+    """Routes and areas are remembered across requests; each test mocks its own."""
+    from recommendation_system.places.opendata import clear_route_caches
+    clear_route_caches()

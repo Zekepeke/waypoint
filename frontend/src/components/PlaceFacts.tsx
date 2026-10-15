@@ -1,8 +1,12 @@
 import React from "react";
 
 export type PlaceFactsProps = {
-  /** Why the planner picked it. */
+  /** Why the planner picked it; the first says how it lines up with the traveler's preferences. */
   reasons?: string[] | null;
+  /** The planner's score for it, 0-5. */
+  score?: number | null;
+  /** A meal spot (meals are planned on every trip, whatever the styles picked). */
+  isMeal?: boolean;
   /** A paragraph on what the place is. */
   about?: string | null;
   address?: string | null;
@@ -46,9 +50,26 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 
 const linkClass = "font-semibold text-amber hover:underline break-all";
 
+// How a place lines up with the traveler's preferences, as the backend words it (always its first reason).
+const PREFERENCE_LINE =
+  /^(On your must-visit list|Matches your .+ preference|One of the area's top sights|Planned as a meal stop|Fits the trip you described)/;
+
+/** The preference line, also for trips planned before the backend always wrote one first. */
+function preferenceLine(reasons: string[], isMeal: boolean): string | null {
+  const line = reasons.find((reason) => PREFERENCE_LINE.test(reason));
+  if (line) return line;
+  if (isMeal) {
+    const cuisine = reasons.find((reason) => reason.startsWith("Local cuisine: "));
+    return cuisine ? `Planned as a meal stop: local ${cuisine.slice("Local cuisine: ".length)} cuisine` : "Planned as a meal stop";
+  }
+  return reasons.length > 0 ? "Fits the trip you described" : null;
+}
+
 /** Everything Waypoint knows about a place, so the traveler doesn't have to look it up elsewhere. */
 export default function PlaceFacts({
   reasons,
+  score,
+  isMeal = false,
   about,
   address,
   openingHours,
@@ -57,16 +78,27 @@ export default function PlaceFacts({
   wikipediaUrl,
 }: PlaceFactsProps) {
   const hasFacts = Boolean(address || openingHours || phone || website || wikipediaUrl);
+  // The score the planner gave it, which of the traveler's preferences it lines up with and, when there is one,
+  // the next strongest reason it was picked ("One of the area's top sights", "A well-known local spot").
+  const preference = preferenceLine(reasons ?? [], isMeal);
+  const alsoBecause =
+    (reasons ?? []).find((reason) => reason !== preference && !PREFERENCE_LINE.test(reason) &&
+      !reason.startsWith("Local cuisine: ")) ?? null;
+  const why = [
+    score != null && Number.isFinite(score) ? `Scored ${score.toFixed(1)} out of 5 for your trip` : null,
+    preference,
+    alsoBecause,
+  ].filter((line): line is string => Boolean(line));
   return (
     <div className="space-y-4">
-      {reasons && reasons.length > 0 && (
+      {why.length > 0 && (
         <div>
           <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">Why it&apos;s in your plan</h3>
           <ul className="mt-1.5 space-y-1">
-            {reasons.map((reason) => (
-              <li key={reason} className="flex items-start gap-2 text-xs leading-relaxed">
+            {why.map((line) => (
+              <li key={line} className="flex items-start gap-2 text-xs leading-relaxed">
                 <span className="mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full bg-amber" aria-hidden="true" />
-                <span>{reason}</span>
+                <span>{line}</span>
               </li>
             ))}
           </ul>

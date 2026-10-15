@@ -210,6 +210,22 @@ class WeatherUnavailable(Exception):
 BATCH_POINTS = 50  # places per Open-Meteo request (it caps a request's URL, not the count)
 
 
+def _corridor(day: Day, stop_locs: dict[int, tuple[float, float]], primary: Optional[tuple[float, float]]
+              ) -> tuple[list[tuple[float, float, str]], Optional[tuple[float, float]]]:
+    """A driving day's corridor: the stop it arrives at and its visits (name each), and their midpoint (else the
+    day's primary point)."""
+    points: list[tuple[float, float, str]] = []
+    if day.stop_index is not None and day.stop_index in stop_locs:
+        dest = stop_locs[day.stop_index]
+        points.append((dest[0], dest[1], day.stop_name or "Arrival Stop"))
+    for act in day.activities:
+        if act.location:
+            points.append((act.location.lat, act.location.lng, act.name))
+    if points:
+        return points, (sum(p[0] for p in points) / len(points), sum(p[1] for p in points) / len(points))
+    return points, primary
+
+
 class WeatherService:
     """Daily and hourly forecasts from Open-Meteo (/v1/forecast), in Fahrenheit and local time,
     with automatic fallback to historical monthly averages for trips past the 2-week (14-day) mark."""
@@ -348,6 +364,11 @@ class WeatherService:
                 if act.location:
                     point = (act.location.lat, act.location.lng)
                     hourly_points.setdefault((round(point[0], 2), round(point[1], 2)), point)
+            if is_road_trip and day.kind == "transit":
+                # The driving corridor's points too, so they come in the same batched calls instead of one by one.
+                corridor, mid = _corridor(day, stop_locs, primary)
+                for point in [*(c[:2] for c in corridor[:3]), *([mid] if mid else [])]:
+                    daily_points.setdefault((round(point[0], 2), round(point[1], 2)), point)
 
         async def prefetch(points: dict[tuple[float, float], tuple[float, float]], params: dict[str, Any],
                            store: Any) -> None:
@@ -490,23 +511,9 @@ class WeatherService:
 
             # 3. For road trips: transit weather along paths on driving days
             if is_road_trip and day.kind == "transit":
-                corridor_points = []
-
-                if day.stop_index is not None and day.stop_index in stop_locs:
-                    dest_pt = stop_locs[day.stop_index]
-                    corridor_points.append((dest_pt[0], dest_pt[1], day.stop_name or "Arrival Stop"))
-
-                for act in day.activities:
-                    if act.location:
-                        corridor_points.append((act.location.lat, act.location.lng, act.name))
-
-                mid_lat = None
-                mid_lng = None
-                if corridor_points:
-                    mid_lat = sum(p[0] for p in corridor_points) / len(corridor_points)
-                    mid_lng = sum(p[1] for p in corridor_points) / len(corridor_points)
-                elif primary_lat is not None and primary_lng is not None:
-                    mid_lat, mid_lng = primary_lat, primary_lng
+                primary_pt = (primary_lat, primary_lng) if primary_lat is not None and primary_lng is not None else None
+                corridor_points, mid = _corridor(day, stop_locs, primary_pt)
+                mid_lat, mid_lng = mid if mid else (None, None)
 
                 if mid_lat is not None and mid_lng is not None:
                     mid_daily = await get_daily(mid_lat, mid_lng)

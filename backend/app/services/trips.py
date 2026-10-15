@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import asyncio
+import json
+import logging
 from typing import TYPE_CHECKING, Optional
 
 from google.cloud.firestore import Client as FirestoreClient
@@ -18,6 +21,8 @@ from app.schemas.users import UserOut
 
 if TYPE_CHECKING:
     from app.services.places import PlacesService
+
+logger = logging.getLogger(__name__)
 
 
 
@@ -223,11 +228,9 @@ async def _resolve_trip_stops(
     stops: list,
     places_service: Optional[PlacesService],
 ) -> tuple[list[tuple[float, float]], list[TripRouteStop]]:
-    stop_coords: list[tuple[float, float]] = []
-    stop_items: list[TripRouteStop] = []
     has_injected_client = places_service is not None and getattr(places_service, "_client", None) is not None
 
-    for s in stops:
+    async def locate(s) -> Optional[tuple[float, float]]:
         lat: Optional[float] = None
         lng: Optional[float] = None
         if s.place_id and not _is_placeholder_stop_id(s.place_id):
@@ -247,15 +250,21 @@ async def _resolve_trip_stops(
             found = await places_service.search_places(getattr(s, "description", None) or s.name)
             if found and found[0].latitude is not None and found[0].longitude is not None:
                 lat, lng = found[0].latitude, found[0].longitude
+        return (lat, lng) if lat is not None and lng is not None else None
 
-        if lat is not None and lng is not None:
-            stop_coords.append((lat, lng))
+    # Each stop is looked up on its own, so all at once.
+    located = await asyncio.gather(*(locate(s) for s in stops))
+    stop_coords: list[tuple[float, float]] = []
+    stop_items: list[TripRouteStop] = []
+    for s, coord in zip(stops, located):
+        if coord is not None:
+            stop_coords.append(coord)
             stop_items.append(
                 TripRouteStop(
                     name=s.name,
                     place_id=s.place_id,
-                    latitude=lat,
-                    longitude=lng,
+                    latitude=coord[0],
+                    longitude=coord[1],
                 )
             )
     return stop_coords, stop_items
@@ -405,9 +414,14 @@ async def validate_road_trip_route(
                 return False
         return True
 
-    start_coords, _ = await _resolve_trip_stops([start_item], places_service) if start_item else ([], [])
-    end_coords, _ = await _resolve_trip_stops([end_item], places_service) if end_item else ([], [])
-    waypoint_coords, _ = await _resolve_trip_stops(waypoint_items, places_service) if waypoint_items else ([], [])
+    async def resolve(items: list[PlaceItem]) -> list[tuple[float, float]]:
+        return (await _resolve_trip_stops(items, places_service))[0] if items else []
+
+    start_coords, end_coords, waypoint_coords = await asyncio.gather(
+        resolve([start_item] if start_item else []),
+        resolve([end_item] if end_item else []),
+        resolve(waypoint_items),
+    )
 
     has_injected_client = places_service is not None and getattr(places_service, "_client", None) is not None
     if has_injected_client:
@@ -421,38 +435,37 @@ async def validate_road_trip_route(
     start_c = start_coords[0] if start_coords else None
     end_c = end_coords[0] if end_coords else None
 
+    async def all_drivable(pairs: list[tuple[tuple[float, float], tuple[float, float]]]) -> bool:
+        # The pairs are independent route checks: asked side by side.
+        return all(await asyncio.gather(*(_is_drivable_pair(a, b) for a, b in pairs)))
+
     # Case A: Both start and destination are available
     if start_c and end_c:
-        if not await _is_drivable_pair(start_c, end_c):
-            raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
-
         # If start and destination is available, additional stops only need to be checked against
         # one of either start or end destination
-        for wp_c in waypoint_coords:
-            drivable_to_start = await _is_drivable_pair(start_c, wp_c)
-            if drivable_to_start:
-                continue
-            drivable_to_end = await _is_drivable_pair(wp_c, end_c)
-            if not drivable_to_end:
-                raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
+        checks = await asyncio.gather(_is_drivable_pair(start_c, end_c),
+                                      *(_is_drivable_pair(start_c, wp_c) for wp_c in waypoint_coords))
+        if not checks[0]:
+            raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
+        not_to_start = [wp_c for wp_c, ok in zip(waypoint_coords, checks[1:]) if not ok]
+        if not await all_drivable([(wp_c, end_c) for wp_c in not_to_start]):
+            raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
 
     # Case B: Only start is available
     elif start_c and waypoint_coords:
-        for wp_c in waypoint_coords:
-            if not await _is_drivable_pair(start_c, wp_c):
-                raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
+        if not await all_drivable([(start_c, wp_c) for wp_c in waypoint_coords]):
+            raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
 
     # Case C: Only end destination is available
     elif end_c and waypoint_coords:
-        for wp_c in waypoint_coords:
-            if not await _is_drivable_pair(wp_c, end_c):
-                raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
+        if not await all_drivable([(wp_c, end_c) for wp_c in waypoint_coords]):
+            raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
 
     # Case D: Only waypoints are available
     elif len(waypoint_coords) >= 2:
-        for i in range(len(waypoint_coords) - 1):
-            if not await _is_drivable_pair(waypoint_coords[i], waypoint_coords[i + 1]):
-                raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
+        if not await all_drivable([(waypoint_coords[i], waypoint_coords[i + 1])
+                                   for i in range(len(waypoint_coords) - 1)]):
+            raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
 
     return RoadTripRouteValidationResponse(valid=True)
 
@@ -488,7 +501,7 @@ async def create_trip(
         await verify_destination_trip(payload, places_service)
     elif payload.trip_type == "road_trip":
         await verify_road_trip_route(payload, places_service)
-    return trips_repo.create_trip(db, caller=caller, payload=payload)
+    return await asyncio.to_thread(trips_repo.create_trip, db, caller=caller, payload=payload)
 
 
 def get_trip(
@@ -506,6 +519,25 @@ def get_trip(
         raise TripAccessDenied()
 
     return trip
+
+
+def rename_trip(
+    db: FirestoreClient,
+    caller: UserOut,
+    trip_id: str,
+    name: str,
+) -> TripOut:
+    """Rename a trip. Owners and editors only: 404 if it's gone, 403 for anyone else."""
+    trip = trips_repo.get_trip(db, trip_id)
+    if trip is None:
+        raise TripNotFound()
+    member = trip.trip_members.get(caller.uid)
+    if member is None or member.role not in ("owner", "editor"):
+        raise TripAccessDenied()
+    updated = trips_repo.set_name(db, trip_id, name)
+    if updated is None:
+        raise TripNotFound()
+    return updated
 
 
 def list_user_trips(
@@ -538,22 +570,64 @@ def delete_trip(
     trips_repo.delete_trip(db, trip_id)
 
 
+async def _value(value: TripOut) -> TripOut:
+    return value
+
+
+def _stops_key(coords: list[tuple[float, float]], items: list[TripRouteStop]) -> str:
+    """What a stored route was routed through: the stops' rounded coordinates and names."""
+    return json.dumps([[round(lat, 5), round(lng, 5), item.name, item.place_id]
+                       for (lat, lng), item in zip(coords, items)])
+
+
+def _saved_route_or_none(db: FirestoreClient, trip_id: str) -> Optional[dict]:
+    try:
+        return trips_repo.load_saved_route(db, trip_id)
+    except Exception as exc:  # a stored route only saves time: never fail the request over it
+        logger.warning("Couldn't read trip %s's stored route: %r", trip_id, exc)
+        return None
+
+
+def _keep_route(db: FirestoreClient, trip_id: str, stops_key: str, route: TripRouteResult) -> None:
+    """Store the route for next time, after the response (it only saves time later)."""
+    data = route.model_dump(by_alias=True, mode="json", exclude={"trip_id"})
+    size = len(json.dumps(data))
+
+    def store() -> None:
+        try:
+            trips_repo.save_route(db, trip_id, stops_key, data, size)
+        except Exception as exc:
+            logger.warning("Couldn't store trip %s's route: %r", trip_id, exc)
+
+    asyncio.get_running_loop().run_in_executor(None, store)
+
+
 async def get_trip_route(
     db: FirestoreClient,
     caller: UserOut,
     trip_id: str,
     places_service: PlacesService,
+    trip: Optional[TripOut] = None,
 ) -> TripRouteResult:
-    """Fetch driving route between stops for a trip (Mapbox Directions, Geoapify fallback)."""
-    trip = get_trip(db, caller, trip_id)
+    """Fetch driving route between stops for a trip (Mapbox Directions, Geoapify fallback). The route is kept with
+    the trip, so opening it again reads it back instead of routing it again (unless its stops changed). `trip`:
+    the trip already read (and its access checked) by the caller."""
+    from recommendation_system.api import service as recommender_service
+    from recommendation_system.storage import repository as recommender_repo
+
+    await recommender_service.wait_for_pending_save(trip_id)
+    # Independent reads, side by side.
+    loaded_trip, latest, saved = await asyncio.gather(
+        asyncio.to_thread(get_trip, db, caller, trip_id) if trip is None else _value(trip),
+        asyncio.to_thread(recommender_repo.load_latest, db, trip_id),
+        asyncio.to_thread(_saved_route_or_none, db, trip_id),
+    )
+    trip = loaded_trip
 
     # 1. Attempt to gather stops and coordinates from the latest generated itinerary
     stop_coords: list[tuple[float, float]] = []
     stop_items: list[TripRouteStop] = []
 
-    from recommendation_system.storage import repository as recommender_repo
-
-    latest = recommender_repo.load_latest(db, trip_id)
     if latest and latest.get("stops"):
         for s in latest.get("stops", []):
             loc = s.get("location") or {}
@@ -580,14 +654,22 @@ async def get_trip_route(
     # Check if stops cross oceans or isolated island regions without drivable bridges
     _check_coordinates_drivable(stop_coords)
 
-    # 3. Compute the route via PlacesService
+    # 3. The route kept from last time, if it went through these stops
+    stops_key = _stops_key(stop_coords, stop_items)
+    if saved and saved.get("stopsKey") == stops_key and isinstance(saved.get("route"), dict):
+        try:
+            return TripRouteResult.model_validate({**saved["route"], "tripId": trip_id})
+        except ValueError:
+            pass  # stored by an older version: route it again
+
+    # 4. Compute the route via PlacesService
     try:
         route_result = await places_service.calculate_multi_stop_route(stop_coords, raise_on_unroutable=True)
     except RouteNotDrivable as exc:
         raise RouteNotDrivable("This trip has no available routes between the selected destinations.") from exc
 
     if route_result is not None:
-        return TripRouteResult(
+        result = TripRouteResult(
             trip_id=trip_id,
             stops=stop_items,
             distance_meters=route_result.distance_meters,
@@ -597,11 +679,13 @@ async def get_trip_route(
             overview_polyline=route_result.overview_polyline,
             points=route_result.points,
         )
+        _keep_route(db, trip_id, stops_key, result)
+        return result
 
     if places_service.is_configured():
         raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
 
-    # 4. Fallback calculation if routing is offline/unconfigured (e.g. test environment)
+    # 5. Fallback calculation if routing is offline/unconfigured (e.g. test environment)
     from recommendation_system.domain import LatLng
     from recommendation_system.geo.distance import haversine_km
 

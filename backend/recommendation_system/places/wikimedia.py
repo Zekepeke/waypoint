@@ -24,8 +24,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import Any, Optional
-from urllib.parse import quote
+from typing import Any, Iterable, Optional
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
 import httpx
 
@@ -48,8 +48,68 @@ MAX_GEOSEARCH_M = 10_000
 RETRIES = 2
 
 
+COMMONS_API = "https://commons.wikimedia.org/w/api.php"
+COMMONS_FILE_PREFIX = COMMONS_FILE.split("{name}")[0]
+COMMONS_FILE_SUFFIX = COMMONS_FILE.split("{name}")[1]
+IMAGEINFO_BATCH = 50  # titles per imageinfo call
+
+
 def commons_url(file_name: Optional[str]) -> Optional[str]:
     return COMMONS_FILE.format(name=quote(file_name.replace(" ", "_"))) if file_name else None
+
+
+def commons_file_name(url: Optional[str]) -> Optional[str]:
+    """The file a commons_url() link names, else None."""
+    if not url or not url.startswith(COMMONS_FILE_PREFIX) or not url.endswith(COMMONS_FILE_SUFFIX):
+        return None
+    return unquote(url[len(COMMONS_FILE_PREFIX):-len(COMMONS_FILE_SUFFIX)]).replace("_", " ")
+
+
+def _without_tracking(url: str) -> str:
+    """Wikimedia tags image links with utm_ parameters; the same file without them caches as one."""
+    parts = urlsplit(url)
+    query = [(k, v) for k, v in parse_qsl(parts.query) if not k.startswith("utm_")]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+
+
+async def direct_commons_urls(http: httpx.AsyncClient, user_agent: str, urls: Iterable[str],
+                              timeout_s: float = 4.0) -> dict[str, Optional[str]]:
+    """For commons_url() links, the image file they redirect to. Special:FilePath answers with two redirects that
+    browsers can't cache (half a second to two seconds per image, every time a card shows); this is the same
+    file (the width Commons serves for 800), straight from its CDN. None for a file Commons says no longer exists
+    (its link only 404s). Links it couldn't look up are left out."""
+    names = {url: name for url in dict.fromkeys(urls) if (name := commons_file_name(url))}
+    if not names:
+        return {}
+    titles = list(dict.fromkeys(f"File:{n}" for n in names.values()))
+
+    async def batch(part: list[str]) -> dict[str, Optional[str]]:
+        res = await http.get(COMMONS_API, headers={"User-Agent": user_agent}, timeout=timeout_s, params={
+            "action": "query", "format": "json", "formatversion": 2, "titles": "|".join(part),
+            "prop": "imageinfo", "iiprop": "url", "iiurlwidth": 800,
+        })
+        res.raise_for_status()
+        data = res.json().get("query") or {}
+        renamed = {n["to"]: n["from"] for n in data.get("normalized") or []}
+        found: dict[str, Optional[str]] = {}
+        for page in data.get("pages") or []:
+            title = page.get("title", "")
+            info = (page.get("imageinfo") or [{}])[0]
+            if info.get("thumburl"):
+                found[renamed.get(title, title)] = _without_tracking(str(info["thumburl"]))
+            elif page.get("missing"):  # deleted from Commons
+                found[renamed.get(title, title)] = None
+        return found
+
+    parts = await asyncio.gather(*(batch(titles[i:i + IMAGEINFO_BATCH])
+                                   for i in range(0, len(titles), IMAGEINFO_BATCH)), return_exceptions=True)
+    by_title: dict[str, Optional[str]] = {}
+    for part in parts:
+        if isinstance(part, BaseException):
+            logger.warning("Commons image lookup failed: %r", part)
+        else:
+            by_title.update(part)
+    return {url: by_title[f"File:{name}"] for url, name in names.items() if f"File:{name}" in by_title}
 
 
 def clean_title(title: str) -> str:

@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import logging
 import time
+import unicodedata
 from typing import Optional
 
 import httpx
@@ -17,7 +19,8 @@ from recommendation_system.domain import LatLng, LocationOption, Place, Resolved
 from recommendation_system.places.cache import TTLCache, point_key
 from recommendation_system.places.geoapify import GeoapifyClient
 from recommendation_system.places.mapbox import MapboxDirections
-from recommendation_system.places.photon import PhotonClient
+from recommendation_system.places.mapbox_geocoding import MapboxGeocoder, MapboxSuggestion, geoapify_type
+from recommendation_system.places.photon import PhotonClient, photon_available, photon_unreliable
 from recommendation_system.places.wikimedia import WikimediaClient
 
 logger = logging.getLogger(__name__)
@@ -32,6 +35,37 @@ PARK_TAGS = ("nature_reserve", "national_park", "protected_area")
 SEARCH_CACHE_TTL_S = 24 * 3600
 _search_cache: TTLCache[list[Place]] = TTLCache(SEARCH_CACHE_TTL_S, max_items=2000)
 _area_cache: TTLCache[list[ResolvedStop]] = TTLCache(SEARCH_CACHE_TTL_S, max_items=500)  # stops, departure cities
+# Driving routes, shared across requests: creating a road trip checks its legs, generating it routes it, and the
+# plan page draws it, all over the same stops. An empty list remembers that there's no drivable route.
+_route_cache: TTLCache[list[Route]] = TTLCache(SEARCH_CACHE_TTL_S, max_items=2000)
+
+
+# Instant suggestions (autocomplete_fast): Mapbox answers while the full search (Geoapify, which ranks well but
+# takes 0.5-8 s) is still going. A suggestion's id is a key into _suggestions, held in memory only for as long as
+# the traveler may take to pick it (Mapbox's free geocoding may not be stored); picking one resolves it to the same
+# place in OpenStreetMap (resolve_option), which is what a trip keeps.
+SUGGESTION_PREFIX = "mbx_"
+FAST_WAIT_S = 0.2  # the full search gets this long to answer first (Mapbox takes ~0.15 s)
+PHOTON_HEDGE_S = 0.8  # a must-visit search waits this long for Photon before asking Geoapify too
+_suggestions: TTLCache[MapboxSuggestion] = TTLCache(3600, max_items=20_000)
+_resolved: TTLCache[LocationOption] = TTLCache(SEARCH_CACHE_TTL_S, max_items=5000)
+# Full searches still running, by query: a second request for the same text (the picker asking for the full list
+# after the instant one) waits for the same search instead of starting another.
+_autocomplete_running: dict[str, "asyncio.Task[list[LocationOption]]"] = {}
+
+
+def _plain(text: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKD", text.lower()) if not unicodedata.combining(c)).strip()
+
+
+def clear_route_caches() -> None:
+    """Forget remembered routes, areas, suggestions and Photon outages (tests)."""
+    from recommendation_system.places.photon import reset_availability
+    _route_cache.clear()
+    _area_cache.clear()
+    _suggestions.clear()
+    _resolved.clear()
+    reset_availability()
 
 
 def _copies(places: list[Place]) -> list[Place]:
@@ -61,12 +95,14 @@ class OpenDataPlacesClient:
         self.wikimedia = WikimediaClient(self._http, self._config, settings.wikimedia_user_agent)
         self.mapbox = MapboxDirections(mapbox_token if mapbox_token is not None else settings.mapbox_api_key,
                                        self._http, limit)
+        self.mapbox_geocoder = MapboxGeocoder(
+            mapbox_token if mapbox_token is not None else settings.mapbox_api_key, self._http)
         self.photon = PhotonClient(self._http, self._config, settings.wikimedia_user_agent)
 
     @property
     def request_count(self) -> int:
         return (self.geoapify.request_count + self.wikimedia.request_count + self.mapbox.request_count
-                + self.photon.request_count)
+                + self.photon.request_count + self.mapbox_geocoder.request_count)
 
     async def __aenter__(self) -> "OpenDataPlacesClient":
         return self
@@ -76,6 +112,107 @@ class OpenDataPlacesClient:
             await self._http.aclose()
 
     async def autocomplete(self, text: str) -> list[LocationOption]:
+        """Verified areas matching the text (_autocomplete_full), sharing a search for the same text that's
+        already running."""
+        key = " ".join(text.lower().split())
+        hit = _autocomplete_cache.get(key)
+        if hit and time.monotonic() - hit[0] < AUTOCOMPLETE_CACHE_TTL_S:
+            return list(hit[1])
+        return list(await self._full_search(key, text))
+
+    def _full_search(self, key: str, text: str) -> "asyncio.Task[list[LocationOption]]":
+        running = _autocomplete_running.get(key)
+        if running is not None and not running.done() and running.get_loop() is asyncio.get_running_loop():
+            return running
+        task = asyncio.create_task(self._autocomplete_full(text))
+        _autocomplete_running[key] = task
+
+        def finished(done: "asyncio.Task[list[LocationOption]]") -> None:
+            if _autocomplete_running.get(key) is done:
+                del _autocomplete_running[key]
+            if not done.cancelled():
+                done.exception()  # a failure is the waiting request's to report; never "never retrieved"
+
+        task.add_done_callback(finished)
+        return task
+
+    async def autocomplete_fast(self, text: str) -> tuple[list[LocationOption], bool]:
+        """Suggestions in about 0.2 s, and whether they're the full search's. The full search (`autocomplete`)
+        gets FAST_WAIT_S to answer; otherwise Mapbox's suggestions come back (ids from SUGGESTION_PREFIX, picked
+        through resolve_option) while the full search carries on, and asking `autocomplete` for the same text then
+        waits for it. Without Mapbox, or when it finds nothing, this is just `autocomplete`."""
+        key = " ".join(text.lower().split())
+        hit = _autocomplete_cache.get(key)
+        if hit and time.monotonic() - hit[0] < AUTOCOMPLETE_CACHE_TTL_S:
+            return list(hit[1]), True
+        full = self._full_search(key, text)
+        if not self.mapbox_geocoder.configured:
+            return list(await full), True
+        quick = asyncio.create_task(self.mapbox_geocoder.suggest(text))
+        await asyncio.wait({full}, timeout=FAST_WAIT_S)
+        if full.done() and not full.cancelled() and full.exception() is None:
+            quick.cancel()
+            return list(full.result()), True
+        try:
+            suggestions = await quick
+        except PlacesUnavailable:
+            suggestions = []
+        if full.done() and not full.cancelled() and full.exception() is None:
+            return list(full.result()), True
+        if not suggestions:
+            return list(await full), True
+        return [self._offer(s) for s in suggestions], False
+
+    @staticmethod
+    def _offer(suggestion: MapboxSuggestion) -> LocationOption:
+        digest = hashlib.sha1(f"{suggestion.description}|{suggestion.lat:.5f}|{suggestion.lng:.5f}".encode())
+        place_id = SUGGESTION_PREFIX + digest.hexdigest()[:20]
+        _suggestions.put(place_id, suggestion)
+        return LocationOption(place_id=place_id, name=suggestion.name, description=suggestion.description,
+                              types=list(suggestion.types))
+
+    async def resolve_option(self, place_id: str) -> Optional[LocationOption]:
+        """The OpenStreetMap place (a Geoapify id, as autocomplete gives) an instant suggestion stands for: the
+        area of that kind at its point, if it has the same name, else the first area of that name (one Geoapify
+        call, rarely two; cached).
+        None for other ids, an expired suggestion, or no such area."""
+        if not place_id.startswith(SUGGESTION_PREFIX):
+            return None
+        if (hit := _resolved.get(place_id)) is not None:
+            return hit
+        suggestion = _suggestions.get(place_id)
+        if suggestion is None:
+            return None
+        wanted = _plain(suggestion.name)
+
+        def same_name(option: LocationOption) -> bool:
+            name = _plain(option.name)
+            return name == wanted or name.startswith(wanted) or wanted.startswith(name)
+
+        found: Optional[LocationOption] = None
+        try:
+            # Cities, regions and countries: the area of that kind at the suggestion's point (one quick call).
+            if suggestion.feature_type in ("place", "region", "country", "district"):
+                at_point = await self.geoapify.reverse_area(suggestion.lat, suggestion.lng,
+                                                            geoapify_type(suggestion))
+                found = next((o for o in at_point if same_name(o)), None)
+            # Anything else (parks, neighborhoods) or no match: what the full search offers for that name, which
+            # finds parks too; it's usually cached already, from the picker asking for the full list.
+            if found is None:
+                offered = await self.autocomplete(suggestion.name)
+                found = next((o for o in offered if _plain(o.name) == wanted), None) or next(
+                    (o for o in offered if same_name(o)), None)
+            if found is None:
+                named = await self.geoapify.search_areas(suggestion.description, geoapify_type(suggestion))
+                found = next((o for o in named if same_name(o)), None)
+        except PlacesUnavailable:
+            logger.warning("Couldn't resolve suggestion %r", suggestion.description)
+            return None
+        if found is not None:
+            _resolved.put(place_id, found)
+        return found
+
+    async def _autocomplete_full(self, text: str) -> list[LocationOption]:
         """Verified areas matching the text, in about a second at worst.
 
         Geoapify ranks by importance ("Barc" -> Barcelona) but takes 0.3-7 s; Photon answers in 0.1-0.6 s
@@ -184,12 +321,44 @@ class OpenDataPlacesClient:
     async def search_places(
         self, query: str, bounds: Optional[tuple[LatLng, LatLng]], near: Optional[LatLng] = None,
     ) -> list[Place]:
-        """Photon (free, ~0.1-0.6 s); Geoapify geocoding (1 credit) if Photon is down."""
-        try:
-            return await self.photon.search_places(query, bounds, near)
-        except PlacesUnavailable:
+        """Photon (free, ~0.1-0.6 s); Geoapify geocoding (1 credit, 0.5-2 s) if Photon is down, or hasn't
+        answered within PHOTON_HEDGE_S (then whichever answers first). Searches are cached for a day."""
+        key = ("places", self._config.version, " ".join(query.lower().split()),
+               tuple(round(c, 3) for p in bounds or () for c in (p.lat, p.lng)),
+               point_key(near.lat, near.lng) if near else None)
+        if (hit := _search_cache.get(key)) is not None:
+            return _copies(hit)
+        places = await self._search_places(query, bounds, near)
+        _search_cache.put(key, _copies(places))
+        return places
+
+    async def _search_places(
+        self, query: str, bounds: Optional[tuple[LatLng, LatLng]], near: Optional[LatLng],
+    ) -> list[Place]:
+        if not photon_available():
+            return await self.geoapify.search_places(query, bounds, near)
+        photon = asyncio.create_task(self.photon.search_places(query, bounds, near))
+        # Photon failed recently: try it, but ask Geoapify at the same time instead of waiting for it first.
+        await asyncio.wait({photon}, timeout=0 if photon_unreliable() else PHOTON_HEDGE_S)
+        if photon.done() and photon.exception() is None:
+            return photon.result()
+        if photon.done():
             logger.warning("Photon unavailable for a must-visit search; falling back to Geoapify")
             return await self.geoapify.search_places(query, bounds, near)
+        # Photon is slow today: ask Geoapify too and take the first answer.
+        geoapify = asyncio.create_task(self.geoapify.search_places(query, bounds, near))
+        pending: set[asyncio.Task[list[Place]]] = {photon, geoapify}
+        failure: Optional[BaseException] = None
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                if task.exception() is None:
+                    for other in pending:
+                        other.cancel()
+                    return task.result()
+                failure = task.exception()
+        assert failure is not None
+        raise failure
 
     async def search_landmarks(self, center: LatLng, radius_km: float) -> list[Place]:
         key = ("landmarks", self._config.version, point_key(center.lat, center.lng), round(radius_km, 2))
@@ -222,6 +391,20 @@ class OpenDataPlacesClient:
         return places
 
     async def compute_route(self, stops: list[LatLng]) -> Route:
+        key = ("route", tuple(point_key(p.lat, p.lng) for p in stops))
+        if (hit := _route_cache.get(key)) is not None:
+            if not hit:
+                raise RouteNotDrivable()
+            return copy.deepcopy(hit[0])
+        try:
+            route = await self._compute_route(stops)
+        except RouteNotDrivable:
+            _route_cache.put(key, [])
+            raise
+        _route_cache.put(key, [copy.deepcopy(route)])
+        return route
+
+    async def _compute_route(self, stops: list[LatLng]) -> Route:
         if self.mapbox.configured:
             try:
                 routes = await self.mapbox.routes(stops)
@@ -236,6 +419,19 @@ class OpenDataPlacesClient:
         self, origin: LatLng, destination: LatLng, *, alternatives: bool = False, avoid_highways: bool = False
     ) -> list[Route]:
         """Mapbox's best route and alternatives; Geoapify (one route, no alternatives) if Mapbox is down."""
+        key = ("legs", point_key(origin.lat, origin.lng), point_key(destination.lat, destination.lng),
+               alternatives, avoid_highways)
+        if (hit := _route_cache.get(key)) is not None:
+            return copy.deepcopy(hit)
+        routes = await self._compute_leg_routes(origin, destination, alternatives=alternatives,
+                                                avoid_highways=avoid_highways)
+        if routes:
+            _route_cache.put(key, copy.deepcopy(routes))
+        return routes
+
+    async def _compute_leg_routes(
+        self, origin: LatLng, destination: LatLng, *, alternatives: bool, avoid_highways: bool
+    ) -> list[Route]:
         if self.mapbox.configured:
             try:
                 return await self.mapbox.routes([origin, destination], alternatives=alternatives,

@@ -101,6 +101,12 @@ class MustVisitUpdate(_CamelModel):
     must_visit: list[MustVisitPlace] = Field(default_factory=list)
 
 
+class NameUpdate(_CamelModel):
+    """Body of PUT /trips/{tripId}/name: the trip's new name (same rules as when it was created)."""
+
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+
+
 class BudgetUpdate(_CamelModel):
     """Body of PUT /trips/{tripId}/budget: one traveler's budget for the trip, USD."""
 

@@ -7,7 +7,7 @@ import { routes } from "@/lib/routes";
 import {
   getTrip,
   getTripPlan,
-  generateTripPlan,
+  generateAndGetPlan,
   updateTripDates,
   savePlanDays,
   cancelPlacePhotoLookups,
@@ -805,8 +805,7 @@ function CalendarPageContent() {
       const token = (await firebaseUser?.getIdToken()) ?? undefined;
       const updated = await updateTripDates(tripId, nextStartDate, nextEndDate, token);
       setTrip(updated);
-      await generateTripPlan(tripId, undefined, token);
-      const plan = await getTripPlan(tripId, token);
+      const { plan } = await generateAndGetPlan(tripId, token);
       if (plan?.days && plan.days.length > 0) {
         applyPlanToCalendarState(plan, updated);
       }
@@ -871,6 +870,11 @@ function CalendarPageContent() {
       setLoading(true);
       setError(null);
       try {
+        // The trip and its plan are independent reads: asked for side by side.
+        const planRequest = getTripPlan(tripId!).catch((planErr: unknown) => {
+          console.warn("Could not load plan:", planErr);
+          return null;
+        });
         let loadedTripObj: TripResponse | null = null;
         try {
           loadedTripObj = await getTrip(tripId!);
@@ -918,24 +922,13 @@ function CalendarPageContent() {
           }
         }
 
-        // Fetch plan
-        let plan: TripPlanResponse | null = null;
-        try {
-          plan = await getTripPlan(tripId!);
-          if (
-            plan.status === "not_generated" ||
-            !plan.days ||
-            plan.days.length === 0
-          ) {
-            try {
-              await generateTripPlan(tripId!);
-              plan = await getTripPlan(tripId!);
-            } catch {
-              // ignore generation failure
-            }
+        let plan: TripPlanResponse | null = await planRequest;
+        if (plan && (plan.status === "not_generated" || !plan.days || plan.days.length === 0)) {
+          try {
+            plan = (await generateAndGetPlan(tripId!)).plan;
+          } catch {
+            // ignore generation failure
           }
-        } catch (planErr) {
-          console.warn("Could not load plan:", planErr);
         }
 
         if (!isMounted) return;
@@ -2405,6 +2398,8 @@ function CalendarPageContent() {
                 {selectedLocation && (
                   <PlaceFacts
                     reasons={selectedLocation.reasons}
+                    score={selectedLocation.score}
+                    isMeal={selectedLocation.isMeal}
                     about={selectedLocation.about}
                     address={selectedLocation.address || selectedLocation.formattedAddress}
                     openingHours={selectedLocation.openingHours}
