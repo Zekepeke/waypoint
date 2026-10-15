@@ -6,6 +6,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { updatePassword, type User as FirebaseUser } from "firebase/auth";
 import { FirebaseError } from "firebase/app";
 
+import DeleteAccountSection from "@/components/account/DeleteAccountSection";
 import GoogleLogo from "@/components/auth/GoogleLogo";
 import UserMenu from "@/components/auth/UserMenu";
 import Logo from "@/components/Logo";
@@ -1150,6 +1151,7 @@ function ProfileEditor({
             )}
           </section>
         )}
+        <DeleteAccountSection />
       </main>
     </div>
   );

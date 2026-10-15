@@ -73,6 +73,19 @@ export class UnauthorizedError extends ApiError {
   }
 }
 
+/**
+ * The backend wants a sign-in from the last few minutes before a sensitive action (401 REQUIRES_RECENT_LOGIN).
+ * Deliberately NOT an UnauthorizedError: the session is fine, so callers must re-authenticate, never sign out.
+ */
+export class RecentLoginRequiredError extends ApiError {
+  constructor(message: string) {
+    super(401, RECENT_LOGIN_CODE, message);
+    this.name = "RecentLoginRequiredError";
+  }
+}
+
+const RECENT_LOGIN_CODE = "REQUIRES_RECENT_LOGIN";
+
 /** The signed-in user's fresh ID token, read at request time. Null when signed out or the refresh fails. */
 async function currentToken(): Promise<string | null> {
   try {
@@ -104,6 +117,8 @@ async function request<T>(path: string, init: RequestInit = {}, explicitToken?: 
   }
   const code = body.error?.code ?? "INTERNAL_ERROR";
   const message = body.error?.message ?? "Something went wrong. Please try again.";
+  // Before the generic 401: a stale login is not a bad session.
+  if (res.status === 401 && code === RECENT_LOGIN_CODE) throw new RecentLoginRequiredError(message);
   if (res.status === 401) throw new UnauthorizedError(code, message);
   throw new ApiError(res.status, code, message, body.error?.field ?? null);
 }
@@ -123,6 +138,11 @@ export async function getMe(): Promise<User | null> {
     }
     throw err;
   }
+}
+
+/** Permanently deletes the caller's account and data. Throws RecentLoginRequiredError if the sign-in is too old. */
+export async function deleteAccount(): Promise<void> {
+  await request<void>("/user/me", { method: "DELETE" });
 }
 
 export async function isUsernameAvailable(username: string): Promise<boolean> {
