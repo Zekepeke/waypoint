@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
 import { ApiError, deleteTrip, listTrips, updateTripName, type TripResponse } from "@/lib/api";
@@ -189,6 +190,12 @@ export default function TripsPage() {
         setDeleteNotification(null);
       }, 3500);
     }
+  }
+
+  const router = useRouter();
+
+  function openTrip(tripId: string) {
+    router.push(`/trip-planning?id=${encodeURIComponent(tripId)}`);
   }
 
   /** Rename a trip from its card: shown at once, saved to the trip, put back (with the reason) if that fails. */
@@ -518,7 +525,20 @@ export default function TripsPage() {
                   return (
                     <div
                       key={trip.id}
-                      className="bg-white rounded-2xl border border-[#EAE6DF] shadow-xs overflow-hidden flex flex-col hover:border-[#C6923B]/40 hover:shadow-md transition-all group"
+                      role="link"
+                      tabIndex={0}
+                      aria-label={`Open ${trip.name}`}
+                      // The whole card opens the trip; its own buttons (rename, delete) stop the click first.
+                      onClick={() => openTrip(trip.id)}
+                      onKeyDown={(e) => {
+                        if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+                          e.preventDefault();
+                          openTrip(trip.id);
+                        }
+                      }}
+                      onMouseEnter={() => void prefetchTripWorkspace(trip.id)}
+                      onTouchStart={() => void prefetchTripWorkspace(trip.id)}
+                      className="cursor-pointer bg-white rounded-2xl border border-[#EAE6DF] shadow-xs overflow-hidden flex flex-col hover:border-[#C6923B]/40 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C6923B]/50 transition-all group"
                     >
                       {/* Image Banner */}
                       <div className="relative h-52 sm:h-56 w-full overflow-hidden bg-stone-100">
@@ -565,6 +585,7 @@ export default function TripsPage() {
                               title={trip.name}
                               canEdit={Boolean(trip.canEdit)}
                               onRename={(name) => handleRenameTrip(trip.id, name)}
+                              editWith="pencil"
                               textClassName="font-serif text-lg sm:text-xl font-normal text-stone-900 tracking-tight leading-snug"
                               inputClassName="w-full max-w-[16rem] font-serif text-lg sm:text-xl font-normal text-stone-900 leading-snug"
                             />
@@ -596,13 +617,17 @@ export default function TripsPage() {
                             onMouseEnter={() => void prefetchTripWorkspace(trip.id)}
                             onFocus={() => void prefetchTripWorkspace(trip.id)}
                             onTouchStart={() => void prefetchTripWorkspace(trip.id)}
+                            onClick={(e) => e.stopPropagation()}
                             className="flex-1 py-2.5 px-4 rounded-xl border border-stone-200 bg-white hover:bg-stone-50 text-xs sm:text-sm font-medium text-stone-700 transition-colors shadow-2xs text-center"
                           >
                             View itinerary
                           </Link>
                           <button
                             type="button"
-                            onClick={() => setTripToDelete({ id: trip.id, name: trip.name })}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setTripToDelete({ id: trip.id, name: trip.name });
+                            }}
                             title="Delete trip"
                             aria-label={`Delete ${trip.name}`}
                             className="py-2.5 px-3 rounded-xl border border-stone-200 bg-white hover:bg-red-50 hover:border-red-200 hover:text-red-600 text-stone-400 transition-colors shadow-2xs shrink-0 flex items-center justify-center"

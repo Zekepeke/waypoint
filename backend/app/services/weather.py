@@ -4,10 +4,12 @@ import asyncio
 from datetime import date, datetime, timezone
 import logging
 import math
+import time
 from typing import Any, Optional
 
 import httpx
 
+from recommendation_system.places.cache import TTLCache
 from recommendation_system.places.http import shared_http
 from recommendation_system.schemas import (
     Activity,
@@ -209,6 +211,40 @@ class WeatherUnavailable(Exception):
 
 BATCH_POINTS = 50  # places per Open-Meteo request (it caps a request's URL, not the count)
 
+# Open-Meteo's free API answers 429 ("too many concurrent requests") or 503 ("overloaded") when busy. Asking again
+# at once, or one place at a time, only adds to it: after such an answer it isn't asked for OPEN_METEO_BACKOFF_S
+# (the plan shows what it has; weather fills in on a later read).
+OPEN_METEO_BACKOFF_S = 60.0
+_open_meteo_down_until = 0.0
+# Forecasts answered, by point (2 dp, ~1 km) and request, shared across requests: reopening a trip, or the
+# planner's background refresh, doesn't ask again. Forecasts change slowly; an hour is fresh enough.
+FORECAST_CACHE_TTL_S = 3600.0
+_forecasts: TTLCache[dict[str, Any]] = TTLCache(FORECAST_CACHE_TTL_S, max_items=5000)
+
+
+def open_meteo_available() -> bool:
+    return time.monotonic() >= _open_meteo_down_until
+
+
+def _back_off(status: int) -> bool:
+    """Remember an overloaded or rate-limited answer; True if it was one."""
+    global _open_meteo_down_until
+    if status == 429 or status >= 500:
+        _open_meteo_down_until = time.monotonic() + OPEN_METEO_BACKOFF_S
+        return True
+    return False
+
+
+def reset_weather_state() -> None:
+    """Forget remembered forecasts and outages (tests)."""
+    global _open_meteo_down_until
+    _open_meteo_down_until = 0.0
+    _forecasts.clear()
+
+
+def _forecast_key(lat: float, lng: float, params: dict[str, Any]) -> tuple[Any, ...]:
+    return (round(lat, 2), round(lng, 2), tuple(sorted((k, str(v)) for k, v in params.items())))
+
 
 def _corridor(day: Day, stop_locs: dict[int, tuple[float, float]], primary: Optional[tuple[float, float]]
               ) -> tuple[list[tuple[float, float, str]], Optional[tuple[float, float]]]:
@@ -239,6 +275,11 @@ class WeatherService:
         return self.enabled
 
     async def _forecast(self, latitude: float, longitude: float, params: dict[str, Any]) -> dict[str, Any]:
+        key = _forecast_key(latitude, longitude, params)
+        if (hit := _forecasts.get(key)) is not None:
+            return hit
+        if not open_meteo_available():
+            return {}  # overloaded moments ago: don't add to it
         client = self._client or shared_http()  # the process's shared connections, never closed here
         try:
             res = await client.get(FORECAST_URL, params={
@@ -246,12 +287,18 @@ class WeatherService:
                 "temperature_unit": "fahrenheit", "timezone": "auto", **params,
             })
             if res.status_code != 200:
-                logger.warning("Open-Meteo forecast failed (%d): %s", res.status_code, res.text[:300])
+                if not _back_off(res.status_code):
+                    logger.warning("Open-Meteo forecast failed (%d): %s", res.status_code, res.text[:300])
+                else:
+                    logger.warning("Open-Meteo busy (%d); not asking for %.0fs", res.status_code, OPEN_METEO_BACKOFF_S)
                 return {}
-            return res.json()
+            data = res.json()
         except Exception as exc:
             logger.warning("Error fetching Open-Meteo forecast: %s", exc)
             return {}
+        if isinstance(data, dict):
+            _forecasts.put(key, data)
+        return data
 
     async def lookup_daily_forecast(
         self, latitude: float, longitude: float, days: int = 10
@@ -273,27 +320,44 @@ class WeatherService:
         """One Open-Meteo request for many places (comma-separated coordinates; it answers with one forecast
         each, in order). None when the answer isn't that, so the caller falls back to one request per place.
         Raises WeatherUnavailable when Open-Meteo can't be reached: one request per place wouldn't do better."""
+        cached = [_forecasts.get(_forecast_key(lat, lng, params)) for lat, lng in points]
+        missing = [p for p, hit in zip(points, cached) if hit is None]
+        if not missing:
+            return [hit for hit in cached if hit is not None]
+        if not open_meteo_available():
+            raise WeatherUnavailable("Open-Meteo is busy; backing off")
         client = self._client or shared_http()
         try:
             res = await client.get(FORECAST_URL, params={
-                "latitude": ",".join(str(round(lat, 4)) for lat, _ in points),
-                "longitude": ",".join(str(round(lng, 4)) for _, lng in points),
+                "latitude": ",".join(str(round(lat, 4)) for lat, _ in missing),
+                "longitude": ",".join(str(round(lng, 4)) for _, lng in missing),
                 "temperature_unit": "fahrenheit", "timezone": "auto", **params,
             })
             if res.status_code != 200:
+                if _back_off(res.status_code):  # overloaded: one request per place would only add to it
+                    raise WeatherUnavailable(f"Open-Meteo busy ({res.status_code})")
                 logger.warning("Open-Meteo batch forecast failed (%d): %s", res.status_code, res.text[:300])
                 return None
             data = res.json()
         except httpx.TransportError as exc:
             raise WeatherUnavailable(repr(exc)) from exc
+        except WeatherUnavailable:
+            raise
         except Exception as exc:
             logger.warning("Error fetching Open-Meteo batch forecast: %r", exc)
             return None
-        if len(points) == 1 and isinstance(data, dict):
-            return [data]
-        if isinstance(data, list) and len(data) == len(points) and all(isinstance(d, dict) for d in data):
-            return data
-        return None
+        if len(missing) == 1 and isinstance(data, dict):
+            data = [data]
+        if not (isinstance(data, list) and len(data) == len(missing) and all(isinstance(d, dict) for d in data)):
+            return None
+        fetched = iter(data)
+        answers: list[dict[str, Any]] = []
+        for (lat, lng), hit in zip(points, cached):
+            if hit is None:
+                hit = next(fetched)
+                _forecasts.put(_forecast_key(lat, lng, params), hit)
+            answers.append(hit)
+        return answers
 
     async def enrich_days(
         self,
@@ -389,7 +453,7 @@ class WeatherService:
                              lambda key, data: hourly_cache.__setitem__(key, _parse_hourly(data, forecast_hours_param))),
                 )
             except WeatherUnavailable as exc:
-                logger.warning("Open-Meteo unreachable, real forecast unavailable: %s", exc)
+                logger.warning("Open-Meteo unavailable, real forecast skipped for now: %s", exc)
                 open_meteo_unreachable = True
 
         for day in days:

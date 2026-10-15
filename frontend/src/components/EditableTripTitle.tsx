@@ -11,6 +11,7 @@ export default function EditableTripTitle({
   onRename,
   textClassName = "font-display font-semibold leading-none",
   inputClassName = "w-[min(22rem,60vw)] font-display font-semibold leading-tight",
+  editWith = "title",
 }: {
   title: string;
   canEdit: boolean;
@@ -18,6 +19,9 @@ export default function EditableTripTitle({
   /** How the name reads (font, size); the editor matches it. */
   textClassName?: string;
   inputClassName?: string;
+  /** What starts editing: the title itself (and its pencil), or only the pencil (when clicking the title
+   * should do something else, like open the trip). Clicks on the pencil and the editor don't reach the parent. */
+  editWith?: "title" | "pencil";
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(title);
@@ -60,7 +64,7 @@ export default function EditableTripTitle({
 
   if (editing) {
     return (
-      <div className="relative min-w-0">
+      <div className="relative min-w-0" onClick={(e) => e.stopPropagation()}>
         <input
           ref={inputRef}
           value={draft}
@@ -99,6 +103,42 @@ export default function EditableTripTitle({
 
   if (!canEdit || !onRename) {
     return <p className={`${textClassName} truncate`}>{title}</p>;
+  }
+
+  const pencil = (
+    <svg
+      width="13"
+      height="13"
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      aria-hidden="true"
+    >
+      <path d="m13.5 3.5 3 3L7 16H4v-3L13.5 3.5Z" />
+    </svg>
+  );
+
+  if (editWith === "pencil") {
+    return (
+      <span className="flex min-w-0 items-center gap-1.5">
+        <span className={`${textClassName} truncate`}>{title}</span>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            start();
+          }}
+          onKeyDown={(e) => e.stopPropagation()}
+          title="Rename trip"
+          aria-label={`Rename trip: ${title}`}
+          className="shrink-0 rounded p-1 text-stone-400 hover:text-[#A27228] hover:bg-stone-100 focus-visible:text-[#A27228] bg-transparent border-0 cursor-pointer transition-colors"
+        >
+          {pencil}
+        </button>
+      </span>
+    );
   }
 
   return (

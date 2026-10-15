@@ -104,3 +104,10 @@ def _fresh_route_caches() -> None:
     """Routes and areas are remembered across requests; each test mocks its own."""
     from recommendation_system.places.opendata import clear_route_caches
     clear_route_caches()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_weather_state() -> None:
+    """Forecasts and Open-Meteo outages are remembered across requests; each test mocks its own."""
+    from app.services.weather import reset_weather_state
+    reset_weather_state()

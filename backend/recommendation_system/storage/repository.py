@@ -264,3 +264,46 @@ def save_place_details(db: FirestoreClient, trip_id: str, found: dict[str, dict[
         return len(changed)
 
     return updated + update_days(db.transaction())
+
+
+def save_day_weather(db: FirestoreClient, trip_id: str, days: list[Day]) -> int:
+    """Store weather a plan read filled in (Open-Meteo forecasts) on the trip's day documents, so the next read
+    shows it without asking again. Only weather still missing is filled: a day's own and driving-day weather, and
+    each visit's (matched by place, name and start time); nothing else on the day changes, and it's done in a
+    transaction, so an itinerary edit saved at the same moment is never overwritten. Returns days changed."""
+    by_date = {d.date.isoformat(): d for d in days}
+    trip = _trip(db, trip_id)
+
+    def dump(value: Any) -> Optional[dict[str, Any]]:
+        return value.model_dump(by_alias=True, mode="json") if value is not None else None
+
+    @firestore.transactional
+    def update_days(transaction: firestore.Transaction) -> int:
+        changed: list[tuple[DocumentReference, dict[str, Any]]] = []
+        for snap in trip.collection(DAYS).stream(transaction=transaction):
+            filled = by_date.get(snap.id)
+            stored = snap.to_dict() or {}
+            if filled is None:
+                continue
+            touched = False
+            for field, value in (("weather", filled.weather), ("transitWeather", filled.transit_weather)):
+                current = stored.get(field)
+                new = dump(value)
+                if new and (not current or (field == "weather" and not current.get("hourlyForecast")
+                                            and new.get("hourlyForecast"))):
+                    stored[field] = new
+                    touched = True
+            weather_by_visit = {(a.place_id, a.name, a.start_time): dump(a.weather)
+                                for a in filled.activities if a.weather is not None}
+            for activity in stored.get("activities") or []:
+                found = weather_by_visit.get((activity.get("placeId"), activity.get("name"), activity.get("startTime")))
+                if found and not activity.get("weather"):
+                    activity["weather"] = found
+                    touched = True
+            if touched:
+                changed.append((snap.reference, stored))
+        for ref, day in changed:
+            transaction.set(ref, day)
+        return len(changed)
+
+    return update_days(db.transaction())

@@ -414,6 +414,20 @@ async def generate_for_trip(
     return response
 
 
+def _store_in_background(trip_id: str, store: Any, *args: Any) -> None:
+    """Run a store (a repository write) after the response, in a worker thread; it only saves time later, so a
+    failure is logged, never raised."""
+    async def run() -> None:
+        try:
+            await run_in_threadpool(store, *args)
+        except Exception as exc:
+            logger.warning("Background store for trip %s failed: %r", trip_id, exc)
+
+    task = asyncio.get_running_loop().create_task(run())
+    _late_stores.add(task)
+    task.add_done_callback(_late_stores.discard)
+
+
 async def _gather_quietly(steps: list[Awaitable[None]]) -> None:
     await asyncio.gather(*steps, return_exceptions=True)
 
@@ -627,6 +641,9 @@ async def get_plan_for_trip(
                 ), WEATHER_BUDGET_S)
             except Exception as w_exc:
                 logger.warning("Weather enrichment on get_plan failed or ran long: %r", w_exc)
+            # Keep what came back with the trip, so the next read doesn't ask Open-Meteo again.
+            _store_in_background(trip_id, repo.save_day_weather, db, trip_id,
+                                 [d.model_copy(deep=True) for d in days])
 
     if days and wikipedia_service is not None and getattr(wikipedia_service, "enabled", False):
         missing_photos = any(
