@@ -43,7 +43,7 @@ from recommendation_system.schemas import (
 from recommendation_system.scheduling.edits import apply_plan_edits
 from recommendation_system.schemas.conversion import candidate_from_recommendation
 from recommendation_system.schemas.plan_edit import PlanEditRequest
-from recommendation_system.search import search_fingerprint
+from recommendation_system.search import search_fingerprint, searched_activity_types
 from recommendation_system.storage import repository as repo
 
 logger = logging.getLogger(__name__)
@@ -119,9 +119,17 @@ async def flush_pending_saves() -> None:
         await asyncio.wait(tasks, timeout=SAVE_WAIT_S)
 
 
-def _stored_pool(db: FirestoreClient, trip_id: str, fingerprint: str) -> Optional[SearchPool]:
+def _stored_pool(
+    db: FirestoreClient, trip_id: str, fingerprint: str, activity_types: list[str],
+) -> Optional[tuple[SearchPool, list[str]]]:
+    """The trip's stored search, with the activity types it asked for, if it covers this request: the same
+    fingerprint, and every activity type the request's styles need already searched. Narrowing the styles (or
+    going back to ones searched before) re-plans from it; a style that needs new types searches again."""
     latest = repo.load_latest(db, trip_id)
     if not latest or latest.get("searchFingerprint") != fingerprint:
+        return None
+    searched = latest.get("searchedActivityTypes")
+    if searched is None or not set(activity_types) <= set(searched):
         return None
     stops = [
         ResolvedStop(index=s["index"], query=s["query"], name=s["name"], place_id=s.get("placeId"),
@@ -133,13 +141,17 @@ def _stored_pool(db: FirestoreClient, trip_id: str, fingerprint: str) -> Optiona
     bubbles = [Bubble(b["index"], b["stopIndex"], LatLng(b["lat"], b["lng"]), b["radiusKm"])
                for b in latest.get("bubbles", [])]
     candidates = [candidate_from_recommendation(r) for r in repo.load_recommendations(db, trip_id)]
-    return SearchPool(stops=stops, legs=legs, candidates=candidates, bubbles=bubbles, places_requests=0)
+    pool = SearchPool(stops=stops, legs=legs, candidates=candidates, bubbles=bubbles, places_requests=0)
+    return pool, list(searched)
 
 
-def _metadata(result: GenerationResult, fingerprint: str, config: RecommenderConfig, reused: bool) -> dict[str, Any]:
+def _metadata(result: GenerationResult, fingerprint: str, config: RecommenderConfig, reused: bool,
+              activity_types: list[str]) -> dict[str, Any]:
     return {
         "configVersion": config.version,
         "searchFingerprint": fingerprint,
+        # What the pool's activity searches asked for, so later style changes know whether it covers them.
+        "searchedActivityTypes": activity_types,
         "reusedSearchPool": reused,
         "placesRequests": result.places_requests,
         "stops": [s.model_dump(by_alias=True, mode="json") for s in result.stops],
@@ -308,8 +320,13 @@ async def generate_for_trip(
 
     await wait_for_pending_save(trip_id)  # an earlier generation still saving: re-plan from what it saves
     fingerprint = search_fingerprint(request, config)
-    pool = None if request.refresh_search else await run_in_threadpool(_stored_pool, db, trip_id, fingerprint)
+    activity_types = searched_activity_types(request, config)
+    stored = None if request.refresh_search else await run_in_threadpool(
+        _stored_pool, db, trip_id, fingerprint, activity_types)
+    pool = stored[0] if stored else None
     reused = pool is not None
+    if stored:  # the stored pool still holds everything it searched for, so later style changes can use it all
+        activity_types = stored[1]
     lap("stored_pool")
 
     try:
@@ -362,7 +379,7 @@ async def generate_for_trip(
     details = asyncio.ensure_future(_fill_details(result.days, result.recommendations))
     others = [asyncio.ensure_future(t) for t in (weather(), wikipedia_photos())]
     enrichment = {photos, details, *others}
-    metadata = _metadata(result, fingerprint, config, reused)
+    metadata = _metadata(result, fingerprint, config, reused, activity_types)
 
     def save_now() -> "asyncio.Future[None]":
         # Copied on this thread, so enrichment still running can't change the plan while it's written out.

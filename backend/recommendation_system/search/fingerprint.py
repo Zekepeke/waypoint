@@ -5,18 +5,20 @@ import json
 
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.schemas import GenerateRequest
-from recommendation_system.search.common import effective_styles
+from recommendation_system.search.common import activity_types, effective_styles
 
 
 def search_fingerprint(request: GenerateRequest, config: RecommenderConfig) -> str:
-    """Hash of everything that changes *what is searched*. Dates and pace are deliberately absent:
-    changing them re-plans from the stored pool without new Places calls."""
+    """Hash of everything that changes *where* and *how* the trip is searched. Dates, pace and budget are
+    deliberately absent: changing them re-plans from the stored pool without new Places calls. So are styles: they
+    only pick which place types the activity searches ask for (searched_activity_types), and a stored pool that
+    already asked for every type the new styles need is re-planned too (api/service.py)."""
     key = {
         "tripType": request.trip_type,
         "stops": [s.model_dump(by_alias=True) for s in request.stops],
         "roundTrip": request.round_trip,
-        "styles": sorted(effective_styles(request, config)),
         "detourKm": request.preferences.detour_km,  # off the route, or around the destination
+        "mustVisitDetourKm": request.preferences.must_visit_detour_km,
         "routeStyle": request.preferences.route_style if request.trip_type == "road_trip" else None,
         # Must-visits are added to the pool during search, so a new list needs a new search.
         "mustVisit": sorted(m.place_id for m in request.must_visit),
@@ -28,3 +30,8 @@ def search_fingerprint(request: GenerateRequest, config: RecommenderConfig) -> s
         "mealCategories": config.meals.categories,
     }
     return hashlib.sha1(json.dumps(key, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def searched_activity_types(request: GenerateRequest, config: RecommenderConfig) -> list[str]:
+    """The place types this request's activity searches ask for (its styles' types)."""
+    return activity_types(effective_styles(request, config), config)

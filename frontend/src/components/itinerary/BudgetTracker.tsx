@@ -10,6 +10,24 @@ export interface CostedVisit {
   isMeal?: boolean | null;
 }
 
+/** Most a budget can be (the backend's limit too). */
+const MAX_BUDGET_USD = 1_000_000;
+
+/**
+ * A typed budget in US dollars, or why it can't be one. "$1,500" and "1500.50" are fine; a negative amount or
+ * anything that isn't a number is rejected as typed, never cleaned up into a different amount ("-50" is not $50).
+ */
+export function parseBudgetInput(raw: string): { value: number } | { error: string } {
+  const text = raw.trim().replace(/[$,\s]/g, "");
+  if (!text) return { error: "Enter a budget." };
+  if (/^-\d*\.?\d+$/.test(text)) return { error: "A budget can't be negative." };
+  if (!/^\d+(\.\d+)?$/.test(text)) return { error: "Enter the budget as a number, like 1500." };
+  const value = Number(text);
+  if (value <= 0) return { error: "Enter a budget greater than $0." };
+  if (value > MAX_BUDGET_USD) return { error: "A budget can't be more than $1,000,000." };
+  return { value };
+}
+
 export function formatUsd(usd: number): string {
   return `$${Math.round(usd).toLocaleString("en-US")}`;
 }
@@ -102,11 +120,12 @@ export default function BudgetTracker({ summary, visits, onChangeBudget, hasEdit
 
   async function submit() {
     if (draft == null || !onChangeBudget) return;
-    const value = parseFloat(draft.replace(/[^0-9.]/g, ""));
-    if (!Number.isFinite(value) || value <= 0) {
-      setError("Enter a budget greater than $0.");
+    const parsed = parseBudgetInput(draft);
+    if ("error" in parsed) {
+      setError(parsed.error);
       return;
     }
+    const value = parsed.value;
     setSaving(true);
     setError(null);
     try {

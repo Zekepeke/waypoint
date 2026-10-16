@@ -92,6 +92,9 @@ class PlanEditInvalid(DomainError): ...
 class BudgetTooLow(DomainError): ...
 
 
+class PreferencesInvalid(DomainError): ...
+
+
 # ---- trips ----
 
 
@@ -130,6 +133,7 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     MustVisitIsArea: (422, "MUST_VISIT_IS_AREA", "Must-visit places are specific places like sights or restaurants. Add towns and cities as stops instead.", "mustVisit"),
     MustVisitTooMany: (422, "MUST_VISIT_TOO_MANY", "That's more must-visit places than a trip can hold.", "mustVisit"),
     BudgetTooLow: (422, "BUDGET_TOO_LOW", "That budget is too low to plan this trip around.", "budget"),
+    PreferencesInvalid: (422, "PREFERENCES_INVALID", "Those trip preferences can't be used for this trip.", "preferences"),
     PlanEditInvalid: (422, "PLAN_EDIT_INVALID", "That change doesn't fit this trip's plan. Reload the page and try again.", "days"),
     RecommendationsNotGenerated: (404, "NOT_GENERATED", "This trip has no recommendations yet. Generate a plan first.", None),
     TripNotFound: (404, "TRIP_NOT_FOUND", "The requested trip was not found.", None),

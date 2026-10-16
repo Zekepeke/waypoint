@@ -8,7 +8,14 @@ from google.cloud.firestore import Client as FirestoreClient
 from starlette.concurrency import run_in_threadpool
 
 from app.dependencies import get_weather_service, get_wikipedia_service, optional_profile, require_profile
-from app.errors import BudgetTooLow, ErrorResponse, MustVisitTooMany, TripAccessDenied, TripNotFound
+from app.errors import (
+    BudgetTooLow,
+    ErrorResponse,
+    MustVisitTooMany,
+    PreferencesInvalid,
+    TripAccessDenied,
+    TripNotFound,
+)
 from app.firebase import get_db
 from app.rate_limit import limit_generation, limit_places
 from app.repositories import trips as trips_repo
@@ -18,6 +25,7 @@ from app.schemas.trips import (
     LatLngIn,
     MustVisitPlace,
     MustVisitUpdate,
+    PreferencesUpdate,
     TripOut,
     check_budget,
     check_dates,
@@ -41,8 +49,10 @@ from recommendation_system.schemas import (
     TripPlanResponse,
 )
 from recommendation_system.schemas.plan_edit import PlanEditRequest
+from recommendation_system.schemas.request import check_off_path
+from recommendation_system.search import off_path_km
 from recommendation_system.search.must_visit import build_trip_area, check_on_trip, load_must_visits
-from scheduling.trip_input_adapter import trip_json_to_generate_request
+from scheduling.trip_input_adapter import convert_detour_to_km, trip_json_to_generate_request
 
 router = APIRouter(prefix="/trips", tags=["recommendations"])
 
@@ -320,3 +330,69 @@ async def set_dates(
         raise TripNotFound()
     return updated
 
+
+
+@router.put(
+    "/{trip_id}/preferences",
+    response_model=TripOut,
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def set_preferences(
+    trip_id: Annotated[TripId, Path()],
+    payload: PreferencesUpdate,
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+    config: RecommenderConfig = Depends(get_recommender_config),
+) -> TripOut:
+    """Change the trip's pace, styles, off-path distance (km) or its other preferences (accommodations, airline,
+    activities, requests, daily driving distance). Owners and editors only. Generate again
+    afterwards: a new pace, or styles the stored search already covers, re-plan from it; a new distance, or a style
+    needing place types it never asked for, searches again. Narrowing the distance keeps the trip's must-visits:
+    the range they were picked under is kept as preferences.mustVisitDetourKm."""
+    trip = await run_in_threadpool(trips_repo.get_trip, db, trip_id)
+    if trip is None:
+        raise TripNotFound()
+    member = trip.trip_members.get(caller.uid)
+    if member is None or member.role not in EDITOR_ROLES:
+        raise TripAccessDenied()
+
+    changes: dict[str, object] = {}
+    if payload.pace is not None:
+        changes["pace"] = payload.pace
+    if payload.styles is not None:
+        changes["styles"] = changes["tripStyles"] = payload.styles
+    if payload.accommodations is not None:
+        changes["accommodations"] = payload.accommodations
+    if payload.activities is not None:
+        changes["activities"] = payload.activities
+    # Optional values: sent as null to clear them, left out to keep them.
+    for field, stored in (("preferred_airline", "preferredAirline"), ("activity_requests", "activityRequests"),
+                          ("accommodation_requests", "accommodationRequests"),
+                          ("daily_driving_distance", "dailyDrivingDistance")):
+        if field in payload.model_fields_set:
+            changes[stored] = getattr(payload, field)
+    if payload.detour_km is not None:
+        try:
+            check_off_path(trip.trip_type, payload.detour_km)
+        except ValueError as exc:
+            raise PreferencesInvalid(str(exc)) from exc
+        changes["detourKm"] = payload.detour_km
+        changes["maxOffPathMiles"] = round(payload.detour_km / 1.60934)
+        current = trip.preferences
+        detour = convert_detour_to_km(current.detour_km, current.max_off_path_miles, trip.trip_type)
+        picked_under = max(off_path_km(trip.trip_type, detour, config), current.must_visit_detour_km or 0)
+        if trip.must_visit and payload.detour_km < picked_under:
+            changes["mustVisitDetourKm"] = picked_under
+        elif current.must_visit_detour_km is not None:
+            changes["mustVisitDetourKm"] = None  # the new distance covers them again (or there are none)
+
+    updated = await run_in_threadpool(trips_repo.set_preferences, db, trip_id, changes)
+    if updated is None:
+        raise TripNotFound()
+    return updated

@@ -9,13 +9,20 @@ import {
   createTrip,
   deleteTrip,
   generateAndGetPlan,
+  getTrip,
   getTripRoute,
   toStoredMustVisit,
+  updateTripBudget,
+  updateTripDates,
+  updateTripMustVisit,
+  updateTripName,
+  updateTripPreferences,
   validateMustVisitPlaces,
   validateRoadTripRoute,
   type MustVisitPlace,
   type MustVisitTripContext,
   type TripCreatePayload,
+  type TripResponse,
 } from "@/lib/api";
 import { auth } from "@/lib/firebase";
 import {
@@ -26,7 +33,7 @@ import {
 import { MustVisitPicker } from "@/components/MustVisitPicker";
 import { saveSharedTripWorkspace, workspaceFromPlan } from "@/lib/tripPlanCache";
 import TripCreationProgress, { type CreationStage } from "@/components/TripCreationProgress";
-import { OFF_PATH_LIMITS, buildRecommenderStops, clampOffPathKm } from "@/lib/tripAdapter";
+import { OFF_PATH_LIMITS, buildRecommenderStops, clampOffPathKm, convertDetourToKm } from "@/lib/tripAdapter";
 import OffPathDistanceField from "@/components/OffPathDistanceField";
 import {
   persistTripDatesToStorage,
@@ -240,6 +247,22 @@ const STYLE_TO_ACTIVITIES: Record<string, string[]> = {
   roadside: ["Photography"],
 };
 
+/** The form as this browser saved it when it made the trip (waypoint_trips in localStorage), if it did. */
+function readSavedDraft(tripId: string): {
+  activities?: string[];
+  activityRequests?: string;
+  accommodationRequests?: string;
+  dailyDrivingDistance?: string;
+} | null {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem("waypoint_trips") || "[]");
+    if (!Array.isArray(saved)) return null;
+    return saved.find((t) => t && typeof t === "object" && (t as { id?: unknown }).id === tripId) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function matchStyleOption(style: string): string | null {
   const norm = style.toLowerCase();
   const direct = STYLE_OPTIONS.find((opt) => opt.value === norm && opt.value !== "");
@@ -298,6 +321,10 @@ function CreateTripForm() {
   const paramEndDate = searchParams.get("endDate") || "";
   const paramName = searchParams.get("name") || "";
   const paramBudget = searchParams.get("budget") || "";
+  // Editing a saved trip (the itinerary's Regenerate button): the form opens filled in with it, and saving updates that
+  // trip and generates its plan again instead of creating a new one. Where it goes (type and places) stays fixed.
+  const editTripId = searchParams.get("edit");
+  const isEditing = Boolean(editTripId);
 
   const isRoad = paramTripType === "road_trip" || paramTripType === "road" || paramStyle === "road";
   const initialDates = computeDefaultDates(paramDuration, paramStartDate, paramEndDate);
@@ -461,7 +488,7 @@ function getRegionBucket(text: string): string | null {
 
   // Sync updated dates when returning from the Trip Planning or Calendar page
   useEffect(() => {
-    if (paramStartDate && paramEndDate) return;
+    if (isEditing || (paramStartDate && paramEndDate)) return;
     const syncDates = () => {
       const persisted = readPersistedTripDates(paramTripId);
       if (persisted?.startDate && persisted?.endDate) {
@@ -476,7 +503,7 @@ function getRegionBucket(text: string): string | null {
       window.removeEventListener("focus", syncDates);
       window.removeEventListener("storage", syncDates);
     };
-  }, [paramTripId, paramStartDate, paramEndDate]);
+  }, [isEditing, paramTripId, paramStartDate, paramEndDate]);
 
   const [isRoundTrip, setIsRoundTrip] = useState<boolean>(false);
   const [tripStyle, setTripStyle] = useState<string>(() => {
@@ -513,7 +540,8 @@ function getRegionBucket(text: string): string | null {
   const userEditedActivities = useRef<boolean>(false);
   const userEditedAccommodations = useRef<boolean>(false);
   const userEditedAirline = useRef<boolean>(false);
-  const autoFilledProfileRef = useRef<boolean>(false);
+  // A trip being edited keeps its own preferences, not the profile's.
+  const autoFilledProfileRef = useRef<boolean>(isEditing);
 
   const [isValidatingRoute, setIsValidatingRoute] = useState(false);
   const [routeError, setRouteError] = useState<string | null>(null);
@@ -759,6 +787,8 @@ function getRegionBucket(text: string): string | null {
   useEffect(() => {
     if (checkedContextKey.current === mustVisitContextKey) return;
     checkedContextKey.current = mustVisitContextKey;
+    // A saved trip's must-visits stay on it when its off-path distance shrinks (the backend keeps their range).
+    if (isEditing) return;
     if (!mustVisitContext || mustVisit.length === 0) return;
     const check = ++latestCheck.current;
     validateMustVisitPlaces(mustVisitContext, mustVisit)
@@ -780,7 +810,153 @@ function getRegionBucket(text: string): string | null {
       .catch(() => {
         // Generation re-checks every must-visit, so a failed check here only delays the feedback.
       });
-  }, [mustVisitContextKey, mustVisitContext, mustVisit]);
+  }, [isEditing, mustVisitContextKey, mustVisitContext, mustVisit]);
+
+  // Editing a saved trip: load it once and fill the form in with it.
+  const [editingTrip, setEditingTrip] = useState<TripResponse | null>(null);
+  const [editLoadError, setEditLoadError] = useState<string | null>(null);
+  // The style the form's "vibe" was filled in with; saving swaps only it for the new choice (the trip's other styles stay).
+  const editedStyleRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!editTripId || !currentUser) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const token = await currentUser.getIdToken();
+        const trip = await getTrip(editTripId, token);
+        if (cancelled) return;
+        const role = trip.tripMembers?.[currentUser.uid]?.role;
+        if (role !== "owner" && role !== "editor") {
+          setEditLoadError("Only the trip's owner and editors can change it.");
+          return;
+        }
+        const place = (placeId?: string | null, name?: string | null): VerifiedPlace | null =>
+          placeId && name ? { placeId, name, description: name } : null;
+        const places = (names?: string[], ids?: string[]): VerifiedPlace[] =>
+          (names ?? []).flatMap((name, i) => {
+            const found = place(ids?.[i], name);
+            return found ? [found] : [];
+          });
+        const prefs = trip.preferences ?? {};
+
+        setTripType(trip.tripType);
+        setTripName(trip.name);
+        setStartingCity(place(trip.startingCityPlaceId, trip.startingCity));
+        if (trip.tripType === "destination") {
+          const first = trip.stops?.[0];
+          setPrimaryDestination(
+            place(trip.primaryDestinationPlaceId, trip.primaryDestination) ?? place(first?.placeId, first?.name)
+          );
+          setAdditionalStops(places(trip.additionalStops, trip.additionalStopPlaceIds));
+        } else {
+          setEndingCity(place(trip.endingCityPlaceId, trip.endingCity));
+          setStopsAlongWay(places(trip.stopsAlongWay, trip.stopsAlongWayPlaceIds));
+          setIsRoundTrip(Boolean(trip.roundTrip ?? trip.isRoundTrip));
+        }
+        setDepartureDate(trip.startDate);
+        setReturnDate(trip.endDate);
+        if (prefs.budget != null) setBudget(String(prefs.budget));
+        if (prefs.pace) setPacing(prefs.pace);
+        const style = (prefs.styles ?? prefs.tripStyles ?? []).map(matchStyleOption).find((s): s is string => !!s);
+        editedStyleRef.current = style ?? null;
+        setTripStyle(style ?? "");
+        setDetourKm(
+          String(
+            convertDetourToKm(prefs.detourKm, prefs.maxOffPathMiles, trip.tripType) ??
+              OFF_PATH_LIMITS[trip.tripType].default
+          )
+        );
+        setPreferredAirline(prefs.preferredAirline ?? "");
+        setSelectedAccommodations(prefs.accommodations ?? []);
+        setMustVisit(trip.mustVisit ?? []);
+
+        // Trips made before these were stored with the trip: this browser's copy of the form, if it made the trip;
+        // for activities, else the ones the trip's styles suggest (as a new trip's form fills them in).
+        const draft = readSavedDraft(trip.id);
+        const styleActivities = Array.from(
+          new Set((prefs.styles ?? prefs.tripStyles ?? []).flatMap((s) => STYLE_TO_ACTIVITIES[s] ?? []))
+        );
+        setSelectedActivities(
+          prefs.activities?.length ? prefs.activities : draft?.activities?.length ? draft.activities : styleActivities
+        );
+        setActivityRequests(prefs.activityRequests ?? draft?.activityRequests ?? "");
+        setAccommodationRequests(prefs.accommodationRequests ?? draft?.accommodationRequests ?? "");
+        const driving = prefs.dailyDrivingDistance ?? draft?.dailyDrivingDistance;
+        if (driving != null && String(driving).trim()) setDailyDrivingDistance(String(driving));
+
+        // What's shown is the trip's own, not the profile's: no "auto-filled from your preferences" notes.
+        setTripStyleAutoFilled(false);
+        setPacingAutoFilled(false);
+        setActivitiesAutoFilled(false);
+        setAccommodationsAutoFilled(false);
+        setAirlineAutoFilled(false);
+        setEditingTrip(trip);
+      } catch (err) {
+        if (!cancelled) {
+          setEditLoadError(err instanceof ApiError ? err.message : "We couldn't load this trip. Please try again.");
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [editTripId, currentUser]);
+
+  /**
+   * Save the form's changes to the trip being edited (only what changed, in an order each check needs: dates before
+   * the budget, which is checked per day; the off-path distance before must-visits, which are checked against it),
+   * then generate its plan again and open it.
+   */
+  async function saveTripEdits(trip: TripResponse, token: string) {
+    const tripId = trip.id;
+    const prefs = trip.preferences ?? {};
+    setCreationStage("creating");
+    let updated = trip;
+
+    const name = tripName.trim();
+    if (name !== trip.name) updated = await updateTripName(tripId, name, token);
+    if (departureDate !== trip.startDate || returnDate !== trip.endDate) {
+      updated = await updateTripDates(tripId, departureDate, returnDate, token);
+    }
+    const budgetUsd = parseFloat(budget.replace(/[^0-9.]/g, ""));
+    if (Number.isFinite(budgetUsd) && budgetUsd !== prefs.budget) {
+      updated = await updateTripBudget(tripId, budgetUsd, token);
+    }
+
+    const stored = prefs.styles ?? prefs.tripStyles ?? [];
+    const styles = Array.from(
+      new Set([...(tripStyle ? [tripStyle] : []), ...stored.filter((s) => s !== editedStyleRef.current)])
+    );
+    updated = await updateTripPreferences(
+      tripId,
+      {
+        pace: pacing,
+        styles: styles.length > 0 ? styles : undefined,
+        detourKm: clampOffPathKm(tripType, detourKm) ?? OFF_PATH_LIMITS[tripType].default,
+        accommodations: selectedAccommodations,
+        activities: selectedActivities,
+        activityRequests: activityRequests.trim() || null,
+        accommodationRequests: accommodationRequests.trim() || null,
+        preferredAirline: tripType === "destination" ? preferredAirline || null : undefined,
+        dailyDrivingDistance:
+          tripType === "road_trip" && dailyDrivingDistance.trim() ? parseFloat(dailyDrivingDistance) : undefined,
+      },
+      token
+    );
+
+    const before = (trip.mustVisit ?? []).map((m) => m.placeId).join(",");
+    if (mustVisit.map((m) => m.placeId).join(",") !== before) {
+      updated = await updateTripMustVisit(tripId, mustVisit.map(toStoredMustVisit), token);
+    }
+
+    setCreationStage("planning");
+    const { plan } = await generateAndGetPlan(tripId, token);
+    saveSharedTripWorkspace(tripId, workspaceFromPlan(updated, plan));
+    persistTripDatesToStorage(tripId, departureDate, returnDate);
+    setCreationStage("opening");
+    router.push(`/trip-planning?id=${encodeURIComponent(tripId)}`);
+  }
 
   // Submission state
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -1042,6 +1218,12 @@ function getRegionBucket(text: string): string | null {
         return;
       }
 
+      if (isEditing) {
+        if (!editingTrip) throw new Error("This trip is still loading. Try again in a moment.");
+        await saveTripEdits(editingTrip, token);
+        return;
+      }
+
       const finalEndingCity =
         tripType === "road_trip" && isRoundTrip && !endingCity?.placeId
           ? startingCity
@@ -1124,6 +1306,9 @@ function getRegionBucket(text: string): string | null {
           preferredAirline:
             tripType === "destination" && preferredAirline ? preferredAirline : undefined,
           accommodations: selectedAccommodations.length > 0 ? selectedAccommodations : undefined,
+          activities: selectedActivities.length > 0 ? selectedActivities : undefined,
+          activityRequests: activityRequests.trim() || undefined,
+          accommodationRequests: accommodationRequests.trim() || undefined,
           dailyDrivingDistance:
             tripType === "road_trip" && dailyDrivingDistance
               ? parseFloat(dailyDrivingDistance)
@@ -1354,6 +1539,27 @@ function getRegionBucket(text: string): string | null {
     { number: 4, label: "Review" },
   ];
 
+  if (isEditing && !editingTrip) {
+    return (
+      <div className="min-h-screen bg-[#FAF8F5] flex flex-col items-center justify-center gap-4 p-6 text-center">
+        {editLoadError ? (
+          <>
+            <p role="alert" className="text-sm text-red-600 max-w-sm">{editLoadError}</p>
+            <button
+              type="button"
+              onClick={() => router.push(editTripId ? `/trip-planning?id=${encodeURIComponent(editTripId)}` : "/trips")}
+              className="px-4 py-2 rounded-lg border border-stone-300 bg-white text-sm text-stone-700 hover:bg-stone-50"
+            >
+              Back to the trip
+            </button>
+          </>
+        ) : (
+          <p role="status" aria-live="polite" className="text-sm text-stone-500">Loading your trip…</p>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#FAF8F5] text-stone-900 antialiased flex flex-col font-sans selection:bg-[#C6923B]/20 selection:text-[#885d1e]">
       {/* Top Header & Stepper */}
@@ -1372,7 +1578,9 @@ function getRegionBucket(text: string): string | null {
               <span>Back</span>
             </button>
             <span className="text-stone-300">|</span>
-            <span className="font-serif text-lg sm:text-xl text-stone-800 tracking-tight">Plan Your Trip</span>
+            <span className="font-serif text-lg sm:text-xl text-stone-800 tracking-tight">
+              {isEditing ? "Edit & Regenerate" : "Plan Your Trip"}
+            </span>
           </div>
 
           {/* Stepper */}
@@ -1501,6 +1709,15 @@ function getRegionBucket(text: string): string | null {
                 </p>
               </div>
 
+              {isEditing && (
+                <p className="rounded-xl border border-[#C6923B]/40 bg-[#FDF9F2] px-3.5 py-3 text-xs sm:text-sm text-[#7a5418] leading-relaxed">
+                  You&apos;re editing <span className="font-semibold">{editingTrip?.name}</span>. Change the dates, budget,
+                  style, pace, off-path distance or must-visit places, then save to regenerate its itinerary. The trip
+                  type and places stay as they are; make a new trip to go somewhere else. Saving replaces any changes
+                  you made to the itinerary by hand.
+                </p>
+              )}
+
 
               {/* Trip Type */}
               <div>
@@ -1510,7 +1727,9 @@ function getRegionBucket(text: string): string | null {
                 <div className="grid grid-cols-2 gap-3.5">
                   <button
                     type="button"
+                    disabled={isEditing && tripType !== "destination"}
                     onClick={() => {
+                      if (isEditing) return;
                       if (tripType !== "destination") setDetourKm(String(OFF_PATH_LIMITS.destination.default));
                       setTripType("destination");
                       setIsRoundTrip(false);
@@ -1535,7 +1754,9 @@ function getRegionBucket(text: string): string | null {
 
                   <button
                     type="button"
+                    disabled={isEditing && tripType !== "road_trip"}
                     onClick={() => {
+                      if (isEditing) return;
                       if (tripType !== "road_trip") setDetourKm(String(OFF_PATH_LIMITS.road_trip.default));
                       setTripType("road_trip");
                       setFieldErrors({});
@@ -1590,6 +1811,7 @@ function getRegionBucket(text: string): string | null {
               {/* Destination Trip: Departure City, Primary Destination, Airline & Additional Stops */}
               {tripType === "destination" ? (
                 <div className="space-y-5">
+                  <fieldset disabled={isEditing} className="contents">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <LocationPicker
                       id="starting-city-dest"
@@ -1625,6 +1847,7 @@ function getRegionBucket(text: string): string | null {
                       helperText="Primary destination for stay, sights & activities"
                     />
                   </div>
+                  </fieldset>
 
                   {/* Preferred Airline Selection (Destination trips only) */}
                   <div>
@@ -1666,6 +1889,7 @@ function getRegionBucket(text: string): string | null {
                     placeName={primaryDestination?.name}
                   />
 
+                  <fieldset disabled={isEditing} className="contents">
                   <LocationMultiPicker
                     label="Additional Stops"
                     placeholder="Search another stop..."
@@ -1675,10 +1899,12 @@ function getRegionBucket(text: string): string | null {
                       setAdditionalStops((prev) => prev.filter((p) => p.placeId !== placeId))
                     }
                   />
+                  </fieldset>
                 </div>
               ) : (
                 /* Road Trip: Starting City, Ending City, Stops Along The Way, Detour & Daily Driving */
                 <div className="space-y-5">
+                  <fieldset disabled={isEditing} className="contents">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <LocationPicker
                       id="starting-city"
@@ -1848,6 +2074,7 @@ function getRegionBucket(text: string): string | null {
                     }}
                   />
 
+                  </fieldset>
                   <OffPathDistanceField
                     tripType="road_trip"
                     value={detourKm}
@@ -1915,6 +2142,7 @@ function getRegionBucket(text: string): string | null {
                     type="button"
                     role="switch"
                     aria-checked={isRoundTrip}
+                    disabled={isEditing}
                     onClick={async () => {
                       const next = !isRoundTrip;
                       setIsRoundTrip(next);
@@ -2645,7 +2873,7 @@ function getRegionBucket(text: string): string | null {
                     <span>Generating...</span>
                   </>
                 ) : (
-                  <span>Open trip plan</span>
+                  <span>{isEditing ? "Save & regenerate" : "Open trip plan"}</span>
                 )}
               </button>
             )}

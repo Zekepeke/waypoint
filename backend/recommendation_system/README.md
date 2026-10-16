@@ -180,6 +180,20 @@ is an estimate (all numbers in `defaults.yaml` → `budget:`):
   again from its visits, so the traveler's own edits show. Trips can't be created with less than
   `min_per_day_usd` a day.
 
+**Changing a trip's preferences** (stories 11, 13, 14). `PUT /trips/{tripId}/preferences` changes a saved trip's
+pace, styles, `detourKm`, accommodations or airline (owners and editors; the planner's Regenerate button opens the
+creation form in edit mode for it), then the client generates again:
+- *Pace* isn't part of the search fingerprint, so a new one only re-plans from the stored pool. Must-visits stay
+  even past the new pace's activities a day, with a note in `warnings` for each day that holds more of them.
+- *Styles* aren't in the fingerprint either: they only pick the activity searches' place types, which each
+  generation stores as `searchedActivityTypes`. When the new styles need no type the pool didn't ask for (narrower
+  styles, or back to ones searched before), it re-plans from the pool, whose places that match no chosen style
+  just stop being eligible. A style needing a new type searches again.
+- *Off-path distance* changes where the search looks, so it searches again. Narrowing it keeps the must-visits
+  picked under the wider one: the endpoint stores that range as `preferences.mustVisitDetourKm`, and the search
+  checks must-visits against the wider of the two (`search/common.py: must_visit_range_km`) while suggestions follow
+  the new distance. Widening past it clears it.
+
 ## Layout
 
 | Folder | What's in it |
