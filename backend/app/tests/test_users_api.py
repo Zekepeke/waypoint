@@ -60,6 +60,36 @@ def test_firestore_outage_is_503(monkeypatch):
     assert res.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
 
 
+# ---- POST /user must reject a revoked, disabled or deleted account's token ----
+
+@pytest.mark.parametrize("exc_name", ["RevokedIdTokenError", "UserDisabledError", "UserNotFoundError"])
+def test_post_user_rejects_revoked_or_deleted_users_token(monkeypatch, exc_name):
+    from fastapi.testclient import TestClient
+
+    from app import dependencies
+    from app.firebase import get_db
+    from app.main import app
+
+    def verify(token, app=None, check_revoked=False):
+        if check_revoked:  # only the revocation check can tell a deleted user from a live one
+            raise getattr(dependencies.auth, exc_name)("gone")
+        return {"uid": "u", "email": "u@example.com", "firebase": {"sign_in_provider": "password"}}
+
+    def must_not_register(*a, **k):
+        raise AssertionError("a profile was created for a revoked or deleted user")
+
+    monkeypatch.setattr(dependencies.auth, "verify_id_token", verify)
+    monkeypatch.setattr(dependencies, "init_app", lambda: None)
+    monkeypatch.setattr(users_router.users_service, "register_user", must_not_register)
+    app.dependency_overrides[get_db] = lambda: None
+    try:
+        res = TestClient(app).post("/user", json={"username": "ryan_s"}, headers={"Authorization": "Bearer t"})
+    finally:
+        app.dependency_overrides.clear()
+    assert res.status_code == 401
+    assert res.json()["error"]["code"] == "INVALID_TOKEN"
+
+
 # ---- GET /user/me (no emulator: the repository lookup is stubbed) ------
 
 def _get_me(monkeypatch, profile, *, as_user=True):

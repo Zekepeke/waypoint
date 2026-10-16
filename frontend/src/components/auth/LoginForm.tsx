@@ -10,7 +10,7 @@ import { completeProfileDestination, postAuthDestination, routes } from "@/lib/r
 
 const GENERIC_ERROR = "We couldn't sign you in. Please try again.";
 
-function messageFor(err: unknown): string {
+export function messageFor(err: unknown): string {
   if (err instanceof FirebaseError) {
     switch (err.code) {
       case "auth/invalid-credential":

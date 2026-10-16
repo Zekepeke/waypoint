@@ -1,6 +1,7 @@
 import time
 
 import pytest
+from google.api_core import exceptions as gcp_exceptions
 from fastapi.testclient import TestClient
 
 from app import dependencies
@@ -115,3 +116,55 @@ def test_reservation_cleanup_leaves_other_users_alone(api, emulator_db, unique_u
 
     users_repo.delete_username_reservations(emulator_db, unique_uid)
     assert emulator_db.collection("usernames").document(other_name).get().exists
+
+
+# ---- gaps found in the Phase 4 audit ----
+
+def test_invalid_token_on_delete_is_401_and_deletes_nothing(calls, monkeypatch):
+    def reject(*a, **k):
+        raise dependencies.auth.InvalidIdTokenError("bad")
+
+    monkeypatch.setattr(dependencies.auth, "verify_id_token", reject)
+    monkeypatch.setattr(dependencies, "init_app", lambda: None)
+    app.dependency_overrides[get_db] = lambda: None
+    try:
+        res = TestClient(app).delete("/user/me", headers={"Authorization": "Bearer nope"})
+    finally:
+        app.dependency_overrides.clear()
+    assert res.status_code == 401
+    assert res.json()["error"]["code"] == "INVALID_TOKEN"
+    assert calls == []
+
+
+def test_auth_user_is_deleted_by_uid_through_the_admin_sdk(calls, monkeypatch):
+    deleted: list[str] = []
+    monkeypatch.undo()  # the `calls` stubs would hide the real _delete_auth_user
+    monkeypatch.setattr(account_deletion, "_delete_trips", lambda db, uid: None)
+    monkeypatch.setattr(account_deletion.users_repo, "delete_user_doc", lambda db, uid: None)
+    monkeypatch.setattr(account_deletion.users_repo, "delete_username_reservations", lambda db, uid: [])
+    monkeypatch.setattr(account_deletion, "init_app", lambda: None)
+    monkeypatch.setattr(account_deletion.auth, "delete_user", lambda uid, app=None: deleted.append(uid))
+
+    assert _delete(make_user("uid-9", auth_time=int(time.time()))).status_code == 204
+    assert deleted == ["uid-9"]
+
+
+@pytest.mark.parametrize("failing", ["trips", "user_doc", "username"])
+def test_a_failed_firestore_step_never_reaches_auth_deletion(calls, monkeypatch, failing):
+    """Whichever Firestore step breaks, the Auth user survives so the account can be retried."""
+    repo = account_deletion.users_repo
+
+    def boom(*a, **k):
+        raise gcp_exceptions.ServiceUnavailable("firestore down")
+
+    target = {
+        "trips": (account_deletion, "_delete_trips"),
+        "user_doc": (repo, "delete_user_doc"),
+        "username": (repo, "delete_username_reservations"),
+    }[failing]
+    monkeypatch.setattr(*target, boom)
+
+    res = _delete(make_user(auth_time=int(time.time())))
+
+    assert res.status_code == 503  # Firestore outage, retryable
+    assert "auth_user" not in calls
