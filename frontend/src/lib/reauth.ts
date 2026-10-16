@@ -9,14 +9,28 @@ import {
 
 import { googleErrorMessage } from "@/components/auth/GoogleSignIn";
 import { messageFor as passwordErrorMessage } from "@/components/auth/LoginForm";
-import type { AuthProvider } from "@/lib/api";
+
+export type ReauthMethod = "google" | "password";
+
+/**
+ * Which ways the signed-in user can prove themselves, read from Firebase's live provider list. The Firestore
+ * authProvider field can be stale (Firebase drops an unverified password provider when the same email signs in
+ * with Google), so it must not decide this. Google comes first because it is the default when both are linked.
+ */
+export function reauthMethods(user: FirebaseUser): ReauthMethod[] {
+  const ids = user.providerData.map((p) => p.providerId);
+  const methods: ReauthMethod[] = [];
+  if (ids.includes("google.com")) methods.push("google");
+  if (ids.includes("password")) methods.push("password");
+  return methods.length > 0 ? methods : ["password"];
+}
 
 /**
  * Proves the signed-in user is still them, then forces a fresh ID token so the backend sees the new
  * auth_time (a cached token still carries the old one).
  */
-export async function reauthenticate(user: FirebaseUser, provider: AuthProvider, password?: string): Promise<void> {
-  if (provider === "google.com") {
+export async function reauthenticate(user: FirebaseUser, method: ReauthMethod, password?: string): Promise<void> {
+  if (method === "google") {
     await reauthenticateWithPopup(user, new GoogleAuthProvider());
   } else {
     if (!user.email || !password) throw new FirebaseError("auth/invalid-credential", "Password required.");
@@ -25,7 +39,15 @@ export async function reauthenticate(user: FirebaseUser, provider: AuthProvider,
   await user.getIdToken(true);
 }
 
-/** Same wording as the login screens for a wrong password or a cancelled/blocked Google popup. */
-export function reauthErrorMessage(err: unknown, provider: AuthProvider): string {
-  return provider === "google.com" ? googleErrorMessage(err) : passwordErrorMessage(err);
+/** Cancelled/blocked popups read like the login screen; a wrong password gets re-auth wording, not "Incorrect email or password." */
+export function reauthErrorMessage(err: unknown, method: ReauthMethod): string {
+  if (method === "google") return googleErrorMessage(err);
+  if (err instanceof FirebaseError) {
+    switch (err.code) {
+      case "auth/invalid-credential":
+      case "auth/wrong-password":
+        return "That password isn't right";
+    }
+  }
+  return passwordErrorMessage(err);
 }
