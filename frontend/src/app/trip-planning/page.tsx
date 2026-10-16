@@ -827,7 +827,7 @@ function TripPlanningContent({
   }
 
   // Safe fallback handlers for Next.js standalone page execution
-  const handleBack = onBack ?? (() => router.push("/"));
+  const handleBack = onBack ?? (() => router.push(routes.myTrips));
 
   const handleShare =
     onShare ??

@@ -6,6 +6,7 @@ import { useRef, useState, type FormEvent } from "react";
 
 import { ApiError, createProfile, isUsernameAvailable } from "@/lib/api";
 import GoogleSignInButton, { GOOGLE_GENERIC_ERROR, googleErrorMessage } from "@/components/auth/GoogleSignIn";
+import PasswordInput from "@/components/auth/PasswordInput";
 import { useAuth } from "@/context/AuthContext";
 import { completeProfileDestination, postAuthDestination } from "@/lib/routes";
 import { normalizeUsername, USERNAME_HELP, USERNAME_TAKEN_MESSAGE, usernameFormatError } from "@/lib/username";
@@ -173,7 +174,7 @@ export default function RegisterForm() {
 
       <div className="wp-field">
         <label htmlFor="reg-password" className="wp-label">Password</label>
-        <input id="reg-password" type="password" autoComplete="new-password" className="wp-control"
+        <PasswordInput id="reg-password" autoComplete="new-password" className="wp-control"
           value={password} disabled={awaitingUsername || busy || googleBusy} onChange={(e) => setPassword(e.target.value)}
           aria-invalid={invalid("password")} aria-describedby={describedBy("password")} />
         {errors.password && <p id="password-error" role="alert" className="wp-helper wp-helper--error">{errors.password}</p>}
@@ -181,7 +182,7 @@ export default function RegisterForm() {
 
       <div className="wp-field">
         <label htmlFor="reg-confirm" className="wp-label">Confirm password</label>
-        <input id="reg-confirm" type="password" autoComplete="new-password" className="wp-control"
+        <PasswordInput id="reg-confirm" autoComplete="new-password" className="wp-control"
           value={confirm} disabled={awaitingUsername || busy || googleBusy} onChange={(e) => setConfirm(e.target.value)}
           aria-invalid={invalid("confirm")} aria-describedby={describedBy("confirm")} />
         {errors.confirm && <p id="confirm-error" role="alert" className="wp-helper wp-helper--error">{errors.confirm}</p>}

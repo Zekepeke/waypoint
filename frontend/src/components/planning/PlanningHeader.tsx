@@ -58,7 +58,7 @@ export default function PlanningHeader({
       <button
         onClick={onBack}
         className="flex items-center gap-2 text-sm text-muted hover:text-ink transition-colors cursor-pointer bg-transparent border-0 p-0"
-        aria-label="Back to home"
+        aria-label="Back to trips list"
       >
         <svg
           width="16"

@@ -187,7 +187,10 @@
 .wp-textarea { min-height: 6rem; resize: vertical; }
 .wp-input-wrap { position: relative; }
 .wp-input-wrap .wp-control { padding-right: var(--space-10); }
-.wp-input-action { position: absolute; right: var(--space-3); top: 50%; translate: 0 -50%; border: 0; background: transparent; color: var(--color-text-secondary); cursor: pointer; }
+.wp-input-action { position: absolute; right: var(--space-3); top: 50%; translate: 0 -50%; display: inline-flex; align-items: center; justify-content: center; padding: var(--space-1); border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--color-text-secondary); cursor: pointer; transition: color var(--duration-hover); }
+.wp-input-action:hover { color: var(--color-text-primary); }
+.wp-input-action:focus-visible { outline: none; box-shadow: var(--focus-ring); color: var(--color-accent); }
+.wp-input-action:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .wp-segmented { display: inline-flex; gap: var(--space-1); padding: var(--space-1); border-radius: var(--radius-sm); background: var(--color-surface-muted); }
 .wp-segment { min-height: var(--control-height-sm); padding-inline: var(--space-4); border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--color-text-secondary); font: var(--font-weight-medium) var(--font-size-body-sm)/1 var(--font-body); cursor: pointer; }
