@@ -1005,3 +1005,285 @@ def test_create_destination_trip_invalid_or_unresolvable_location_is_422():
         app.dependency_overrides.clear()
 
 
+def test_validate_road_trip_route():
+    import httpx
+    from app.services.places import PlacesService
+
+    client = TestClient(app)
+
+    # 1. Single stop or empty stops is valid
+    res_single = client.post(
+        "/trips/validate-route",
+        json={"startingCity": "Los Angeles, CA", "startingCityPlaceId": "osm_R207359"},
+    )
+    assert res_single.status_code == 200
+    assert res_single.json()["valid"] is True
+
+    # 2. Known valid route (LA to SF)
+    res_valid = client.post(
+        "/trips/validate-route",
+        json={
+            "startingCity": "Los Angeles, CA",
+            "startingCityPlaceId": "osm_R207359",
+            "endingCity": "San Francisco, CA",
+            "endingCityPlaceId": "osm_R111968",
+        },
+    )
+    assert res_valid.status_code == 200
+    assert res_valid.json()["valid"] is True
+
+    # 3. Disjoint region (Honolulu to Los Angeles) returns 422 ROUTE_NOT_DRIVABLE
+    res_disjoint = client.post(
+        "/trips/validate-route",
+        json={
+            "startingCity": "Honolulu, HI",
+            "endingCity": "Los Angeles, CA",
+        },
+    )
+    assert res_disjoint.status_code == 422
+    assert res_disjoint.json()["error"]["code"] == "ROUTE_NOT_DRIVABLE"
+
+    # 4. Disjoint stop along the way (LA -> Honolulu -> SF)
+    res_stop_disjoint = client.post(
+        "/trips/validate-route",
+        json={
+            "startingCity": "Los Angeles, CA",
+            "endingCity": "San Francisco, CA",
+            "stopsAlongWay": ["Honolulu, HI"],
+        },
+    )
+    assert res_stop_disjoint.status_code == 422
+    assert res_stop_disjoint.json()["error"]["code"] == "ROUTE_NOT_DRIVABLE"
+
+    # 5. Unroutable coordinates via PlacesService
+    async def mock_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.geoapify.com" and request.url.path == "/v2/place-details":
+            osm_id = request.url.params.get("osm_id")
+            if osm_id == "207359":
+                return httpx.Response(
+                    200,
+                    json={"features": [{"properties": {"name": "Los Angeles", "lat": 34.0522, "lon": -118.2437}}]},
+                )
+            return httpx.Response(
+                200,
+                json={"features": [{"properties": {"name": "Juneau", "lat": 58.3019, "lon": -134.4197}}]},
+            )
+        if request.url.host == "api.mapbox.com":
+            return httpx.Response(200, json={"code": "NoRoute", "routes": []})
+        return httpx.Response(400, json={"message": "No route found"})
+
+    service = PlacesService(
+        geoapify_key="fake-geo",
+        mapbox_token="fake-mapbox",
+        client=httpx.AsyncClient(transport=httpx.MockTransport(mock_handler)),
+    )
+    app.dependency_overrides[dependencies.get_places_service] = lambda: service
+
+    try:
+        res_unroutable = client.post(
+            "/trips/validate-route",
+            json={
+                "startingCity": "Los Angeles, CA",
+                "startingCityPlaceId": "osm_R207359",
+                "endingCity": "Juneau, AK",
+                "endingCityPlaceId": "osm_R999999",
+                "stops": [
+                    {"placeId": "osm_R207359", "name": "Los Angeles"},
+                    {"placeId": "osm_R999999", "name": "Juneau"},
+                ],
+            },
+        )
+        assert res_unroutable.status_code == 422
+        assert res_unroutable.json()["error"]["code"] == "ROUTE_NOT_DRIVABLE"
+    finally:
+        app.dependency_overrides.clear()
+
+    # 6. Additional stop checked against one of start or end destination when both available
+    # Start: LA, End: SF (both in _KNOWN_PLACE_COORDS)
+    # Stop: Chicago (in _KNOWN_PLACE_COORDS, routable to start)
+    res_with_wp = client.post(
+        "/trips/validate-route",
+        json={
+            "startingCity": "Los Angeles, CA",
+            "startingCityPlaceId": "osm_R207359",
+            "endingCity": "San Francisco, CA",
+            "endingCityPlaceId": "osm_R111968",
+            "stopsAlongWay": ["Chicago, IL"],
+            "stopsAlongWayPlaceIds": ["osm_R122604"],
+        },
+    )
+    assert res_with_wp.status_code == 200
+    assert res_with_wp.json()["valid"] is True
+
+    # 7. Washington DC to Philadelphia with Sydney Australia as a stop fails
+    res_sydney = client.post(
+        "/trips/validate-route",
+        json={
+            "startingCity": "Washington, DC",
+            "endingCity": "Philadelphia, PA",
+            "stopsAlongWay": ["Sydney, Australia"],
+        },
+    )
+    assert res_sydney.status_code == 422
+    assert res_sydney.json()["error"]["code"] == "ROUTE_NOT_DRIVABLE"
+
+
+def test_create_road_trip_unroutable_stop_fails():
+    client = TestClient(app)
+    user = make_profile()
+    app.dependency_overrides[dependencies.require_profile] = lambda: user
+
+    mock_db = MagicMock()
+    app.dependency_overrides[get_db] = lambda: mock_db
+    try:
+        payload = {
+            "name": "DC to Philly via Sydney",
+            "tripType": "road_trip",
+            "startDate": "2026-07-01",
+            "endDate": "2026-07-07",
+            "startingCity": "Washington, DC",
+            "endingCity": "Philadelphia, PA",
+            "stopsAlongWay": ["Sydney, Australia"],
+            "preferences": {
+                "budget": 3000,
+                "pace": "packed",
+                "detourKm": 25,
+            },
+        }
+        res = client.post("/trips", json=payload)
+        assert res.status_code == 422
+        assert res.json()["error"]["code"] == "ROUTE_NOT_DRIVABLE"
+    finally:
+        app.dependency_overrides.clear()
+
+
+
+
+
+
+
+def _workspace_trip(trip_type: str, owner: str) -> TripOut:
+    from app.schemas.trips import PlaceItem
+    return TripOut(
+        id="trip-ws-1",
+        name="Workspace Trip",
+        trip_type=trip_type,
+        start_date=date(2026, 7, 1),
+        end_date=date(2026, 7, 3),
+        is_round_trip=False,
+        round_trip=False,
+        visibility="private",
+        is_public=False,
+        shared_user_ids=[],
+        is_shared_on_homepage=False,
+        destination_summary="Chicago → Nashville",
+        stops=[PlaceItem(place_id="place-chicago", name="Chicago, IL"),
+               PlaceItem(place_id="place-nashville", name="Nashville, TN")],
+        preferences=TripPreferencesOut(budget=1200, pace="moderate"),
+        trip_members={owner: TripMember(role="owner", joined_at=datetime.now(timezone.utc))},
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+    )
+
+
+def test_trip_workspace_has_the_trip_plan_and_route_in_one_response(monkeypatch):
+    from app.schemas.places import TripRouteResult
+    from recommendation_system.schemas import TripPlanResponse
+
+    owner = make_profile(uid="ws-owner")
+    app.dependency_overrides[dependencies.optional_profile] = lambda: owner
+    app.dependency_overrides[get_db] = lambda: MagicMock()
+    monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, tid: _workspace_trip("road_trip", owner.uid))
+
+    async def plan(db, trip_id, **kwargs):
+        return TripPlanResponse(trip_id=trip_id, status="complete")
+
+    async def route(db, caller, trip_id, places_service, trip=None):
+        assert trip is not None  # the trip already read is passed on, not read again
+        return TripRouteResult(trip_id=trip_id, distance_meters=760000, duration_seconds=25200,
+                               duration_text="7h", distance_text="472.2 mi", points=[{"lat": 41.9, "lng": -87.6}])
+
+    monkeypatch.setattr("recommendation_system.api.service.get_plan_for_trip", plan)
+    monkeypatch.setattr("app.services.trips.get_trip_route", route)
+    try:
+        res = TestClient(app).get("/trips/trip-ws-1/workspace")
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["trip"]["id"] == "trip-ws-1" and body["plan"]["status"] == "complete"
+        assert body["route"]["distanceText"] == "472.2 mi"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_trip_workspace_without_a_route_still_answers(monkeypatch):
+    from recommendation_system.schemas import TripPlanResponse
+
+    owner = make_profile(uid="ws-owner")
+    app.dependency_overrides[dependencies.optional_profile] = lambda: owner
+    app.dependency_overrides[get_db] = lambda: MagicMock()
+    monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, tid: _workspace_trip("road_trip", owner.uid))
+
+    async def plan(db, trip_id, **kwargs):
+        return TripPlanResponse(trip_id=trip_id, status="complete")
+
+    async def no_route(*args, **kwargs):
+        from app.errors import RouteNotDrivable
+        raise RouteNotDrivable()
+
+    monkeypatch.setattr("recommendation_system.api.service.get_plan_for_trip", plan)
+    monkeypatch.setattr("app.services.trips.get_trip_route", no_route)
+    try:
+        res = TestClient(app).get("/trips/trip-ws-1/workspace")
+        assert res.status_code == 200 and res.json()["route"] is None
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_trip_workspace_of_someone_elses_private_trip_is_403(monkeypatch):
+    from recommendation_system.schemas import TripPlanResponse
+
+    app.dependency_overrides[dependencies.optional_profile] = lambda: make_profile(uid="stranger")
+    app.dependency_overrides[get_db] = lambda: MagicMock()
+    monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, tid: _workspace_trip("destination", "ws-owner"))
+
+    async def plan(db, trip_id, **kwargs):
+        return TripPlanResponse(trip_id=trip_id, status="complete")
+
+    monkeypatch.setattr("recommendation_system.api.service.get_plan_for_trip", plan)
+    try:
+        res = TestClient(app).get("/trips/trip-ws-1/workspace")
+        assert res.status_code == 403
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_owner_renames_the_trip(monkeypatch):
+    owner = make_profile(uid="ws-owner")
+    renamed: dict[str, str] = {}
+    app.dependency_overrides[dependencies.require_profile] = lambda: owner
+    app.dependency_overrides[get_db] = lambda: MagicMock()
+    monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, tid: _workspace_trip("destination", owner.uid))
+
+    def set_name(db, trip_id, name):
+        renamed[trip_id] = name
+        return _workspace_trip("destination", owner.uid).model_copy(update={"name": name})
+
+    monkeypatch.setattr("app.repositories.trips.set_name", set_name)
+    try:
+        res = TestClient(app).put("/trips/trip-ws-1/name", json={"name": "  Summer in Barcelona  "})
+        assert res.status_code == 200, res.text
+        assert res.json()["name"] == "Summer in Barcelona" and renamed == {"trip-ws-1": "Summer in Barcelona"}
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_only_owners_and_editors_rename_and_names_cant_be_blank(monkeypatch):
+    app.dependency_overrides[dependencies.require_profile] = lambda: make_profile(uid="stranger")
+    app.dependency_overrides[get_db] = lambda: MagicMock()
+    monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, tid: _workspace_trip("destination", "ws-owner"))
+    try:
+        client = TestClient(app)
+        assert client.put("/trips/trip-ws-1/name", json={"name": "Mine now"}).status_code == 403
+        assert client.put("/trips/trip-ws-1/name", json={"name": "   "}).status_code == 422
+    finally:
+        app.dependency_overrides.clear()

@@ -35,6 +35,9 @@ export interface PlaceImageProps {
   showCredit?: boolean;
   /** Where the credit sits, so it stays clear of text laid over the image. */
   creditPosition?: "bottom-right" | "top-left";
+  /** One of the first images on screen: fetched at once and ahead of others. The rest load as they near the
+   * viewport, so a plan's dozens of cards don't compete with the few the traveler is looking at. */
+  priority?: boolean;
   /** What the trip already stored for this place: its id (so a photo found now is stored too), the credit of a
    * stored photo, and whether one was looked for (none found: the map shows at once, with no lookup). */
   stored?: {
@@ -65,6 +68,7 @@ export default function PlaceImage({
   imgClassName = "",
   showCredit = true,
   creditPosition = "bottom-right",
+  priority = false,
   stored,
 }: PlaceImageProps) {
   const hasCoords = lat != null && lng != null && Number.isFinite(lat) && Number.isFinite(lng);
@@ -120,8 +124,16 @@ export default function PlaceImage({
   }
   const lookingUp = !shown && hasCoords && found === undefined;
 
+  // A stored Mapillary photo's link is signed and expires after a while: when it stops loading, look the place
+  // up once more for a fresh link (the backend stores it over the old one) instead of settling for the map.
+  const [refreshed, setRefreshed] = useState(false);
+
   function onError(url: string) {
     setBroken((prev) => new Set(prev).add(url));
+    if (!refreshed && hasCoords && url === ownImage && stored?.imageCredit?.includes("Mapillary")) {
+      setRefreshed(true);
+      void fetchPlacePhoto(name, lat as number, lng as number, "visible", stored?.placeId ?? null).then(setFound);
+    }
   }
 
   function stop(event: MouseEvent) {
@@ -136,7 +148,8 @@ export default function PlaceImage({
             key={shown.url}
             src={shown.url}
             alt={name}
-            loading="eager"
+            loading={priority ? "eager" : "lazy"}
+            fetchPriority={priority ? "high" : "auto"}
             decoding="async"
             onError={() => onError(shown.url)}
             className={`w-full h-full object-cover ${imgClassName}`}

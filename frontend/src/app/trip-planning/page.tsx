@@ -4,10 +4,9 @@ import React, { useState, useEffect, useRef, Suspense, type DragEvent, type Reac
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   ApiError,
-  getTrip,
-  getTripPlan,
-  generateTripPlan,
+  generateAndGetPlan,
   getTripRoute,
+  getTripWorkspace,
   cancelPlacePhotoLookups,
   prefetchPlacePhotos,
   setPhotoTrip,
@@ -15,12 +14,14 @@ import {
   toStoredMustVisit,
   updateTripBudget,
   updateTripDates,
+  updateTripName,
   updateTripMustVisit,
   type MustVisitPlace,
   type MustVisitTripContext,
   type BudgetSummary,
   type PlanDay,
   type PlanDayEdit,
+  type TripPlanResponse,
   type TripRouteResult,
   type TripResponse,
   type TripType,
@@ -28,7 +29,10 @@ import {
 import { auth } from "@/lib/firebase";
 import {
   readSharedTripWorkspace,
+  readSharedTripWorkspaceAsync,
   saveSharedTripWorkspace,
+  workspaceFromPlan,
+  type SharedTripWorkspaceData,
 } from "@/lib/tripPlanCache";
 import {
   adaptPlanToTripLocations,
@@ -62,6 +66,7 @@ import InsertStopPicker from "@/components/itinerary/InsertStopPicker";
 import TimeRangeEditor from "@/components/itinerary/TimeRangeEditor";
 import { MustVisitPicker } from "@/components/MustVisitPicker";
 import { useAuth } from "@/context/AuthContext";
+import { routes } from "@/lib/routes";
 import { DayWeatherTile, ActivityWeatherTile } from "@/components/WeatherTile";
 import PlaceImage from "@/components/PlaceImage";
 import PlaceFacts from "@/components/PlaceFacts";
@@ -464,8 +469,7 @@ function TripPlanningContent({
       const token = (await firebaseUser?.getIdToken()) ?? undefined;
       const updated = await updateTripMustVisit(tripId, next.map(toStoredMustVisit), token);
       setLoadedTrip(updated);
-      const generated = await generateTripPlan(tripId, undefined, token);
-      const plan = await getTripPlan(tripId, token);
+      const { plan, generated } = await generateAndGetPlan(tripId, token);
       const adapted = adaptPlanToTripLocations(plan, updated);
       setPlanBudget(plan.budget ?? null);
       setRawPlanDays(plan.days ?? []);
@@ -473,6 +477,7 @@ function TripPlanningContent({
       onLocationsChange?.(adapted.locations);
       setAdditionalStops(adapted.additionalStops);
       setPlanDays(adapted.days);
+      followUpWhileEnriching(plan, { days: adapted.days, locations: adapted.locations });
       setEditedByHand(false);
       setSelectedId(null);
       setShowDetails(false);
@@ -493,6 +498,25 @@ function TripPlanningContent({
     readPersistedTripDates(tripId)
   );
 
+  /** Rename the trip: shown at once, saved to the trip (put back if saving fails, with the reason). */
+  async function handleRenameTrip(name: string) {
+    const previous = currentTripTitle;
+    setCurrentTripTitle(name);
+    if (!tripId) return; // a preview with no saved trip: the name is just shown
+    setCurrentSaveStatus("Saving…");
+    try {
+      const token = (await firebaseUser?.getIdToken()) ?? undefined;
+      const updated = await updateTripName(tripId, name, token);
+      setLoadedTrip(updated);
+      setCurrentTripTitle(updated.name || name);
+      setCurrentSaveStatus("Saved to cloud");
+    } catch (err) {
+      setCurrentTripTitle(previous);
+      setCurrentSaveStatus("Not saved");
+      throw err instanceof ApiError ? new Error(err.message) : err;
+    }
+  }
+
   /** Story 14: change the budget and re-plan to fit it. Only re-plans (the search is reused), so it's quick. */
   async function handleBudgetChange(budgetUsd: number) {
     if (!tripId) return;
@@ -502,8 +526,7 @@ function TripPlanningContent({
       const token = (await firebaseUser?.getIdToken()) ?? undefined;
       const updated = await updateTripBudget(tripId, budgetUsd, token);
       setLoadedTrip(updated);
-      await generateTripPlan(tripId, undefined, token);
-      const plan = await getTripPlan(tripId, token);
+      const { plan } = await generateAndGetPlan(tripId, token);
       const adapted = adaptPlanToTripLocations(plan, updated);
       setPlanBudget(plan.budget ?? null);
       setRawPlanDays(plan.days ?? []);
@@ -511,6 +534,7 @@ function TripPlanningContent({
       onLocationsChange?.(adapted.locations);
       setAdditionalStops(adapted.additionalStops);
       setPlanDays(adapted.days);
+      followUpWhileEnriching(plan, { days: adapted.days, locations: adapted.locations });
       setEditedByHand(false);
       setCurrentSaveStatus("Saved to cloud");
       flash(plan.budget?.message ?? "Itinerary replanned for your new budget.", 4500);
@@ -562,8 +586,7 @@ function TripPlanningContent({
       const token = (await firebaseUser?.getIdToken()) ?? undefined;
       const updated = await updateTripDates(tripId, nextStartDate, nextEndDate, token);
       setLoadedTrip(updated);
-      await generateTripPlan(tripId, undefined, token);
-      const plan = await getTripPlan(tripId, token);
+      const { plan } = await generateAndGetPlan(tripId, token);
       const adapted = adaptPlanToTripLocations(plan, updated);
       setPlanBudget(plan.budget ?? null);
       setRawPlanDays(plan.days ?? []);
@@ -577,6 +600,12 @@ function TripPlanningContent({
       if (adapted.days.length > 0) {
         setPlanDays(adapted.days);
       }
+      followUpWhileEnriching(
+        plan,
+        adapted.days.length > 0 && adapted.locations.length > 0
+          ? { days: adapted.days, locations: adapted.locations }
+          : undefined
+      );
       setEditedByHand(false);
       setCurrentSaveStatus("Saved to cloud");
       flash("Updated trip dates and replanned your itinerary.", 4000);
@@ -592,131 +621,157 @@ function TripPlanningContent({
     }
   }
 
-  // Load real trip and recommendation plan dynamically if ?id=tripId is in URL and not already in shared cache
+  // What the page last showed from the cache or the backend; while the plan state is still exactly that, the
+  // traveler hasn't changed anything and a fresher copy from the backend can replace it.
+  const shownPlanRef = useRef<{ days: PlanDaySummary[]; locations: TripLocation[] } | null>(null);
+  const planDaysRef = useRef(planDaysState);
+  const locationsRef = useRef(locations);
+  useEffect(() => {
+    planDaysRef.current = planDaysState;
+    locationsRef.current = locations;
+  }, [planDaysState, locations]);
+
+  /** Show a workspace (from the cache, or as the backend sent it) and remember it as what's shown. */
+  function showWorkspace(workspace: Partial<SharedTripWorkspaceData>) {
+    const trip = workspace.trip ?? null;
+    if (trip) {
+      setLoadedTrip(trip);
+      if (trip.name) setCurrentTripTitle(trip.name);
+      if (trip.tripType) setTripType(trip.tripType);
+    } else if (workspace.tripTitle) {
+      setCurrentTripTitle(workspace.tripTitle);
+    }
+    const startDate = trip?.startDate ?? workspace.startDate;
+    const endDate = trip?.endDate ?? workspace.endDate;
+    if (startDate && endDate) setCustomTripDates({ startDate, endDate });
+    const nextLocations = workspace.locations ?? [];
+    const nextDays = workspace.days ?? [];
+    if (nextLocations.length > 0 || nextDays.length > 0) {
+      setLocations(nextLocations);
+      onLocationsChange?.(nextLocations);
+      setPlanDays(nextDays);
+      shownPlanRef.current = { days: nextDays, locations: nextLocations };
+      planDaysRef.current = nextDays;
+      locationsRef.current = nextLocations;
+    }
+    if (workspace.additionalStops && workspace.additionalStops.length > 0) {
+      setAdditionalStops(workspace.additionalStops);
+    }
+    if (workspace.rawPlanDays) setRawPlanDays(workspace.rawPlanDays);
+    if (workspace.planBudget !== undefined) setPlanBudget(workspace.planBudget);
+    if (workspace.routeData !== undefined) setRouteData(workspace.routeData);
+  }
+
+  /** Whether the plan on screen is still the one last shown (the traveler hasn't edited it since). */
+  function planUntouched(): boolean {
+    const shown = shownPlanRef.current;
+    return !shown || (planDaysRef.current === shown.days && locationsRef.current === shown.locations);
+  }
+
+  // A fresh copy of the trip from the backend (GET /trips/{id}/workspace: trip, plan and route in one request).
+  // Kept in a ref so re-planning handlers can ask for one too.
+  const refreshWorkspaceRef = useRef<(() => Promise<void>) | null>(null);
+
+  /**
+   * After showing a plan generate just returned: if weather, photos or place details were still coming in, fetch
+   * the saved plan (the backend answers once it's saved, with them) and show it unless the traveler has edited.
+   */
+  function followUpWhileEnriching(plan: TripPlanResponse, shown?: { days: PlanDaySummary[]; locations: TripLocation[] }) {
+    if (shown) {
+      shownPlanRef.current = shown;
+      planDaysRef.current = shown.days;
+      locationsRef.current = shown.locations;
+    }
+    if (plan.status === "enriching") {
+      window.setTimeout(() => void refreshWorkspaceRef.current?.(), 500);
+    }
+  }
+
+  // Show the trip at once from whatever cache has it (memory, the tab, or IndexedDB from an earlier visit), then
+  // fetch it fresh in one request and show that unless the traveler has started editing. Generates the plan if the
+  // trip has none yet.
   useEffect(() => {
     if (!tripId) return;
+    let isMounted = true;
+    let showingCache = false;
 
     const cached = readSharedTripWorkspace(tripId);
     if (cached && (cached.locations.length > 0 || cached.days.length > 0)) {
-      if (cached.trip) {
-        setLoadedTrip(cached.trip);
-        if (cached.trip.name) setCurrentTripTitle(cached.trip.name);
-        if (cached.trip.tripType) setTripType(cached.trip.tripType);
-      } else if (cached.tripTitle) {
-        setCurrentTripTitle(cached.tripTitle);
-      }
-      if (cached.startDate && cached.endDate) {
-        setCustomTripDates({ startDate: cached.startDate, endDate: cached.endDate });
-      }
-      setLocations(cached.locations);
-      onLocationsChange?.(cached.locations);
-      setPlanDays(cached.days);
-      setAdditionalStops(cached.additionalStops);
-      setRawPlanDays(cached.rawPlanDays);
-      if (cached.planBudget !== undefined) setPlanBudget(cached.planBudget);
-      if (cached.routeData !== undefined) setRouteData(cached.routeData);
+      showWorkspace(cached);
+      showingCache = true;
       setPageLoading(false);
-      return;
+    } else {
+      // Not in this tab yet: an earlier visit's copy may be in IndexedDB, usually well before the network answers.
+      void readSharedTripWorkspaceAsync(tripId).then((stored) => {
+        if (!isMounted || !stored || shownPlanRef.current) return;
+        showWorkspace(stored);
+        showingCache = true;
+        setPageLoading(false);
+      });
     }
 
-    let isMounted = true;
-    async function loadTripAndPlan() {
-      setPageLoading(true);
-      setPageError(null);
-
+    async function fetchWorkspace() {
+      let token: string | undefined = undefined;
       try {
-        let token: string | undefined = undefined;
+        if (auth.currentUser) token = await auth.currentUser.getIdToken();
+      } catch {
+        // guest or unauthenticated
+      }
+      const workspace = await getTripWorkspace(tripId!, token);
+      let { plan } = workspace;
+      let route = workspace.route ?? null;
+      const trip = workspace.trip;
+
+      // If not generated or empty, trigger on-demand generation
+      if (plan.status === "not_generated" || !plan.days || plan.days.length === 0) {
         try {
-          if (auth.currentUser) {
-            token = await auth.currentUser.getIdToken();
+          plan = (await generateAndGetPlan(tripId!, token)).plan;
+          if (trip?.tripType !== "destination" && !route) {
+            route = await getTripRoute(tripId!, token).catch(() => null);
           }
-        } catch {
-          // guest or unauthenticated
+        } catch (genErr) {
+          console.warn("Could not generate on-demand recommendations:", genErr);
         }
+      }
+      if (!isMounted) return;
+      if (showingCache && !planUntouched()) return; // the traveler's edits win; they save on their own
 
-        const trip = await getTrip(tripId!, token);
-        if (!isMounted) return;
+      if (trip?.startDate && trip?.endDate) {
+        persistTripDatesToStorage(tripId, trip.startDate, trip.endDate);
+      }
+      const fresh = workspaceFromPlan(trip, plan, route);
+      showWorkspace(fresh);
+      saveSharedTripWorkspace(tripId, fresh);
+      setCurrentSaveStatus("Saved to cloud");
+      if (plan.status === "enriching") followUpWhileEnriching(plan);
+    }
 
-        setLoadedTrip(trip);
-        if (trip?.name) {
-          setCurrentTripTitle(trip.name);
-        }
-        if (trip?.tripType) {
-          setTripType(trip.tripType);
-        }
-        if (trip?.startDate && trip?.endDate) {
-          setCustomTripDates({ startDate: trip.startDate, endDate: trip.endDate });
-          persistTripDatesToStorage(tripId, trip.startDate, trip.endDate);
-        }
+    refreshWorkspaceRef.current = async () => {
+      try {
+        await fetchWorkspace();
+      } catch (err) {
+        console.warn("Background refresh of the trip failed:", err);
+      }
+    };
 
-        let plan = await getTripPlan(tripId!, token);
-        if (!isMounted) return;
-
-        // If not generated or empty, trigger on-demand generation
-        if (
-          plan.status === "not_generated" ||
-          !plan.days ||
-          plan.days.length === 0
-        ) {
-          try {
-            await generateTripPlan(tripId!, undefined, token);
-            plan = await getTripPlan(tripId!, token);
-          } catch (genErr) {
-            console.warn("Could not generate on-demand recommendations:", genErr);
-          }
-        }
-
-        if (!isMounted) return;
-
-        const adapted = adaptPlanToTripLocations(plan, trip);
-        setPlanBudget(plan.budget ?? null);
-        setRawPlanDays(plan.days ?? []);
-        setPlanDays(adapted.days);
-        if (adapted.locations.length > 0) {
-          setLocations(adapted.locations);
-          onLocationsChange?.(adapted.locations);
-        }
-        if (adapted.additionalStops.length > 0) {
-          setAdditionalStops(adapted.additionalStops);
-        }
-
-        // Only fetch driving route from the backend router for road trips with multiple stops
-        let fetchedRoute: TripRouteResult | null = null;
-        if (trip?.tripType !== "destination" && adapted.locations.length >= 2) {
-          try {
-            const route = await getTripRoute(tripId!, token);
-            if (isMounted && route) {
-              fetchedRoute = route;
-              setRouteData(route);
-            }
-          } catch (routeErr) {
-            console.warn("Could not fetch route from backend for trip:", routeErr);
-          }
-        }
-
-        saveSharedTripWorkspace(tripId, {
-          trip,
-          tripTitle: trip?.name || currentTripTitle,
-          tripType: trip?.tripType || tripType,
-          startDate: trip?.startDate || customTripDates?.startDate,
-          endDate: trip?.endDate || customTripDates?.endDate,
-          locations: adapted.locations,
-          days: adapted.days,
-          additionalStops: adapted.additionalStops,
-          rawPlanDays: plan.days ?? [],
-          planBudget: plan.budget ?? null,
-          routeData: fetchedRoute,
-        });
-
-        setCurrentSaveStatus("Saved to cloud");
+    async function loadTripAndPlan() {
+      if (!showingCache) {
+        setPageLoading(true);
+        setPageError(null);
+      }
+      try {
+        await fetchWorkspace();
       } catch (err: unknown) {
         if (!isMounted) return;
         console.error("Error loading trip data:", err);
-        setPageError(
-          err instanceof Error
-            ? err.message
-            : "Failed to load itinerary. Showing baseline preview."
-        );
+        const gone = err instanceof ApiError && (err.status === 404 || err.status === 403);
+        if (!showingCache || gone) {
+          setPageError(
+            err instanceof Error
+              ? err.message
+              : "Failed to load itinerary. Showing baseline preview."
+          );
+        }
       } finally {
         if (isMounted) {
           setPageLoading(false);
@@ -728,7 +783,10 @@ function TripPlanningContent({
 
     return () => {
       isMounted = false;
+      refreshWorkspaceRef.current = null;
     };
+    // showWorkspace/planUntouched only touch state setters and refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tripId, onLocationsChange]);
 
   // Apply persisted custom dates on mount when in local/preview mode so reloads keep the updated schedule
@@ -801,6 +859,24 @@ function TripPlanningContent({
       void flushPlanSave();
       router.push(tripId ? `/calendar?id=${encodeURIComponent(tripId)}` : "/calendar");
     });
+
+  const handleSettings = () => {
+    saveSharedTripWorkspace(tripId, {
+      trip: loadedTrip,
+      tripTitle: currentTripTitle,
+      tripType,
+      startDate: tripStartDate,
+      endDate: tripEndDate,
+      locations,
+      days: planDaysState,
+      additionalStops,
+      rawPlanDays,
+      planBudget,
+      routeData,
+    });
+    void flushPlanSave();
+    router.push(routes.preferences);
+  };
 
   // Owners and editors can rearrange the plan (and a preview without a saved trip is the viewer's own).
   const canEditPlan = !tripId || canEditMustVisit;
@@ -1492,34 +1568,71 @@ function TripPlanningContent({
   const DEFAULT_SIDEBAR_WIDTH = 384;
   const MIN_SIDEBAR_WIDTH = 300;
   const MAX_SIDEBAR_WIDTH = 720;
-  const [sidebarWidth, setSidebarWidth] = useState<number>(DEFAULT_SIDEBAR_WIDTH);
+  const SIDEBAR_WIDTH_KEY = "waypoint_sidebar_width";
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem(SIDEBAR_WIDTH_KEY));
+      if (saved >= MIN_SIDEBAR_WIDTH && saved <= MAX_SIDEBAR_WIDTH) return saved;
+    } catch {
+      // No storage (private mode, or rendering on the server): the default width
+    }
+    return DEFAULT_SIDEBAR_WIDTH;
+  });
   const [isResizingSidebar, setIsResizingSidebar] = useState<boolean>(false);
+  const sidebarRef = useRef<HTMLElement | null>(null);
 
   const clampSidebarWidth = React.useCallback((nextWidth: number) => {
     const viewportCap = typeof window !== "undefined" ? Math.max(MIN_SIDEBAR_WIDTH, Math.floor(window.innerWidth * 0.6)) : MAX_SIDEBAR_WIDTH;
     return Math.min(Math.min(MAX_SIDEBAR_WIDTH, viewportCap), Math.max(MIN_SIDEBAR_WIDTH, Math.round(nextWidth)));
   }, []);
 
+  // Remember the traveler's width for next time.
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth));
+    } catch {
+      // Storage unavailable: the width just isn't remembered
+    }
+  }, [sidebarWidth]);
+
+  // Dragging writes the width straight to the sidebar's CSS variable, once per frame, instead of re-rendering the
+  // whole planner on every pointer move; the width is committed to state when the drag ends. Pointer capture keeps
+  // the drag going when the pointer crosses the map or leaves the window, and works for touch and pens too.
   const handleStartResizeSidebar = React.useCallback(
-    (event: React.MouseEvent<HTMLDivElement>) => {
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) return;
       event.preventDefault();
+      const handle = event.currentTarget;
+      const sidebar = sidebarRef.current;
+      handle.setPointerCapture(event.pointerId);
       const startX = event.clientX;
-      const startWidth = sidebarWidth;
+      const startWidth = sidebar?.getBoundingClientRect().width ?? sidebarWidth;
+      let width = clampSidebarWidth(startWidth);
+      let frame: number | null = null;
       setIsResizingSidebar(true);
 
-      const handleMouseMove = (moveEvent: MouseEvent) => {
-        const delta = moveEvent.clientX - startX;
-        setSidebarWidth(clampSidebarWidth(startWidth + delta));
+      const handleMove = (moveEvent: PointerEvent) => {
+        width = clampSidebarWidth(startWidth + moveEvent.clientX - startX);
+        if (frame != null) return;
+        frame = window.requestAnimationFrame(() => {
+          frame = null;
+          sidebar?.style.setProperty("--sidebar-width", `${width}px`);
+        });
       };
 
-      const handleMouseUp = () => {
+      const handleEnd = () => {
+        if (frame != null) window.cancelAnimationFrame(frame);
+        sidebar?.style.setProperty("--sidebar-width", `${width}px`);
+        setSidebarWidth(width);
         setIsResizingSidebar(false);
-        window.removeEventListener("mousemove", handleMouseMove);
-        window.removeEventListener("mouseup", handleMouseUp);
+        handle.removeEventListener("pointermove", handleMove);
+        handle.removeEventListener("pointerup", handleEnd);
+        handle.removeEventListener("pointercancel", handleEnd);
       };
 
-      window.addEventListener("mousemove", handleMouseMove);
-      window.addEventListener("mouseup", handleMouseUp);
+      handle.addEventListener("pointermove", handleMove);
+      handle.addEventListener("pointerup", handleEnd);
+      handle.addEventListener("pointercancel", handleEnd);
     },
     [sidebarWidth, clampSidebarWidth]
   );
@@ -1544,6 +1657,8 @@ function TripPlanningContent({
       {/* Top Navigation Header */}
       <PlanningHeader
         tripTitle={currentTripTitle}
+        canEditTitle={canEditPlan}
+        onRenameTrip={handleRenameTrip}
         tripType={loadedTrip?.tripType ?? tripType}
         stopCount={locations.length}
         saveStatus={currentSaveStatus}
@@ -1552,6 +1667,7 @@ function TripPlanningContent({
         onTempUnitChange={handleTempUnitChange}
         onBack={handleBack}
         onShare={handleShare}
+        onSettings={handleSettings}
         startDate={tripStartDate}
         endDate={tripEndDate}
         canEditDates={canEditPlan}
@@ -1570,8 +1686,14 @@ function TripPlanningContent({
       <main className="flex-1 min-h-0 flex flex-col lg:flex-row">
         {/* Left Stops & Suggestions Sidebar (Resizable on desktop) */}
         <aside
+          ref={sidebarRef}
           style={{ "--sidebar-width": `${sidebarWidth}px` } as React.CSSProperties}
-          className="relative order-2 lg:order-1 w-full lg:w-[var(--sidebar-width)] h-1/2 lg:h-full shrink-0 bg-panel border-t lg:border-t-0 lg:border-r border-border flex flex-col z-10 min-w-0"
+          className={`relative order-2 lg:order-1 w-full lg:w-[var(--sidebar-width)] h-1/2 lg:h-full shrink-0 bg-panel border-t lg:border-t-0 lg:border-r border-border flex flex-col z-10 min-w-0 ${
+            // Follows the pointer exactly while dragged; eases into place when reset or nudged with the keys.
+            isResizingSidebar
+              ? "will-change-[width]"
+              : "motion-safe:transition-[width] motion-safe:duration-200 motion-safe:ease-out"
+          }`}
         >
           {/* Drag-to-resize handle on right edge of left sidebar */}
           <div
@@ -1583,7 +1705,7 @@ function TripPlanningContent({
             aria-valuenow={sidebarWidth}
             tabIndex={0}
             title="Drag to resize sidebar (double-click to reset)"
-            onMouseDown={handleStartResizeSidebar}
+            onPointerDown={handleStartResizeSidebar}
             onDoubleClick={() => setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)}
             onKeyDown={(event) => {
               if (event.key === "ArrowLeft") {
@@ -1594,7 +1716,7 @@ function TripPlanningContent({
                 setSidebarWidth((w) => clampSidebarWidth(w + 24));
               }
             }}
-            className={`hidden lg:flex absolute top-0 -right-1.5 bottom-0 w-3 z-30 cursor-col-resize items-center justify-center group focus:outline-none`}
+            className={`hidden lg:flex absolute top-0 -right-1.5 bottom-0 w-3 z-30 cursor-col-resize items-center justify-center group focus:outline-none touch-none`}
           >
             <div
               className={`h-full w-0.5 transition-colors ${
@@ -2046,6 +2168,7 @@ function TripPlanningContent({
                                       lng={getNormalizedCoords(location)?.lng}
                                       imageUrl={location.imageUrl}
                                       stored={location}
+                                      priority={stopIndex < 6}
                                       className="w-28 h-24 shrink-0 rounded-lg border border-border/50"
                                       imgClassName="transition-transform duration-300 group-hover:scale-105"
                                     />
@@ -2229,6 +2352,7 @@ function TripPlanningContent({
                       lng={getNormalizedCoords(selectedLocation)?.lng}
                       imageUrl={selectedLocation.imageUrl}
                       stored={selectedLocation}
+                      priority
                       className="h-40 w-full"
                     />
                     <span className="absolute top-2 left-2 rounded bg-panel/95 px-2 py-1 text-xs font-semibold text-amber shadow-sm">
@@ -2443,6 +2567,8 @@ function TripPlanningContent({
                     <div className="mt-4 pt-3 border-t border-border">
                       <PlaceFacts
                         reasons={selectedLocation.reasons}
+                        score={selectedLocation.score}
+                        isMeal={selectedLocation.isMeal}
                         about={selectedLocation.about}
                         address={selectedLocation.address}
                         openingHours={selectedLocation.openingHours}
@@ -2674,6 +2800,7 @@ function TripPlanningContent({
                           lng={getNormalizedCoords(viewingStop)?.lng}
                           imageUrl={viewingStop.imageUrl}
                           stored={viewingStop}
+                          priority
                           className="h-40 w-full"
                         />
                         <button
@@ -2746,6 +2873,8 @@ function TripPlanningContent({
                         <div className="pt-3 border-t border-border">
                           <PlaceFacts
                             reasons={viewingStop.reasons}
+                            score={viewingStop.score}
+                            isMeal={viewingStop.isMeal}
                             about={viewingStop.about}
                             address={viewingStop.address || viewingStop.formattedAddress}
                             openingHours={viewingStop.openingHours}

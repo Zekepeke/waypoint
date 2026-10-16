@@ -3,10 +3,11 @@
 import React, { Suspense, useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import UserMenu from "@/components/auth/UserMenu";
+import { routes } from "@/lib/routes";
 import {
   getTrip,
   getTripPlan,
-  generateTripPlan,
+  generateAndGetPlan,
   updateTripDates,
   savePlanDays,
   cancelPlacePhotoLookups,
@@ -804,8 +805,7 @@ function CalendarPageContent() {
       const token = (await firebaseUser?.getIdToken()) ?? undefined;
       const updated = await updateTripDates(tripId, nextStartDate, nextEndDate, token);
       setTrip(updated);
-      await generateTripPlan(tripId, undefined, token);
-      const plan = await getTripPlan(tripId, token);
+      const { plan } = await generateAndGetPlan(tripId, token);
       if (plan?.days && plan.days.length > 0) {
         applyPlanToCalendarState(plan, updated);
       }
@@ -870,6 +870,11 @@ function CalendarPageContent() {
       setLoading(true);
       setError(null);
       try {
+        // The trip and its plan are independent reads: asked for side by side.
+        const planRequest = getTripPlan(tripId!).catch((planErr: unknown) => {
+          console.warn("Could not load plan:", planErr);
+          return null;
+        });
         let loadedTripObj: TripResponse | null = null;
         try {
           loadedTripObj = await getTrip(tripId!);
@@ -917,24 +922,13 @@ function CalendarPageContent() {
           }
         }
 
-        // Fetch plan
-        let plan: TripPlanResponse | null = null;
-        try {
-          plan = await getTripPlan(tripId!);
-          if (
-            plan.status === "not_generated" ||
-            !plan.days ||
-            plan.days.length === 0
-          ) {
-            try {
-              await generateTripPlan(tripId!);
-              plan = await getTripPlan(tripId!);
-            } catch {
-              // ignore generation failure
-            }
+        let plan: TripPlanResponse | null = await planRequest;
+        if (plan && (plan.status === "not_generated" || !plan.days || plan.days.length === 0)) {
+          try {
+            plan = (await generateAndGetPlan(tripId!)).plan;
+          } catch {
+            // ignore generation failure
           }
-        } catch (planErr) {
-          console.warn("Could not load plan:", planErr);
         }
 
         if (!isMounted) return;
@@ -1111,10 +1105,8 @@ function CalendarPageContent() {
           />
         </div>
 
-        {/* View Mode Switcher + Temperature Unit Toggle */}
+        {/* View Mode Switcher + Settings Icon */}
         <div className="flex items-center gap-2.5 flex-wrap">
-          <TemperatureUnitToggle unit={tempUnit} onChange={setTempUnit} />
-
           <div className="wp-segmented bg-surface-muted p-1 rounded-lg border border-border/70 flex items-center">
             <button
               onClick={() => setViewMode("day")}
@@ -1160,6 +1152,41 @@ function CalendarPageContent() {
               <span>Month Calendar</span>
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              saveSharedTripWorkspace(tripId, {
+                trip,
+                tripTitle,
+                startDate: effectiveStartDate,
+                endDate: effectiveEndDate,
+                locations,
+                days: planDaysState,
+                additionalStops,
+                rawPlanDays,
+              });
+              router.push(routes.preferences);
+            }}
+            className="rounded-lg border border-border bg-panel p-2 text-muted hover:border-amber hover:text-ink hover:bg-surface transition-colors cursor-pointer inline-flex items-center justify-center"
+            title="User Preferences & Settings"
+            aria-label="User Preferences & Settings"
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="w-4 h-4"
+            >
+              <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+          </button>
 
           <UserMenu
             usernameClassName="hidden md:inline text-xs text-muted"
@@ -2371,6 +2398,8 @@ function CalendarPageContent() {
                 {selectedLocation && (
                   <PlaceFacts
                     reasons={selectedLocation.reasons}
+                    score={selectedLocation.score}
+                    isMeal={selectedLocation.isMeal}
                     about={selectedLocation.about}
                     address={selectedLocation.address || selectedLocation.formattedAddress}
                     openingHours={selectedLocation.openingHours}

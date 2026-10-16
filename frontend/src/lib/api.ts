@@ -18,6 +18,7 @@ export interface UserPreferences {
   pacing?: Pace;
   preferredAirline?: string | null;
   accommodations?: string[];
+  temperatureUnit?: "F" | "C";
 }
 
 /** The app profile from the class diagram. Separate from the Firebase Auth user. */
@@ -203,24 +204,41 @@ export interface LocationOptionItem {
 
 export interface LocationOptionsResponse {
   items: LocationOptionItem[];
+  /** False for instant suggestions (fast) while the full search is still running; ask again without `fast`. */
+  complete?: boolean;
 }
 
+/** Instant suggestions stand in for a place until picked: resolveLocation gives the place itself. */
+export function isInstantSuggestion(placeId: string): boolean {
+  return placeId.startsWith("mbx_");
+}
+
+/**
+ * Verified places matching what's been typed. Throws when the search couldn't run (the backend is busy or
+ * unreachable, or `signal` aborted it), so a caller can tell "nothing matches" from "try again".
+ */
 export async function fetchLocationAutocomplete(
   query: string,
-  token?: string
-): Promise<LocationOptionItem[]> {
-  if (!query || query.trim().length < 2) return [];
-  try {
-    const res = await request<LocationOptionsResponse>(
-      `/locations/autocomplete?q=${encodeURIComponent(query.trim())}`,
-      { method: "GET" },
-      token
-    );
-    return res.items ?? [];
-  } catch (err) {
-    console.warn("Location autocomplete request failed:", err);
-    return [];
-  }
+  token?: string,
+  signal?: AbortSignal,
+  options: { fast?: boolean } = {}
+): Promise<{ items: LocationOptionItem[]; complete: boolean }> {
+  if (!query || query.trim().length < 2) return { items: [], complete: true };
+  const fast = options.fast ? "&fast=true" : "";
+  const res = await request<LocationOptionsResponse>(
+    `/locations/autocomplete?q=${encodeURIComponent(query.trim())}${fast}`,
+    { method: "GET", signal },
+    token
+  );
+  return { items: res.items ?? [], complete: res.complete !== false };
+}
+
+/** The verified place an instant suggestion stands for (throws if it can't be verified: search again). */
+export function resolveLocation(placeId: string, signal?: AbortSignal): Promise<LocationOptionItem> {
+  return request<LocationOptionItem>(
+    `/locations/resolve?placeId=${encodeURIComponent(placeId)}`,
+    { method: "GET", signal },
+  );
 }
 
 /** A real photo of a specific place, with the credit its license requires; all nulls when there's none. */
@@ -530,10 +548,11 @@ export function searchMustVisitPlaces(
   context: MustVisitTripContext,
   query: string,
   token?: string,
+  signal?: AbortSignal,
 ): Promise<MustVisitSearchResult> {
   return request<MustVisitSearchResult>(
     "/locations/must-visit/search",
-    { method: "POST", body: JSON.stringify({ ...context, q: query.trim() }) },
+    { method: "POST", body: JSON.stringify({ ...context, q: query.trim() }), signal },
     token,
   );
 }
@@ -571,6 +590,15 @@ export function updateTripMustVisit(
 }
 
 /** Change a saved trip's budget (one traveler, USD). Owners and editors only. Regenerate afterwards. */
+/** Rename a saved trip (1-100 characters). Owners and editors only. */
+export function updateTripName(tripId: string, name: string, token?: string): Promise<TripResponse> {
+  return request<TripResponse>(
+    `/trips/${encodeURIComponent(tripId)}/name`,
+    { method: "PUT", body: JSON.stringify({ name }) },
+    token,
+  );
+}
+
 export function updateTripBudget(tripId: string, budget: number, token?: string): Promise<TripResponse> {
   return request<TripResponse>(
     `/trips/${encodeURIComponent(tripId)}/budget`,
@@ -877,6 +905,9 @@ export interface GenerateResponse {
   suggestions: PlanSuggestion[];
   warnings?: string[];
   budget?: BudgetSummary | null;
+  /** With includePlan: the plan exactly as GET /plan returns it. Status "enriching" while weather, photos or
+   * place details are still coming in (GET /plan, or the trip's workspace, has them a few seconds later). */
+  plan?: TripPlanResponse | null;
 }
 
 export function createTrip(payload: TripCreatePayload, token?: string): Promise<TripResponse> {
@@ -905,16 +936,32 @@ export function deleteTrip(id: string, token?: string): Promise<void> {
 export function generateTripPlan(
   tripId: string,
   payload?: Record<string, unknown>,
-  token?: string
+  token?: string,
+  options: { includePlan?: boolean } = {}
 ): Promise<GenerateResponse> {
+  const query = options.includePlan ? "?includePlan=true" : "";
   return request<GenerateResponse>(
-    `/trips/${encodeURIComponent(tripId)}/generate`,
+    `/trips/${encodeURIComponent(tripId)}/generate${query}`,
     {
       method: "POST",
       body: payload ? JSON.stringify(payload) : undefined,
     },
     token,
   );
+}
+
+/**
+ * Generate the trip's plan and return it as GET /plan would, in one round trip (the backend answers generate
+ * before the plan is saved, so reading it back would only wait for the save). Also returns the generate
+ * response for its warnings.
+ */
+export async function generateAndGetPlan(
+  tripId: string,
+  token?: string
+): Promise<{ plan: TripPlanResponse; generated: GenerateResponse }> {
+  const generated = await generateTripPlan(tripId, undefined, token, { includePlan: true });
+  const plan = generated.plan ?? (await getTripPlan(tripId, token));
+  return { plan, generated };
 }
 
 /** One visit as the traveler arranged it: which place, and when. The server fills in everything else. */
@@ -969,6 +1016,22 @@ export interface TripRouteResult {
   stops: TripRouteStop[];
 }
 
+/** Everything the planning page shows for a trip, in one request. */
+export interface TripWorkspace {
+  trip: TripResponse;
+  plan: TripPlanResponse;
+  /** Road trips with 2+ stops; null for destination trips or when the route can't be drawn right now. */
+  route?: TripRouteResult | null;
+}
+
+export function getTripWorkspace(tripId: string, token?: string): Promise<TripWorkspace> {
+  return request<TripWorkspace>(
+    `/trips/${encodeURIComponent(tripId)}/workspace`,
+    { method: "GET" },
+    token,
+  );
+}
+
 export function getTripRoute(tripId: string, token?: string): Promise<TripRouteResult> {
   return request<TripRouteResult>(
     `/trips/${encodeURIComponent(tripId)}/route`,
@@ -976,5 +1039,51 @@ export function getTripRoute(tripId: string, token?: string): Promise<TripRouteR
     token,
   );
 }
+
+export interface RoadTripRouteValidationPayload {
+  tripType?: "road_trip" | "destination";
+  startingCity?: string;
+  startingCityPlaceId?: string;
+  endingCity?: string;
+  endingCityPlaceId?: string;
+  stopsAlongWay?: string[];
+  stopsAlongWayPlaceIds?: string[];
+  isRoundTrip?: boolean;
+  stops?: Array<{ name: string; placeId: string; description?: string }>;
+}
+
+export interface RouteValidationResult {
+  valid: boolean;
+  error?: string;
+}
+
+export async function validateRoadTripRoute(
+  payload: RoadTripRouteValidationPayload,
+  token?: string,
+): Promise<RouteValidationResult> {
+  try {
+    await request<{ valid: boolean }>(
+      "/trips/validate-route",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      token,
+    );
+    return { valid: true };
+  } catch (err: unknown) {
+    if (err instanceof ApiError && err.code === "ROUTE_NOT_DRIVABLE") {
+      return { valid: false, error: err.message };
+    }
+    if (err instanceof Error) {
+      return { valid: false, error: err.message };
+    }
+    return {
+      valid: false,
+      error: "This trip has no available routes between the selected destinations.",
+    };
+  }
+}
+
 
 

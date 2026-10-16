@@ -402,6 +402,22 @@ const DEFAULT_CENTER = { lat: 39.8283, lng: -98.5795 }; // Geographic center of 
 const OVERVIEW_ZOOM_THRESHOLD = 7.5;
 const DESTINATION_OVERVIEW_ZOOM_THRESHOLD = 10;
 const FIT_PADDING = { top: 60, bottom: 90, left: 60, right: 60 };
+const GLIDE_MS = 600; // camera moves the traveler asked for (a day, back to all stops) glide rather than jump
+
+/** The pins to frame: the picked day's, else every stop's. Null when none has coordinates. */
+function pinBounds(locations: TripLocation[], selectedDay: number | null | undefined): mapboxgl.LngLatBounds | null {
+  const dayPins = selectedDay != null ? locations.filter((loc) => (loc.dayNumber ?? 1) === selectedDay) : [];
+  const bounds = new mapboxgl.LngLatBounds();
+  let any = false;
+  for (const loc of dayPins.length > 0 ? dayPins : locations) {
+    const coords = getNormalizedCoords(loc);
+    if (coords) {
+      bounds.extend([coords.lng, coords.lat]);
+      any = true;
+    }
+  }
+  return any ? bounds : null;
+}
 
 export default function TripMap({
   locations,
@@ -485,10 +501,22 @@ export default function TripMap({
     [locations, selectedDay]
   );
 
-  /** Frames every pin, the route and the flight path. `onlyIfUntouched`: skip it if the traveler has moved
-   * the map since the trip loaded (for things that arrive late, like the route line). */
+  const framingKeyRef = useRef(framingKey);
+  useEffect(() => {
+    framingKeyRef.current = framingKey;
+  }, [framingKey]);
+  // The map opened where the traveler left it on this trip (same stops, same day): it isn't re-framed on open.
+  const restoredViewRef = useRef(false);
+  // The view before a stop was opened, to glide back to when it's closed (if the map wasn't moved meanwhile).
+  const beforeSelectRef = useRef<{ center: mapboxgl.LngLat; zoom: number; framing: string } | null>(null);
+  const movedWhileSelectedRef = useRef(false);
+
+  /** Frames the trip's pins and route (the day's, when a day is picked). Not the flight path: framing Dallas
+   * and Sydney together centers the map on the far side of the world, nowhere near the trip. `onlyIfUntouched`:
+   * skip it if the traveler has moved the map (for things that arrive late, like the route line). `animate`:
+   * glide there (a change the traveler made) instead of jumping (the first view). */
   const fitMapToRouteAndPins = useCallback(
-    (options: { extraRoutePoints?: LatLng[]; onlyIfUntouched?: boolean } = {}) => {
+    (options: { extraRoutePoints?: LatLng[]; onlyIfUntouched?: boolean; animate?: boolean } = {}) => {
       const map = mapRef.current;
       if (!map || selectedRef.current) return;
       if (options.onlyIfUntouched && userMovedRef.current) return;
@@ -502,12 +530,6 @@ export default function TripMap({
 
       const isDayFiltered = selectedDayRef.current != null;
       const activeDay = selectedDayRef.current;
-
-      // 0. Include flight endpoints if destination trip and not viewing a specific day
-      if (flightEndpointsRef.current && !isDayFiltered) {
-        extend(flightEndpointsRef.current.start);
-        extend(flightEndpointsRef.current.dest);
-      }
 
       // 1. Include stop pin positions: when a specific day is selected, move the map to frame
       // all the pins of that day instead of all pins across the whole trip.
@@ -535,11 +557,12 @@ export default function TripMap({
       if (!hasCoordinates) return;
 
       // Generous padding so pins & routes clear header, floating route badges, and breadcrumb bar
-      map.fitBounds(bounds, { padding: FIT_PADDING, maxZoom: 15, duration: isDayFiltered ? 450 : 0 });
+      map.fitBounds(bounds, { padding: FIT_PADDING, maxZoom: 15, duration: options.animate ? GLIDE_MS : 0 });
 
       // Re-check once layout has settled (the panel can still be sizing itself), unless the traveler
-      // has started moving the map by then.
+      // has started moving the map by then. Not after a glide: jumping to the end would cut it short.
       if (fitTimerRef.current) clearTimeout(fitTimerRef.current);
+      if (options.animate) return;
       fitTimerRef.current = setTimeout(() => {
         const currentMap = mapRef.current;
         if (currentMap && !selectedRef.current && !userMovedRef.current) {
@@ -556,9 +579,15 @@ export default function TripMap({
     if (!hasMapData || !containerRef.current || mapRef.current) return;
 
     let isMounted = true;
+    // Open where the traveler left this trip if its stops and day are the same; otherwise already framed on the
+    // trip (not a default view that then jumps across the world).
     const savedViewport = getMapViewport(tripId);
-    const center = savedViewport?.center ?? DEFAULT_CENTER;
-    const zoom = savedViewport?.zoom ?? 5;
+    const restored = savedViewport && savedViewport.framing === framingKeyRef.current ? savedViewport : null;
+    restoredViewRef.current = Boolean(restored);
+    userMovedRef.current = Boolean(restored); // late arrivals (the route line) keep the restored view too
+    const initialBounds = restored ? null : pinBounds(locationsRef.current, selectedDayRef.current);
+    const center = restored?.center ?? DEFAULT_CENTER;
+    const zoom = restored?.zoom ?? 5;
 
     if (!MAPBOX_TOKEN) {
       queueMicrotask(() => {
@@ -574,8 +603,9 @@ export default function TripMap({
         container: containerRef.current,
         accessToken: MAPBOX_TOKEN,
         style: MAP_STYLE_URL,
-        center: [center.lng, center.lat],
-        zoom,
+        ...(initialBounds
+          ? { bounds: initialBounds, fitBoundsOptions: { padding: FIT_PADDING, maxZoom: 15 } }
+          : { center: [center.lng, center.lat] as [number, number], zoom }),
         pitchWithRotate: false,
         dragRotate: false,
         maxPitch: 0,
@@ -608,7 +638,10 @@ export default function TripMap({
     map.on("zoomend", updateOverviewState);
     // Scroll, pinch, drag, double-click or the +/- buttons: from now on the traveler decides the view.
     map.on("movestart", (event) => {
-      if ("originalEvent" in event && event.originalEvent) userMovedRef.current = true;
+      if ("originalEvent" in event && event.originalEvent) {
+        userMovedRef.current = true;
+        movedWhileSelectedRef.current = true;
+      }
     });
     map.on("error", (event) => {
       // Tile hiccups are logged by Mapbox and recovered from; only a style that never loads is fatal.
@@ -617,12 +650,19 @@ export default function TripMap({
       setLoading(false);
     });
 
+    // While the sidebar is dragged or animates, the container changes size many times a frame: resize the map's
+    // canvas once per frame at most, so it follows smoothly instead of redrawing on every change.
+    let resizeFrame: number | null = null;
     const resizeObserver =
       typeof ResizeObserver !== "undefined"
         ? new ResizeObserver(() => {
-            if (isMounted && mapRef.current) {
-              mapRef.current.resize();
-            }
+            if (resizeFrame != null) return;
+            resizeFrame = window.requestAnimationFrame(() => {
+              resizeFrame = null;
+              if (isMounted && mapRef.current) {
+                mapRef.current.resize();
+              }
+            });
           })
         : null;
     if (resizeObserver && containerRef.current) {
@@ -632,9 +672,10 @@ export default function TripMap({
     return () => {
       isMounted = false;
       resizeObserver?.disconnect();
+      if (resizeFrame != null) window.cancelAnimationFrame(resizeFrame);
       if (fitTimerRef.current) clearTimeout(fitTimerRef.current);
       const c = map.getCenter();
-      saveMapViewport(tripId, { lat: c.lat, lng: c.lng }, map.getZoom());
+      saveMapViewport(tripId, { lat: c.lat, lng: c.lng }, map.getZoom(), framingKeyRef.current);
       markersRef.current.forEach((m) => m.remove());
       flightMarkersRef.current.forEach((m) => m.remove());
       markersRef.current = [];
@@ -817,10 +858,15 @@ export default function TripMap({
 
   // 2b. Frame the trip when the map is ready and whenever the stops or selected day change.
   // Deliberately not on zoom or selection changes: re-framing then is what undid the traveler's zooming.
+  // The first time, the map already opened framed (or where the traveler left it); later changes glide.
+  const framedOnceRef = useRef(false);
   useEffect(() => {
     if (!mapInstance) return;
+    const first = !framedOnceRef.current;
+    framedOnceRef.current = true;
+    if (first && restoredViewRef.current) return;
     userMovedRef.current = false;
-    fitMapToRouteAndPins();
+    fitMapToRouteAndPins({ animate: !first });
   }, [mapInstance, framingKey, fitMapToRouteAndPins]);
 
   // 3. Pan and zoom in to selected location when clicked, or re-frame the trip when going back to all stops
@@ -832,12 +878,25 @@ export default function TripMap({
     prevSelectedIdRef.current = selectedLocation?.id ?? null;
 
     if (selectedLocation) {
+      if (!prevId) {
+        beforeSelectRef.current = { center: map.getCenter(), zoom: map.getZoom(), framing: framingKeyRef.current };
+        movedWhileSelectedRef.current = false;
+      }
       const coords = getNormalizedCoords(selectedLocation);
       if (coords) {
-        map.easeTo({ center: [coords.lng, coords.lat], zoom: Math.max(map.getZoom(), 15) });
+        map.easeTo({ center: [coords.lng, coords.lat], zoom: Math.max(map.getZoom(), 15), duration: GLIDE_MS });
       }
     } else if (prevId) {
-      fitMapToRouteAndPins(); // "Back to all stops": show the whole trip again
+      // Closing a stop: back to the view it was opened from, unless the day or stops changed meanwhile (then
+      // the map has already framed those) or the traveler moved the map (then show the whole trip again).
+      const before = beforeSelectRef.current;
+      beforeSelectRef.current = null;
+      if (before && before.framing !== framingKeyRef.current) return;
+      if (before && !movedWhileSelectedRef.current) {
+        map.easeTo({ center: before.center, zoom: before.zoom, duration: GLIDE_MS });
+      } else {
+        fitMapToRouteAndPins({ animate: true });
+      }
     }
   }, [mapInstance, selectedLocation, fitMapToRouteAndPins]);
 
@@ -901,7 +960,7 @@ export default function TripMap({
       if (!isDayFiltered) {
         if (map.getSource("route-day")) setLine(map, "route-day", null, ROUTE_PAINT_DAY_HIGHLIGHT);
         currentDayRoutePointsRef.current = null;
-        fitMapToRouteAndPins({ extraRoutePoints: points, onlyIfUntouched: true });
+        fitMapToRouteAndPins({ extraRoutePoints: points, onlyIfUntouched: true, animate: framedOnceRef.current });
       }
     };
 
@@ -914,7 +973,7 @@ export default function TripMap({
         points,
         isDirectFallback ? ROUTE_PAINT_DAY_DOTTED : ROUTE_PAINT_DAY_HIGHLIGHT
       );
-      fitMapToRouteAndPins({ extraRoutePoints: points, onlyIfUntouched: true });
+      fitMapToRouteAndPins({ extraRoutePoints: points, onlyIfUntouched: true, animate: true });
     };
 
     // 1. Resolve & draw the full trip route first (so other days are always visible in gray when a day is selected)
@@ -1144,9 +1203,8 @@ export default function TripMap({
 
       flightMarkersRef.current.push(departureMarker);
       queueMicrotask(() => setFlightActive(true));
-
-      // Frame the whole flight corridor, unless the traveler has already moved the map
-      fitMapToRouteAndPins({ onlyIfUntouched: true });
+      // The map stays on the destination: the flight path is drawn, but framing it would center the map
+      // halfway around the world from the trip. Zooming out shows it.
     }
 
     setupFlightPath(map);

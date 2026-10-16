@@ -155,3 +155,6 @@ class LocationOptionOut(CamelModel):
 
 class LocationOptions(CamelModel):
     items: list[LocationOptionOut]
+    # False for instant suggestions (?fast=true) while the full search is still running: asking again without
+    # `fast` returns the full list as soon as it's in. Their placeIds are resolved through /locations/resolve.
+    complete: bool = True

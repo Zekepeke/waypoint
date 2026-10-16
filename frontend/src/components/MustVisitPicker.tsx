@@ -43,9 +43,44 @@ function formatType(type?: string | null): string | null {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+/** Wait after the last keystroke before searching (each search looks the name up twice: on the trip and anywhere). */
+const SEARCH_DELAY_MS = 300;
+/** Searching starts by itself from this many characters (Enter searches from 2). */
+const AUTO_SEARCH_MIN = 3;
+
+// Searches made this session, by trip and normalized query: going back to a query shows its results at once.
+const searchedMustVisits = new Map<string, MustVisitSearchResult>();
+
+function normalizeQuery(text: string): string {
+  return text.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function cacheKey(context: MustVisitTripContext, key: string): string {
+  return `${JSON.stringify(context)}|${key}`;
+}
+
+/** Whether every word typed starts a word of the option's name ("reunion t" -> Reunion Tower). */
+function stillMatches(option: MustVisitOption, key: string): boolean {
+  const words = option.name.toLowerCase().split(/[\s,'-]+/);
+  return key.split(" ").every((typed) => words.some((word) => word.startsWith(typed)));
+}
+
+/** While a search runs: the last search for the start of the text, narrowed to what still matches. */
+function earlierResult(context: MustVisitTripContext, key: string): MustVisitSearchResult | null {
+  for (let length = key.length - 1; length >= 2; length--) {
+    const earlier = searchedMustVisits.get(cacheKey(context, key.slice(0, length)));
+    if (earlier) {
+      const items = earlier.items.filter((option) => stillMatches(option, key));
+      return items.length > 0 ? { ...earlier, items, outside: [] } : null;
+    }
+  }
+  return null;
+}
+
 /**
  * Search for specific places (sights, restaurants, parks...) the trip must include. Only places on the
- * trip can be picked; matches elsewhere are listed with the reason they don't fit.
+ * trip can be picked; matches elsewhere are listed with the reason they don't fit. Searches as the traveler
+ * types (shortly after they pause); Enter picks the top match for exactly what was typed.
  */
 export function MustVisitPicker({
   context,
@@ -63,6 +98,11 @@ export function MustVisitPicker({
   const [activeIndex, setActiveIndex] = useState<number>(-1);
   const [error, setError] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const requestRef = useRef<AbortController | null>(null);
+  const currentKeyRef = useRef<string>("");
+  // Enter was pressed while the search for the current text was still running: pick its top match.
+  const pickWhenReadyRef = useRef<boolean>(false);
 
   const isFull = value.length >= MAX_MUST_VISIT;
   const items = result?.items ?? [];
@@ -83,31 +123,110 @@ export function MustVisitPicker({
   useEffect(() => {
     if (searchedInitial.current || !initialQuery?.trim()) return;
     searchedInitial.current = true;
-    void handleSearch();
+    handleSearch();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, for the query it was opened with
   }, []);
 
+  // Drop a pending search when the picker goes away.
+  useEffect(
+    () => () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+      requestRef.current?.abort();
+    },
+    []
+  );
+
+  function cancelSearch() {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = null;
+    requestRef.current?.abort();
+    requestRef.current = null;
+  }
+
   function closeResults() {
+    cancelSearch();
+    currentKeyRef.current = "";
+    pickWhenReadyRef.current = false;
+    setIsLoading(false);
     setIsOpen(false);
     setResult(null);
     setActiveIndex(-1);
   }
 
-  async function handleSearch() {
-    const trimmed = query.trim();
-    if (!context || trimmed.length < 2) return;
-    setIsLoading(true);
-    setIsOpen(true);
-    setError(null);
-    setActiveIndex(0);
+  async function runSearch(key: string) {
+    if (!context) return;
+    timerRef.current = null;
+    requestRef.current?.abort();
+    const controller = new AbortController();
+    requestRef.current = controller;
     try {
-      setResult(await searchMustVisitPlaces(context, trimmed));
+      const found = await searchMustVisitPlaces(context, key, undefined, controller.signal);
+      searchedMustVisits.set(cacheKey(context, key), found);
+      if (controller.signal.aborted || currentKeyRef.current !== key) return;
+      requestRef.current = null;
+      if (pickWhenReadyRef.current && found.items.length > 0) {
+        pickWhenReadyRef.current = false;
+        handleSelect(found.items[0]);
+        return;
+      }
+      pickWhenReadyRef.current = false;
+      setResult(found);
+      setError(null);
+      setIsOpen(true);
+      setActiveIndex(found.items.length > 0 ? 0 : -1);
+      setIsLoading(false);
     } catch (err) {
-      setResult(null);
+      if (controller.signal.aborted || currentKeyRef.current !== key) return;
+      requestRef.current = null;
+      pickWhenReadyRef.current = false;
       setError(err instanceof ApiError ? err.message : "Search failed. Please try again.");
-    } finally {
       setIsLoading(false);
     }
+  }
+
+  /** React to the text changing: show what's already known for it at once, and search shortly after. */
+  function searchFor(text: string, delayMs: number, minLength = AUTO_SEARCH_MIN) {
+    cancelSearch();
+    const key = normalizeQuery(text);
+    currentKeyRef.current = key;
+    pickWhenReadyRef.current = false;
+    if (!context || key.length < minLength) {
+      setIsLoading(false);
+      setIsOpen(false);
+      setResult(null);
+      setActiveIndex(-1);
+      return;
+    }
+    setError(null);
+    const known = searchedMustVisits.get(cacheKey(context, key));
+    if (known) {
+      setResult(known);
+      setIsOpen(true);
+      setActiveIndex(known.items.length > 0 ? 0 : -1);
+      setIsLoading(false);
+      return;
+    }
+    const earlier = earlierResult(context, key);
+    setResult(earlier);
+    setIsOpen(true);
+    setActiveIndex(earlier ? 0 : -1);
+    setIsLoading(true);
+    if (delayMs > 0) {
+      timerRef.current = setTimeout(() => void runSearch(key), delayMs);
+    } else {
+      void runSearch(key);
+    }
+  }
+
+  /** Search now (Enter or the Search button); with `pickTop`, pick the top match as soon as it's in. */
+  function handleSearch(pickTop = false) {
+    const key = normalizeQuery(query);
+    if (!context || key.length < 2) return;
+    if (!(requestRef.current && currentKeyRef.current === key)) {
+      searchFor(query, 0, 2); // unless it's already on its way
+    }
+    pickWhenReadyRef.current = pickTop;
+    setIsOpen(true);
   }
 
   function handleSelect(option: MustVisitOption) {
@@ -125,10 +244,12 @@ export function MustVisitPicker({
   function handleKeyDown(e: KeyboardEvent<HTMLInputElement>) {
     if (e.key === "Enter") {
       e.preventDefault();
-      if (isOpen && items.length > 0) {
+      const stillSearching = isLoading || timerRef.current != null;
+      // Arrowed to a match: that one, even while the search for the full text is still coming in.
+      if (isOpen && items.length > 0 && (!stillSearching || activeIndex > 0)) {
         handleSelect(items[activeIndex >= 0 && activeIndex < items.length ? activeIndex : 0]);
       } else {
-        void handleSearch();
+        handleSearch(true);
       }
     } else if (e.key === "ArrowDown" && isOpen && items.length > 0) {
       e.preventDefault();
@@ -176,7 +297,7 @@ export function MustVisitPicker({
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value);
-                if (isOpen) closeResults();
+                searchFor(e.target.value, SEARCH_DELAY_MS);
               }}
               onKeyDown={handleKeyDown}
               placeholder={isFull ? "Must-visit list is full" : "Search a sight, restaurant or park..."}
@@ -186,8 +307,8 @@ export function MustVisitPicker({
             <div className="absolute right-2 flex items-center gap-1">
               <button
                 type="button"
-                onClick={() => void handleSearch()}
-                disabled={isLoading || query.trim().length < 2 || inputDisabled}
+                onClick={() => handleSearch()}
+                disabled={query.trim().length < 2 || inputDisabled}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-stone-100 hover:bg-[#C6923B] text-stone-700 hover:text-white disabled:opacity-40 disabled:pointer-events-none transition-all cursor-pointer shadow-2xs"
                 title="Press Enter to search"
               >
@@ -199,7 +320,7 @@ export function MustVisitPicker({
 
           {isOpen && (
             <div className="absolute z-50 left-0 right-0 mt-1.5 bg-white border border-stone-200 rounded-xl shadow-xl overflow-hidden max-h-80 overflow-y-auto">
-              {isLoading ? (
+              {isLoading && items.length === 0 ? (
                 <div className="p-4 text-center text-xs text-stone-500">Searching places on your trip...</div>
               ) : error ? (
                 <div className="p-4 text-center text-xs text-red-600">{error}</div>

@@ -201,6 +201,24 @@ def test_autocomplete_answers_with_photon_when_geoapify_is_slow(config):
     assert [o.name for o in options] == ["Yosemite National Park"]
 
 
+def test_autocomplete_falls_back_to_geoapify_when_photon_fails(config):
+    fast = config.model_copy(deep=True)
+    fast.search.geoapify_autocomplete_wait_s = 0.05
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "photon.komoot.io":
+            raise httpx.ReadTimeout("timed out")
+        await asyncio.sleep(0.1)  # Geoapify took longer than wait_s
+        return httpx.Response(200, json={"features": [
+            _geoapify_option("c1", "San Diego", "city", "populated_place"),
+        ]})
+
+    client = OpenDataPlacesClient(geoapify_key="k", mapbox_token="", config=fast,
+                                  http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    options = asyncio.run(client.autocomplete("San Diego"))
+    assert [o.name for o in options] == ["San Diego"]
+
+
 def test_place_area_loads_bounds_and_country(config):
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.params["id"] == "unknown":
@@ -583,3 +601,191 @@ def test_must_visit_details_load_any_named_place_by_its_osm_id(config):
     city = asyncio.run(client.place_details("osm_R347950"))
     assert city is not None and city.area  # a town: a stop, not a must-visit
     assert asyncio.run(client.place_details("osm_N1")) is None
+
+
+def test_routes_are_remembered_across_requests(config):
+    line = [LatLng(41.3851, 2.1734), LatLng(40.4168, -3.7038)]
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(200, json={"code": "Ok", "routes": [
+            {"geometry": geo.encode_polyline(line, 6), "legs": [{"distance": 622000, "duration": 20880}]}]})
+
+    first = asyncio.run(_client(config, handler, mapbox="mb").compute_route(line))
+    again = asyncio.run(_client(config, handler, mapbox="mb").compute_route(line))  # another request's client
+    assert len(calls) == 1
+    assert again.polyline == first.polyline and again is not first  # a copy: callers may change theirs
+
+
+def test_no_route_is_remembered_too(config):
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(200, json={"code": "NoRoute", "routes": []})
+
+    for _ in range(2):
+        with pytest.raises(RouteNotDrivable):
+            asyncio.run(_client(config, handler, mapbox="mb").compute_route([LatLng(21.3, -157.8), LatLng(34.0, -118.2)]))
+    assert len(calls) == 1
+
+
+def test_wikipedia_image_links_resolve_to_the_same_file_on_the_cdn():
+    from recommendation_system.places.wikimedia import commons_file_name, commons_url, direct_commons_urls
+
+    guell, lower = commons_url("Park Güell 02.jpg"), commons_url("plaça reial.jpg")
+    assert commons_file_name(guell) == "Park Güell 02.jpg"
+    assert commons_file_name("https://example.org/x.jpg") is None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "commons.wikimedia.org" and request.url.params["iiurlwidth"] == "800"
+        return httpx.Response(200, json={"query": {
+            "normalized": [{"from": "File:plaça reial.jpg", "to": "File:Plaça reial.jpg"}],
+            "pages": [
+                {"title": "File:Park Güell 02.jpg", "imageinfo": [{"thumburl":
+                    "https://thumb.wikimedia.org/wikipedia/commons/thumb/c/cb/Park_G%C3%BCell_02.jpg/960px-x.jpg"
+                    "?utm_source=commons.wikimedia.org&utm_campaign=imageinfo"}]},
+                {"title": "File:Plaça reial.jpg", "imageinfo": [{"thumburl": "https://upload.wikimedia.org/p.jpg"}]},
+                {"title": "File:Gone.jpg", "missing": True},
+            ]}})
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    gone = commons_url("Gone.jpg")
+    direct = asyncio.run(direct_commons_urls(http, "test", [guell, lower, guell, gone, "https://example.org/x.jpg"]))
+    assert direct == {
+        guell: "https://thumb.wikimedia.org/wikipedia/commons/thumb/c/cb/Park_G%C3%BCell_02.jpg/960px-x.jpg",
+        lower: "https://upload.wikimedia.org/p.jpg",
+        gone: None,  # deleted from Commons: its link would only 404
+    }
+
+
+def test_wikipedia_image_links_that_cant_be_resolved_are_left_as_they_are():
+    from recommendation_system.places.wikimedia import commons_url, direct_commons_urls
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(503)))
+    assert asyncio.run(direct_commons_urls(http, "test", [commons_url("A.jpg")])) == {}
+
+
+# --- Instant suggestions (Mapbox) and must-visit search speed ---
+
+MAPBOX_DALLAS = {"features": [{"properties": {
+    "name": "Dallas", "full_address": "Dallas, Texas, United States", "feature_type": "place",
+    "coordinates": {"latitude": 32.7763, "longitude": -96.7969},
+    "context": {"country": {"country_code": "US"}},
+}}]}
+
+
+def _slow_geoapify_handler(geoapify_delay_s: float):
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.mapbox.com":
+            return httpx.Response(200, json=MAPBOX_DALLAS)
+        if request.url.host == "photon.komoot.io":
+            raise httpx.ReadTimeout("down")
+        if request.url.path == "/v1/geocode/reverse":
+            assert request.url.params["type"] == "city"
+            return httpx.Response(200, json={"features": [
+                _geoapify_option("geo-dallas", "Dallas", "city", "populated_place")]})
+        await asyncio.sleep(geoapify_delay_s)
+        return httpx.Response(200, json={"features": [
+            _geoapify_option("geo-dallas", "Dallas", "city", "populated_place")]})
+    return handler
+
+
+def test_instant_suggestions_come_from_mapbox_while_geoapify_is_slow(config):
+    client = _client(config, _slow_geoapify_handler(1.0), mapbox="mb")
+
+    async def run():
+        t0 = time.perf_counter()
+        quick, complete = await client.autocomplete_fast("Dallas")
+        took = time.perf_counter() - t0
+        full = await client.autocomplete("Dallas")  # the same search, already running: not asked again
+        picked = await client.resolve_option(quick[0].place_id)
+        return quick, complete, took, full, picked
+
+    quick, complete, took, full, picked = asyncio.run(run())
+    assert took < 0.5 and not complete
+    assert [(o.name, o.description) for o in quick] == [("Dallas", "Dallas, Texas, United States")]
+    assert quick[0].place_id.startswith(opendata.SUGGESTION_PREFIX)
+    assert [o.place_id for o in full] == ["geo-dallas"]
+    assert picked is not None and picked.place_id == "geo-dallas"  # what the trip stores: never Mapbox's
+
+
+def test_instant_suggestions_are_the_full_list_when_it_answers_in_time(config):
+    client = _client(config, _slow_geoapify_handler(0.0), mapbox="mb")
+    options, complete = asyncio.run(client.autocomplete_fast("Dallas"))
+    assert complete and [o.place_id for o in options] == ["geo-dallas"]
+
+
+def test_an_unknown_or_expired_suggestion_does_not_resolve(config):
+    client = _client(config, _slow_geoapify_handler(0.0), mapbox="mb")
+    assert asyncio.run(client.resolve_option(opendata.SUGGESTION_PREFIX + "gone")) is None
+    assert asyncio.run(client.resolve_option("geo-dallas")) is None  # not a suggestion
+
+
+def test_must_visit_search_skips_photon_for_a_while_after_it_fails(config):
+    hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host)
+        if request.url.host == "photon.komoot.io":
+            raise httpx.ReadTimeout("down")
+        return httpx.Response(200, json={"features": []})
+
+    client = _client(config, handler)
+    asyncio.run(client.search_places("Reunion Tower", None))
+    asyncio.run(client.search_places("Pecan Lodge", None))
+    assert hosts.count("photon.komoot.io") == 1  # the second search went straight to Geoapify
+    assert hosts.count("api.geoapify.com") == 4  # sights and anything, for each search
+
+
+def test_must_visit_search_asks_geoapify_too_when_photon_is_slow(config):
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "photon.komoot.io":
+            await asyncio.sleep(3)
+            return httpx.Response(200, json={"features": []})
+        return httpx.Response(200, json={"features": []})
+
+    client = _client(config, handler)
+    t0 = time.perf_counter()
+    asyncio.run(client.search_places("Reunion Tower", None))
+    assert time.perf_counter() - t0 < 1.5  # Geoapify answered; Photon wasn't waited for
+
+
+def test_geoapify_must_visit_search_finds_the_sight_not_the_neighborhood_named_after_it(config):
+    def feature(name: str, category: str, lat: float, importance: float, result_type: str = "amenity"):
+        return {"properties": {"name": name, "lat": lat, "lon": 2.17, "category": category,
+                               "result_type": result_type, "place_id": f"p-{name}-{lat}", "formatted": name,
+                               "rank": {"importance": importance}}}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("type") == "amenity":
+            return httpx.Response(200, json={"features": [
+                feature("CASA", "commercial.furniture_and_interior", 41.38, 0.0001),
+                feature("Batlló House", "tourism.attraction", 41.39, 0.49),
+            ]})
+        # Geoapify's plain search prefers areas: a neighborhood of the same name elsewhere.
+        return httpx.Response(200, json={"features": [
+            feature("Batlló", "populated_place", 41.72, 0.1, result_type="suburb"),
+        ]})
+
+    places = asyncio.run(_client(config, handler).geoapify.search_places("Casa Batllo", None))
+    assert [p.name for p in places] == ["Batlló House", "CASA", "Batlló"]
+    assert places[-1].area  # the neighborhood is still offered, as a town or region, last
+
+
+
+def test_after_a_failure_photon_is_tried_again_without_being_waited_for(config, monkeypatch):
+    from recommendation_system.places import photon as photon_module
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "photon.komoot.io":
+            await asyncio.sleep(3)  # back from its outage, but slow
+            return httpx.Response(200, json={"features": []})
+        return httpx.Response(200, json={"features": []})
+
+    photon_module._mark_down()
+    monkeypatch.setattr(photon_module, "_down_until", 0.0)  # its minute off is over: it's tried again
+    t0 = time.perf_counter()
+    asyncio.run(_client(config, handler).search_places("Reunion Tower", None))
+    assert time.perf_counter() - t0 < 0.5  # Geoapify was asked at once, not after PHOTON_HEDGE_S

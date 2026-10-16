@@ -3,7 +3,7 @@ from __future__ import annotations
 import inspect
 from typing import Annotated, Optional
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Depends, Path, Query, Response
 from google.cloud.firestore import Client as FirestoreClient
 from starlette.concurrency import run_in_threadpool
 
@@ -26,9 +26,10 @@ from app.schemas.users import UserOut
 from app.services.weather import WeatherService
 from app.services.wikipedia import WikipediaService
 from recommendation_system.api import service
-from recommendation_system.api.dependencies import get_places_client
+from recommendation_system.api.dependencies import get_photo_finder, get_places_client
 from recommendation_system.config import RecommenderConfig, get_recommender_config
 from recommendation_system.places import PlacesClient
+from recommendation_system.places.photos import PlacePhotoFinder
 from recommendation_system.schemas import (
     Day,
     GenerateRequest,
@@ -59,38 +60,47 @@ router = APIRouter(prefix="/trips", tags=["recommendations"])
 )
 async def generate(
     trip_id: Annotated[TripId, Path()],
+    response: Response,
     payload: Optional[GenerateRequest] = None,
+    include_plan: Annotated[bool, Query(alias="includePlan")] = False,
     caller: UserOut = Depends(limit_generation),
     db: FirestoreClient = Depends(get_db),
     client: PlacesClient = Depends(get_places_client),
     config: RecommenderConfig = Depends(get_recommender_config),
     weather_service: WeatherService = Depends(get_weather_service),
     wikipedia_service: WikipediaService = Depends(get_wikipedia_service),
+    photo_finder: PlacePhotoFinder = Depends(get_photo_finder),
 ) -> GenerateResponse:
     """Search, score and schedule the trip, replacing any earlier generation for it.
 
     If payload is omitted, the stored trip data in Firestore is used to construct the request.
     With refreshSearch false (the default), a stored search for the same stops/styles is
-    reused and only scoring + scheduling re-run.
+    reused and only scoring + scheduling re-run. Photos for the plan's cards are found and stored with it.
+    With includePlan=true the response also carries `plan`, exactly what GET /plan would return next.
+    It answers before the plan is saved; reads and edits of the plan wait for the save.
     """
     if payload is None:
-        trip = trips_repo.get_trip(db, trip_id)
+        trip = await run_in_threadpool(trips_repo.get_trip, db, trip_id)
         if trip is None:
             raise TripNotFound()
         payload = trip_json_to_generate_request(trip.model_dump(by_alias=True))
 
-    try:
-        return await service.generate_for_trip(
-            db,
-            trip_id,
-            payload,
-            client,
-            config,
-            weather_service=weather_service,
-            wikipedia_service=wikipedia_service,
-        )
-    except TypeError:
-        return await service.generate_for_trip(db, trip_id, payload, client, config)
+    timings: dict[str, float] = {}
+    result = await service.generate_for_trip(
+        db,
+        trip_id,
+        payload,
+        client,
+        config,
+        weather_service=weather_service,
+        wikipedia_service=wikipedia_service,
+        timings=timings,
+        photo_finder=photo_finder,
+        defer_save=service.DEFER_SAVES,
+        include_plan=include_plan,
+    )
+    response.headers["Server-Timing"] = ", ".join(f"{k};dur={v * 1000:.0f}" for k, v in timings.items())
+    return result
 
 
 @router.get(
@@ -110,7 +120,7 @@ async def get_plan(
     wikipedia_service: WikipediaService = Depends(get_wikipedia_service),
 ) -> TripPlanResponse:
     """Fetch the scheduled daily itinerary, driving legs, and suggestions for the planning page."""
-    trip = trips_repo.get_trip(db, trip_id)
+    trip = await run_in_threadpool(trips_repo.get_trip, db, trip_id)
     if trip is None:
         raise TripNotFound()
 
@@ -150,6 +160,7 @@ def list_recommendations(
     db: FirestoreClient = Depends(get_db),
 ) -> RecommendationList:
     """Every scored place for the trip in rank order; filter by status (e.g. "suggested" for the panel)."""
+    service.wait_for_pending_save_sync(trip_id)
     return service.list_recommendations(db, trip_id, status, limit)
 
 
@@ -177,7 +188,8 @@ async def edit_plan_days(
     """Save the traveler's own changes to the plan: visits reordered (within or across days), added from the
     trip's scored places, removed, or retimed. Every day is sent, in order; places are named by id only and
     rebuilt from the trip's stored data. Owners and editors only. Generating again replaces these edits."""
-    trip = trips_repo.get_trip(db, trip_id)
+    await service.wait_for_pending_save(trip_id)
+    trip = await run_in_threadpool(trips_repo.get_trip, db, trip_id)
     if trip is None:
         raise TripNotFound()
     member = trip.trip_members.get(caller.uid)
@@ -209,7 +221,7 @@ async def set_must_visit(
     """Replace the trip's must-visit places. Places new to the list are loaded and checked against the trip's
     stops (422 naming the place if it isn't on the trip) and stored with OpenStreetMap's name, address and
     location, not the client's; places already on it are kept as stored. Generate again afterwards."""
-    trip = trips_repo.get_trip(db, trip_id)
+    trip = await run_in_threadpool(trips_repo.get_trip, db, trip_id)
     if trip is None:
         raise TripNotFound()
     member = trip.trip_members.get(caller.uid)
@@ -261,7 +273,7 @@ async def set_budget(
 ) -> TripOut:
     """Change the trip's budget (one traveler, USD). Owners and editors only. Generate again afterwards: a budget
     isn't part of the search, so that only re-plans (no new place lookups)."""
-    trip = trips_repo.get_trip(db, trip_id)
+    trip = await run_in_threadpool(trips_repo.get_trip, db, trip_id)
     if trip is None:
         raise TripNotFound()
     member = trip.trip_members.get(caller.uid)
@@ -296,7 +308,7 @@ async def set_dates(
 ) -> TripOut:
     """Change the trip's start and end dates. Owners and editors only. Generate again afterwards: dates
     aren't part of the search fingerprint, so that only re-plans from the stored search pool."""
-    trip = trips_repo.get_trip(db, trip_id)
+    trip = await run_in_threadpool(trips_repo.get_trip, db, trip_id)
     if trip is None:
         raise TripNotFound()
     member = trip.trip_members.get(caller.uid)

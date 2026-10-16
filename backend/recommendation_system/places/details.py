@@ -4,8 +4,8 @@ requirement): a short paragraph about it, its official website and its Wikipedia
 Filled in after planning, only for the places the traveler sees (scheduled stops and swap suggestions), in
 two small rounds that cost no quota:
 
-1. Wikidata's query service, once per 100 places with a Wikidata id: each one's official website (P856), its
-   English Wikipedia article and its one-line description.
+1. Wikidata's API, once per 50 places with a Wikidata id: each one's English Wikipedia article and its one-line
+   description. Alongside, Wikidata's query service, once per 100: each one's official website (P856).
 2. Wikipedia, once per 20 of those articles: the article's opening sentences (plain text).
 
 A place with no article (most restaurants and cafes) gets a paragraph built from its OpenStreetMap data
@@ -30,6 +30,11 @@ from recommendation_system.schemas import Day, Recommendation
 logger = logging.getLogger(__name__)
 
 SPARQL_URL = "https://query.wikidata.org/sparql"
+WIKIDATA_API = "https://www.wikidata.org/w/api.php"
+# The query service (only asked for websites) usually answers in about a second but is often overloaded: a place's
+# website is left out past this, and asked for again next time.
+SPARQL_TIMEOUT_S = 4.0
+ENTITIES_BATCH = 50  # wbgetentities' limit
 WIKIPEDIA_API = "https://en.wikipedia.org/w/api.php"
 WIKIPEDIA_ARTICLE = "https://en.wikipedia.org/wiki/"
 SPARQL_BATCH = 100
@@ -131,61 +136,92 @@ class WikiDetailsClient:
         if not missing:
             return found
 
-        batches = await asyncio.gather(*(self._wikidata(missing[i:i + SPARQL_BATCH])
-                                         for i in range(0, len(missing), SPARQL_BATCH)))
-        facts: dict[str, tuple[Optional[str], Optional[str], Optional[str]]] = {}
-        for batch in batches:
-            facts.update(batch)
-        titles = [title for _, title, _ in facts.values() if title]
+        # Websites only come from the query service, which is often slow: asked alongside the rest, so the
+        # article leads never wait for it.
+        sites_task = asyncio.ensure_future(asyncio.gather(*(
+            self._websites(missing[i:i + SPARQL_BATCH]) for i in range(0, len(missing), SPARQL_BATCH))))
+        entities: dict[str, tuple[Optional[str], Optional[str]]] = {}
+        for part in await asyncio.gather(*(self._entities(missing[i:i + ENTITIES_BATCH])
+                                           for i in range(0, len(missing), ENTITIES_BATCH))):
+            entities.update(part)
+        titles = [title for title, _ in entities.values() if title]
         extracts: dict[str, str] = {}
+        extracts_ok = True
         for part in await asyncio.gather(*(self._extracts(titles[i:i + EXTRACT_BATCH])
                                            for i in range(0, len(titles), EXTRACT_BATCH))):
-            extracts.update(part)
+            if part is None:
+                extracts_ok = False
+            else:
+                extracts.update(part)
+        sites: dict[str, Optional[str]] = {}
+        sites_ok = True
+        for part in await sites_task:
+            if part is None:
+                sites_ok = False
+            else:
+                sites.update(part)
 
         for qid in missing:
-            website, title, description = facts.get(qid, (None, None, None))
+            title, description = entities.get(qid, (None, None))
             details = WikiDetails(
                 about=extracts.get(title) if title else None,
-                website=website,
+                website=sites.get(qid),
                 wikipedia_url=article_url(title) if title else None,
                 description=description,
             )
-            if qid in facts:  # a failed lookup isn't cached, so the next plan tries again
+            if qid in entities and sites_ok and extracts_ok:  # a failed lookup isn't cached: the next plan retries
                 _cache.put(qid, details)
             found[qid] = details
         return found
 
-    async def _wikidata(self, qids: list[str]) -> dict[str, tuple[Optional[str], Optional[str], Optional[str]]]:
-        """(official website, English Wikipedia title, English description) by Wikidata id."""
+    async def _websites(self, qids: list[str]) -> Optional[dict[str, Optional[str]]]:
+        """Each place's official website (Wikidata P856) by Wikidata id; None if the query service failed."""
         values = " ".join(f"wd:{q}" for q in qids)
         query = f"""
-            SELECT ?item ?site ?article ?desc WHERE {{
+            SELECT ?item ?site WHERE {{
               VALUES ?item {{ {values} }}
-              OPTIONAL {{ ?item wdt:P856 ?site }}
-              OPTIONAL {{ ?article schema:about ?item; schema:isPartOf <https://en.wikipedia.org/> }}
-              OPTIONAL {{ ?item schema:description ?desc FILTER(LANG(?desc) = "en") }}
+              ?item wdt:P856 ?site
             }}"""
         try:
-            res = await self._http.post(SPARQL_URL, data={"query": query}, timeout=self._timeout_s,
+            res = await self._http.post(SPARQL_URL, data={"query": query},
+                                        timeout=min(self._timeout_s, SPARQL_TIMEOUT_S),
                                         headers={**self._headers, "Accept": "application/sparql-results+json"})
             res.raise_for_status()
             rows = res.json()["results"]["bindings"]
+        except Exception as exc:  # any failure (network, a malformed body): no websites this time
+            logger.warning("Wikidata websites lookup failed: %r", exc)
+            return None
+        out: dict[str, Optional[str]] = {q: None for q in qids}
+        for row in rows:
+            qid = row["item"]["value"].rsplit("/", 1)[-1]
+            out[qid] = out.get(qid) or (row.get("site") or {}).get("value")
+        return out
+
+    async def _entities(self, qids: list[str]) -> dict[str, tuple[Optional[str], Optional[str]]]:
+        """(English Wikipedia title, English description) by Wikidata id, from Wikidata's API (fast, unlike its
+        query service); ids it couldn't look up are left out."""
+        try:
+            res = await self._http.get(WIKIDATA_API, timeout=self._timeout_s, headers=self._headers, params={
+                "action": "wbgetentities", "format": "json", "ids": "|".join(qids),
+                "props": "sitelinks|descriptions", "sitefilter": "enwiki", "languages": "en",
+            })
+            res.raise_for_status()
+            entities = res.json().get("entities") or {}
         except Exception as exc:  # any failure (network, a malformed body) leaves the built paragraph
             logger.warning("Wikidata details lookup failed: %r", exc)
             return {}
-        out: dict[str, tuple[Optional[str], Optional[str], Optional[str]]] = {q: (None, None, None) for q in qids}
-        for row in rows:
-            qid = row["item"]["value"].rsplit("/", 1)[-1]
-            site, title, desc = out.get(qid, (None, None, None))
-            site = site or (row.get("site") or {}).get("value")
-            if not title and (url := (row.get("article") or {}).get("value")):
-                title = unquote(url.rsplit("/wiki/", 1)[-1]).replace("_", " ")
-            desc = desc or (row.get("desc") or {}).get("value")
-            out[qid] = (site, title, desc)
+        out: dict[str, tuple[Optional[str], Optional[str]]] = {}
+        for qid in qids:
+            entity = entities.get(qid)
+            if entity is None:
+                continue
+            title = ((entity.get("sitelinks") or {}).get("enwiki") or {}).get("title")
+            description = ((entity.get("descriptions") or {}).get("en") or {}).get("value")
+            out[qid] = (title, description)
         return out
 
-    async def _extracts(self, titles: list[str]) -> dict[str, str]:
-        """The opening sentences of each article, by title."""
+    async def _extracts(self, titles: list[str]) -> Optional[dict[str, str]]:
+        """The opening sentences of each article, by title; None if Wikipedia failed."""
         try:
             res = await self._http.get(WIKIPEDIA_API, timeout=self._timeout_s, headers=self._headers, params={
                 "action": "query", "format": "json", "formatversion": 2, "prop": "extracts", "exintro": 1,
@@ -196,7 +232,7 @@ class WikiDetailsClient:
             data = res.json().get("query") or {}
         except Exception as exc:
             logger.warning("Wikipedia extracts lookup failed: %r", exc)
-            return {}
+            return None
         renamed = {n["to"]: n["from"] for n in data.get("normalized") or []}
         out: dict[str, str] = {}
         for page in data.get("pages") or []:

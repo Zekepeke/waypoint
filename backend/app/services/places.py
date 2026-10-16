@@ -107,7 +107,7 @@ class PlacesService:
         if not self.is_configured() or not place_id:
             return None
         try:
-            stop = await self._open_data().geoapify.place_area(place_id, 0, place_id)
+            stop = await self._open_data().place_area(place_id, 0, place_id)  # cached for a day
         except PlacesUnavailable:
             return None
         return (stop.location.lat, stop.location.lng) if stop else None

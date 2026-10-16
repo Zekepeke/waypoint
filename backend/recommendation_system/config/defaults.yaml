@@ -189,7 +189,7 @@ search:
                      place=region, place=country, place=county, place=island, place=archipelago,
                      place=suburb, place=borough, place=district, boundary=administrative,
                      boundary=national_park, boundary=protected_area, leisure=nature_reserve, natural]
-  autocomplete_timeout_s: 1.5
+  autocomplete_timeout_s: 3.0
   geoapify_autocomplete_wait_s: 1.0
   max_activity_results: 100    # per bubble; Geoapify charges 1 credit per 20 results
   max_meal_results: 60

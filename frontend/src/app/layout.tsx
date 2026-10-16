@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Fraunces, Outfit } from "next/font/google";
 import "./globals.css";
 import { AuthProvider } from "@/context/AuthContext";
+import PreconnectHosts from "@/components/PreconnectHosts";
 
 const fraunces = Fraunces({
   variable: "--font-fraunces",
@@ -29,7 +30,10 @@ export default function RootLayout({
       lang="en"
       className={`${fraunces.variable} ${outfit.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col"><AuthProvider>{children}</AuthProvider></body>
+      <body className="min-h-full flex flex-col">
+        <PreconnectHosts />
+        <AuthProvider>{children}</AuthProvider>
+      </body>
     </html>
   );
 }

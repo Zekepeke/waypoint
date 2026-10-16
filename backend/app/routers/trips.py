@@ -1,19 +1,39 @@
 from __future__ import annotations
 
-from typing import Annotated
+import asyncio
+import logging
+from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, Path, Query, Response, status
 from google.cloud.firestore import Client as FirestoreClient
 
-from app.dependencies import get_places_service, optional_profile, require_profile
+from app.dependencies import (
+    get_places_service,
+    get_weather_service,
+    get_wikipedia_service,
+    optional_profile,
+    require_profile,
+)
 from app.errors import ErrorResponse
 from app.firebase import get_db
 from app.rate_limit import limit_places_optional
 from app.schemas.places import TripRouteResult
-from app.schemas.trips import TripCreate, TripOut
+from app.schemas.trips import (
+    NameUpdate,
+    RoadTripRouteValidationRequest,
+    RoadTripRouteValidationResponse,
+    TripCreate,
+    TripOut,
+)
 from app.schemas.users import UserOut
 from app.services import trips as trips_service
+from app.schemas.workspace import TripWorkspace
 from app.services.places import PlacesService
+from app.services.weather import WeatherService
+from app.services.wikipedia import WikipediaService
+from recommendation_system.api import service as recommender_service
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/trips", tags=["trips"])
 
@@ -55,6 +75,22 @@ def list_trips(
     return trips_service.list_user_trips(db, caller)
 
 
+@router.post(
+    "/validate-route",
+    response_model=RoadTripRouteValidationResponse,
+    responses={
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def validate_road_trip_route(
+    payload: RoadTripRouteValidationRequest,
+    places_service: PlacesService = Depends(get_places_service),
+) -> RoadTripRouteValidationResponse:
+    """Validate that a road trip's destinations and stops have a drivable route between them."""
+    return await trips_service.validate_road_trip_route(payload, places_service)
+
+
 @router.get(
     "/route",
     response_model=TripRouteResult,
@@ -91,6 +127,62 @@ def get_trip(
 ) -> TripOut:
     """Fetch details of a specific trip."""
     return trips_service.get_trip(db, caller, trip_id)
+
+
+@router.put(
+    "/{trip_id}/name",
+    response_model=TripOut,
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+def rename_trip(
+    trip_id: Annotated[str, Path()],
+    payload: NameUpdate,
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> TripOut:
+    """Rename the trip (1-100 characters). Owners and editors only."""
+    return trips_service.rename_trip(db, caller, trip_id, payload.name)
+
+
+@router.get(
+    "/{trip_id}/workspace",
+    response_model=TripWorkspace,
+    responses={
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        429: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def get_trip_workspace(
+    trip_id: Annotated[str, Path()],
+    caller: UserOut = Depends(limit_places_optional),
+    db: FirestoreClient = Depends(get_db),
+    places_service: PlacesService = Depends(get_places_service),
+    weather_service: WeatherService = Depends(get_weather_service),
+    wikipedia_service: WikipediaService = Depends(get_wikipedia_service),
+) -> TripWorkspace:
+    """The trip, its plan (as GET /trips/{id}/plan) and, for road trips, its route (as GET /trips/{id}/route) in one
+    round trip: what the planning page needs to show a trip. The trip and plan are read side by side."""
+    # A 404/403 from the trip read fails the whole request, so no plan data goes to someone who can't see it.
+    trip, plan = await asyncio.gather(
+        asyncio.to_thread(trips_service.get_trip, db, caller, trip_id),
+        recommender_service.get_plan_for_trip(
+            db, trip_id, weather_service=weather_service, wikipedia_service=wikipedia_service),
+    )
+    route: Optional[TripRouteResult] = None
+    if trip.trip_type != "destination" and len(plan.stops or trip.stops) >= 2:
+        try:
+            route = await trips_service.get_trip_route(db, caller, trip_id, places_service, trip=trip)
+        except Exception as exc:  # the page draws the plan without the route line, as when GET /route fails
+            logger.warning("No route for trip %s's workspace: %r", trip_id, exc)
+    return TripWorkspace(trip=trip, plan=plan, route=route)
 
 
 @router.get(

@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
+import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Awaitable, Optional, Union
 
 from google.cloud.firestore import Client as FirestoreClient
 from starlette.concurrency import run_in_threadpool
@@ -21,6 +24,8 @@ from recommendation_system.engine import GenerationResult
 from recommendation_system.places import PlacesClient
 from recommendation_system.places.details import WikiDetailsClient, fill_plan_details
 from recommendation_system.places.http import shared_http
+from recommendation_system.places.photos import PlacePhotoFinder
+from recommendation_system.places.wikimedia import direct_commons_urls
 from recommendation_system.schemas import (
     Activity,
     BudgetSummary,
@@ -43,8 +48,75 @@ from recommendation_system.storage import repository as repo
 
 logger = logging.getLogger(__name__)
 
-# Longest the weather may hold up a generation (seconds). Generation's target is 5-10 s end to end.
+# Longest the weather, or place details missing from a saved plan, may hold up a plan read (seconds).
 WEATHER_BUDGET_S = 2.5
+# Longest weather, photos and place details may hold up a generation's response (seconds). Generation's target is
+# 5 s end to end, and search alone takes up to 4.25 s. Whatever isn't in by then keeps going after the response
+# and is in the saved plan, which the planning page fetches right after showing the one it was handed.
+ENRICH_BUDGET_S = 1.2
+# Photos looked up while generating: every scheduled visit, then the best suggestions (what the plan page shows
+# first; frontend PREFETCHED_SUGGESTIONS). The rest are looked up when their cards come into view.
+PHOTO_SUGGESTIONS = 24
+# The API answers generate before the plan is saved (saving ~1,000 places takes a second or two) and every read or
+# write of the plan waits for it (wait_for_pending_save). That works because the backend is one process; with
+# several workers, a request could reach one that isn't holding the save, so set this False there. Tests set it
+# False too: their event loop ends with each request.
+DEFER_SAVES = True
+# How long a request waits for a trip's unsaved plan at most (seconds).
+SAVE_WAIT_S = 30.0
+# Longest the save waits for weather, photos and details after the response (seconds; reads and edits of the plan
+# wait for the save). Weather and details still missing then are filled when the plan is read (get_plan_for_trip);
+# photos found later are stored onto the saved plan as they come in, as POST /locations/place-photos stores them.
+SAVE_ENRICH_WAIT_S = 3.0
+# Late photo and detail stores still running, kept so they aren't garbage collected mid-way.
+_late_stores: set["asyncio.Task[None]"] = set()
+
+
+@dataclass
+class _PendingSave:
+    task: "asyncio.Task[None]"
+    done: threading.Event
+
+
+_pending_saves: dict[str, _PendingSave] = {}
+
+
+def _track_save(trip_id: str, task: "asyncio.Task[None]") -> None:
+    pending = _PendingSave(task, threading.Event())
+    _pending_saves[trip_id] = pending
+
+    def finished(_: "asyncio.Task[None]") -> None:
+        pending.done.set()
+        if _pending_saves.get(trip_id) is pending:
+            del _pending_saves[trip_id]
+
+    task.add_done_callback(finished)
+
+
+async def wait_for_pending_save(trip_id: str) -> None:
+    """Wait until the trip's latest generation is saved (immediate when nothing is pending). Never raises: a
+    failed save was logged where it failed."""
+    pending = _pending_saves.get(trip_id)
+    if pending is None:
+        return
+    if pending.task.get_loop() is asyncio.get_running_loop():
+        await asyncio.wait({pending.task}, timeout=SAVE_WAIT_S)
+    else:
+        await asyncio.to_thread(pending.done.wait, SAVE_WAIT_S)
+
+
+def wait_for_pending_save_sync(trip_id: str) -> None:
+    """wait_for_pending_save for code running in a worker thread."""
+    pending = _pending_saves.get(trip_id)
+    if pending is not None:
+        pending.done.wait(SAVE_WAIT_S)
+
+
+async def flush_pending_saves() -> None:
+    """Let every unsaved plan finish saving (on shutdown)."""
+    tasks = [p.task for p in _pending_saves.values() if p.task.get_loop() is asyncio.get_running_loop()]
+    if tasks:
+        await asyncio.wait(tasks, timeout=SAVE_WAIT_S)
 
 
 def _stored_pool(db: FirestoreClient, trip_id: str, fingerprint: str) -> Optional[SearchPool]:
@@ -213,11 +285,32 @@ async def generate_for_trip(
     weather_service: Optional[WeatherService] = None,
     wikipedia_service: Optional[WikipediaService] = None,
     now: Optional[datetime] = None,
+    timings: Optional[dict[str, float]] = None,
+    photo_finder: Optional[PlacePhotoFinder] = None,
+    defer_save: bool = False,
+    include_plan: bool = False,
 ) -> GenerateResponse:
+    """Generate the trip's plan and save it.
+
+    With defer_save, it answers as soon as the plan is made and weather, photos and details are in (or
+    ENRICH_BUDGET_S has passed): the rest of those and the save carry on afterwards, and wait_for_pending_save
+    waits for them. Otherwise it returns once everything is saved. include_plan adds `plan`: exactly what GET /plan
+    returns for it, so the client needn't read it back. `timings`, if given, gets each phase's seconds (sent as
+    Server-Timing)."""
     now = now or datetime.now(timezone.utc)
+    timings = timings if timings is not None else {}
+    clock = time.perf_counter()
+
+    def lap(phase: str) -> None:
+        nonlocal clock
+        timings[phase] = time.perf_counter() - clock
+        clock = time.perf_counter()
+
+    await wait_for_pending_save(trip_id)  # an earlier generation still saving: re-plan from what it saves
     fingerprint = search_fingerprint(request, config)
     pool = None if request.refresh_search else await run_in_threadpool(_stored_pool, db, trip_id, fingerprint)
     reused = pool is not None
+    lap("stored_pool")
 
     try:
         result = await engine.generate(request, client, config, pool=pool, now=now)
@@ -236,20 +329,20 @@ async def generate_for_trip(
             raise
         logger.warning("Place search failed, falling back to baseline: %r", exc)
         result = _build_fallback_result(request, config, now)
+    lap("search_and_plan")
 
     # Weather, photos and place details touch different fields and different services: fetched side by side.
     async def weather() -> None:
         if weather_service is None or not weather_service.is_configured():
             return
         try:
-            # Capped: the plan page fills in any weather missing when it loads (get_plan_for_trip).
-            await asyncio.wait_for(weather_service.enrich_days(
+            await weather_service.enrich_days(
                 days=result.days, stops=result.stops, is_road_trip=(request.trip_type == "road_trip"),
-                today=now.date()), WEATHER_BUDGET_S)
+                today=now.date())
         except Exception as w_exc:
-            logger.warning("Weather enrichment failed or ran long: %r", w_exc)
+            logger.warning("Weather enrichment failed: %r", w_exc)
 
-    async def photos() -> None:
+    async def wikipedia_photos() -> None:
         if wikipedia_service is None or not getattr(wikipedia_service, "enabled", False):
             return
         try:
@@ -258,28 +351,222 @@ async def generate_for_trip(
         except Exception as wiki_exc:
             logger.warning("Wikipedia photo enrichment failed: %s", wiki_exc)
 
-    await asyncio.gather(weather(), photos(), _fill_details(result.days, result.recommendations))
+    async def place_photos() -> dict[str, dict[str, Any]]:
+        if photo_finder is None:
+            return {}
+        found, _ = await asyncio.gather(_find_plan_photos(result.days, result.recommendations, photo_finder),
+                                        _direct_images(result.days, result.recommendations))
+        return found
 
-    await run_in_threadpool(
-        repo.save_generation, db, trip_id,
-        request=request, recommendations=result.recommendations, days=result.days,
-        metadata=_metadata(result, fingerprint, config, reused), generated_at=now,
-    )
-    return GenerateResponse(
+    photos = asyncio.ensure_future(place_photos())
+    details = asyncio.ensure_future(_fill_details(result.days, result.recommendations))
+    others = [asyncio.ensure_future(t) for t in (weather(), wikipedia_photos())]
+    enrichment = {photos, details, *others}
+    metadata = _metadata(result, fingerprint, config, reused)
+
+    def save_now() -> "asyncio.Future[None]":
+        # Copied on this thread, so enrichment still running can't change the plan while it's written out.
+        days = [d.model_copy(deep=True) for d in result.days]
+        recs = [r.model_copy(deep=True) for r in result.recommendations]
+        return asyncio.ensure_future(run_in_threadpool(
+            repo.save_generation, db, trip_id,
+            request=request, recommendations=recs, days=days, metadata=metadata, generated_at=now,
+        ))
+
+    async def save_later() -> None:
+        await asyncio.wait(enrichment, timeout=SAVE_ENRICH_WAIT_S)
+        for task in others:
+            task.cancel()  # filled when the plan is read instead
+        details_saved = details.done()
+        started = time.perf_counter()
+        try:
+            await save_now()
+        except Exception:
+            logger.exception("Saving the generated plan for trip %s failed", trip_id)
+            photos.cancel()
+            details.cancel()
+            return
+        logger.info("Saved trip %s's plan in %.2fs", trip_id, time.perf_counter() - started)
+        late: list[Awaitable[None]] = []
+        if not photos.done():
+            late.append(_store_late_photos(db, trip_id, photos))
+        if not details_saved:
+            late.append(_store_late_details(db, trip_id, details, result.days, result.recommendations))
+        if late:
+            store = asyncio.create_task(_gather_quietly(late))
+            _late_stores.add(store)
+            store.add_done_callback(_late_stores.discard)
+
+    if defer_save:
+        await asyncio.wait(enrichment, timeout=ENRICH_BUDGET_S)
+        complete = all(t.done() for t in enrichment)
+        lap("enrich")
+        # Built now, before the enrichment still going changes anything under it.
+        response = _generate_response(trip_id, now, config, reused, result, metadata, include_plan, complete)
+        _track_save(trip_id, asyncio.create_task(save_later()))
+    else:
+        await asyncio.gather(*enrichment)
+        lap("enrich")
+        await save_now()
+        lap("save")
+        response = _generate_response(trip_id, now, config, reused, result, metadata, include_plan, True)
+    logger.info("Generated trip %s: %s", trip_id, ", ".join(f"{k} {v:.2f}s" for k, v in timings.items()))
+    return response
+
+
+def _store_in_background(trip_id: str, store: Any, *args: Any) -> None:
+    """Run a store (a repository write) after the response, in a worker thread; it only saves time later, so a
+    failure is logged, never raised."""
+    async def run() -> None:
+        try:
+            await run_in_threadpool(store, *args)
+        except Exception as exc:
+            logger.warning("Background store for trip %s failed: %r", trip_id, exc)
+
+    task = asyncio.get_running_loop().create_task(run())
+    _late_stores.add(task)
+    task.add_done_callback(_late_stores.discard)
+
+
+async def _gather_quietly(steps: list[Awaitable[None]]) -> None:
+    await asyncio.gather(*steps, return_exceptions=True)
+
+
+async def _store_late_details(db: FirestoreClient, trip_id: str, details: "asyncio.Future[None]",
+                              days: list[Day], recommendations: list[Recommendation]) -> None:
+    """Place details that came in after the plan was saved, stored onto it (only where still missing)."""
+    try:
+        await details
+        found: dict[str, dict[str, Any]] = {}
+        shown = [r for r in recommendations if r.status in ("scheduled", "suggested")]
+        for place in [*shown, *(a for d in days for a in d.activities if a.place_id)]:
+            fields = {"about": place.about, "website": place.website, "wikipediaUrl": place.wikipedia_url,
+                      "summary": place.summary}
+            entry = found.setdefault(place.place_id or "", {})
+            for k, v in fields.items():
+                if v is not None:
+                    entry.setdefault(k, v)
+        found.pop("", None)
+        if found:
+            await run_in_threadpool(repo.save_place_details, db, trip_id, found)
+    except Exception as exc:  # the plan page fills in what's missing when it reads the plan
+        logger.warning("Storing late place details for trip %s failed: %r", trip_id, exc)
+
+
+async def _store_late_photos(db: FirestoreClient, trip_id: str,
+                             photos: "asyncio.Future[dict[str, dict[str, Any]]]") -> None:
+    try:
+        found = await photos
+        if found:
+            await run_in_threadpool(repo.save_place_photos, db, trip_id, found)
+    except Exception as exc:  # the plan page looks up whatever is missing
+        logger.warning("Storing late photos for trip %s failed: %r", trip_id, exc)
+
+
+def _generate_response(trip_id: str, now: datetime, config: RecommenderConfig, reused: bool,
+                       result: GenerationResult, metadata: dict[str, Any], include_plan: bool,
+                       complete: bool) -> GenerateResponse:
+    response = GenerateResponse(
         trip_id=trip_id, generated_at=now, config_version=config.version, reused_search_pool=reused,
         places_requests=result.places_requests, stops=result.stops, legs=result.legs, days=result.days,
         counts=result.counts, suggestions=result.suggestions(config.selection.suggestions_in_response),
         warnings=result.warnings, budget=result.budget,
     )
+    if include_plan:
+        suggested = sorted((r for r in result.recommendations if r.status == "suggested"), key=lambda r: r.rank)
+        response.plan = plan_response(trip_id, {**metadata, "generatedAt": now}, result.days, suggested,
+                                      status="complete" if complete else "enriching")
+    return response.model_copy(deep=True)
+
+
+async def _find_plan_photos(days: list[Day], recommendations: list[Recommendation],
+                            finder: PlacePhotoFinder) -> dict[str, dict[str, Any]]:
+    """A photo for each scheduled visit and the best suggestions that lack one (places/photos.py), set on the visits
+    and recommendations in place as POST /locations/place-photos would store them. Scheduled visits are asked for
+    first. A lookup that failed (not one that found nothing) is left for the plan page to try again. Returns what
+    was found, as stored (repo.photo_fields) by place id."""
+    wanted: dict[str, tuple[str, LatLngOut]] = {}
+    for day in days:
+        for act in day.activities:
+            if act.place_id and act.location and not act.image_url and not act.photo_checked:
+                wanted.setdefault(act.place_id, (act.name, act.location))
+    suggested = sorted((r for r in recommendations if r.status == "suggested"), key=lambda r: r.rank)
+    for rec in suggested[:PHOTO_SUGGESTIONS]:
+        if not rec.image_url and not rec.photo_checked:
+            wanted.setdefault(rec.place_id, (rec.name, rec.location))
+    if not wanted:
+        return {}
+    found: dict[str, dict[str, Any]] = {}
+
+    async def one(place_id: str, name: str, at: LatLngOut) -> None:
+        try:
+            photo, settled = await finder.find_settled(name, LatLng(at.lat, at.lng))
+        except Exception:
+            return
+        if not settled:
+            return
+        found[place_id] = repo.photo_fields(photo.url if photo else None, photo.credit if photo else None,
+                                            photo.credit_url if photo else None)
+        fields = {"image_url": photo.url if photo else None, "image_credit": photo.credit if photo else None,
+                  "image_credit_url": photo.credit_url if photo else None, "photo_checked": True}
+        targets: list[Union[Activity, Recommendation]] = [
+            a for d in days for a in d.activities if a.place_id == place_id and not a.image_url]
+        targets += [r for r in recommendations if r.place_id == place_id and not r.image_url]
+        for target in targets:
+            for field, value in fields.items():
+                setattr(target, field, value)
+
+    await asyncio.gather(*(one(pid, name, at) for pid, (name, at) in wanted.items()))
+    return found
+
+
+async def _direct_images(days: list[Day], recommendations: list[Recommendation]) -> None:
+    """Point the plan's Wikipedia images (Special:FilePath links, two uncacheable redirects each) straight at the
+    same files on Wikimedia's CDN, for every place the plan page shows, and drop images deleted from Commons (the
+    card then finds a photo of the place or shows a map, as it would after the broken image). Never fails: a link
+    it can't look up still works, just slower."""
+    shown: list[Union[Activity, Recommendation]] = [a for d in days for a in d.activities if a.image_url]
+    shown += [r for r in recommendations if r.image_url and r.status in ("scheduled", "suggested")]
+    try:
+        direct = await direct_commons_urls(shared_http(), get_recommender_settings().wikimedia_user_agent,
+                                           [p.image_url for p in shown if p.image_url])
+    except Exception as exc:
+        logger.warning("Resolving Wikipedia image links failed: %r", exc)
+        return
+    for place in shown:
+        if place.image_url in direct:
+            place.image_url = direct[place.image_url]
+
+
+def plan_response(trip_id: str, latest: Optional[dict[str, Any]], days: list[Day],
+                  suggestions: list[Recommendation], status: Optional[str] = None) -> TripPlanResponse:
+    """The plan as GET /plan returns it, from generation/latest's metadata, the day plans and the suggestions."""
+    if latest is None:
+        if not days:
+            return TripPlanResponse(trip_id=trip_id, status="not_generated")
+        return TripPlanResponse(trip_id=trip_id, status="complete", days=days, suggestions=suggestions)
+    return TripPlanResponse(
+        trip_id=trip_id,
+        generated_at=latest.get("generatedAt"),
+        status=status or latest.get("status", "complete"),
+        days=days,
+        legs=[LegOut.model_validate(l) for l in latest.get("legs", [])],
+        stops=[StopOut.model_validate(s) for s in latest.get("stops", [])],
+        suggestions=suggestions,
+        warnings=list(latest.get("warnings") or []),
+        budget=current_budget(latest, days),
+    )
 
 
 async def _fill_details(days: list[Day], recommendations: list[Recommendation]) -> None:
     """What each place is, its website and article (places/details.py); never fails the request."""
+    started = time.perf_counter()
     try:
         client = WikiDetailsClient(shared_http(), get_recommender_settings().wikimedia_user_agent)
         await fill_plan_details(days, recommendations, client)
     except Exception as exc:
         logger.warning("Place details lookup failed: %r", exc)
+    logger.info("Place details took %.2fs", time.perf_counter() - started)
 
 
 def list_recommendations(
@@ -320,15 +607,16 @@ async def get_plan_for_trip(
     weather_service: Optional[WeatherService] = None,
     wikipedia_service: Optional[WikipediaService] = None,
 ) -> TripPlanResponse:
-    latest = repo.load_latest(db, trip_id)
-    days = repo.load_days(db, trip_id)
-    recs = repo.load_recommendations(db, trip_id)
-    suggestions = [r for r in recs if r.status == "suggested"]
-
-    raw_stops = latest.get("stops", []) if latest else []
-    raw_legs = latest.get("legs", []) if latest else []
-    stops = [StopOut.model_validate(s) for s in raw_stops]
-    legs = [LegOut.model_validate(l) for l in raw_legs]
+    started = time.perf_counter()
+    filled: list[str] = []
+    await wait_for_pending_save(trip_id)
+    # Three independent reads, side by side; only the suggestions are read of the trip's ~1,000 places.
+    latest, days, suggestions = await asyncio.gather(
+        asyncio.to_thread(repo.load_latest, db, trip_id),
+        asyncio.to_thread(repo.load_days, db, trip_id),
+        asyncio.to_thread(repo.load_recommendations, db, trip_id, "suggested"),
+    )
+    stops = [StopOut.model_validate(s) for s in (latest.get("stops", []) if latest else [])]
 
     if days and weather_service is not None and weather_service.is_configured():
         today = datetime.now(timezone.utc).date()
@@ -342,16 +630,20 @@ async def get_plan_for_trip(
             for d in days
         )
         if needs_weather:
+            filled.append("weather")
             try:
                 is_road = bool(latest and latest.get("request", {}).get("tripType") == "road_trip")
-                await weather_service.enrich_days(
+                await asyncio.wait_for(weather_service.enrich_days(
                     days=days,
                     stops=stops,
                     is_road_trip=is_road,
                     today=today,
-                )
+                ), WEATHER_BUDGET_S)
             except Exception as w_exc:
-                logger.warning("Weather enrichment on get_plan failed: %s", w_exc)
+                logger.warning("Weather enrichment on get_plan failed or ran long: %r", w_exc)
+            # Keep what came back with the trip, so the next read doesn't ask Open-Meteo again.
+            _store_in_background(trip_id, repo.save_day_weather, db, trip_id,
+                                 [d.model_copy(deep=True) for d in days])
 
     if days and wikipedia_service is not None and getattr(wikipedia_service, "enabled", False):
         missing_photos = any(
@@ -368,26 +660,16 @@ async def get_plan_for_trip(
 
     if any(a.place_id and a.about is None for d in days for a in d.activities) or any(
             s.about is None for s in suggestions):
-        await _fill_details(days, recs)  # plans saved before places carried their details
+        # Plans saved before places carried their details: every place is needed for the visits' facts.
+        filled.append("details")
+        recs = await asyncio.to_thread(repo.load_recommendations, db, trip_id)
+        by_id = {r.place_id: r for r in recs}
+        try:  # capped like the weather: whatever is still missing is looked up on the next read
+            await asyncio.wait_for(_fill_details(days, recs), WEATHER_BUDGET_S)
+        except asyncio.TimeoutError:
+            logger.warning("Place details for trip %s ran long; showing what came back", trip_id)
+        suggestions = [by_id.get(s.place_id, s) for s in suggestions]
 
-    if latest is None:
-        if not days:
-            return TripPlanResponse(trip_id=trip_id, status="not_generated")
-        return TripPlanResponse(
-            trip_id=trip_id,
-            status="complete",
-            days=days,
-            suggestions=suggestions,
-        )
-
-    return TripPlanResponse(
-        trip_id=trip_id,
-        generated_at=latest.get("generatedAt"),
-        status=latest.get("status", "complete"),
-        days=days,
-        legs=legs,
-        stops=stops,
-        suggestions=suggestions,
-        warnings=list(latest.get("warnings") or []),
-        budget=current_budget(latest, days),
-    )
+    logger.info("Read trip %s's plan in %.2fs%s", trip_id, time.perf_counter() - started,
+                f" (filled in {', '.join(filled)})" if filled else "")
+    return plan_response(trip_id, latest, days, suggestions)

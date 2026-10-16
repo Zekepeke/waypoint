@@ -454,3 +454,47 @@ async def test_enrich_days_asks_for_every_spot_in_one_request_per_kind():
     assert day.weather is not None and day.weather.max_temperature == 80.0
     # Each spot gets its own place's forecast, in the order asked for.
     assert [a.weather.temperature for a in acts if a.weather] == [70.0 + i for i in range(6)]
+
+
+def _trip_days(today: date) -> list[Day]:
+    return [Day(date=today + timedelta(days=1), day_index=0, kind="explore", stop_index=0, stop_name="Chicago",
+                activities=[Activity(place_id=f"p{i}", name=f"Stop {i}", category="sightseeing", start_time="10:00",
+                                     end_time="11:00", location=LatLngOut(lat=41.88 + i * 0.05, lng=-87.62))
+                            for i in range(5)])]
+
+
+@pytest.mark.anyio
+async def test_an_overloaded_open_meteo_is_asked_once_then_left_alone():
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(503, json={"error": True, "reason": "The service is overloaded"})
+
+    service = WeatherService(enabled=True, client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    today = datetime.now(timezone.utc).date()
+    stops = [StopOut(index=0, query="Chicago", name="Chicago", location=LatLngOut(lat=41.88, lng=-87.62),
+                     radius_km=10, days=1)]
+    await service.enrich_days(days=_trip_days(today), stops=stops, today=today)
+    first = len(calls)
+    assert first <= 2  # the batched daily and hourly requests: no one-per-place retries
+    await service.enrich_days(days=_trip_days(today), stops=stops, today=today)
+    assert len(calls) == first  # backing off: not asked again right away
+
+
+@pytest.mark.anyio
+async def test_forecasts_are_remembered_across_reads():
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.params["latitude"])
+        count = len(request.url.params["latitude"].split(","))
+        return httpx.Response(200, json=[{"daily": {}, "hourly": {}}] * count if count > 1 else {"daily": {}, "hourly": {}})
+
+    service = WeatherService(enabled=True, client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    today = datetime.now(timezone.utc).date()
+    await service.enrich_days(days=_trip_days(today), today=today)
+    first = len(calls)
+    assert first > 0
+    await service.enrich_days(days=_trip_days(today), today=today)  # the trip opened again
+    assert len(calls) == first

@@ -16,9 +16,10 @@ backend loads that exact place's bounds (Geoapify place details) and rejects any
 | **Photon** (`places/photon.py`) | location autocomplete (raced against Geoapify's) | no key; public instance, fair use |
 | **Wikipedia** (`places/wikimedia.py`) | landmark search: articles near a point (nearest and most relevant), typed from their short description, with their lead photo | no key; two calls per search |
 | **Wikidata** (`places/wikimedia.py`) | fame only: sitelink counts for landmark candidates and for OSM places with a wikidata tag, pooled into shared 50-id batches | no key; a few batch calls per trip |
-| **Wikidata + Wikipedia** (`places/details.py`) | after planning, for scheduled and suggested places only: official website, English article and its opening sentences (`about`); places without an article get a paragraph built from their OSM data. | no key; one query per 100 places, one extracts call per 20; cached a week |
+| **Wikidata + Wikipedia** (`places/details.py`) | after planning, for scheduled and suggested places only: official website, English article and its opening sentences (`about`); places without an article get a paragraph built from their OSM data. | no key; one Wikidata API call per 50 places (article, description) and a websites query per 100 alongside, one extracts call per 20; cached a week |
 | **Open-Meteo** (`app/services/weather.py`) | daily and hourly forecasts | no key; free for non-commercial use, 10,000 calls/day |
 | **Mapbox Directions** (`places/mapbox.py`) | driving routes, alternatives, avoid-motorways | `MAPBOX_API_KEY`, optional; free 100k requests/month |
+| **Mapbox Geocoding** (`places/mapbox_geocoding.py`) | instant location suggestions while typing (~0.2 s; Geoapify's full list follows). Never stored: a picked suggestion is resolved to the same OSM place via Geoapify (`GET /locations/resolve`) | `MAPBOX_API_KEY`; free 100k requests/month |
 | OSM `opening_hours` (`places/opening_hours.py`) | opening periods for scheduling | parsed locally |
 
 **Speed budget: ~5 s per generation.** Every search runs at once; a stop gets at most
@@ -30,10 +31,16 @@ trip is built around. A place's area is cut to `search.max_span_km` around its o
 otherwise reaches islands 1,000 km south). Measured live (3-day trips, Oct 2026): Barcelona 2.5 s, NYC
 2.7–3.2 s, London 3.3–3.8 s, Rome 3.7 s, Tokyo 3.7 s, all 30–42 requests; Dallas → Durango 4.7 s, 120 requests.
 Repeat searches are served from a process-wide cache for a day (`places/opendata.py`, `places/cache.py`).
-End to end, `POST /generate` also adds weather (one batched Open-Meteo request per kind, capped at
-`WEATHER_BUDGET_S`; the plan page fills in any it missed) and place details side by side, then writes to
-Firestore in parallel batches. Measured live with a departure city and budget (Oct 11 2026, before the Firestore
-write): Barcelona 4 days 5.8 s, Dallas → Durango 3 days 6.0 s; re-planning from a stored search ~0.6 s.
+End to end, `POST /generate` also adds weather (one batched Open-Meteo request per kind), place details, photos
+for the cards (`places/photos.py`) and direct links for Wikipedia images, side by side. It answers once those
+are in or `ENRICH_BUDGET_S` has passed (`api/service.py`); with `?includePlan=true` the answer carries the plan
+exactly as `GET /plan` returns it. The rest of the enrichment and the Firestore write (~1,000 places in parallel
+batches of 25, about 3 s) carry on after the response, and every read or edit of the plan waits for them
+(`wait_for_pending_save`). Opening a trip is one request, `GET /trips/{id}/workspace` (trip, plan and route; the
+route is stored with the trip). Measured with `scripts/bench_trip.py` (Oct 15 2026, through the API, warm
+process): create + generate 5.0–5.6 s (search 2.8–3.5 s); opening a trip again 0.3–0.9 s; re-planning from a
+stored search ~0.6 s. Before these changes the same trips took 15–27 s to generate (the Firestore write alone
+5–8 s, and an uncapped details lookup up to 10 s) and opening one took 1–3.6 s over three requests in a row.
 
 **Free-tier ceilings.** Geoapify's 3,000 credits/day is the binding one: a city trip costs roughly
 60–100 credits (a category search costs 1 credit per 20 results), a long road trip ~200, so about 25–40

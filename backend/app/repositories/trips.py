@@ -177,6 +177,15 @@ def set_must_visit(
     return get_trip(db, trip_id)
 
 
+def set_name(db: FirestoreClient, trip_id: str, name: str) -> Optional[TripOut]:
+    """Rename the trip. None if the trip doesn't exist."""
+    db.collection(TRIPS).document(trip_id).update({
+        "name": name,
+        "updatedAt": datetime.now(timezone.utc),
+    })
+    return get_trip(db, trip_id)
+
+
 def set_budget(db: FirestoreClient, trip_id: str, budget: float) -> Optional[TripOut]:
     """Change the trip's budget (preferences.budget). None if the trip doesn't exist."""
     db.collection(TRIPS).document(trip_id).update({
@@ -204,3 +213,25 @@ def delete_trip(db: FirestoreClient, trip_id: str) -> None:
     Firestore does not cascade, and recursive_delete batches the writes itself. Deleting a missing
     trip is a no-op, so this is safe to retry."""
     db.recursive_delete(db.collection(TRIPS).document(trip_id))
+
+
+# The trip's driving route as last drawn, so opening the trip again doesn't route it again. Stored with the plan's
+# generation data (deleted with the trip) under the stops it was routed through.
+GENERATION = "generation"
+ROUTE = "route"
+MAX_STORED_ROUTE_BYTES = 900_000  # Firestore caps a document at 1 MiB
+
+
+def load_saved_route(db: FirestoreClient, trip_id: str) -> Optional[dict[str, Any]]:
+    """{"stopsKey": ..., "route": {...}} or None."""
+    snap = db.collection(TRIPS).document(trip_id).collection(GENERATION).document(ROUTE).get()
+    data = snap.to_dict() if snap.exists else None
+    return data if isinstance(data, dict) else None
+
+
+def save_route(db: FirestoreClient, trip_id: str, stops_key: str, route: dict[str, Any], size_bytes: int) -> None:
+    """Keep the route for next time (skipped for one too big for a document)."""
+    if size_bytes > MAX_STORED_ROUTE_BYTES:
+        return
+    db.collection(TRIPS).document(trip_id).collection(GENERATION).document(ROUTE).set(
+        {"stopsKey": stops_key, "route": route, "savedAt": datetime.now(timezone.utc)})

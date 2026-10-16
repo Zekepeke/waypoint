@@ -20,19 +20,28 @@ def _names(names: tuple[str, ...]) -> str:
 
 
 def build_reasons(
-    candidate: Candidate, breakdown: dict[str, float], style_label: Optional[str], config: RecommenderConfig
+    candidate: Candidate, breakdown: dict[str, float], style_label: Optional[str], config: RecommenderConfig,
+    styles: Optional[list[str]] = None,
 ) -> list[str]:
+    """Most important first. The first is always how the place lines up with the traveler's preferences (the
+    planner shows it next to the place's score), so it's never cut by max_reasons."""
     s = config.scoring
     place = candidate.place
-    reasons: list[str] = []
     if candidate.must_visit:
-        reasons.append(MUST_VISIT_REASON)
-    if candidate.landmark:
+        preference = MUST_VISIT_REASON
+    elif style_label:
+        preference = f"Matches your {style_label} preference"
+    elif candidate.landmark and styles:
+        preference = "One of the area's top sights, outside the styles you picked"
+    elif candidate.landmark:
+        preference = "One of the area's top sights"
+    else:
+        preference = "Fits the trip you described"
+    reasons: list[str] = [preference]
+    if candidate.landmark and not preference.startswith("One of the area's top sights"):
         reasons.append("One of the area's top sights")
     if place.includes:
         reasons.append(f"Includes {_names(place.includes)}")
-    if style_label:
-        reasons.append(f"Matches your {style_label} preference")
     if place.notability >= s.strong_notability and not candidate.landmark:
         reasons.append("Widely known beyond the area")
     if candidate.detour_km is not None:
@@ -42,17 +51,26 @@ def build_reasons(
     return reasons[: s.max_reasons]
 
 
-def build_meal_reasons(candidate: Candidate, local: set[str], config: RecommenderConfig) -> list[str]:
+def build_meal_reasons(candidate: Candidate, local: set[str], config: RecommenderConfig,
+                       styles: Optional[list[str]] = None) -> list[str]:
+    """Most important first; the first is always how the spot lines up with the traveler's preferences. Meals
+    are planned on every trip, so a meal spot matches the food preference when it was picked, and is otherwise
+    a meal stop."""
     s = config.scoring
     place = candidate.place
-    reasons: list[str] = []
+    served = sorted(components.cuisines(place, config) & local)
+    cuisine = served[0].removesuffix("_restaurant").replace("_", " ").title() if served else None
     if candidate.must_visit:
-        reasons.append(MUST_VISIT_REASON)
+        preference = MUST_VISIT_REASON
+    elif styles and "food" in styles and "food" in config.styles:
+        preference = f"Matches your {config.styles['food'].label} preference"
+    else:
+        preference = "Planned as a meal stop"
+    if cuisine and not candidate.must_visit:
+        preference += f": local {cuisine} cuisine"
+    reasons: list[str] = [preference]
     if place.notability > 0:
         reasons.append("A well-known local spot")
-    served = sorted(components.cuisines(place, config) & local)
-    if served:
-        reasons.append(f"Local cuisine: {served[0].removesuffix('_restaurant').replace('_', ' ').title()}")
     if not place.brand and components.meal_completeness(candidate) == 1.0:
         reasons.append("Independent, with listed hours and website")
     return reasons[: s.max_reasons]

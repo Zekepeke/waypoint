@@ -12,15 +12,16 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Query
 from app.dependencies import get_wikipedia_service
 from app.firebase import get_db
 from app.repositories import trips as trips_repo
-from app.errors import ErrorResponse, PlacesUnavailable
+from app.errors import ErrorResponse, LocationNotFound, PlacesUnavailable
 from app.rate_limit import limit_photos_optional, limit_places
 from app.schemas.users import UserOut
 from app.services.wikipedia import WikipediaService
+from recommendation_system.api import service
 from recommendation_system.api.dependencies import get_photo_finder, get_places_client
 from recommendation_system.config import RecommenderConfig, get_recommender_config
 from recommendation_system.domain import LatLng, Place
 from recommendation_system.domain.trip import LocationOption
-from recommendation_system.places import PlacesClient
+from recommendation_system.places import OpenDataPlacesClient, PlacesClient
 from recommendation_system.schemas import LatLngOut, LocationOptionOut, LocationOptions
 from recommendation_system.schemas.must_visit import (
     PhotoPlace,
@@ -72,6 +73,7 @@ FALLBACK_VERIFIED_PLACES: list[LocationOption] = [
 )
 async def autocomplete(
     q: Annotated[str, Query(min_length=2, max_length=100)],
+    fast: bool = False,
     _: UserOut = Depends(limit_places),
     client: PlacesClient = Depends(get_places_client),
 ) -> LocationOptions:
@@ -79,9 +81,16 @@ async def autocomplete(
 
     Businesses that share a name ("FC Barcelona", "Barcelona airport") are filtered out.
     Send the picked option's placeId and name as a stop to POST /trips/{tripId}/generate.
+    With fast=true it answers in about 0.2 s: the full list if it's in by then, else instant suggestions
+    (complete=false) whose picked placeId goes through GET /locations/resolve first; ask again without `fast` for
+    the full list (it waits for the search already running).
     """
+    complete = True
     try:
-        options = await client.autocomplete(q)
+        if fast and isinstance(client, OpenDataPlacesClient):
+            options, complete = await client.autocomplete_fast(q)
+        else:
+            options = await client.autocomplete(q)
     except PlacesUnavailable:
         options = []
 
@@ -95,7 +104,26 @@ async def autocomplete(
     return LocationOptions(items=[
         LocationOptionOut(place_id=o.place_id, name=o.name, description=o.description, types=o.types)
         for o in options
-    ])
+    ], complete=complete)
+
+
+@router.get(
+    "/resolve",
+    response_model=LocationOptionOut,
+    responses={401: {"model": ErrorResponse}, 422: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
+)
+async def resolve_location(
+    place_id: Annotated[str, Query(alias="placeId", min_length=1, max_length=100)],
+    _: UserOut = Depends(limit_places),
+    client: PlacesClient = Depends(get_places_client),
+) -> LocationOptionOut:
+    """The verified place an instant suggestion (autocomplete with fast=true) stands for, to send as a stop.
+    422 LOCATION_NOT_FOUND when it can't be matched (or the suggestion is over an hour old): search again."""
+    option = await client.resolve_option(place_id) if isinstance(client, OpenDataPlacesClient) else None
+    if option is None:
+        raise LocationNotFound("That place couldn't be verified. Please search for it again.")
+    return LocationOptionOut(place_id=option.place_id, name=option.name, description=option.description,
+                             types=option.types)
 
 
 _MUST_VISIT_ERRORS = {
@@ -234,6 +262,7 @@ def _store_trip_photos(trip_id: str, photos: dict[str, PlacePhotoOut], caller: U
     """Runs after the response (in a worker thread). Only for a trip the caller can see, as GET /plan allows;
     never fails anything: worst case the photo is looked up again next time."""
     try:
+        service.wait_for_pending_save_sync(trip_id)  # a plan still being saved: store onto that one
         db = get_db()
         trip = trips_repo.get_trip(db, trip_id)
         if trip is None:

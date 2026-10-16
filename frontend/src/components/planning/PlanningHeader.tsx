@@ -1,10 +1,17 @@
 "use client";
 
 import React from "react";
+import EditableTripTitle from "@/components/EditableTripTitle";
+import Link from "next/link";
+import { routes } from "@/lib/routes";
 import TripDateRangePicker from "./TripDateRangePicker";
 
 export interface PlanningHeaderProps {
   tripTitle?: string | null;
+  /** Owners and editors can rename the trip: click the title to edit it. */
+  canEditTitle?: boolean;
+  /** Save a new name (already trimmed and non-empty); throw to keep the editor open with the error. */
+  onRenameTrip?: (name: string) => Promise<void> | void;
   tripType?: string | null;
   stopCount: number;
   saveStatus?: string | null;
@@ -19,10 +26,13 @@ export interface PlanningHeaderProps {
   onTempUnitChange?: (unit: "F" | "C") => void;
   onBack: () => void;
   onShare: () => void;
+  onSettings?: () => void;
 }
 
 export default function PlanningHeader({
   tripTitle,
+  canEditTitle = false,
+  onRenameTrip,
   tripType = "road_trip",
   stopCount,
   saveStatus,
@@ -33,10 +43,9 @@ export default function PlanningHeader({
   isUpdatingDates = false,
   onConfirmDates,
   onDateValidationError,
-  tempUnit = "F",
-  onTempUnitChange,
   onBack,
   onShare,
+  onSettings,
 }: PlanningHeaderProps) {
   const tripTypeLabel = tripType === "destination" ? "Destination Trip" : "Road Trip";
 
@@ -70,9 +79,7 @@ export default function PlanningHeader({
           </svg>
         </div>
         <div className="min-w-0">
-          <p className="font-display font-semibold leading-none truncate">
-            {tripTitle || "Waypoint"}
-          </p>
+          <EditableTripTitle title={tripTitle || "Waypoint"} canEdit={canEditTitle} onRename={onRenameTrip} />
           <span className="mt-1 inline-flex items-center rounded-md bg-amber/15 text-amber border border-amber/30 px-2 py-0.5 text-[11px] font-semibold leading-none">
             {tripTypeLabel}
           </span>
@@ -92,40 +99,6 @@ export default function PlanningHeader({
       </div>
 
       <div className="ml-auto flex items-center gap-2 sm:gap-3">
-        {/* Fahrenheit / Celsius toggle */}
-        <div
-          className="inline-flex items-center p-0.5 rounded-lg bg-surface border border-border/80 text-xs shadow-2xs"
-          role="group"
-          aria-label="Temperature unit toggle"
-        >
-          <button
-            type="button"
-            onClick={() => onTempUnitChange?.("F")}
-            className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer ${
-              tempUnit === "F"
-                ? "bg-amber text-white font-bold shadow-xs"
-                : "text-muted hover:text-ink hover:bg-surface-muted"
-            }`}
-            aria-pressed={tempUnit === "F"}
-            title="Display in Fahrenheit (°F)"
-          >
-            °F
-          </button>
-          <button
-            type="button"
-            onClick={() => onTempUnitChange?.("C")}
-            className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer ${
-              tempUnit === "C"
-                ? "bg-amber text-white font-bold shadow-xs"
-                : "text-muted hover:text-ink hover:bg-surface-muted"
-            }`}
-            aria-pressed={tempUnit === "C"}
-            title="Display in Celsius (°C)"
-          >
-            °C
-          </button>
-        </div>
-
         <div className="hidden md:flex items-center gap-2 text-xs text-muted">
           {!isLoading && (
             <span className="rounded-full bg-surface px-3 py-1.5 font-medium border border-border/40">
@@ -145,6 +118,53 @@ export default function PlanningHeader({
         >
           Share
         </button>
+
+        {onSettings ? (
+          <button
+            type="button"
+            onClick={onSettings}
+            className="rounded border border-border bg-panel p-2 text-muted hover:border-amber hover:text-ink transition-colors cursor-pointer inline-flex items-center justify-center"
+            title="User Preferences & Settings"
+            aria-label="User Preferences & Settings"
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="w-4 h-4"
+            >
+              <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+          </button>
+        ) : (
+          <Link
+            href={routes.preferences}
+            className="rounded border border-border bg-panel p-2 text-muted hover:border-amber hover:text-ink transition-colors cursor-pointer inline-flex items-center justify-center"
+            title="User Preferences & Settings"
+            aria-label="User Preferences & Settings"
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="w-4 h-4"
+            >
+              <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+          </Link>
+        )}
       </div>
     </header>
   );

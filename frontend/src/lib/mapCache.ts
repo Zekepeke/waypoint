@@ -203,17 +203,19 @@ export function setCachedRouteData(
 
 /**
  * Persist map viewport (center and zoom) so user doesn't lose camera perspective when navigating back.
+ * `framing` names the stops and day it was on: the map only goes back to it while they're the same.
  */
 export function saveMapViewport(
   tripId: string,
   center: { lat: number; lng: number },
-  zoom: number
+  zoom: number,
+  framing?: string
 ): void {
   if (typeof window !== "undefined" && window.sessionStorage && tripId) {
     try {
       sessionStorage.setItem(
         VIEWPORT_PREFIX + tripId,
-        JSON.stringify({ center, zoom, timestamp: Date.now() })
+        JSON.stringify({ center, zoom, framing, timestamp: Date.now() })
       );
     } catch {
       // Ignore storage errors
@@ -226,14 +228,18 @@ export function saveMapViewport(
  */
 export function getMapViewport(
   tripId: string
-): { center: { lat: number; lng: number }; zoom: number } | null {
+): { center: { lat: number; lng: number }; zoom: number; framing?: string } | null {
   if (typeof window !== "undefined" && window.sessionStorage && tripId) {
     try {
       const raw = sessionStorage.getItem(VIEWPORT_PREFIX + tripId);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed?.center?.lat && parsed?.center?.lng && parsed?.zoom) {
-          return { center: parsed.center, zoom: parsed.zoom };
+          return {
+            center: parsed.center,
+            zoom: parsed.zoom,
+            framing: typeof parsed.framing === "string" ? parsed.framing : undefined,
+          };
         }
       }
     } catch {
