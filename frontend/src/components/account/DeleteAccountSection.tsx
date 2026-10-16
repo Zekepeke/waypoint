@@ -7,7 +7,7 @@ import { useAuth } from "@/context/AuthContext";
 import { deleteAccount, RecentLoginRequiredError } from "@/lib/api";
 import { clearLocalAccountData } from "@/lib/accountCleanup";
 import { auth } from "@/lib/firebase";
-import { reauthenticate, reauthErrorMessage } from "@/lib/reauth";
+import { reauthenticate, reauthErrorMessage, reauthMethods, type ReauthMethod } from "@/lib/reauth";
 
 export const ACCOUNT_DELETED_PARAM = "accountDeleted";
 
@@ -22,6 +22,7 @@ export default function DeleteAccountSection() {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [usePassword, setUsePassword] = useState(false);
   const submitting = useRef(false);
 
   // Escape closes the modal, but never while a deletion is in flight.
@@ -36,14 +37,18 @@ export default function DeleteAccountSection() {
 
   if (!firebaseUser || !profile) return null;
   const user = firebaseUser;
-  const provider = profile.authProvider;
-  const isPassword = provider === "password";
+  // Decided by Firebase's live providers, not profile.authProvider, which can be stale.
+  const methods = reauthMethods(user);
+  const hasBoth = methods.length > 1;
+  const method: ReauthMethod = hasBoth ? (usePassword ? "password" : "google") : methods[0];
+  const isPassword = method === "password";
   const canDelete = typed === profile.username && (!isPassword || password.length > 0) && !busy;
 
   function openModal() {
     setTyped("");
     setPassword("");
     setError(null);
+    setUsePassword(false);
     setOpen(true);
   }
 
@@ -64,9 +69,9 @@ export default function DeleteAccountSection() {
     let attempt = 0;
     for (;;) {
       try {
-        await reauthenticate(user, provider, password);
+        await reauthenticate(user, method, password);
       } catch (err) {
-        setError(reauthErrorMessage(err, provider));
+        setError(reauthErrorMessage(err, method));
         break;
       }
       try {
@@ -172,6 +177,21 @@ export default function DeleteAccountSection() {
                 </div>
               ) : (
                 <p className="text-xs text-stone-500">You will be asked to confirm with Google.</p>
+              )}
+
+              {hasBoth && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUsePassword(!usePassword);
+                    setPassword("");
+                    setError(null);
+                  }}
+                  disabled={busy}
+                  className="text-xs text-stone-600 underline hover:text-stone-900 disabled:opacity-50"
+                >
+                  {usePassword ? "Use Google instead" : "Use password instead"}
+                </button>
               )}
 
               {error && (
