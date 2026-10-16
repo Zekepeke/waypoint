@@ -1668,6 +1668,7 @@ function TripPlanningContent({
         onBack={handleBack}
         onShare={handleShare}
         onSettings={handleSettings}
+        regenerateHref={tripId && canEditMustVisit ? `/trips/create?edit=${encodeURIComponent(tripId)}` : null}
         startDate={tripStartDate}
         endDate={tripEndDate}
         canEditDates={canEditPlan}

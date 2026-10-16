@@ -58,6 +58,9 @@ class TripPreferences(CamelModel):
     # How far off the trip the traveler will go, km: off the route on a road trip, past the destination's bounds
     # on a destination trip. Bounds and default per trip type in off_path (checked by GenerateRequest).
     detour_km: Optional[float] = Field(default=None, ge=0)
+    # The range the trip's must-visits were picked under, when detourKm has since been narrowed: they stay on the
+    # trip (search/must_visit.py) while suggestions follow detourKm.
+    must_visit_detour_km: Optional[float] = Field(default=None, ge=0)
     # Road trips only:
     max_drive_hours_per_day: Optional[float] = Field(default=None, gt=0, le=16)
     stop_frequency: StopFrequency = "some"  # how often to stop on driving days

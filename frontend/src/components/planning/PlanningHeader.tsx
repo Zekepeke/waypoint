@@ -27,6 +27,9 @@ export interface PlanningHeaderProps {
   onBack: () => void;
   onShare: () => void;
   onSettings?: () => void;
+  /** Where Regenerate goes: the trip's creation form, filled in, to change its preferences and plan it again.
+   * Omitted for travelers who can't edit the trip. */
+  regenerateHref?: string | null;
 }
 
 export default function PlanningHeader({
@@ -46,6 +49,7 @@ export default function PlanningHeader({
   onBack,
   onShare,
   onSettings,
+  regenerateHref,
 }: PlanningHeaderProps) {
   const tripTypeLabel = tripType === "destination" ? "Destination Trip" : "Road Trip";
 
@@ -111,6 +115,21 @@ export default function PlanningHeader({
             </span>
           )}
         </div>
+
+        {regenerateHref && (
+          <Link
+            href={regenerateHref}
+            className="rounded border border-amber bg-amber/10 px-3 py-1.5 text-sm font-medium text-amber hover:bg-amber hover:text-white transition-colors inline-flex items-center gap-1.5"
+            title="Change this trip's style, pace, off-path distance and more, then generate its itinerary again"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+              strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <path d="M21 3v6h-6" />
+            </svg>
+            Regenerate
+          </Link>
+        )}
 
         <button
           onClick={onShare}

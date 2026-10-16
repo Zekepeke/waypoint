@@ -188,6 +188,9 @@ export interface TripPreferencesPayload {
   suggestTransport?: boolean;
   maxDriveHoursPerDay?: number;
   dailyDrivingDistance?: number;
+  activities?: string[];
+  activityRequests?: string | null;
+  accommodationRequests?: string | null;
   stopFrequency?: "few" | "some" | "many";
   detourKm?: number;
   roundTrip?: boolean;
@@ -603,6 +606,39 @@ export function updateTripBudget(tripId: string, budget: number, token?: string)
   return request<TripResponse>(
     `/trips/${encodeURIComponent(tripId)}/budget`,
     { method: "PUT", body: JSON.stringify({ budget }) },
+    token,
+  );
+}
+
+export interface TripPreferencesUpdate {
+  pace?: Pace;
+  /** Engine style keys ("museums", "food"...), at least one. */
+  styles?: string[];
+  /** How far off the trip to go, km, within the trip type's OFF_PATH_LIMITS. */
+  detourKm?: number;
+  accommodations?: string[];
+  activities?: string[];
+  /** For the optional ones, null clears them. */
+  preferredAirline?: string | null;
+  activityRequests?: string | null;
+  accommodationRequests?: string | null;
+  /** Miles a day, road trips. */
+  dailyDrivingDistance?: number | null;
+}
+
+/**
+ * Change a saved trip's pace, styles and/or off-path distance. Owners and editors only. Regenerate afterwards: a new
+ * pace or narrower styles re-plan from the stored search; a new distance or a new kind of place searches again.
+ * Must-visits stay on the trip when the distance shrinks.
+ */
+export function updateTripPreferences(
+  tripId: string,
+  changes: TripPreferencesUpdate,
+  token?: string,
+): Promise<TripResponse> {
+  return request<TripResponse>(
+    `/trips/${encodeURIComponent(tripId)}/preferences`,
+    { method: "PUT", body: JSON.stringify(changes) },
     token,
   );
 }

@@ -44,6 +44,14 @@ def off_path_km(trip_type: TripType, detour_km: Optional[float], config: Recomme
     return config.off_path.of(trip_type).default_km if detour_km is None else detour_km
 
 
+def must_visit_range_km(request: GenerateRequest, config: RecommenderConfig) -> float:
+    """How far off the trip its must-visits may be: detourKm, or the wider range they were picked under when the
+    traveler has since narrowed it (preferences.mustVisitDetourKm), so narrowing never drops one."""
+    detour = off_path_km(request.trip_type, request.preferences.detour_km, config)
+    picked_under = request.preferences.must_visit_detour_km
+    return detour if picked_under is None else max(detour, picked_under)
+
+
 def activity_types(styles: list[str], config: RecommenderConfig) -> list[str]:
     """Waypoint types to search for activities: the chosen styles' types, minus meal-only types."""
     meal_types = set(config.meal_types())

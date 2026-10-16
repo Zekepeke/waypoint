@@ -195,6 +195,16 @@ def set_budget(db: FirestoreClient, trip_id: str, budget: float) -> Optional[Tri
     return get_trip(db, trip_id)
 
 
+def set_preferences(db: FirestoreClient, trip_id: str, changes: dict[str, Any]) -> Optional[TripOut]:
+    """Change some of the trip's preferences, keyed by their stored names ("pace", "detourKm"...). None if the
+    trip doesn't exist."""
+    db.collection(TRIPS).document(trip_id).update({
+        **{f"preferences.{key}": value for key, value in changes.items()},
+        "updatedAt": datetime.now(timezone.utc),
+    })
+    return get_trip(db, trip_id)
+
+
 def set_dates(db: FirestoreClient, trip_id: str, start_date: Any, end_date: Any) -> Optional[TripOut]:
     """Change the trip's start and end dates (startDate, endDate). None if the trip doesn't exist."""
     start_iso = start_date.isoformat() if hasattr(start_date, "isoformat") else str(start_date)

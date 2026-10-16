@@ -27,6 +27,11 @@ class TripPreferencesInput(_CamelModel):
     trip_styles: list[str] = Field(default_factory=list)
     accommodations: list[str] = Field(default_factory=list)
     max_off_path_miles: Optional[float] = Field(default=None, ge=0)  # legacy; detourKm wins
+    # What the creation form also asks for, kept so editing the trip shows them (not used by planning yet).
+    activities: list[str] = Field(default_factory=list)
+    activity_requests: Optional[str] = Field(default=None, max_length=1000)
+    accommodation_requests: Optional[str] = Field(default=None, max_length=1000)
+    daily_driving_distance: Optional[float] = Field(default=None, gt=0, le=1500)  # miles, road trips
     preferred_airline: Optional[str] = None
     preferred_hotel: Optional[str] = None
     suggest_hotels: bool = True
@@ -37,6 +42,9 @@ class TripPreferencesInput(_CamelModel):
     # destination trip. Bounds per trip type in the recommender's off_path config (checked by TripCreate).
     detour_km: Optional[float] = Field(default=None, ge=0)
     route_style: RouteStyle = "fastest"
+    # Set when the traveler narrows detourKm after picking must-visits: the range those were accepted under, so
+    # they stay on the trip (PUT /trips/{tripId}/preferences). Never set by trip creation.
+    must_visit_detour_km: Optional[float] = Field(default=None, ge=0)
 
     @property
     def off_path_km(self) -> Optional[float]:
@@ -60,6 +68,10 @@ class TripPreferencesOut(_CamelModel):
     trip_styles: list[str] = Field(default_factory=list)
     accommodations: list[str] = Field(default_factory=list)
     max_off_path_miles: Optional[float] = None
+    activities: list[str] = Field(default_factory=list)
+    activity_requests: Optional[str] = None
+    accommodation_requests: Optional[str] = None
+    daily_driving_distance: Optional[float] = None
     preferred_airline: Optional[str] = None
     preferred_hotel: Optional[str] = None
     suggest_hotels: bool = True
@@ -68,6 +80,7 @@ class TripPreferencesOut(_CamelModel):
     stop_frequency: StopFrequency = "some"
     detour_km: Optional[float] = None
     route_style: RouteStyle = "fastest"
+    must_visit_detour_km: Optional[float] = None
 
 
 
@@ -111,6 +124,36 @@ class BudgetUpdate(_CamelModel):
     """Body of PUT /trips/{tripId}/budget: one traveler's budget for the trip, USD."""
 
     budget: float = Field(gt=0, le=1_000_000)
+
+
+class PreferencesUpdate(_CamelModel):
+    """Body of PUT /trips/{tripId}/preferences: any of the trip's pace, styles, off-path distance (km),
+    accommodations, preferred airline, activities, the form's free-text requests and daily driving distance (null
+    clears the optional ones). Fields left out are kept."""
+
+    pace: Optional[Pace] = None
+    styles: Optional[list[str]] = None
+    detour_km: Optional[float] = Field(default=None, ge=0)
+    accommodations: Optional[list[str]] = None
+    preferred_airline: Optional[str] = None
+    activities: Optional[list[str]] = None
+    activity_requests: Optional[str] = Field(default=None, max_length=1000)
+    accommodation_requests: Optional[str] = Field(default=None, max_length=1000)
+    daily_driving_distance: Optional[float] = Field(default=None, gt=0, le=1500)
+
+    @model_validator(mode="after")
+    def _validate(self) -> "PreferencesUpdate":
+        if not self.model_fields_set:
+            raise ValueError("Change at least one preference.")
+        if self.styles is not None:
+            known = get_recommender_config().styles
+            unknown = [s for s in self.styles if s not in known]
+            if unknown:
+                raise ValueError(f"Unknown trip styles: {', '.join(unknown)}.")
+            if not self.styles:
+                raise ValueError("Pick at least one trip style.")
+            self.styles = list(dict.fromkeys(self.styles))
+        return self
 
 
 class DatesUpdate(_CamelModel):

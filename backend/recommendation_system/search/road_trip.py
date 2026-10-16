@@ -36,6 +36,7 @@ from recommendation_system.search.common import (
     effective_styles,
     landmark_areas,
     mark_area,
+    must_visit_range_km,
     off_path_km,
     resolve_stop,
     road_trip_roles,
@@ -191,14 +192,16 @@ async def road_trip_pool(request: GenerateRequest, client: PlacesClient, config:
     points = [stops[i].location for i in order]
     route, sampled = await choose_route(request, client, points, half_width, config)
     frame = RouteFrame.build(route, rt.route_resolution_km)
-    area = trip_area_from("road_trip", stops, request.round_trip, frame, request.preferences.detour_km, config)
+    # Must-visits picked when the traveler would go further off the road stay on the trip after they narrow it.
+    must_visit_range = must_visit_range_km(request, config)
+    area = trip_area_from("road_trip", stops, request.round_trip, frame, must_visit_range, config)
     if request.preferences.route_style == "scenic" and not fits_route(must_visit, area, config):
         # Must-visits were checked against the fastest route when they were picked; keep them on the trip.
         warnings.append("The scenic route would leave out some of your must-visit places, so this trip takes the "
                         "fastest route instead.")
         route, sampled = await client.compute_route(points), []
         frame = RouteFrame.build(route, rt.route_resolution_km)
-        area = trip_area_from("road_trip", stops, request.round_trip, frame, request.preferences.detour_km, config)
+        area = trip_area_from("road_trip", stops, request.round_trip, frame, must_visit_range, config)
     check_on_trip(must_visit, area, config)  # before the searches, so a place outside the trip fails fast
 
     bubbles: list[Bubble] = []

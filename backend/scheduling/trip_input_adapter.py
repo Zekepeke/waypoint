@@ -282,6 +282,11 @@ def trip_json_to_generate_request(trip_data: Union[dict[str, Any], str, Path]) -
         trip_type="road_trip" if trip_type == "road_trip" else "destination",
     )
 
+    must_visit_detour_km = convert_detour_to_km(
+        detour_km=_first_set(prefs.get("mustVisitDetourKm"), prefs.get("must_visit_detour_km")),
+        trip_type="road_trip" if trip_type == "road_trip" else "destination",
+    )
+
     pace = prefs.get("pace") or data.get("pacing") or "moderate"
     if pace not in ("relaxed", "moderate", "packed"):
         pace = "moderate"
@@ -290,6 +295,7 @@ def trip_json_to_generate_request(trip_data: Union[dict[str, Any], str, Path]) -
         styles=mapped_styles,
         pace=pace,
         detour_km=detour_km,
+        must_visit_detour_km=must_visit_detour_km,
         max_drive_hours_per_day=prefs.get("maxDriveHoursPerDay") or prefs.get("max_drive_hours_per_day"),
         stop_frequency=prefs.get("stopFrequency") or prefs.get("stop_frequency") or "some",
         route_style=prefs.get("routeStyle") or prefs.get("route_style") or "fastest",

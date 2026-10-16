@@ -138,6 +138,7 @@ def _plan_once(
         if sc.candidate.must_visit and sc.status != "scheduled" and sc.place.id not in ctx.used_meals:
             warnings.append(f"Couldn't fit {sc.place.name} into your plan: it isn't open while you're nearby. "
                             "Try other dates or a slower pace.")
+    warnings += _crowded_must_visit_days(days, request, ctx)
     if strength > 0:
         budget.note_free_places(scored, costs, config)
     _price_days(days, scored, pool, config)
@@ -161,6 +162,19 @@ def _plan_once(
     return GenerationResult(stops=stops, legs=legs, days=days, recommendations=recommendations,
                             counts=counts, places_requests=pool.places_requests, pool=pool, warnings=warnings,
                             budget=summary, transit_per_day=transit)
+
+
+def _crowded_must_visit_days(days: list[Day], request: GenerateRequest, ctx: PlanContext) -> list[str]:
+    """Must-visits are always kept, even past the pace's activities a day: a note for each day where they are.
+    Only explore days: pace doesn't set how many stops a driving day makes."""
+    notes: list[str] = []
+    for day in (d for d in days if d.kind == "explore"):
+        count = sum(1 for a in day.activities if a.must_visit and not a.is_meal)
+        if count > ctx.activities_per_day:
+            notes.append(f"Day {day.day_index + 1} has {count} of your must-visit places, more than a "
+                         f"{request.preferences.pace} pace's {ctx.activities_per_day} activities a day. They're all "
+                         "kept, so that day will be busier.")
+    return notes
 
 
 def _price_days(days: list[Day], scored: list[ScoredCandidate], pool: SearchPool, config: RecommenderConfig) -> None:
