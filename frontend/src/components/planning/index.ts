@@ -31,5 +31,4 @@ export type {
   TripDateRangeValidation,
   StoredTripDatesRecord,
 } from "./TripDateRangePicker";
-
-
+export { default as ShareTripModal } from "./ShareTripModal";

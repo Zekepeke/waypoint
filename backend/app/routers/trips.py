@@ -19,6 +19,7 @@ from app.firebase import get_db
 from app.rate_limit import limit_places_optional
 from app.schemas.places import TripRouteResult
 from app.schemas.trips import (
+    AddTripMemberRequest,
     NameUpdate,
     RoadTripRouteValidationRequest,
     RoadTripRouteValidationResponse,
@@ -224,5 +225,45 @@ def delete_trip(
     """Delete a trip by ID."""
     trips_service.delete_trip(db, caller, trip_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/{trip_id}/members",
+    response_model=TripOut,
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+def add_trip_member(
+    trip_id: Annotated[str, Path()],
+    payload: AddTripMemberRequest,
+    caller: UserOut = Depends(optional_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> TripOut:
+    """Add a collaborator (editor or viewer) to the trip. Owners only."""
+    return trips_service.add_trip_member(db, caller, trip_id, payload)
+
+
+@router.delete(
+    "/{trip_id}/members/{user_id}",
+    response_model=TripOut,
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+def remove_trip_member(
+    trip_id: Annotated[str, Path()],
+    user_id: Annotated[str, Path()],
+    caller: UserOut = Depends(optional_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> TripOut:
+    """Remove a collaborator from the trip. Owners can remove anyone; members can remove themselves."""
+    return trips_service.remove_trip_member(db, caller, trip_id, user_id)
 
 

@@ -359,3 +359,49 @@ def test_require_profile_blocks_orphan_and_allows_registered(api, unique_uid, un
         assert api.get("/_probe_profile").json() == {"username": unique_name}
     finally:
         app.router.routes[:] = [r for r in app.router.routes if getattr(r, "path", "") != "/_probe_profile"]
+
+
+def test_search_users_without_token_is_401():
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    res = TestClient(app).get("/users/search?q=test")
+    assert res.status_code == 401
+    assert res.json()["error"]["code"] == "MISSING_TOKEN"
+
+
+def test_search_users_success(monkeypatch):
+    from datetime import datetime, timezone
+    from fastapi.testclient import TestClient
+    from app import dependencies
+    from app.firebase import get_db
+    from app.main import app
+    from app.schemas.users import UserOut, UserSearchResult
+    from app.services import users as users_service
+
+    caller = UserOut(
+        uid="caller-uid",
+        username="caller",
+        email="caller@example.com",
+        auth_provider="password",
+        created_at=datetime.now(timezone.utc),
+    )
+    app.dependency_overrides[dependencies.verify_token] = lambda: make_user("caller-uid")
+    app.dependency_overrides[dependencies.require_profile] = lambda: caller
+    app.dependency_overrides[get_db] = lambda: None
+
+    mock_results = [
+        UserSearchResult(uid="target-1", username="alex_traveler", email="alex@example.com", photo_url=None),
+        UserSearchResult(uid="target-2", username="alex_smith", email="asmith@example.com", photo_url=None),
+    ]
+    monkeypatch.setattr(users_service, "search_users", lambda db, caller, q: mock_results)
+
+    try:
+        res = TestClient(app).get("/users/search?q=alex")
+        assert res.status_code == 200
+        data = res.json()
+        assert len(data) == 2
+        assert data[0]["username"] == "alex_traveler"
+        assert data[0]["email"] == "alex@example.com"
+    finally:
+        app.dependency_overrides.clear()

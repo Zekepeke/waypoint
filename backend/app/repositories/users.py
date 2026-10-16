@@ -9,7 +9,7 @@ from google.cloud.firestore import Client as FirestoreClient
 from google.cloud.firestore_v1.base_query import FieldFilter
 
 from app.errors import ProfileNotFound, ServiceUnavailable, UserAlreadyExists, UsernameTaken
-from app.schemas.users import UserOut
+from app.schemas.users import UserOut, UserSearchResult
 
 USERS = "users"
 USERNAMES = "usernames"
@@ -176,3 +176,82 @@ def delete_username_reservations(db: FirestoreClient, uid: str) -> list[str]:
         snap.reference.delete()
         released.append(snap.id)
     return released
+
+
+def get_user_by_username(db: FirestoreClient, username: str) -> Optional[UserOut]:
+    snap = db.collection(USERNAMES).document(username.strip().lower()).get()
+    if not snap.exists:
+        return None
+    uid = (snap.to_dict() or {}).get("uid")
+    if not uid:
+        return None
+    return get_user(db, uid)
+
+
+def get_user_by_email(db: FirestoreClient, email: str) -> Optional[UserOut]:
+    target_email = email.strip().lower()
+    try:
+        query = db.collection(USERS).where(filter=FieldFilter("email", "==", target_email)).limit(1)
+        for snap in query.stream():
+            return _to_user_out(snap.id, snap.to_dict() or {})
+    except Exception:
+        pass
+
+    try:
+        for snap in db.collection(USERS).limit(100).stream():
+            data = snap.to_dict() or {}
+            if (data.get("email") or "").lower() == target_email:
+                return _to_user_out(snap.id, data)
+    except Exception:
+        pass
+    return None
+
+
+def search_users(db: FirestoreClient, query: str, caller_uid: str, limit: int = 10) -> list[UserSearchResult]:
+    q = query.strip().lower()
+    if not q:
+        return []
+
+    results: list[UserSearchResult] = []
+    seen_uids: set[str] = set()
+
+    # 1. Check exact username match
+    try:
+        exact_user = get_user_by_username(db, q)
+        if exact_user and exact_user.uid != caller_uid:
+            results.append(
+                UserSearchResult(
+                    uid=exact_user.uid,
+                    username=exact_user.username,
+                    email=exact_user.email,
+                    photo_url=exact_user.photo_url,
+                )
+            )
+            seen_uids.add(exact_user.uid)
+    except Exception:
+        pass
+
+    # 2. Search users collection (matches username or email substring)
+    try:
+        for snap in db.collection(USERS).limit(100).stream():
+            if snap.id == caller_uid or snap.id in seen_uids:
+                continue
+            data = snap.to_dict() or {}
+            uname = (data.get("username") or "").lower()
+            uemail = (data.get("email") or "").lower()
+            if q in uname or q in uemail:
+                results.append(
+                    UserSearchResult(
+                        uid=snap.id,
+                        username=data.get("username", ""),
+                        email=data.get("email", ""),
+                        photo_url=data.get("photoUrl"),
+                    )
+                )
+                seen_uids.add(snap.id)
+                if len(results) >= limit:
+                    break
+    except Exception:
+        pass
+
+    return results
