@@ -3,8 +3,9 @@
 
 /* next/font exposes hashed family names via these variables; point the theme font tokens at them. */
 :root {
-  --font-family-display: var(--font-fraunces), Georgia, serif;
-  --font-family-body: var(--font-outfit), system-ui, sans-serif;
+  --font-family-display: var(--font-bricolage), system-ui, sans-serif;
+  --font-family-body: var(--font-figtree), system-ui, sans-serif;
+  --font-family-mono: var(--font-space-mono), ui-monospace, monospace;
 }
 
 @theme inline {

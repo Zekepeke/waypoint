@@ -11,7 +11,7 @@ html { scroll-behavior: smooth; }
 .lp-accent { color: var(--color-accent); }
 .lp-head-stack { display: grid; gap: var(--space-3); }
 
-.lp-hero { padding-block: var(--space-16) var(--space-20); background: radial-gradient(60% 70% at 50% 0%, var(--color-accent-subtle), transparent 70%); }
+.lp-hero { padding-block: var(--space-16) var(--space-20); }
 .lp-hero-inner { display: grid; justify-items: center; gap: var(--space-6); text-align: center; }
 .lp-hero-title { max-width: 16ch; }
 .lp-hero-sub { max-width: 40rem; }
@@ -31,7 +31,7 @@ html { scroll-behavior: smooth; }
 .lp-trip-body { display: grid; gap: var(--space-3); flex: 1; align-content: start; }
 .lp-trip-body .wp-h3 { font-size: var(--font-size-h4); font-weight: var(--font-weight-regular); }
 .lp-card-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); width: 100%; padding-top: var(--space-3); border-top: var(--border-hairline) solid var(--color-border); align-self: end; }
-.lp-art { background: linear-gradient(160deg, var(--tone-bg), var(--color-surface-muted)); }
+.lp-art { background: var(--tone-bg); border-bottom: var(--border-line) solid var(--color-border-strong); }
 .lp-art--accent { --tone: var(--color-accent); --tone-bg: var(--color-accent-subtle); }
 .lp-art--info { --tone: var(--color-info); --tone-bg: var(--color-info-subtle); }
 .lp-art--success { --tone: var(--color-success); --tone-bg: var(--color-success-subtle); }
@@ -44,7 +44,7 @@ html { scroll-behavior: smooth; }
 
 .lp-band { background: var(--color-surface); border-block: var(--border-hairline) solid var(--color-border); }
 .lp-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--grid-gutter); }
-.lp-step { display: grid; gap: var(--space-3); align-content: start; padding: var(--space-6); border: var(--border-hairline) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-background); }
+.lp-step { display: grid; gap: var(--space-3); align-content: start; padding: var(--space-6); border: var(--border-line) solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); }
 .lp-step-marker { box-shadow: none; }
 
 .lp-features { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-16); align-items: center; }
