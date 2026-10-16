@@ -21,6 +21,7 @@ import {
 } from "@/lib/api";
 import PlaceImage from "@/components/PlaceImage";
 import PlaceFacts from "@/components/PlaceFacts";
+import ShareTripModal from "@/components/planning/ShareTripModal";
 import { useAuth } from "@/context/AuthContext";
 import {
   TripDateRangePicker,
@@ -443,6 +444,7 @@ function CalendarPageContent() {
   const searchParams = useSearchParams();
   const tripId = searchParams.get("id");
   const { firebaseUser } = useAuth();
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [tempUnit, setTempUnit] = useTemperatureUnit();
 
   const initialCachedWorkspace = useMemo(
@@ -1152,6 +1154,14 @@ function CalendarPageContent() {
               <span>Month Calendar</span>
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setIsShareModalOpen(true)}
+            className="rounded-lg border border-border bg-panel px-3 py-1.5 text-xs font-semibold text-muted hover:border-amber hover:text-ink transition-colors cursor-pointer"
+          >
+            Share
+          </button>
 
           <button
             type="button"
@@ -2473,6 +2483,20 @@ function CalendarPageContent() {
           </div>
         );
       })()}
+
+      <ShareTripModal
+        isOpen={isShareModalOpen}
+        onClose={() => setIsShareModalOpen(false)}
+        tripId={tripId || ""}
+        tripName={trip?.name || "Trip Calendar"}
+        currentUserId={firebaseUser?.uid}
+        tripMembers={trip?.tripMembers}
+        onMembersUpdated={(updatedMembers) => {
+          if (trip) {
+            setTrip({ ...trip, tripMembers: updatedMembers });
+          }
+        }}
+      />
     </div>
   );
 }

@@ -295,11 +295,22 @@ class TripCreate(_CamelModel):
 
 
 class TripMember(_CamelModel):
+    user_id: Optional[str] = None
+    username: Optional[str] = None
+    email: Optional[str] = None
+    photo_url: Optional[str] = None
     role: str = "owner"
     joined_at: datetime
     sharing_location: bool = False
     last_latitude: Optional[float] = None
     last_longitude: Optional[float] = None
+
+
+class AddTripMemberRequest(_CamelModel):
+    user_id: Optional[str] = None
+    username: Optional[str] = None
+    email: Optional[str] = None
+    role: Literal["editor", "viewer"] = "editor"
 
 
 class TripOut(_CamelModel):

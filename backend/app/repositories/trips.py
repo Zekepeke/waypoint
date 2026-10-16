@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from google.cloud import firestore
 from google.cloud.firestore import Client as FirestoreClient
 
 from app.schemas.trips import MustVisitPlace, TripCreate, TripOut
@@ -50,6 +51,10 @@ def create_trip(
         "isSharedOnHomepage": payload.is_shared_on_homepage,
         "tripMembers": {
             caller.uid: {
+                "userId": caller.uid,
+                "username": caller.username,
+                "email": caller.email,
+                "photoUrl": caller.photo_url,
                 "role": "owner",
                 "joinedAt": now,
                 "sharingLocation": False,
@@ -144,6 +149,16 @@ def list_user_trips(db: FirestoreClient, user_uid: str) -> list[TripOut]:
         pass
 
     try:
+        query_shared = db.collection(TRIPS).where("sharedUserIds", "array_contains", user_uid)
+        for snap in query_shared.stream():
+            if snap.id not in seen_ids:
+                data = snap.to_dict() or {}
+                seen_ids.add(snap.id)
+                trips.append(TripOut.model_validate({**data, "id": snap.id}))
+    except Exception:
+        pass
+
+    try:
         query_legacy = db.collection(TRIPS).where("memberUids", "array_contains", user_uid)
         for snap in query_legacy.stream():
             if snap.id not in seen_ids:
@@ -223,6 +238,60 @@ def delete_trip(db: FirestoreClient, trip_id: str) -> None:
     Firestore does not cascade, and recursive_delete batches the writes itself. Deleting a missing
     trip is a no-op, so this is safe to retry."""
     db.recursive_delete(db.collection(TRIPS).document(trip_id))
+
+
+def add_trip_member(
+    db: FirestoreClient,
+    trip_id: str,
+    user: UserOut,
+    role: str = "editor",
+) -> Optional[TripOut]:
+    now = datetime.now(timezone.utc)
+    trip_ref = db.collection(TRIPS).document(trip_id)
+    member_data = {
+        "userId": user.uid,
+        "username": user.username,
+        "email": user.email,
+        "photoUrl": user.photo_url,
+        "role": role,
+        "joinedAt": now,
+        "sharingLocation": False,
+        "lastLatitude": None,
+        "lastLongitude": None,
+    }
+    batch = db.batch()
+    batch.update(
+        trip_ref,
+        {
+            f"tripMembers.{user.uid}": member_data,
+            "sharedUserIds": firestore.ArrayUnion([user.uid]),
+            "updatedAt": now,
+        },
+    )
+    batch.set(trip_ref.collection(MEMBERS).document(user.uid), member_data)
+    batch.commit()
+    return get_trip(db, trip_id)
+
+
+def remove_trip_member(
+    db: FirestoreClient,
+    trip_id: str,
+    user_uid: str,
+) -> Optional[TripOut]:
+    now = datetime.now(timezone.utc)
+    trip_ref = db.collection(TRIPS).document(trip_id)
+    batch = db.batch()
+    batch.update(
+        trip_ref,
+        {
+            f"tripMembers.{user_uid}": firestore.DELETE_FIELD,
+            "sharedUserIds": firestore.ArrayRemove([user_uid]),
+            "updatedAt": now,
+        },
+    )
+    batch.delete(trip_ref.collection(MEMBERS).document(user_uid))
+    batch.commit()
+    return get_trip(db, trip_id)
 
 
 # The trip's driving route as last drawn, so opening the trip again doesn't route it again. Stored with the plan's

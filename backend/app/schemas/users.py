@@ -63,3 +63,10 @@ class UsernameAvailability(_CamelModel):
     username: str
     available: bool
 
+
+class UserSearchResult(_CamelModel):
+    uid: str
+    username: str
+    email: str
+    photo_url: Optional[str] = None
+

@@ -166,6 +166,17 @@ export async function updateProfile(payload: UserUpdatePayload): Promise<User> {
   return toUser(res);
 }
 
+export interface UserSearchResult {
+  uid: string;
+  username: string;
+  email: string;
+  photoUrl?: string | null;
+}
+
+export function searchUsers(query: string, token?: string): Promise<UserSearchResult[]> {
+  return request<UserSearchResult[]>(`/users/search?q=${encodeURIComponent(query)}`, { method: "GET" }, token);
+}
+
 
 export type TripType = "destination" | "road_trip";
 export type Visibility = "private" | "link" | "public";
@@ -689,6 +700,10 @@ export interface TripCreatePayload {
 }
 
 export interface TripMember {
+  userId?: string;
+  username?: string;
+  email?: string;
+  photoUrl?: string | null;
   role: "owner" | "editor" | "viewer" | string;
   joinedAt: string;
   sharingLocation: boolean;
@@ -967,6 +982,35 @@ export function getTrip(id: string, token?: string): Promise<TripResponse> {
 
 export function deleteTrip(id: string, token?: string): Promise<void> {
   return request<void>(`/trips/${encodeURIComponent(id)}`, { method: "DELETE" }, token);
+}
+
+export function addTripMember(
+  tripId: string,
+  payload: { userId?: string; username?: string; email?: string; role?: "editor" | "viewer" },
+  token?: string,
+): Promise<TripResponse> {
+  return request<TripResponse>(
+    `/trips/${encodeURIComponent(tripId)}/members`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    token,
+  );
+}
+
+export function removeTripMember(
+  tripId: string,
+  memberUserId: string,
+  token?: string,
+): Promise<TripResponse> {
+  return request<TripResponse>(
+    `/trips/${encodeURIComponent(tripId)}/members/${encodeURIComponent(memberUserId)}`,
+    {
+      method: "DELETE",
+    },
+    token,
+  );
 }
 
 export function generateTripPlan(

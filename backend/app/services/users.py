@@ -5,7 +5,7 @@ from google.cloud.firestore import Client as FirestoreClient
 from app.dependencies import AuthenticatedUser
 from app.errors import ProfileNotFound
 from app.repositories import users as users_repo
-from app.schemas.users import UserCreate, UserOut, UserUpdate
+from app.schemas.users import UserCreate, UserOut, UserSearchResult, UserUpdate
 
 
 def register_user(
@@ -47,4 +47,8 @@ def update_profile(
         username=payload.username,
         preferences=prefs_dict,
     )
+
+
+def search_users(db: FirestoreClient, caller: UserOut, query: str) -> list[UserSearchResult]:
+    return users_repo.search_users(db, query, caller.uid)
 

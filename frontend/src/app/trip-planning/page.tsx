@@ -77,6 +77,7 @@ import {
   formatShortAddress,
   groupLocationsByDayAndTime,
   PlanningHeader,
+  ShareTripModal,
   DayNavigationRow,
   PlanningMapArea,
   getTodayDateString,
@@ -441,6 +442,7 @@ function TripPlanningContent({
 
   // Must-visit places (story 19): editable by the trip's owner and editors, replanned on every change.
   const { firebaseUser } = useAuth();
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [isMustVisitOpen, setIsMustVisitOpen] = useState(false);
   // A search handed over from the suggestions panel when it had no match (story 15).
   const [mustVisitQuery, setMustVisitQuery] = useState<string | null>(null);
@@ -832,11 +834,7 @@ function TripPlanningContent({
   const handleShare =
     onShare ??
     (() => {
-      if (typeof window !== "undefined" && navigator.clipboard) {
-        navigator.clipboard.writeText(window.location.href);
-        setNotice("Trip link copied to clipboard!");
-        window.setTimeout(() => setNotice(""), 2800);
-      }
+      setIsShareModalOpen(true);
     });
 
   const handleViewCalendar =
@@ -3114,6 +3112,20 @@ function TripPlanningContent({
           )}
         </PlanningMapArea>
       </main>
+
+      <ShareTripModal
+        isOpen={isShareModalOpen}
+        onClose={() => setIsShareModalOpen(false)}
+        tripId={tripId || ""}
+        tripName={currentTripTitle}
+        currentUserId={firebaseUser?.uid}
+        tripMembers={loadedTrip?.tripMembers}
+        onMembersUpdated={(updatedMembers) => {
+          if (loadedTrip) {
+            setLoadedTrip({ ...loadedTrip, tripMembers: updatedMembers });
+          }
+        }}
+      />
     </div>
   );
 }

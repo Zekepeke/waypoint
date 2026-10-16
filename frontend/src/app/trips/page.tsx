@@ -115,6 +115,9 @@ interface SavedTrip {
   createdAt?: string;
   /** The traveler owns or edits the saved trip, so can rename it (local-only drafts can't be). */
   canEdit?: boolean;
+  isOwner?: boolean;
+  role?: string;
+  ownerName?: string;
 }
 
 function calculateDays(startDate?: string, endDate?: string): number {
@@ -155,6 +158,7 @@ export default function TripsPage() {
   const [trips, setTrips] = useState<SavedTrip[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [activeTab, setActiveTab] = useState<"featured" | "my_trips">("my_trips");
+  const [subFilter, setSubFilter] = useState<"all" | "created" | "shared">("all");
   const [tripToDelete, setTripToDelete] = useState<{ id: string; name: string } | null>(null);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
   const [deleteNotification, setDeleteNotification] = useState<string | null>(null);
@@ -265,25 +269,39 @@ export default function TripsPage() {
           return false;
         });
 
-        const mappedRemote: SavedTrip[] = accessibleTrips.map((rt: TripResponse) => ({
-          id: rt.id,
-          userId: currentUid,
-          name: rt.name,
-          type: rt.tripType,
-          destination: rt.destinationSummary,
-          departureDate: rt.startDate,
-          returnDate: rt.endDate,
-          budget: rt.preferences?.budget,
-          style: rt.preferences?.tripStyles?.[0],
-          pacing: rt.preferences?.pace,
-          isRoundTrip: rt.isRoundTrip,
-          createdAt: rt.createdAt,
-          canEdit: ["owner", "editor"].includes(rt.tripMembers?.[currentUid]?.role ?? ""),
-        }));
+        const mappedRemote: SavedTrip[] = accessibleTrips.map((rt: TripResponse) => {
+          const member = rt.tripMembers?.[currentUid];
+          const hasMembers = rt.tripMembers && Object.keys(rt.tripMembers).length > 0;
+          const isOwner = member ? member.role === "owner" : !hasMembers;
+          const role = member?.role || (isOwner ? "owner" : "editor");
+          const ownerEntry = Object.values(rt.tripMembers || {}).find((m) => m.role === "owner");
+          const ownerName = ownerEntry?.username || (isOwner ? "You" : undefined);
+
+          return {
+            id: rt.id,
+            userId: currentUid,
+            name: rt.name,
+            type: rt.tripType,
+            destination: rt.destinationSummary,
+            departureDate: rt.startDate,
+            returnDate: rt.endDate,
+            budget: rt.preferences?.budget,
+            style: rt.preferences?.tripStyles?.[0],
+            pacing: rt.preferences?.pace,
+            isRoundTrip: rt.isRoundTrip,
+            createdAt: rt.createdAt,
+            canEdit: ["owner", "editor"].includes(role),
+            isOwner,
+            role,
+            ownerName,
+          };
+        });
 
         // Merge: prioritize Firestore documents, preserving local-only drafts ONLY for this user
         const remoteIds = new Set(mappedRemote.map((t) => t.id));
-        const unsyncedDrafts = userLocalDrafts.filter((lt) => !remoteIds.has(lt.id));
+        const unsyncedDrafts = userLocalDrafts
+          .filter((lt) => !remoteIds.has(lt.id))
+          .map((lt) => ({ ...lt, isOwner: true, role: "owner", canEdit: true }));
         const combined = [...mappedRemote, ...unsyncedDrafts];
 
         setTrips(combined);
@@ -508,52 +526,70 @@ export default function TripsPage() {
                   </button>
                 </div>
               </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-7 animate-in fade-in duration-300">
-                {trips.map((trip) => {
-                  const days = calculateDays(trip.departureDate, trip.returnDate);
-                  const tag = trip.style
+            ) : (() => {
+              const createdTrips = trips.filter((t) => t.isOwner !== false);
+              const sharedTrips = trips.filter((t) => t.isOwner === false);
+
+              const renderTripCard = (trip: SavedTrip) => {
+                const days = calculateDays(trip.departureDate, trip.returnDate);
+                const isOwner = trip.isOwner !== false;
+                const tag = isOwner
+                  ? trip.style
                     ? trip.style.toUpperCase()
                     : trip.type === "road_trip"
                       ? "ROAD TRIP"
-                      : "DESTINATION";
-                  const price = trip.budget
-                    ? `$${Number(trip.budget).toLocaleString()}`
-                    : "$—";
-                  const image = getTripImage(trip.destination, trip.style);
+                      : "DESTINATION"
+                  : "SHARED TRIP";
+                const price = trip.budget
+                  ? `$${Number(trip.budget).toLocaleString()}`
+                  : "$—";
+                const image = getTripImage(trip.destination, trip.style);
 
-                  return (
-                    <div
-                      key={trip.id}
-                      role="link"
-                      tabIndex={0}
-                      aria-label={`Open ${trip.name}`}
-                      // The whole card opens the trip; its own buttons (rename, delete) stop the click first.
-                      onClick={() => openTrip(trip.id)}
-                      onKeyDown={(e) => {
-                        if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
-                          e.preventDefault();
-                          openTrip(trip.id);
-                        }
-                      }}
-                      onMouseEnter={() => void prefetchTripWorkspace(trip.id)}
-                      onTouchStart={() => void prefetchTripWorkspace(trip.id)}
-                      className="cursor-pointer bg-white rounded-2xl border border-[#EAE6DF] shadow-xs overflow-hidden flex flex-col hover:border-[#C6923B]/40 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C6923B]/50 transition-all group"
-                    >
-                      {/* Image Banner */}
-                      <div className="relative h-52 sm:h-56 w-full overflow-hidden bg-stone-100">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={image}
-                          alt={trip.name}
-                          loading="lazy"
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 ease-out"
-                        />
-                        <div className="absolute top-3.5 left-3.5">
-                          <span className="px-2.5 py-1 rounded bg-[#FAF8F5]/90 backdrop-blur-xs border border-[#E8E2D2] text-[10px] font-bold tracking-widest uppercase text-[#A27228] shadow-2xs">
-                            {tag}
+                return (
+                  <div
+                    key={trip.id}
+                    role="link"
+                    tabIndex={0}
+                    aria-label={`Open ${trip.name}`}
+                    onClick={() => openTrip(trip.id)}
+                    onKeyDown={(e) => {
+                      if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+                        e.preventDefault();
+                        openTrip(trip.id);
+                      }
+                    }}
+                    onMouseEnter={() => void prefetchTripWorkspace(trip.id)}
+                    onTouchStart={() => void prefetchTripWorkspace(trip.id)}
+                    className="cursor-pointer bg-white rounded-2xl border border-[#EAE6DF] shadow-xs overflow-hidden flex flex-col hover:border-[#C6923B]/40 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C6923B]/50 transition-all group"
+                  >
+                    {/* Image Banner */}
+                    <div className="relative h-52 sm:h-56 w-full overflow-hidden bg-stone-100">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={image}
+                        alt={trip.name}
+                        loading="lazy"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 ease-out"
+                      />
+                      <div className="absolute top-3.5 left-3.5 flex items-center gap-1.5 flex-wrap">
+                        <span
+                          className={`px-2.5 py-1 rounded backdrop-blur-xs border text-[10px] font-bold tracking-widest uppercase shadow-2xs ${
+                            isOwner
+                              ? "bg-[#FAF8F5]/90 border-[#E8E2D2] text-[#A27228]"
+                              : "bg-emerald-500/90 border-emerald-400 text-white"
+                          }`}
+                        >
+                          {tag}
+                        </span>
+                        {!isOwner && (
+                          <span className="px-2 py-0.5 rounded bg-white/90 text-emerald-800 border border-emerald-200 text-[9px] font-bold uppercase tracking-wider backdrop-blur-xs shadow-2xs">
+                            Can Edit
                           </span>
-                        </div>
+                        )}
+                      </div>
+
+                      {/* Delete button: ONLY visible to the owner who created the trip */}
+                      {isOwner && (
                         <button
                           type="button"
                           onClick={(e) => {
@@ -574,54 +610,65 @@ export default function TripsPage() {
                             />
                           </svg>
                         </button>
+                      )}
+                    </div>
+
+                    {/* Card Body */}
+                    <div className="p-5 sm:p-6 flex flex-col flex-1">
+                      {/* Title & Price */}
+                      <div className="flex items-baseline justify-between gap-3">
+                        <h3 className="min-w-0">
+                          <EditableTripTitle
+                            title={trip.name}
+                            canEdit={Boolean(trip.canEdit)}
+                            onRename={(name) => handleRenameTrip(trip.id, name)}
+                            editWith="pencil"
+                            textClassName="font-serif text-lg sm:text-xl font-normal text-stone-900 tracking-tight leading-snug"
+                            inputClassName="w-full max-w-[16rem] font-serif text-lg sm:text-xl font-normal text-stone-900 leading-snug"
+                          />
+                        </h3>
+                        <span className="font-serif text-base sm:text-lg font-medium text-[#C6923B] shrink-0">
+                          {price}
+                        </span>
                       </div>
 
-                      {/* Card Body */}
-                      <div className="p-5 sm:p-6 flex flex-col flex-1">
-                        {/* Title & Price */}
-                        <div className="flex items-baseline justify-between gap-3">
-                          <h3 className="min-w-0">
-                            <EditableTripTitle
-                              title={trip.name}
-                              canEdit={Boolean(trip.canEdit)}
-                              onRename={(name) => handleRenameTrip(trip.id, name)}
-                              editWith="pencil"
-                              textClassName="font-serif text-lg sm:text-xl font-normal text-stone-900 tracking-tight leading-snug"
-                              inputClassName="w-full max-w-[16rem] font-serif text-lg sm:text-xl font-normal text-stone-900 leading-snug"
-                            />
-                          </h3>
-                          <span className="font-serif text-base sm:text-lg font-medium text-[#C6923B] shrink-0">
-                            {price}
-                          </span>
-                        </div>
+                      {/* Destination & Duration */}
+                      <div className="flex items-center gap-1.5 text-xs text-stone-500 mt-2">
+                        <span className="text-[11px]">📍</span>
+                        <span className="truncate">{trip.destination || "Flexible Route"}</span>
+                        <span className="text-stone-300">·</span>
+                        <span className="shrink-0">{days} days</span>
+                      </div>
 
-                        {/* Destination & Duration */}
-                        <div className="flex items-center gap-1.5 text-xs text-stone-500 mt-2">
-                          <span className="text-[11px]">📍</span>
-                          <span className="truncate">{trip.destination || "Flexible Route"}</span>
-                          <span className="text-stone-300">·</span>
-                          <span className="shrink-0">{days} days</span>
-                        </div>
-
-                        {/* Description */}
-                        <p className="text-xs sm:text-[13px] text-stone-500 mt-3.5 leading-relaxed line-clamp-2">
-                          {trip.type === "road_trip"
-                            ? "Scenic road trip route with curated waypoints, detours, and driving pacing."
-                            : "Personalized itinerary with curated daily activities, pacing, and accommodations."}
+                      {/* Owner attribution for shared trips */}
+                      {!isOwner && trip.ownerName && (
+                        <p className="text-[11px] text-[#A27228] font-medium mt-2 flex items-center gap-1">
+                          <span>👤</span>
+                          <span>Created by @{trip.ownerName}</span>
                         </p>
+                      )}
 
-                        {/* Action Buttons */}
-                        <div className="mt-auto pt-6 flex items-center gap-2">
-                          <Link
-                            href={`/trip-planning?id=${encodeURIComponent(trip.id)}`}
-                            onMouseEnter={() => void prefetchTripWorkspace(trip.id)}
-                            onFocus={() => void prefetchTripWorkspace(trip.id)}
-                            onTouchStart={() => void prefetchTripWorkspace(trip.id)}
-                            onClick={(e) => e.stopPropagation()}
-                            className="flex-1 py-2.5 px-4 rounded-xl border border-stone-200 bg-white hover:bg-stone-50 text-xs sm:text-sm font-medium text-stone-700 transition-colors shadow-2xs text-center"
-                          >
-                            View itinerary
-                          </Link>
+                      {/* Description */}
+                      <p className="text-xs sm:text-[13px] text-stone-500 mt-3 leading-relaxed line-clamp-2">
+                        {trip.type === "road_trip"
+                          ? "Scenic road trip route with curated waypoints, detours, and driving pacing."
+                          : "Personalized itinerary with curated daily activities, pacing, and accommodations."}
+                      </p>
+
+                      {/* Action Buttons */}
+                      <div className="mt-auto pt-6 flex items-center gap-2">
+                        <Link
+                          href={`/trip-planning?id=${encodeURIComponent(trip.id)}`}
+                          onMouseEnter={() => void prefetchTripWorkspace(trip.id)}
+                          onFocus={() => void prefetchTripWorkspace(trip.id)}
+                          onTouchStart={() => void prefetchTripWorkspace(trip.id)}
+                          onClick={(e) => e.stopPropagation()}
+                          className="flex-1 py-2.5 px-4 rounded-xl border border-stone-200 bg-white hover:bg-stone-50 text-xs sm:text-sm font-medium text-stone-700 transition-colors shadow-2xs text-center"
+                        >
+                          View itinerary
+                        </Link>
+                        {/* Only owners get the delete button */}
+                        {isOwner && (
                           <button
                             type="button"
                             onClick={(e) => {
@@ -641,13 +688,134 @@ export default function TripsPage() {
                               />
                             </svg>
                           </button>
-                        </div>
+                        )}
                       </div>
                     </div>
-                  );
-                })}
-              </div>
-            )}
+                  </div>
+                );
+              };
+
+              return (
+                <div className="space-y-8 animate-in fade-in duration-300">
+                  {/* Sub-navigation Filters */}
+                  <div className="flex items-center gap-2 border-b border-stone-200 pb-4 overflow-x-auto">
+                    <button
+                      type="button"
+                      onClick={() => setSubFilter("all")}
+                      className={`px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-medium transition-all cursor-pointer whitespace-nowrap ${
+                        subFilter === "all"
+                          ? "bg-[#C6923B] text-white shadow-2xs"
+                          : "bg-stone-100 text-stone-600 hover:bg-stone-200/70"
+                      }`}
+                    >
+                      All Journeys ({trips.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSubFilter("created")}
+                      className={`px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-medium transition-all cursor-pointer whitespace-nowrap ${
+                        subFilter === "created"
+                          ? "bg-[#C6923B] text-white shadow-2xs"
+                          : "bg-stone-100 text-stone-600 hover:bg-stone-200/70"
+                      }`}
+                    >
+                      Created by You ({createdTrips.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSubFilter("shared")}
+                      className={`px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-medium transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
+                        subFilter === "shared"
+                          ? "bg-[#C6923B] text-white shadow-2xs"
+                          : "bg-stone-100 text-stone-600 hover:bg-stone-200/70"
+                      }`}
+                    >
+                      <span>Trips You&apos;re Added To</span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
+                          subFilter === "shared"
+                            ? "bg-white/20 text-white"
+                            : "bg-emerald-100 text-emerald-800"
+                        }`}
+                      >
+                        {sharedTrips.length}
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* Panel Section: Created by You */}
+                  {(subFilter === "all" || subFilter === "created") && (
+                    <div className="space-y-4">
+                      {subFilter === "all" && (
+                        <div className="flex items-baseline justify-between border-b border-stone-200/60 pb-2">
+                          <div>
+                            <h2 className="text-lg sm:text-xl font-serif text-stone-900 font-normal">
+                              Trips Created by You ({createdTrips.length})
+                            </h2>
+                            <p className="text-xs text-stone-500 mt-0.5">
+                              Itineraries you own and manage. You can edit, share, or delete these trips.
+                            </p>
+                          </div>
+                        </div>
+                      )}
+
+                      {createdTrips.length === 0 ? (
+                        <div className="rounded-2xl border border-dashed border-stone-200 p-8 text-center bg-white/60">
+                          <p className="text-stone-700 font-medium text-sm">No trips created by you yet</p>
+                          <Link
+                            href="/trips/create"
+                            className="inline-block mt-3 px-4 py-2 rounded-xl bg-[#C6923B] text-white text-xs font-medium hover:bg-[#B3802F] transition-colors"
+                          >
+                            Plan a Trip →
+                          </Link>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-7">
+                          {createdTrips.map(renderTripCard)}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Panel Section: Trips You're Added To (Shared With You) */}
+                  {(subFilter === "all" || subFilter === "shared") && (
+                    <div className={`space-y-4 ${subFilter === "all" && createdTrips.length > 0 ? "pt-6 border-t border-stone-200" : ""}`}>
+                      <div className="flex items-baseline justify-between border-b border-stone-200/60 pb-2">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <h2 className="text-lg sm:text-xl font-serif text-stone-900 font-normal">
+                              Trips You&apos;re Added To ({sharedTrips.length})
+                            </h2>
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-emerald-500/10 text-emerald-800 border border-emerald-500/20">
+                              Collaborator
+                            </span>
+                          </div>
+                          <p className="text-xs text-stone-500 mt-0.5">
+                            Trips created by other travelers where you have been invited to collaborate and edit.
+                          </p>
+                        </div>
+                      </div>
+
+                      {sharedTrips.length === 0 ? (
+                        <div className="rounded-2xl border border-dashed border-stone-200 p-8 text-center bg-white/60">
+                          <div className="w-10 h-10 rounded-full bg-emerald-50 text-emerald-700 flex items-center justify-center text-lg mx-auto mb-2">
+                            👥
+                          </div>
+                          <p className="text-stone-700 font-medium text-sm">No shared trips yet</p>
+                          <p className="text-xs text-stone-400 mt-1 max-w-sm mx-auto">
+                            When someone adds your username or email to their trip, it will appear in this panel.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-7">
+                          {sharedTrips.map(renderTripCard)}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         )}
       </main>
