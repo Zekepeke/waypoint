@@ -13,6 +13,7 @@ If this file and `theme.css` disagree, `theme.css` wins and this file is the bug
   Do not remove that override or the fonts will silently fall back to Georgia and system-ui.
 - The theme is light only.
   There is no dark mode block, and `prefers-color-scheme` is not handled.
+  Dark bands on the landing page use the `--color-*-inverse` tokens; they are fixed sections, not a dark mode.
 
 ## Using tokens
 
@@ -55,6 +56,7 @@ Tokens like `--color-accent` and `--color-text-secondary` are plain CSS variable
 | `--palette-warm-700` | `#756b5c` |
 | `--palette-ink` | `#1a1712` |
 | `--palette-gold-100` | `#f4ead8` |
+| `--palette-gold-400` | `#d4a24c` |
 | `--palette-gold-700` | `#a66f18` |
 | `--palette-gold-800` | `#8b5b12` |
 | `--palette-gold-900` | `#70480d` |
@@ -82,6 +84,12 @@ Tokens like `--color-accent` and `--color-text-secondary` are plain CSS variable
 | `--color-info` / `--color-info-subtle` | `#4f6e78` / `#e7eff1` | info text / background |
 | `--color-overlay` | ink at 45% | modal scrim |
 | `--color-nav-background` | cream at 92% | translucent navbar |
+| `--color-nav-background-inverse` | ink at 82% | translucent navbar over a dark section |
+| `--color-surface-inverse` | ink | dark bands (landing statement, gallery, closing CTA) |
+| `--color-text-inverse` | cream | text on `--color-surface-inverse` |
+| `--color-text-inverse-secondary` | cream at 64% | supporting text on dark bands |
+| `--color-border-inverse` | cream at 18% | hairlines on dark bands |
+| `--color-accent-on-inverse` | gold-400 | gold emphasis, eyebrows, and focus on dark bands (gold-700 is too dim on ink) |
 | `--color-photo-wash-start`, `--color-photo-wash-mid` | cream at 50% / 75% | gradient over hero photos (`.wp-hero-wash`) |
 | `--color-google-blue`, `-green`, `-yellow`, `-red` | brand colors | the Google sign-in logo only |
 
@@ -148,6 +156,8 @@ Layout helpers: `.wp-container` (centered, max width, gutters), `.wp-section` (v
 - Focus: `--focus-ring` is a 3px `--color-accent-subtle` ring, paired with an accent border.
 - Durations: `--duration-fast` 100ms (button press), `-hover` 150ms, `-tab` 200ms (card hover), `-modal` 250ms, `-image` 400ms.
 - Easing: `--ease-standard` and `--ease-enter` (modal entrance).
+- Landing choreography: `--duration-reveal` 700ms and `--ease-reveal` (hero text entrance), `--duration-lift` 1500ms and `--ease-lift` (preloader lift and horizon rise), `--ease-accordion` (gallery tile expand).
+  These are for the landing page's one-time intro and scroll moments; keep UI feedback on the shorter durations above.
 - Keyframes: `waypoint-spin`, `waypoint-pulse`, `waypoint-modal-in`.
 - `--route-line` is the color of map route lines and defaults to the accent.
 
@@ -237,9 +247,11 @@ State is driven by ARIA attributes, not extra classes.
 ## Current adoption status
 
 The landing page (`LandingPage`, rendered by `src/app/page.tsx`, with `src/app/landing.css` for layout only) and the shared `SiteHeader` and `SiteFooter` components use `.wp-*` classes and tokens.
+The landing page has its own fixed `LandingNav` (`SiteHeader` is still used by `complete-profile`) and a cinematic sequence: a once-per-session typewriter intro, an oversized hero, a scroll-driven route horizon SVG, a sticky dark statement band with count-up stats, and a hover-expand gallery.
+The intro is skipped for `prefers-reduced-motion`, repeat visits in the same tab session, and the `/login` and `/register` routes.
+Premade trips use real Wikimedia Commons photos from `public/landing/`, listed with their credits in `src/lib/tripPhotos.ts`; keep the credits line on the page when you add or swap a photo.
 Login and create account are one tabbed modal (`AuthModal`) over the landing page, served at `/login` and `/register`.
 Page-specific layout classes are prefixed `lp-` and `auth-`.
-Trip card artwork is a gradient placeholder until real photos exist.
 No other page uses `.wp-*` classes yet.
 `trips/page.tsx` and `trips/create/page.tsx` use Tailwind stone and red utilities plus hard-coded gold hex values (`#C6923B`, `#B3802F`, `#A27228`, `#FAF8F5`, `#FDF9F2`, `#EAE6DF`).
 `trip-planning/page.tsx` and `components/TripMap.tsx` use the legacy utilities (`bg-surface`, `text-muted`, `text-ink`, `text-amber`, `font-display`), which now resolve to the warm palette and Fraunces/Outfit.

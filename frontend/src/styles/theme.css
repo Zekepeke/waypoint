@@ -15,6 +15,7 @@
   --palette-gold-800: #8b5b12;
   --palette-gold-900: #70480d;
   --palette-gold-100: #f4ead8;
+  --palette-gold-400: #d4a24c;
   --color-background: var(--palette-cream);
   --color-surface: var(--palette-white);
   --color-surface-muted: var(--palette-warm-100);
@@ -37,6 +38,12 @@
   --color-info-subtle: #e7eff1;
   --color-overlay: rgb(26 23 18 / 45%);
   --color-nav-background: rgb(250 248 244 / 92%);
+  --color-nav-background-inverse: rgb(26 23 18 / 82%);
+  --color-surface-inverse: var(--palette-ink);
+  --color-text-inverse: var(--palette-cream);
+  --color-text-inverse-secondary: rgb(250 248 244 / 64%);
+  --color-border-inverse: rgb(250 248 244 / 18%);
+  --color-accent-on-inverse: var(--palette-gold-400);
   --color-on-accent-muted: rgb(255 255 255 / 70%);
   --color-photo-wash-start: rgb(250 248 244 / 50%);
   --color-photo-wash-mid: rgb(250 248 244 / 75%);
@@ -110,6 +117,11 @@
   --duration-image: 400ms;
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --ease-enter: cubic-bezier(0, 0, 0.2, 1);
+  --duration-reveal: 700ms;
+  --duration-lift: 1500ms;
+  --ease-lift: cubic-bezier(0.45, 0, 0.15, 1);
+  --ease-reveal: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-accordion: cubic-bezier(0.4, 0, 0.2, 1);
 
   /* Layout */
   --breakpoint-sm: 40rem;
