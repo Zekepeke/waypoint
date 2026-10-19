@@ -21,6 +21,10 @@ from app.repositories.trips import MEMBERS, TRIPS
 
 Outcome = Literal["not_a_member", "sole_member", "member_removed", "ownership_transferred"]
 
+# When True, account deletion transfers trip ownership to the earliest-joined
+# collaborator if other people were invited; if False, trips are deleted outright.
+ENABLE_OWNERSHIP_TRANSFER: bool = True
+
 _TRANSACTION_ATTEMPTS = 20
 _LATEST = datetime.max.replace(tzinfo=timezone.utc)
 
@@ -92,6 +96,9 @@ def _leave_in_transaction(
     # A trip with no tripMembers at all is an old single-owner trip (see list_user_trips).
     role = members[uid].get("role") if uid in members else ("viewer" if members else "owner")
     other_owner = any(m.get("role") == "owner" for m in others.values())
+
+    if role == "owner" and not other_owner and not ENABLE_OWNERSHIP_TRANSFER:
+        return "sole_member", None  # Temporary stop: delete trip outright instead of transferring ownership
 
     new_owner: Optional[str] = None
     if role == "owner" and not other_owner:
