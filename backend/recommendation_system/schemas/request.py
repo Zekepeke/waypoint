@@ -68,6 +68,10 @@ class TripPreferences(CamelModel):
     # What one traveler means to spend on the trip, USD: getting there (flight or fuel), food and activities
     # (hotels aren't planned yet). The plan is fitted to it (budget/fit.py). None: planned without a budget.
     budget_usd: Optional[float] = Field(default=None, gt=0, le=1_000_000)
+    excluded_places: list[StopInput] = Field(default_factory=list)
+    excluded_styles: list[str] = Field(default_factory=list)
+    suggest_hotels: bool = True
+    suggest_transport: bool = True
 
     @field_validator("styles")
     @classmethod
@@ -78,6 +82,20 @@ class TripPreferences(CamelModel):
             raise ValueError(f"unknown styles {unknown}; expected any of {sorted(known)}")
         return list(dict.fromkeys(value))
 
+    @field_validator("excluded_styles")
+    @classmethod
+    def _known_excluded_styles(cls, value: list[str]) -> list[str]:
+        known = get_recommender_config().styles
+        unknown = [s for s in value if s not in known]
+        if unknown:
+            raise ValueError(f"unknown excluded styles {unknown}; expected any of {sorted(known)}")
+        return list(dict.fromkeys(value))
+
+    @field_validator("excluded_places")
+    @classmethod
+    def _dedupe_excluded_places(cls, value: list[StopInput]) -> list[StopInput]:
+        return list({e.place_id: e for e in value}.values())
+
 
 class GenerateRequest(CamelModel):
     trip_type: TripType
@@ -87,6 +105,10 @@ class GenerateRequest(CamelModel):
     round_trip: bool = False
     preferences: TripPreferences = Field(default_factory=TripPreferences)
     must_visit: list[MustVisitInput] = Field(default_factory=list)
+    excluded_places: list[StopInput] = Field(default_factory=list)
+    excluded_styles: list[str] = Field(default_factory=list)
+    suggest_hotels: bool = True
+    suggest_transport: bool = True
     # Destination trips: the city the traveler flies from, picked like a stop. Only used to price the flight;
     # never searched.
     departure: Optional[StopInput] = None
@@ -96,6 +118,11 @@ class GenerateRequest(CamelModel):
     @classmethod
     def _dedupe_must_visit(cls, value: list[MustVisitInput]) -> list[MustVisitInput]:
         return list({m.place_id: m for m in value}.values())
+
+    @field_validator("excluded_places")
+    @classmethod
+    def _dedupe_req_excluded_places(cls, value: list[StopInput]) -> list[StopInput]:
+        return list({e.place_id: e for e in value}.values())
 
     @model_validator(mode="after")
     def _check_shape(self) -> "GenerateRequest":

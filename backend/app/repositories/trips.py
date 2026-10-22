@@ -6,7 +6,7 @@ from typing import Any, Optional
 from google.cloud import firestore
 from google.cloud.firestore import Client as FirestoreClient
 
-from app.schemas.trips import MustVisitPlace, TripCreate, TripOut
+from app.schemas.trips import MustVisitPlace, PlaceItem, TripCreate, TripOut
 from app.schemas.users import UserOut
 
 TRIPS = "trips"
@@ -87,6 +87,8 @@ def create_trip(
         "stopsAlongWayPlaceIds": payload.stops_along_way_place_ids,
         "verifiedStops": [s.model_dump(by_alias=True) for s in payload.verified_stops],
         "mustVisit": [_must_visit_doc(m, caller.uid) for m in payload.must_visit],
+        "excludedLocations": [s.model_dump(by_alias=True) for s in (payload.excluded_locations or payload.preferences.excluded_locations)],
+        "excludedStyles": payload.excluded_styles or payload.preferences.excluded_styles,
         "preferences": payload.preferences.model_dump(by_alias=True, exclude_none=True),
         "createdAt": now,
         "updatedAt": now,
@@ -213,8 +215,26 @@ def set_budget(db: FirestoreClient, trip_id: str, budget: float) -> Optional[Tri
 def set_preferences(db: FirestoreClient, trip_id: str, changes: dict[str, Any]) -> Optional[TripOut]:
     """Change some of the trip's preferences, keyed by their stored names ("pace", "detourKm"...). None if the
     trip doesn't exist."""
-    db.collection(TRIPS).document(trip_id).update({
+    update_data: dict[str, Any] = {
         **{f"preferences.{key}": value for key, value in changes.items()},
+        "updatedAt": datetime.now(timezone.utc),
+    }
+    if "excludedLocations" in changes:
+        update_data["excludedLocations"] = changes["excludedLocations"]
+    if "excludedStyles" in changes:
+        update_data["excludedStyles"] = changes["excludedStyles"]
+    db.collection(TRIPS).document(trip_id).update(update_data)
+    return get_trip(db, trip_id)
+
+
+def set_excluded_locations(
+    db: FirestoreClient, trip_id: str, places: list[PlaceItem]
+) -> Optional[TripOut]:
+    """Replace the trip's excluded locations list. None if the trip doesn't exist."""
+    docs = [p.model_dump(by_alias=True) for p in places]
+    db.collection(TRIPS).document(trip_id).update({
+        "excludedLocations": docs,
+        "preferences.excludedLocations": docs,
         "updatedAt": datetime.now(timezone.utc),
     })
     return get_trip(db, trip_id)

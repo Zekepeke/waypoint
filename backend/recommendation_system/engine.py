@@ -9,7 +9,7 @@ from typing import Optional
 
 from recommendation_system import budget, search
 from recommendation_system.config import RecommenderConfig
-from recommendation_system.domain import Place, ResolvedStop, ScoredCandidate, SearchPool
+from recommendation_system.domain import Candidate, Place, ResolvedStop, ScoredCandidate, SearchPool
 from recommendation_system.places import PlacesClient
 from recommendation_system.scheduling import PlanContext, plan_road_trip, plan_stay
 from recommendation_system.schemas import (
@@ -107,13 +107,112 @@ def plan(
     return result
 
 
+def _is_candidate_excluded(
+    candidate: Candidate,
+    excluded_ids: set[str],
+    excluded_names: set[str],
+    explicit_stop_ids: set[str],
+    explicit_stop_names: set[str],
+    pool_stops: list[ResolvedStop],
+) -> bool:
+    place = candidate.place
+    # If the user specifically excluded this place ID (and it's not the chosen stop itself)
+    if place.id in excluded_ids and place.id not in explicit_stop_ids:
+        return True
+    if place.wikidata and place.wikidata in excluded_ids and place.wikidata not in explicit_stop_ids:
+        return True
+
+    # Check if this candidate belongs to an explicitly chosen stop on the trip
+    is_at_explicit_stop = False
+    if candidate.stop_index is not None and 0 <= candidate.stop_index < len(pool_stops):
+        stop = pool_stops[candidate.stop_index]
+        if stop.place_id in explicit_stop_ids or stop.name.strip().lower() in explicit_stop_names:
+            is_at_explicit_stop = True
+
+    # If it is at an explicitly chosen stop, allow activities at that stop unless the place itself is excluded
+    if is_at_explicit_stop:
+        return (
+            place.name.strip().lower() in excluded_names
+            and place.name.strip().lower() not in explicit_stop_names
+        )
+
+    # For detours (segment == "route") or other unselected areas:
+    p_name = place.name.strip().lower()
+    if p_name in excluded_names:
+        return True
+    if place.town and place.town.strip().lower() in excluded_names:
+        return True
+    return False
+
+
+def _is_candidate_style_excluded(
+    candidate: Candidate,
+    excluded_categories: set[str],
+    excluded_types: set[str],
+    meal_categories: set[str],
+) -> bool:
+    if candidate.must_visit:
+        return False
+    if candidate.category in meal_categories:
+        return False
+    if candidate.category in excluded_categories:
+        return True
+    place = candidate.place
+    if place.primary_type and place.primary_type in excluded_types:
+        return True
+    if place.types and any(t in excluded_types for t in place.types):
+        return True
+    return False
+
+
 def _plan_once(
     request: GenerateRequest, pool: SearchPool, config: RecommenderConfig, now: datetime,
     transport: TransportCost, transit: float, strength: float,
 ) -> GenerationResult:
     ctx = PlanContext.for_request(request, config)
     warnings = list(pool.warnings)
-    scored = score_candidates(pool.candidates, search.effective_styles(request, config), config)
+
+    excluded_ids: set[str] = set()
+    excluded_names: set[str] = set()
+    for p in list(request.excluded_places) + list(request.preferences.excluded_places):
+        if p.place_id:
+            excluded_ids.add(p.place_id)
+        if p.name:
+            excluded_names.add(p.name.strip().lower())
+
+    explicit_stop_ids = {s.place_id for s in request.stops}
+    explicit_stop_names = {s.name.strip().lower() for s in request.stops}
+
+    excluded_style_names = set(request.excluded_styles) | set(request.preferences.excluded_styles)
+    excluded_categories: set[str] = set()
+    excluded_types: set[str] = set()
+    for s_name in excluded_style_names:
+        s_cfg = config.styles.get(s_name)
+        if s_cfg:
+            for cat_name in s_cfg.categories:
+                excluded_categories.add(cat_name)
+                cat_cfg = config.categories.get(cat_name)
+                if cat_cfg:
+                    excluded_types.update(cat_cfg.types)
+
+    meal_categories = set(config.meals.categories)
+
+    candidates = [
+        c for c in pool.candidates
+        if (
+            not (excluded_ids or excluded_names)
+            or not _is_candidate_excluded(
+                c, excluded_ids, excluded_names, explicit_stop_ids, explicit_stop_names, pool.stops
+            )
+        )
+        and (
+            not (excluded_categories or excluded_types)
+            or not _is_candidate_style_excluded(
+                c, excluded_categories, excluded_types, meal_categories
+            )
+        )
+    ]
+    scored = score_candidates(candidates, search.effective_styles(request, config), config)
     costs = {sc.place.id: budget.place_cost(sc.place, sc.category, config) for sc in scored}
     if strength > 0:
         protected = frozenset(budget.headline_sights(scored, request.day_count, config))

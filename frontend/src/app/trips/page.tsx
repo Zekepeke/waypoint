@@ -13,6 +13,7 @@ import {
 } from "@/lib/tripPlanCache";
 import { useAuth } from "@/context/AuthContext";
 import UserMenu from "@/components/auth/UserMenu";
+import { routes } from "@/lib/routes";
 
 interface FeaturedTrip {
   id: string;
@@ -363,7 +364,13 @@ export default function TripsPage() {
       <header className="border-b border-stone-200/60 bg-[#FAF8F5]/90 backdrop-blur-xs sticky top-0 z-30">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <span className="font-serif text-2xl tracking-tight text-stone-900 font-normal">Waypoint</span>
+            <Link
+              href={routes.landing}
+              className="font-serif text-2xl tracking-tight text-stone-900 font-normal hover:text-[#C6923B] transition-colors"
+              title="Return to landing page"
+            >
+              Waypoint
+            </Link>
           </div>
 
           <div className="flex items-center gap-3">

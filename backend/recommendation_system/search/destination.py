@@ -32,9 +32,9 @@ async def destination_pool(request: GenerateRequest, client: PlacesClient, confi
     warnings: list[str] = []
     stop, must_visit = await asyncio.gather(resolve_stop(client, request.stops[0], 0, config),
                                             load_must_visits(request.must_visit, client, config, warnings))
-    # The traveler's off-path distance widens the area past the destination's own bounds (day trips nearby).
     surroundings = off_path_km("destination", request.preferences.detour_km, config)
-    bubbles, areas = cover_stop(stop, 0, effective_styles(request, config), config, buffer_km=surroundings)
+    excluded = list(set(request.excluded_styles) | set(request.preferences.excluded_styles))
+    bubbles, areas = cover_stop(stop, 0, effective_styles(request, config), config, buffer_km=surroundings, excluded_styles=excluded)
     area = trip_area_from("destination", [stop], False, None, request.preferences.detour_km, config)
     # Must-visits picked when the traveler would go further out stay on the trip after they narrow it.
     area.buffer_km += must_visit_range_km(request, config) - surroundings

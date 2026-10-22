@@ -159,6 +159,14 @@ def test_no_departure_leaves_the_flight_out_and_says_so(config):
     assert cost.kind == "none" and cost.usd == 0 and "departure" in cost.note
 
 
+def test_disabled_suggest_transport_leaves_flight_out(config):
+    pool = SearchPool(stops=[_stop(41.39, 2.17, "Barcelona")], legs=[], candidates=[])
+    chicago = _stop(41.88, -87.63, "Chicago")
+    req = make_request(suggest_transport=False)
+    cost = budget.transport_cost(req, pool, chicago, config)
+    assert cost.kind == "none" and cost.usd == 0 and "disabled" in cost.note.lower()
+
+
 def test_road_trip_pays_fuel_for_every_km(config):
     pool = SearchPool(stops=[_stop(32.8, -96.8, "Dallas"), _stop(37.3, -107.9, "Durango")],
                       legs=[RouteLeg(distance_km=1100, duration_min=660)], candidates=[])

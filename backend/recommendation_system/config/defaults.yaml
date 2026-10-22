@@ -24,7 +24,7 @@ scoring:
   prominence:
     landmark_search: 1.0
     tourist_attraction_type: 0.5
-  require_style_match: true    # activities matching none of the chosen styles are never scheduled (headline sights excepted)
+  require_style_match: false   # unselected styles aren't hard-blocked (preferred styles get top focus via score boost; only excluded styles are filtered)
   notability_cap: 80           # sitelinks at which notability maxes out (log scale)
   prior_mean: 4.0              # Bayesian rating prior, for when ratings are available
   prior_votes: 50

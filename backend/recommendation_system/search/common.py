@@ -23,7 +23,8 @@ def effective_styles(request: GenerateRequest, config: RecommenderConfig) -> lis
     styles = request.preferences.styles or list(config.default_styles)
     if request.trip_type == "road_trip":
         styles = list(dict.fromkeys(styles + config.road_trip.always_styles))
-    return styles
+    excluded = set(request.excluded_styles) | set(request.preferences.excluded_styles)
+    return [s for s in styles if s not in excluded]
 
 
 def road_trip_roles(stop_count: int, round_trip: bool) -> tuple[list[int], list[int], Optional[int]]:
@@ -52,12 +53,25 @@ def must_visit_range_km(request: GenerateRequest, config: RecommenderConfig) -> 
     return detour if picked_under is None else max(detour, picked_under)
 
 
-def activity_types(styles: list[str], config: RecommenderConfig) -> list[str]:
-    """Waypoint types to search for activities: the chosen styles' types, minus meal-only types."""
+def activity_types(
+    styles: list[str], config: RecommenderConfig, excluded_styles: Optional[list[str]] = None
+) -> list[str]:
+    """Waypoint types to search for activities: chosen styles first, then default styles, minus meals and excluded."""
     meal_types = set(config.meal_types())
-    types = [t for t in dict.fromkeys(t for s in styles for t in config.style_types(s)) if t not in meal_types]
-    if not types:
-        types = [t for s in config.default_styles for t in config.style_types(s) if t not in meal_types]
+    excluded_set = set(excluded_styles or [])
+    excluded_types = set(t for s in excluded_set for t in config.style_types(s))
+
+    preferred_types = [
+        t for s in styles if s not in excluded_set
+        for t in config.style_types(s)
+        if t not in meal_types and t not in excluded_types
+    ]
+    fallback_types = [
+        t for s in config.default_styles if s not in excluded_set
+        for t in config.style_types(s)
+        if t not in meal_types and t not in excluded_types and t not in preferred_types
+    ]
+    types = list(dict.fromkeys(preferred_types + fallback_types))
     return types[: config.search.max_types_per_call]
 
 
@@ -72,7 +86,12 @@ async def resolve_stop(client: PlacesClient, stop: StopInput, index: int, config
 
 
 def cover_stop(
-    stop: ResolvedStop, first_index: int, styles: list[str], config: RecommenderConfig, buffer_km: float = 0.0,
+    stop: ResolvedStop,
+    first_index: int,
+    styles: list[str],
+    config: RecommenderConfig,
+    buffer_km: float = 0.0,
+    excluded_styles: Optional[list[str]] = None,
 ) -> tuple[list[Bubble], list[SearchArea]]:
     """Fill the stop's area with fixed-size bubbles: one activity search and one meal search per bubble.
 
@@ -99,7 +118,7 @@ def cover_stop(
     centers = sorted(centers, key=lambda p: geo.haversine_km(p, stop.location))[: s.max_bubbles_per_stop]
     stop.bubble_count = len(centers)
 
-    acts, meals = activity_types(styles, config), config.meal_types()
+    acts, meals = activity_types(styles, config, excluded_styles), config.meal_types()
     bubbles: list[Bubble] = []
     areas: list[SearchArea] = []
     for i, point in enumerate(centers):
