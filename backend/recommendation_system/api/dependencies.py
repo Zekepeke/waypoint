@@ -16,6 +16,7 @@ def get_photo_finder() -> PlacePhotoFinder:
         settings.wikimedia_user_agent,
         settings.mapillary_access_token,
         settings.pexels_api_key,
+        settings.unsplash_access_key,
     )
 
 

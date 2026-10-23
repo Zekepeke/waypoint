@@ -507,7 +507,7 @@ async def create_trip(
         dest_query = (
             payload.primary_destination
             if payload.trip_type == "destination"
-            else (payload.ending_city or payload.starting_city or payload.name)
+            else (payload.ending_city or payload.name)
         )
         if dest_query:
             try:
