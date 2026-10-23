@@ -13,8 +13,10 @@ import {
   saveMapViewport,
   setCachedRouteData,
 } from "@/lib/mapCache";
-import { computeDrivingRoute, searchPlaces } from "@/lib/api";
+import { computeDrivingRoute, searchPlaces, type MemberLocation } from "@/lib/api";
 import { getRoadTripClusters, type ClusteredStop } from "@/lib/mapClustering";
+import { SELF_COLOR, formatAgo, isStale, memberColor } from "@/lib/memberDisplay";
+import LocationsPanel from "@/components/LocationsPanel";
 
 export type TripMapProps = {
   locations: TripLocation[];
@@ -35,6 +37,10 @@ export type TripMapProps = {
   previewLocation?: TripLocation | SwapSuggestion | null;
   onDismissPreview?: () => void;
   onSelectPreviewLocation?: (location: TripLocation | SwapSuggestion) => void;
+  /** The viewer's own live position while they share it (story 38), drawn as a "you are here" dot. */
+  selfPosition?: { lat: number; lng: number; accuracy: number } | null;
+  /** Other members' last shared positions (story 39), one pin each. */
+  memberLocations?: MemberLocation[];
 };
 
 type LatLng = { lat: number; lng: number };
@@ -243,6 +249,111 @@ function setDensityCircles(map: mapboxgl.Map, features: Feature<Polygon>[]): voi
   });
 }
 
+const SELF_ACCURACY_SOURCE = "self-accuracy";
+const MEMBER_ACCURACY_SOURCE = "member-accuracy";
+
+type AccuracyCircle = { center: LatLng; radiusMeters: number; color: string; faded?: boolean };
+
+/** The shaded circles around shared positions: how far off the browser said each fix may be. One source
+ * per group (you, the other members); an empty list clears it. */
+function setAccuracyCircles(map: mapboxgl.Map, sourceId: string, circles: AccuracyCircle[]): void {
+  const data: FeatureCollection<Polygon> = {
+    type: "FeatureCollection",
+    features: circles.map((c) =>
+      createCirclePolygon(c.center, Math.max(c.radiusMeters, 5), { color: c.color, faded: Boolean(c.faded) }, 64),
+    ),
+  };
+  const existing = map.getSource(sourceId) as mapboxgl.GeoJSONSource | undefined;
+  if (existing) {
+    existing.setData(data);
+    return;
+  }
+  if (circles.length === 0) return;
+
+  map.addSource(sourceId, { type: "geojson", data });
+  map.addLayer({
+    id: `${sourceId}-fill`,
+    type: "fill",
+    source: sourceId,
+    paint: { "fill-color": ["get", "color"], "fill-opacity": ["case", ["get", "faded"], 0.06, 0.12] },
+    ...(ROUTE_SLOT ? { slot: ROUTE_SLOT } : {}),
+  });
+  map.addLayer({
+    id: `${sourceId}-stroke`,
+    type: "line",
+    source: sourceId,
+    paint: {
+      "line-color": ["get", "color"],
+      "line-opacity": ["case", ["get", "faded"], 0.2, 0.45],
+      "line-width": 1,
+    },
+    ...(ROUTE_SLOT ? { slot: ROUTE_SLOT } : {}),
+  });
+}
+
+/** A shared position's marker: a dot in the person's color with a white ring. Only your own pulses, so the
+ * one live, on-this-device position stands out from the others. */
+function createLocationDot(color: string, label: string, { pulse }: { pulse: boolean }): HTMLDivElement {
+  const el = document.createElement("div");
+  el.className = "relative flex h-4 w-4 cursor-pointer";
+  el.style.zIndex = "5"; // above the itinerary pins
+  el.style.transition = "opacity 200ms";
+  el.setAttribute("aria-label", label);
+  if (pulse) {
+    const halo = document.createElement("span");
+    halo.className = "absolute inline-flex h-full w-full rounded-full opacity-60 animate-ping";
+    halo.style.background = color;
+    el.append(halo);
+  }
+  const dot = document.createElement("span");
+  dot.className = "relative inline-flex h-4 w-4 rounded-full border-2 border-white shadow-md";
+  dot.style.background = color;
+  el.append(dot);
+  return el;
+}
+
+/** Frame a position's accuracy circle (at least 50 m across), so a rough fix zooms out far enough to show
+ * the whole area it may be in. */
+function focusOnPosition(map: mapboxgl.Map, pos: LatLng, accuracy: number | null | undefined): void {
+  const ring = createCirclePolygon(pos, Math.max(accuracy ?? 0, 50), {}).geometry.coordinates[0];
+  const bounds = ring.reduce(
+    (b, [lng, lat]) => b.extend([lng, lat]),
+    new mapboxgl.LngLatBounds([pos.lng, pos.lat], [pos.lng, pos.lat]),
+  );
+  map.fitBounds(bounds, { padding: 80, maxZoom: 16, duration: 800 });
+}
+
+function openPopup(marker: mapboxgl.Marker): void {
+  if (!marker.getPopup()?.isOpen()) marker.togglePopup();
+}
+
+type MemberPin = { marker: mapboxgl.Marker; el: HTMLDivElement; popupText: HTMLDivElement };
+
+function createMemberPin(map: mapboxgl.Map, loc: MemberLocation): MemberPin {
+  const name = loc.username || "Trip member";
+  const el = createLocationDot(memberColor(loc.userId), `${name}'s location`, { pulse: false });
+
+  const popupContent = document.createElement("div");
+  const title = document.createElement("div");
+  title.style.cssText = "font-size: 12px; font-weight: 600;";
+  title.textContent = name; // text only: usernames are user input
+  const popupText = document.createElement("div");
+  popupText.style.cssText = "font-size: 11px; color: #64748b; margin-top: 2px;";
+  popupContent.append(title, popupText);
+
+  const marker = new mapboxgl.Marker({ element: el, anchor: "center" })
+    .setLngLat([loc.longitude, loc.latitude])
+    .setPopup(new mapboxgl.Popup({ offset: 12, closeButton: false }).setDOMContent(popupContent))
+    .addTo(map);
+  return { marker, el, popupText };
+}
+
+function updateMemberPin(pin: MemberPin, loc: MemberLocation, now: number): void {
+  pin.marker.setLngLat([loc.longitude, loc.latitude]);
+  pin.el.style.opacity = isStale(loc.updatedAt, now) ? "0.55" : "1";
+  pin.popupText.textContent = `Updated ${formatAgo(loc.updatedAt, now)}`;
+}
+
 /** Add a line (route, flight path) or replace its data if it's already on the map. */
 function setLine(
   map: mapboxgl.Map,
@@ -434,6 +545,8 @@ export default function TripMap({
   previewLocation,
   onDismissPreview,
   onSelectPreviewLocation,
+  selfPosition,
+  memberLocations,
 }: TripMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<mapboxgl.Map | null>(null);
@@ -451,6 +564,8 @@ export default function TripMap({
   const flightMarkersRef = useRef<mapboxgl.Marker[]>([]);
   const flightEndpointsRef = useRef<{ start: LatLng; dest: LatLng } | null>(null);
   const [flightActive, setFlightActive] = useState<boolean>(false);
+  const selfMarkerRef = useRef<mapboxgl.Marker | null>(null);
+  const memberPinsRef = useRef<Map<string, MemberPin>>(new Map());
 
   const overviewThreshold =
     tripType === "destination" ? DESTINATION_OVERVIEW_ZOOM_THRESHOLD : OVERVIEW_ZOOM_THRESHOLD;
@@ -1494,6 +1609,112 @@ export default function TripMap({
     previewLocation,
   ]);
 
+  // 6. The viewer's own position while sharing: one marker, created when a fix first arrives and moved on
+  // later ones. The map doesn't pan to it, since the traveler may be far from the trip while planning.
+  useEffect(() => {
+    const map = mapInstance;
+    if (!map) return;
+    setAccuracyCircles(
+      map,
+      SELF_ACCURACY_SOURCE,
+      selfPosition ? [{ center: selfPosition, radiusMeters: selfPosition.accuracy, color: SELF_COLOR }] : [],
+    );
+    if (!selfPosition) {
+      selfMarkerRef.current?.remove();
+      selfMarkerRef.current = null;
+      return;
+    }
+    if (selfMarkerRef.current) {
+      selfMarkerRef.current.setLngLat([selfPosition.lng, selfPosition.lat]);
+      return;
+    }
+
+    const el = createLocationDot(SELF_COLOR, "Your location", { pulse: true });
+
+    const popupContent = document.createElement("div");
+    popupContent.style.cssText = "font-size: 12px; font-weight: 600;";
+    popupContent.textContent = "You are here";
+
+    selfMarkerRef.current = new mapboxgl.Marker({ element: el, anchor: "center" })
+      .setLngLat([selfPosition.lng, selfPosition.lat])
+      .setPopup(new mapboxgl.Popup({ offset: 12, closeButton: false }).setDOMContent(popupContent))
+      .addTo(map);
+  }, [mapInstance, selfPosition]);
+
+  // The marker belongs to one map instance: drop it when the map is replaced or unmounted.
+  useEffect(
+    () => () => {
+      selfMarkerRef.current?.remove();
+      selfMarkerRef.current = null;
+    },
+    [mapInstance],
+  );
+
+  // 7. Other members sharing their location: one pin each, moved in place on every poll, removed when they
+  // stop sharing. Clicking a pin shows who it is and when the position was sent.
+  useEffect(() => {
+    const map = mapInstance;
+    if (!map) return;
+    const pins = memberPinsRef.current;
+    const now = Date.now();
+    const current = new Set<string>();
+    for (const loc of memberLocations ?? []) {
+      current.add(loc.userId);
+      let pin = pins.get(loc.userId);
+      if (!pin) {
+        pin = createMemberPin(map, loc);
+        pins.set(loc.userId, pin);
+      }
+      updateMemberPin(pin, loc, now);
+    }
+    for (const [userId, pin] of pins) {
+      if (current.has(userId)) continue;
+      pin.marker.remove();
+      pins.delete(userId);
+    }
+    setAccuracyCircles(
+      map,
+      MEMBER_ACCURACY_SOURCE,
+      (memberLocations ?? [])
+        .filter((loc) => loc.accuracy != null)
+        .map((loc) => ({
+          center: { lat: loc.latitude, lng: loc.longitude },
+          radiusMeters: loc.accuracy ?? 0,
+          color: memberColor(loc.userId),
+          faded: isStale(loc.updatedAt, now),
+        })),
+    );
+  }, [mapInstance, memberLocations]);
+
+  // Member pins belong to one map instance: drop them when the map is replaced or unmounted.
+  useEffect(() => {
+    const pins = memberPinsRef.current;
+    return () => {
+      for (const pin of pins.values()) pin.marker.remove();
+      pins.clear();
+    };
+  }, [mapInstance]);
+
+  // The locations panel: center on someone (null is you) and open their pin's popup.
+  const focusOnPerson = useCallback(
+    (userId: string | null) => {
+      const map = mapInstance;
+      if (!map) return;
+      if (userId === null) {
+        if (!selfPosition) return;
+        focusOnPosition(map, selfPosition, selfPosition.accuracy);
+        if (selfMarkerRef.current) openPopup(selfMarkerRef.current);
+        return;
+      }
+      const loc = memberLocations?.find((m) => m.userId === userId);
+      if (!loc) return;
+      focusOnPosition(map, { lat: loc.latitude, lng: loc.longitude }, loc.accuracy);
+      const pin = memberPinsRef.current.get(userId);
+      if (pin) openPopup(pin.marker);
+    },
+    [mapInstance, selfPosition, memberLocations],
+  );
+
   if (!hasMapData) {
     return (
       <div className={`flex flex-col items-center justify-center bg-surface text-muted p-6 text-center select-none ${className}`}>
@@ -1583,63 +1804,68 @@ export default function TripMap({
         </div>
       )}
 
-      {/* Route Badge, Flight Badge & Cache Status */}
+      {/* Route Badge, Flight Badge & Cache Status, with the shared-locations panel under them */}
       {!loading && !error && (
-        <div className="absolute top-3 left-3 flex items-center gap-2 z-10 flex-wrap pointer-events-none [&>*]:pointer-events-auto">
-          {previewLocation && (
-            <div className="bg-panel/95 backdrop-blur border border-amber/70 px-3 py-1.5 rounded-full shadow-md text-xs font-semibold text-ink flex items-center gap-2 animate-in fade-in zoom-in-95 duration-150">
-              <span className="w-2.5 h-2.5 rounded-full bg-amber animate-ping shrink-0" />
-              <span className="truncate max-w-[180px] sm:max-w-[260px]">
-                Previewing: <strong className="text-amber">{previewLocation.name}</strong>
-              </span>
-              {onDismissPreview && (
-                <button
-                  type="button"
-                  onClick={onDismissPreview}
-                  className="ml-1 text-muted hover:text-ink cursor-pointer border-0 bg-transparent p-0.5 rounded-full hover:bg-surface transition-colors flex items-center justify-center leading-none"
-                  title="Return to full route view"
-                  aria-label="Return to full route view"
-                >
-                  ✕
-                </button>
-              )}
-            </div>
-          )}
-          {tripType === "destination" && flightActive && (
-            <div className="bg-panel/90 backdrop-blur border border-sky-300 dark:border-sky-800 px-3 py-1 rounded-full shadow-sm text-[11px] font-medium text-sky-700 dark:text-sky-300 flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-sky-500 animate-pulse" />
-              <span>
-                🛫 Flight: {startCityName?.split(",")[0]} → {destinationCityName?.split(",")[0] || locations[0]?.name?.split(",")[0] || "Destination"}
-              </span>
-              {preferredAirline && (
-                <>
-                  <span className="text-muted">•</span>
-                  <span className="font-semibold text-ink">{preferredAirline}</span>
-                </>
-              )}
-            </div>
-          )}
-          {routeInfo && (
-            <div className="bg-panel/90 backdrop-blur border border-border px-3 py-1 rounded-full shadow-sm text-[11px] font-medium text-ink">
-              {routeInfo.distance && <span>{routeInfo.distance}</span>}
-              {routeInfo.distance && routeInfo.duration && <span className="mx-1 text-muted">•</span>}
-              {routeInfo.duration && <span className="text-muted">{routeInfo.duration} drive</span>}
-            </div>
-          )}
-          {isRoadTrip && combinedClustersCount > 0 && isOverview && selectedDay == null && (
-            <div className="bg-panel/90 backdrop-blur border border-border px-2.5 py-1 rounded-full shadow-sm text-[10px] font-medium text-muted flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-amber" />
-              <span>
-                {combinedClustersCount} destination cluster{combinedClustersCount > 1 ? "s" : ""} combined ({combiningRadiusMiles.toFixed(0)}mi radius)
-              </span>
-            </div>
-          )}
-          {isFromCache && (
-            <div className="bg-panel/90 backdrop-blur border border-border px-2.5 py-1 rounded-full shadow-sm text-[10px] font-medium text-muted flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-              <span>Route cached (0 API calls)</span>
-            </div>
-          )}
+        <div className="absolute top-3 left-3 z-10 flex flex-col items-start gap-2 pointer-events-none">
+          <div className="flex items-center gap-2 flex-wrap pointer-events-none [&>*]:pointer-events-auto">
+            {previewLocation && (
+              <div className="bg-panel/95 backdrop-blur border border-amber/70 px-3 py-1.5 rounded-full shadow-md text-xs font-semibold text-ink flex items-center gap-2 animate-in fade-in zoom-in-95 duration-150">
+                <span className="w-2.5 h-2.5 rounded-full bg-amber animate-ping shrink-0" />
+                <span className="truncate max-w-[180px] sm:max-w-[260px]">
+                  Previewing: <strong className="text-amber">{previewLocation.name}</strong>
+                </span>
+                {onDismissPreview && (
+                  <button
+                    type="button"
+                    onClick={onDismissPreview}
+                    className="ml-1 text-muted hover:text-ink cursor-pointer border-0 bg-transparent p-0.5 rounded-full hover:bg-surface transition-colors flex items-center justify-center leading-none"
+                    title="Return to full route view"
+                    aria-label="Return to full route view"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+            )}
+            {tripType === "destination" && flightActive && (
+              <div className="bg-panel/90 backdrop-blur border border-sky-300 dark:border-sky-800 px-3 py-1 rounded-full shadow-sm text-[11px] font-medium text-sky-700 dark:text-sky-300 flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-sky-500 animate-pulse" />
+                <span>
+                  🛫 Flight: {startCityName?.split(",")[0]} → {destinationCityName?.split(",")[0] || locations[0]?.name?.split(",")[0] || "Destination"}
+                </span>
+                {preferredAirline && (
+                  <>
+                    <span className="text-muted">•</span>
+                    <span className="font-semibold text-ink">{preferredAirline}</span>
+                  </>
+                )}
+              </div>
+            )}
+            {routeInfo && (
+              <div className="bg-panel/90 backdrop-blur border border-border px-3 py-1 rounded-full shadow-sm text-[11px] font-medium text-ink">
+                {routeInfo.distance && <span>{routeInfo.distance}</span>}
+                {routeInfo.distance && routeInfo.duration && <span className="mx-1 text-muted">•</span>}
+                {routeInfo.duration && <span className="text-muted">{routeInfo.duration} drive</span>}
+              </div>
+            )}
+            {isRoadTrip && combinedClustersCount > 0 && isOverview && selectedDay == null && (
+              <div className="bg-panel/90 backdrop-blur border border-border px-2.5 py-1 rounded-full shadow-sm text-[10px] font-medium text-muted flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-amber" />
+                <span>
+                  {combinedClustersCount} destination cluster{combinedClustersCount > 1 ? "s" : ""} combined ({combiningRadiusMiles.toFixed(0)}mi radius)
+                </span>
+              </div>
+            )}
+            {isFromCache && (
+              <div className="bg-panel/90 backdrop-blur border border-border px-2.5 py-1 rounded-full shadow-sm text-[10px] font-medium text-muted flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                <span>Route cached (0 API calls)</span>
+              </div>
+            )}
+          </div>
+          <div className="pointer-events-auto">
+            <LocationsPanel self={selfPosition ?? null} members={memberLocations ?? []} onFocus={focusOnPerson} />
+          </div>
         </div>
       )}
     </div>

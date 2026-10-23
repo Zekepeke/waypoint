@@ -16,10 +16,12 @@ from app.dependencies import (
 )
 from app.errors import ErrorResponse
 from app.firebase import get_db
-from app.rate_limit import limit_places_optional
+from app.rate_limit import limit_location_reads, limit_location_updates, limit_places_optional
 from app.schemas.places import TripRouteResult
 from app.schemas.trips import (
     AddTripMemberRequest,
+    LocationUpdate,
+    MemberLocation,
     NameUpdate,
     RoadTripRouteValidationRequest,
     RoadTripRouteValidationResponse,
@@ -265,5 +267,67 @@ def remove_trip_member(
 ) -> TripOut:
     """Remove a collaborator from the trip. Owners can remove anyone; members can remove themselves."""
     return trips_service.remove_trip_member(db, caller, trip_id, user_id)
+
+
+@router.put(
+    "/{trip_id}/location",
+    response_model=MemberLocation,
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        429: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+def share_location(
+    trip_id: Annotated[str, Path()],
+    payload: LocationUpdate,
+    caller: UserOut = Depends(limit_location_updates),
+    db: FirestoreClient = Depends(get_db),
+) -> MemberLocation:
+    """Share the caller's current position with the trip's members (turns sharing on). Members only."""
+    return trips_service.share_location(db, caller, trip_id, payload)
+
+
+@router.delete(
+    "/{trip_id}/location",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+def stop_sharing_location(
+    trip_id: Annotated[str, Path()],
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> Response:
+    """Stop sharing the caller's location with this trip and delete their last position. Members only."""
+    trips_service.stop_sharing_location(db, caller, trip_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
+    "/{trip_id}/locations",
+    response_model=list[MemberLocation],
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        429: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+def list_shared_locations(
+    trip_id: Annotated[str, Path()],
+    caller: UserOut = Depends(limit_location_reads),
+    db: FirestoreClient = Depends(get_db),
+) -> list[MemberLocation]:
+    """Last shared position of every member sharing their location, with when it was sent. Members only."""
+    return trips_service.list_shared_locations(db, caller, trip_id)
 
 

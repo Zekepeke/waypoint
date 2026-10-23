@@ -5,6 +5,8 @@ import EditableTripTitle from "@/components/EditableTripTitle";
 import Link from "next/link";
 import { routes } from "@/lib/routes";
 import TripDateRangePicker from "./TripDateRangePicker";
+import LocationSharingToggle from "./LocationSharingToggle";
+import type { LocationSharingStatus } from "@/lib/useLocationSharing";
 
 export interface PlanningHeaderProps {
   tripTitle?: string | null;
@@ -30,6 +32,8 @@ export interface PlanningHeaderProps {
   /** Where Regenerate goes: the trip's creation form, filled in, to change its preferences and plan it again.
    * Omitted for travelers who can't edit the trip. */
   regenerateHref?: string | null;
+  /** Live location sharing (story 38). Omitted for anyone who isn't a member of the trip. */
+  locationSharing?: { enabled: boolean; status: LocationSharingStatus; onToggle: () => void } | null;
 }
 
 export default function PlanningHeader({
@@ -50,6 +54,7 @@ export default function PlanningHeader({
   onShare,
   onSettings,
   regenerateHref,
+  locationSharing,
 }: PlanningHeaderProps) {
   const tripTypeLabel = tripType === "destination" ? "Destination Trip" : "Road Trip";
 
@@ -115,6 +120,14 @@ export default function PlanningHeader({
             </span>
           )}
         </div>
+
+        {locationSharing && (
+          <LocationSharingToggle
+            enabled={locationSharing.enabled}
+            status={locationSharing.status}
+            onToggle={locationSharing.onToggle}
+          />
+        )}
 
         {regenerateHref && (
           <Link

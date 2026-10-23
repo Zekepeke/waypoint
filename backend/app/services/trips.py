@@ -3,15 +3,18 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional
 
 from google.cloud.firestore import Client as FirestoreClient
 
 from app.errors import ProfileNotFound, RouteNotComputable, RouteNotDrivable, TripAccessDenied, TripNotFound
-from app.repositories import trips as trips_repo, users as users_repo
+from app.repositories import trip_membership as membership_repo, trips as trips_repo, users as users_repo
 from app.schemas.places import TripRouteResult, TripRouteStop
 from app.schemas.trips import (
     AddTripMemberRequest,
+    LocationUpdate,
+    MemberLocation,
     PlaceItem,
     RoadTripRouteValidationRequest,
     RoadTripRouteValidationResponse,
@@ -650,6 +653,72 @@ def remove_trip_member(
     if updated is None:
         raise TripNotFound()
     return updated
+
+
+def _raise_for_location_outcome(outcome: membership_repo.LocationOutcome) -> None:
+    if outcome == "trip_not_found":
+        raise TripNotFound()
+    if outcome == "not_a_member":
+        raise TripAccessDenied()
+
+
+def share_location(
+    db: FirestoreClient,
+    caller: UserOut,
+    trip_id: str,
+    payload: LocationUpdate,
+) -> MemberLocation:
+    """Store the caller's position for this trip's members to see, turning sharing on. Members only."""
+    now = datetime.now(timezone.utc)
+    outcome = membership_repo.set_member_location(
+        db,
+        trip_id,
+        caller.uid,
+        latitude=payload.latitude,
+        longitude=payload.longitude,
+        accuracy=payload.accuracy,
+        updated_at=now,
+    )
+    _raise_for_location_outcome(outcome)
+    return MemberLocation(
+        user_id=caller.uid,
+        latitude=payload.latitude,
+        longitude=payload.longitude,
+        accuracy=payload.accuracy,
+        updated_at=now,
+    )
+
+
+def stop_sharing_location(db: FirestoreClient, caller: UserOut, trip_id: str) -> None:
+    """Turn the caller's location sharing off for this trip and delete their last position. Members only."""
+    _raise_for_location_outcome(membership_repo.clear_member_location(db, trip_id, caller.uid))
+
+
+def list_shared_locations(db: FirestoreClient, caller: UserOut, trip_id: str) -> list[MemberLocation]:
+    """Last shared position of every member sharing their location (the caller included). Members only:
+    a public trip's visitors never see where its members are."""
+    trip = trips_repo.get_trip(db, trip_id)
+    if trip is None:
+        raise TripNotFound()
+    if caller.uid not in trip.trip_members:
+        raise TripAccessDenied()
+
+    locations: list[MemberLocation] = []
+    for doc in membership_repo.shared_locations(db, trip_id):
+        member = trip.trip_members.get(doc["userId"])
+        if member is None or doc.get("locationUpdatedAt") is None:
+            continue  # left over from someone no longer in the trip, or never sent a position
+        locations.append(
+            MemberLocation(
+                user_id=doc["userId"],
+                username=member.username or doc.get("username"),
+                latitude=doc["lastLatitude"],
+                longitude=doc["lastLongitude"],
+                accuracy=doc.get("locationAccuracy"),
+                updated_at=doc["locationUpdatedAt"],
+            )
+        )
+    return locations
 
 
 async def _value(value: TripOut) -> TripOut:
