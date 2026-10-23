@@ -726,6 +726,9 @@ export interface TripCreatePayload {
   excludedActivities?: string[];
 
   preferences?: TripPreferencesPayload;
+  imageUrl?: string | null;
+  imageCredit?: string | null;
+  imageCreditUrl?: string | null;
 }
 
 export interface TripMember {
@@ -753,6 +756,9 @@ export interface TripResponse {
   sharedUserIds?: string[];
   isSharedOnHomepage?: boolean;
   destinationSummary: string;
+  imageUrl?: string | null;
+  imageCredit?: string | null;
+  imageCreditUrl?: string | null;
   stops?: StopInput[];
   primaryDestination?: string | null;
   primaryDestinationPlaceId?: string | null;

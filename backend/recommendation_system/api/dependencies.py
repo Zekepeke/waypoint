@@ -11,7 +11,12 @@ from recommendation_system.places.photos import PlacePhotoFinder
 def get_photo_finder() -> PlacePhotoFinder:
     """Place photos over the shared connections. Tests override this with a fake."""
     settings = get_recommender_settings()
-    return PlacePhotoFinder(shared_http(), settings.wikimedia_user_agent, settings.mapillary_access_token)
+    return PlacePhotoFinder(
+        shared_http(),
+        settings.wikimedia_user_agent,
+        settings.mapillary_access_token,
+        settings.pexels_api_key,
+    )
 
 
 async def get_places_client() -> AsyncIterator[PlacesClient]:

@@ -71,8 +71,108 @@ def test_mapillary_picks_a_camera_facing_the_place():
     assert pick_mapillary([_street("door", geo.offset_km(XAMPANYET, 0, -0.005), 0)], XAMPANYET) is not None
 
 
-def _finder(handler, token: str = "") -> PlacePhotoFinder:
-    return PlacePhotoFinder(httpx.AsyncClient(transport=httpx.MockTransport(handler)), "Waypoint-tests", token or None)
+def _finder(handler, token: str = "", pexels_key: str = "") -> PlacePhotoFinder:
+    return PlacePhotoFinder(
+        httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        "Waypoint-tests",
+        token or None,
+        pexels_key or None,
+    )
+
+
+def test_pexels_is_first_source_and_cached():
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.host)
+        if request.url.host == "api.pexels.com":
+            assert request.headers["Authorization"] == "PEXELS_SECRET"
+            assert "orientation=landscape" in str(request.url)
+            return httpx.Response(200, json={
+                "photos": [{
+                    "id": 12345,
+                    "photographer": "Jane Doe",
+                    "url": "https://www.pexels.com/photo/12345",
+                    "src": {
+                        "large2x": "https://images.pexels.com/12345.jpg",
+                    }
+                }]
+            })
+        return httpx.Response(200, json={"query": {"pages": {}}})
+
+    finder = _finder(handler, token="MLY|tok", pexels_key="PEXELS_SECRET")
+    photo = asyncio.run(finder.find("Lake Como", XAMPANYET))
+    assert photo is not None
+    assert photo.source == "pexels"
+    assert photo.url == "https://images.pexels.com/12345.jpg"
+    assert photo.credit == "Photo by Jane Doe on Pexels"
+    assert calls == ["api.pexels.com"]  # asked Pexels first, did not fall through to Commons or Mapillary!
+
+    # Second call is served from cache:
+    cached_photo = asyncio.run(finder.find("Lake Como", XAMPANYET))
+    assert cached_photo == photo
+    assert len(calls) == 1
+
+
+def test_pexels_falls_through_to_commons_when_no_pexels_photo():
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.host)
+        if request.url.host == "api.pexels.com":
+            return httpx.Response(200, json={"photos": []})  # Pexels has nothing
+        if request.url.host == "commons.wikimedia.org":
+            return httpx.Response(200, json={"query": {"pages": {"1": _commons_page("File:El Xampanyet.jpg", 1)}}})
+        return httpx.Response(200, json={"data": []})
+
+    finder = _finder(handler, token="MLY|tok", pexels_key="PEXELS_SECRET")
+    photo = asyncio.run(finder.find("El Xampanyet", XAMPANYET))
+    assert photo is not None
+    assert photo.source == "wikimedia"
+    assert "api.pexels.com" in calls
+    assert "commons.wikimedia.org" in calls
+
+
+def test_find_by_query_destination():
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.host)
+        if request.url.host == "api.pexels.com":
+            return httpx.Response(200, json={
+                "photos": [{
+                    "id": 999,
+                    "photographer": "Explorer",
+                    "url": "https://www.pexels.com/photo/999",
+                    "src": {"large": "https://images.pexels.com/positano.jpg"}
+                }]
+            })
+        return httpx.Response(404)
+
+    finder = _finder(handler, pexels_key="PEXELS_SECRET")
+    photo = asyncio.run(finder.find_by_query("Positano, Italy"))
+    assert photo is not None
+    assert photo.source == "pexels"
+    assert photo.url == "https://images.pexels.com/positano.jpg"
+    assert photo.credit == "Photo by Explorer on Pexels"
+
+
+def test_destination_photo_rate_limited_defaults_to_default_photo_and_skips_other_sources():
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.host)
+        if request.url.host == "api.pexels.com":
+            return httpx.Response(429, json={"error": "Rate limit exceeded"})
+        # Should NOT be reached for trip destinations!
+        return httpx.Response(200, json={"query": {"pages": {"1": _commons_page("File:Rome.jpg", 1)}}})
+
+    finder = _finder(handler, token="MLY|tok", pexels_key="PEXELS_SECRET")
+    photo = asyncio.run(finder.find_destination_photo("Rome, Italy"))
+    assert photo is not None
+    assert photo.source == "default"
+    assert "photo-1533105079780" in photo.url  # Italy curated scenic default
+    assert calls == ["api.pexels.com"]  # strictly did not query commons or mapillary for the trip!
 
 
 def test_commons_wins_over_street_level_and_is_remembered():

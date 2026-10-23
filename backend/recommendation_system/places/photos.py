@@ -38,6 +38,7 @@ logger = logging.getLogger(__name__)
 
 COMMONS_API = "https://commons.wikimedia.org/w/api.php"
 MAPILLARY_IMAGES = "https://graph.mapillary.com/images"
+PEXELS_SEARCH_API = "https://api.pexels.com/v1/search"
 
 COMMONS_RADIUS_M = 150  # a named photo of the place is usually taken from across the street or the square
 MAPILLARY_RADIUS_M = 50  # the API's maximum
@@ -57,6 +58,8 @@ UNHELPFUL_WORDS = {"menu", "logo", "map", "plan", "receipt", "ticket", "sign", "
 # Values are 1-tuples so "looked, no photo" (None inside) is remembered too.
 _cache: TTLCache[tuple[Optional["PlacePhoto"]]] = TTLCache(6 * 3600, max_items=20_000)
 _commons_found: TTLCache["PlacePhoto"] = TTLCache(7 * 24 * 3600, max_items=20_000)
+_pexels_found: TTLCache["PlacePhoto"] = TTLCache(7 * 24 * 3600, max_items=20_000)
+_pexels_query_cache: TTLCache[tuple[Optional["PlacePhoto"]]] = TTLCache(7 * 24 * 3600, max_items=5_000)
 _commons_limit: Optional[asyncio.Semaphore] = None
 
 
@@ -70,9 +73,104 @@ def _commons_slot() -> asyncio.Semaphore:
 @dataclass(frozen=True)
 class PlacePhoto:
     url: str
-    source: str  # "wikimedia" | "mapillary"
-    credit: str  # what its CC BY-SA license requires shown with it
+    source: str  # "pexels" | "wikimedia" | "mapillary" | "default"
+    credit: str  # what its CC / Pexels license requires shown with it
     credit_url: str
+
+
+DEFAULT_TRIP_PHOTOS: list[dict[str, Any]] = [
+    {
+        "keywords": ["spain", "barcelona", "madrid", "sevilla", "valencia", "ibiza", "mallorca"],
+        "url": "https://images.unsplash.com/photo-1583422409516-2895a77efded?auto=format&fit=crop&w=1200&q=80",
+        "credit": "Unsplash",
+        "credit_url": "https://unsplash.com",
+    },
+    {
+        "keywords": ["japan", "tokyo", "kyoto", "osaka", "hokkaido"],
+        "url": "https://images.unsplash.com/photo-1493976040374-85c8e12f0c0e?auto=format&fit=crop&w=1200&q=80",
+        "credit": "Unsplash",
+        "credit_url": "https://unsplash.com",
+    },
+    {
+        "keywords": ["italy", "italia", "rome", "amalfi", "positano", "como", "venice", "florence", "milan", "tuscany"],
+        "url": "https://images.unsplash.com/photo-1533105079780-92b9be482077?auto=format&fit=crop&w=1200&q=80",
+        "credit": "Unsplash",
+        "credit_url": "https://unsplash.com",
+    },
+    {
+        "keywords": ["france", "paris", "nice", "provence", "lyon", "bordeaux"],
+        "url": "https://images.unsplash.com/photo-1502602898657-3e91760cbb34?auto=format&fit=crop&w=1200&q=80",
+        "credit": "Unsplash",
+        "credit_url": "https://unsplash.com",
+    },
+    {
+        "keywords": ["london", "uk", "england", "scotland", "edinburgh", "britain"],
+        "url": "https://images.unsplash.com/photo-1513635269975-59663e0ac1ad?auto=format&fit=crop&w=1200&q=80",
+        "credit": "Unsplash",
+        "credit_url": "https://unsplash.com",
+    },
+    {
+        "keywords": ["new york", "nyc", "california", "los angeles", "san francisco", "chicago", "miami"],
+        "url": "https://images.unsplash.com/photo-1496442226666-8d4d0e62e6e9?auto=format&fit=crop&w=1200&q=80",
+        "credit": "Unsplash",
+        "credit_url": "https://unsplash.com",
+    },
+    {
+        "keywords": ["beach", "coast", "coastal", "island", "sea", "ocean", "tropical", "caribbean", "hawaii"],
+        "url": "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1200&q=80",
+        "credit": "Unsplash",
+        "credit_url": "https://unsplash.com",
+    },
+    {
+        "keywords": ["road", "drive", "road trip", "highway", "route"],
+        "url": "https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?auto=format&fit=crop&w=1200&q=80",
+        "credit": "Unsplash",
+        "credit_url": "https://unsplash.com",
+    },
+    {
+        "keywords": ["mountain", "hike", "hiking", "outdoor", "nature", "alps", "patagonia", "national park", "adventure"],
+        "url": "https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=1200&q=80",
+        "credit": "Unsplash",
+        "credit_url": "https://unsplash.com",
+    },
+    {
+        "keywords": ["desert", "sahara", "marrakech", "morocco", "dubai", "dune"],
+        "url": "https://images.unsplash.com/photo-1509316975850-ff9c5deb0cd9?auto=format&fit=crop&w=1200&q=80",
+        "credit": "Unsplash",
+        "credit_url": "https://unsplash.com",
+    },
+    {
+        "keywords": ["culture", "cultural", "historic", "heritage", "museum", "ancient"],
+        "url": "https://images.unsplash.com/photo-1552832230-c0197dd311b5?auto=format&fit=crop&w=1200&q=80",
+        "credit": "Unsplash",
+        "credit_url": "https://unsplash.com",
+    },
+]
+
+DEFAULT_FALLBACK_PHOTO: dict[str, str] = {
+    "url": "https://images.unsplash.com/photo-1488646953014-85cb44e25828?auto=format&fit=crop&w=1200&q=80",
+    "credit": "Unsplash",
+    "credit_url": "https://unsplash.com",
+}
+
+
+def get_default_trip_photo(destination: str = "", style: Optional[str] = None) -> PlacePhoto:
+    """Default scenic destination photo when Pexels is rate-limited or unavailable."""
+    lower = f"{destination} {style or ''}".lower()
+    for entry in DEFAULT_TRIP_PHOTOS:
+        if any(kw in lower for kw in entry["keywords"]):
+            return PlacePhoto(
+                url=entry["url"],
+                source="default",
+                credit=entry["credit"],
+                credit_url=entry["credit_url"],
+            )
+    return PlacePhoto(
+        url=DEFAULT_FALLBACK_PHOTO["url"],
+        source="default",
+        credit=DEFAULT_FALLBACK_PHOTO["credit"],
+        credit_url=DEFAULT_FALLBACK_PHOTO["credit_url"],
+    )
 
 
 def _words(text: str) -> list[str]:
@@ -153,10 +251,17 @@ def pick_mapillary(images: list[dict[str, Any]], place: LatLng) -> Optional[Plac
 
 
 class PlacePhotoFinder:
-    def __init__(self, http: httpx.AsyncClient, user_agent: str, mapillary_token: Optional[str]) -> None:
+    def __init__(
+        self,
+        http: httpx.AsyncClient,
+        user_agent: str,
+        mapillary_token: Optional[str] = None,
+        pexels_key: Optional[str] = None,
+    ) -> None:
         self._http = http
         self._headers = {"User-Agent": user_agent}
         self._mapillary_token = mapillary_token
+        self._pexels_key = pexels_key
 
     async def find(self, name: str, location: LatLng) -> Optional[PlacePhoto]:
         return (await self.find_settled(name, location))[0]
@@ -165,11 +270,21 @@ class PlacePhotoFinder:
         """The photo (None: none) and whether that's settled: False when a source failed (a 429, a timeout) and
         found nothing else, so asking again later may find one."""
         key = (" ".join(_words(name)), round(location.lat, 4), round(location.lng, 4))
+        if (found := _pexels_found.get(key)) is not None:
+            return found, True
         if (found := _commons_found.get(key)) is not None:
             return found, True
         cached = _cache.get(key)
         if cached is not None:
             return cached[0], True
+
+        # First source: Pexels API for scenic visuals
+        if self._pexels_key:
+            pexels_photo = await self._pexels(name)
+            if pexels_photo:
+                _pexels_found.put(key, pexels_photo)
+                return pexels_photo, True
+
         commons, street = await asyncio.gather(self._commons(name, location), self._mapillary(location),
                                                return_exceptions=True)
         photo = next((p for p in (commons, street) if isinstance(p, PlacePhoto)), None)
@@ -183,6 +298,92 @@ class PlacePhotoFinder:
         if not failed:  # don't remember a transient failure
             _cache.put(key, (photo,))
         return photo, photo is not None or not failed
+
+    async def find_destination_photo(self, destination: str, style: Optional[str] = None) -> PlacePhoto:
+        """Find a scenic photo for a trip destination.
+
+        Tries Pexels first. If Pexels is rate-limited, unavailable, or yields no results,
+        strictly falls back to curated default scenic photos instead of street-level or
+        Commons geosearch sources.
+        """
+        cache_key = " ".join(_words(destination))
+        if cache_key:
+            cached = _pexels_query_cache.get(cache_key)
+            if cached is not None and cached[0] is not None:
+                return cached[0]
+
+        if self._pexels_key:
+            try:
+                photo = await self._pexels(destination)
+                if photo:
+                    if cache_key:
+                        _pexels_query_cache.put(cache_key, (photo,))
+                    return photo
+            except Exception as exc:
+                logger.warning("Pexels lookup failed for trip destination %r: %r", destination, exc)
+
+        default_photo = get_default_trip_photo(destination, style)
+        if cache_key:
+            _pexels_query_cache.put(cache_key, (default_photo,))
+        return default_photo
+
+    async def find_by_query(self, query: str, location: Optional[LatLng] = None) -> Optional[PlacePhoto]:
+        """Find a scenic photo for a destination or named place. Checks Pexels first, then Commons/Mapillary."""
+        cache_key = " ".join(_words(query))
+        if not cache_key:
+            return None
+        cached = _pexels_query_cache.get(cache_key)
+        if cached is not None:
+            return cached[0]
+
+        if self._pexels_key:
+            pexels_photo = await self._pexels(query)
+            if pexels_photo:
+                _pexels_query_cache.put(cache_key, (pexels_photo,))
+                return pexels_photo
+
+        if location is not None:
+            photo = await self.find(query, location)
+            if photo:
+                _pexels_query_cache.put(cache_key, (photo,))
+                return photo
+
+        _pexels_query_cache.put(cache_key, (None,))
+        return None
+
+    async def _pexels(self, query: str) -> Optional[PlacePhoto]:
+        if not self._pexels_key:
+            return None
+        clean = query.split(",")[0].strip() or query
+        if not name_words(clean):
+            return None
+        try:
+            res = await self._http.get(
+                PEXELS_SEARCH_API,
+                headers={"Authorization": self._pexels_key},
+                params={"query": clean, "per_page": 1, "orientation": "landscape"},
+                timeout=TIMEOUT_S,
+            )
+            if res.status_code in (429, 403):
+                logger.warning("Pexels API rate limited or quota exceeded (HTTP %d)", res.status_code)
+                return None
+            res.raise_for_status()
+            data = res.json()
+            photos_list = list(data.get("photos") or [])
+            if not photos_list:
+                return None
+            first = photos_list[0]
+            src = first.get("src") or {}
+            img_url = src.get("large2x") or src.get("large") or src.get("landscape") or src.get("original")
+            if not img_url:
+                return None
+            photographer = str(first.get("photographer") or "").strip()
+            credit = f"Photo by {photographer} on Pexels" if photographer else "Pexels"
+            credit_url = str(first.get("url") or first.get("photographer_url") or "https://www.pexels.com")
+            return PlacePhoto(img_url, "pexels", credit, credit_url)
+        except Exception as exc:
+            logger.warning("Pexels photo lookup failed for %r: %r", query, exc)
+            return None
 
     async def _commons(self, name: str, location: LatLng) -> Optional[PlacePhoto]:
         if not name_words(name):
@@ -217,3 +418,5 @@ class PlacePhotoFinder:
 def clear_cache() -> None:
     _cache.clear()
     _commons_found.clear()
+    _pexels_found.clear()
+    _pexels_query_cache.clear()
