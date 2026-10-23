@@ -272,30 +272,48 @@ function setLine(
   points: LatLng[] | null,
   paint: LineLayerSpecification["paint"]
 ): void {
-  const data: Feature<LineString> = {
-    type: "Feature",
-    properties: {},
-    geometry: { type: "LineString", coordinates: (points ?? []).map((p) => [p.lng, p.lat]) },
-  };
-  const source = map.getSource(id) as mapboxgl.GeoJSONSource | undefined;
-  if (source) {
-    source.setData(data);
-    if (paint) {
-      for (const key of Object.keys(paint) as (keyof LinePaint)[]) {
-        map.setPaintProperty(id, key, paint[key]);
+  try {
+    const validCoords = (points ?? [])
+      .filter((p) => p && Number.isFinite(p.lat) && Number.isFinite(p.lng))
+      .map((p) => [p.lng, p.lat]);
+
+    const data: Feature<LineString> = {
+      type: "Feature",
+      properties: {},
+      geometry: { type: "LineString", coordinates: validCoords },
+    };
+    const source = map.getSource(id) as mapboxgl.GeoJSONSource | undefined;
+    if (source) {
+      source.setData(data);
+      if (paint) {
+        for (const key of Object.keys(paint) as (keyof LinePaint)[]) {
+          try {
+            map.setPaintProperty(id, key, paint[key]);
+          } catch {
+            // Ignore property update failure during style transitions
+          }
+        }
       }
+      return;
     }
-    return;
+    if (!map.isStyleLoaded()) {
+      map.once("styledata", () => {
+        setLine(map, id, points, paint);
+      });
+      return;
+    }
+    map.addSource(id, { type: "geojson", data });
+    map.addLayer({
+      id,
+      type: "line",
+      source: id,
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint,
+      ...(ROUTE_SLOT ? { slot: ROUTE_SLOT } : {}),
+    });
+  } catch (err) {
+    console.warn(`Mapbox: Failed to update line layer '${id}':`, err);
   }
-  map.addSource(id, { type: "geojson", data });
-  map.addLayer({
-    id,
-    type: "line",
-    source: id,
-    layout: { "line-cap": "round", "line-join": "round" },
-    paint,
-    ...(ROUTE_SLOT ? { slot: ROUTE_SLOT } : {}),
-  });
 }
 
 const ROUTE_PAINT_SOLID: LineLayerSpecification["paint"] = {
@@ -623,8 +641,10 @@ export default function TripMap({
     map.addControl(new mapboxgl.ScaleControl({ unit: "imperial" }), "bottom-right");
     mapRef.current = map;
 
+    let initialStyleLoaded = false;
     map.on("load", () => {
       if (!isMounted) return;
+      initialStyleLoaded = true;
       setMapInstance(map);
       setLoading(false);
     });
@@ -644,9 +664,26 @@ export default function TripMap({
       }
     });
     map.on("error", (event) => {
-      // Tile hiccups are logged by Mapbox and recovered from; only a style that never loads is fatal.
-      if (!isMounted || map.isStyleLoaded()) return;
-      setError(event.error?.message || "Failed to load the map style.");
+      // Once the map has successfully mounted and loaded its initial style, any subsequent
+      // tile hiccups (failed tile decode, 404 tile, image decode error, sprite load)
+      // are non-fatal warnings that Mapbox recovers from internally.
+      if (!isMounted || initialStyleLoaded) {
+        console.warn("Mapbox non-fatal background event:", event.error?.message || event);
+        return;
+      }
+
+      const msg = event.error?.message || "";
+      // Asset/tile decode errors during initialization should also not crash the map
+      if (
+        msg.toLowerCase().includes("image could not be decoded") ||
+        msg.toLowerCase().includes("tile") ||
+        msg.toLowerCase().includes("sprite")
+      ) {
+        console.warn("Mapbox non-fatal asset decode issue:", msg);
+        return;
+      }
+
+      setError(msg || "Failed to load the map style.");
       setLoading(false);
     });
 
@@ -914,36 +951,8 @@ export default function TripMap({
           item.coords !== null
       );
 
-    // If destination trip or fewer than 2 stops, remove polylines and skip driving route
-    if (tripType === "destination" || validStops.length < 2) {
-      if (map.getSource("route")) setLine(map, "route", null, ROUTE_PAINT_SOLID);
-      if (map.getSource("route-day")) setLine(map, "route-day", null, ROUTE_PAINT_DAY_HIGHLIGHT);
-      currentRoutePointsRef.current = null;
-      currentDayRoutePointsRef.current = null;
-      queueMicrotask(() => {
-        setIsFromCache(false);
-        setRouteInfo(null);
-      });
-      return;
-    }
-
     const isDayFiltered = selectedDay != null;
-    const fullCacheKey = generateRouteCacheKey(locations);
     let isCancelled = false;
-
-    // Determine stops belonging to the selected day (pairing a single-stop day with its adjacent stop so its leg is shown)
-    const rawDayStops = isDayFiltered
-      ? validStops.filter((s) => (s.loc.dayNumber ?? 1) === selectedDay)
-      : [];
-    let dayRouteStops = rawDayStops;
-    if (isDayFiltered && rawDayStops.length === 1 && validStops.length >= 2) {
-      const idx = validStops.findIndex((s) => s.loc.id === rawDayStops[0].loc.id);
-      if (idx > 0) {
-        dayRouteStops = [validStops[idx - 1], rawDayStops[0]];
-      } else if (idx === 0 && validStops.length > 1) {
-        dayRouteStops = [rawDayStops[0], validStops[1]];
-      }
-    }
 
     // Helper: Render full route line (amber when viewing all days, grayed-out when viewing a specific day)
     const renderFullPolyline = (points: LatLng[], isDirectFallback = false) => {
@@ -964,7 +973,7 @@ export default function TripMap({
       }
     };
 
-    // Helper: Render the highlighted route for the selected day on top of the grayed-out full route
+    // Helper: Render the highlighted route for the selected day
     const renderDayPolyline = (points: LatLng[], isDirectFallback = false) => {
       currentDayRoutePointsRef.current = points;
       setLine(
@@ -975,6 +984,129 @@ export default function TripMap({
       );
       fitMapToRouteAndPins({ extraRoutePoints: points, onlyIfUntouched: true, animate: true });
     };
+
+    // Case 1: Destination Trips
+    // Paths only show up when a user presses on a specific day; no routes shown when viewing all days.
+    if (tripType === "destination") {
+      if (map.getSource("route")) setLine(map, "route", null, ROUTE_PAINT_SOLID);
+      currentRoutePointsRef.current = null;
+
+      if (!isDayFiltered) {
+        if (map.getSource("route-day")) setLine(map, "route-day", null, ROUTE_PAINT_DAY_HIGHLIGHT);
+        currentDayRoutePointsRef.current = null;
+        queueMicrotask(() => {
+          setIsFromCache(false);
+          setRouteInfo(null);
+        });
+        return;
+      }
+
+      // Filter activities/stops belonging to the selected day
+      const dayRouteStops = validStops.filter((s) => (s.loc.dayNumber ?? 1) === selectedDay);
+
+      if (dayRouteStops.length < 2) {
+        if (map.getSource("route-day")) setLine(map, "route-day", null, ROUTE_PAINT_DAY_HIGHLIGHT);
+        currentDayRoutePointsRef.current = null;
+        queueMicrotask(() => {
+          setIsFromCache(false);
+          setRouteInfo(null);
+        });
+        return;
+      }
+
+      // Check cache for this day's activity route
+      const dayCacheKey = `destination-day-${selectedDay}::${generateRouteCacheKey(dayRouteStops.map((s) => s.loc))}`;
+      const cachedDayRoute = getCachedRoute(dayCacheKey);
+      if (cachedDayRoute && cachedDayRoute.points.length > 0) {
+        renderDayPolyline(cachedDayRoute.points, false);
+        queueMicrotask(() => {
+          setIsFromCache(true);
+          setRouteInfo({
+            distance: cachedDayRoute.totalDistance,
+            duration: cachedDayRoute.totalDuration,
+          });
+        });
+        return () => {
+          isCancelled = true;
+        };
+      }
+
+      // Deduplicate consecutive identical coordinates to keep routing requests clean
+      const rawCoords = dayRouteStops.map((s) => ({ latitude: s.coords.lat, longitude: s.coords.lng }));
+      const distinctCoords = rawCoords.filter((c, idx, arr) => {
+        if (idx === 0) return true;
+        const prev = arr[idx - 1];
+        return Math.abs(c.latitude - prev.latitude) > 0.00001 || Math.abs(c.longitude - prev.longitude) > 0.00001;
+      });
+
+      if (distinctCoords.length < 2) {
+        renderDayPolyline(dayRouteStops.map((s) => s.coords), true);
+        queueMicrotask(() => {
+          setIsFromCache(false);
+          setRouteInfo(null);
+        });
+        return;
+      }
+
+      queueMicrotask(() => setIsFromCache(false));
+      computeDrivingRoute(distinctCoords)
+        .then((dayData) => {
+          if (isCancelled) return;
+          if (dayData && dayData.points && dayData.points.length > 0) {
+            setCachedRouteData(dayCacheKey, {
+              points: dayData.points,
+              overviewPolyline: dayData.overviewPolyline,
+              totalDistance: dayData.distanceText,
+              totalDuration: dayData.durationText,
+            });
+            renderDayPolyline(dayData.points, false);
+            setRouteInfo({
+              distance: dayData.distanceText,
+              duration: dayData.durationText,
+            });
+          } else {
+            // Direct straight fallback connecting stops if backend returned no points (dotted line)
+            renderDayPolyline(dayRouteStops.map((s) => s.coords), true);
+          }
+        })
+        .catch(() => {
+          if (isCancelled) return;
+          renderDayPolyline(dayRouteStops.map((s) => s.coords), true);
+        });
+
+      return () => {
+        isCancelled = true;
+      };
+    }
+
+    // Case 2: Road Trips (requires at least 2 stops for the corridor route)
+    if (validStops.length < 2) {
+      if (map.getSource("route")) setLine(map, "route", null, ROUTE_PAINT_SOLID);
+      if (map.getSource("route-day")) setLine(map, "route-day", null, ROUTE_PAINT_DAY_HIGHLIGHT);
+      currentRoutePointsRef.current = null;
+      currentDayRoutePointsRef.current = null;
+      queueMicrotask(() => {
+        setIsFromCache(false);
+        setRouteInfo(null);
+      });
+      return;
+    }
+
+    const fullCacheKey = generateRouteCacheKey(locations);
+
+    // Determine stops belonging to the selected day (pairing a single-stop day with its adjacent stop so its leg is shown)
+    const rawDayStops = isDayFiltered
+      ? validStops.filter((s) => (s.loc.dayNumber ?? 1) === selectedDay)
+      : [];
+    let dayRouteStops = rawDayStops;
+    if (isDayFiltered && rawDayStops.length === 1 && validStops.length >= 2) {
+      const idx = validStops.findIndex((s) => s.loc.id === rawDayStops[0].loc.id);
+      if (idx > 0) {
+        dayRouteStops = [validStops[idx - 1], rawDayStops[0]];
+      } else if (idx === 0 && validStops.length > 1) {
+        dayRouteStops = [rawDayStops[0], validStops[1]];
+      }
+    }
 
     // 1. Resolve & draw the full trip route first (so other days are always visible in gray when a day is selected)
     const applyDayHighlight = (fullPoints: LatLng[]) => {
@@ -1279,7 +1411,16 @@ export default function TripMap({
               />
             </svg>
             <div className="min-w-0 flex-1">
-              <p className="font-semibold text-sm">Map unavailable</p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-semibold text-sm">Map unavailable</p>
+                <button
+                  type="button"
+                  onClick={() => setError(null)}
+                  className="px-2 py-0.5 rounded bg-red-200/60 dark:bg-red-800 text-red-900 dark:text-red-100 hover:bg-red-300 transition-colors font-medium text-[11px]"
+                >
+                  Dismiss
+                </button>
+              </div>
               <p className="mt-1 leading-relaxed">{error}</p>
               <div className="mt-3 space-y-1">
                 {locations.map((loc, idx) => {

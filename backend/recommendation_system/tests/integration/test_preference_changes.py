@@ -242,3 +242,10 @@ def test_trip_creation_keeps_the_forms_other_answers():
     shown = TripPreferencesOut.model_validate(stored)
     assert (shown.activities, shown.activity_requests, shown.accommodation_requests, shown.daily_driving_distance) == (
         ["Hiking"], "Sunrise hike", "Quiet room", 300)
+
+
+def test_suggest_hotels_and_suggest_transport_can_be_toggled(api):
+    res = api.put("/trips/trip-1/preferences", json={"suggestHotels": False, "suggestTransport": False})
+    assert res.status_code == 200, res.text
+    assert api.saved == {"suggestHotels": False, "suggestTransport": False}
+

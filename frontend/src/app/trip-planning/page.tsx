@@ -16,6 +16,7 @@ import {
   updateTripDates,
   updateTripName,
   updateTripMustVisit,
+  updateTripExcludedLocations,
   type MustVisitPlace,
   type MustVisitTripContext,
   type BudgetSummary,
@@ -65,6 +66,7 @@ import {
 import InsertStopPicker from "@/components/itinerary/InsertStopPicker";
 import TimeRangeEditor from "@/components/itinerary/TimeRangeEditor";
 import { MustVisitPicker } from "@/components/MustVisitPicker";
+import { LocationMultiPicker, type VerifiedPlace } from "@/components/LocationPicker";
 import { useAuth } from "@/context/AuthContext";
 import { routes } from "@/lib/routes";
 import { DayWeatherTile, ActivityWeatherTile } from "@/components/WeatherTile";
@@ -201,6 +203,7 @@ function TripPlanningContent({
   const router = useRouter();
   const searchParams = useSearchParams();
   const tripId = searchParams.get("id");
+  const { firebaseUser, profile } = useAuth();
 
   // Temperature unit preference (Fahrenheit / Celsius)
   const [internalTempUnit, setInternalTempUnit] = useState<"F" | "C">(() => {
@@ -209,9 +212,15 @@ function TripPlanningContent({
       const saved = localStorage.getItem("waypoint_temp_unit");
       if (saved === "C" || saved === "F") return saved;
     }
-    return "F";
+    return profile?.preferences?.temperatureUnit ?? "F";
   });
   const activeTempUnit = incomingTempUnit ?? internalTempUnit;
+
+  useEffect(() => {
+    if (!incomingTempUnit && profile?.preferences?.temperatureUnit) {
+      setInternalTempUnit(profile.preferences.temperatureUnit);
+    }
+  }, [incomingTempUnit, profile?.preferences?.temperatureUnit]);
 
   const handleTempUnitChange = (unit: "F" | "C") => {
     setInternalTempUnit(unit);
@@ -399,6 +408,12 @@ function TripPlanningContent({
           primaryDestination?: string;
           preferredAirline?: string;
           dailyDrivingDistance?: string | number;
+          excludedLocations?: VerifiedPlace[];
+          excludedStyles?: string[];
+          suggestHotels?: boolean;
+          suggestTransport?: boolean;
+          pacing?: string;
+          styles?: string[];
           createdAt?: string;
         }
         const found = stored.find(
@@ -420,8 +435,14 @@ function TripPlanningContent({
             startingCity: found.startingCity,
             primaryDestination: found.primaryDestination,
             preferences: {
-              preferredAirline: found.preferredAirline,
+              preferredAirline: found.preferredAirline ?? profile?.preferences?.preferredAirline,
               dailyDrivingDistance: found.dailyDrivingDistance != null ? Number(found.dailyDrivingDistance) : undefined,
+              excludedLocations: found.excludedLocations ?? profile?.preferences?.excludedLocations,
+              excludedStyles: found.excludedStyles ?? profile?.preferences?.excludedStyles,
+              suggestHotels: found.suggestHotels ?? profile?.preferences?.suggestHotels,
+              suggestTransport: found.suggestTransport ?? profile?.preferences?.suggestTransport,
+              pacing: (found.pacing as any) ?? profile?.preferences?.pacing,
+              styles: found.styles ?? profile?.preferences?.styles,
             },
             tripMembers: {},
             createdAt: found.createdAt || new Date().toISOString(),
@@ -441,13 +462,38 @@ function TripPlanningContent({
   const activeError = error || pageError;
 
   // Must-visit places (story 19): editable by the trip's owner and editors, replanned on every change.
-  const { firebaseUser } = useAuth();
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [isMustVisitOpen, setIsMustVisitOpen] = useState(false);
   // A search handed over from the suggestions panel when it had no match (story 15).
   const [mustVisitQuery, setMustVisitQuery] = useState<string | null>(null);
   const [mustVisitSaving, setMustVisitSaving] = useState(false);
   const [mustVisitError, setMustVisitError] = useState<string | null>(null);
+
+  // Excluded locations (places/cities to not suggest)
+  const [isExcludedOpen, setIsExcludedOpen] = useState(false);
+  const [excludedSaving, setExcludedSaving] = useState(false);
+  const [excludedError, setExcludedError] = useState<string | null>(null);
+  const [excludedLocations, setExcludedLocations] = useState<VerifiedPlace[]>(() => {
+    const trip = initialCachedWorkspace?.trip;
+    const tripExcluded = (trip?.preferences?.excludedLocations ?? trip?.excludedLocations ?? []) as VerifiedPlace[];
+    if (tripExcluded.length > 0) return tripExcluded;
+    return (profile?.preferences?.excludedLocations ?? []) as VerifiedPlace[];
+  });
+
+  useEffect(() => {
+    if (loadedTrip?.preferences?.excludedLocations && loadedTrip.preferences.excludedLocations.length > 0) {
+      setExcludedLocations(
+        loadedTrip.preferences.excludedLocations as VerifiedPlace[]
+      );
+    } else if (loadedTrip?.excludedLocations && loadedTrip.excludedLocations.length > 0) {
+      setExcludedLocations(
+        loadedTrip.excludedLocations as VerifiedPlace[]
+      );
+    } else if (profile?.preferences?.excludedLocations && profile.preferences.excludedLocations.length > 0) {
+      setExcludedLocations((prev) => (prev.length === 0 ? ((profile?.preferences?.excludedLocations ?? []) as VerifiedPlace[]) : prev));
+    }
+  }, [loadedTrip, profile]);
+
   const savedMustVisit = loadedTrip?.mustVisit ?? [];
   const myRole = firebaseUser ? loadedTrip?.tripMembers?.[firebaseUser.uid]?.role : undefined;
   const canEditMustVisit = Boolean(tripId && (myRole === "owner" || myRole === "editor"));
@@ -493,6 +539,75 @@ function TripPlanningContent({
     } finally {
       setMustVisitSaving(false);
     }
+  }
+
+  async function handleAddExcludedLocation(place: VerifiedPlace) {
+    if (excludedLocations.some((p) => p.placeId === place.placeId)) return;
+    const next = [...excludedLocations, place];
+    await handleExcludedLocationsChange(next);
+  }
+
+  async function handleRemoveExcludedLocation(placeId: string) {
+    const next = excludedLocations.filter((p) => p.placeId !== placeId);
+    await handleExcludedLocationsChange(next);
+  }
+
+  async function handleExcludedLocationsChange(next: VerifiedPlace[]) {
+    setExcludedLocations(next);
+    const excludedIds = new Set(next.map((p) => p.placeId));
+    const excludedNames = new Set(next.map((p) => p.name.trim().toLowerCase()));
+    setAdditionalStops((prev) =>
+      prev.filter(
+        (s) =>
+          !excludedIds.has(s.id) &&
+          !excludedIds.has(s.placeId ?? "") &&
+          !excludedNames.has(s.name.trim().toLowerCase())
+      )
+    );
+
+    if (!tripId) return;
+    setExcludedSaving(true);
+    setExcludedError(null);
+    setCurrentSaveStatus("Replanning…");
+    try {
+      const token = (await firebaseUser?.getIdToken()) ?? undefined;
+      const updated = await updateTripExcludedLocations(tripId, next, token);
+      setLoadedTrip(updated);
+      const { plan } = await generateAndGetPlan(tripId, token);
+      const adapted = adaptPlanToTripLocations(plan, updated);
+      setPlanBudget(plan.budget ?? null);
+      setRawPlanDays(plan.days ?? []);
+      setLocations(adapted.locations);
+      onLocationsChange?.(adapted.locations);
+      setAdditionalStops(adapted.additionalStops);
+      setPlanDays(adapted.days);
+      followUpWhileEnriching(plan, { days: adapted.days, locations: adapted.locations });
+      setEditedByHand(false);
+      setSelectedId(null);
+      setShowDetails(false);
+      flash("Itinerary and suggestions updated to exclude those locations.", 4000);
+      setCurrentSaveStatus("Saved to cloud");
+    } catch (err) {
+      setExcludedError(
+        err instanceof ApiError ? err.message : "Couldn't update excluded locations. Please try again."
+      );
+      setCurrentSaveStatus("Not saved");
+    } finally {
+      setExcludedSaving(false);
+    }
+  }
+
+  async function excludeFromTrip(target: TripLocation | SwapSuggestion) {
+    const targetId = target.placeId || target.id;
+    const place: VerifiedPlace = {
+      placeId: targetId,
+      name: target.name,
+      description: target.formattedAddress || target.address || target.name,
+    };
+    if (isPlanned(locations, target)) {
+      removeFromPlan(target as TripLocation);
+    }
+    await handleAddExcludedLocation(place);
   }
 
   const [isUpdatingDates, setIsUpdatingDates] = useState(false);
@@ -640,6 +755,17 @@ function TripPlanningContent({
       setLoadedTrip(trip);
       if (trip.name) setCurrentTripTitle(trip.name);
       if (trip.tripType) setTripType(trip.tripType);
+      if (trip.preferences?.excludedLocations && trip.preferences.excludedLocations.length > 0) {
+        setExcludedLocations(
+          trip.preferences.excludedLocations as VerifiedPlace[]
+        );
+      } else if (trip.excludedLocations && trip.excludedLocations.length > 0) {
+        setExcludedLocations(
+          trip.excludedLocations as VerifiedPlace[]
+        );
+      } else if (profile?.preferences?.excludedLocations && profile.preferences.excludedLocations.length > 0) {
+        setExcludedLocations(profile.preferences.excludedLocations as VerifiedPlace[]);
+      }
     } else if (workspace.tripTitle) {
       setCurrentTripTitle(workspace.tripTitle);
     }
@@ -1923,6 +2049,54 @@ function TripPlanningContent({
                   </section>
                 )}
 
+                <section className="rounded-xl border border-border bg-surface/40 p-3">
+                  <button
+                    type="button"
+                    onClick={() => setIsExcludedOpen((open) => !open)}
+                    className="w-full flex items-center justify-between gap-2 bg-transparent border-0 p-0 cursor-pointer text-left"
+                    aria-expanded={isExcludedOpen}
+                  >
+                    <span>
+                      <span className="block font-display text-sm font-bold text-ink flex items-center gap-1.5">
+                        <span>🚫</span> Locations to Not Suggest
+                      </span>
+                      <span className="block text-[11px] text-muted mt-0.5">
+                        {excludedLocations.length > 0
+                          ? `${excludedLocations.length} location${excludedLocations.length === 1 ? "" : "s"} excluded from suggestions`
+                          : "Places or cities to avoid suggesting on this trip"}
+                      </span>
+                      {(!loadedTrip?.preferences?.excludedLocations || loadedTrip.preferences.excludedLocations.length === 0) &&
+                        profile?.preferences?.excludedLocations &&
+                        profile.preferences.excludedLocations.length > 0 &&
+                        excludedLocations.length > 0 && (
+                          <span className="block text-[10px] text-[#8a5b12] font-medium mt-1">
+                            ✨ Auto-filled from your profile preferences
+                          </span>
+                      )}
+                    </span>
+                    <span className="text-xs font-semibold text-amber">{isExcludedOpen ? "Hide" : "Edit"}</span>
+                  </button>
+                  {isExcludedOpen && (
+                    <div className="mt-3">
+                      <LocationMultiPicker
+                        label="Add location to not suggest"
+                        placeholder="Search places or cities to avoid..."
+                        places={excludedLocations}
+                        onAddPlace={handleAddExcludedLocation}
+                        onRemovePlace={handleRemoveExcludedLocation}
+                        disabled={!canEditMustVisit || excludedSaving}
+                      />
+                      {excludedSaving && (
+                        <p className="text-[11px] text-muted mt-2">Saving and updating suggestions…</p>
+                      )}
+                      {!canEditMustVisit && (
+                        <p className="text-[11px] text-muted mt-2">Only the trip&apos;s owner and editors can change these.</p>
+                      )}
+                      {excludedError && <p className="text-xs text-red-600 mt-2">{excludedError}</p>}
+                    </div>
+                  )}
+                </section>
+
                 {planBudget && (
                   <BudgetTracker
                     summary={planBudget}
@@ -2155,6 +2329,15 @@ function TripPlanningContent({
                                             <path d="M4 4l8 8M12 4l-8 8" />
                                           </svg>
                                         </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => void excludeFromTrip(location)}
+                                          className="text-muted hover:text-rose-600 bg-transparent border-0 p-1 cursor-pointer rounded hover:bg-surface transition-colors"
+                                          aria-label={`Exclude ${location.name} from suggestions`}
+                                          title="Exclude from trip and avoid suggesting again"
+                                        >
+                                          <span className="text-[12px] leading-none">🚫</span>
+                                        </button>
                                       </div>
                                     )}
                                   </div>
@@ -2378,24 +2561,41 @@ function TripPlanningContent({
                         )}
                       </div>
 
-                      <button
-                        onClick={() => handleEditLocation(selectedLocation)}
-                        hidden={!canEditPlan}
-                        className="text-muted hover:text-ink bg-transparent border-0 p-0 cursor-pointer shrink-0"
-                        aria-label={`Change the date or time of ${selectedLocation.name}`}
-                        title="Change the date or time"
-                      >
-                        <svg
-                          width="15"
-                          height="15"
-                          viewBox="0 0 20 20"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="1.5"
+                      <div className="flex items-center gap-2 shrink-0">
+                        {canEditPlan && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void excludeFromTrip(selectedLocation);
+                              setSelectedId(null);
+                              setShowDetails(false);
+                            }}
+                            className="text-xs text-rose-600 hover:text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg px-2.5 py-1 font-medium transition-colors cursor-pointer flex items-center gap-1"
+                            title="Exclude from trip and avoid suggesting again"
+                          >
+                            <span>🚫</span>
+                            <span>Exclude</span>
+                          </button>
+                        )}
+                        <button
+                          onClick={() => handleEditLocation(selectedLocation)}
+                          hidden={!canEditPlan}
+                          className="text-muted hover:text-ink bg-transparent border-0 p-0 cursor-pointer shrink-0"
+                          aria-label={`Change the date or time of ${selectedLocation.name}`}
+                          title="Change the date or time"
                         >
-                          <path d="m13.5 3.5 3 3L7 16H4v-3L13.5 3.5Z" />
-                        </svg>
-                      </button>
+                          <svg
+                            width="15"
+                            height="15"
+                            viewBox="0 0 20 20"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.5"
+                          >
+                            <path d="m13.5 3.5 3 3L7 16H4v-3L13.5 3.5Z" />
+                          </svg>
+                        </button>
+                      </div>
                     </div>
 
                     {(selectedLocation.nights != null ||
@@ -2678,23 +2878,33 @@ function TripPlanningContent({
                         </div>
 
                         {canEditPlan && (
-                          <div className="flex items-center gap-1.5 mt-2" role="group" aria-label={`Add ${suggestion.name} as well`}>
-                            <span className="text-[11px] text-muted">Keep this stop and add it</span>
+                          <div className="flex items-center justify-between gap-1.5 mt-2" role="group" aria-label={`Add ${suggestion.name} as well`}>
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[11px] text-muted">Keep this stop and add it</span>
+                              <button
+                                type="button"
+                                disabled={swappingId != null}
+                                onClick={() => addBesideSelected(suggestion, "before")}
+                                className="rounded-md border border-border bg-transparent px-2 py-0.5 text-[11px] font-semibold text-ink cursor-pointer hover:border-amber hover:text-amber transition-colors disabled:opacity-50"
+                              >
+                                Before
+                              </button>
+                              <button
+                                type="button"
+                                disabled={swappingId != null}
+                                onClick={() => addBesideSelected(suggestion, "after")}
+                                className="rounded-md border border-border bg-transparent px-2 py-0.5 text-[11px] font-semibold text-ink cursor-pointer hover:border-amber hover:text-amber transition-colors disabled:opacity-50"
+                              >
+                                After
+                              </button>
+                            </div>
                             <button
                               type="button"
-                              disabled={swappingId != null}
-                              onClick={() => addBesideSelected(suggestion, "before")}
-                              className="rounded-md border border-border bg-transparent px-2 py-0.5 text-[11px] font-semibold text-ink cursor-pointer hover:border-amber hover:text-amber transition-colors disabled:opacity-50"
+                              onClick={() => void excludeFromTrip(suggestion)}
+                              className="text-[11px] text-muted hover:text-rose-600 bg-transparent border-0 px-1 py-0.5 cursor-pointer rounded hover:bg-surface transition-colors"
+                              title="Exclude from trip and avoid suggesting again"
                             >
-                              Before
-                            </button>
-                            <button
-                              type="button"
-                              disabled={swappingId != null}
-                              onClick={() => addBesideSelected(suggestion, "after")}
-                              className="rounded-md border border-border bg-transparent px-2 py-0.5 text-[11px] font-semibold text-ink cursor-pointer hover:border-amber hover:text-amber transition-colors disabled:opacity-50"
-                            >
-                              After
+                              🚫 Exclude
                             </button>
                           </div>
                         )}
@@ -2743,7 +2953,7 @@ function TripPlanningContent({
           tripType={loadedTrip?.tripType ?? tripType}
           startCityName={loadedTrip?.startingCity}
           destinationCityName={loadedTrip?.primaryDestination}
-          preferredAirline={loadedTrip?.preferences?.preferredAirline}
+          preferredAirline={loadedTrip?.preferences?.preferredAirline ?? profile?.preferences?.preferredAirline}
           isLoading={activeLoading}
           renderMap={renderMap}
         >
@@ -2836,6 +3046,19 @@ function TripPlanningContent({
                         </div>
                         <div className="flex items-center gap-2 flex-wrap">
                           {renderStopAddButton(viewingStop, true)}
+                          {canEditPlan && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void excludeFromTrip(viewingStop);
+                                setViewingStopId(null);
+                              }}
+                              className="rounded-lg px-3 py-2 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition-colors cursor-pointer"
+                              title="Exclude this location/activity from suggestions"
+                            >
+                              🚫 Exclude from trip
+                            </button>
+                          )}
                           {canEditPlan && !isPlanned(locations, viewingStop) && (
                             <span className="text-[11px] text-muted">or drag its card into your itinerary</span>
                           )}
@@ -2973,7 +3196,23 @@ function TripPlanningContent({
                                       {suggestion.name}
                                     </h4>
 
-                                    {renderStopAddButton(suggestion)}
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      {renderStopAddButton(suggestion)}
+                                      {canEditPlan && (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            void excludeFromTrip(suggestion);
+                                          }}
+                                          className="text-muted hover:text-rose-600 bg-transparent border-0 p-0.5 cursor-pointer rounded hover:bg-surface transition-colors"
+                                          title="Exclude from trip and avoid suggesting again"
+                                          aria-label={`Exclude ${suggestion.name}`}
+                                        >
+                                          <span className="text-[11px] leading-none">🚫</span>
+                                        </button>
+                                      )}
+                                    </div>
                                   </div>
 
                                   <div className="flex items-center gap-1.5 mt-0.5 text-[10px] overflow-hidden whitespace-nowrap">

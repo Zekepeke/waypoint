@@ -19,15 +19,21 @@ class PlanContext:
     max_drive_hours: float
     stop_frequency: str = "some"  # road trips: how often to stop on driving days
     used_meals: set[str] = field(default_factory=set)  # restaurants already on the plan
+    food_excluded: bool = False
+    food_preferred: bool = False
 
     @classmethod
     def for_request(cls, request: GenerateRequest, config: RecommenderConfig) -> "PlanContext":
         prefs = request.preferences
+        excluded_styles = set(request.excluded_styles) | set(prefs.excluded_styles)
+        preferred_styles = set(prefs.styles) if prefs.styles else set()
         return cls(
             config=config,
             activities_per_day=config.pace[prefs.pace].activities_per_day,
             max_drive_hours=prefs.max_drive_hours_per_day or config.road_trip.max_drive_hours_per_day,
             stop_frequency=prefs.stop_frequency,
+            food_excluded="food" in excluded_styles,
+            food_preferred="food" in preferred_styles,
         )
 
     @property

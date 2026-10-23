@@ -19,6 +19,11 @@ export interface UserPreferences {
   preferredAirline?: string | null;
   accommodations?: string[];
   temperatureUnit?: "F" | "C";
+  excludedLocations?: LocationOptionItem[];
+  suggestHotels?: boolean;
+  suggestTransport?: boolean;
+  excludedStyles?: string[];
+  excludedActivities?: string[];
 }
 
 /** The app profile from the class diagram. Separate from the Firebase Auth user. */
@@ -207,6 +212,9 @@ export interface TripPreferencesPayload {
   roundTrip?: boolean;
   isRoundTrip?: boolean;
   routeStyle?: "fastest" | "scenic";
+  excludedLocations?: LocationOptionItem[];
+  excludedStyles?: string[];
+  excludedActivities?: string[];
 }
 
 export interface LocationOptionItem {
@@ -603,6 +611,19 @@ export function updateTripMustVisit(
   );
 }
 
+/** Replace a saved trip's excluded locations (places to not suggest). Regenerate afterwards. */
+export function updateTripExcludedLocations(
+  tripId: string,
+  excludedLocations: LocationOptionItem[],
+  token?: string,
+): Promise<TripResponse> {
+  return request<TripResponse>(
+    `/trips/${encodeURIComponent(tripId)}/excluded-locations`,
+    { method: "PUT", body: JSON.stringify({ excludedLocations }) },
+    token,
+  );
+}
+
 /** Change a saved trip's budget (one traveler, USD). Owners and editors only. Regenerate afterwards. */
 /** Rename a saved trip (1-100 characters). Owners and editors only. */
 export function updateTripName(tripId: string, name: string, token?: string): Promise<TripResponse> {
@@ -635,6 +656,11 @@ export interface TripPreferencesUpdate {
   accommodationRequests?: string | null;
   /** Miles a day, road trips. */
   dailyDrivingDistance?: number | null;
+  excludedLocations?: LocationOptionItem[];
+  excludedStyles?: string[];
+  excludedActivities?: string[];
+  suggestHotels?: boolean;
+  suggestTransport?: boolean;
 }
 
 /**
@@ -695,6 +721,9 @@ export interface TripCreatePayload {
   stopsAlongWayPlaceIds?: string[];
 
   mustVisit?: MustVisitPlace[];
+  excludedLocations?: LocationOptionItem[];
+  excludedStyles?: string[];
+  excludedActivities?: string[];
 
   preferences?: TripPreferencesPayload;
 }
@@ -736,6 +765,9 @@ export interface TripResponse {
   stopsAlongWay: string[];
   stopsAlongWayPlaceIds?: string[];
   mustVisit?: MustVisitPlace[];
+  excludedLocations?: LocationOptionItem[];
+  excludedStyles?: string[];
+  excludedActivities?: string[];
   preferences: TripPreferencesPayload;
   tripMembers: Record<string, TripMember>;
   createdAt: string;

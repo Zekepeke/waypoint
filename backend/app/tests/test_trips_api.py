@@ -1399,3 +1399,42 @@ def test_only_owners_and_editors_rename_and_names_cant_be_blank(monkeypatch):
         assert client.put("/trips/trip-ws-1/name", json={"name": "   "}).status_code == 422
     finally:
         app.dependency_overrides.clear()
+
+
+def test_set_excluded_locations_endpoint(monkeypatch):
+    owner = make_profile(uid="ws-owner")
+    app.dependency_overrides[dependencies.require_profile] = lambda: owner
+    app.dependency_overrides[get_db] = lambda: MagicMock()
+    saved: list = []
+
+    def fake_get_trip(db, tid):
+        return _workspace_trip("destination", owner.uid).model_copy(
+            update={"excluded_locations": saved}
+        )
+
+    def fake_set_excluded(db, trip_id, places):
+        nonlocal saved
+        saved = places
+        return _workspace_trip("destination", owner.uid).model_copy(
+            update={"excluded_locations": places}
+        )
+
+    monkeypatch.setattr("app.repositories.trips.get_trip", fake_get_trip)
+    monkeypatch.setattr("app.repositories.trips.set_excluded_locations", fake_set_excluded)
+
+    try:
+        client = TestClient(app)
+        payload = {
+            "excludedLocations": [
+                {"placeId": "osm_R12345", "name": "Versailles", "description": "Versailles, France"}
+            ]
+        }
+        res = client.put("/trips/trip-ws-1/excluded-locations", json=payload)
+        assert res.status_code == 200, res.text
+        data = res.json()
+        assert len(data["excludedLocations"]) == 1
+        assert data["excludedLocations"][0]["placeId"] == "osm_R12345"
+        assert data["excludedLocations"][0]["name"] == "Versailles"
+    finally:
+        app.dependency_overrides.clear()
+
