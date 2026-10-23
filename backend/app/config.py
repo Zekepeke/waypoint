@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     # Place photos for plan cards (free sources, but a plan shows dozens of cards at once).
     photo_requests_per_minute: int = 300
     generations_per_hour: int = 30
+    # Live location updates from a member sharing their position (the browser sends one every ~15 s).
+    location_updates_per_minute: int = 20
 
     model_config = SettingsConfigDict(
         env_file=ENV_FILE,

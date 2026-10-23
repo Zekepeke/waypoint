@@ -31,6 +31,8 @@ export type TripMapProps = {
   preferredAirline?: string | null;
   startCoords?: { lat: number; lng: number } | null;
   destinationCoords?: { lat: number; lng: number } | null;
+  /** The viewer's own live position while they share it (story 38), drawn as a "you are here" dot. */
+  selfPosition?: { lat: number; lng: number; accuracy: number } | null;
 };
 
 type LatLng = { lat: number; lng: number };
@@ -265,6 +267,77 @@ function setDensityCircles(map: mapboxgl.Map, features: Feature<Polygon>[]): voi
   });
 }
 
+const SELF_ACCURACY_SOURCE = "self-accuracy";
+
+/** The shaded circle around the viewer's own position: how far off the browser says the fix may be.
+ * `center` null clears it. */
+function setAccuracyCircle(map: mapboxgl.Map, center: LatLng | null, radiusMeters: number): void {
+  const data: FeatureCollection<Polygon> = {
+    type: "FeatureCollection",
+    features: center ? [createCirclePolygon(center, Math.max(radiusMeters, 5), {}, 64)] : [],
+  };
+  const existing = map.getSource(SELF_ACCURACY_SOURCE) as mapboxgl.GeoJSONSource | undefined;
+  if (existing) {
+    existing.setData(data);
+    return;
+  }
+  if (!center) return;
+
+  map.addSource(SELF_ACCURACY_SOURCE, { type: "geojson", data });
+  map.addLayer({
+    id: `${SELF_ACCURACY_SOURCE}-fill`,
+    type: "fill",
+    source: SELF_ACCURACY_SOURCE,
+    paint: { "fill-color": "#0ea5e9", "fill-opacity": 0.12 }, // sky-500, the "you are here" dot's color
+    ...(ROUTE_SLOT ? { slot: ROUTE_SLOT } : {}),
+  });
+  map.addLayer({
+    id: `${SELF_ACCURACY_SOURCE}-stroke`,
+    type: "line",
+    source: SELF_ACCURACY_SOURCE,
+    paint: { "line-color": "#0ea5e9", "line-opacity": 0.45, "line-width": 1 },
+    ...(ROUTE_SLOT ? { slot: ROUTE_SLOT } : {}),
+  });
+}
+
+const LOCATE_ICON = `
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+       stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <line x1="2" x2="5" y1="12" y2="12" /><line x1="19" x2="22" y1="12" y2="12" />
+    <line x1="12" x2="12" y1="2" y2="5" /><line x1="12" x2="12" y1="19" y2="22" />
+    <circle cx="12" cy="12" r="7" /><circle cx="12" cy="12" r="3" fill="currentColor" />
+  </svg>`;
+
+/** "Center on my location" button, stacked under the zoom buttons in Mapbox's own control style. */
+class CenterOnSelfControl implements mapboxgl.IControl {
+  private container: HTMLDivElement | null = null;
+  private readonly onClick: () => void;
+
+  constructor(onClick: () => void) {
+    this.onClick = onClick;
+  }
+
+  onAdd(): HTMLElement {
+    const container = document.createElement("div");
+    container.className = "mapboxgl-ctrl mapboxgl-ctrl-group";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.title = "Center on my location";
+    button.setAttribute("aria-label", "Center on my location");
+    button.style.cssText = "display:flex;align-items:center;justify-content:center;color:#0ea5e9;";
+    button.innerHTML = LOCATE_ICON;
+    button.addEventListener("click", this.onClick);
+    container.append(button);
+    this.container = container;
+    return container;
+  }
+
+  onRemove(): void {
+    this.container?.remove(); // safe to repeat: map.remove() already calls this on unmount
+    this.container = null;
+  }
+}
+
 /** Add a line (route, flight path) or replace its data if it's already on the map. */
 function setLine(
   map: mapboxgl.Map,
@@ -435,6 +508,7 @@ export default function TripMap({
   preferredAirline,
   startCoords,
   destinationCoords,
+  selfPosition,
 }: TripMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<mapboxgl.Map | null>(null);
@@ -444,6 +518,7 @@ export default function TripMap({
   const flightMarkersRef = useRef<mapboxgl.Marker[]>([]);
   const flightEndpointsRef = useRef<{ start: LatLng; dest: LatLng } | null>(null);
   const [flightActive, setFlightActive] = useState<boolean>(false);
+  const selfMarkerRef = useRef<mapboxgl.Marker | null>(null);
 
   const overviewThreshold =
     tripType === "destination" ? DESTINATION_OVERVIEW_ZOOM_THRESHOLD : OVERVIEW_ZOOM_THRESHOLD;
@@ -1227,6 +1302,77 @@ export default function TripMap({
     fitMapToRouteAndPins,
     selectedDay,
   ]);
+
+  // 6. The viewer's own position while sharing: one marker, created when a fix first arrives and moved on
+  // later ones. The map doesn't pan to it, since the traveler may be far from the trip while planning.
+  useEffect(() => {
+    const map = mapInstance;
+    if (!map) return;
+    setAccuracyCircle(map, selfPosition ?? null, selfPosition?.accuracy ?? 0);
+    if (!selfPosition) {
+      selfMarkerRef.current?.remove();
+      selfMarkerRef.current = null;
+      return;
+    }
+    if (selfMarkerRef.current) {
+      selfMarkerRef.current.setLngLat([selfPosition.lng, selfPosition.lat]);
+      return;
+    }
+
+    const el = document.createElement("div");
+    el.className = "relative flex h-4 w-4";
+    el.style.zIndex = "5"; // above the itinerary pins
+    el.setAttribute("aria-label", "Your location");
+    const halo = document.createElement("span");
+    halo.className = "absolute inline-flex h-full w-full rounded-full bg-sky-500 opacity-60 animate-ping";
+    const dot = document.createElement("span");
+    dot.className = "relative inline-flex h-4 w-4 rounded-full bg-sky-500 border-2 border-white shadow-md";
+    el.append(halo, dot);
+
+    const popupContent = document.createElement("div");
+    popupContent.style.cssText = "font-size: 12px; font-weight: 600;";
+    popupContent.textContent = "You are here";
+
+    selfMarkerRef.current = new mapboxgl.Marker({ element: el, anchor: "center" })
+      .setLngLat([selfPosition.lng, selfPosition.lat])
+      .setPopup(new mapboxgl.Popup({ offset: 12, closeButton: false }).setDOMContent(popupContent))
+      .addTo(map);
+  }, [mapInstance, selfPosition]);
+
+  // The marker belongs to one map instance: drop it when the map is replaced or unmounted.
+  useEffect(
+    () => () => {
+      selfMarkerRef.current?.remove();
+      selfMarkerRef.current = null;
+    },
+    [mapInstance],
+  );
+
+  // "Center on my location" button, there only while there is a position to center on. Frames the accuracy
+  // circle, so a rough fix (a laptop's Wi-Fi guess) zooms out far enough to show the whole area.
+  const selfPositionRef = useRef(selfPosition);
+  useEffect(() => {
+    selfPositionRef.current = selfPosition;
+  }, [selfPosition]);
+  const hasSelfPosition = selfPosition != null;
+  useEffect(() => {
+    const map = mapInstance;
+    if (!map || !hasSelfPosition) return;
+    const control = new CenterOnSelfControl(() => {
+      const pos = selfPositionRef.current;
+      if (!pos) return;
+      const ring = createCirclePolygon(pos, Math.max(pos.accuracy, 50), {}).geometry.coordinates[0];
+      const bounds = ring.reduce(
+        (b, [lng, lat]) => b.extend([lng, lat]),
+        new mapboxgl.LngLatBounds([pos.lng, pos.lat], [pos.lng, pos.lat]),
+      );
+      map.fitBounds(bounds, { padding: 80, maxZoom: 16, duration: 800 });
+    });
+    map.addControl(control, "top-right");
+    return () => {
+      map.removeControl(control);
+    };
+  }, [mapInstance, hasSelfPosition]);
 
   if (!hasMapData) {
     return (

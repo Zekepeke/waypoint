@@ -306,6 +306,22 @@ class TripMember(_CamelModel):
     last_longitude: Optional[float] = None
 
 
+class LocationUpdate(_CamelModel):
+    """A member's current position while they share it with the trip (story 38)."""
+
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    accuracy: Optional[float] = Field(default=None, ge=0, description="Accuracy radius in meters")
+
+
+class MemberLocation(_CamelModel):
+    user_id: str
+    latitude: float
+    longitude: float
+    accuracy: Optional[float] = None
+    updated_at: datetime
+
+
 class AddTripMemberRequest(_CamelModel):
     user_id: Optional[str] = None
     username: Optional[str] = None

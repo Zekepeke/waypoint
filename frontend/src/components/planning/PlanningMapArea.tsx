@@ -25,6 +25,8 @@ export interface PlanningMapAreaProps {
   destinationCityName?: string | null;
   preferredAirline?: string | null;
   isLoading?: boolean;
+  /** The viewer's live position while they share their location. */
+  selfPosition?: { lat: number; lng: number; accuracy: number } | null;
   renderMap?: (props: TripMapRenderProps) => ReactNode;
   children?: ReactNode;
 }
@@ -41,6 +43,7 @@ export default function PlanningMapArea({
   destinationCityName,
   preferredAirline,
   isLoading = false,
+  selfPosition,
   renderMap,
   children,
 }: PlanningMapAreaProps) {
@@ -94,6 +97,7 @@ export default function PlanningMapArea({
           startCityName={startCityName ?? undefined}
           destinationCityName={destinationCityName ?? undefined}
           preferredAirline={preferredAirline ?? undefined}
+          selfPosition={selfPosition}
         />
       )}
 

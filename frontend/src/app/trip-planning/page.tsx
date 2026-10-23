@@ -11,6 +11,8 @@ import {
   prefetchPlacePhotos,
   setPhotoTrip,
   savePlanDays,
+  shareTripLocation,
+  stopSharingTripLocation,
   toStoredMustVisit,
   updateTripBudget,
   updateTripDates,
@@ -72,6 +74,7 @@ import PlaceImage from "@/components/PlaceImage";
 import PlaceFacts from "@/components/PlaceFacts";
 import BudgetTracker, { CostBadge } from "@/components/itinerary/BudgetTracker";
 import { getNormalizedCoords } from "@/lib/mapCache";
+import { useLocationSharing } from "@/lib/useLocationSharing";
 import {
   formatTimeWindow,
   formatShortAddress,
@@ -451,6 +454,32 @@ function TripPlanningContent({
   const savedMustVisit = loadedTrip?.mustVisit ?? [];
   const myRole = firebaseUser ? loadedTrip?.tripMembers?.[firebaseUser.uid]?.role : undefined;
   const canEditMustVisit = Boolean(tripId && (myRole === "owner" || myRole === "editor"));
+  // Live location sharing (story 38), for any member of a saved trip. Only turning the toggle off deletes the
+  // stored position; otherwise members keep seeing the last one sent, with when it was sent.
+  const locationSharing = useLocationSharing({
+    minIntervalMs: 15_000,
+    onPosition: (pos) => {
+      if (!tripId) return;
+      shareTripLocation(tripId, { latitude: pos.lat, longitude: pos.lng, accuracy: pos.accuracy }).catch((err) => {
+        // No longer a member, or the trip is gone: stop. Anything else, the next fix tries again.
+        if (err instanceof ApiError && (err.status === 403 || err.status === 404)) locationSharing.reset();
+      });
+    },
+    onTurnOff: () => {
+      if (tripId) stopSharingTripLocation(tripId).catch(() => {});
+    },
+  });
+  // Sharing left on last visit (the tab closed while sharing) picks up again, so the switch matches what
+  // members see. Once per trip load: turning it off doesn't update loadedTrip, and mustn't restart it.
+  const resumedSharingForTrip = useRef<string | null>(null);
+  const sharingSaved = Boolean(firebaseUser && loadedTrip?.tripMembers?.[firebaseUser.uid]?.sharingLocation);
+  const { turnOn: resumeSharing } = locationSharing;
+  useEffect(() => {
+    // Wait for the real trip: a cached placeholder has no members yet.
+    if (!tripId || !myRole || resumedSharingForTrip.current === tripId) return;
+    resumedSharingForTrip.current = tripId;
+    if (sharingSaved) resumeSharing();
+  }, [tripId, myRole, sharingSaved, resumeSharing]);
   const mustVisitContext = React.useMemo<MustVisitTripContext | null>(() => {
     if (!loadedTrip || !loadedTrip.tripMembers || Object.keys(loadedTrip.tripMembers).length === 0) return null;
     const roundTrip = loadedTrip.roundTrip ?? loadedTrip.isRoundTrip ?? false;
@@ -1667,6 +1696,11 @@ function TripPlanningContent({
         onShare={handleShare}
         onSettings={handleSettings}
         regenerateHref={tripId && canEditMustVisit ? `/trips/create?edit=${encodeURIComponent(tripId)}` : null}
+        locationSharing={
+          tripId && myRole
+            ? { enabled: locationSharing.enabled, status: locationSharing.status, onToggle: locationSharing.toggle }
+            : null
+        }
         startDate={tripStartDate}
         endDate={tripEndDate}
         canEditDates={canEditPlan}
@@ -2745,6 +2779,7 @@ function TripPlanningContent({
           destinationCityName={loadedTrip?.primaryDestination}
           preferredAirline={loadedTrip?.preferences?.preferredAirline}
           isLoading={activeLoading}
+          selfPosition={locationSharing.position}
           renderMap={renderMap}
         >
           {/* Right-Side Collapsible Additional Suggested Stops Tile */}

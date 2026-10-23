@@ -51,6 +51,7 @@ class SlidingWindow:
 places_window = SlidingWindow(60.0)
 photos_window = SlidingWindow(60.0)
 generation_window = SlidingWindow(3600.0)
+location_window = SlidingWindow(60.0)
 
 
 def _client_key(request: Request, caller: UserOut) -> str:
@@ -95,4 +96,13 @@ def limit_generation(
 ) -> UserOut:
     """At most GENERATIONS_PER_HOUR fresh trip generations an hour (each costs ~100-200 Geoapify credits)."""
     generation_window.hit(f"user:{caller.uid}", settings.generations_per_hour)
+    return caller
+
+
+def limit_location_updates(
+    caller: UserOut = Depends(require_profile),
+    settings: Settings = Depends(get_settings),
+) -> UserOut:
+    """At most LOCATION_UPDATES_PER_MINUTE live location writes a minute, so a misbehaving tab can't flood Firestore."""
+    location_window.hit(f"user:{caller.uid}", settings.location_updates_per_minute)
     return caller
