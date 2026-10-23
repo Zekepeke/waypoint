@@ -71,8 +71,180 @@ def test_mapillary_picks_a_camera_facing_the_place():
     assert pick_mapillary([_street("door", geo.offset_km(XAMPANYET, 0, -0.005), 0)], XAMPANYET) is not None
 
 
-def _finder(handler, token: str = "") -> PlacePhotoFinder:
-    return PlacePhotoFinder(httpx.AsyncClient(transport=httpx.MockTransport(handler)), "Waypoint-tests", token or None)
+def _finder(handler, token: str = "", pexels_key: str = "", unsplash_key: str = "") -> PlacePhotoFinder:
+    return PlacePhotoFinder(
+        httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        "Waypoint-tests",
+        token or None,
+        pexels_key or None,
+        unsplash_key or None,
+    )
+
+
+def test_unsplash_is_first_source_and_cached():
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.host)
+        if request.url.host == "api.unsplash.com":
+            assert request.headers["Authorization"] == "Client-ID UNSPLASH_SECRET"
+            assert "orientation=landscape" in str(request.url)
+            return httpx.Response(200, json={
+                "results": [{
+                    "id": "unsplash-123",
+                    "user": {
+                        "name": "Jane Scenic",
+                        "links": {"html": "https://unsplash.com/@janescenic"},
+                    },
+                    "links": {
+                        "html": "https://unsplash.com/photos/unsplash-123",
+                    },
+                    "urls": {
+                        "regular": "https://images.unsplash.com/photo-123.jpg",
+                    }
+                }]
+            })
+        return httpx.Response(200, json={"query": {"pages": {}}})
+
+    finder = _finder(handler, token="MLY|tok", pexels_key="PEXELS_SECRET", unsplash_key="UNSPLASH_SECRET")
+    photo = asyncio.run(finder.find_destination_photo("Lake Como"))
+    assert photo is not None
+    assert photo.source == "unsplash"
+    assert photo.url == "https://images.unsplash.com/photo-123.jpg"
+    assert photo.credit == "Photo by Jane Scenic on Unsplash"
+    assert photo.credit_url == "https://unsplash.com/photos/unsplash-123"
+    assert calls == ["api.unsplash.com"]  # asked Unsplash first, skipped Pexels, Commons, Mapillary!
+
+    # Second call is served from cache:
+    cached_photo = asyncio.run(finder.find_destination_photo("Lake Como"))
+    assert cached_photo == photo
+    assert len(calls) == 1
+
+
+def test_unsplash_falls_through_to_pexels_when_rate_limited():
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.host)
+        if request.url.host == "api.unsplash.com":
+            return httpx.Response(429, json={"errors": ["Rate limit exceeded"]})
+        if request.url.host == "api.pexels.com":
+            return httpx.Response(200, json={
+                "photos": [{
+                    "id": 12345,
+                    "photographer": "Jane Doe",
+                    "url": "https://www.pexels.com/photo/12345",
+                    "src": {
+                        "large2x": "https://images.pexels.com/12345.jpg",
+                    }
+                }]
+            })
+        return httpx.Response(200, json={"query": {"pages": {}}})
+
+    finder = _finder(handler, token="MLY|tok", pexels_key="PEXELS_SECRET", unsplash_key="UNSPLASH_SECRET")
+    photo = asyncio.run(finder.find_destination_photo("Lake Como"))
+    assert photo is not None
+    assert photo.source == "pexels"
+    assert photo.url == "https://images.pexels.com/12345.jpg"
+    assert calls == ["api.unsplash.com", "api.pexels.com"]
+
+
+def test_pexels_is_secondary_source_and_cached():
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.host)
+        if request.url.host == "api.pexels.com":
+            assert request.headers["Authorization"] == "PEXELS_SECRET"
+            assert "orientation=landscape" in str(request.url)
+            return httpx.Response(200, json={
+                "photos": [{
+                    "id": 12345,
+                    "photographer": "Jane Doe",
+                    "url": "https://www.pexels.com/photo/12345",
+                    "src": {
+                        "large2x": "https://images.pexels.com/12345.jpg",
+                    }
+                }]
+            })
+        return httpx.Response(200, json={"query": {"pages": {}}})
+
+    finder = _finder(handler, token="MLY|tok", pexels_key="PEXELS_SECRET")
+    photo = asyncio.run(finder.find_destination_photo("Lake Como"))
+    assert photo is not None
+    assert photo.source == "pexels"
+    assert photo.url == "https://images.pexels.com/12345.jpg"
+    assert photo.credit == "Photo by Jane Doe on Pexels"
+    assert calls == ["api.pexels.com"]  # asked Pexels first when no Unsplash key
+
+    # Second call is served from cache:
+    cached_photo = asyncio.run(finder.find_destination_photo("Lake Como"))
+    assert cached_photo == photo
+    assert len(calls) == 1
+
+
+def test_activities_never_query_unsplash_or_pexels():
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.host)
+        if request.url.host == "commons.wikimedia.org":
+            return httpx.Response(200, json={"query": {"pages": {"1": _commons_page("File:El Xampanyet.jpg", 1)}}})
+        return httpx.Response(200, json={"data": []})
+
+    finder = _finder(handler, token="MLY|tok", pexels_key="PEXELS_SECRET", unsplash_key="UNSPLASH_SECRET")
+    photo = asyncio.run(finder.find("El Xampanyet", XAMPANYET))
+    assert photo is not None
+    assert photo.source == "wikimedia"
+    # Never called Unsplash or Pexels for an individual itinerary activity!
+    assert "api.unsplash.com" not in calls
+    assert "api.pexels.com" not in calls
+    assert "commons.wikimedia.org" in calls
+
+
+def test_find_by_query_destination():
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.host)
+        if request.url.host == "api.unsplash.com":
+            return httpx.Response(200, json={
+                "results": [{
+                    "id": "unsplash-positano",
+                    "user": {"name": "Explorer", "links": {"html": "https://unsplash.com/@explorer"}},
+                    "links": {"html": "https://unsplash.com/photos/positano"},
+                    "urls": {"regular": "https://images.unsplash.com/positano.jpg"},
+                }]
+            })
+        return httpx.Response(404)
+
+    finder = _finder(handler, unsplash_key="UNSPLASH_SECRET")
+    photo = asyncio.run(finder.find_by_query("Positano, Italy"))
+    assert photo is not None
+    assert photo.source == "unsplash"
+    assert photo.url == "https://images.unsplash.com/positano.jpg"
+    assert photo.credit == "Photo by Explorer on Unsplash"
+
+
+def test_destination_photo_rate_limited_defaults_to_default_photo_and_skips_other_sources():
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.host)
+        if request.url.host == "api.unsplash.com":
+            return httpx.Response(429, json={"errors": ["Rate limit exceeded"]})
+        if request.url.host == "api.pexels.com":
+            return httpx.Response(429, json={"error": "Rate limit exceeded"})
+        # Should NOT be reached for trip destinations!
+        return httpx.Response(200, json={"query": {"pages": {"1": _commons_page("File:Rome.jpg", 1)}}})
+
+    finder = _finder(handler, token="MLY|tok", pexels_key="PEXELS_SECRET", unsplash_key="UNSPLASH_SECRET")
+    photo = asyncio.run(finder.find_destination_photo("Rome, Italy"))
+    assert photo is not None
+    assert photo.source == "default"
+    assert "photo-1488646953014" in photo.url  # default fallback photo
+    assert photo.credit == "Unsplash"
+    assert calls == ["api.unsplash.com", "api.pexels.com"]  # strictly did not query commons or mapillary for the trip!
 
 
 def test_commons_wins_over_street_level_and_is_remembered():

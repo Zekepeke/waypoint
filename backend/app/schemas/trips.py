@@ -238,6 +238,10 @@ class TripCreate(_CamelModel):
     excluded_locations: list[PlaceItem] = Field(default_factory=list)
     excluded_styles: list[str] = Field(default_factory=list)
 
+    image_url: Optional[str] = None
+    image_credit: Optional[str] = None
+    image_credit_url: Optional[str] = None
+
     preferences: TripPreferencesInput = Field(default_factory=TripPreferencesInput)
 
     @model_validator(mode="after")
@@ -376,6 +380,9 @@ class TripOut(_CamelModel):
     updated_at: datetime
     share_link: Optional[str] = None
     packing_list: list[str] = Field(default_factory=list)
+    image_url: Optional[str] = None
+    image_credit: Optional[str] = None
+    image_credit_url: Optional[str] = None
 
     @model_validator(mode="before")
     @classmethod

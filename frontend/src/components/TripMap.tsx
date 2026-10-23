@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { Feature, FeatureCollection, LineString, Polygon } from "geojson";
 import mapboxgl, { type LineLayerSpecification, type LinePaint } from "mapbox-gl";
 import type { TripLocation } from "@/app/trip-planning/page";
+import type { SwapSuggestion } from "@/components/planning/types";
 import {
   generateRouteCacheKey,
   getCachedRoute,
@@ -31,6 +32,9 @@ export type TripMapProps = {
   preferredAirline?: string | null;
   startCoords?: { lat: number; lng: number } | null;
   destinationCoords?: { lat: number; lng: number } | null;
+  previewLocation?: TripLocation | SwapSuggestion | null;
+  onDismissPreview?: () => void;
+  onSelectPreviewLocation?: (location: TripLocation | SwapSuggestion) => void;
 };
 
 type LatLng = { lat: number; lng: number };
@@ -43,66 +47,7 @@ const MAP_STYLE_URL = process.env.NEXT_PUBLIC_MAPBOX_STYLE_URL || "mapbox://styl
 // Mapbox Standard draws added layers into "slots"; routes go in the middle one, under the place labels.
 const ROUTE_SLOT = MAP_STYLE_URL.includes("/standard") ? "middle" : undefined;
 
-// Known airport and major city coordinates used for instant mock flight paths and geocoding fallbacks
-const KNOWN_AIRPORT_OR_CITY_COORDS: Record<string, { lat: number; lng: number; code?: string }> = {
-  "new york": { lat: 40.7128, lng: -74.006, code: "JFK" },
-  jfk: { lat: 40.6413, lng: -73.7781, code: "JFK" },
-  chicago: { lat: 41.8781, lng: -87.6298, code: "ORD" },
-  ord: { lat: 41.9742, lng: -87.9073, code: "ORD" },
-  "los angeles": { lat: 34.0522, lng: -118.2437, code: "LAX" },
-  lax: { lat: 33.9416, lng: -118.4085, code: "LAX" },
-  "san francisco": { lat: 37.7749, lng: -122.4194, code: "SFO" },
-  sfo: { lat: 37.6213, lng: -122.379, code: "SFO" },
-  london: { lat: 51.5074, lng: -0.1278, code: "LHR" },
-  lhr: { lat: 51.47, lng: -0.4543, code: "LHR" },
-  paris: { lat: 48.8566, lng: 2.3522, code: "CDG" },
-  cdg: { lat: 49.0097, lng: 2.5479, code: "CDG" },
-  tokyo: { lat: 35.6762, lng: 139.6503, code: "HND" },
-  hnd: { lat: 35.5494, lng: 139.7798, code: "HND" },
-  nrt: { lat: 35.772, lng: 140.3929, code: "NRT" },
-  barcelona: { lat: 41.3879, lng: 2.1699, code: "BCN" },
-  bcn: { lat: 41.2974, lng: 2.0833, code: "BCN" },
-  madrid: { lat: 40.4168, lng: -3.7038, code: "MAD" },
-  mad: { lat: 40.4839, lng: -3.568, code: "MAD" },
-  rome: { lat: 41.9028, lng: 12.4964, code: "FCO" },
-  fco: { lat: 41.8003, lng: 12.2389, code: "FCO" },
-  miami: { lat: 25.7617, lng: -80.1918, code: "MIA" },
-  mia: { lat: 25.7959, lng: -80.287, code: "MIA" },
-  seattle: { lat: 47.6062, lng: -122.3321, code: "SEA" },
-  sea: { lat: 47.4502, lng: -122.3088, code: "SEA" },
-  atlanta: { lat: 33.749, lng: -84.388, code: "ATL" },
-  atl: { lat: 33.6407, lng: -84.4277, code: "ATL" },
-  boston: { lat: 42.3601, lng: -71.0589, code: "BOS" },
-  bos: { lat: 42.3656, lng: -71.0096, code: "BOS" },
-  dallas: { lat: 32.7767, lng: -96.797, code: "DFW" },
-  dfw: { lat: 32.8998, lng: -97.0403, code: "DFW" },
-  denver: { lat: 39.7392, lng: -104.9903, code: "DEN" },
-  den: { lat: 39.8561, lng: -104.6737, code: "DEN" },
-  austin: { lat: 30.2672, lng: -97.7431, code: "AUS" },
-  aus: { lat: 30.1975, lng: -97.6664, code: "AUS" },
-  toronto: { lat: 43.6532, lng: -79.3832, code: "YYZ" },
-  yyz: { lat: 43.6777, lng: -79.6248, code: "YYZ" },
-  sydney: { lat: -33.8688, lng: 151.2093, code: "SYD" },
-  syd: { lat: -33.9399, lng: 151.1753, code: "SYD" },
-};
-
-function lookupKnownAirportOrCityCoords(query?: string | null): LatLng | null {
-  if (!query) return null;
-  const qLower = query.toLowerCase().trim();
-  for (const [key, val] of Object.entries(KNOWN_AIRPORT_OR_CITY_COORDS)) {
-    if (qLower.includes(key) || key.includes(qLower)) {
-      return { lat: val.lat, lng: val.lng };
-    }
-  }
-  return null;
-}
-
-/** Geocode a city through the backend (OpenStreetMap via Geoapify); the key never reaches the browser. */
-async function geocodeViaBackend(query: string): Promise<LatLng | null> {
-  const results = await searchPlaces(query);
-  const first = results.find((r) => r.latitude != null && r.longitude != null);
-  return first ? { lat: Number(first.latitude), lng: Number(first.longitude) } : null;
-}
+import { lookupKnownAirportOrCityCoords, geocodeViaBackend } from "@/lib/cityCoords";
 
 /** Points along the great circle from a to b, so a flight path curves the way a real one does. */
 function greatCirclePoints(a: LatLng, b: LatLng, steps = 64): LatLng[] {
@@ -173,6 +118,39 @@ function createPinElement(style: PinStyle): HTMLDivElement {
     </div>`;
   const span = el.querySelector("span");
   if (span) span.textContent = style.label;
+  return el;
+}
+
+/** A standout preview pin for an additional activity being inspected, with a pulsing radar beacon and title tag. */
+function createPreviewPinElement(opts: { title: string }): HTMLDivElement {
+  const size = 36;
+  const el = document.createElement("div");
+  el.title = opts.title;
+  el.style.width = `${size}px`;
+  el.style.height = `${size}px`;
+  el.style.cursor = "pointer";
+  el.style.zIndex = "250";
+  el.innerHTML = `
+    <div style="position:relative;width:100%;height:100%">
+      <!-- Pulsing radar ring centered on pin tip -->
+      <div style="position:absolute;left:50%;bottom:0;width:32px;height:32px;margin-left:-16px;margin-bottom:-16px;border-radius:9999px;background:rgba(245,158,11,0.45);animation:map-pin-pulse 1.8s infinite ease-out;pointer-events:none"></div>
+      
+      <!-- Teardrop Pin -->
+      <svg width="${size}" height="${size}" viewBox="-1 -1 26 26" style="display:block;overflow:visible;filter:drop-shadow(0 4px 6px rgba(0,0,0,0.35))">
+        <path d="${PIN_PATH}" fill="#f59e0b" fill-opacity="1" stroke="#ffffff" stroke-width="2.2" />
+      </svg>
+      <span style="position:absolute;left:0;right:0;top:${size * 0.18}px;text-align:center;color:#ffffff;
+                   font-weight:800;font-size:14px;line-height:1;pointer-events:none;font-family:inherit">✦</span>
+      
+      <!-- Floating name label above pin -->
+      <div style="position:absolute;bottom:${size + 4}px;left:50%;transform:translateX(-50%);background:#0f172a;color:#ffffff;
+                  padding:3px 8px;border-radius:6px;font-size:11px;font-weight:700;white-space:nowrap;line-height:1.2;
+                  box-shadow:0 3px 8px rgba(0,0,0,0.35);pointer-events:none;border:1px solid rgba(255,255,255,0.2)">
+        <span class="preview-pin-name"></span>
+      </div>
+    </div>`;
+  const nameSpan = el.querySelector(".preview-pin-name");
+  if (nameSpan) nameSpan.textContent = opts.title.split(",")[0];
   return el;
 }
 
@@ -453,10 +431,21 @@ export default function TripMap({
   preferredAirline,
   startCoords,
   destinationCoords,
+  previewLocation,
+  onDismissPreview,
+  onSelectPreviewLocation,
 }: TripMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<mapboxgl.Map | null>(null);
   const markersRef = useRef<mapboxgl.Marker[]>([]);
+  const previewMarkerRef = useRef<mapboxgl.Marker | null>(null);
+  const beforePreviewRef = useRef<{ center: mapboxgl.LngLat; zoom: number } | null>(null);
+  const prevPreviewIdRef = useRef<string | null>(null);
+  const movedWhilePreviewRef = useRef(false);
+  const previewLocationRef = useRef(previewLocation);
+  useEffect(() => {
+    previewLocationRef.current = previewLocation;
+  }, [previewLocation]);
   const currentRoutePointsRef = useRef<LatLng[] | null>(null);
   const currentDayRoutePointsRef = useRef<LatLng[] | null>(null);
   const flightMarkersRef = useRef<mapboxgl.Marker[]>([]);
@@ -661,6 +650,7 @@ export default function TripMap({
       if ("originalEvent" in event && event.originalEvent) {
         userMovedRef.current = true;
         movedWhileSelectedRef.current = true;
+        movedWhilePreviewRef.current = true;
       }
     });
     map.on("error", (event) => {
@@ -715,6 +705,10 @@ export default function TripMap({
       saveMapViewport(tripId, { lat: c.lat, lng: c.lng }, map.getZoom(), framingKeyRef.current);
       markersRef.current.forEach((m) => m.remove());
       flightMarkersRef.current.forEach((m) => m.remove());
+      if (previewMarkerRef.current) {
+        previewMarkerRef.current.remove();
+        previewMarkerRef.current = null;
+      }
       markersRef.current = [];
       flightMarkersRef.current = [];
       map.remove();
@@ -734,6 +728,7 @@ export default function TripMap({
 
     const isDestination = tripType === "destination";
     const isDayFiltered = selectedDay != null;
+    const hasPreview = Boolean(previewLocation);
     const circleFeatures: Feature<Polygon>[] = [];
 
     const renderIndividualStops = (stops: ClusteredStop[]) => {
@@ -755,7 +750,16 @@ export default function TripMap({
         let labelColor = "#ffffff";
         let fontSize = "11px";
 
-        if (hasSelection) {
+        if (hasPreview) {
+          // Gray out all regular itinerary pins when previewing an additional activity
+          pinFillColor = "#94a3b8";
+          pinFillOpacity = 0.65;
+          pinStrokeColor = "#cbd5e1";
+          pinStrokeWeight = 1.5;
+          pinScale = 1.1;
+          pinZIndex = 1;
+          labelColor = "#f8fafc";
+        } else if (hasSelection) {
           if (isSelected) {
             pinFillColor = "#d97706";
             pinStrokeWeight = 2.5;
@@ -817,8 +821,8 @@ export default function TripMap({
     };
 
     clusters.forEach((cluster) => {
-      // When a specific day or specific activity is selected, remove location circles and show individual pins directly
-      if (isDayFiltered || Boolean(selectedLocation)) {
+      // When previewing an activity, viewing a specific day, or viewing a selected activity, show individual pins directly
+      if (hasPreview || isDayFiltered || Boolean(selectedLocation)) {
         renderIndividualStops(cluster.stops);
         return;
       }
@@ -890,8 +894,8 @@ export default function TripMap({
       }
     });
 
-    setDensityCircles(map, circleFeatures);
-  }, [mapInstance, clusters, isRoadTrip, isOverview, selectedLocation, onSelectLocation, tripType, selectedDay]);
+    setDensityCircles(map, hasPreview ? [] : circleFeatures);
+  }, [mapInstance, clusters, isRoadTrip, isOverview, selectedLocation, previewLocation, onSelectLocation, tripType, selectedDay]);
 
   // 2b. Frame the trip when the map is ready and whenever the stops or selected day change.
   // Deliberately not on zoom or selection changes: re-framing then is what undid the traveler's zooming.
@@ -937,6 +941,104 @@ export default function TripMap({
     }
   }, [mapInstance, selectedLocation, fitMapToRouteAndPins]);
 
+  // 3b. Preview Pin for Additional Activities: draws a standout pin and glides camera to it
+  useEffect(() => {
+    const map = mapInstance;
+    if (!map) return;
+
+    const currentPreviewId = previewLocation?.id ?? (previewLocation?.name ? `preview-${previewLocation.name}` : null);
+    const prevPreviewId = prevPreviewIdRef.current;
+    prevPreviewIdRef.current = currentPreviewId;
+
+    if (previewMarkerRef.current) {
+      previewMarkerRef.current.remove();
+      previewMarkerRef.current = null;
+    }
+
+    if (previewLocation) {
+      const coords = getNormalizedCoords(previewLocation);
+      if (coords) {
+        if (!prevPreviewId) {
+          beforePreviewRef.current = {
+            center: map.getCenter(),
+            zoom: map.getZoom(),
+          };
+          movedWhilePreviewRef.current = false;
+        }
+
+        const el = createPreviewPinElement({
+          title: previewLocation.name,
+        });
+
+        el.addEventListener("click", (e) => {
+          e.stopPropagation();
+          onSelectPreviewLocation?.(previewLocation);
+        });
+
+        const marker = new mapboxgl.Marker({ element: el, anchor: "bottom" })
+          .setLngLat([coords.lng, coords.lat])
+          .addTo(map);
+
+        previewMarkerRef.current = marker;
+
+        map.easeTo({
+          center: [coords.lng, coords.lat],
+          zoom: Math.max(map.getZoom(), 14.5),
+          duration: GLIDE_MS,
+        });
+      }
+    } else if (prevPreviewId) {
+      const before = beforePreviewRef.current;
+      beforePreviewRef.current = null;
+      if (before && !movedWhilePreviewRef.current) {
+        map.easeTo({ center: before.center, zoom: before.zoom, duration: GLIDE_MS });
+      } else {
+        fitMapToRouteAndPins({ animate: true });
+      }
+    }
+  }, [mapInstance, previewLocation, onSelectPreviewLocation, fitMapToRouteAndPins]);
+
+  // 3c. Dynamically gray out routes and flight paths when an additional activity is previewed
+  useEffect(() => {
+    const map = mapInstance;
+    if (!map) return;
+    const hasPreview = Boolean(previewLocation);
+
+    if (map.getLayer("route")) {
+      try {
+        const isDayFiltered = selectedDay != null;
+        const color = hasPreview || isDayFiltered ? "#94a3b8" : "#f59e0b";
+        const opacity = hasPreview ? 0.35 : isDayFiltered ? 0.6 : 0.85;
+        map.setPaintProperty("route", "line-color", color);
+        map.setPaintProperty("route", "line-opacity", opacity);
+      } catch {
+        // Guard against style transitions
+      }
+    }
+
+    if (map.getLayer("route-day")) {
+      try {
+        const color = hasPreview ? "#94a3b8" : "#d97706";
+        const opacity = hasPreview ? 0.35 : 0.95;
+        map.setPaintProperty("route-day", "line-color", color);
+        map.setPaintProperty("route-day", "line-opacity", opacity);
+      } catch {
+        // Guard against style transitions
+      }
+    }
+
+    if (map.getLayer("flight")) {
+      try {
+        const color = hasPreview ? "#94a3b8" : "#0284c7";
+        const opacity = hasPreview ? 0.35 : 1;
+        map.setPaintProperty("flight", "line-color", color);
+        map.setPaintProperty("flight", "line-opacity", opacity);
+      } catch {
+        // Guard against style transitions
+      }
+    }
+  }, [mapInstance, previewLocation, selectedDay]);
+
   // 4. Driving route: from props, the session cache, or the backend (Mapbox Directions), drawn as a line layer.
   // When a specific day is selected, the full trip route is grayed out and the selected day's route is highlighted on top.
   useEffect(() => {
@@ -954,35 +1056,51 @@ export default function TripMap({
     const isDayFiltered = selectedDay != null;
     let isCancelled = false;
 
-    // Helper: Render full route line (amber when viewing all days, grayed-out when viewing a specific day)
+    // Helper: Render full route line (amber when viewing all days, grayed-out when viewing a specific day or previewing)
     const renderFullPolyline = (points: LatLng[], isDirectFallback = false) => {
       currentRoutePointsRef.current = points;
-      const paint = isDayFiltered
+      const isPreview = Boolean(previewLocationRef.current);
+      const paint = isPreview
         ? isDirectFallback
           ? ROUTE_PAINT_GRAY_DOTTED
           : ROUTE_PAINT_GRAY
-        : isDirectFallback
-          ? ROUTE_PAINT_DOTTED
-          : ROUTE_PAINT_SOLID;
+        : isDayFiltered
+          ? isDirectFallback
+            ? ROUTE_PAINT_GRAY_DOTTED
+            : ROUTE_PAINT_GRAY
+          : isDirectFallback
+            ? ROUTE_PAINT_DOTTED
+            : ROUTE_PAINT_SOLID;
       setLine(map, "route", points, paint);
 
       if (!isDayFiltered) {
         if (map.getSource("route-day")) setLine(map, "route-day", null, ROUTE_PAINT_DAY_HIGHLIGHT);
         currentDayRoutePointsRef.current = null;
-        fitMapToRouteAndPins({ extraRoutePoints: points, onlyIfUntouched: true, animate: framedOnceRef.current });
+        if (!isPreview) {
+          fitMapToRouteAndPins({ extraRoutePoints: points, onlyIfUntouched: true, animate: framedOnceRef.current });
+        }
       }
     };
 
     // Helper: Render the highlighted route for the selected day
     const renderDayPolyline = (points: LatLng[], isDirectFallback = false) => {
       currentDayRoutePointsRef.current = points;
+      const isPreview = Boolean(previewLocationRef.current);
       setLine(
         map,
         "route-day",
         points,
-        isDirectFallback ? ROUTE_PAINT_DAY_DOTTED : ROUTE_PAINT_DAY_HIGHLIGHT
+        isPreview
+          ? isDirectFallback
+            ? ROUTE_PAINT_GRAY_DOTTED
+            : ROUTE_PAINT_GRAY
+          : isDirectFallback
+            ? ROUTE_PAINT_DAY_DOTTED
+            : ROUTE_PAINT_DAY_HIGHLIGHT
       );
-      fitMapToRouteAndPins({ extraRoutePoints: points, onlyIfUntouched: true, animate: true });
+      if (!isPreview) {
+        fitMapToRouteAndPins({ extraRoutePoints: points, onlyIfUntouched: true, animate: true });
+      }
     };
 
     // Case 1: Destination Trips
@@ -1290,15 +1408,30 @@ export default function TripMap({
         dest: resolvedDestCoords,
       };
 
+      const isPreview = Boolean(previewLocationRef.current);
       // Dotted great-circle flight line (curved arc over Earth)
       // Future-proof: Easily transitions to real airport IATA coordinate pairs
-      setLine(map, "flight", greatCirclePoints(resolvedStartCoords, resolvedDestCoords), FLIGHT_PAINT);
+      setLine(
+        map,
+        "flight",
+        greatCirclePoints(resolvedStartCoords, resolvedDestCoords),
+        isPreview
+          ? {
+              "line-color": "#94a3b8",
+              "line-opacity": 0.35,
+              "line-width": 4,
+              "line-dasharray": [0.1, 2.5],
+            }
+          : FLIGHT_PAINT
+      );
 
       // Departure marker at starting location
+      const departureFill = isPreview ? "#94a3b8" : "#0284c7";
+      const departureOpacity = isPreview ? 0.65 : 1;
       const el = createPinElement({
-        fill: "#0284c7",
-        fillOpacity: 1,
-        stroke: "#ffffff",
+        fill: departureFill,
+        fillOpacity: departureOpacity,
+        stroke: isPreview ? "#cbd5e1" : "#ffffff",
         strokeWidth: 2,
         scale: 1.4,
         zIndex: 120,
@@ -1358,6 +1491,7 @@ export default function TripMap({
     locations,
     fitMapToRouteAndPins,
     selectedDay,
+    previewLocation,
   ]);
 
   if (!hasMapData) {
@@ -1451,7 +1585,26 @@ export default function TripMap({
 
       {/* Route Badge, Flight Badge & Cache Status */}
       {!loading && !error && (
-        <div className="absolute top-3 left-3 flex items-center gap-2 z-10 flex-wrap">
+        <div className="absolute top-3 left-3 flex items-center gap-2 z-10 flex-wrap pointer-events-none [&>*]:pointer-events-auto">
+          {previewLocation && (
+            <div className="bg-panel/95 backdrop-blur border border-amber/70 px-3 py-1.5 rounded-full shadow-md text-xs font-semibold text-ink flex items-center gap-2 animate-in fade-in zoom-in-95 duration-150">
+              <span className="w-2.5 h-2.5 rounded-full bg-amber animate-ping shrink-0" />
+              <span className="truncate max-w-[180px] sm:max-w-[260px]">
+                Previewing: <strong className="text-amber">{previewLocation.name}</strong>
+              </span>
+              {onDismissPreview && (
+                <button
+                  type="button"
+                  onClick={onDismissPreview}
+                  className="ml-1 text-muted hover:text-ink cursor-pointer border-0 bg-transparent p-0.5 rounded-full hover:bg-surface transition-colors flex items-center justify-center leading-none"
+                  title="Return to full route view"
+                  aria-label="Return to full route view"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+          )}
           {tripType === "destination" && flightActive && (
             <div className="bg-panel/90 backdrop-blur border border-sky-300 dark:border-sky-800 px-3 py-1 rounded-full shadow-sm text-[11px] font-medium text-sky-700 dark:text-sky-300 flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-sky-500 animate-pulse" />
