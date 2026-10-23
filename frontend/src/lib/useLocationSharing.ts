@@ -44,8 +44,6 @@ export function useLocationSharing({ onPosition, onTurnOff, minIntervalMs = 0 }:
   const [enabled, setEnabled] = useState(false);
   const [status, setStatus] = useState<LocationSharingStatus>("off");
   const [position, setPosition] = useState<SharedPosition | null>(null);
-  const watchIdRef = useRef<number | null>(null);
-  const lastSentAtRef = useRef(0);
   // Latest callbacks, so the watch doesn't restart when the caller passes new functions.
   const onPositionRef = useRef(onPosition);
   const onTurnOffRef = useRef(onTurnOff);
@@ -54,32 +52,14 @@ export function useLocationSharing({ onPosition, onTurnOff, minIntervalMs = 0 }:
     onTurnOffRef.current = onTurnOff;
   });
 
-  const clearWatch = useCallback(() => {
-    if (watchIdRef.current !== null) {
-      navigator.geolocation.clearWatch(watchIdRef.current);
-      watchIdRef.current = null;
-    }
-    lastSentAtRef.current = 0;
-  }, []);
-
-  const halt = useCallback(
-    (nextStatus: LocationSharingStatus) => {
-      clearWatch();
-      setPosition(null);
-      setStatus(nextStatus);
-    },
-    [clearWatch],
-  );
-
-  const turnOn = useCallback(() => {
-    setEnabled(true);
-    if (!geolocationSupported()) {
-      setStatus("unsupported");
-      return;
-    }
-    if (watchIdRef.current !== null) return;
-    setStatus("requesting");
-    watchIdRef.current = navigator.geolocation.watchPosition(
+  // The browser watch lives in an effect, not in turnOn: it is cleared whenever the effect is (the planner
+  // closing, or React Strict Mode's remount in dev) and started again whenever it re-runs, so it can't be
+  // left cleared with the status stuck on "requesting".
+  const watching = enabled && (status === "requesting" || status === "sharing");
+  useEffect(() => {
+    if (!watching) return;
+    let lastSentAt = 0;
+    const watchId = navigator.geolocation.watchPosition(
       (pos) => {
         const next: SharedPosition = {
           lat: pos.coords.latitude,
@@ -90,41 +70,48 @@ export function useLocationSharing({ onPosition, onTurnOff, minIntervalMs = 0 }:
         setPosition(next);
         setStatus("sharing");
         const now = Date.now();
-        if (now - lastSentAtRef.current >= minIntervalMs) {
-          lastSentAtRef.current = now;
+        if (now - lastSentAt >= minIntervalMs) {
+          lastSentAt = now;
           onPositionRef.current?.(next);
         }
       },
       (err) => {
         // A timeout keeps the watch going (the next fix recovers). The rest stop watching but leave sharing
         // on: the last position stays up until the user turns it off.
-        if (err.code === err.TIMEOUT && watchIdRef.current !== null) return;
-        halt(err.code === err.PERMISSION_DENIED ? "denied" : "unavailable");
+        if (err.code === err.TIMEOUT) return;
+        setPosition(null);
+        setStatus(err.code === err.PERMISSION_DENIED ? "denied" : "unavailable");
       },
       WATCH_OPTIONS,
     );
-  }, [halt, minIntervalMs]);
+    // Closing the planner only stops watching; sharing stays on, so the last position stays up.
+    return () => navigator.geolocation.clearWatch(watchId);
+  }, [watching, minIntervalMs]);
+
+  const turnOn = useCallback(() => {
+    setEnabled(true);
+    setStatus(geolocationSupported() ? "requesting" : "unsupported");
+  }, []);
+
+  const stop = useCallback(() => {
+    setEnabled(false);
+    setStatus("off");
+    setPosition(null);
+  }, []);
 
   /** The user turned sharing off: the only path that calls onTurnOff. */
   const turnOff = useCallback(() => {
-    setEnabled(false);
-    halt("off");
+    stop();
     onTurnOffRef.current?.();
-  }, [halt]);
+  }, [stop]);
 
   /** Stop without onTurnOff, e.g. when the backend says the user can't share here (no longer a member). */
-  const reset = useCallback(() => {
-    setEnabled(false);
-    halt("off");
-  }, [halt]);
+  const reset = stop;
 
   const toggle = useCallback(() => {
     if (enabled) turnOff();
     else turnOn();
   }, [enabled, turnOn, turnOff]);
-
-  // Stop watching when the planner closes; sharing stays on, so the last position stays up.
-  useEffect(() => clearWatch, [clearWatch]);
 
   return { enabled, status, position, turnOn, turnOff, reset, toggle };
 }
