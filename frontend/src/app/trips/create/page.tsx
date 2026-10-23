@@ -87,18 +87,91 @@ const ACTIVITY_OPTIONS = [
   "Spa & Wellness",
 ];
 
+export interface StyleOptionItem {
+  value: string;
+  label: string;
+  description: string;
+  category: string;
+}
+
+export const AVAILABLE_STYLES: StyleOptionItem[] = [
+  {
+    value: "sightseeing",
+    label: "Sightseeing",
+    description: "Historic landmarks, scenic viewpoints, iconic architecture",
+    category: "Classic",
+  },
+  {
+    value: "museums",
+    label: "Culture & Museums",
+    description: "Art galleries, historical archives, museums, exhibitions",
+    category: "Cultural",
+  },
+  {
+    value: "food",
+    label: "Food & Dining",
+    description: "Local cuisines, street food markets, regional restaurants",
+    category: "Culinary",
+  },
+  {
+    value: "nature",
+    label: "Nature & Outdoors",
+    description: "National parks, mountain trails, botanical gardens",
+    category: "Outdoors",
+  },
+  {
+    value: "beaches",
+    label: "Beaches & Coast",
+    description: "Coastal drives, ocean beaches, seaside promenades",
+    category: "Outdoors",
+  },
+  {
+    value: "relaxation",
+    label: "Relaxation & Wellness",
+    description: "Thermal spas, tranquil gardens, wellness centers",
+    category: "Leisure",
+  },
+  {
+    value: "nightlife",
+    label: "Nightlife & Social",
+    description: "Evening entertainment, live music bars, night markets",
+    category: "Entertainment",
+  },
+  {
+    value: "adventure",
+    label: "Adventure & Sports",
+    description: "Outdoor expeditions, cycling, water sports, active thrills",
+    category: "Active",
+  },
+  {
+    value: "shopping",
+    label: "Shopping & Markets",
+    description: "Artisan boutiques, vintage flea markets, craft bazaars",
+    category: "Leisure",
+  },
+  {
+    value: "roadside",
+    label: "Roadside Stops",
+    description: "Quirky highway attractions, scenic overlooks, unique pitstops",
+    category: "Classic",
+  },
+  {
+    value: "art",
+    label: "Art & Architecture",
+    description: "Public art installations, sculptures, iconic design landmarks",
+    category: "Cultural",
+  },
+  {
+    value: "history",
+    label: "History & Heritage",
+    description: "Ancient ruins, castles, heritage trails, UNESCO World Heritage sites",
+    category: "Cultural",
+  },
+];
+
 const STYLE_OPTIONS = [
   { label: "Choose vibe", value: "" },
-  { label: "Sightseeing", value: "sightseeing" },
-  { label: "Culture & Museums", value: "museums" },
-  { label: "Food & Dining", value: "food" },
-  { label: "Nature & Outdoors", value: "nature" },
-  { label: "Beaches & Coast", value: "beaches" },
-  { label: "Relaxation & Wellness", value: "relaxation" },
-  { label: "Nightlife & Social", value: "nightlife" },
-  { label: "Adventure & Sports", value: "adventure" },
-  { label: "Shopping & Markets", value: "shopping" },
-  { label: "Roadside Attractions", value: "roadside" },
+  ...AVAILABLE_STYLES.map((s) => ({ label: s.label, value: s.value })),
 ];
 
 const AIRLINE_OPTIONS = [
@@ -264,12 +337,44 @@ function readSavedDraft(tripId: string): {
 }
 
 function matchStyleOption(style: string): string | null {
-  const norm = style.toLowerCase();
-  const direct = STYLE_OPTIONS.find((opt) => opt.value === norm && opt.value !== "");
+  const norm = style.toLowerCase().trim();
+  const direct = AVAILABLE_STYLES.find((opt) => opt.value === norm);
   if (direct) return direct.value;
-  if (norm === "art" || norm === "history") return "museums";
+  if (norm === "culture & museums") return "museums";
+  if (norm === "food & dining") return "food";
+  if (norm === "nature & outdoors") return "nature";
+  if (norm === "beaches & coast") return "beaches";
+  if (norm === "relaxation & wellness") return "relaxation";
+  if (norm === "nightlife & social") return "nightlife";
+  if (norm === "adventure & sports") return "adventure";
+  if (norm === "shopping & markets") return "shopping";
+  if (norm === "roadside attractions" || norm === "roadside stops") return "roadside";
+  if (norm === "art & architecture") return "art";
+  if (norm === "history & heritage") return "history";
   return null;
 }
+
+function isLocationExcluded(
+  place: VerifiedPlace | null | undefined,
+  excludedList: VerifiedPlace[]
+): boolean {
+  if (!place || !excludedList || excludedList.length === 0) return false;
+  const pId = place.placeId?.trim();
+  const pName = place.name?.trim().toLowerCase();
+  const pDesc = (place.description || "").trim().toLowerCase();
+
+  return excludedList.some((e) => {
+    const eId = e.placeId?.trim();
+    if (pId && eId && pId === eId) return true;
+    const eName = e.name?.trim().toLowerCase();
+    const eDesc = (e.description || "").trim().toLowerCase();
+    if (pName && eName && pName === eName) return true;
+    if (pName && eDesc && (eDesc === pName || eDesc.startsWith(pName + ",") || eDesc.startsWith(pName + " "))) return true;
+    if (eName && pDesc && (pDesc === eName || pDesc.startsWith(eName + ",") || pDesc.startsWith(eName + " "))) return true;
+    return false;
+  });
+}
+
 
 function computeDefaultStyle(styleParam?: string | null): string {
   if (!styleParam || styleParam === "all") return "";
@@ -506,16 +611,38 @@ function getRegionBucket(text: string): string | null {
   }, [isEditing, paramTripId, paramStartDate, paramEndDate]);
 
   const [isRoundTrip, setIsRoundTrip] = useState<boolean>(false);
+  const [selectedStyles, setSelectedStyles] = useState<string[]>(() => {
+    if (paramStyle) {
+      const match = matchStyleOption(paramStyle);
+      return match ? [match] : [];
+    }
+    const userStyles = profile?.preferences?.styles;
+    const userExcluded = profile?.preferences?.excludedStyles ?? [];
+    if (userStyles && userStyles.length > 0) {
+      return Array.from(
+        new Set(
+          userStyles
+            .map(matchStyleOption)
+            .filter((s): s is string => !!s && !userExcluded.includes(s))
+        )
+      );
+    }
+    return [];
+  });
   const [tripStyle, setTripStyle] = useState<string>(() => {
     if (paramStyle) return computeDefaultStyle(paramStyle);
     const userStyles = profile?.preferences?.styles;
+    const userExcluded = profile?.preferences?.excludedStyles ?? [];
     if (userStyles && userStyles.length > 0) {
       for (const s of userStyles) {
         const match = matchStyleOption(s);
-        if (match) return match;
+        if (match && !userExcluded.includes(match)) return match;
       }
     }
     return "";
+  });
+  const [excludedStyles, setExcludedStyles] = useState<string[]>(() => {
+    return profile?.preferences?.excludedStyles ?? [];
   });
   const [budget, setBudget] = useState<string>(paramBudget || "");
   const [pacing, setPacing] = useState<Pacing>(() => profile?.preferences?.pacing ?? "moderate");
@@ -523,6 +650,9 @@ function getRegionBucket(text: string): string | null {
   // Auto-fill tracking to show subtle badges and prevent overwriting manual user choices
   const [tripStyleAutoFilled, setTripStyleAutoFilled] = useState<boolean>(
     () => !paramStyle && !!profile?.preferences?.styles?.some((s) => !!matchStyleOption(s))
+  );
+  const [excludedStylesAutoFilled, setExcludedStylesAutoFilled] = useState<boolean>(
+    () => (profile?.preferences?.excludedStyles?.length ?? 0) > 0
   );
   const [pacingAutoFilled, setPacingAutoFilled] = useState<boolean>(
     () => !!profile?.preferences?.pacing
@@ -534,14 +664,69 @@ function getRegionBucket(text: string): string | null {
   const [airlineAutoFilled, setAirlineAutoFilled] = useState<boolean>(
     () => !!profile?.preferences?.preferredAirline
   );
+  const [excludedLocations, setExcludedLocations] = useState<VerifiedPlace[]>(() => {
+    const raw = (profile?.preferences?.excludedLocations ?? []) as any[];
+    return raw.map((loc) => ({
+      placeId: loc.placeId || loc.place_id || loc.id || "",
+      name: loc.name || "",
+      description: loc.description || loc.name || "",
+      types: loc.types || [],
+      lat: loc.lat,
+      lon: loc.lon,
+    })).filter((loc) => loc.placeId && loc.name);
+  });
+  const [excludedLocationsAutoFilled, setExcludedLocationsAutoFilled] = useState<boolean>(() => {
+    const raw = profile?.preferences?.excludedLocations ?? [];
+    return raw.length > 0;
+  });
+  const [suggestTransport, setSuggestTransport] = useState<boolean>(
+    () => profile?.preferences?.suggestTransport ?? true
+  );
+  const [suggestHotels, setSuggestHotels] = useState<boolean>(
+    () => profile?.preferences?.suggestHotels ?? true
+  );
+  const [suggestTransportAutoFilled, setSuggestTransportAutoFilled] = useState<boolean>(
+    () => profile?.preferences?.suggestTransport !== undefined
+  );
+  const [suggestHotelsAutoFilled, setSuggestHotelsAutoFilled] = useState<boolean>(
+    () => profile?.preferences?.suggestHotels !== undefined
+  );
 
   const userEditedStyle = useRef<boolean>(false);
+  const userEditedExcludedStyles = useRef<boolean>(false);
   const userEditedPacing = useRef<boolean>(false);
   const userEditedActivities = useRef<boolean>(false);
   const userEditedAccommodations = useRef<boolean>(false);
   const userEditedAirline = useRef<boolean>(false);
+  const userEditedExcludedLocations = useRef<boolean>(false);
+  const userEditedTransport = useRef<boolean>(false);
+  const userEditedHotels = useRef<boolean>(false);
   // A trip being edited keeps its own preferences, not the profile's.
   const autoFilledProfileRef = useRef<boolean>(isEditing);
+
+  function toggleSelectedStyle(styleValue: string) {
+    if (excludedStyles.includes(styleValue)) return;
+    userEditedStyle.current = true;
+    setTripStyleAutoFilled(false);
+    setSelectedStyles((prev) => {
+      const next = prev.includes(styleValue)
+        ? prev.filter((s) => s !== styleValue)
+        : [...prev, styleValue];
+      setTripStyle(next[0] || "");
+      return next;
+    });
+  }
+
+  function toggleExcludedStyle(styleValue: string) {
+    if (selectedStyles.includes(styleValue)) return;
+    userEditedExcludedStyles.current = true;
+    setExcludedStylesAutoFilled(false);
+    setExcludedStyles((prev) =>
+      prev.includes(styleValue)
+        ? prev.filter((s) => s !== styleValue)
+        : [...prev, styleValue]
+    );
+  }
 
   const [isValidatingRoute, setIsValidatingRoute] = useState(false);
   const [routeError, setRouteError] = useState<string | null>(null);
@@ -683,32 +868,39 @@ function getRegionBucket(text: string): string | null {
 
   // Auto-fill preferences from user profile when profile is loaded
   useEffect(() => {
-    if (!profile || autoFilledProfileRef.current) return;
+    if (!profile || !profile.preferences || autoFilledProfileRef.current) return;
     autoFilledProfileRef.current = true;
 
     const userPrefs = profile.preferences;
-    if (!userPrefs) return;
 
-    // 1. Auto-fill trip style from user's preferred styles
+    // 1. Auto-fill excluded styles
+    const userExcludedStyles = userPrefs.excludedStyles ?? [];
+    if (userExcludedStyles.length > 0 && !userEditedExcludedStyles.current) {
+      setExcludedStyles(userExcludedStyles);
+      setExcludedStylesAutoFilled(true);
+    }
+
+    // 2. Auto-fill trip styles from user's preferred styles, excluding any do not suggest styles
     const userStyles = userPrefs.styles;
     if (userStyles && userStyles.length > 0) {
       if (!paramStyle && !userEditedStyle.current) {
-        for (const s of userStyles) {
-          const match = matchStyleOption(s);
-          if (match) {
-            setTripStyle(match);
-            setTripStyleAutoFilled(true);
-            break;
-          }
+        const matched = userStyles
+          .map(matchStyleOption)
+          .filter((s): s is string => !!s && !userExcludedStyles.includes(s));
+        if (matched.length > 0) {
+          setSelectedStyles(Array.from(new Set(matched)));
+          setTripStyle(matched[0]);
+          setTripStyleAutoFilled(true);
         }
       }
 
-      // 2. Auto-fill activities matching the user's preferred styles
+      // 3. Auto-fill activities matching the user's preferred styles (skipping excluded styles)
       if (!userEditedActivities.current) {
         setSelectedActivities((prev) => {
           if (prev.length > 0) return prev;
           const matched: string[] = [];
           for (const s of userStyles) {
+            if (userExcludedStyles.includes(s)) continue;
             const acts = STYLE_TO_ACTIVITIES[s];
             if (acts) matched.push(...acts);
           }
@@ -738,6 +930,33 @@ function getRegionBucket(text: string): string | null {
     if (userAccommodations && userAccommodations.length > 0 && !userEditedAccommodations.current) {
       setSelectedAccommodations((prev) => (prev.length > 0 ? prev : userAccommodations));
       setAccommodationsAutoFilled(true);
+    }
+
+    // 6. Auto-fill excluded locations
+    const userExcludedLocations = userPrefs.excludedLocations;
+    if (userExcludedLocations && userExcludedLocations.length > 0 && !userEditedExcludedLocations.current) {
+      const normalized: VerifiedPlace[] = (userExcludedLocations as any[]).map((loc) => ({
+        placeId: loc.placeId || loc.place_id || loc.id || "",
+        name: loc.name || "",
+        description: loc.description || loc.name || "",
+        types: loc.types || [],
+        lat: loc.lat,
+        lon: loc.lon,
+      })).filter((loc) => loc.placeId && loc.name);
+      if (normalized.length > 0) {
+        setExcludedLocations(normalized);
+        setExcludedLocationsAutoFilled(true);
+      }
+    }
+
+    // 7. Auto-fill suggestion toggles
+    if (userPrefs.suggestTransport !== undefined && !userEditedTransport.current) {
+      setSuggestTransport(userPrefs.suggestTransport);
+      setSuggestTransportAutoFilled(true);
+    }
+    if (userPrefs.suggestHotels !== undefined && !userEditedHotels.current) {
+      setSuggestHotels(userPrefs.suggestHotels);
+      setSuggestHotelsAutoFilled(true);
     }
   }, [profile, paramStyle]);
 
@@ -858,9 +1077,18 @@ function getRegionBucket(text: string): string | null {
         setReturnDate(trip.endDate);
         if (prefs.budget != null) setBudget(String(prefs.budget));
         if (prefs.pace) setPacing(prefs.pace);
-        const style = (prefs.styles ?? prefs.tripStyles ?? []).map(matchStyleOption).find((s): s is string => !!s);
-        editedStyleRef.current = style ?? null;
-        setTripStyle(style ?? "");
+        const rawTripStyles = prefs.styles ?? prefs.tripStyles ?? [];
+        const tripStylesMatched = rawTripStyles.map(matchStyleOption).filter((s): s is string => !!s);
+        setSelectedStyles(tripStylesMatched);
+        editedStyleRef.current = tripStylesMatched[0] ?? null;
+        setTripStyle(tripStylesMatched[0] ?? "");
+        const tripExcludedStyles = trip.excludedStyles?.length
+          ? trip.excludedStyles
+          : prefs.excludedStyles?.length
+          ? prefs.excludedStyles
+          : [];
+        setExcludedStyles(tripExcludedStyles);
+        setExcludedStylesAutoFilled(false);
         setDetourKm(
           String(
             convertDetourToKm(prefs.detourKm, prefs.maxOffPathMiles, trip.tripType) ??
@@ -886,6 +1114,21 @@ function getRegionBucket(text: string): string | null {
         if (driving != null && String(driving).trim()) setDailyDrivingDistance(String(driving));
 
         // What's shown is the trip's own, not the profile's: no "auto-filled from your preferences" notes.
+        const tripExcluded = trip.excludedLocations?.length
+          ? trip.excludedLocations
+          : prefs.excludedLocations?.length
+          ? prefs.excludedLocations
+          : [];
+        setExcludedLocations(tripExcluded as VerifiedPlace[]);
+        setExcludedLocationsAutoFilled(false);
+        if (prefs.suggestTransport !== undefined) {
+          setSuggestTransport(prefs.suggestTransport);
+        }
+        if (prefs.suggestHotels !== undefined) {
+          setSuggestHotels(prefs.suggestHotels);
+        }
+        setSuggestTransportAutoFilled(false);
+        setSuggestHotelsAutoFilled(false);
         setTripStyleAutoFilled(false);
         setPacingAutoFilled(false);
         setActivitiesAutoFilled(false);
@@ -926,7 +1169,11 @@ function getRegionBucket(text: string): string | null {
 
     const stored = prefs.styles ?? prefs.tripStyles ?? [];
     const styles = Array.from(
-      new Set([...(tripStyle ? [tripStyle] : []), ...stored.filter((s) => s !== editedStyleRef.current)])
+      new Set([
+        ...selectedStyles,
+        ...(tripStyle ? [tripStyle] : []),
+        ...stored.filter((s) => s !== editedStyleRef.current),
+      ])
     );
     updated = await updateTripPreferences(
       tripId,
@@ -941,6 +1188,10 @@ function getRegionBucket(text: string): string | null {
         preferredAirline: tripType === "destination" ? preferredAirline || null : undefined,
         dailyDrivingDistance:
           tripType === "road_trip" && dailyDrivingDistance.trim() ? parseFloat(dailyDrivingDistance) : undefined,
+        excludedLocations: excludedLocations.length > 0 ? excludedLocations : [],
+        excludedStyles: excludedStyles.length > 0 ? excludedStyles : [],
+        suggestHotels,
+        suggestTransport,
       },
       token
     );
@@ -1289,16 +1540,18 @@ function getRegionBucket(text: string): string | null {
             ? stopsAlongWay.map((s) => s.placeId)
             : undefined,
         mustVisit: mustVisit.map(toStoredMustVisit),
+        excludedLocations: excludedLocations.length > 0 ? excludedLocations : undefined,
+        excludedStyles: excludedStyles.length > 0 ? excludedStyles : undefined,
         preferences: {
           budget: budget ? parseFloat(budget.replace(/[^0-9.]/g, "")) : undefined,
           pace: pacing,
           tripStyles: Array.from(new Set([
+            ...selectedStyles,
             ...(tripStyle ? [tripStyle] : []),
-            ...(profile?.preferences?.styles ?? []),
           ])),
           styles: Array.from(new Set([
+            ...selectedStyles,
             ...(tripStyle ? [tripStyle] : []),
-            ...(profile?.preferences?.styles ?? []),
           ])),
           roundTrip: tripType === "road_trip" ? isRoundTrip : false,
           detourKm: parsedDetourKm,
@@ -1313,6 +1566,10 @@ function getRegionBucket(text: string): string | null {
             tripType === "road_trip" && dailyDrivingDistance
               ? parseFloat(dailyDrivingDistance)
               : undefined,
+          excludedLocations: excludedLocations.length > 0 ? excludedLocations : undefined,
+          excludedStyles: excludedStyles.length > 0 ? excludedStyles : undefined,
+          suggestHotels,
+          suggestTransport,
         },
       };
 
@@ -1404,6 +1661,9 @@ function getRegionBucket(text: string): string | null {
         name: tripName.trim(),
         type: tripType,
         destination: destinationSummary,
+        imageUrl: created.imageUrl || null,
+        imageCredit: created.imageCredit || null,
+        imageCreditUrl: created.imageCreditUrl || null,
         roundTrip: tripType === "road_trip" ? isRoundTrip : false,
         isRoundTrip: tripType === "road_trip" ? isRoundTrip : false,
         isPublic: false,
@@ -1535,7 +1795,7 @@ function getRegionBucket(text: string): string | null {
   const stepsList = [
     { number: 1, label: "Trip Basics" },
     { number: 2, label: "Accommodation" },
-    { number: 3, label: "Activities" },
+    { number: 3, label: "Activities & Styles" },
     { number: 4, label: "Review" },
   ];
 
@@ -1813,55 +2073,114 @@ function getRegionBucket(text: string): string | null {
                 <div className="space-y-5">
                   <fieldset disabled={isEditing} className="contents">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <LocationPicker
-                      id="starting-city-dest"
-                      label="Starting City"
-                      required
-                      value={startingCity}
-                      onQueryChange={setStartingCityQuery}
-                      onChange={(place) => {
-                        setStartingCity(place);
-                        if (fieldErrors.startingCity) {
-                          setFieldErrors((prev) => ({ ...prev, startingCity: undefined, general: undefined }));
-                        }
-                      }}
-                      placeholder="e.g. New York, NY"
-                      error={fieldErrors.startingCity}
-                      helperText="Departure city (used for flight route & travel planning)"
-                    />
+                    <div>
+                      <LocationPicker
+                        id="starting-city-dest"
+                        label="Starting City"
+                        required
+                        value={startingCity}
+                        onQueryChange={setStartingCityQuery}
+                        onChange={(place) => {
+                          setStartingCity(place);
+                          if (fieldErrors.startingCity) {
+                            setFieldErrors((prev) => ({ ...prev, startingCity: undefined, general: undefined }));
+                          }
+                        }}
+                        placeholder="e.g. New York, NY"
+                        error={fieldErrors.startingCity}
+                        helperText="Departure city (used for flight route & travel planning)"
+                      />
+                      {isLocationExcluded(startingCity, excludedLocations) && (
+                        <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
+                          <span>⚠️</span>
+                          <span>Note: You have this location on your do not suggest list.</span>
+                        </p>
+                      )}
+                    </div>
 
-                    <LocationPicker
-                      id="primary-destination"
-                      label="Destination"
-                      required
-                      value={primaryDestination}
-                      onQueryChange={setPrimaryDestinationQuery}
-                      onChange={(place) => {
-                        setPrimaryDestination(place);
-                        if (fieldErrors.primaryDestination) {
-                          setFieldErrors((prev) => ({ ...prev, primaryDestination: undefined, general: undefined }));
-                        }
-                      }}
-                      placeholder="e.g. Barcelona, Spain"
-                      error={fieldErrors.primaryDestination}
-                      helperText="Primary destination for stay, sights & activities"
-                    />
+                    <div>
+                      <LocationPicker
+                        id="primary-destination"
+                        label="Destination"
+                        required
+                        value={primaryDestination}
+                        onQueryChange={setPrimaryDestinationQuery}
+                        onChange={(place) => {
+                          setPrimaryDestination(place);
+                          if (fieldErrors.primaryDestination) {
+                            setFieldErrors((prev) => ({ ...prev, primaryDestination: undefined, general: undefined }));
+                          }
+                        }}
+                        placeholder="e.g. Barcelona, Spain"
+                        error={fieldErrors.primaryDestination}
+                        helperText="Primary destination for stay, sights & activities"
+                      />
+                      {isLocationExcluded(primaryDestination, excludedLocations) && (
+                        <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
+                          <span>⚠️</span>
+                          <span>Note: You have this location on your do not suggest list.</span>
+                        </p>
+                      )}
+                    </div>
                   </div>
                   </fieldset>
 
+                  {/* Travel (Flight) Suggestions Toggle */}
+                  <div className="space-y-1.5 pt-6 border-t border-stone-200">
+                    <div className="flex items-center justify-between p-3.5 rounded-xl border border-stone-200 bg-stone-50/50">
+                      <div>
+                        <div className="text-xs sm:text-sm font-medium text-stone-800 flex items-center gap-1.5">
+                          <span>✈️</span>
+                          <span>Travel (Flight) Suggestions</span>
+                        </div>
+                        <div className="text-[11px] text-stone-500 mt-0.5 leading-snug">
+                          {suggestTransport
+                            ? "Suggest flight bookings and transit routes for this trip"
+                            : "Flight and travel suggestions disabled (if you already have travel planned)"}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={suggestTransport}
+                        onClick={() => {
+                          userEditedTransport.current = true;
+                          setSuggestTransportAutoFilled(false);
+                          setSuggestTransport(!suggestTransport);
+                        }}
+                        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                          suggestTransport ? "bg-[#C6923B]" : "bg-stone-300"
+                        }`}
+                      >
+                        <span
+                          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs ring-0 transition duration-200 ease-in-out ${
+                            suggestTransport ? "translate-x-5" : "translate-x-0"
+                          }`}
+                        />
+                      </button>
+                    </div>
+                    {suggestTransportAutoFilled && (
+                      <p className="text-[11px] text-[#8a5b12] flex items-center gap-1 font-medium">
+                        <span>✨</span>
+                        <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-[#70480d]">trip preferences</Link></span>
+                      </p>
+                    )}
+                  </div>
+
                   {/* Preferred Airline Selection (Destination trips only) */}
-                  <div>
+                  <div className={!suggestTransport ? "opacity-60" : ""}>
                     <label className="block text-[11px] font-semibold text-stone-500 uppercase tracking-wider mb-2">
                       Preferred Airline
                     </label>
                     <select
                       value={preferredAirline}
+                      disabled={!suggestTransport}
                       onChange={(e) => {
                         userEditedAirline.current = true;
                         setAirlineAutoFilled(false);
                         setPreferredAirline(e.target.value);
                       }}
-                      className="w-full rounded-lg border border-stone-300 bg-white px-3.5 py-2.5 text-sm text-stone-900 focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20 focus:outline-none transition-all"
+                      className="w-full rounded-lg border border-stone-300 bg-white px-3.5 py-2.5 text-sm text-stone-900 focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20 focus:outline-none transition-all disabled:bg-stone-100 disabled:text-stone-400"
                     >
                       {AIRLINE_OPTIONS.map((airline) => (
                         <option key={airline.value} value={airline.value}>
@@ -1869,7 +2188,11 @@ function getRegionBucket(text: string): string | null {
                         </option>
                       ))}
                     </select>
-                    {airlineAutoFilled ? (
+                    {!suggestTransport ? (
+                      <p className="mt-1 text-[11px] text-amber-700 font-medium">
+                        Flight suggestions disabled for this trip.
+                      </p>
+                    ) : airlineAutoFilled ? (
                       <p className="text-[11px] text-[#8a5b12] mt-1.5 flex items-center gap-1 font-medium">
                         <span>✨</span>
                         <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-[#70480d]">trip preferences</Link></span>
@@ -1899,6 +2222,19 @@ function getRegionBucket(text: string): string | null {
                       setAdditionalStops((prev) => prev.filter((p) => p.placeId !== placeId))
                     }
                   />
+                  {additionalStops.some((s) => isLocationExcluded(s, excludedLocations)) && (
+                    <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
+                      <span>⚠️</span>
+                      <span>
+                        Note: You have{" "}
+                        {additionalStops
+                          .filter((s) => isLocationExcluded(s, excludedLocations))
+                          .map((s) => s.name)
+                          .join(", ")}{" "}
+                        on your do not suggest list.
+                      </span>
+                    </p>
+                  )}
                   </fieldset>
                 </div>
               ) : (
@@ -1906,19 +2242,74 @@ function getRegionBucket(text: string): string | null {
                 <div className="space-y-5">
                   <fieldset disabled={isEditing} className="contents">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <LocationPicker
-                      id="starting-city"
-                      label="Starting City"
-                      required
-                      value={startingCity}
-                      onQueryChange={setStartingCityQuery}
-                      onChange={async (place) => {
-                        setStartingCity(place);
-                        setFieldErrors((prev) => ({ ...prev, startingCity: undefined, general: undefined }));
-                        if (place && tripType === "road_trip") {
-                          const effectiveEnd = isRoundTrip ? place : endingCity;
-                          if (effectiveEnd || stopsAlongWay.length > 0) {
-                            const res = await checkRoadTripRoute(place, effectiveEnd, stopsAlongWay, isRoundTrip);
+                    <div>
+                      <LocationPicker
+                        id="starting-city"
+                        label="Starting City"
+                        required
+                        value={startingCity}
+                        onQueryChange={setStartingCityQuery}
+                        onChange={async (place) => {
+                          setStartingCity(place);
+                          setFieldErrors((prev) => ({ ...prev, startingCity: undefined, general: undefined }));
+                          if (place && tripType === "road_trip") {
+                            const effectiveEnd = isRoundTrip ? place : endingCity;
+                            if (effectiveEnd || stopsAlongWay.length > 0) {
+                              const res = await checkRoadTripRoute(place, effectiveEnd, stopsAlongWay, isRoundTrip);
+                              if (!res.valid) {
+                                setFieldErrors((prev) => ({
+                                  ...prev,
+                                  endingCity: res.error,
+                                  general: res.error,
+                                }));
+                              } else {
+                                setFieldErrors((prev) => ({
+                                  ...prev,
+                                  endingCity: undefined,
+                                  stopsAlongWay: undefined,
+                                  general: prev.general === routeError ? undefined : prev.general,
+                                }));
+                              }
+                            }
+                            for (const stop of stopsAlongWay) {
+                              const stopCheck = await checkStopAvailability(stop, place, endingCity, isRoundTrip);
+                              if (!stopCheck.valid) {
+                                const msg = stopCheck.error || "This trip has no available routes between the selected destinations.";
+                                setFieldErrors((prev) => ({
+                                  ...prev,
+                                  stopsAlongWay: msg,
+                                  general: msg,
+                                }));
+                                break;
+                              }
+                            }
+                          }
+                        }}
+                        placeholder="e.g. Nashville, TN"
+                        error={fieldErrors.startingCity}
+                        helperText="Starting city for your road trip"
+                      />
+                      {isLocationExcluded(startingCity, excludedLocations) && (
+                        <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
+                          <span>⚠️</span>
+                          <span>Note: You have this location on your do not suggest list.</span>
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <LocationPicker
+                        id="ending-city"
+                        label="Ending City"
+                        required={!isRoundTrip}
+                        disabled={isRoundTrip}
+                        value={isRoundTrip ? startingCity : endingCity}
+                        onQueryChange={setEndingCityQuery}
+                        onChange={async (place) => {
+                          setEndingCity(place);
+                          setFieldErrors((prev) => ({ ...prev, endingCity: undefined, general: undefined }));
+                          if (place && startingCity && tripType === "road_trip") {
+                            const res = await checkRoadTripRoute(startingCity, place, stopsAlongWay, isRoundTrip);
                             if (!res.valid) {
                               setFieldErrors((prev) => ({
                                 ...prev,
@@ -1933,70 +2324,31 @@ function getRegionBucket(text: string): string | null {
                                 general: prev.general === routeError ? undefined : prev.general,
                               }));
                             }
-                          }
-                          for (const stop of stopsAlongWay) {
-                            const stopCheck = await checkStopAvailability(stop, place, endingCity, isRoundTrip);
-                            if (!stopCheck.valid) {
-                              const msg = stopCheck.error || "This trip has no available routes between the selected destinations.";
-                              setFieldErrors((prev) => ({
-                                ...prev,
-                                stopsAlongWay: msg,
-                                general: msg,
-                              }));
-                              break;
+                            for (const stop of stopsAlongWay) {
+                              const stopCheck = await checkStopAvailability(stop, startingCity, place, isRoundTrip);
+                              if (!stopCheck.valid) {
+                                const msg = stopCheck.error || "This trip has no available routes between the selected destinations.";
+                                setFieldErrors((prev) => ({
+                                  ...prev,
+                                  stopsAlongWay: msg,
+                                  general: msg,
+                                }));
+                                break;
+                              }
                             }
                           }
-                        }
-                      }}
-                      placeholder="e.g. Nashville, TN"
-                      error={fieldErrors.startingCity}
-                      helperText="Starting city for your road trip"
-                    />
-
-                    <LocationPicker
-                      id="ending-city"
-                      label="Ending City"
-                      required={!isRoundTrip}
-                      disabled={isRoundTrip}
-                      value={isRoundTrip ? startingCity : endingCity}
-                      onQueryChange={setEndingCityQuery}
-                      onChange={async (place) => {
-                        setEndingCity(place);
-                        setFieldErrors((prev) => ({ ...prev, endingCity: undefined, general: undefined }));
-                        if (place && startingCity && tripType === "road_trip") {
-                          const res = await checkRoadTripRoute(startingCity, place, stopsAlongWay, isRoundTrip);
-                          if (!res.valid) {
-                            setFieldErrors((prev) => ({
-                              ...prev,
-                              endingCity: res.error,
-                              general: res.error,
-                            }));
-                          } else {
-                            setFieldErrors((prev) => ({
-                              ...prev,
-                              endingCity: undefined,
-                              stopsAlongWay: undefined,
-                              general: prev.general === routeError ? undefined : prev.general,
-                            }));
-                          }
-                          for (const stop of stopsAlongWay) {
-                            const stopCheck = await checkStopAvailability(stop, startingCity, place, isRoundTrip);
-                            if (!stopCheck.valid) {
-                              const msg = stopCheck.error || "This trip has no available routes between the selected destinations.";
-                              setFieldErrors((prev) => ({
-                                ...prev,
-                                stopsAlongWay: msg,
-                                general: msg,
-                              }));
-                              break;
-                            }
-                          }
-                        }
-                      }}
-                      placeholder={isRoundTrip ? "Same as starting city (Round Trip)" : "e.g. New Orleans, LA"}
-                      error={fieldErrors.endingCity}
-                      helperText={isRoundTrip ? "Automatic for round trips" : "Ending city for your road trip"}
-                    />
+                        }}
+                        placeholder={isRoundTrip ? "Same as starting city (Round Trip)" : "e.g. New Orleans, LA"}
+                        error={fieldErrors.endingCity}
+                        helperText={isRoundTrip ? "Automatic for round trips" : "Ending city for your road trip"}
+                      />
+                      {!isRoundTrip && isLocationExcluded(endingCity, excludedLocations) && (
+                        <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
+                          <span>⚠️</span>
+                          <span>Note: You have this location on your do not suggest list.</span>
+                        </p>
+                      )}
+                    </div>
                   </div>
 
                   <LocationMultiPicker
@@ -2073,6 +2425,19 @@ function getRegionBucket(text: string): string | null {
                       }
                     }}
                   />
+                  {stopsAlongWay.some((s) => isLocationExcluded(s, excludedLocations)) && (
+                    <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
+                      <span>⚠️</span>
+                      <span>
+                        Note: You have{" "}
+                        {stopsAlongWay
+                          .filter((s) => isLocationExcluded(s, excludedLocations))
+                          .map((s) => s.name)
+                          .join(", ")}{" "}
+                        on your do not suggest list.
+                      </span>
+                    </p>
+                  )}
 
                   </fieldset>
                   <OffPathDistanceField
@@ -2182,6 +2547,42 @@ function getRegionBucket(text: string): string | null {
                 </div>
               )}
 
+              {/* Locations to Not Suggest */}
+              <div className="p-4 rounded-xl border border-stone-200 bg-stone-50/50 space-y-3">
+                <div>
+                  <div className="flex items-center gap-1.5 text-xs sm:text-sm font-medium text-stone-800">
+                    <span>🚫</span>
+                    <span>Locations to Not Suggest</span>
+                  </div>
+                  <div className="text-[11px] text-stone-500 mt-0.5">
+                    Places or cities Waypoint should avoid suggesting as detours or stops for this trip
+                  </div>
+                </div>
+                <LocationMultiPicker
+                  label="Excluded Locations"
+                  placeholder="Search places or cities to avoid suggesting..."
+                  places={excludedLocations}
+                  onAddPlace={(place) => {
+                    userEditedExcludedLocations.current = true;
+                    setExcludedLocationsAutoFilled(false);
+                    if (!excludedLocations.some((p) => p.placeId === place.placeId)) {
+                      setExcludedLocations((prev) => [...prev, place]);
+                    }
+                  }}
+                  onRemovePlace={(placeId) => {
+                    userEditedExcludedLocations.current = true;
+                    setExcludedLocationsAutoFilled(false);
+                    setExcludedLocations((prev) => prev.filter((p) => p.placeId !== placeId));
+                  }}
+                />
+                {excludedLocationsAutoFilled && (
+                  <p className="text-[11px] text-[#8a5b12] flex items-center gap-1 font-medium">
+                    <span>✨</span>
+                    <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-[#70480d]">trip preferences</Link></span>
+                  </p>
+                )}
+              </div>
+
               {/* Departure & Return Dates */}
               <div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -2279,79 +2680,43 @@ function getRegionBucket(text: string): string | null {
                 </div>
               </div>
 
-              {/* Trip Style & Total Budget */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-[11px] font-semibold text-stone-500 uppercase tracking-wider mb-2">
-                    Trip Style
-                  </label>
-                  <div className="relative">
-                    <select
-                      value={tripStyle}
-                      onChange={(e) => {
-                        userEditedStyle.current = true;
-                        setTripStyleAutoFilled(false);
-                        setTripStyle(e.target.value);
-                      }}
-                      className="w-full appearance-none rounded-lg border border-stone-300 bg-white px-3.5 py-2.5 pr-8 text-sm text-stone-900 focus:outline-none focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20 transition-all"
-                    >
-                      {STYLE_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                    <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-3 text-stone-400">
-                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                      </svg>
-                    </div>
-                  </div>
-                  {tripStyleAutoFilled && (
-                    <p className="text-[11px] text-[#8a5b12] mt-1.5 flex items-center gap-1 font-medium">
-                      <span>✨</span>
-                      <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-[#70480d]">trip preferences</Link></span>
-                    </p>
-                  )}
+              {/* Total Budget */}
+              <div>
+                <label className="block text-[11px] font-semibold text-stone-500 uppercase tracking-wider mb-2">
+                  Total Budget <span className="text-red-500">*</span>
+                </label>
+                <div className="relative">
+                  <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center text-stone-400 text-sm font-medium">
+                    $
+                  </span>
+                  <input
+                    type="text"
+                    value={budget}
+                    onChange={(e) => {
+                      setBudget(e.target.value);
+                      if (fieldErrors.budget) {
+                        setFieldErrors((prev) => ({ ...prev, budget: undefined, general: undefined }));
+                      }
+                    }}
+                    placeholder="e.g. 4500"
+                    className={`w-full rounded-lg border bg-white pl-8 pr-3.5 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none transition-all ${
+                      fieldErrors.budget
+                        ? "border-red-500 ring-2 ring-red-500/20"
+                        : "border-stone-300 focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20"
+                    }`}
+                  />
                 </div>
-
-                <div>
-                  <label className="block text-[11px] font-semibold text-stone-500 uppercase tracking-wider mb-2">
-                    Total Budget <span className="text-red-500">*</span>
-                  </label>
-                  <div className="relative">
-                    <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center text-stone-400 text-sm font-medium">
-                      $
-                    </span>
-                    <input
-                      type="text"
-                      value={budget}
-                      onChange={(e) => {
-                        setBudget(e.target.value);
-                        if (fieldErrors.budget) {
-                          setFieldErrors((prev) => ({ ...prev, budget: undefined, general: undefined }));
-                        }
-                      }}
-                      placeholder="e.g. 4500"
-                      className={`w-full rounded-lg border bg-white pl-8 pr-3.5 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none transition-all ${
-                        fieldErrors.budget
-                          ? "border-red-500 ring-2 ring-red-500/20"
-                          : "border-stone-300 focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20"
-                      }`}
-                    />
-                  </div>
-                  {fieldErrors.budget ? (
-                    <p className="text-xs text-red-600 mt-1.5 flex items-center gap-1 font-medium">
-                      <span>⚠️</span>
-                      <span>{fieldErrors.budget}</span>
-                    </p>
-                  ) : (
-                    <p className="text-[11px] text-stone-500 mt-1.5 leading-snug">
-                      For one traveler: {tripType === "road_trip" ? "fuel" : "your flight"}, food and activities. We
-                      plan around it, picking cheaper places when needed. Hotels aren&apos;t included yet.
-                    </p>
-                  )}
-                </div>
+                {fieldErrors.budget ? (
+                  <p className="text-xs text-red-600 mt-1.5 flex items-center gap-1 font-medium">
+                    <span>⚠️</span>
+                    <span>{fieldErrors.budget}</span>
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-stone-500 mt-1.5 leading-snug">
+                    For one traveler: {tripType === "road_trip" ? "fuel" : "your flight"}, food and activities. We
+                    plan around it, picking cheaper places when needed. Hotels aren&apos;t included yet.
+                  </p>
+                )}
               </div>
 
               {/* Trip Pacing */}
@@ -2430,59 +2795,106 @@ function getRegionBucket(text: string): string | null {
                 </p>
               </div>
 
-              {/* Accommodation Tag Pills */}
-              <div className="space-y-2">
-                {accommodationsAutoFilled && (
+              {/* Hotel & Accommodation Suggestions Toggle */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between p-3.5 rounded-xl border border-stone-200 bg-stone-50/50">
+                  <div>
+                    <div className="text-xs sm:text-sm font-medium text-stone-800 flex items-center gap-1.5">
+                      <span>🏨</span>
+                      <span>Hotel & Accommodation Suggestions</span>
+                    </div>
+                    <div className="text-[11px] text-stone-500 mt-0.5 leading-snug">
+                      {suggestHotels
+                        ? "Suggest hotels and places to stay for this trip"
+                        : "Hotel suggestions disabled (if you already have lodging booked)"}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={suggestHotels}
+                    onClick={() => {
+                      userEditedHotels.current = true;
+                      setSuggestHotelsAutoFilled(false);
+                      setSuggestHotels(!suggestHotels);
+                    }}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                      suggestHotels ? "bg-[#C6923B]" : "bg-stone-300"
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs ring-0 transition duration-200 ease-in-out ${
+                        suggestHotels ? "translate-x-5" : "translate-x-0"
+                      }`}
+                    />
+                  </button>
+                </div>
+                {suggestHotelsAutoFilled && (
                   <p className="text-[11px] text-[#8a5b12] flex items-center gap-1 font-medium">
                     <span>✨</span>
-                    <span>Pre-selected based on your <Link href={routes.profile} className="underline hover:text-[#70480d]">accommodation preferences</Link></span>
+                    <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-[#70480d]">trip preferences</Link></span>
                   </p>
                 )}
-                <div className="flex flex-wrap gap-2.5">
-                  {ACCOMMODATION_OPTIONS.map((option) => {
-                    const isSelected = selectedAccommodations.includes(option);
-                    return (
-                      <button
-                        key={option}
-                        type="button"
-                        onClick={() => toggleAccommodation(option)}
-                        className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-medium border transition-all ${isSelected
-                          ? "border-[#C6923B] bg-[#FDF9F2] text-[#A27228] shadow-xs ring-1 ring-[#C6923B]"
-                          : "border-stone-200 bg-white text-stone-700 hover:border-stone-300 hover:bg-stone-50/50"
-                          }`}
-                      >
-                        {option}
-                      </button>
-                    );
-                  })}
-                </div>
               </div>
 
-              {/* Specific Accommodation Requests */}
-              <div className="pt-2">
-                <label className="block text-[11px] font-semibold text-stone-500 uppercase tracking-wider mb-2">
-                  Any Specific Accommodation Requests?
-                </label>
-                <textarea
-                  rows={4}
-                  value={accommodationRequests}
-                  onChange={(e) => setAccommodationRequests(e.target.value)}
-                  placeholder="e.g. prefer ocean-facing rooms, need accessible facilities..."
-                  className="w-full rounded-lg border border-stone-300 bg-white px-3.5 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20 transition-all resize-y"
-                />
-              </div>
+              {/* Accommodation Options (only shown when hotel suggestions are enabled) */}
+              {suggestHotels && (
+                <>
+                  {/* Accommodation Tag Pills */}
+                  <div className="space-y-2">
+                    {accommodationsAutoFilled && (
+                      <p className="text-[11px] text-[#8a5b12] flex items-center gap-1 font-medium">
+                        <span>✨</span>
+                        <span>Pre-selected based on your <Link href={routes.profile} className="underline hover:text-[#70480d]">accommodation preferences</Link></span>
+                      </p>
+                    )}
+                    <div className="flex flex-wrap gap-2.5">
+                      {ACCOMMODATION_OPTIONS.map((option) => {
+                        const isSelected = selectedAccommodations.includes(option);
+                        return (
+                          <button
+                            key={option}
+                            type="button"
+                            onClick={() => toggleAccommodation(option)}
+                            className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-medium border transition-all ${isSelected
+                              ? "border-[#C6923B] bg-[#FDF9F2] text-[#A27228] shadow-xs ring-1 ring-[#C6923B]"
+                              : "border-stone-200 bg-white text-stone-700 hover:border-stone-300 hover:bg-stone-50/50"
+                              }`}
+                          >
+                            {option}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Specific Accommodation Requests */}
+                  <div className="pt-2">
+                    <label className="block text-[11px] font-semibold text-stone-500 uppercase tracking-wider mb-2">
+                      Any Specific Accommodation Requests?
+                    </label>
+                    <textarea
+                      rows={4}
+                      value={accommodationRequests}
+                      onChange={(e) => setAccommodationRequests(e.target.value)}
+                      placeholder="e.g. prefer ocean-facing rooms, need accessible facilities..."
+                      className="w-full rounded-lg border border-stone-300 bg-white px-3.5 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20 transition-all resize-y"
+                    />
+                  </div>
+                </>
+              )}
             </div>
           )}
 
-          {/* STEP 3: ACTIVITIES */}
+          {/* STEP 3: ACTIVITIES & STYLES */}
           {currentStep === 3 && (
             <div className="space-y-7 animate-in fade-in duration-200">
               <div>
                 <h1 className="font-serif text-2xl sm:text-3xl font-normal text-stone-900 tracking-tight">
-                  Activities
+                  Activities & Styles
                 </h1>
                 <p className="mt-1 text-xs sm:text-sm text-stone-500">
-                  What do you want to do? We&apos;ll build your itinerary around these.
+                  What do you want to experience? Pick your favorite vibes, activities, and must-see spots — or tell us what to skip.
                 </p>
               </div>
 
@@ -2515,36 +2927,174 @@ function getRegionBucket(text: string): string | null {
                 )}
               </div>
 
-              {/* Activity Tag Pills */}
-              <div className="space-y-2">
-                {activitiesAutoFilled && (
+              {/* Trip Styles (What you want recommended) */}
+              <div className="space-y-3 pt-2">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <label className="block text-xs sm:text-sm font-semibold text-stone-900">
+                      Trip Styles & Vibes
+                    </label>
+                    <p className="text-xs text-stone-500 mt-0.5">
+                      Select the vibes and styles you want Waypoint to recommend for this trip.
+                    </p>
+                  </div>
+                  {selectedStyles.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        userEditedStyle.current = true;
+                        setTripStyleAutoFilled(false);
+                        setSelectedStyles([]);
+                        setTripStyle("");
+                      }}
+                      className="text-xs text-stone-400 hover:text-stone-600 transition-colors"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+
+                {tripStyleAutoFilled && (
                   <p className="text-[11px] text-[#8a5b12] flex items-center gap-1 font-medium">
                     <span>✨</span>
-                    <span>Activities pre-selected based on your <Link href={routes.profile} className="underline hover:text-[#70480d]">trip preferences</Link></span>
+                    <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-[#70480d]">trip preferences</Link></span>
                   </p>
                 )}
-                <div className="flex flex-wrap gap-2.5">
-                {ACTIVITY_OPTIONS.map((option) => {
-                  const isSelected = selectedActivities.includes(option);
-                  return (
-                    <button
-                      key={option}
-                      type="button"
-                      onClick={() => toggleActivity(option)}
-                      className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-medium border transition-all ${isSelected
-                        ? "border-[#C6923B] bg-[#FDF9F2] text-[#A27228] shadow-xs ring-1 ring-[#C6923B]"
-                        : "border-stone-200 bg-white text-stone-700 hover:border-stone-300 hover:bg-stone-50/50"
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+                  {AVAILABLE_STYLES.map((opt) => {
+                    const isSelected = selectedStyles.includes(opt.value);
+                    const isExcluded = excludedStyles.includes(opt.value);
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        disabled={isExcluded}
+                        onClick={() => toggleSelectedStyle(opt.value)}
+                        className={`text-left p-3 rounded-xl border transition-all relative flex flex-col justify-between ${
+                          isExcluded
+                            ? "opacity-40 bg-stone-100 border-stone-200 text-stone-400 cursor-not-allowed select-none"
+                            : isSelected
+                            ? "border-[#C6923B] bg-[#FDF9F2] text-[#A27228] shadow-xs ring-1 ring-[#C6923B]"
+                            : "border-stone-200 bg-white text-stone-700 hover:border-stone-300 hover:bg-stone-50/50"
                         }`}
+                      >
+                        <div className="flex items-start justify-between gap-1 mb-1.5">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-stone-400">
+                            {opt.category}
+                          </span>
+                          <div
+                            className={`w-4 h-4 rounded flex items-center justify-center transition-colors text-[10px] ${
+                              isExcluded
+                                ? "border border-stone-300 bg-stone-100 text-stone-400"
+                                : isSelected
+                                ? "bg-[#C6923B] text-white"
+                                : "border border-stone-300 bg-white"
+                            }`}
+                          >
+                            {isExcluded ? "—" : isSelected && "✓"}
+                          </div>
+                        </div>
+                        <div>
+                          <div className={`text-xs sm:text-sm font-semibold ${isExcluded ? "text-stone-400" : isSelected ? "text-[#8a5b12]" : "text-stone-800"}`}>
+                            {opt.label}
+                          </div>
+                          <div className="text-[11px] text-stone-500 line-clamp-2 mt-0.5 leading-snug">
+                            {opt.description}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Trip Styles to Not Recommend */}
+              <div className="space-y-3 pt-4 border-t border-stone-200">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="flex items-center gap-1.5">
+                      <span>🚫</span>
+                      <label className="block text-xs sm:text-sm font-semibold text-stone-900">
+                        Styles & Activities to Not Recommend
+                      </label>
+                    </div>
+                    <p className="text-xs text-stone-500 mt-0.5">
+                      Choose styles or activity types Waypoint should avoid suggesting on this trip.
+                    </p>
+                  </div>
+                  {excludedStyles.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        userEditedExcludedStyles.current = true;
+                        setExcludedStylesAutoFilled(false);
+                        setExcludedStyles([]);
+                      }}
+                      className="text-xs text-stone-400 hover:text-stone-600 transition-colors"
                     >
-                      {option}
+                      Clear
                     </button>
-                  );
-                })}
+                  )}
+                </div>
+
+                {excludedStylesAutoFilled && (
+                  <p className="text-[11px] text-[#8a5b12] flex items-center gap-1 font-medium">
+                    <span>✨</span>
+                    <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-[#70480d]">trip preferences</Link></span>
+                  </p>
+                )}
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+                  {AVAILABLE_STYLES.map((opt) => {
+                    const isExcluded = excludedStyles.includes(opt.value);
+                    const isSelected = selectedStyles.includes(opt.value);
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        disabled={isSelected}
+                        onClick={() => toggleExcludedStyle(opt.value)}
+                        className={`text-left p-3 rounded-xl border transition-all relative flex flex-col justify-between ${
+                          isSelected
+                            ? "opacity-40 bg-stone-100 border-stone-200 text-stone-400 cursor-not-allowed select-none"
+                            : isExcluded
+                            ? "bg-rose-50/70 border-rose-300 shadow-xs ring-1 ring-rose-400 text-rose-900"
+                            : "border-stone-200 bg-white text-stone-700 hover:border-stone-300 hover:bg-stone-50/50"
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-1 mb-1.5">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-stone-400">
+                            {opt.category}
+                          </span>
+                          <div
+                            className={`w-4 h-4 rounded flex items-center justify-center transition-colors text-[10px] font-bold ${
+                              isSelected
+                                ? "border border-stone-300 bg-stone-100 text-stone-400"
+                                : isExcluded
+                                ? "bg-rose-600 text-white"
+                                : "border border-stone-300 bg-white text-stone-400"
+                            }`}
+                          >
+                            {isSelected ? "—" : isExcluded ? "✕" : ""}
+                          </div>
+                        </div>
+                        <div>
+                          <div className={`text-xs sm:text-sm font-semibold ${isSelected ? "text-stone-400" : isExcluded ? "text-rose-900" : "text-stone-800"}`}>
+                            {opt.label}
+                          </div>
+                          <div className="text-[11px] text-stone-500 line-clamp-2 mt-0.5 leading-snug">
+                            {opt.description}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
               {/* Anything Else You'd Like to Include */}
-              <div className="pt-2">
+              <div className="pt-2 border-t border-stone-200">
                 <label className="block text-[11px] font-semibold text-stone-500 uppercase tracking-wider mb-2">
                   Anything Else You&apos;d Like to Include?
                 </label>
@@ -2754,10 +3304,45 @@ function getRegionBucket(text: string): string | null {
                   </div>
 
                   <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                    <span className="text-stone-400 font-medium">Style</span>
+                    <span className="text-stone-400 font-medium">Trip Styles</span>
                     <span className="text-stone-900">
-                      {STYLE_OPTIONS.find((opt) => opt.value === tripStyle)?.label || tripStyle || "—"}
+                      {selectedStyles.length > 0
+                        ? selectedStyles
+                            .map((s) => AVAILABLE_STYLES.find((opt) => opt.value === s)?.label || s)
+                            .join(", ")
+                        : STYLE_OPTIONS.find((opt) => opt.value === tripStyle)?.label || tripStyle || "—"}
                     </span>
+                  </div>
+
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
+                    <span className="text-stone-400 font-medium">Excluded Styles</span>
+                    <span className="text-stone-900">
+                      {excludedStyles.length > 0
+                        ? excludedStyles
+                            .map((s) => AVAILABLE_STYLES.find((opt) => opt.value === s)?.label || s)
+                            .join(", ")
+                        : "None"}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
+                    <span className="text-stone-400 font-medium">Excluded Locations</span>
+                    <div className="text-stone-900">
+                      {excludedLocations.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          {excludedLocations.map((loc) => (
+                            <span
+                              key={loc.placeId}
+                              className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs bg-rose-50 text-rose-800 border border-rose-200"
+                            >
+                              🚫 {loc.name}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        "None"
+                      )}
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
@@ -2775,6 +3360,16 @@ function getRegionBucket(text: string): string | null {
                     <span className="text-stone-900">
                       {selectedAccommodations.length > 0 ? selectedAccommodations.join(", ") : "—"}
                     </span>
+                  </div>
+
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
+                    <span className="text-stone-400 font-medium">Hotel Suggestions</span>
+                    <span className="text-stone-900">{suggestHotels ? "Enabled" : "Disabled"}</span>
+                  </div>
+
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
+                    <span className="text-stone-400 font-medium">Flight Suggestions</span>
+                    <span className="text-stone-900">{suggestTransport ? "Enabled" : "Disabled"}</span>
                   </div>
 
                   <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">

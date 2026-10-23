@@ -205,6 +205,48 @@ def extract_must_visit(data: dict[str, Any]) -> list[MustVisitInput]:
     return places
 
 
+def extract_excluded_places(data: dict[str, Any]) -> list[StopInput]:
+    """The trip's excluded places ({'placeId', 'name', ...}) as engine inputs; malformed entries are skipped."""
+    prefs = data.get("preferences") or {}
+    raw = (
+        data.get("excludedPlaces")
+        or data.get("excluded_places")
+        or data.get("excludedLocations")
+        or data.get("excluded_locations")
+        or prefs.get("excludedLocations")
+        or prefs.get("excluded_locations")
+        or prefs.get("excludedPlaces")
+        or prefs.get("excluded_places")
+        or []
+    )
+    places: list[StopInput] = []
+    seen: set[str] = set()
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        pid = item.get("placeId") or item.get("place_id")
+        name = item.get("name") or "Excluded place"
+        if pid and str(pid) not in seen:
+            seen.add(str(pid))
+            places.append(StopInput(place_id=str(pid), name=str(name)))
+    return places
+
+
+def extract_excluded_styles(data: dict[str, Any]) -> list[str]:
+    """The trip's excluded styles as lowercase engine style strings; unmapped or invalid styles are skipped."""
+    prefs = data.get("preferences") or {}
+    raw = (
+        data.get("excludedStyles")
+        or data.get("excluded_styles")
+        or prefs.get("excludedStyles")
+        or prefs.get("excluded_styles")
+        or []
+    )
+    if isinstance(raw, str):
+        raw = [raw]
+    return map_styles_list(raw or [])
+
+
 def extract_departure(data: dict[str, Any]) -> Optional[StopInput]:
     """A destination trip's departure city (startingCity + its place ID), which prices the flight; None when it
     wasn't picked from the location search (a typed name can't be located reliably)."""
@@ -291,6 +333,19 @@ def trip_json_to_generate_request(trip_data: Union[dict[str, Any], str, Path]) -
     if pace not in ("relaxed", "moderate", "packed"):
         pace = "moderate"
 
+    excluded_places = extract_excluded_places(data)
+    excluded_styles = extract_excluded_styles(data)
+    suggest_hotels = (
+        prefs.get("suggestHotels")
+        if prefs.get("suggestHotels") is not None
+        else (prefs.get("suggest_hotels") if prefs.get("suggest_hotels") is not None else True)
+    )
+    suggest_transport = (
+        prefs.get("suggestTransport")
+        if prefs.get("suggestTransport") is not None
+        else (prefs.get("suggest_transport") if prefs.get("suggest_transport") is not None else True)
+    )
+
     trip_preferences = TripPreferences(
         styles=mapped_styles,
         pace=pace,
@@ -300,6 +355,10 @@ def trip_json_to_generate_request(trip_data: Union[dict[str, Any], str, Path]) -
         stop_frequency=prefs.get("stopFrequency") or prefs.get("stop_frequency") or "some",
         route_style=prefs.get("routeStyle") or prefs.get("route_style") or "fastest",
         budget_usd=_budget_usd(prefs, data),
+        excluded_places=excluded_places,
+        excluded_styles=excluded_styles,
+        suggest_hotels=suggest_hotels,
+        suggest_transport=suggest_transport,
     )
 
     return GenerateRequest(
@@ -310,6 +369,10 @@ def trip_json_to_generate_request(trip_data: Union[dict[str, Any], str, Path]) -
         stops=stops,
         preferences=trip_preferences,
         must_visit=extract_must_visit(data),
+        excluded_places=excluded_places,
+        excluded_styles=excluded_styles,
+        suggest_hotels=suggest_hotels,
+        suggest_transport=suggest_transport,
         departure=extract_departure({**data, "tripType": trip_type}),
     )
 

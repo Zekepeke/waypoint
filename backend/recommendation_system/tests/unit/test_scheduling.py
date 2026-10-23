@@ -343,3 +343,36 @@ def test_stops_on_driving_days_are_kept_short_unless_a_top_sight(config):
     assert clock.visit_min(trail) == config.road_trip.max_stop_min
     trail.candidate.landmark = True
     assert clock.visit_min(trail) == min(150, config.road_trip.max_highlight_stop_min)
+
+
+def test_food_excluded_keeps_meals_and_picks_closest_quick_location(config):
+    items = [scored(config, f"a{i}", 41.39 + i * 0.001, 2.17, rank=i + 1) for i in range(3)]
+    far_gourmet = scored(config, "far_gourmet", 41.401, 2.17, "restaurant", "restaurant", rank=1)
+    near_quick = scored(config, "near_quick", 41.3905, 2.17, "cafe", "cafe", rank=50)
+
+    normal_ctx = ctx(config, "relaxed")
+    [normal_day] = plan_stay([TUESDAY], STOP, [], items, [far_gourmet, near_quick], normal_ctx, 0)
+    normal_meals = [a.place_id for a in normal_day.activities if a.is_meal]
+    assert "far_gourmet" in normal_meals
+
+    excluded_ctx = ctx(config, "relaxed")
+    excluded_ctx.food_excluded = True
+    [excluded_day] = plan_stay([TUESDAY], STOP, [], items, [far_gourmet, near_quick], excluded_ctx, 0)
+    excluded_meals = [a.place_id for a in excluded_day.activities if a.is_meal]
+    assert len(excluded_meals) == 3
+    assert "near_quick" in excluded_meals
+
+
+def test_food_preferred_allows_wider_search_radius_for_destination_dining(config):
+    items = [scored(config, f"a{i}", 41.39 + i * 0.001, 2.17, rank=i + 1) for i in range(3)]
+    far_destination = scored(config, "destination_dining", 41.412, 2.17, "restaurant", "restaurant", rank=1)
+    plain_local = scored(config, "plain_local", 41.394, 2.17, "restaurant", "restaurant", rank=99)
+
+    normal_ctx = ctx(config, "relaxed")
+    [normal_day] = plan_stay([TUESDAY], STOP, [], items, [far_destination, plain_local], normal_ctx, 0)
+    assert "plain_local" in [a.place_id for a in normal_day.activities if a.is_meal]
+
+    pref_ctx = ctx(config, "relaxed")
+    pref_ctx.food_preferred = True
+    [pref_day] = plan_stay([TUESDAY], STOP, [], items, [far_destination, plain_local], pref_ctx, 0)
+    assert "destination_dining" in [a.place_id for a in pref_day.activities if a.is_meal]

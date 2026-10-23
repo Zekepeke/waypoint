@@ -505,6 +505,26 @@ async def create_trip(
         await verify_destination_trip(payload, places_service)
     elif payload.trip_type == "road_trip":
         await verify_road_trip_route(payload, places_service)
+
+    if not payload.image_url:
+        dest_query = (
+            payload.primary_destination
+            if payload.trip_type == "destination"
+            else (payload.ending_city or payload.name)
+        )
+        if dest_query:
+            try:
+                from recommendation_system.api.dependencies import get_photo_finder
+                photo_finder = get_photo_finder()
+                trip_style = payload.preferences.trip_styles[0] if payload.preferences.trip_styles else None
+                photo = await photo_finder.find_destination_photo(dest_query, style=trip_style)
+                if photo:
+                    payload.image_url = photo.url
+                    payload.image_credit = photo.credit
+                    payload.image_credit_url = photo.credit_url
+            except Exception as exc:
+                logger.warning("Could not resolve scenic destination photo for %r: %r", dest_query, exc)
+
     return await asyncio.to_thread(trips_repo.create_trip, db, caller=caller, payload=payload)
 
 

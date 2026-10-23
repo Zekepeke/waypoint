@@ -6,13 +6,18 @@ import { useEffect, useRef, useState } from "react";
 
 import { ApiError, deleteTrip, listTrips, updateTripName, type TripResponse } from "@/lib/api";
 import EditableTripTitle from "@/components/EditableTripTitle";
+import { getDefaultTripPhoto } from "@/lib/defaultTripPhotos";
+import { lookupKnownAirportOrCityCoords } from "@/lib/cityCoords";
+import { getNormalizedCoords } from "@/lib/mapCache";
 import {
   forgetSharedTripWorkspace,
   prefetchTripWorkspace,
+  readSharedTripWorkspace,
   renameSharedTripWorkspace,
 } from "@/lib/tripPlanCache";
 import { useAuth } from "@/context/AuthContext";
 import UserMenu from "@/components/auth/UserMenu";
+import { routes } from "@/lib/routes";
 
 interface FeaturedTrip {
   id: string;
@@ -118,6 +123,11 @@ interface SavedTrip {
   isOwner?: boolean;
   role?: string;
   ownerName?: string;
+  lat?: number | null;
+  lng?: number | null;
+  imageUrl?: string | null;
+  imageCredit?: string | null;
+  imageCreditUrl?: string | null;
 }
 
 function calculateDays(startDate?: string, endDate?: string): number {
@@ -127,29 +137,6 @@ function calculateDays(startDate?: string, endDate?: string): number {
   const diffTime = end.getTime() - start.getTime();
   const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
   return diffDays > 0 ? diffDays : 1;
-}
-
-function getTripImage(destination: string, style?: string): string {
-  const lower = (destination + " " + (style || "")).toLowerCase();
-  if (lower.includes("spain") || lower.includes("barcelona")) {
-    return "https://images.unsplash.com/photo-1583422409516-2895a77efded?auto=format&fit=crop&w=800&q=80";
-  }
-  if (lower.includes("japan") || lower.includes("tokyo") || lower.includes("kyoto")) {
-    return "https://images.unsplash.com/photo-1493976040374-85c8e12f0c0e?auto=format&fit=crop&w=800&q=80";
-  }
-  if (lower.includes("italy") || lower.includes("rome") || lower.includes("amalfi")) {
-    return "https://images.unsplash.com/photo-1533105079780-92b9be482077?auto=format&fit=crop&w=800&q=80";
-  }
-  if (lower.includes("beach") || lower.includes("coast") || lower.includes("island")) {
-    return "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=800&q=80";
-  }
-  if (lower.includes("road") || lower.includes("drive")) {
-    return "https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?auto=format&fit=crop&w=800&q=80";
-  }
-  if (lower.includes("mountain") || lower.includes("hike") || lower.includes("outdoor")) {
-    return "https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=800&q=80";
-  }
-  return "https://images.unsplash.com/photo-1488646953014-85cb44e25828?auto=format&fit=crop&w=800&q=80";
 }
 
 export default function TripsPage() {
@@ -277,12 +264,28 @@ export default function TripsPage() {
           const ownerEntry = Object.values(rt.tripMembers || {}).find((m) => m.role === "owner");
           const ownerName = ownerEntry?.username || (isOwner ? "You" : undefined);
 
+          const ws = readSharedTripWorkspace(rt.id);
+          const firstLocWithImage = ws?.locations.find((l) => l.imageUrl);
+          const firstLocWithCoords = ws?.locations.find((l) => getNormalizedCoords(l) != null);
+          const cachedCoords = firstLocWithCoords ? getNormalizedCoords(firstLocWithCoords) : null;
+          const destName = rt.destinationSummary || rt.primaryDestination || rt.name;
+          const knownCoords = lookupKnownAirportOrCityCoords(destName);
+
+          const defaultPhoto = getDefaultTripPhoto(destName, rt.preferences?.tripStyles?.[0]);
+          const finalImageUrl = rt.imageUrl || ws?.trip?.imageUrl || defaultPhoto.url;
+          const finalImageCredit = rt.imageUrl
+            ? (rt.imageCredit ?? ws?.trip?.imageCredit ?? null)
+            : defaultPhoto.credit;
+          const finalImageCreditUrl = rt.imageUrl
+            ? (rt.imageCreditUrl ?? ws?.trip?.imageCreditUrl ?? null)
+            : defaultPhoto.creditUrl;
+
           return {
             id: rt.id,
             userId: currentUid,
             name: rt.name,
             type: rt.tripType,
-            destination: rt.destinationSummary,
+            destination: destName,
             departureDate: rt.startDate,
             returnDate: rt.endDate,
             budget: rt.preferences?.budget,
@@ -294,6 +297,11 @@ export default function TripsPage() {
             isOwner,
             role,
             ownerName,
+            lat: cachedCoords?.lat ?? knownCoords?.lat ?? null,
+            lng: cachedCoords?.lng ?? knownCoords?.lng ?? null,
+            imageUrl: finalImageUrl,
+            imageCredit: finalImageCredit,
+            imageCreditUrl: finalImageCreditUrl,
           };
         });
 
@@ -301,7 +309,34 @@ export default function TripsPage() {
         const remoteIds = new Set(mappedRemote.map((t) => t.id));
         const unsyncedDrafts = userLocalDrafts
           .filter((lt) => !remoteIds.has(lt.id))
-          .map((lt) => ({ ...lt, isOwner: true, role: "owner", canEdit: true }));
+          .map((lt) => {
+            const ws = readSharedTripWorkspace(lt.id);
+            const firstLocWithCoords = ws?.locations.find((l) => getNormalizedCoords(l) != null);
+            const cachedCoords = firstLocWithCoords ? getNormalizedCoords(firstLocWithCoords) : null;
+            const destName = lt.destination || lt.name;
+            const knownCoords = lookupKnownAirportOrCityCoords(destName);
+            const defaultPhoto = getDefaultTripPhoto(destName, lt.style);
+            const finalImageUrl = lt.imageUrl || ws?.trip?.imageUrl || defaultPhoto.url;
+            const finalImageCredit = lt.imageUrl
+              ? (lt.imageCredit ?? ws?.trip?.imageCredit ?? null)
+              : defaultPhoto.credit;
+            const finalImageCreditUrl = lt.imageUrl
+              ? (lt.imageCreditUrl ?? ws?.trip?.imageCreditUrl ?? null)
+              : defaultPhoto.creditUrl;
+
+            return {
+              ...lt,
+              isOwner: true,
+              role: "owner",
+              canEdit: true,
+              destination: destName,
+              lat: lt.lat ?? cachedCoords?.lat ?? knownCoords?.lat ?? null,
+              lng: lt.lng ?? cachedCoords?.lng ?? knownCoords?.lng ?? null,
+              imageUrl: finalImageUrl,
+              imageCredit: finalImageCredit,
+              imageCreditUrl: finalImageCreditUrl,
+            };
+          });
         const combined = [...mappedRemote, ...unsyncedDrafts];
 
         setTrips(combined);
@@ -363,7 +398,13 @@ export default function TripsPage() {
       <header className="border-b border-stone-200/60 bg-[#FAF8F5]/90 backdrop-blur-xs sticky top-0 z-30">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <span className="font-serif text-2xl tracking-tight text-stone-900 font-normal">Waypoint</span>
+            <Link
+              href={routes.landing}
+              className="font-serif text-2xl tracking-tight text-stone-900 font-normal hover:text-[#C6923B] transition-colors"
+              title="Return to landing page"
+            >
+              Waypoint
+            </Link>
           </div>
 
           <div className="flex items-center gap-3">
@@ -543,7 +584,6 @@ export default function TripsPage() {
                 const price = trip.budget
                   ? `$${Number(trip.budget).toLocaleString()}`
                   : "$—";
-                const image = getTripImage(trip.destination, trip.style);
 
                 return (
                   <div
@@ -566,14 +606,31 @@ export default function TripsPage() {
                     <div className="relative h-52 sm:h-56 w-full overflow-hidden bg-stone-100">
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img
-                        src={image}
+                        src={trip.imageUrl || getDefaultTripPhoto(trip.destination, trip.style).url}
                         alt={trip.name}
                         loading="lazy"
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 ease-out"
                       />
-                      <div className="absolute top-3.5 left-3.5 flex items-center gap-1.5 flex-wrap">
+                      {trip.imageCredit && (
+                        <span className="absolute bottom-1.5 right-2 max-w-[80%] truncate bg-black/50 px-1.5 py-0.5 text-[9px] leading-tight text-white/95 rounded backdrop-blur-2xs z-10 pointer-events-auto shadow-2xs">
+                          {trip.imageCreditUrl ? (
+                            <a
+                              href={trip.imageCreditUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              className="hover:underline"
+                            >
+                              {trip.imageCredit}
+                            </a>
+                          ) : (
+                            trip.imageCredit
+                          )}
+                        </span>
+                      )}
+                      <div className="absolute top-3.5 left-3.5 flex items-center gap-1.5 flex-wrap z-10 pointer-events-none">
                         <span
-                          className={`px-2.5 py-1 rounded backdrop-blur-xs border text-[10px] font-bold tracking-widest uppercase shadow-2xs ${
+                          className={`px-2.5 py-1 rounded backdrop-blur-xs border text-[10px] font-bold tracking-widest uppercase shadow-2xs pointer-events-auto ${
                             isOwner
                               ? "bg-[#FAF8F5]/90 border-[#E8E2D2] text-[#A27228]"
                               : "bg-emerald-500/90 border-emerald-400 text-white"
@@ -582,7 +639,7 @@ export default function TripsPage() {
                           {tag}
                         </span>
                         {!isOwner && (
-                          <span className="px-2 py-0.5 rounded bg-white/90 text-emerald-800 border border-emerald-200 text-[9px] font-bold uppercase tracking-wider backdrop-blur-xs shadow-2xs">
+                          <span className="px-2 py-0.5 rounded bg-white/90 text-emerald-800 border border-emerald-200 text-[9px] font-bold uppercase tracking-wider backdrop-blur-xs shadow-2xs pointer-events-auto">
                             Can Edit
                           </span>
                         )}
@@ -599,7 +656,7 @@ export default function TripsPage() {
                           }}
                           aria-label={`Delete ${trip.name}`}
                           title="Delete trip"
-                          className="absolute top-3.5 right-3.5 w-8 h-8 rounded-full bg-white/90 hover:bg-red-50 hover:text-red-600 text-stone-400 backdrop-blur-xs border border-stone-200/80 flex items-center justify-center transition-all shadow-2xs opacity-80 group-hover:opacity-100"
+                          className="absolute top-3.5 right-3.5 z-10 w-8 h-8 rounded-full bg-white/90 hover:bg-red-50 hover:text-red-600 text-stone-400 backdrop-blur-xs border border-stone-200/80 flex items-center justify-center transition-all shadow-2xs opacity-80 group-hover:opacity-100 pointer-events-auto"
                         >
                           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                             <path

@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     # Mapbox is driving directions. Weather (Open-Meteo) and Wikipedia/Wikidata need no key.
     geoapify_api_key: str = Field(default="", validation_alias=AliasChoices("GEOAPIF_API_KEY", "GEOAPIFY_API_KEY"))
     mapbox_api_key: str = ""
+    unsplash_access_key: str = Field(default="", validation_alias=AliasChoices("UNSPLASH_ACCESS_KEY", "UNSPLASH_KEY"))
+    pexels_api_key: str = Field(default="", validation_alias=AliasChoices("PEXELS_API_KEY", "PEXELS_KEY"))
     enable_weather: bool = True
     enable_wikipedia_photos: bool = False
     # Per-user limits on endpoints that spend shared third-party quota (app/rate_limit.py).

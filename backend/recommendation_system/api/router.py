@@ -22,6 +22,7 @@ from app.repositories import trips as trips_repo
 from app.schemas.trips import (
     BudgetUpdate,
     DatesUpdate,
+    ExcludedLocationsUpdate,
     LatLngIn,
     MustVisitPlace,
     MustVisitUpdate,
@@ -377,6 +378,14 @@ async def set_preferences(
                           ("daily_driving_distance", "dailyDrivingDistance")):
         if field in payload.model_fields_set:
             changes[stored] = getattr(payload, field)
+    if payload.suggest_hotels is not None:
+        changes["suggestHotels"] = payload.suggest_hotels
+    if payload.suggest_transport is not None:
+        changes["suggestTransport"] = payload.suggest_transport
+    if payload.excluded_locations is not None:
+        changes["excludedLocations"] = [p.model_dump(by_alias=True) for p in payload.excluded_locations]
+    if payload.excluded_styles is not None:
+        changes["excludedStyles"] = payload.excluded_styles
     if payload.detour_km is not None:
         try:
             check_off_path(trip.trip_type, payload.detour_km)
@@ -393,6 +402,36 @@ async def set_preferences(
             changes["mustVisitDetourKm"] = None  # the new distance covers them again (or there are none)
 
     updated = await run_in_threadpool(trips_repo.set_preferences, db, trip_id, changes)
+    if updated is None:
+        raise TripNotFound()
+    return updated
+
+
+@router.put(
+    "/{trip_id}/excluded-locations",
+    response_model=TripOut,
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def set_excluded_locations(
+    trip_id: Annotated[TripId, Path()],
+    payload: ExcludedLocationsUpdate,
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> TripOut:
+    """Replace the trip's excluded locations. Owners and editors only. Regenerate afterwards."""
+    trip = await run_in_threadpool(trips_repo.get_trip, db, trip_id)
+    if trip is None:
+        raise TripNotFound()
+    member = trip.trip_members.get(caller.uid)
+    if member is None or member.role not in EDITOR_ROLES:
+        raise TripAccessDenied()
+    updated = await run_in_threadpool(trips_repo.set_excluded_locations, db, trip_id, payload.excluded_locations)
     if updated is None:
         raise TripNotFound()
     return updated

@@ -133,11 +133,11 @@ def test_selection_spreads_categories_across_days(config):
     assert sorted(sc.category for sc in picked) == ["museum", "museum", "park", "park"]
 
 
-def test_activities_matching_no_chosen_style_are_never_eligible(config):
+def test_activities_matching_no_chosen_style_can_still_be_eligible_without_style_boost(config):
     cinema_like = candidate(config, "mall", types=("shopping_mall",), primary_type="shopping_mall", notability=60)
     [sc] = score_candidates([cinema_like], ["museums"], config)
     assert sc.breakdown["style"] == 0
-    assert sc.status == "below_threshold"  # popular, but not what the traveler asked for
+    assert sc.status == "suggested"  # popular places without matching style can appear, preferred styles get top focus
 
 
 def test_headline_sights_are_boosted_and_always_in_play(config):

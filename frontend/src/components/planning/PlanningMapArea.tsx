@@ -2,7 +2,7 @@
 
 import React, { useEffect, type ReactNode } from "react";
 import dynamic from "next/dynamic";
-import type { TripLocation, TripMapRenderProps } from "./types";
+import type { TripLocation, TripMapRenderProps, SwapSuggestion } from "./types";
 import type { MemberLocation, TripRouteResult } from "@/lib/api";
 
 // The map (and mapbox-gl, the page's largest library) loads in its own bundle: the itinerary shows without waiting
@@ -31,6 +31,8 @@ export interface PlanningMapAreaProps {
   memberLocations?: MemberLocation[];
   renderMap?: (props: TripMapRenderProps) => ReactNode;
   children?: ReactNode;
+  previewLocation?: (TripLocation | SwapSuggestion) | null;
+  onDismissPreview?: () => void;
 }
 
 export default function PlanningMapArea({
@@ -49,6 +51,8 @@ export default function PlanningMapArea({
   memberLocations,
   renderMap,
   children,
+  previewLocation,
+  onDismissPreview,
 }: PlanningMapAreaProps) {
   useEffect(() => {
     void loadTripMap();
@@ -60,7 +64,14 @@ export default function PlanningMapArea({
       aria-label="Trip route map"
     >
       {renderMap ? (
-        renderMap({ locations, selectedLocation, onSelectLocation, selectedDay })
+        renderMap({
+          locations,
+          selectedLocation,
+          onSelectLocation,
+          selectedDay,
+          previewLocation,
+          onDismissPreview,
+        })
       ) : isLoading ? (
         <div className="w-full h-full flex flex-col items-center justify-center bg-surface text-muted p-6 text-center select-none">
           <div className="w-8 h-8 rounded-full border-2 border-amber border-t-transparent animate-spin mb-3 shadow-xs" />
@@ -90,6 +101,8 @@ export default function PlanningMapArea({
         <TripMap
           locations={locations}
           selectedLocation={selectedLocation}
+          previewLocation={previewLocation}
+          onDismissPreview={onDismissPreview}
           onSelectLocation={onSelectLocation}
           selectedDay={selectedDay}
           tripId={tripId ?? undefined}
