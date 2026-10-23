@@ -3,7 +3,7 @@
 import React, { useEffect, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import type { TripLocation, TripMapRenderProps } from "./types";
-import type { TripRouteResult } from "@/lib/api";
+import type { MemberLocation, TripRouteResult } from "@/lib/api";
 
 // The map (and mapbox-gl, the page's largest library) loads in its own bundle: the itinerary shows without waiting
 // for it, and its download starts as soon as this area mounts, alongside the trip's data.
@@ -27,6 +27,8 @@ export interface PlanningMapAreaProps {
   isLoading?: boolean;
   /** The viewer's live position while they share their location. */
   selfPosition?: { lat: number; lng: number; accuracy: number } | null;
+  /** Other members' last shared positions. */
+  memberLocations?: MemberLocation[];
   renderMap?: (props: TripMapRenderProps) => ReactNode;
   children?: ReactNode;
 }
@@ -44,6 +46,7 @@ export default function PlanningMapArea({
   preferredAirline,
   isLoading = false,
   selfPosition,
+  memberLocations,
   renderMap,
   children,
 }: PlanningMapAreaProps) {
@@ -98,6 +101,7 @@ export default function PlanningMapArea({
           destinationCityName={destinationCityName ?? undefined}
           preferredAirline={preferredAirline ?? undefined}
           selfPosition={selfPosition}
+          memberLocations={memberLocations}
         />
       )}
 

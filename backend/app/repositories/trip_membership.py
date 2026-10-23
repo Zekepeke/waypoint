@@ -214,3 +214,16 @@ def clear_member_location(db: FirestoreClient, trip_id: str, uid: str) -> Locati
         uid,
         None,
     )
+
+
+def shared_locations(db: FirestoreClient, trip_id: str) -> list[dict[str, Any]]:
+    """The members/{uid} docs of everyone sharing their location in this trip who has sent a position yet,
+    however long ago: members see the last position and when it was sent."""
+    query = (
+        db.collection(TRIPS)
+        .document(trip_id)
+        .collection(MEMBERS)
+        .where(filter=FieldFilter("sharingLocation", "==", True))
+    )
+    docs = [{**(snap.to_dict() or {}), "userId": snap.id} for snap in query.stream()]
+    return [d for d in docs if d.get("lastLatitude") is not None and d.get("lastLongitude") is not None]

@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     generations_per_hour: int = 30
     # Live location updates from a member sharing their position (the browser sends one every ~15 s).
     location_updates_per_minute: int = 20
+    # Reads of the trip's shared locations (an open planner polls every ~10 s).
+    location_reads_per_minute: int = 30
 
     model_config = SettingsConfigDict(
         env_file=ENV_FILE,

@@ -90,6 +90,7 @@ def _fresh_rate_limits() -> None:
     rate_limit.photos_window.reset()
     rate_limit.generation_window.reset()
     rate_limit.location_window.reset()
+    rate_limit.location_reads_window.reset()
 
 
 @pytest.fixture(autouse=True)

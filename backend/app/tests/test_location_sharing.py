@@ -206,3 +206,90 @@ def test_location_requires_sign_in():
     client = TestClient(app)
     assert client.put("/trips/t1/location", json={"latitude": 1, "longitude": 2}).status_code == 401
     assert client.delete("/trips/t1/location").status_code == 401
+
+
+# --- Reading everyone's shared locations ---
+
+
+def test_shared_locations_lists_only_members_sharing_with_a_position(emulator_db, ids):
+    seed_trip(emulator_db, ids.trip, {ids.owner: "owner", ids.viewer: "viewer", ids.stranger: "editor"})
+    share(emulator_db, ids.trip, ids.owner)
+    share(emulator_db, ids.trip, ids.viewer)
+    trip_membership.clear_member_location(emulator_db, ids.trip, ids.viewer)  # turned it off again
+    # ids.stranger never shared
+
+    docs = trip_membership.shared_locations(emulator_db, ids.trip)
+
+    assert [d["userId"] for d in docs] == [ids.owner]
+    assert (docs[0]["lastLatitude"], docs[0]["lastLongitude"]) == (41.39, 2.17)
+    assert docs[0]["locationUpdatedAt"] == NOW
+
+
+def test_shared_locations_keeps_old_positions(emulator_db, ids):
+    seed_trip(emulator_db, ids.trip, {ids.owner: "owner"})
+    trip_membership.set_member_location(
+        emulator_db, ids.trip, ids.owner, latitude=1.0, longitude=2.0, accuracy=None, updated_at=T0
+    )
+    docs = trip_membership.shared_locations(emulator_db, ids.trip)
+    assert [d["locationUpdatedAt"] for d in docs] == [T0]
+
+
+def _trip_with_members(*uids: str):
+    from app.schemas.trips import TripMember, TripOut, TripPreferencesOut
+
+    return TripOut(
+        id="t1",
+        name="Shared Trip",
+        trip_type="destination",
+        start_date=NOW.date(),
+        end_date=NOW.date(),
+        is_round_trip=False,
+        visibility="public",
+        destination_summary="Barcelona",
+        preferences=TripPreferencesOut(budget=1000),
+        trip_members={uid: TripMember(role="editor", joined_at=T0, username=f"name-{uid}") for uid in uids},
+        created_at=T0,
+        updated_at=T0,
+    )
+
+
+def test_get_locations_as_member(client, monkeypatch):
+    from app.repositories import trips as trips_repo
+
+    monkeypatch.setattr(trips_repo, "get_trip", lambda db, trip_id: _trip_with_members("uid-loc", "friend"))
+    monkeypatch.setattr(trip_membership, "shared_locations", lambda db, trip_id: [
+        {"userId": "friend", "lastLatitude": 41.4, "lastLongitude": 2.2, "locationAccuracy": 20.0, "locationUpdatedAt": NOW},
+        # Removed from the trip, but their member doc is somehow still there: left out.
+        {"userId": "gone", "lastLatitude": 1.0, "lastLongitude": 1.0, "locationUpdatedAt": NOW},
+    ])
+
+    res = client.get("/trips/t1/locations")
+
+    assert res.status_code == 200
+    assert res.json() == [{
+        "userId": "friend",
+        "username": "name-friend",
+        "latitude": 41.4,
+        "longitude": 2.2,
+        "accuracy": 20.0,
+        "updatedAt": NOW.isoformat().replace("+00:00", "Z"),
+    }]
+
+
+def test_get_locations_non_member_is_forbidden_even_on_public_trip(client, monkeypatch):
+    from app.repositories import trips as trips_repo
+
+    monkeypatch.setattr(trips_repo, "get_trip", lambda db, trip_id: _trip_with_members("friend"))
+    monkeypatch.setattr(trip_membership, "shared_locations", lambda db, trip_id: pytest.fail("must not read"))
+    assert client.get("/trips/t1/locations").status_code == 403
+
+
+def test_get_locations_missing_trip(client, monkeypatch):
+    from app.repositories import trips as trips_repo
+
+    monkeypatch.setattr(trips_repo, "get_trip", lambda db, trip_id: None)
+    assert client.get("/trips/t1/locations").status_code == 404
+
+
+def test_get_locations_requires_sign_in():
+    assert TestClient(app).get("/trips/t1/locations").status_code == 401

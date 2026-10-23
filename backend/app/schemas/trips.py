@@ -316,6 +316,7 @@ class LocationUpdate(_CamelModel):
 
 class MemberLocation(_CamelModel):
     user_id: str
+    username: Optional[str] = None
     latitude: float
     longitude: float
     accuracy: Optional[float] = None

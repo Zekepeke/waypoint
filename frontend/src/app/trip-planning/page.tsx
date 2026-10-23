@@ -75,6 +75,7 @@ import PlaceFacts from "@/components/PlaceFacts";
 import BudgetTracker, { CostBadge } from "@/components/itinerary/BudgetTracker";
 import { getNormalizedCoords } from "@/lib/mapCache";
 import { useLocationSharing } from "@/lib/useLocationSharing";
+import { useTripLocations } from "@/lib/useTripLocations";
 import {
   formatTimeWindow,
   formatShortAddress,
@@ -469,6 +470,13 @@ function TripPlanningContent({
       if (tripId) stopSharingTripLocation(tripId).catch(() => {});
     },
   });
+  // Everyone else sharing their location in this trip (story 39). Members only; your own position is the
+  // "you are here" dot instead.
+  const sharedLocations = useTripLocations(tripId, Boolean(tripId && myRole));
+  const otherMemberLocations = React.useMemo(
+    () => sharedLocations.filter((loc) => loc.userId !== firebaseUser?.uid),
+    [sharedLocations, firebaseUser?.uid],
+  );
   // Sharing left on last visit (the tab closed while sharing) picks up again, so the switch matches what
   // members see. Once per trip load: turning it off doesn't update loadedTrip, and mustn't restart it.
   const resumedSharingForTrip = useRef<string | null>(null);
@@ -2780,6 +2788,7 @@ function TripPlanningContent({
           preferredAirline={loadedTrip?.preferences?.preferredAirline}
           isLoading={activeLoading}
           selfPosition={locationSharing.position}
+          memberLocations={otherMemberLocations}
           renderMap={renderMap}
         >
           {/* Right-Side Collapsible Additional Suggested Stops Tile */}

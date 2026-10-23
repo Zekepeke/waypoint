@@ -1015,6 +1015,7 @@ export function removeTripMember(
 
 export interface MemberLocation {
   userId: string;
+  username?: string | null;
   latitude: number;
   longitude: number;
   accuracy: number | null;
@@ -1030,6 +1031,11 @@ export function shareTripLocation(
     method: "PUT",
     body: JSON.stringify(position),
   });
+}
+
+/** Last shared position of every member sharing their location (the caller included). Members only. */
+export function getTripLocations(tripId: string): Promise<MemberLocation[]> {
+  return request<MemberLocation[]>(`/trips/${encodeURIComponent(tripId)}/locations`);
 }
 
 /** Stop sharing the signed-in member's location with the trip and delete their last position. */

@@ -674,6 +674,33 @@ def stop_sharing_location(db: FirestoreClient, caller: UserOut, trip_id: str) ->
     _raise_for_location_outcome(membership_repo.clear_member_location(db, trip_id, caller.uid))
 
 
+def list_shared_locations(db: FirestoreClient, caller: UserOut, trip_id: str) -> list[MemberLocation]:
+    """Last shared position of every member sharing their location (the caller included). Members only:
+    a public trip's visitors never see where its members are."""
+    trip = trips_repo.get_trip(db, trip_id)
+    if trip is None:
+        raise TripNotFound()
+    if caller.uid not in trip.trip_members:
+        raise TripAccessDenied()
+
+    locations: list[MemberLocation] = []
+    for doc in membership_repo.shared_locations(db, trip_id):
+        member = trip.trip_members.get(doc["userId"])
+        if member is None or doc.get("locationUpdatedAt") is None:
+            continue  # left over from someone no longer in the trip, or never sent a position
+        locations.append(
+            MemberLocation(
+                user_id=doc["userId"],
+                username=member.username or doc.get("username"),
+                latitude=doc["lastLatitude"],
+                longitude=doc["lastLongitude"],
+                accuracy=doc.get("locationAccuracy"),
+                updated_at=doc["locationUpdatedAt"],
+            )
+        )
+    return locations
+
+
 async def _value(value: TripOut) -> TripOut:
     return value
 
