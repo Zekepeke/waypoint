@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     mapbox_api_key: str = ""
     unsplash_access_key: str = Field(default="", validation_alias=AliasChoices("UNSPLASH_ACCESS_KEY", "UNSPLASH_KEY"))
     pexels_api_key: str = Field(default="", validation_alias=AliasChoices("PEXELS_API_KEY", "PEXELS_KEY"))
+    # Duffel API (Flights and Stays/Accommodations). Optional; distance formulas & fallback used when omitted.
+    duffel_api_token: str = Field(default="", validation_alias=AliasChoices("DUFFEL_API_TOKEN", "DUFFEL_TOKEN"))
     enable_weather: bool = True
     enable_wikipedia_photos: bool = False
     # Per-user limits on endpoints that spend shared third-party quota (app/rate_limit.py).

@@ -1233,5 +1233,70 @@ export async function validateRoadTripRoute(
   }
 }
 
+export interface AirportLocation {
+  iata: string;
+  name: string;
+  latitude: number;
+  longitude: number;
+  cityName?: string | null;
+}
 
+export interface FlightSegment {
+  origin: AirportLocation;
+  destination: AirportLocation;
+  airline: string;
+  airlineCode?: string | null;
+  flightNumber: string;
+  departingAt: string;
+  arrivingAt: string;
+  duration: string;
+}
 
+export interface FlightRouteResult {
+  originAirport: AirportLocation;
+  destinationAirport: AirportLocation;
+  airline: string;
+  flightNumber: string;
+  priceUsd?: number | null;
+  priceFormatted?: string | null;
+  durationText: string;
+  stops: number;
+  segments: FlightSegment[];
+  waypoints: Array<{ lat: number; lng: number }>;
+  bookingUrl?: string | null;
+  isLive: boolean;
+}
+
+export interface FlightRouteResponse {
+  hasFlight: boolean;
+  flight?: FlightRouteResult | null;
+  fallbackReason?: string | null;
+}
+
+/** Get live flight route, airport locations and waypoints for a saved destination trip */
+export function getTripFlightRoute(tripId: string, token?: string): Promise<FlightRouteResponse> {
+  return request<FlightRouteResponse>(
+    `/trips/${encodeURIComponent(tripId)}/flight-route`,
+    { method: "GET" },
+    token,
+  );
+}
+
+/** Preview live flight route between departure city and destination using Duffel Air */
+export function getFlightRoutePreview(
+  origin: string,
+  destination: string,
+  departureDate: string,
+  returnDate?: string,
+  airline?: string,
+  token?: string,
+): Promise<FlightRouteResponse> {
+  const params = new URLSearchParams({
+    origin,
+    destination,
+    departure_date: departureDate,
+  });
+  if (returnDate) params.set("return_date", returnDate);
+  if (airline) params.set("airline", airline);
+  return request<FlightRouteResponse>(`/trips/flight-route?${params.toString()}`, { method: "GET" }, token);
+}

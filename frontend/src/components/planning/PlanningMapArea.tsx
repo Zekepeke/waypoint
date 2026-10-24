@@ -24,6 +24,8 @@ export interface PlanningMapAreaProps {
   startCityName?: string | null;
   destinationCityName?: string | null;
   preferredAirline?: string | null;
+  startDate?: string | null;
+  endDate?: string | null;
   isLoading?: boolean;
   /** The viewer's live position while they share their location. */
   selfPosition?: { lat: number; lng: number; accuracy: number } | null;
@@ -46,6 +48,8 @@ export default function PlanningMapArea({
   startCityName,
   destinationCityName,
   preferredAirline,
+  startDate,
+  endDate,
   isLoading = false,
   selfPosition,
   memberLocations,
@@ -113,6 +117,8 @@ export default function PlanningMapArea({
           startCityName={startCityName ?? undefined}
           destinationCityName={destinationCityName ?? undefined}
           preferredAirline={preferredAirline ?? undefined}
+          startDate={startDate ?? undefined}
+          endDate={endDate ?? undefined}
           selfPosition={selfPosition}
           memberLocations={memberLocations}
         />

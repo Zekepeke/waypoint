@@ -500,6 +500,7 @@ function TripPlanningContent({
     }
   }, [loadedTrip, profile]);
 
+
   const savedMustVisit = loadedTrip?.mustVisit ?? [];
   const myRole = firebaseUser ? loadedTrip?.tripMembers?.[firebaseUser.uid]?.role : undefined;
   const canEditMustVisit = Boolean(tripId && (myRole === "owner" || myRole === "editor"));
@@ -637,15 +638,20 @@ function TripPlanningContent({
   }
 
   async function excludeFromTrip(target: TripLocation | SwapSuggestion) {
+    if (isPlanned(locations, target)) {
+      const loc = target as TripLocation;
+      if (loc.mustVisit) {
+        showEditError(`${loc.name} is a must-visit place. Remove it from your must-visit places to take it out.`);
+        return;
+      }
+      removeFromPlan(loc);
+    }
     const targetId = target.placeId || target.id;
     const place: VerifiedPlace = {
       placeId: targetId,
       name: target.name,
       description: target.formattedAddress || target.address || target.name,
     };
-    if (isPlanned(locations, target)) {
-      removeFromPlan(target as TripLocation);
-    }
     await handleAddExcludedLocation(place);
   }
 
@@ -2334,12 +2340,15 @@ function TripPlanningContent({
                   >
                     <span>
                       <span className="block font-display text-sm font-bold text-ink flex items-center gap-1.5">
-                        <span>🚫</span> Locations to Not Suggest
+                        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" className="text-muted shrink-0">
+                          <path d="M4 4l8 8M12 4l-8 8" />
+                        </svg>
+                        <span>Locations & Activities to Not Suggest</span>
                       </span>
                       <span className="block text-[11px] text-muted mt-0.5">
                         {excludedLocations.length > 0
-                          ? `${excludedLocations.length} location${excludedLocations.length === 1 ? "" : "s"} excluded from suggestions`
-                          : "Places or cities to avoid suggesting on this trip"}
+                          ? `${excludedLocations.length} place${excludedLocations.length === 1 ? "" : "s"} or activit${excludedLocations.length === 1 ? "y" : "ies"} excluded from suggestions`
+                          : "Places, activities, or cities to avoid suggesting on this trip"}
                       </span>
                       {(!loadedTrip?.preferences?.excludedLocations || loadedTrip.preferences.excludedLocations.length === 0) &&
                         profile?.preferences?.excludedLocations &&
@@ -2355,8 +2364,8 @@ function TripPlanningContent({
                   {isExcludedOpen && (
                     <div className="mt-3">
                       <LocationMultiPicker
-                        label="Add location to not suggest"
-                        placeholder="Search places or cities to avoid..."
+                        label="Add location or activity to not suggest"
+                        placeholder="Search places, activities, or cities to avoid..."
                         places={excludedLocations}
                         onAddPlace={handleAddExcludedLocation}
                         onRemovePlace={handleRemoveExcludedLocation}
@@ -2379,6 +2388,12 @@ function TripPlanningContent({
                     visits={locations}
                     onChangeBudget={canEditMustVisit ? handleBudgetChange : undefined}
                     hasEdits={editedByHand}
+                    tripId={tripId}
+                    originCity={loadedTrip?.startingCity}
+                    destinationCity={loadedTrip?.primaryDestination}
+                    startDate={tripStartDate}
+                    endDate={tripEndDate}
+                    preferredAirline={loadedTrip?.preferences?.preferredAirline ?? profile?.preferences?.preferredAirline}
                   />
                 )}
 
@@ -2514,7 +2529,7 @@ function TripPlanningContent({
                                     );
                                   }}
                                   onDrop={dropOnSlot}
-                                  className={`group rounded-xl border bg-panel hover:border-amber/60 overflow-hidden cursor-pointer transition-all shadow-sm p-3.5 flex flex-col gap-2.5 ${
+                                  className={`group rounded-xl border bg-panel hover:border-amber/60 cursor-pointer transition-all shadow-sm p-3.5 flex flex-col gap-2.5 overflow-hidden ${
                                     isDragged ? "opacity-40" : ""
                                   } ${
                                     nearRank(location.id) === 0
@@ -2596,7 +2611,7 @@ function TripPlanningContent({
                                         </button>
                                         <button
                                           type="button"
-                                          onClick={() => removeFromPlan(location)}
+                                          onClick={() => void excludeFromTrip(location)}
                                           className="text-muted hover:text-red-600 bg-transparent border-0 p-1 cursor-pointer rounded hover:bg-surface transition-colors"
                                           aria-label={`Remove ${location.name}`}
                                           title={location.mustVisit ? "Must-visit places stay in the plan" : "Remove from the plan"}
@@ -2604,15 +2619,6 @@ function TripPlanningContent({
                                           <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8">
                                             <path d="M4 4l8 8M12 4l-8 8" />
                                           </svg>
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => void excludeFromTrip(location)}
-                                          className="text-muted hover:text-rose-600 bg-transparent border-0 p-1 cursor-pointer rounded hover:bg-surface transition-colors"
-                                          aria-label={`Exclude ${location.name} from suggestions`}
-                                          title="Exclude from trip and avoid suggesting again"
-                                        >
-                                          <span className="text-[12px] leading-none">🚫</span>
                                         </button>
                                       </div>
                                     )}
@@ -2846,11 +2852,14 @@ function TripPlanningContent({
                               setSelectedId(null);
                               setShowDetails(false);
                             }}
-                            className="text-xs text-rose-600 hover:text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg px-2.5 py-1 font-medium transition-colors cursor-pointer flex items-center gap-1"
-                            title="Exclude from trip and avoid suggesting again"
+                            className="text-xs border rounded-lg px-2.5 py-1 font-medium transition-colors cursor-pointer flex items-center gap-1.5 text-muted hover:text-red-600 bg-surface hover:bg-surface/80 border-border"
+                            aria-label={`Remove ${selectedLocation.name}`}
+                            title={selectedLocation.mustVisit ? "Must-visit places stay in the plan" : "Remove from the plan"}
                           >
-                            <span>🚫</span>
-                            <span>Exclude</span>
+                            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
+                              <path d="M4 4l8 8M12 4l-8 8" />
+                            </svg>
+                            <span>Remove</span>
                           </button>
                         )}
                         <button
@@ -3177,10 +3186,13 @@ function TripPlanningContent({
                             <button
                               type="button"
                               onClick={() => void excludeFromTrip(suggestion)}
-                              className="text-[11px] text-muted hover:text-rose-600 bg-transparent border-0 px-1 py-0.5 cursor-pointer rounded hover:bg-surface transition-colors"
+                              className="text-[11px] text-muted hover:text-rose-600 bg-transparent border-0 px-1 py-0.5 cursor-pointer rounded hover:bg-surface transition-colors flex items-center gap-1"
                               title="Exclude from trip and avoid suggesting again"
                             >
-                              🚫 Exclude
+                              <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
+                                <path d="M4 4l8 8M12 4l-8 8" />
+                              </svg>
+                              <span>Exclude</span>
                             </button>
                           </div>
                         )}
@@ -3232,6 +3244,8 @@ function TripPlanningContent({
           startCityName={loadedTrip?.startingCity}
           destinationCityName={loadedTrip?.primaryDestination}
           preferredAirline={loadedTrip?.preferences?.preferredAirline ?? profile?.preferences?.preferredAirline}
+          startDate={tripStartDate}
+          endDate={tripEndDate}
           isLoading={activeLoading}
           selfPosition={locationSharing.position}
           memberLocations={otherMemberLocations}
@@ -3336,10 +3350,13 @@ function TripPlanningContent({
                                 void excludeFromTrip(viewingStop);
                                 setViewingStopId(null);
                               }}
-                              className="rounded-lg px-3 py-2 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition-colors cursor-pointer"
+                              className="rounded-lg px-3 py-2 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition-colors cursor-pointer flex items-center gap-1.5"
                               title="Exclude this location/activity from suggestions"
                             >
-                              🚫 Exclude from trip
+                              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
+                                <path d="M4 4l8 8M12 4l-8 8" />
+                              </svg>
+                              <span>Exclude from trip</span>
                             </button>
                           )}
                           {canEditPlan && !isPlanned(locations, viewingStop) && (
@@ -3560,11 +3577,13 @@ function TripPlanningContent({
                                             e.stopPropagation();
                                             void excludeFromTrip(suggestion);
                                           }}
-                                          className="text-muted hover:text-rose-600 bg-transparent border-0 p-0.5 cursor-pointer rounded hover:bg-surface transition-colors"
+                                          className="text-muted hover:text-rose-600 bg-transparent border-0 p-0.5 cursor-pointer rounded hover:bg-surface transition-colors flex items-center justify-center"
                                           title="Exclude from trip and avoid suggesting again"
                                           aria-label={`Exclude ${suggestion.name}`}
                                         >
-                                          <span className="text-[11px] leading-none">🚫</span>
+                                          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
+                                            <path d="M4 4l8 8M12 4l-8 8" />
+                                          </svg>
                                         </button>
                                       )}
                                     </div>
