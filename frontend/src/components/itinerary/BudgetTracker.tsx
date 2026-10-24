@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import type { BudgetSummary } from "@/lib/api";
+import type { BudgetSummary, FlightRouteResult } from "@/lib/api";
+import FlightDetailsWidget from "./FlightDetailsWidget";
 
 /** A visit as far as cost goes. */
 export interface CostedVisit {
@@ -110,9 +111,35 @@ export interface BudgetTrackerProps {
   onChangeBudget?: (budgetUsd: number) => Promise<void>;
   /** Re-planning replaces the traveler's own edits, so they're warned when there are any. */
   hasEdits?: boolean;
+  /** Optional trip ID to load live flight details into the budget widget. */
+  tripId?: string | null;
+  /** Directly provided flight route result if already fetched. */
+  flight?: FlightRouteResult | null;
+  /** Departure city name. */
+  originCity?: string | null;
+  /** Destination city name. */
+  destinationCity?: string | null;
+  /** Departure date (YYYY-MM-DD). */
+  startDate?: string | null;
+  /** Return date (YYYY-MM-DD). */
+  endDate?: string | null;
+  /** Preferred airline. */
+  preferredAirline?: string | null;
 }
 
-export default function BudgetTracker({ summary, visits, onChangeBudget, hasEdits = false }: BudgetTrackerProps) {
+export default function BudgetTracker({
+  summary,
+  visits,
+  onChangeBudget,
+  hasEdits = false,
+  tripId,
+  flight,
+  originCity,
+  destinationCity,
+  startDate,
+  endDate,
+  preferredAirline,
+}: BudgetTrackerProps) {
   const [open, setOpen] = useState(true);
   const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -189,12 +216,30 @@ export default function BudgetTracker({ summary, visits, onChangeBudget, hasEdit
         <div className="mt-3 space-y-2">
           <dl className="space-y-1.5">
             {rows.map((row) => (
-              <div key={row.label} className="flex items-baseline justify-between gap-3 text-xs">
-                <dt className="text-muted min-w-0">
-                  <span className="text-ink">{row.label}</span>
-                  {row.note && <span className="block text-[10px] leading-snug">{row.note}</span>}
-                </dt>
-                <dd className="font-semibold text-ink tabular-nums shrink-0">{formatUsd(row.usd)}</dd>
+              <div key={row.label} className="space-y-1.5">
+                <div className="flex items-baseline justify-between gap-3 text-xs">
+                  <dt className="text-muted min-w-0">
+                    <span className="text-ink">{row.label}</span>
+                    {row.note && <span className="block text-[10px] leading-snug">{row.note}</span>}
+                  </dt>
+                  <dd className="font-semibold text-ink tabular-nums shrink-0">{formatUsd(row.usd)}</dd>
+                </div>
+
+                {row.label.startsWith("Flight") && (
+                  <div className="pt-1 pb-1">
+                    <FlightDetailsWidget
+                      flight={flight}
+                      tripId={tripId}
+                      originCity={originCity ?? summary.transport.origin}
+                      destinationCity={destinationCity ?? summary.transport.destination}
+                      startDate={startDate}
+                      endDate={endDate}
+                      preferredAirline={preferredAirline}
+                      estimatedCostUsd={live.transportUsd}
+                      defaultExpanded={true}
+                    />
+                  </div>
+                )}
               </div>
             ))}
             <div className="flex items-baseline justify-between gap-3 text-xs border-t border-border pt-1.5">

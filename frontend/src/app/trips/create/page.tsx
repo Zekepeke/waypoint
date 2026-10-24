@@ -2551,7 +2551,9 @@ function getRegionBucket(text: string): string | null {
               <div className="p-4 rounded-xl border border-stone-200 bg-stone-50/50 space-y-3">
                 <div>
                   <div className="flex items-center gap-1.5 text-xs sm:text-sm font-medium text-stone-800">
-                    <span>🚫</span>
+                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" className="text-stone-500 shrink-0">
+                      <path d="M4 4l8 8M12 4l-8 8" />
+                    </svg>
                     <span>Locations to Not Suggest</span>
                   </div>
                   <div className="text-[11px] text-stone-500 mt-0.5">
@@ -3014,7 +3016,9 @@ function getRegionBucket(text: string): string | null {
                 <div className="flex items-center justify-between">
                   <div>
                     <div className="flex items-center gap-1.5">
-                      <span>🚫</span>
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" className="text-stone-500 shrink-0">
+                        <path d="M4 4l8 8M12 4l-8 8" />
+                      </svg>
                       <label className="block text-xs sm:text-sm font-semibold text-stone-900">
                         Styles & Activities to Not Recommend
                       </label>
@@ -3333,9 +3337,12 @@ function getRegionBucket(text: string): string | null {
                           {excludedLocations.map((loc) => (
                             <span
                               key={loc.placeId}
-                              className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs bg-rose-50 text-rose-800 border border-rose-200"
+                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs bg-rose-50 text-rose-800 border border-rose-200"
                             >
-                              🚫 {loc.name}
+                              <svg width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.5">
+                                <path d="M4 4l8 8M12 4l-8 8" />
+                              </svg>
+                              <span>{loc.name}</span>
                             </span>
                           ))}
                         </div>

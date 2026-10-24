@@ -1087,7 +1087,9 @@ function ProfileEditor({
                 <div className="flex items-center justify-between mb-4">
                   <div>
                     <div className="flex items-center gap-1.5">
-                      <span>🚫</span>
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" className="text-stone-500 shrink-0">
+                        <path d="M4 4l8 8M12 4l-8 8" />
+                      </svg>
                       <h3 className="text-xs sm:text-sm font-semibold text-stone-800">
                         Trip Styles & Activities to Not Recommend
                       </h3>
@@ -1239,7 +1241,9 @@ function ProfileEditor({
               <div className="pt-6 border-t border-stone-200/80">
                 <div className="mb-4">
                   <div className="flex items-center gap-2">
-                    <span className="text-base">🚫</span>
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" className="text-stone-500 shrink-0">
+                      <path d="M4 4l8 8M12 4l-8 8" />
+                    </svg>
                     <h3 className="text-sm sm:text-base font-semibold text-stone-900">
                       Locations to Not Suggest
                     </h3>

@@ -11,7 +11,14 @@ from fastapi.testclient import TestClient
 from recommendation_system import geo
 from recommendation_system.domain import LatLng
 from recommendation_system.places import photos
-from recommendation_system.places.photos import PlacePhoto, PlacePhotoFinder, bearing_deg, pick_commons, pick_mapillary
+from recommendation_system.places.photos import (
+    PlacePhoto,
+    PlacePhotoFinder,
+    bearing_deg,
+    evaluate_scenic_photo,
+    pick_commons,
+    pick_mapillary,
+)
 
 XAMPANYET = LatLng(41.38432, 2.18175)
 
@@ -387,3 +394,125 @@ def test_place_photos_with_a_trip_are_stored_on_its_places(monkeypatch):
         assert len(stored) == 1
     finally:
         app.dependency_overrides.clear()
+
+
+def test_evaluate_scenic_photo_rejects_people_and_non_scenic():
+    # People and portraits
+    assert evaluate_scenic_photo("Woman walking in street holding coffee")[0] is False
+    assert evaluate_scenic_photo("Portrait of a smiling man in Paris")[0] is False
+    assert evaluate_scenic_photo("Girl taking a selfie at landmark")[0] is False
+    assert evaluate_scenic_photo("Group of tourists posing for photo")[0] is False
+    assert evaluate_scenic_photo("Fashion model in swimsuit on beach")[0] is False
+    assert evaluate_scenic_photo("Crowd of pedestrians walking", tags=["people", "street"])[0] is False
+
+    # Food, drinks, pets, interiors
+    assert evaluate_scenic_photo("Delicious croissant and espresso coffee")[0] is False
+    assert evaluate_scenic_photo("Laptop and smartphone on office desk")[0] is False
+    assert evaluate_scenic_photo("Cute dog sleeping in cozy bedroom")[0] is False
+
+    # Excluded topics
+    assert evaluate_scenic_photo("View of the city", topics=["people"])[0] is False
+    assert evaluate_scenic_photo("View of the city", topics=["food-drink"])[0] is False
+    assert evaluate_scenic_photo("View of the city", topics=["portraits"])[0] is False
+
+
+def test_evaluate_scenic_photo_accepts_scenic_types():
+    # Cityscapes and skylines
+    allowed, score = evaluate_scenic_photo("Panoramic city skyline with illuminated skyscrapers at dusk")
+    assert allowed is True
+    assert score > 0
+
+    # Nature and landscapes
+    allowed, score = evaluate_scenic_photo("Lush green mountain valley with river and forest under sunset")
+    assert allowed is True
+    assert score > 0
+
+    # Coast and beaches
+    allowed, score = evaluate_scenic_photo("Aerial view of rocky coastline and turquoise ocean waters")
+    assert allowed is True
+    assert score > 0
+
+    # Style boosting
+    _, score_neutral = evaluate_scenic_photo("Mountain landscape with pine trees")
+    _, score_nature = evaluate_scenic_photo("Mountain landscape with pine trees", style="nature")
+    assert score_nature > score_neutral
+
+
+def test_find_destination_photo_skips_people_and_selects_scenic():
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.host)
+        if request.url.host == "api.unsplash.com":
+            return httpx.Response(200, json={
+                "results": [
+                    {
+                        "id": "unsplash-person",
+                        "alt_description": "Woman smiling in front of Eiffel Tower",
+                        "user": {"name": "Tourist", "links": {"html": "https://unsplash.com/@tourist"}},
+                        "links": {"html": "https://unsplash.com/photos/person"},
+                        "urls": {"regular": "https://images.unsplash.com/person.jpg"},
+                    },
+                    {
+                        "id": "unsplash-scenic",
+                        "alt_description": "Aerial view of Paris city skyline and Seine river at sunset",
+                        "user": {"name": "Photographer", "links": {"html": "https://unsplash.com/@photo"}},
+                        "links": {"html": "https://unsplash.com/photos/scenic"},
+                        "urls": {"regular": "https://images.unsplash.com/scenic.jpg"},
+                    },
+                ]
+            })
+        return httpx.Response(404)
+
+    finder = _finder(handler, unsplash_key="UNSPLASH_SECRET")
+    photo = asyncio.run(finder.find_destination_photo("Paris, France"))
+    assert photo is not None
+    assert photo.source == "unsplash"
+    # Ensured the person was skipped and the scenic cityscape was picked!
+    assert photo.url == "https://images.unsplash.com/scenic.jpg"
+    assert photo.credit == "Photo by Photographer on Unsplash"
+
+
+def test_find_destination_photo_falls_through_when_all_are_people():
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.host)
+        if request.url.host == "api.unsplash.com":
+            # Only photos of people on Unsplash
+            return httpx.Response(200, json={
+                "results": [
+                    {
+                        "id": "unsplash-1",
+                        "alt_description": "Portrait of a woman smiling",
+                        "urls": {"regular": "https://images.unsplash.com/person1.jpg"},
+                    },
+                    {
+                        "id": "unsplash-2",
+                        "alt_description": "Crowd of people at festival",
+                        "urls": {"regular": "https://images.unsplash.com/person2.jpg"},
+                    },
+                ]
+            })
+        if request.url.host == "api.pexels.com":
+            # Pexels has scenic landscape
+            return httpx.Response(200, json={
+                "photos": [
+                    {
+                        "id": 999,
+                        "alt": "Panoramic view of Lake Como mountains and water",
+                        "photographer": "Scenic Explorer",
+                        "url": "https://www.pexels.com/photo/lake-como-scenic-mountains-999",
+                        "src": {"large2x": "https://images.pexels.com/lake-como.jpg"},
+                    }
+                ]
+            })
+        return httpx.Response(404)
+
+    finder = _finder(handler, pexels_key="PEXELS_SECRET", unsplash_key="UNSPLASH_SECRET")
+    photo = asyncio.run(finder.find_destination_photo("Lake Como"))
+    assert photo is not None
+    assert photo.source == "pexels"
+    assert photo.url == "https://images.pexels.com/lake-como.jpg"
+    assert calls == ["api.unsplash.com", "api.pexels.com"]
+

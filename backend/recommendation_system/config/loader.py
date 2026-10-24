@@ -45,6 +45,8 @@ class RecommenderSettings(BaseSettings):
                                                validation_alias=AliasChoices("UNSPLASH_ACCESS_KEY", "UNSPLASH_KEY"))
     pexels_api_key: Optional[str] = Field(default=None,
                                           validation_alias=AliasChoices("PEXELS_API_KEY", "PEXELS_KEY"))
+    duffel_api_token: Optional[str] = Field(default=None,
+                                            validation_alias=AliasChoices("DUFFEL_API_TOKEN", "DUFFEL_TOKEN"))
     wikimedia_user_agent: str = "Waypoint/0.1 (Purdue CS307 trip planner; https://github.com/Zekepeke/waypoint)"
 
     model_config = SettingsConfigDict(env_file=ENV_FILE, env_file_encoding="utf-8", extra="ignore")

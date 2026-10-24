@@ -500,29 +500,6 @@ function TripPlanningContent({
     }
   }, [loadedTrip, profile]);
 
-  // Active remove/exclude action popup for visit cards and detail panel
-  const [removeMenuLocationId, setRemoveMenuLocationId] = useState<string | null>(null);
-  const removeMenuRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!removeMenuLocationId) return;
-    function handleClickOutside(event: MouseEvent) {
-      if (removeMenuRef.current && !removeMenuRef.current.contains(event.target as Node)) {
-        setRemoveMenuLocationId(null);
-      }
-    }
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        setRemoveMenuLocationId(null);
-      }
-    }
-    document.addEventListener("mousedown", handleClickOutside);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [removeMenuLocationId]);
 
   const savedMustVisit = loadedTrip?.mustVisit ?? [];
   const myRole = firebaseUser ? loadedTrip?.tripMembers?.[firebaseUser.uid]?.role : undefined;
@@ -661,15 +638,20 @@ function TripPlanningContent({
   }
 
   async function excludeFromTrip(target: TripLocation | SwapSuggestion) {
+    if (isPlanned(locations, target)) {
+      const loc = target as TripLocation;
+      if (loc.mustVisit) {
+        showEditError(`${loc.name} is a must-visit place. Remove it from your must-visit places to take it out.`);
+        return;
+      }
+      removeFromPlan(loc);
+    }
     const targetId = target.placeId || target.id;
     const place: VerifiedPlace = {
       placeId: targetId,
       name: target.name,
       description: target.formattedAddress || target.address || target.name,
     };
-    if (isPlanned(locations, target)) {
-      removeFromPlan(target as TripLocation);
-    }
     await handleAddExcludedLocation(place);
   }
 
@@ -2358,12 +2340,15 @@ function TripPlanningContent({
                   >
                     <span>
                       <span className="block font-display text-sm font-bold text-ink flex items-center gap-1.5">
-                        <span>🚫</span> Locations to Not Suggest
+                        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" className="text-muted shrink-0">
+                          <path d="M4 4l8 8M12 4l-8 8" />
+                        </svg>
+                        <span>Locations & Activities to Not Suggest</span>
                       </span>
                       <span className="block text-[11px] text-muted mt-0.5">
                         {excludedLocations.length > 0
-                          ? `${excludedLocations.length} location${excludedLocations.length === 1 ? "" : "s"} excluded from suggestions`
-                          : "Places or cities to avoid suggesting on this trip"}
+                          ? `${excludedLocations.length} place${excludedLocations.length === 1 ? "" : "s"} or activit${excludedLocations.length === 1 ? "y" : "ies"} excluded from suggestions`
+                          : "Places, activities, or cities to avoid suggesting on this trip"}
                       </span>
                       {(!loadedTrip?.preferences?.excludedLocations || loadedTrip.preferences.excludedLocations.length === 0) &&
                         profile?.preferences?.excludedLocations &&
@@ -2379,8 +2364,8 @@ function TripPlanningContent({
                   {isExcludedOpen && (
                     <div className="mt-3">
                       <LocationMultiPicker
-                        label="Add location to not suggest"
-                        placeholder="Search places or cities to avoid..."
+                        label="Add location or activity to not suggest"
+                        placeholder="Search places, activities, or cities to avoid..."
                         places={excludedLocations}
                         onAddPlace={handleAddExcludedLocation}
                         onRemovePlace={handleRemoveExcludedLocation}
@@ -2403,6 +2388,12 @@ function TripPlanningContent({
                     visits={locations}
                     onChangeBudget={canEditMustVisit ? handleBudgetChange : undefined}
                     hasEdits={editedByHand}
+                    tripId={tripId}
+                    originCity={loadedTrip?.startingCity}
+                    destinationCity={loadedTrip?.primaryDestination}
+                    startDate={tripStartDate}
+                    endDate={tripEndDate}
+                    preferredAirline={loadedTrip?.preferences?.preferredAirline ?? profile?.preferences?.preferredAirline}
                   />
                 )}
 
@@ -2538,9 +2529,7 @@ function TripPlanningContent({
                                     );
                                   }}
                                   onDrop={dropOnSlot}
-                                  className={`group rounded-xl border bg-panel hover:border-amber/60 cursor-pointer transition-all shadow-sm p-3.5 flex flex-col gap-2.5 ${
-                                    removeMenuLocationId === location.id ? "overflow-visible z-30" : "overflow-hidden"
-                                  } ${
+                                  className={`group rounded-xl border bg-panel hover:border-amber/60 cursor-pointer transition-all shadow-sm p-3.5 flex flex-col gap-2.5 overflow-hidden ${
                                     isDragged ? "opacity-40" : ""
                                   } ${
                                     nearRank(location.id) === 0
@@ -2620,83 +2609,17 @@ function TripPlanningContent({
                                             <path d="m13.5 3.5 3 3L7 16H4v-3L13.5 3.5Z" />
                                           </svg>
                                         </button>
-                                        <div
-                                          className="relative"
-                                          ref={removeMenuLocationId === location.id ? removeMenuRef : null}
+                                        <button
+                                          type="button"
+                                          onClick={() => void excludeFromTrip(location)}
+                                          className="text-muted hover:text-red-600 bg-transparent border-0 p-1 cursor-pointer rounded hover:bg-surface transition-colors"
+                                          aria-label={`Remove ${location.name}`}
+                                          title={location.mustVisit ? "Must-visit places stay in the plan" : "Remove from the plan"}
                                         >
-                                          <button
-                                            type="button"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              setRemoveMenuLocationId((prev) => (prev === location.id ? null : location.id));
-                                            }}
-                                            className={`p-1 rounded transition-colors cursor-pointer border-0 flex items-center justify-center ${
-                                              removeMenuLocationId === location.id
-                                                ? "bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
-                                                : "text-muted hover:text-red-600 hover:bg-surface bg-transparent"
-                                            }`}
-                                            aria-label={`Remove or exclude ${location.name}`}
-                                            aria-expanded={removeMenuLocationId === location.id}
-                                            title="Remove or exclude from plan"
-                                          >
-                                            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8">
-                                              <path d="M4 4l8 8M12 4l-8 8" />
-                                            </svg>
-                                          </button>
-
-                                          {removeMenuLocationId === location.id && (
-                                            <div
-                                              className="absolute right-0 top-full mt-1.5 z-50 w-60 bg-panel rounded-xl shadow-xl border border-border p-1.5 flex flex-col gap-1 text-left animate-in fade-in zoom-in-95 duration-100"
-                                              onClick={(e) => e.stopPropagation()}
-                                            >
-                                              <button
-                                                type="button"
-                                                onClick={() => {
-                                                  setRemoveMenuLocationId(null);
-                                                  removeFromPlan(location);
-                                                }}
-                                                className="w-full flex items-start gap-2.5 p-2 rounded-lg hover:bg-surface text-ink transition-colors cursor-pointer text-left group"
-                                              >
-                                                <span className="w-5 h-5 rounded-md bg-red-50 dark:bg-red-950/50 text-red-600 flex items-center justify-center shrink-0 mt-0.5 group-hover:bg-red-100 transition-colors">
-                                                  <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
-                                                    <path d="M4 4l8 8M12 4l-8 8" />
-                                                  </svg>
-                                                </span>
-                                                <div className="min-w-0 flex-1">
-                                                  <p className="text-xs font-semibold text-ink group-hover:text-red-600 transition-colors">
-                                                    Remove from plan
-                                                  </p>
-                                                  <p className="text-[11px] text-muted leading-tight mt-0.5">
-                                                    Take out of this schedule. Can still appear in suggested swaps.
-                                                  </p>
-                                                </div>
-                                              </button>
-
-                                              <div className="h-px bg-border/60 my-0.5" />
-
-                                              <button
-                                                type="button"
-                                                onClick={() => {
-                                                  setRemoveMenuLocationId(null);
-                                                  void excludeFromTrip(location);
-                                                }}
-                                                className="w-full flex items-start gap-2.5 p-2 rounded-lg hover:bg-surface text-ink transition-colors cursor-pointer text-left group"
-                                              >
-                                                <span className="w-5 h-5 rounded-md bg-rose-50 dark:bg-rose-950/50 text-rose-600 flex items-center justify-center shrink-0 mt-0.5 text-[11px] leading-none group-hover:bg-rose-100 transition-colors">
-                                                  🚫
-                                                </span>
-                                                <div className="min-w-0 flex-1">
-                                                  <p className="text-xs font-semibold text-rose-600 group-hover:text-rose-700 transition-colors">
-                                                    Exclude from trip
-                                                  </p>
-                                                  <p className="text-[11px] text-muted leading-tight mt-0.5">
-                                                    Remove from plan and do not suggest this location again.
-                                                  </p>
-                                                </div>
-                                              </button>
-                                            </div>
-                                          )}
-                                        </div>
+                                          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8">
+                                            <path d="M4 4l8 8M12 4l-8 8" />
+                                          </svg>
+                                        </button>
                                       </div>
                                     )}
                                   </div>
@@ -2922,89 +2845,22 @@ function TripPlanningContent({
 
                       <div className="flex items-center gap-2 shrink-0">
                         {canEditPlan && (
-                          <div
-                            className="relative"
-                            ref={removeMenuLocationId === `detail-${selectedLocation.id}` ? removeMenuRef : null}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void excludeFromTrip(selectedLocation);
+                              setSelectedId(null);
+                              setShowDetails(false);
+                            }}
+                            className="text-xs border rounded-lg px-2.5 py-1 font-medium transition-colors cursor-pointer flex items-center gap-1.5 text-muted hover:text-red-600 bg-surface hover:bg-surface/80 border-border"
+                            aria-label={`Remove ${selectedLocation.name}`}
+                            title={selectedLocation.mustVisit ? "Must-visit places stay in the plan" : "Remove from the plan"}
                           >
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRemoveMenuLocationId((prev) =>
-                                  prev === `detail-${selectedLocation.id}` ? null : `detail-${selectedLocation.id}`
-                                );
-                              }}
-                              className={`text-xs border rounded-lg px-2.5 py-1 font-medium transition-colors cursor-pointer flex items-center gap-1.5 ${
-                                removeMenuLocationId === `detail-${selectedLocation.id}`
-                                  ? "bg-rose-100 text-rose-700 border-rose-300 dark:bg-rose-950/60 dark:text-rose-300"
-                                  : "text-muted hover:text-red-600 bg-surface hover:bg-surface/80 border-border"
-                              }`}
-                              aria-label={`Remove or exclude ${selectedLocation.name}`}
-                              aria-expanded={removeMenuLocationId === `detail-${selectedLocation.id}`}
-                              title="Remove or exclude from trip"
-                            >
-                              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
-                                <path d="M4 4l8 8M12 4l-8 8" />
-                              </svg>
-                              <span>Remove</span>
-                            </button>
-
-                            {removeMenuLocationId === `detail-${selectedLocation.id}` && (
-                              <div
-                                className="absolute right-0 top-full mt-1.5 z-50 w-60 bg-panel rounded-xl shadow-xl border border-border p-1.5 flex flex-col gap-1 text-left animate-in fade-in zoom-in-95 duration-100"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setRemoveMenuLocationId(null);
-                                    removeFromPlan(selectedLocation);
-                                    setSelectedId(null);
-                                    setShowDetails(false);
-                                  }}
-                                  className="w-full flex items-start gap-2.5 p-2 rounded-lg hover:bg-surface text-ink transition-colors cursor-pointer text-left group"
-                                >
-                                  <span className="w-5 h-5 rounded-md bg-red-50 dark:bg-red-950/50 text-red-600 flex items-center justify-center shrink-0 mt-0.5 group-hover:bg-red-100 transition-colors">
-                                    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
-                                      <path d="M4 4l8 8M12 4l-8 8" />
-                                    </svg>
-                                  </span>
-                                  <div className="min-w-0 flex-1">
-                                    <p className="text-xs font-semibold text-ink group-hover:text-red-600 transition-colors">
-                                      Remove from plan
-                                    </p>
-                                    <p className="text-[11px] text-muted leading-tight mt-0.5">
-                                      Take out of this schedule. Can still appear in suggested swaps.
-                                    </p>
-                                  </div>
-                                </button>
-
-                                <div className="h-px bg-border/60 my-0.5" />
-
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setRemoveMenuLocationId(null);
-                                    void excludeFromTrip(selectedLocation);
-                                    setSelectedId(null);
-                                    setShowDetails(false);
-                                  }}
-                                  className="w-full flex items-start gap-2.5 p-2 rounded-lg hover:bg-surface text-ink transition-colors cursor-pointer text-left group"
-                                >
-                                  <span className="w-5 h-5 rounded-md bg-rose-50 dark:bg-rose-950/50 text-rose-600 flex items-center justify-center shrink-0 mt-0.5 text-[11px] leading-none group-hover:bg-rose-100 transition-colors">
-                                    🚫
-                                  </span>
-                                  <div className="min-w-0 flex-1">
-                                    <p className="text-xs font-semibold text-rose-600 group-hover:text-rose-700 transition-colors">
-                                      Exclude from trip
-                                    </p>
-                                    <p className="text-[11px] text-muted leading-tight mt-0.5">
-                                      Remove from plan and do not suggest this location again.
-                                    </p>
-                                  </div>
-                                </button>
-                              </div>
-                            )}
-                          </div>
+                            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
+                              <path d="M4 4l8 8M12 4l-8 8" />
+                            </svg>
+                            <span>Remove</span>
+                          </button>
                         )}
                         <button
                           onClick={() => handleEditLocation(selectedLocation)}
@@ -3330,10 +3186,13 @@ function TripPlanningContent({
                             <button
                               type="button"
                               onClick={() => void excludeFromTrip(suggestion)}
-                              className="text-[11px] text-muted hover:text-rose-600 bg-transparent border-0 px-1 py-0.5 cursor-pointer rounded hover:bg-surface transition-colors"
+                              className="text-[11px] text-muted hover:text-rose-600 bg-transparent border-0 px-1 py-0.5 cursor-pointer rounded hover:bg-surface transition-colors flex items-center gap-1"
                               title="Exclude from trip and avoid suggesting again"
                             >
-                              🚫 Exclude
+                              <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
+                                <path d="M4 4l8 8M12 4l-8 8" />
+                              </svg>
+                              <span>Exclude</span>
                             </button>
                           </div>
                         )}
@@ -3385,6 +3244,8 @@ function TripPlanningContent({
           startCityName={loadedTrip?.startingCity}
           destinationCityName={loadedTrip?.primaryDestination}
           preferredAirline={loadedTrip?.preferences?.preferredAirline ?? profile?.preferences?.preferredAirline}
+          startDate={tripStartDate}
+          endDate={tripEndDate}
           isLoading={activeLoading}
           selfPosition={locationSharing.position}
           memberLocations={otherMemberLocations}
@@ -3489,10 +3350,13 @@ function TripPlanningContent({
                                 void excludeFromTrip(viewingStop);
                                 setViewingStopId(null);
                               }}
-                              className="rounded-lg px-3 py-2 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition-colors cursor-pointer"
+                              className="rounded-lg px-3 py-2 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition-colors cursor-pointer flex items-center gap-1.5"
                               title="Exclude this location/activity from suggestions"
                             >
-                              🚫 Exclude from trip
+                              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
+                                <path d="M4 4l8 8M12 4l-8 8" />
+                              </svg>
+                              <span>Exclude from trip</span>
                             </button>
                           )}
                           {canEditPlan && !isPlanned(locations, viewingStop) && (
@@ -3713,11 +3577,13 @@ function TripPlanningContent({
                                             e.stopPropagation();
                                             void excludeFromTrip(suggestion);
                                           }}
-                                          className="text-muted hover:text-rose-600 bg-transparent border-0 p-0.5 cursor-pointer rounded hover:bg-surface transition-colors"
+                                          className="text-muted hover:text-rose-600 bg-transparent border-0 p-0.5 cursor-pointer rounded hover:bg-surface transition-colors flex items-center justify-center"
                                           title="Exclude from trip and avoid suggesting again"
                                           aria-label={`Exclude ${suggestion.name}`}
                                         >
-                                          <span className="text-[11px] leading-none">🚫</span>
+                                          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
+                                            <path d="M4 4l8 8M12 4l-8 8" />
+                                          </svg>
                                         </button>
                                       )}
                                     </div>
