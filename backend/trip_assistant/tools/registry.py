@@ -1,0 +1,142 @@
+"""Tools the model can call, and the one place their calls are validated and run.
+
+A tool declares its arguments as a pydantic model (that becomes the JSON Schema the model sees), a short label the
+chat shows while it runs, and whether it only reads. Every call goes through ToolRegistry.dispatch: unknown tools,
+arguments that don't validate and tools that fail come back to the model as an error result instead of breaking
+the turn, and results are capped so one tool can't flood the prompt.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from abc import ABC, abstractmethod
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Generic, Optional, TypeVar
+
+from google.cloud.firestore import Client as FirestoreClient
+from pydantic import BaseModel, ValidationError
+
+from app.schemas.trips import TripOut
+from trip_assistant.llm.types import ToolCall, ToolSpec
+
+logger = logging.getLogger(__name__)
+
+# ~600 tokens: enough for a day's schedule or a list of nearby places, small enough to keep turns cheap.
+MAX_RESULT_CHARS = 2400
+
+ArgsT = TypeVar("ArgsT", bound=BaseModel)
+
+
+@dataclass
+class ToolContext:
+    """What a tool may look at during one turn. Wave 2 adds the trip's loaded snapshot."""
+
+    trip_id: str
+    trip: TripOut
+    user_id: str
+    db: Optional[FirestoreClient] = None
+
+
+@dataclass(frozen=True)
+class ToolResult:
+    call_id: str
+    name: str
+    content: str  # compact JSON handed back to the model
+    ok: bool
+
+
+class Tool(ABC, Generic[ArgsT]):
+    name: str
+    description: str
+    args_model: type[ArgsT]
+    read_only: bool = True
+
+    def label(self, args: ArgsT) -> str:
+        """What the chat shows while this runs, e.g. "Checking day 2"."""
+        return "Looking that up"
+
+    @abstractmethod
+    async def run(self, args: ArgsT, ctx: ToolContext) -> Mapping[str, object]:
+        """Return JSON-serialisable facts. Raise nothing on missing data: return it as a fact ("found": false)."""
+
+    def spec(self) -> ToolSpec:
+        return ToolSpec(name=self.name, description=self.description, parameters=_compact_schema(self.args_model))
+
+
+# A registry holds tools with different argument models.
+AnyTool = Tool[Any]
+
+
+def _strip_titles(node: object) -> object:
+    if isinstance(node, dict):
+        return {key: _strip_titles(value) for key, value in node.items() if key != "title"}
+    if isinstance(node, list):
+        return [_strip_titles(item) for item in node]
+    return node
+
+
+def _compact_schema(model: type[BaseModel]) -> dict[str, object]:
+    """The model's JSON Schema without pydantic's titles: they repeat the field names and cost prompt tokens."""
+    schema = _strip_titles(model.model_json_schema())
+    assert isinstance(schema, dict)
+    return schema
+
+
+def encode_result(payload: Mapping[str, object]) -> str:
+    text = json.dumps(payload, separators=(",", ":"), ensure_ascii=False, default=str)
+    if len(text) > MAX_RESULT_CHARS:
+        return text[:MAX_RESULT_CHARS] + "...[truncated]"
+    return text
+
+
+class ToolRegistry:
+    def __init__(self, tools: Sequence[AnyTool] = (), *, allow_writes: bool = False) -> None:
+        self._tools: dict[str, AnyTool] = {}
+        for tool in tools:
+            if not tool.read_only and not allow_writes:
+                raise ValueError(f"{tool.name} changes the trip; this registry only allows read-only tools")
+            if tool.name in self._tools:
+                raise ValueError(f"Two tools are named {tool.name}")
+            self._tools[tool.name] = tool
+
+    def __len__(self) -> int:
+        return len(self._tools)
+
+    def specs(self) -> list[ToolSpec]:
+        """Stable order (registration order), so the prompt prefix stays identical turn to turn."""
+        return [tool.spec() for tool in self._tools.values()]
+
+    def _parse(self, call: ToolCall) -> tuple[Optional[AnyTool], Optional[BaseModel], Optional[str]]:
+        tool = self._tools.get(call.name)
+        if tool is None:
+            return None, None, f"There is no tool named {call.name}."
+        try:
+            raw = json.loads(call.arguments or "{}")
+            return tool, tool.args_model.model_validate(raw), None
+        except (json.JSONDecodeError, ValidationError) as exc:
+            return tool, None, f"Invalid arguments: {_short_error(exc)}"
+
+    def label(self, call: ToolCall) -> str:
+        tool, args, _ = self._parse(call)
+        if tool is None or args is None:
+            return "Looking that up"
+        return tool.label(args)
+
+    async def dispatch(self, call: ToolCall, ctx: ToolContext) -> ToolResult:
+        tool, args, error = self._parse(call)
+        if tool is None or args is None:
+            return ToolResult(call.id, call.name, encode_result({"error": error}), ok=False)
+        try:
+            payload = await tool.run(args, ctx)
+        except Exception:
+            logger.exception("Assistant tool %s failed (trip %s)", call.name, ctx.trip_id)
+            return ToolResult(call.id, call.name, encode_result({"error": "This lookup failed. Don't guess the answer."}), ok=False)
+        return ToolResult(call.id, call.name, encode_result(payload), ok=True)
+
+
+def _short_error(exc: Exception) -> str:
+    if isinstance(exc, ValidationError):
+        return "; ".join(f"{'.'.join(str(p) for p in err['loc']) or 'arguments'}: {err['msg']}" for err in exc.errors()[:3])
+    return "arguments must be a JSON object"

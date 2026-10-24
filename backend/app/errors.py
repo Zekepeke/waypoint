@@ -113,6 +113,15 @@ class RouteNotDrivable(DomainError): ...
 class RateLimited(DomainError): ...
 
 
+# ---- trip assistant ----
+
+
+class ConversationNotFound(DomainError): ...
+
+
+class AssistantUnavailable(DomainError): ...
+
+
 # (HTTP status, code, message, field)
 _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     MissingToken: (401, "MISSING_TOKEN", "Authentication is required.", None),
@@ -141,6 +150,9 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     RouteNotComputable: (422, "ROUTE_NOT_COMPUTABLE", "At least two stops with valid locations are required to compute a driving route.", "stops"),
     RateLimited: (429, "RATE_LIMITED", "Too many requests. Please wait a minute and try again.", None),
     RouteNotDrivable: (422, "ROUTE_NOT_DRIVABLE", "This trip has no available routes between the selected destinations.", "stops"),
+    # Another member's conversation is reported as missing too: conversations are private.
+    ConversationNotFound: (404, "CONVERSATION_NOT_FOUND", "That conversation was not found.", None),
+    AssistantUnavailable: (503, "ASSISTANT_UNAVAILABLE", "The trip assistant isn't available right now. Please try again.", None),
 }
 
 # Transient Firestore failures are our fault, not the caller's.
