@@ -115,8 +115,8 @@ MAX_NAME_MATCHES = 5
 
 class GetPlaceDetails(Tool[PlaceArgs]):
     name = "get_place_details"
-    description = ("One place by place_id or name: what it is, address, phone, website, hours, cost, and when "
-                   "it's visited.")
+    description = ("Any place in the trip's data by place_id or name, on the itinerary or not: what it is, "
+                   "address, phone, website, hours, cost, and when it's visited.")
     args_model = PlaceArgs
 
     def label(self, args: PlaceArgs) -> str:

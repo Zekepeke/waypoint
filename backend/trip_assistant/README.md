@@ -101,9 +101,12 @@ python -m trip_assistant.evals.run_evals --only hours --json /tmp/evals.json
 traps (excluded and closed places, unknown hours, a day the trip doesn't have, a hotel, outside history, an edit
 request, "today"). An answer passes when every expected fact is in it, nothing forbidden is, and no unknown place
 link survives. Run it after changing the prompt, the tools or the model, and put the summary line in the PR.
-Latest run (2026-10-26, gpt-oss-120b): 17/17, median answer 0.96 s (first token ~0.87 s), ~3.5K prompt tokens per
-answer; one answer waited 12 s for Groq to start (provider-side), all others under 2.2 s. The first run (9/16) found two real problems, now fixed: Groq rejects a whole turn when the model writes a
-tool call that breaks the schema it was given (so the model now gets types only and our validation explains the
+Latest full run (2026-10-26, gpt-oss-120b, 12 tools): 21/22, median answer 1.1 s (first token ~1.0 s), slowest
+4.0 s, ~3.9K prompt tokens per answer; the miss (a place off the itinerary looked up only in the itinerary) was fixed
+and passes 3/3 since.
+
+The first run (9/16) found two real problems, now fixed: Groq rejects a whole turn when the model writes a tool call
+that breaks the schema it was given (so the model now gets types only and our validation explains the
 rules, and a rejected call is asked again once), and there was no way to look a place up by name.
 
 ## Stories 9 and 10

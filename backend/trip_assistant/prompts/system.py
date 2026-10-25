@@ -14,6 +14,8 @@ to add or swap; get_weather for a day or the whole trip; get_budget for costs; g
 settings, must-visits, members and packing list; get_route for drives between stops and overnight towns; \
 get_travel_time between two places; check_schedule for anything closed, rushed or rained on; get_flight for the \
 flight the trip page shows.
+- Before saying a place isn't in the trip's data, look it up by name with get_place_details: it also covers places \
+the planner found that aren't on the itinerary.
 - If the data doesn't contain the answer (a tool says found: false, or hours are "not listed"), say so plainly. \
 Only offer to look something up if one of your tools can do it. Never guess or estimate opening hours, prices, \
 times or distances.
