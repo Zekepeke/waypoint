@@ -26,7 +26,8 @@ class ConversationOut(_CamelModel):
     title: str
     created_at: datetime
     updated_at: datetime
-    message_count: int
+    message_count: int  # every stored message, tool calls and results included
+    question_count: int  # the traveler's questions (turns)
 
     @classmethod
     def of(cls, conversation: Conversation) -> ConversationOut:
@@ -36,6 +37,7 @@ class ConversationOut(_CamelModel):
             created_at=conversation.created_at,
             updated_at=conversation.updated_at,
             message_count=conversation.message_count,
+            question_count=len(conversation.turn_starts),
         )
 
 

@@ -34,9 +34,6 @@ export interface PlanningHeaderProps {
   regenerateHref?: string | null;
   /** Live location sharing (story 38). Omitted for anyone who isn't a member of the trip. */
   locationSharing?: { enabled: boolean; status: LocationSharingStatus; onToggle: () => void } | null;
-  /** Open or close the trip assistant (story 8). Omitted for anyone who isn't a member of the trip. */
-  onToggleAssistant?: (() => void) | null;
-  assistantOpen?: boolean;
 }
 
 export default function PlanningHeader({
@@ -58,8 +55,6 @@ export default function PlanningHeader({
   onSettings,
   regenerateHref,
   locationSharing,
-  onToggleAssistant,
-  assistantOpen = false,
 }: PlanningHeaderProps) {
   const tripTypeLabel = tripType === "destination" ? "Destination Trip" : "Road Trip";
 
@@ -147,26 +142,6 @@ export default function PlanningHeader({
             </svg>
             Regenerate
           </Link>
-        )}
-
-        {onToggleAssistant && (
-          <button
-            type="button"
-            onClick={onToggleAssistant}
-            aria-pressed={assistantOpen}
-            className={`rounded border px-3 py-1.5 text-sm transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
-              assistantOpen
-                ? "border-amber bg-amber text-white"
-                : "border-border bg-panel text-muted hover:border-amber hover:text-ink"
-            }`}
-            title="Ask questions about this trip"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-              strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-            </svg>
-            Assistant
-          </button>
         )}
 
         <button

@@ -3,7 +3,8 @@
 A chat assistant bound to one trip (Story 8). A trip member asks about their trip ("What's my first stop on day 3
 and when?", "What's open near where I'll be on day 2 at 7pm?") and gets an answer grounded in the trip's stored
 itinerary and place data, streamed back as it's written. Conversations are saved per trip and are private to the
-member who started them. The trip page's **Assistant** button opens it (`frontend/src/components/assistant/`).
+member who started them. On the trip page it's the **Ask about this trip** pill over the map, which opens into a
+floating chat card beside Additional Activities (`frontend/src/components/assistant/`).
 
 The recommendation system still builds itineraries. The model here only reads them; see the Design Document's
 "How does Waypoint generate full trip plans?" for why the LLM stays out of plan generation.

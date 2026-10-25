@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui";
 import { ApiError } from "@/lib/api";
 import {
   createConversation,
@@ -28,9 +29,9 @@ function messageOf(error: unknown): string {
   return "The assistant couldn't be reached. Check your connection and try again.";
 }
 
-/** The trip's assistant: a slide-over chat that answers from the itinerary and its places' data (Story 8).
- * Mount it while it's open: each opening starts a new conversation (saved with its first question), and past
- * ones are in the switcher. */
+/** The trip's assistant: a chat card that answers from the itinerary and its places' data (Story 8). It fills
+ * the container it's given (the trip page floats it over the map). Mount it while it's open: each opening starts a
+ * new conversation (saved with its first question), and past ones are in the switcher. */
 export default function AssistantPanel({ tripId, onClose, canOpenPlace, onOpenPlace }: AssistantPanelProps) {
   const [conversations, setConversations] = useState<AssistantConversation[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -42,6 +43,7 @@ export default function AssistantPanel({ tripId, onClose, canOpenPlace, onOpenPl
   const [failure, setFailure] = useState<Failure | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadingConversation, setLoadingConversation] = useState(false);
+  const [suggestionPicks, setSuggestionPicks] = useState(0); // refocuses the box after a suggestion fills it
   const abortRef = useRef<AbortController | null>(null);
   const busy = pendingQuestion !== null || loadingConversation;
 
@@ -171,24 +173,26 @@ export default function AssistantPanel({ tripId, onClose, canOpenPlace, onOpenPl
   };
 
   return (
-    <aside
-      className="fixed inset-y-0 right-0 z-40 flex w-full flex-col border-l border-border bg-panel shadow-xl sm:w-[26rem]"
-      role="dialog"
-      aria-label="Trip assistant"
+    <section
+      className="flex h-full min-h-0 w-full flex-col"
+      aria-labelledby="assistant-title"
     >
-      <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
-        <div>
-          <h2 className="font-display text-lg leading-tight">Trip assistant</h2>
-          <p className="text-xs text-muted">Answers from your itinerary and its places</p>
+      <div className="flex items-start justify-between gap-3 border-b border-border bg-surface/50 px-4 pt-3.5 pb-3">
+        <div className="min-w-0">
+          <span className="wp-eyebrow">Trip assistant</span>
+          <h2 id="assistant-title" className="mt-0.5 font-display text-base font-semibold leading-tight text-ink">
+            Ask about this trip
+          </h2>
+          <p className="wp-meta mt-0.5">Answers come from your itinerary and its places.</p>
         </div>
-        <button type="button" onClick={onClose} className="wp-icon-button" aria-label="Close the assistant">
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+        <button type="button" onClick={onClose} className="wp-icon-button -mr-1.5 -mt-1 shrink-0" aria-label="Minimize the assistant" title="Minimize">
+          <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
             <path d="M4 4l8 8M12 4l-8 8" />
           </svg>
         </button>
       </div>
 
-      <div className="border-b border-border px-4 py-2">
+      <div className="border-b border-border px-4 py-2.5">
         <ConversationSwitcher
           conversations={conversations}
           activeId={activeId}
@@ -197,12 +201,12 @@ export default function AssistantPanel({ tripId, onClose, canOpenPlace, onOpenPl
           onRename={(id, title) => void rename(id, title)}
           onDelete={(id) => void remove(id)}
         />
-        {loadError && <p className="wp-helper--error mt-1 text-xs">{loadError}</p>}
+        {loadError && <p className="wp-helper wp-helper--error mt-2">{loadError}</p>}
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         {loadingConversation ? (
-          <p className="inline-flex items-center gap-2 text-sm text-muted">
+          <p className="wp-meta inline-flex items-center gap-2">
             <span className="wp-spinner" aria-hidden="true" /> Loading conversation…
           </p>
         ) : (
@@ -213,22 +217,22 @@ export default function AssistantPanel({ tripId, onClose, canOpenPlace, onOpenPl
             toolStatus={toolStatus}
             canOpenPlace={canOpenPlace}
             onOpenPlace={onOpenPlace}
+            onPickSuggestion={(question) => {
+              setDraft(question);
+              setSuggestionPicks((n) => n + 1);
+            }}
           />
         )}
       </div>
 
-      <div className="border-t border-border px-4 py-3 space-y-2">
+      <div className="space-y-3 border-t border-border bg-surface/50 px-4 py-3">
         {failure && (
-          <div className="wp-alert flex items-start justify-between gap-3 text-sm" role="alert">
+          <div className="wp-alert flex items-start justify-between gap-3" role="alert">
             <span>{failure.message}</span>
             {failure.retryable && (
-              <button
-                type="button"
-                className="wp-button wp-button--secondary wp-button--sm shrink-0"
-                onClick={() => void ask(failure.question)}
-              >
+              <Button variant="secondary" size="sm" className="shrink-0" onClick={() => void ask(failure.question)}>
                 Retry
-              </button>
+              </Button>
             )}
           </div>
         )}
@@ -236,10 +240,10 @@ export default function AssistantPanel({ tripId, onClose, canOpenPlace, onOpenPl
           draft={draft}
           onDraftChange={setDraft}
           onSend={() => void ask(draft.trim())}
-          disabled={busy}
-          focusKey={activeId ?? "new"}
+          busy={busy}
+          focusKey={`${activeId ?? "new"}-${suggestionPicks}`}
         />
       </div>
-    </aside>
+    </section>
   );
 }

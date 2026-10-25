@@ -2096,8 +2096,6 @@ function TripPlanningContent({
             ? { enabled: locationSharing.enabled, status: locationSharing.status, onToggle: locationSharing.toggle }
             : null
         }
-        onToggleAssistant={tripId && myRole ? () => setAssistantOpen((isOpen) => !isOpen) : null}
-        assistantOpen={assistantOpen}
         startDate={tripStartDate}
         endDate={tripEndDate}
         canEditDates={canEditPlan}
@@ -3660,7 +3658,10 @@ function TripPlanningContent({
               ) : (
                 /* Collapsed Pill Button */
                 <button
-                  onClick={() => setIsAddStopsOpen(true)}
+                  onClick={() => {
+                    setIsAddStopsOpen(true);
+                    setAssistantOpen(false); // they share the right side of the map
+                  }}
                   className="flex items-center gap-2 rounded-xl border border-border bg-panel/95 backdrop-blur px-3.5 py-2 text-xs font-semibold text-ink shadow-md hover:border-amber/70 hover:bg-panel transition-all cursor-pointer group"
                   aria-label="Expand additional activities menu"
                 >
@@ -3679,6 +3680,44 @@ function TripPlanningContent({
                   >
                     <path d="M6 4l4 4-4 4" />
                   </svg>
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Trip assistant (Story 8): a launcher pill above the route strip that opens into a floating chat card,
+              sharing the right side of the map with Additional Activities (opening one collapses the other). */}
+          {tripId && myRole && (
+            <div
+              className={`absolute bottom-28 z-30 flex flex-col items-end justify-end pointer-events-none [&>*]:pointer-events-auto ${
+                assistantOpen ? "top-16 left-2 right-2 sm:left-auto sm:right-14" : "right-14"
+              }`}
+            >
+              {assistantOpen ? (
+                <div className="flex h-full max-h-[42rem] w-full flex-col overflow-hidden rounded-2xl border border-border bg-panel/95 shadow-xl backdrop-blur-md animate-in fade-in zoom-in-95 duration-150 origin-bottom-right sm:w-96">
+                  <AssistantPanel
+                    tripId={tripId}
+                    onClose={closeAssistant}
+                    canOpenPlace={canOpenAssistantPlace}
+                    onOpenPlace={openAssistantPlace}
+                  />
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAssistantOpen(true);
+                    setIsAddStopsOpen(false);
+                  }}
+                  className="flex items-center gap-2 rounded-xl border border-border bg-panel/95 px-3.5 py-2 text-xs font-semibold text-ink shadow-md backdrop-blur transition-all hover:border-amber/70 hover:bg-panel cursor-pointer group"
+                  aria-label="Open the trip assistant"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+                    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
+                    className="text-amber transition-transform group-hover:scale-110">
+                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                  </svg>
+                  <span>Ask about this trip</span>
                 </button>
               )}
             </div>
@@ -3751,14 +3790,6 @@ function TripPlanningContent({
         </PlanningMapArea>
       </main>
 
-      {tripId && myRole && assistantOpen && (
-        <AssistantPanel
-          tripId={tripId}
-          onClose={closeAssistant}
-          canOpenPlace={canOpenAssistantPlace}
-          onOpenPlace={openAssistantPlace}
-        />
-      )}
 
       <ShareTripModal
         isOpen={isShareModalOpen}

@@ -125,7 +125,7 @@ export default function PlaceFacts({
                   {line}
                 </span>
               ))}
-              {hoursSource === "tomtom" && <span className="block text-muted">Hours from TomTom</span>}
+              {hoursSource === "tomtom" && <span className="wp-meta block">Hours from TomTom</span>}
             </Row>
           )}
           {phone && (

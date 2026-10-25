@@ -12,7 +12,10 @@ export type AssistantConversation = {
   title: string;
   createdAt: string;
   updatedAt: string;
+  /** Every stored message, tool calls and results included. */
   messageCount: number;
+  /** The traveler's questions. */
+  questionCount: number;
 };
 
 export type AssistantMessage = {

@@ -10,6 +10,14 @@ export type PlaceLinkHandlers = {
   onOpenPlace: (placeId: string) => void;
 };
 
+/** Questions offered on an empty conversation; picking one fills the question box. */
+export const SUGGESTED_QUESTIONS = [
+  "What's my first stop on day 1, and when?",
+  "What's open near where I'll be on day 1 at 7pm?",
+  "What's the weather on day 2?",
+  "How much is this trip estimated to cost?",
+];
+
 function AnswerText({ text, links }: { text: string; links: PlaceLinkHandlers }) {
   return (
     <>
@@ -25,7 +33,7 @@ function AnswerText({ text, links }: { text: string; links: PlaceLinkHandlers })
             key={i}
             type="button"
             onClick={() => links.onOpenPlace(part.placeId)}
-            className="font-semibold text-amber underline decoration-amber/40 underline-offset-2 hover:decoration-amber cursor-pointer bg-transparent border-0 p-0"
+            className="cursor-pointer border-0 bg-transparent p-0 font-semibold text-(--color-accent) underline decoration-1 underline-offset-2 hover:text-(--color-accent-hover)"
             title="Show on the trip page"
           >
             {part.name}
@@ -47,7 +55,17 @@ export type MessageListProps = PlaceLinkHandlers & {
   streamedText: string;
   /** What the assistant is looking up ("Checking day 2"), while a lookup runs. */
   toolStatus: string | null;
+  onPickSuggestion: (question: string) => void;
 };
+
+function Status({ text }: { text: string }) {
+  return (
+    <span className="wp-meta inline-flex items-center gap-2">
+      <span className="wp-spinner" aria-hidden="true" />
+      {text}…
+    </span>
+  );
+}
 
 export default function MessageList({
   messages,
@@ -56,24 +74,29 @@ export default function MessageList({
   toolStatus,
   canOpenPlace,
   onOpenPlace,
+  onPickSuggestion,
 }: MessageListProps) {
   const endRef = useRef<HTMLDivElement>(null);
   const links = { canOpenPlace, onOpenPlace };
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ block: "end" });
+    endRef.current?.scrollIntoView?.({ block: "end" });
   }, [messages.length, pendingQuestion, streamedText, toolStatus]);
 
   if (messages.length === 0 && pendingQuestion === null) {
     return (
-      <div className="px-1 py-6 text-sm text-muted space-y-2">
-        <p>Ask about this trip, for example:</p>
-        <ul className="list-disc pl-5 space-y-1">
-          <li>What&apos;s my first stop on day 2, and when?</li>
-          <li>What&apos;s open near where I&apos;ll be on day 1 at 7pm?</li>
-          <li>What&apos;s the weather on day 3?</li>
-        </ul>
-        <p className="text-xs">Answers come from your itinerary and its places&apos; data.</p>
+      <div className="space-y-4 py-2">
+        <div>
+          <span className="wp-eyebrow">Try asking</span>
+          <p className="wp-meta mt-1">Pick one to start, or type your own question.</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {SUGGESTED_QUESTIONS.map((question) => (
+            <button key={question} type="button" className="wp-chip text-left leading-snug" onClick={() => onPickSuggestion(question)}>
+              {question}
+            </button>
+          ))}
+        </div>
       </div>
     );
   }
@@ -92,15 +115,12 @@ export default function MessageList({
         <>
           <div className="wp-bubble wp-bubble--user whitespace-pre-wrap leading-relaxed">{pendingQuestion}</div>
           <div className="wp-bubble whitespace-pre-wrap leading-relaxed">
-            {streamedText ? (
-              <AnswerText text={streamedText} links={links} />
-            ) : (
-              <span className="inline-flex items-center gap-2 text-muted">
-                <span className="wp-spinner" aria-hidden="true" />
-                {toolStatus ?? "Thinking"}…
+            {streamedText ? <AnswerText text={streamedText} links={links} /> : <Status text={toolStatus ?? "Thinking"} />}
+            {streamedText && toolStatus && (
+              <span className="mt-2 block">
+                <Status text={toolStatus} />
               </span>
             )}
-            {streamedText && toolStatus && <span className="block mt-1 text-xs text-muted">{toolStatus}…</span>}
           </div>
         </>
       )}

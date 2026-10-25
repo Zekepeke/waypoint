@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef } from "react";
+import { Button, Textarea } from "@/components/ui";
 
 export const MAX_QUESTION_CHARS = 2000;
 
@@ -8,14 +9,15 @@ export type ComposerProps = {
   draft: string;
   onDraftChange: (text: string) => void;
   onSend: () => void;
-  disabled: boolean;
-  /** Focus the box when this changes (the panel opening, a new conversation). */
+  /** An answer is on its way: the box stays editable, sending waits. */
+  busy: boolean;
+  /** Focus the box when this changes (the panel opening, another conversation, a suggestion picked). */
   focusKey: string;
 };
 
-export default function Composer({ draft, onDraftChange, onSend, disabled, focusKey }: ComposerProps) {
+export default function Composer({ draft, onDraftChange, onSend, busy, focusKey }: ComposerProps) {
   const boxRef = useRef<HTMLTextAreaElement>(null);
-  const canSend = !disabled && draft.trim().length > 0;
+  const canSend = !busy && draft.trim().length > 0;
 
   useEffect(() => {
     boxRef.current?.focus();
@@ -29,13 +31,11 @@ export default function Composer({ draft, onDraftChange, onSend, disabled, focus
         if (canSend) onSend();
       }}
     >
-      <label className="sr-only" htmlFor="assistant-question">
-        Ask about this trip
-      </label>
-      <textarea
-        id="assistant-question"
+      <Textarea
         ref={boxRef}
-        className="wp-textarea flex-1 resize-none text-sm min-h-[2.75rem] max-h-40"
+        aria-label="Ask about this trip"
+        wrapperClassName="flex-1 min-w-0"
+        className="!min-h-[3.25rem] max-h-40 resize-none"
         rows={2}
         maxLength={MAX_QUESTION_CHARS}
         placeholder="Ask about this trip…"
@@ -48,9 +48,9 @@ export default function Composer({ draft, onDraftChange, onSend, disabled, focus
           }
         }}
       />
-      <button type="submit" className="wp-button wp-button--primary wp-button--sm" disabled={!canSend}>
+      <Button type="submit" size="sm" loading={busy} disabled={!busy && !canSend}>
         Send
-      </button>
+      </Button>
     </form>
   );
 }

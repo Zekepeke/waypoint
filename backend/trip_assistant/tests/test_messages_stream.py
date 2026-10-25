@@ -50,6 +50,7 @@ def test_answer_streams_then_turn_is_saved(harness: Harness) -> None:
     detail = harness.client.get(harness.url(f"/{conversation_id}")).json()
     assert detail["conversation"]["title"] == "When is my trip?"
     assert detail["conversation"]["messageCount"] == 2
+    assert detail["conversation"]["questionCount"] == 1
     assert [(m["role"], m["content"]) for m in detail["messages"]] == [
         ("user", "When is my trip?"),
         ("assistant", "Your trip runs Nov 6 to 8."),
