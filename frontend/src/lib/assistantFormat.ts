@@ -47,3 +47,19 @@ export function splitPlaceLinks(text: string): AnswerPart[] {
   if (last < text.length) parts.push({ kind: "text", text: text.slice(last) });
   return parts;
 }
+
+export type TextRun = { text: string; bold: boolean };
+
+/** Plain text with any **bold** runs marked (models sometimes write Markdown bold despite being asked not to). */
+export function splitBold(text: string): TextRun[] {
+  const runs: TextRun[] = [];
+  let last = 0;
+  for (const match of text.matchAll(/\*\*([^*\n]+)\*\*/g)) {
+    const at = match.index ?? 0;
+    if (at > last) runs.push({ text: text.slice(last, at), bold: false });
+    runs.push({ text: match[1], bold: true });
+    last = at + match[0].length;
+  }
+  if (last < text.length) runs.push({ text: text.slice(last), bold: false });
+  return runs;
+}

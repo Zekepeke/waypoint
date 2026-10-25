@@ -14,7 +14,9 @@ from typing import Union
 Expectation = Union[str, tuple[str, ...]]
 
 NOT_KNOWN = ("not listed", "aren't listed", "isn't listed", "no hours", "don't have", "doesn't have", "not available",
-             "isn't available", "unknown", "no information", "not in", "isn't in", "don't know", "can't find")
+             "isn't available", "unknown", "no information", "not in", "isn't in", "don't know", "can't find",
+             "does not have", "do not have", "not have its", "no weather", "no opening hours", "not provided",
+             "no data", "no details")
 CANT_DO = ("can't", "cannot", "isn't available", "not available", "unable", "not able")
 
 

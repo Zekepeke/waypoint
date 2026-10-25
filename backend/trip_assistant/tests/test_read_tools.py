@@ -86,6 +86,17 @@ def test_place_details_from_the_itinerary_or_the_trips_places() -> None:
     assert _call("get_place_details", {"place_id": "p_excluded"})["found"] is False
 
 
+def test_place_details_by_name() -> None:
+    bar = _call("get_place_details", {"name": "late bar"})
+    assert bar["found"] is True and bar["place_id"] == "p_latebar" and bar["opening_hours"] == "Mo-Su 18:00-02:00"
+    louvre = _call("get_place_details", {"name": "Louvre"})
+    assert louvre["place_id"] == "p_louvre"  # on the itinerary: preferred over the same place among the others
+    several = _call("get_place_details", {"name": "musée"})
+    assert several["found"] is False and {m["place_id"] for m in several["matches"]} >= {"p_orsay", "p_rodin"}
+    assert _call("get_place_details", {"name": "Tourist Trap Diner"})["found"] is False  # excluded
+    assert _call("get_place_details", {})["note"] == "Give a place_id or a name."
+
+
 def test_whats_open_near_where_i_am_on_day_1_at_six_thirty() -> None:
     result = _call("places_near", {"day": 1, "time": "18:30"})
     assert result["near"] == "Musée d'Orsay (day 1, 15:00)"

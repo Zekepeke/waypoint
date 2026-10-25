@@ -48,8 +48,9 @@ roughly 3.5-4K tokens: about two such answers a minute on the main model, more w
 `ASSISTANT_TOKENS_PER_MINUTE` keeps the server from starting turns once the minute is spent ("busy, try again in N
 seconds"), and a provider 429 becomes the same message with its `retry-after`.
 
-Groq's prompt caching didn't engage for this account in testing (2026-10-23: no cached tokens at any size). The
-prompt is cache-ready anyway (each turn's prompt starts with the previous one; `tool_choice` never changes), and
+Groq's prompt caching is automatic but not guaranteed: on 2026-10-23 it returned no cached tokens at any size, and
+on 2026-10-26 (another network) eval runs had 11-24K tokens served from cache across 16 questions. The prompt
+is built cache-ready either way (each turn's prompt starts with the previous one; `tool_choice` never changes), and
 `python -m trip_assistant.llm.cache_check` re-tests an account. Each turn logs one line with its tools, tokens
 (cached share), first-token and total time.
 
@@ -75,6 +76,10 @@ python -m trip_assistant.evals.run_evals --only hours --json /tmp/evals.json
 traps (excluded and closed places, unknown hours, a day the trip doesn't have, a hotel, outside history, an edit
 request, "today"). An answer passes when every expected fact is in it, nothing forbidden is, and no unknown place
 link survives. Run it after changing the prompt, the tools or the model, and put the summary line in the PR.
+Latest run (2026-10-26, gpt-oss-120b): 16/16, median answer 0.86 s (first token ~0.77 s), slowest 1.4 s, ~3.1K
+prompt tokens per answer. The first run (9/16) found two real problems, now fixed: Groq rejects a whole turn when the model writes a
+tool call that breaks the schema it was given (so the model now gets types only and our validation explains the
+rules, and a rejected call is asked again once), and there was no way to look a place up by name.
 
 ## Stories 9 and 10
 

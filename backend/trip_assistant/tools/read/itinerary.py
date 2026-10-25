@@ -106,24 +106,57 @@ class FindInItinerary(Tool[FindArgs]):
 
 
 class PlaceArgs(BaseModel):
-    place_id: str = Field(min_length=1, max_length=512, description="A place_id from another tool's result.")
+    place_id: Optional[str] = Field(default=None, min_length=1, max_length=512,
+                                    description="A place_id from another tool's result.")
+    name: Optional[str] = Field(default=None, min_length=2, max_length=120,
+                                description="Or the place's name (or part of it), when there's no place_id.")
+
+
+MAX_NAME_MATCHES = 5
 
 
 class GetPlaceDetails(Tool[PlaceArgs]):
     name = "get_place_details"
-    description = ("Everything stored about one place: what it is, address, phone, website, opening hours (and "
-                   "their source), cost estimate, and when the itinerary visits it, if it does.")
+    description = ("Everything stored about one place, by place_id or by name (in the itinerary or among the "
+                   "trip's other places): what it is, address, phone, website, opening hours (and their source), "
+                   "cost estimate, and when the itinerary visits it, if it does.")
     args_model = PlaceArgs
 
     def label(self, args: PlaceArgs) -> str:
-        return "Looking up place details"
+        return f"Looking up {args.name}" if args.name else "Looking up place details"
 
     async def run(self, args: PlaceArgs, ctx: ToolContext) -> Mapping[str, object]:
         snapshot = _snapshot(ctx)
-        place: Optional[Union[Activity, Recommendation]] = next(
-            (a for d in snapshot.days for a in d.activities if a.place_id == args.place_id), None)
-        if place is None:
-            place = next((r for r in await ctx.places() if r.place_id == args.place_id), None)
-        if place is None:
-            return {"found": False, "note": f"No place with id {args.place_id} is part of this trip's data."}
-        return {"found": True, **place_details_view(snapshot, place)}
+        if not args.place_id and not args.name:
+            return {"found": False, "note": "Give a place_id or a name."}
+        itinerary = [a for d in snapshot.days for a in d.activities if a.place_id]
+        places = await ctx.places()
+        if args.place_id:
+            place: Optional[Union[Activity, Recommendation]] = next(
+                (a for a in itinerary if a.place_id == args.place_id), None
+            ) or next((r for r in places if r.place_id == args.place_id), None)
+            if place is None:
+                return {"found": False, "note": f"No place with id {args.place_id} is part of this trip's data."}
+            return {"found": True, **place_details_view(snapshot, place)}
+
+        wanted = _plain(args.name or "")
+        # The itinerary first (that's where the traveler's places are), then the trip's other places.
+        candidates: list[Union[Activity, Recommendation]] = [*itinerary, *places]
+        in_itinerary = len(itinerary)
+        exact = [p for p in candidates[:in_itinerary] if _plain(p.name) == wanted] or [
+            p for p in candidates[in_itinerary:] if _plain(p.name) == wanted]
+        if len(exact) == 1:
+            return {"found": True, **place_details_view(snapshot, exact[0])}
+        partial = exact or [p for p in candidates[:in_itinerary] if wanted in _plain(p.name)] or [
+            p for p in candidates[in_itinerary:] if wanted in _plain(p.name)]
+        unique = list({p.place_id: p for p in partial}.values())
+        if len(unique) == 1:
+            return {"found": True, **place_details_view(snapshot, unique[0])}
+        if not unique:
+            return {"found": False, "note": f"No place called '{args.name}' is part of this trip's data."}
+        return {
+            "found": False,
+            "note": f"Several places match '{args.name}'; ask again with one of these place_ids.",
+            "matches": [{"place_id": p.place_id, "name": p.name, "category": p.category, "address": p.address}
+                        for p in unique[:MAX_NAME_MATCHES]],
+        }

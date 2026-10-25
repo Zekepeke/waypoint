@@ -22,6 +22,11 @@ def test_scoring_needs_every_fact_and_no_forbidden_one() -> None:
     assert score(case, "[[place:fake|Rodin]] at 10:00", {"p_rodin"}).bad_links == ["fake"]
 
 
+def test_typography_doesnt_fail_a_right_answer() -> None:
+    case = Case("x", "q", expect=(("no day 5",), ("isn't",)))
+    assert score(case, "There is no Day\u202f5 \u2014 it isn\u2019t part of the trip.", set()).passed
+
+
 def test_a_run_against_a_scripted_model() -> None:
     case = next(c for c in CASES if c.name == "first stop day 3")
     llm = ScriptedLLMClient([tool_calls(("get_day", '{"day": 3}')),

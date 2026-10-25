@@ -33,6 +33,7 @@ from trip_assistant.llm.types import (
     ChatMessage,
     Completed,
     LLMBusy,
+    LLMToolCallRejected,
     LLMUnavailable,
     TextDelta,
     ToolCall,
@@ -122,6 +123,7 @@ async def run_turn(
     saved: list[NewMessage] = [NewMessage(role="user", content=question, local_time=local_time)]
     tools = registry.specs()
     answer_parts: list[str] = []
+    rejected_calls = 0
     try:
         budget.ensure_available(tokens_per_minute)
         while True:
@@ -129,18 +131,28 @@ async def run_turn(
                 raise LLMUnavailable("turn deadline passed")
             answer_parts = []
             calls: tuple[ToolCall, ...] = ()
-            async for event in llm.stream_chat(messages, tools, max_tokens=ANSWER_MAX_TOKENS, tool_choice="auto"):
-                if isinstance(event, TextDelta):
-                    if first_token_ms is None:
-                        first_token_ms = int((time.monotonic() - started) * 1000)
-                    answer_parts.append(event.text)
-                    yield AnswerDelta(event.text)
-                elif isinstance(event, ToolCallsReady):
-                    calls = event.calls
-                elif isinstance(event, Completed):
-                    usage.add(event.usage)
-                    budget.record(event.usage)
-                    model = event.model
+            try:
+                async for event in llm.stream_chat(messages, tools, max_tokens=ANSWER_MAX_TOKENS, tool_choice="auto"):
+                    if isinstance(event, TextDelta):
+                        if first_token_ms is None:
+                            first_token_ms = int((time.monotonic() - started) * 1000)
+                        answer_parts.append(event.text)
+                        yield AnswerDelta(event.text)
+                    elif isinstance(event, ToolCallsReady):
+                        calls = event.calls
+                    elif isinstance(event, Completed):
+                        usage.add(event.usage)
+                        budget.record(event.usage)
+                        model = event.model
+            except LLMToolCallRejected:
+                # The provider refused a malformed tool call before we saw it; the model usually writes a valid
+                # one when asked again (sampling isn't deterministic). Twice in a turn, or after text has already
+                # streamed, is a real failure.
+                rejected_calls += 1
+                if rejected_calls > 1 or answer_parts:
+                    raise
+                logger.info("Provider rejected a tool call (trip %s); asking again", ctx.trip_id)
+                continue
             if not calls or rounds > MAX_TOOL_ROUNDS:  # an answer, or still asking after being told to stop
                 break
 

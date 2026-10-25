@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef } from "react";
 import { splitPlaceLinks, type AssistantMessage } from "@/lib/assistant";
+import { splitBold } from "@/lib/assistantFormat";
 
 export type PlaceLinkHandlers = {
   /** Whether a place id is on the trip page (an itinerary card or a suggestion) and can be opened. */
@@ -14,7 +15,11 @@ function AnswerText({ text, links }: { text: string; links: PlaceLinkHandlers })
     <>
       {splitPlaceLinks(text).map((part, i) =>
         part.kind === "text" ? (
-          <React.Fragment key={i}>{part.text}</React.Fragment>
+          <React.Fragment key={i}>
+            {splitBold(part.text).map((run, j) =>
+              run.bold ? <strong key={j}>{run.text}</strong> : <React.Fragment key={j}>{run.text}</React.Fragment>,
+            )}
+          </React.Fragment>
         ) : links.canOpenPlace(part.placeId) ? (
           <button
             key={i}

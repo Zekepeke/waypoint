@@ -90,6 +90,10 @@ class LLMUnavailable(LLMError):
     """The provider is down, timed out, or rejected the request: worth a retry later."""
 
 
+class LLMToolCallRejected(LLMUnavailable):
+    """The provider refused a tool call the model wrote (it didn't match the tool's schema). Worth asking again."""
+
+
 class LLMBusy(LLMError):
     """Rate limited (the provider's or our own token budget)."""
 

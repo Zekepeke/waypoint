@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from trip_assistant.agent.events import AnswerDelta, ToolFinished, ToolStarted, TurnFailed
 from trip_assistant.agent.loop import MAX_TOOL_ROUNDS, AgentEvent, TurnCompleted, run_turn
 from trip_assistant.llm.fake import Script, ScriptedLLMClient, reply, tool_calls
-from trip_assistant.llm.types import ChatMessage, LLMBusy
+from trip_assistant.llm.types import ChatMessage, LLMBusy, LLMToolCallRejected
 from trip_assistant.llm.usage import TokenBudget
 from trip_assistant.tests.helpers import make_trip
 from trip_assistant.tools.registry import MAX_RESULT_CHARS, Tool, ToolContext, ToolRegistry
@@ -165,10 +165,36 @@ def test_registry_refuses_tools_that_change_the_trip() -> None:
     assert len(ToolRegistry([_WriteTool()], allow_writes=True)) == 1
 
 
-def test_tool_specs_have_no_pydantic_titles() -> None:
+def test_the_model_sees_loose_schemas_but_calls_are_still_validated() -> None:
+    """The provider rejects a whole turn when a call breaks the schema it was given, so the model gets types and
+    descriptions only; our own validation (with the full rules) answers a bad call with what to fix."""
     (spec,) = ToolRegistry([_DayTool()]).specs()
-    assert spec.parameters == {
-        "properties": {"day": {"minimum": 1, "type": "integer"}},
-        "required": ["day"],
-        "type": "object",
-    }
+    assert spec.parameters == {"properties": {"day": {"type": "integer"}}, "required": ["day"], "type": "object"}
+    llm = ScriptedLLMClient([tool_calls(("get_day", '{"day": 0}')), reply("Which day?")])
+    _run(llm, ToolRegistry([_DayTool()]))
+    assert "greater than or equal to 1" in (llm.calls[1].messages[-1].content or "")
+
+
+def test_a_property_named_like_a_schema_keyword_is_kept() -> None:
+    class Args(BaseModel):
+        title: str
+        pattern: str = Field(min_length=1)
+
+    class T(Tool[Args]):
+        name, description, args_model = "t", "d", Args
+
+        async def run(self, args: Args, ctx: ToolContext) -> Mapping[str, object]:
+            return {}
+
+    (spec,) = ToolRegistry([T()]).specs()
+    assert spec.parameters["properties"] == {"title": {"type": "string"}, "pattern": {"type": "string"}}
+
+
+def test_a_tool_call_the_provider_rejects_is_asked_again_once() -> None:
+    llm = ScriptedLLMClient([LLMToolCallRejected("tool call validation failed"),
+                             tool_calls(("get_day", '{"day": 2}')), reply("Day 2.")])
+    events = _run(llm, ToolRegistry([_DayTool()]))
+    assert isinstance(events[-1], TurnCompleted) and events[-1].result.answer == "Day 2."
+    twice = ScriptedLLMClient([LLMToolCallRejected("x"), LLMToolCallRejected("x")])
+    failed = _run(twice, ToolRegistry([_DayTool()]))[-1]
+    assert isinstance(failed, TurnFailed) and failed.code == "ASSISTANT_UNAVAILABLE"

@@ -13,6 +13,7 @@ from trip_assistant.llm.types import (
     Completed,
     LLMBusy,
     LLMEvent,
+    LLMToolCallRejected,
     LLMUnavailable,
     TextDelta,
     ToolCall,
@@ -161,6 +162,16 @@ def test_rejected_request_is_unavailable() -> None:
         return httpx.Response(400, json={"error": {"message": "tool_use_failed"}})
 
     with pytest.raises(LLMUnavailable):
+        _collect(handler)
+
+
+def test_a_rejected_tool_call_is_told_apart() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"message": "Tool call validation failed: parameters for tool "
+                                                              "find_in_itinerary did not match schema",
+                                                   "code": "tool_use_failed"}})
+
+    with pytest.raises(LLMToolCallRejected):
         _collect(handler)
 
 

@@ -91,17 +91,31 @@ class Tool(ABC, Generic[ArgsT]):
 AnyTool = Tool[Any]
 
 
-def _strip_titles(node: object) -> object:
+# Validation keywords left out of what the model sees. Groq enforces the schema itself and rejects the whole turn
+# when a call breaks it (an empty query, "6pm" for a time); without them the call reaches ToolRegistry.dispatch,
+# which validates against the full pydantic model and tells the model what to fix.
+_MODEL_FACING_DROPS = frozenset({
+    "title", "minLength", "maxLength", "pattern", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
+    "minItems", "maxItems",
+})
+
+
+def _model_facing(node: object, in_properties: bool = False) -> object:
     if isinstance(node, dict):
-        return {key: _strip_titles(value) for key, value in node.items() if key != "title"}
+        return {
+            key: _model_facing(value, in_properties=key == "properties" and not in_properties)
+            for key, value in node.items()
+            if in_properties or key not in _MODEL_FACING_DROPS  # property names are kept, whatever they're called
+        }
     if isinstance(node, list):
-        return [_strip_titles(item) for item in node]
+        return [_model_facing(item) for item in node]
     return node
 
 
 def _compact_schema(model: type[BaseModel]) -> dict[str, object]:
-    """The model's JSON Schema without pydantic's titles: they repeat the field names and cost prompt tokens."""
-    schema = _strip_titles(model.model_json_schema())
+    """The JSON Schema the model sees: types, enums, defaults and descriptions, without pydantic's titles (they
+    repeat the field names) or the validation keywords above."""
+    schema = _model_facing(model.model_json_schema())
     assert isinstance(schema, dict)
     return schema
 

@@ -22,6 +22,7 @@ from trip_assistant.llm.types import (
     LLMBusy,
     LLMError,
     LLMEvent,
+    LLMToolCallRejected,
     LLMUnavailable,
     TextDelta,
     ToolCall,
@@ -78,6 +79,11 @@ def _tool_payload(tool: ToolSpec) -> ChatCompletionToolParam:
         "type": "function",
         "function": {"name": tool.name, "description": tool.description, "parameters": tool.parameters},
     }
+
+
+def _tool_call_rejected(message: str) -> bool:
+    text = message.lower()
+    return "tool_use_failed" in text or "tool call validation failed" in text or "failed to call a function" in text
 
 
 def _retry_after(exc: groq.APIStatusError) -> Optional[float]:
@@ -137,6 +143,8 @@ class GroqLLMClient:
         except (groq.APIConnectionError, groq.InternalServerError) as exc:  # APITimeoutError is a connection error
             raise LLMUnavailable(str(exc)) from exc
         except groq.APIStatusError as exc:
+            if _tool_call_rejected(str(exc.message)):
+                raise LLMToolCallRejected(exc.message) from exc
             logger.warning("Groq rejected the request (%s): %s", exc.status_code, exc.message)
             raise LLMUnavailable(exc.message) from exc
 
@@ -167,6 +175,8 @@ class GroqLLMClient:
                         call.name = piece.function.name or call.name
                         call.arguments += piece.function.arguments or ""
         except groq.GroqError as exc:
+            if _tool_call_rejected(str(exc)):
+                raise LLMToolCallRejected(str(exc)) from exc
             raise LLMUnavailable(str(exc)) from exc
         except httpx.HTTPError as exc:
             raise LLMUnavailable(str(exc)) from exc
