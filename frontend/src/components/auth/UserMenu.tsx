@@ -42,7 +42,7 @@ export default function UserMenu({ className, usernameClassName, buttonClassName
       {showMyTrips && (
         <Link
           href={routes.myTrips}
-          className={myTripsClassName ?? buttonClassName ?? "text-xs sm:text-sm font-medium text-stone-700 hover:text-stone-900"}
+          className={myTripsClassName ?? buttonClassName ?? "wp-nav-link"}
         >
           My Trips
         </Link>

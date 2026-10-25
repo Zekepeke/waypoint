@@ -208,12 +208,14 @@ function ProfileEditor({
     return "username";
   });
 
-  useEffect(() => {
-    const currentTab = searchParams.get("tab");
-    if (currentTab === "preferences" || currentTab === "password" || currentTab === "username") {
-      setActiveTab(currentTab);
+  // Follow the URL when ?tab= changes (adjusting state while rendering, not in an effect).
+  const [syncedTabParam, setSyncedTabParam] = useState(tabParam);
+  if (tabParam !== syncedTabParam) {
+    setSyncedTabParam(tabParam);
+    if (tabParam === "preferences" || tabParam === "password" || tabParam === "username") {
+      setActiveTab(tabParam);
     }
-  }, [searchParams]);
+  }
 
   // Username form state initialized from profile
   const [usernameInput, setUsernameInput] = useState(profile.username);

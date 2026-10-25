@@ -236,6 +236,10 @@ State is driven by ARIA attributes, not extra classes.
   Selected state is `aria-selected="true"` and underlines in terracotta.
 - `.wp-chip` is a filter or choice pill.
   Selected state is `aria-pressed="true"` and fills with ink.
+- `.wp-option` is a larger outlined choice tile (a button) for picking one or several of a few options, such as trip type or travel style.
+  Selected state is `aria-pressed="true"` and fills with `--color-accent-subtle`.
+  Modifiers: `--exclude` (selected state uses the error colors), `--inline` (single row, icon beside label), `--center` (centered content).
+  `:disabled` is 40% opacity on the muted fill.
 
 ### Dropdown and search
 
@@ -266,6 +270,7 @@ State is driven by ARIA attributes, not extra classes.
 - `.wp-image-fallback` fills its parent when an image fails.
 - `.wp-state` is the bordered empty, error, or loading block.
 - `.wp-panel` is a plain ink-outlined container.
+- `.wp-card--panel` makes a card a form or section container: it does not clip overflow (so dropdowns can extend past the edge) and pads `--space-6`, or `--space-8` from 40rem up.
 
 ### React components (`src/components/ui`)
 
@@ -291,7 +296,7 @@ Use them in new code instead of hand-rolling buttons, inputs, cards, and modals.
   `.wp-modal-footer` is a right aligned action row.
   The row wraps when the buttons do not fit, and each `.wp-button` in it keeps its label on one line (`white-space: nowrap`), so at narrow widths a whole button moves to the next line instead of its text breaking.
 - `.wp-modal-close` positions a `.wp-icon-button` in the modal's top right corner.
-- `.wp-alert` is an inline error banner, and `.wp-alert--info` is the neutral variant.
+- `.wp-alert` is an inline error banner, and `.wp-alert--info` is the neutral variant, and `.wp-alert--success` is the green confirmation variant.
 - `.wp-toast`, `.wp-tooltip`, and `.wp-dropdown` share an outlined, soft-shadow base.
   `.wp-dropdown-item` is a row inside a dropdown.
   `.wp-tooltip` is paper on ink.
