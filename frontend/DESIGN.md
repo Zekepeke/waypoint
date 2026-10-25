@@ -108,6 +108,8 @@ Tokens like `--color-accent` and `--color-text-secondary` are plain CSS variable
 | `--color-success` / `--color-success-subtle` | `#4d7a52` / `#e0ead8` | success text / background |
 | `--color-warning` / `--color-warning-subtle` | `#8a6a14` / `#f3e8c0` | warning text / background |
 | `--color-error` / `--color-error-subtle` | `#a8432f` / `#f3dcd4` | error text / background |
+| `--color-error-hover`, `--color-error-pressed` | `#8f3524`, `#772a1b` | hover and active fill of `.wp-button--danger` |
+| `--color-on-error` | paper-light | text on error backgrounds |
 | `--color-info` / `--color-info-subtle` | `#3f6b73` / `#dbe7e6` | info text / background |
 | `--color-surface-inverse` | pine-900 | dark bands on the landing (statement, gallery, closing CTA, intro overlay, near ridge) |
 | `--color-border-inverse` | paper-light at 16% | hairlines on inverse bands |
@@ -206,10 +208,12 @@ State is driven by ARIA attributes, not extra classes.
 ### Buttons
 
 - `.wp-button` is the base and must be combined with a variant.
-- Variants: `--primary` (pine fill, ink outline), `--secondary` (transparent, ink outline), `--google` (same look as secondary), `--ghost` (pine underlined text, no chrome), `--utility` (dashed, placeholder-colored).
+- Variants: `--primary` (pine fill, ink outline), `--secondary` (transparent, ink outline), `--google` (same look as secondary), `--ghost` (pine underlined text, no chrome), `--danger` (error fill, ink outline, for destructive actions), `--utility` (dashed, placeholder-colored).
 - Sizes: default 2.75rem, `--sm` 2.25rem, `--lg` 3.25rem.
 - Behavior: lifts 1px on hover, `:disabled` is 48% opacity with no lift, `:focus-visible` shows the focus ring.
 - `.wp-spinner` is a small inline loading ring that inherits `currentColor`.
+- `aria-busy="true"` on a button hides its `.wp-button-label` and centers a `.wp-spinner` over it, so the width does not change.
+  `aria-disabled="true"` looks like `:disabled`.
 - `.wp-icon-button` is a 2.25rem square, borderless icon button.
 
 ### Forms
@@ -245,6 +249,8 @@ State is driven by ARIA attributes, not extra classes.
 
 - `.wp-card` is an ink-outlined card that lifts 3px on hover.
   Use `.wp-card-image` (12.5rem tall, image zooms on hover) and `.wp-card-body` (1.25rem padding) inside.
+- `.wp-card--flat` turns off the hover lift and image zoom, for cards that are not links.
+  `.wp-card--padded` pads the card itself when it has no `.wp-card-body`.
 - `.wp-card-chip` with `--start` or `--end` is a dark translucent pill pinned to the bottom of `.wp-card-image` (rating, duration).
 - `.wp-badge` is a mono uppercase pill.
   Inside `.wp-card` it is pinned to the image's top left.
@@ -257,9 +263,28 @@ State is driven by ARIA attributes, not extra classes.
 - `.wp-state` is the bordered empty, error, or loading block.
 - `.wp-panel` is a plain ink-outlined container.
 
+### React components (`src/components/ui`)
+
+Thin wrappers over the classes above, imported from `@/components/ui`.
+Use them in new code instead of hand-rolling buttons, inputs, cards, and modals.
+
+- `Button`: `variant` (`primary`, `secondary`, `ghost`, `danger`), `size` (`sm`, `md`, `lg`), `loading`, `disabled`, and `href` to render a Next `Link`.
+  A disabled or loading link gets `aria-disabled`, `tabIndex={-1}`, and does not navigate.
+- `Input` and `Textarea`: `label`, `error`, `hint`, forwarded ref, an auto id, and `aria-invalid` and `aria-describedby` wired for you.
+  `adornment` places a control inside the right edge (see `PasswordInput`).
+- `Card`: `as`, `interactive`, `padded`, `href`, with `Card.Image` and `Card.Body`.
+  Flat unless `interactive` or `href`.
+- `Modal`: `open`, `onClose`, `title`, `description`, `footer`, `busy`, `size`, `closeOnBackdrop`, `initialFocusRef`.
+  It portals to the body, traps focus, returns focus to the opener, locks body scroll, and closes on Escape or backdrop unless `busy`.
+  Omit `title` and pass `ariaLabel` for a bare header (the auth tabs).
+  Use `initialFocusRef` instead of `autoFocus` inside a modal.
+
 ### Overlays
 
 - `.wp-modal-overlay` is the fixed scrim (z-index 100) and `.wp-modal` is the outlined dialog (max width 26.25rem) with `.wp-modal-body` (2rem padding).
+- `.wp-modal--wide` raises the width to 36rem.
+  `.wp-modal-header` holds a `.wp-modal-title` and an optional `.wp-modal-description`.
+  `.wp-modal-footer` is a right aligned action row.
 - `.wp-modal-close` positions a `.wp-icon-button` in the modal's top right corner.
 - `.wp-alert` is an inline error banner, and `.wp-alert--info` is the neutral variant.
 - `.wp-toast`, `.wp-tooltip`, and `.wp-dropdown` share an outlined, soft-shadow base.
@@ -293,7 +318,7 @@ The pine bands use the inverse tokens (`--color-surface-inverse`, `--color-borde
 On those bands a `.wp-emphasis` word is terracotta, which is 3.35:1 on pine-900 and only acceptable for large display text.
 The landing uses the sticky `SiteHeader`, not a transparent overlay nav.
 Below 40rem `SiteHeader` shows the logo and the two auth buttons only, with no menu for the section links.
-Login and create account are one tabbed modal (`AuthModal`) over the landing page, served at `/login` and `/register`.
+Login and create account are one tabbed modal (`AuthModal`, built on `Modal`) over the landing page, served at `/login` and `/register`.
 Page-specific layout classes are prefixed `lp-` and `auth-`.
 Trip card artwork is a flat tinted placeholder until the illustrated scenes from the approved redesign are built.
 Most other pages have not moved to `.wp-*` classes yet.
