@@ -116,11 +116,50 @@ describe("AssistantPanel", () => {
       ],
     });
     renderPanel();
-    await screen.findByText("New conversation"); // the list has loaded
-    await userEvent.click(screen.getByRole("button", { name: "Conversation" }));
-    await userEvent.click(await screen.findByRole("option", { name: /Dinner plans/ }));
+    // On a new conversation the "new" button is off: it starts a conversation, it isn't one.
+    expect(screen.getByRole("button", { name: /New conversation/ })).toBeDisabled();
+    await userEvent.click(await screen.findByRole("button", { name: /Past conversations/ }));
+    const list = screen.getByRole("list", { name: "Past conversations" });
+    expect(list.textContent).toBe("Dinner plans"); // titles only: no counts, no "new" entry
+    await userEvent.click(screen.getByRole("button", { name: "Dinner plans" }));
     expect(await screen.findByText("Dinner Place at 19:00.")).toBeInTheDocument();
     expect(api.getConversation).toHaveBeenCalledWith("trip-1", "c1");
+    expect(screen.getByRole("button", { name: /New conversation/ })).toBeEnabled();
+  });
+
+  it("renames a conversation from its pencil in the list", async () => {
+    api.listConversations.mockResolvedValue([{ ...conversation, title: "Dinner plans", messageCount: 4, questionCount: 1 }]);
+    api.renameConversation.mockResolvedValue({ ...conversation, title: "Day 2 dinner", messageCount: 4, questionCount: 1 });
+    renderPanel();
+    await userEvent.click(await screen.findByRole("button", { name: /Past conversations/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Rename Dinner plans" }));
+    const box = screen.getByRole("textbox", { name: "Conversation name" });
+    await userEvent.clear(box);
+    await userEvent.type(box, "Day 2 dinner{Enter}");
+    expect(api.renameConversation).toHaveBeenCalledWith("trip-1", "c1", "Day 2 dinner");
+    expect(await screen.findByRole("button", { name: "Day 2 dinner" })).toBeInTheDocument();
+  });
+
+  it("asks in its own dialog before deleting, and Escape there keeps the assistant open", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm");
+    api.listConversations.mockResolvedValue([{ ...conversation, title: "Dinner plans", messageCount: 4, questionCount: 1 }]);
+    api.deleteConversation.mockResolvedValue(undefined);
+    const props = renderPanel();
+    await userEvent.click(await screen.findByRole("button", { name: /Past conversations/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Delete Dinner plans" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Delete this conversation?" });
+    expect(dialog).toHaveTextContent("“Dinner plans” and its messages will be deleted.");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Delete this conversation?" })).toBeNull());
+    expect(props.onClose).not.toHaveBeenCalled();
+    expect(api.deleteConversation).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole("button", { name: /Past conversations/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Delete Dinner plans" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    expect(api.deleteConversation).toHaveBeenCalledWith("trip-1", "c1");
+    expect(confirmSpy).not.toHaveBeenCalled(); // no browser pop-up
   });
 
   it("closes on Escape", async () => {

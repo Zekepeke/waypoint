@@ -76,7 +76,8 @@ export default function AssistantPanel({ tripId, onClose, canOpenPlace, onOpenPl
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      // A dialog over the page (the delete confirmation) closes on its own Escape; the assistant stays open.
+      if (event.key === "Escape" && !document.querySelector(".wp-modal-overlay")) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
