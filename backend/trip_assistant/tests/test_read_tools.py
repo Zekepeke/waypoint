@@ -37,7 +37,8 @@ def _call(name: str, args: Mapping[str, object], ctx: ToolContext | None = None)
 def test_every_tool_is_read_only_and_in_a_stable_order() -> None:
     assert all(tool.read_only for tool in READ_TOOLS)
     assert [spec.name for spec in REGISTRY.specs()] == [
-        "get_day", "find_in_itinerary", "get_place_details", "places_near", "get_weather", "get_budget"]
+        "get_day", "find_in_itinerary", "get_place_details", "places_near", "get_suggestions", "get_weather",
+        "get_budget"]
 
 
 def test_first_stop_on_day_3_and_when() -> None:
@@ -116,6 +117,37 @@ def test_near_needs_a_day_or_a_place() -> None:
     assert _call("places_near", {})["note"] == "Say which day, or which place on the itinerary, to search near."
 
 
+def test_suggestions_pair_better_places_with_the_stops_they_beat() -> None:
+    result = _call("get_suggestions", {})
+    swaps = [(x["add"]["name"], x["instead_of"]["name"]) for x in result["swap_ideas"]]
+    # Sainte-Chapelle (4.7) beats Musée d'Orsay (4.6) on its own day 1; the gallery (4.4) beats only Musée Rodin
+    # (3.7, day 3). Each planned stop is offered once.
+    assert swaps == [("Sainte-Chapelle", "Musée d'Orsay"), ("Closed Mondays Gallery", "Musée Rodin")]
+    assert result["swap_ideas"][0]["same_day"] is True and result["swap_ideas"][1]["same_day"] is False
+    # Fine additions that don't beat any planned stop (fair fit), best first; meals aren't offered unless asked for.
+    also = [x["name"] for x in result["also_worth_a_look"]]
+    assert also == ["Late Bar", "Marché Saint-Honoré", "Musée du Minor"]
+    for absent in ("Café Sans Heures", "Tourist Trap Diner", "Gone Bakery", "Hôtel du Louvre", "Louvre Museum"):
+        assert absent not in also and absent not in [s for s, _ in swaps]
+    chapel = result["swap_ideas"][0]["add"]
+    assert chapel["fit"] == "excellent" and chapel["fame"] == "covered by 48 Wikipedia language editions"
+    assert chapel["where"] == "about 720 m from day 1's stops"
+    assert "fit_score" not in json.dumps(result)  # words, not numbers
+    # The must-visit Louvre and meals are never swap candidates.
+    assert [p["name"] for p in result["lowest_fit_planned_stops"]] == ["Musée Rodin", "Musée d'Orsay", "Eiffel Tower"]
+    assert "Additional Activities" in result["how_to_change"]
+
+
+def test_suggestions_for_a_day_or_a_kind_of_place() -> None:
+    day3 = _call("get_suggestions", {"day": 3})
+    assert all(x["add"]["near_day"] == 3 for x in day3["swap_ideas"])
+    assert all(x["near_day"] == 3 for x in day3["also_worth_a_look"])
+    assert [p["name"] for p in day3["lowest_fit_planned_stops"]] == ["Musée Rodin"]
+    bars = _call("get_suggestions", {"categories": ["nightlife"]})
+    assert [x["name"] for x in bars["also_worth_a_look"]] == ["Late Bar"] and bars["swap_ideas"] == []
+    assert _call("get_suggestions", {"day": 9})["found"] is False
+
+
 def test_weather_and_budget() -> None:
     weather = _call("get_weather", {"day": 1})
     assert weather["weather"]["condition"] == "Light rain"
@@ -171,7 +203,7 @@ def test_a_turn_answers_from_the_tool_and_keeps_only_real_links(harness: Harness
     assert tool_message.role == "tool" and '"name":"Musée Rodin"' in (tool_message.content or "")
     # The system prompt carries the trip section; tools are offered on every call.
     assert "Days:\n- Day 1 (Mon 2026-11-02, Paris)" in (harness.llm.calls[0].messages[0].content or "")
-    assert [len(call.tools) for call in harness.llm.calls] == [6, 6]
+    assert [len(call.tools) for call in harness.llm.calls] == [7, 7]
 
 
 def test_links_to_places_a_tool_returned_are_kept(harness: Harness) -> None:

@@ -1,4 +1,5 @@
-"""Read-only tools: each looks up one slice of the trip (a day, a place, nearby places, weather, budget) so the
+"""Read-only tools: each looks up one slice of the trip (a day, a place, nearby places, ideas to add or swap,
+weather, budget) so the
 model asks for what a question needs instead of reading the whole plan. They never change anything.
 
 The order here is the order the model sees them in; keep it stable (it's part of the cacheable prompt prefix).
@@ -6,7 +7,10 @@ The order here is the order the model sees them in; keep it stable (it's part of
 
 from trip_assistant.tools.read.itinerary import FindInItinerary, GetDay, GetPlaceDetails
 from trip_assistant.tools.read.places import PlacesNear
+from trip_assistant.tools.read.suggestions import GetSuggestions
 from trip_assistant.tools.read.trip_facts import GetBudget, GetWeather
 from trip_assistant.tools.registry import AnyTool
 
-READ_TOOLS: list[AnyTool] = [GetDay(), FindInItinerary(), GetPlaceDetails(), PlacesNear(), GetWeather(), GetBudget()]
+READ_TOOLS: list[AnyTool] = [
+    GetDay(), FindInItinerary(), GetPlaceDetails(), PlacesNear(), GetSuggestions(), GetWeather(), GetBudget(),
+]

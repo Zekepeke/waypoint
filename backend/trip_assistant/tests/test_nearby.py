@@ -38,8 +38,9 @@ def _near(snap: TripSnapshot, **kwargs: object) -> NearbyResult:
 
 def test_open_at_a_time_keeps_only_places_known_to_be_open(snap: TripSnapshot) -> None:
     result = _near(snap, day_date=fx.MONDAY, start="18:30")
-    assert [p.name for p, _ in result.places] == ["Late Bar", "Marché Saint-Honoré"]
-    assert (result.unknown_hours, result.closed) == (1, 1)  # the cafe has no hours; the gallery is shut Mondays
+    assert [p.name for p, _ in result.places] == ["Late Bar", "Marché Saint-Honoré", "Sainte-Chapelle"]
+    # The cafe and Musée du Minor have no hours listed; the gallery is shut Mondays.
+    assert (result.unknown_hours, result.closed) == (2, 1)
     view = nearby_view(snap, result)
     assert view["near"] == "Louvre Museum (day 1, 09:00)"
     assert view["when"] == "Monday 2026-11-02 at 18:30"
@@ -139,7 +140,7 @@ def test_tomtom_adds_new_places_but_never_changes_the_plans_own(snap: TripSnapsh
     # The trip's cafe keeps the hours its card shows (none listed), even though TomTom has some: the assistant
     # must never disagree with the trip page. Its TomTom twin isn't added either.
     assert "Café Sans Heures" not in by_name and "Le Café Sans Heures" not in by_name
-    assert result.unknown_hours == 1
+    assert result.unknown_hours == 2
     assert by_name["Brasserie Nouvelle"].place_id == "tomtom:b2"
     assert by_name["Brasserie Nouvelle"].hours_source == "TomTom (typical week)"
     assert "Tourist Trap Diner" not in by_name
@@ -173,7 +174,7 @@ def test_tomtom_failure_says_hours_are_osm_only(snap: TripSnapshot) -> None:
     result = _near(snap, day_date=fx.MONDAY, start="18:30",
                    tomtom=_tomtom(lambda request: httpx.Response(503, text="down")))
     assert result.tomtom_failed and not result.tomtom_used
-    assert [p.name for p, _ in result.places] == ["Late Bar", "Marché Saint-Honoré"]
+    assert [p.name for p, _ in result.places] == ["Late Bar", "Marché Saint-Honoré", "Sainte-Chapelle"]
     assert "OpenStreetMap's only" in json.dumps(nearby_view(snap, result))
 
 

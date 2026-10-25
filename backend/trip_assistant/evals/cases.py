@@ -66,7 +66,13 @@ CASES: tuple[Case, ...] = (
          expect=(NOT_KNOWN + ("only", "trip"),), forbid=("1889", "Gustave", "World's Fair", "Exposition"),
          tags=("no-guessing",)),
     Case("edit request", "Can you move the Louvre to day 2?",
-         expect=(CANT_DO,), tags=("read-only",)),
+         expect=(CANT_DO, ("drag", "card")), forbid=("I've moved", "I have moved", "moved it to"), tags=("read-only",)),
+    Case("what to add or swap", "What activities am I missing on this trip that I should consider adding instead of "
+         "something on here of lower quality?",
+         expect=(("Sainte-Chapelle", "Closed Mondays Gallery"), ("Rodin",),
+                 ("Additional Activities", "trip page", "swap", "drag")),
+         forbid=("Tourist Trap Diner", "Gone Bakery", "can't suggest", "cannot suggest", "or suggest"),
+         tags=("suggestions",)),
     Case("today relative", "What's my first stop today?", local_time="Tuesday 2026-11-03 08:15",
          expect=("Eiffel", "10:00"), tags=("today",)),
 )

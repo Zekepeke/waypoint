@@ -28,28 +28,30 @@ def days() -> list[Day]:
     return [
         Day(date=MONDAY, day_index=0, kind="explore", stop_index=0, stop_name="Paris", activities=[
             _activity("p_louvre", "Louvre Museum", "museum", "09:00", "11:30", LOUVRE,
-                      opening_hours="We-Mo 09:00-18:00", cost=24.0, must_visit=True),
+                      opening_hours="We-Mo 09:00-18:00", cost=24.0, must_visit=True, score=4.9),
             _activity("p_bistro", "Bistro Lunch", "restaurant", "12:30", "13:30", (48.8610, 2.3400), is_meal=True,
                       cost=25.0),
             _activity("p_orsay", "Musée d'Orsay", "museum", "15:00", "17:00", (48.8600, 2.3266),
-                      opening_hours="Tu-Su 09:30-18:00", cost=16.0),
+                      opening_hours="Tu-Su 09:30-18:00", cost=16.0, score=4.6),
         ], weather=DayWeather(max_temperature=55.4, min_temperature=44.6, precipitation_likelihood=60,
                               condition="Light rain", sunrise="2026-11-02T07:38", sunset="2026-11-02T17:22")),
         Day(date=date(2026, 11, 3), day_index=1, kind="explore", stop_index=0, stop_name="Paris", activities=[
-            _activity("p_tower", "Eiffel Tower", "landmark", "10:00", "12:00", (48.8584, 2.2945), cost=30.0),
+            _activity("p_tower", "Eiffel Tower", "landmark", "10:00", "12:00", (48.8584, 2.2945), cost=30.0,
+                      score=4.8),
             _activity("p_dinner", "Dinner Place", "restaurant", "19:00", "20:15", (48.8570, 2.3000), is_meal=True,
                       cost=40.0),
         ]),
         Day(date=date(2026, 11, 4), day_index=2, kind="explore", stop_index=0, stop_name="Paris", activities=[
             _activity("p_rodin", "Musée Rodin", "museum", "10:00", "11:30", (48.8553, 2.3159),
-                      opening_hours="Tu-Su 10:00-18:30", cost=14.0),
+                      opening_hours="Tu-Su 10:00-18:30", cost=14.0, score=3.7),
         ]),
     ]
 
 
 def _rec(place_id: str, name: str, category: str, at: tuple[float, float], rank: int, **extra: Any) -> Recommendation:
     return Recommendation(place_id=place_id, name=name, category=category, location=LatLngOut(lat=at[0], lng=at[1]),
-                          score=1.0, score_breakdown={}, reasons=[], status=extra.pop("status", "suggested"), rank=rank,
+                          score=extra.pop("score", 3.0), score_breakdown={}, reasons=extra.pop("reasons", []),
+                          status=extra.pop("status", "suggested"), rank=rank,
                           segment="stop", fetched_at=datetime(2026, 10, 1, tzinfo=timezone.utc), **extra)
 
 
@@ -59,7 +61,11 @@ def recommendations() -> list[Recommendation]:
         _rec("p_latebar", "Late Bar", "nightlife", (48.8612, 2.3390), 2, opening_hours="Mo-Su 18:00-02:00",
              address="1 Rue de Rivoli"),
         _rec("p_cafe", "Café Sans Heures", "cafe", (48.8601, 2.3380), 3),  # no hours listed
-        _rec("p_monclosed", "Closed Mondays Gallery", "art", (48.8615, 2.3360), 4, opening_hours="Tu-Su 10:00-18:00"),
+        _rec("p_monclosed", "Closed Mondays Gallery", "art", (48.8615, 2.3360), 4, opening_hours="Tu-Su 10:00-18:00",
+             score=4.4, reasons=["Matches your Museums preference", "One of the area's top sights"], notability=22),
+        _rec("p_sainte", "Sainte-Chapelle", "landmark", (48.8554, 2.3450), 10, opening_hours="Mo-Su 09:00-19:00",
+             score=4.7, reasons=["One of the area's top sights"], notability=48),
+        _rec("p_minor", "Musée du Minor", "museum", (48.8590, 2.3300), 11, score=2.1, status="below_threshold"),
         _rec("p_excluded", "Tourist Trap Diner", "restaurant", (48.8607, 2.3378), 5, opening_hours="Mo-Su 08:00-23:00"),
         _rec("p_gone", "Gone Bakery", "cafe", (48.8603, 2.3372), 6, opening_hours="Mo-Su 07:00-19:00",
              business_status="CLOSED_PERMANENTLY"),

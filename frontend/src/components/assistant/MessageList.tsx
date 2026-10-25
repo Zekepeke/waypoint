@@ -15,7 +15,7 @@ export const SUGGESTED_QUESTIONS = [
   "What's my first stop on day 1, and when?",
   "What's open near where I'll be on day 1 at 7pm?",
   "What's the weather on day 2?",
-  "How much is this trip estimated to cost?",
+  "What should I add or swap on this trip?",
 ];
 
 function AnswerText({ text, links }: { text: string; links: PlaceLinkHandlers }) {
