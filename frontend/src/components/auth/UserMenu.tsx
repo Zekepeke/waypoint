@@ -15,10 +15,12 @@ interface UserMenuProps {
   usernameClassName?: string;
   buttonClassName?: string;
   myTripsClassName?: string;
+  /** The My Trips link; the app nav has its own, so it turns this off. */
+  showMyTrips?: boolean;
 }
 
 /** Username plus a Log out button. Renders nothing while auth is loading or when signed out. */
-export default function UserMenu({ className, usernameClassName, buttonClassName, myTripsClassName }: UserMenuProps) {
+export default function UserMenu({ className, usernameClassName, buttonClassName, myTripsClassName, showMyTrips = true }: UserMenuProps) {
   const router = useRouter();
   const { firebaseUser, profile, loading, logout } = useAuth();
   const [loggingOut, setLoggingOut] = useState(false);
@@ -37,12 +39,14 @@ export default function UserMenu({ className, usernameClassName, buttonClassName
 
   return (
     <div className={`flex items-center gap-3${className ? ` ${className}` : ""}`}>
-      <Link
-        href={routes.myTrips}
-        className={myTripsClassName ?? buttonClassName ?? "text-xs sm:text-sm font-medium text-stone-700 hover:text-stone-900"}
-      >
-        My Trips
-      </Link>
+      {showMyTrips && (
+        <Link
+          href={routes.myTrips}
+          className={myTripsClassName ?? buttonClassName ?? "wp-nav-link"}
+        >
+          My Trips
+        </Link>
+      )}
       {profile && (
         <Link
           href={routes.profile}

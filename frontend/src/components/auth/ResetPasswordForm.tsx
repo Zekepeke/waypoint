@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import PasswordInput from "@/components/auth/PasswordInput";
+import { Button } from "@/components/ui";
 
 const MIN_PASSWORD_LENGTH = 6;
 
@@ -62,13 +63,7 @@ export default function ResetPasswordForm({ onBackToLogin }: ResetPasswordFormPr
         <p className="wp-body-sm auth-lede">
           Your password has been successfully reset. You can now sign in with your new password.
         </p>
-        <button
-          type="button"
-          onClick={onBackToLogin}
-          className="wp-button wp-button--primary wp-button--lg auth-submit"
-        >
-          Sign in
-        </button>
+        <Button size="lg" className="auth-submit" onClick={onBackToLogin}>Sign in</Button>
       </div>
     );
   }
@@ -88,52 +83,29 @@ export default function ResetPasswordForm({ onBackToLogin }: ResetPasswordFormPr
         </p>
       )}
 
-      <div className="wp-field">
-        <label htmlFor="new-password" className="wp-label">
-          New password
-        </label>
-        <PasswordInput
-          id="new-password"
-          autoComplete="new-password"
-          autoFocus
-          className="wp-control"
-          value={password}
-          disabled={busy}
-          onChange={(e) => setPassword(e.target.value)}
-          aria-invalid={error ? true : undefined}
-        />
-        <p className="wp-helper">At least {MIN_PASSWORD_LENGTH} characters.</p>
-      </div>
-
-      <div className="wp-field">
-        <label htmlFor="confirm-new-password" className="wp-label">
-          Confirm new password
-        </label>
-        <PasswordInput
-          id="confirm-new-password"
-          autoComplete="new-password"
-          className="wp-control"
-          value={confirm}
-          disabled={busy}
-          onChange={(e) => setConfirm(e.target.value)}
-          aria-invalid={error ? true : undefined}
-        />
-      </div>
-
-      <button
-        type="submit"
+      <PasswordInput
+        id="new-password"
+        label="New password"
+        hint={`At least ${MIN_PASSWORD_LENGTH} characters.`}
+        autoComplete="new-password"
+        autoFocus
+        value={password}
         disabled={busy}
-        className="wp-button wp-button--primary wp-button--lg auth-submit"
-      >
-        {busy ? (
-          <>
-            <span className="wp-spinner" aria-hidden="true" />
-            Updating password...
-          </>
-        ) : (
-          "Update password"
-        )}
-      </button>
+        onChange={(e) => setPassword(e.target.value)}
+        aria-invalid={error ? true : undefined}
+      />
+
+      <PasswordInput
+        id="confirm-new-password"
+        label="Confirm new password"
+        autoComplete="new-password"
+        value={confirm}
+        disabled={busy}
+        onChange={(e) => setConfirm(e.target.value)}
+        aria-invalid={error ? true : undefined}
+      />
+
+      <Button type="submit" size="lg" className="auth-submit" loading={busy}>Update password</Button>
 
       {onBackToLogin && (
         <p className="auth-footer-text">

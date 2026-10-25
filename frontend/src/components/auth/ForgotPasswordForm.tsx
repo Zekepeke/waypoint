@@ -3,6 +3,7 @@
 import { FirebaseError } from "firebase/app";
 import { useState, type FormEvent } from "react";
 
+import { Button, Input } from "@/components/ui";
 import { useAuth, type ActionCodeSettings } from "@/context/AuthContext";
 
 interface ForgotPasswordFormProps {
@@ -87,13 +88,7 @@ export default function ForgotPasswordForm({
           We sent a password reset link to <strong>{email.trim()}</strong>.
           Check your inbox and spam folders to finish resetting your password.
         </p>
-        <button
-          type="button"
-          onClick={onBackToLogin}
-          className="wp-button wp-button--primary wp-button--lg auth-submit"
-        >
-          Return to log in
-        </button>
+        <Button size="lg" className="auth-submit" onClick={onBackToLogin}>Return to log in</Button>
         <p className="auth-footer-text">
           Didn&apos;t receive an email?{" "}
           <button
@@ -126,38 +121,20 @@ export default function ForgotPasswordForm({
         </p>
       )}
 
-      <div className="wp-field">
-        <label htmlFor="forgot-email" className="wp-label">
-          Email address
-        </label>
-        <input
-          id="forgot-email"
-          type="email"
-          autoComplete="email"
-          autoFocus
-          className="wp-control"
-          placeholder="you@example.com"
-          value={email}
-          disabled={busy}
-          onChange={(e) => setEmail(e.target.value)}
-          aria-invalid={error ? true : undefined}
-        />
-      </div>
-
-      <button
-        type="submit"
+      <Input
+        id="forgot-email"
+        label="Email address"
+        type="email"
+        autoComplete="email"
+        autoFocus
+        placeholder="you@example.com"
+        value={email}
         disabled={busy}
-        className="wp-button wp-button--primary wp-button--lg auth-submit"
-      >
-        {busy ? (
-          <>
-            <span className="wp-spinner" aria-hidden="true" />
-            Sending link...
-          </>
-        ) : (
-          "Send reset link"
-        )}
-      </button>
+        onChange={(e) => setEmail(e.target.value)}
+        aria-invalid={error ? true : undefined}
+      />
+
+      <Button type="submit" size="lg" className="auth-submit" loading={busy}>Send reset link</Button>
 
       {onBackToLogin && (
         <p className="auth-footer-text">

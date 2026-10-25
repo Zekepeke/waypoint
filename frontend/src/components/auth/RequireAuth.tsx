@@ -3,6 +3,8 @@
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, type ReactNode } from "react";
 
+import PageSkeleton from "@/components/PageSkeleton";
+import { Button } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
 import { completeProfileDestination, routes } from "@/lib/routes";
 
@@ -26,21 +28,17 @@ export default function RequireAuth({ children }: { children: ReactNode }) {
   }, [loading, firebaseUser, needsProfile, pathname, router]);
 
   if (loading || !firebaseUser || needsProfile) {
-    return (
-      <div role="status" aria-live="polite" className="wp-body-sm" style={{ padding: "4rem 1rem", textAlign: "center" }}>
-        Loading...
-      </div>
-    );
+    return <PageSkeleton />;
   }
 
   if (!profile) {
     // Signed in, but the profile fetch failed (backend unreachable).
     return (
-      <div role="alert" style={{ padding: "4rem 1rem", textAlign: "center" }}>
-        <p className="wp-alert">We couldn&apos;t load your profile. Check your connection and try again.</p>
-        <button type="button" className="wp-button wp-button--primary wp-button--md" onClick={() => void refreshProfile()}>
-          Retry
-        </button>
+      <div role="alert" className="wp-container wp-container--narrow" style={{ paddingBlock: "var(--space-12)" }}>
+        <div className="wp-state" style={{ display: "grid", gap: "var(--space-4)", justifyItems: "center" }}>
+          <p className="wp-body">We couldn&apos;t load your profile. Check your connection and try again.</p>
+          <Button onClick={() => void refreshProfile()}>Retry</Button>
+        </div>
       </div>
     );
   }

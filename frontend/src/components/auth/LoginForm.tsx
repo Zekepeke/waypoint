@@ -6,6 +6,7 @@ import { useState, type FormEvent } from "react";
 
 import GoogleSignInButton, { GOOGLE_GENERIC_ERROR, googleErrorMessage } from "@/components/auth/GoogleSignIn";
 import PasswordInput from "@/components/auth/PasswordInput";
+import { Button, Input } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
 import { completeProfileDestination, postAuthDestination, routes } from "@/lib/routes";
 
@@ -80,11 +81,8 @@ export default function LoginForm({ onForgotPassword }: LoginFormProps = {}) {
 
       <GoogleSignInButton onClick={onGoogle} disabled={busy || googleBusy} loading={googleBusy} />
 
-      <div className="wp-field">
-        <label htmlFor="login-email" className="wp-label">Email address</label>
-        <input id="login-email" type="email" autoComplete="email" autoFocus className="wp-control" placeholder="you@example.com"
-          value={email} disabled={busy || googleBusy} onChange={(e) => setEmail(e.target.value)} aria-invalid={error ? true : undefined} />
-      </div>
+      <Input id="login-email" label="Email address" type="email" autoComplete="email" autoFocus placeholder="you@example.com"
+        value={email} disabled={busy || googleBusy} onChange={(e) => setEmail(e.target.value)} aria-invalid={error ? true : undefined} />
 
       <div className="wp-field">
         <div className="auth-label-row">
@@ -104,9 +102,7 @@ export default function LoginForm({ onForgotPassword }: LoginFormProps = {}) {
           value={password} disabled={busy || googleBusy} onChange={(e) => setPassword(e.target.value)} aria-invalid={error ? true : undefined} />
       </div>
 
-      <button type="submit" disabled={busy || googleBusy} className="wp-button wp-button--primary wp-button--lg auth-submit">
-        {busy ? <><span className="wp-spinner" aria-hidden="true" />Signing in</> : "Sign in"}
-      </button>
+      <Button type="submit" size="lg" className="auth-submit" disabled={googleBusy} loading={busy}>Sign in</Button>
     </form>
   );
 }

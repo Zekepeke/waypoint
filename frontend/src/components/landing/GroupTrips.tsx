@@ -43,11 +43,11 @@ const STOPS = [
 
 export default function GroupTrips() {
   return (
-    <section className="wp-section" id="groups">
+    <section className="lp-section lp-groups" id="groups" aria-labelledby="lp-groups-title">
       <div className="wp-container lp-features">
         <div className="lp-feature-copy">
           <span className="wp-eyebrow">Plan together</span>
-          <h2 className="wp-h2">
+          <h2 className="lp-title" id="lp-groups-title">
             Group trips without the <span className="wp-emphasis">group chat chaos</span>
           </h2>
           <div className="lp-feature-list">

@@ -360,13 +360,13 @@ export function LocationPicker({
       <div className="flex items-center justify-between mb-2">
         <label
           htmlFor={id}
-          className="block text-[11px] font-semibold text-stone-500 uppercase tracking-wider"
+          className="block text-[11px] font-semibold text-(color:--color-text-secondary) uppercase tracking-wider"
         >
-          {label} {required && <span className="text-red-500">*</span>}
+          {label} {required && <span className="text-(color:--color-error)">*</span>}
         </label>
         {value && (
-          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200/60">
-            <svg className="w-3 h-3 text-emerald-600" fill="currentColor" viewBox="0 0 20 20">
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-(color:--color-success) bg-(color:--color-success-subtle) px-2 py-0.5 rounded-md border border-(color:--color-success)/60">
+            <svg className="w-3 h-3 text-(color:--color-success)" fill="currentColor" viewBox="0 0 20 20">
               <path
                 fillRule="evenodd"
                 d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z"
@@ -379,9 +379,9 @@ export function LocationPicker({
 
       {value ? (
         // Selected Verified Location Card
-        <div className="flex items-center justify-between gap-3 p-3 rounded-lg border border-[#C6923B]/60 bg-[#FDF9F2] shadow-xs">
+        <div className="flex items-center justify-between gap-3 p-3 rounded-lg border border-(color:--color-accent)/60 bg-(color:--color-surface) shadow-xs">
           <div className="flex items-start gap-2.5 min-w-0">
-            <div className="w-7 h-7 rounded-md bg-[#C6923B]/15 text-[#A27228] flex items-center justify-center shrink-0 mt-0.5">
+            <div className="w-7 h-7 rounded-md bg-(color:--color-accent)/15 text-(color:--color-accent) flex items-center justify-center shrink-0 mt-0.5">
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path
                   strokeLinecap="round"
@@ -393,10 +393,10 @@ export function LocationPicker({
               </svg>
             </div>
             <div className="min-w-0">
-              <p className="text-sm font-semibold text-stone-900 leading-snug truncate">
+              <p className="text-sm font-semibold text-(color:--color-text-primary) leading-snug truncate">
                 {value.name}
               </p>
-              <p className="text-xs text-stone-600 truncate mt-0.5">
+              <p className="text-xs text-(color:--color-text-secondary) truncate mt-0.5">
                 {value.description}
               </p>
             </div>
@@ -406,11 +406,11 @@ export function LocationPicker({
             <button
               type="button"
               onClick={handleClear}
-              className="text-xs font-medium text-stone-500 hover:text-red-600 bg-white hover:bg-red-50 border border-stone-200 px-2.5 py-1.5 rounded-md transition-colors shrink-0 shadow-xs flex items-center gap-1 cursor-pointer"
+              className="text-xs font-medium text-(color:--color-text-secondary) hover:text-(color:--color-error) bg-(color:--color-surface) hover:bg-(color:--color-error-subtle) border border-(color:--color-border) px-2.5 py-1.5 rounded-md transition-colors shrink-0 shadow-xs flex items-center gap-1 cursor-pointer"
               aria-label={`Change ${label}`}
             >
               <span>Change</span>
-              <span className="text-stone-400">×</span>
+              <span className="text-(color:--color-text-secondary)">×</span>
             </button>
           )}
         </div>
@@ -418,7 +418,7 @@ export function LocationPicker({
         // Search Input with Autocomplete
         <div className="relative">
           <div className="relative flex items-center">
-            <span className="absolute left-3.5 text-stone-400 pointer-events-none">
+            <span className="absolute left-3.5 text-(color:--color-text-secondary) pointer-events-none">
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path
                   strokeLinecap="round"
@@ -445,18 +445,18 @@ export function LocationPicker({
               }}
               onKeyDown={handleKeyDown}
               placeholder={placeholder}
-              className={`w-full rounded-lg border bg-white pl-10 pr-24 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none transition-all ${
+              className={`w-full rounded-lg border bg-(color:--color-surface) pl-10 pr-24 py-2.5 text-sm text-(color:--color-text-primary) placeholder:text-(color:--color-text-secondary) focus:outline-none transition-all ${
                 error || (!value && hasSearched && !isLoading && !searchFailed && suggestions.length === 0 && query.trim().length >= 2)
-                  ? "border-red-500 ring-2 ring-red-500/20"
-                  : "border-stone-300 focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20"
+                  ? "border-(color:--color-error) ring-2 ring-(color:--color-error)/20"
+                  : "border-(color:--color-border) focus:border-(color:--color-accent) focus:ring-2 focus:ring-(color:--color-focus)/20"
               }`}
               autoComplete="off"
             />
 
             <div className="absolute right-2 flex items-center gap-1">
               {isLoading || resolving ? (
-                <span className="p-1 text-stone-400 flex items-center justify-center">
-                  <svg className="animate-spin h-4 w-4 text-[#C6923B]" viewBox="0 0 24 24" fill="none">
+                <span className="p-1 text-(color:--color-text-secondary) flex items-center justify-center">
+                  <svg className="animate-spin h-4 w-4 text-(color:--color-accent)" viewBox="0 0 24 24" fill="none">
                     <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                     <path
                       className="opacity-75"
@@ -473,7 +473,7 @@ export function LocationPicker({
                     onQueryChange?.("");
                     searchFor("", 0);
                   }}
-                  className="text-stone-400 hover:text-stone-600 p-1 text-xs cursor-pointer rounded hover:bg-stone-100"
+                  className="text-(color:--color-text-secondary) hover:text-(color:--color-text-secondary) p-1 text-xs cursor-pointer rounded hover:bg-(color:--color-surface-muted)"
                   aria-label="Clear input"
                 >
                   ✕
@@ -484,7 +484,7 @@ export function LocationPicker({
                 type="button"
                 onClick={() => handleSearch()}
                 disabled={query.trim().length < 2 || disabled || resolving != null}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-stone-100 hover:bg-[#C6923B] text-stone-700 hover:text-white disabled:opacity-40 disabled:pointer-events-none transition-all cursor-pointer shadow-2xs"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-(color:--color-surface-muted) hover:bg-(color:--color-accent) text-(color:--color-text-primary) hover:text-(color:--color-on-accent) disabled:opacity-40 disabled:pointer-events-none transition-all cursor-pointer shadow-2xs"
                 title="Press Enter to search"
               >
                 <span>Search</span>
@@ -495,10 +495,10 @@ export function LocationPicker({
 
           {/* Autocomplete Dropdown List */}
           {isOpen && (hasSearched || suggestions.length > 0 || isLoading) && (
-            <div className="absolute z-50 left-0 right-0 mt-1.5 bg-white border border-stone-200 rounded-xl shadow-xl overflow-hidden divide-y divide-stone-100 max-h-64 overflow-y-auto animate-in fade-in slide-in-from-top-1 duration-150">
+            <div className="absolute z-50 left-0 right-0 mt-1.5 bg-(color:--color-surface) border border-(color:--color-border) rounded-xl shadow-xl overflow-hidden divide-y divide-(color:--color-border) max-h-64 overflow-y-auto animate-in fade-in slide-in-from-top-1 duration-150">
               {isLoading && suggestions.length === 0 ? (
-                <div className="p-4 text-center text-xs text-stone-500 flex items-center justify-center gap-2">
-                  <svg className="animate-spin h-4 w-4 text-[#C6923B]" viewBox="0 0 24 24" fill="none">
+                <div className="p-4 text-center text-xs text-(color:--color-text-secondary) flex items-center justify-center gap-2">
+                  <svg className="animate-spin h-4 w-4 text-(color:--color-accent)" viewBox="0 0 24 24" fill="none">
                     <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                     <path
                       className="opacity-75"
@@ -518,11 +518,11 @@ export function LocationPicker({
                       onClick={() => handleSelect(item)}
                       onMouseEnter={() => setActiveIndex(index)}
                       className={`w-full text-left px-3.5 py-2.5 flex items-start gap-3 transition-colors cursor-pointer ${
-                        isHighlighted ? "bg-[#FDF9F2] text-stone-900" : "hover:bg-stone-50 text-stone-700"
+                        isHighlighted ? "bg-(color:--color-surface) text-(color:--color-text-primary)" : "hover:bg-(color:--color-background) text-(color:--color-text-primary)"
                       }`}
                     >
-                      <div className="w-5 h-5 rounded-full bg-stone-100 flex items-center justify-center shrink-0 mt-0.5 text-stone-500">
-                        <svg className="w-3 h-3 text-[#A27228]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <div className="w-5 h-5 rounded-full bg-(color:--color-surface-muted) flex items-center justify-center shrink-0 mt-0.5 text-(color:--color-text-secondary)">
+                        <svg className="w-3 h-3 text-(color:--color-accent)" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                           <path
                             strokeLinecap="round"
                             strokeLinejoin="round"
@@ -532,10 +532,10 @@ export function LocationPicker({
                         </svg>
                       </div>
                       <div className="min-w-0 flex-1">
-                        <p className="text-sm font-semibold text-stone-900 truncate">
+                        <p className="text-sm font-semibold text-(color:--color-text-primary) truncate">
                           {item.name}
                         </p>
-                        <p className="text-xs text-stone-500 truncate mt-0.5">
+                        <p className="text-xs text-(color:--color-text-secondary) truncate mt-0.5">
                           {item.description}
                         </p>
                       </div>
@@ -543,19 +543,19 @@ export function LocationPicker({
                   );
                 })
               ) : searchFailed ? (
-                <div className="p-4 text-center text-xs text-stone-500">
+                <div className="p-4 text-center text-xs text-(color:--color-text-secondary)">
                   <p>Couldn&rsquo;t search right now. Press Enter to try again.</p>
                 </div>
               ) : (
-                <div className="p-4 text-center text-xs text-stone-500">
+                <div className="p-4 text-center text-xs text-(color:--color-text-secondary)">
                   <p>No verified locations found matching &ldquo;{query}&rdquo;.</p>
-                  <p className="text-[11px] text-stone-400 mt-1">
+                  <p className="text-[11px] text-(color:--color-text-secondary) mt-1">
                     Try searching for a city, region, or park name.
                   </p>
                 </div>
               )}
 
-              <div className="px-3 py-1.5 bg-stone-50/80 text-[10px] text-stone-400 flex items-center justify-between">
+              <div className="px-3 py-1.5 bg-(color:--color-background)/80 text-[10px] text-(color:--color-text-secondary) flex items-center justify-between">
                 <span>{isLoading ? "Updating results…" : "Press Enter or click to select"}</span>
               </div>
             </div>
@@ -564,19 +564,19 @@ export function LocationPicker({
       )}
 
       {error || resolveError ? (
-        <p className="text-xs text-red-600 mt-1.5 flex items-center gap-1 font-medium">
+        <p className="text-xs text-(color:--color-error) mt-1.5 flex items-center gap-1 font-medium">
           <span>⚠️</span>
           <span>{error || resolveError}</span>
         </p>
       ) : !value && hasSearched && !isLoading && !searchFailed && suggestions.length === 0 && query.trim().length >= 2 ? (
-        <p className="text-xs text-red-600 mt-1.5 flex items-center gap-1 font-medium">
+        <p className="text-xs text-(color:--color-error) mt-1.5 flex items-center gap-1 font-medium">
           <span>⚠️</span>
           <span>
             Invalid location &ldquo;{query.trim()}&rdquo;. Please enter a valid city or destination and select from the search results.
           </span>
         </p>
       ) : helperText && !value ? (
-        <p className="text-xs text-stone-400 mt-1">{helperText}</p>
+        <p className="text-xs text-(color:--color-text-secondary) mt-1">{helperText}</p>
       ) : null}
     </div>
   );
@@ -646,10 +646,10 @@ export function LocationMultiPicker({
             disabled={!selectedCandidate || !!candidateError || disabled || isLoading || isAdding}
             onClick={handleAdd}
             aria-label="Add stop"
-            className="w-10 h-10 rounded-lg bg-[#C6923B] hover:bg-[#B3802F] disabled:opacity-40 disabled:pointer-events-none text-white flex items-center justify-center font-bold text-lg transition-colors shrink-0 shadow-xs cursor-pointer"
+            className="w-10 h-10 rounded-lg bg-(color:--color-accent) hover:bg-(color:--color-accent-hover) disabled:opacity-40 disabled:pointer-events-none text-(color:--color-on-accent) flex items-center justify-center font-bold text-lg transition-colors shrink-0 shadow-xs cursor-pointer"
           >
             {isLoading || isAdding ? (
-              <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+              <span className="w-4 h-4 border-2 border-(color:--color-surface) border-t-transparent rounded-full animate-spin" />
             ) : (
               "+"
             )}
@@ -658,7 +658,7 @@ export function LocationMultiPicker({
       </div>
 
       {error && (
-        <p className="text-xs text-red-600 flex items-center gap-1 mt-1">
+        <p className="text-xs text-(color:--color-error) flex items-center gap-1 mt-1">
           <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
             <path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zm0 10.5a.75.75 0 1 1 0-1.5.75.75 0 0 1 0 1.5zM8.75 4.5v4a.75.75 0 0 1-1.5 0v-4a.75.75 0 0 1 1.5 0z" />
           </svg>
@@ -671,7 +671,7 @@ export function LocationMultiPicker({
           {places.map((place) => (
             <span
               key={place.placeId}
-              className="inline-flex items-center gap-2 pl-3 pr-2 py-1 rounded-full text-xs font-medium bg-[#FDF9F2] text-[#A27228] border border-[#C6923B]/30 shadow-2xs"
+              className="inline-flex items-center gap-2 pl-3 pr-2 py-1 rounded-full text-xs font-medium bg-(color:--color-surface) text-(color:--color-accent) border border-(color:--color-accent)/30 shadow-2xs"
             >
               <span className="truncate max-w-[200px]" title={place.description}>
                 📍 {place.name}
@@ -679,7 +679,7 @@ export function LocationMultiPicker({
               <button
                 type="button"
                 onClick={() => onRemovePlace(place.placeId)}
-                className="hover:text-stone-900 text-[#A27228]/60 hover:bg-[#C6923B]/10 rounded-full w-4 h-4 flex items-center justify-center ml-0.5 cursor-pointer"
+                className="hover:text-(color:--color-text-primary) text-(color:--color-accent)/60 hover:bg-(color:--color-accent)/10 rounded-full w-4 h-4 flex items-center justify-center ml-0.5 cursor-pointer"
                 aria-label={`Remove ${place.name}`}
               >
                 ×

@@ -80,11 +80,13 @@ export default function PlaceImage({
     return lookupKnownAirportOrCityCoords(name);
   });
 
-  useEffect(() => {
-    if (lat != null && lng != null && Number.isFinite(lat) && Number.isFinite(lng)) {
-      setResolvedCoords({ lat, lng });
-    }
-  }, [lat, lng]);
+  // Coordinates passed in later win over the resolved ones (adjusting state while rendering, not in an effect).
+  if (
+    lat != null && lng != null && Number.isFinite(lat) && Number.isFinite(lng) &&
+    (resolvedCoords?.lat !== lat || resolvedCoords?.lng !== lng)
+  ) {
+    setResolvedCoords({ lat, lng });
+  }
 
   const effectiveLat = lat ?? resolvedCoords?.lat;
   const effectiveLng = lng ?? resolvedCoords?.lng;

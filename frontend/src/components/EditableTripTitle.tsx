@@ -87,13 +87,13 @@ export default function EditableTripTitle({
             if (!saving) void save();
           }}
           aria-label="Trip name"
-          aria-invalid={Boolean(error)}
-          className={`${inputClassName} rounded border bg-white/90 px-1.5 py-0.5 -mx-1.5 -my-0.5 text-inherit focus:outline-none focus:ring-2 disabled:opacity-60 ${
-            error ? "border-red-500 focus:ring-red-500/20" : "border-amber focus:ring-amber/20"
-          }`}
+          aria-invalid={Boolean(error) || undefined}
+          // Inline: theme.css is unlayered, so it beats Tailwind padding/min-height utilities on .wp-control.
+          style={{ minHeight: 0, padding: "0.125rem 0.375rem", margin: "-0.125rem -0.375rem", font: "inherit" }}
+          className={`${inputClassName} wp-control`}
         />
         {error && (
-          <p role="alert" className="absolute left-0 top-full mt-1 whitespace-nowrap text-[11px] font-medium text-red-600">
+          <p role="alert" className="wp-helper wp-helper--error absolute left-0 top-full mt-1 whitespace-nowrap font-medium">
             {error}
           </p>
         )}
@@ -133,7 +133,7 @@ export default function EditableTripTitle({
           onKeyDown={(e) => e.stopPropagation()}
           title="Rename trip"
           aria-label={`Rename trip: ${title}`}
-          className="shrink-0 rounded p-1 text-stone-400 hover:text-[#A27228] hover:bg-stone-100 focus-visible:text-[#A27228] bg-transparent border-0 cursor-pointer transition-colors"
+          className="wp-icon-button shrink-0"
         >
           {pencil}
         </button>
@@ -149,7 +149,7 @@ export default function EditableTripTitle({
       aria-label={`Rename trip: ${title}`}
       className="group flex min-w-0 items-center gap-1.5 bg-transparent border-0 p-0 cursor-text text-left"
     >
-      <span className={`${textClassName} truncate group-hover:underline decoration-amber/60 underline-offset-4`}>
+      <span className={`${textClassName} truncate group-hover:underline decoration-(color:--color-highlight) underline-offset-4`}>
         {title}
       </span>
       <svg
@@ -159,7 +159,7 @@ export default function EditableTripTitle({
         fill="none"
         stroke="currentColor"
         strokeWidth="1.6"
-        className="shrink-0 text-muted opacity-60 group-hover:opacity-100 group-hover:text-amber group-focus-visible:opacity-100 transition-opacity"
+        className="shrink-0 text-(color:--color-text-secondary) opacity-60 group-hover:opacity-100 group-hover:text-(color:--color-accent) group-focus-visible:opacity-100 transition-opacity"
         aria-hidden="true"
       >
         <path d="m13.5 3.5 3 3L7 16H4v-3L13.5 3.5Z" />

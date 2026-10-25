@@ -5,6 +5,8 @@ import "@/app/landing.css";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 
+import PageSkeleton from "@/components/PageSkeleton";
+import { Button, Input } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
 import { ApiError, createProfile, isUsernameAvailable } from "@/lib/api";
 import { postAuthDestination, routes } from "@/lib/routes";
@@ -66,15 +68,11 @@ export default function CompleteProfilePage() {
   }
 
   if (loading || !firebaseUser || profile) {
-    return (
-      <div role="status" aria-live="polite" className="wp-body-sm" style={{ padding: "4rem 1rem", textAlign: "center" }}>
-        Loading...
-      </div>
-    );
+    return <PageSkeleton />;
   }
 
   return (
-    <main style={{ display: "grid", placeItems: "center", minHeight: "100vh", padding: "var(--space-4)" }}>
+    <main style={{ display: "grid", placeItems: "center", minHeight: "calc(100vh - 4rem)", padding: "var(--space-4)" }}>
       <div className="wp-modal">
         <div className="wp-modal-body auth-body">
           <h1 className="wp-h3">Choose a username</h1>
@@ -85,21 +83,11 @@ export default function CompleteProfilePage() {
             </p>
             {formError && <p role="alert" className="wp-alert">{formError}</p>}
 
-            <div className="wp-field">
-              <label htmlFor="cp-username" className="wp-label">Username</label>
-              <input id="cp-username" type="text" autoComplete="username" autoCapitalize="none" spellCheck={false} autoFocus
-                className="wp-control" value={username} disabled={busy} onChange={(e) => setUsername(e.target.value)}
-                aria-invalid={fieldError ? true : undefined} aria-describedby={fieldError ? "cp-username-error" : "cp-username-help"} />
-              {fieldError ? (
-                <p id="cp-username-error" role="alert" className="wp-helper wp-helper--error">{fieldError}</p>
-              ) : (
-                <p id="cp-username-help" className="wp-helper">{USERNAME_HELP}</p>
-              )}
-            </div>
+            <Input id="cp-username" label="Username" type="text" autoComplete="username" autoCapitalize="none" spellCheck={false} autoFocus
+              value={username} disabled={busy} onChange={(e) => setUsername(e.target.value)}
+              error={fieldError} hint={USERNAME_HELP} />
 
-            <button type="submit" disabled={busy} className="wp-button wp-button--primary wp-button--lg auth-submit">
-              {busy ? <><span className="wp-spinner" aria-hidden="true" />Saving</> : "Save username"}
-            </button>
+            <Button type="submit" size="lg" className="auth-submit" loading={busy}>Save username</Button>
           </form>
         </div>
       </div>

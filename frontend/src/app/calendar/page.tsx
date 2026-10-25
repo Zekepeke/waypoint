@@ -1063,7 +1063,7 @@ function CalendarPageContent() {
               if (tripId) {
                 router.push(`/trip-planning?id=${encodeURIComponent(tripId)}`);
               } else {
-                router.push("/trip-planning");
+                router.push("/trips");
               }
             }}
             className="flex items-center gap-1.5 text-xs font-semibold text-muted hover:text-ink transition-colors bg-transparent border border-border/80 hover:border-amber rounded-lg px-2.5 py-1.5 cursor-pointer"
