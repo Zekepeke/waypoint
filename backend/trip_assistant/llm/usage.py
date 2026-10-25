@@ -69,14 +69,16 @@ def log_turn(
     first_token_ms: Optional[int],
     total_ms: int,
     outcome: str,
+    tools: tuple[str, ...] = (),
 ) -> None:
     logger.info(
-        "assistant turn trip=%s conversation=%s model=%s rounds=%d prompt=%d cached=%d (%d%%) completion=%d "
-        "first_token_ms=%s total_ms=%d outcome=%s",
+        "assistant turn trip=%s conversation=%s model=%s rounds=%d tools=%s prompt=%d cached=%d (%d%%) "
+        "completion=%d first_token_ms=%s total_ms=%d outcome=%s",
         trip_id,
         conversation_id,
         model,
         rounds,
+        ",".join(tools) or "-",
         usage.prompt_tokens,
         usage.cached_tokens,
         100 * usage.cached_tokens // usage.prompt_tokens if usage.prompt_tokens else 0,

@@ -103,6 +103,7 @@ async def run_turn(
     model = ""
     rounds = 0
     first_token_ms: Optional[int] = None
+    tools_used: list[str] = []
 
     def finish(result_outcome: str) -> None:
         log_turn(
@@ -114,6 +115,7 @@ async def run_turn(
             first_token_ms=first_token_ms,
             total_ms=int((time.monotonic() - started) * 1000),
             outcome=result_outcome,
+            tools=tuple(tools_used),
         )
 
     messages = list(prompt)
@@ -150,6 +152,7 @@ async def run_turn(
                 results = [ToolResult(c.id, c.name, encode_result(LOOKUP_LIMIT_REACHED), ok=False) for c in calls]
             else:
                 for call in calls:
+                    tools_used.append(call.name)
                     yield ToolStarted(call.id, call.name, registry.label(call))
                 results = list(await asyncio.gather(*(registry.dispatch(call, ctx) for call in calls)))
             for result in results:

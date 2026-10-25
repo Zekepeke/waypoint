@@ -228,19 +228,22 @@ def test_rate_limited_request_is_retried_once(monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_requests_are_spaced_under_tomtoms_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requests that start together are given slots 1/MAX_PER_SECOND apart (checked on the waits it schedules, not
+    on wall-clock timing, which a busy machine skews)."""
     monkeypatch.setattr(tomtom, "MAX_PER_SECOND", 20)  # 50 ms apart
-    sent_at: list[float] = []
+    clock = [100.0]
+    monkeypatch.setattr(tomtom.time, "monotonic", lambda: clock[0])
+    waits: list[float] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        import time as clock
-        sent_at.append(clock.monotonic())
-        return _ok([])
+    async def no_sleep(seconds: float) -> None:
+        waits.append(round(seconds, 3))
 
-    client = tomtom.TomTomHours("k", http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(tomtom.asyncio, "sleep", no_sleep)
+    client = tomtom.TomTomHours("k", http=httpx.AsyncClient(transport=httpx.MockTransport(lambda request: _ok([]))))
 
     async def three() -> None:
         await asyncio.gather(*(client.nearby(LatLng(41.38 + i / 100, 2.17), 1.0, []) for i in range(3)))
 
     asyncio.run(three())
-    gaps = [b - a for a, b in zip(sent_at, sent_at[1:])]
-    assert len(sent_at) == 3 and all(gap >= 0.045 for gap in gaps)
+    assert client.request_count == 3
+    assert sorted(waits) == [0.05, 0.1]  # the first goes at once, then 50 ms and 100 ms later

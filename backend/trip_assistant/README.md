@@ -1,8 +1,9 @@
 # Trip assistant
 
-A chat assistant bound to one trip. A trip member asks about their trip ("What's my first stop on day 3?") and gets
-an answer grounded in the trip's stored itinerary and place data, streamed back as it's written. Conversations are
-saved per trip and are private to the member who started them.
+A chat assistant bound to one trip (Story 8). A trip member asks about their trip ("What's my first stop on day 3
+and when?", "What's open near where I'll be on day 2 at 7pm?") and gets an answer grounded in the trip's stored
+itinerary and place data, streamed back as it's written. Conversations are saved per trip and are private to the
+member who started them. The trip page's **Assistant** button opens it (`frontend/src/components/assistant/`).
 
 The recommendation system still builds itineraries. The model here only reads them; see the Design Document's
 "How does Waypoint generate full trip plans?" for why the LLM stays out of plan generation.
@@ -11,39 +12,86 @@ The recommendation system still builds itineraries. The model here only reads th
 
 | Package | Role |
 |---|---|
-| `llm/` | Provider-neutral chat types, `GroqLLMClient`, `ScriptedLLMClient` (tests), the shared token budget |
+| `llm/` | Provider-neutral chat types, `GroqLLMClient`, `ScriptedLLMClient` (tests), the shared token budget, `cache_check` |
 | `conversations/` | `trips/{tripId}/conversations/{id}` and its `messages` subcollection (Firestore + in-memory store) |
-| `context/` | The trip's stored data turned into compact facts for the prompt and tools: days, places, open/closed/unknown hours, nearby places, weather, budget. TomTom Search (`TOMTOM_API_KEY`, optional) adds hours for nearby restaurants, cafes, bars and shops, which OpenStreetMap lacks for about 4 in 5 places |
-| `prompts/` | Standing rules and the fixed-order prompt assembly |
-| `tools/` | The tool registry; `read/` holds the read-only tools (`get_day`, `find_in_itinerary`, `get_place_details`, `places_near`, `get_weather`, `get_budget`), `write/` is reserved for Story 9's edits |
-| `agent/` | One turn: model calls, tool rounds, the SSE events streamed to the browser; place-link checking (`links.py`) and the running summary of turns the history window no longer replays (`summary.py`) |
+| `context/` | The trip's stored data as compact facts: snapshot (trip + days + plan run, `plan_version`), open/closed/unknown hours, nearby places, anchors, weather, budget, views |
+| `prompts/` | Standing rules, the trip section (rendered once per `plan_version`), fixed-order prompt assembly |
+| `tools/` | The registry (argument validation, result cap, read-only guard); `read/`: `get_day`, `find_in_itinerary`, `get_place_details`, `places_near`, `get_weather`, `get_budget`; `write/` is reserved for Story 9 |
+| `agent/` | One turn (`loop.py`): model calls, up to 3 rounds of parallel tool calls, SSE events; place-link checking (`links.py`); the running summary of turns the history window no longer replays (`summary.py`) |
 | `attachments/`, `conflicts/` | Reserved for Story 10 |
-| `api/` | Routes under `/trips/{tripId}/assistant/conversations` |
+| `api/` | Routes under `/trips/{tripId}/assistant/conversations` (members only) |
+| `evals/` | Grounding evals against the real model (below) |
+
+## A turn
+
+1. `POST …/conversations/{id}/messages` checks membership and the per-user limit (`CHAT_MESSAGES_PER_MINUTE`), then
+   loads the trip snapshot (trip doc, `days`, `generation/latest`: a few documents) and the history window.
+2. The prompt is, in order: rules, the trip section (overview + one line per day), the conversation summary, the
+   last 4-7 turns as question/answer pairs, the question (with the traveler's local time from the browser).
+3. The model answers or calls tools; tool results are compact JSON capped at ~600 tokens. The trip's ~1,000 scored
+   places are read from Firestore only when a tool needs them, and cached per plan generation.
+4. The answer streams as `delta` events. The turn is saved only when it finishes (question, tool traffic, answer,
+   usage), so a failed turn leaves nothing behind and Retry re-sends the same text. `done` carries the saved answer.
+
+**Grounding.** The rules forbid outside knowledge about places and guessing hours, prices, times or distances;
+tools say `found: false` or "not listed" instead of inventing. Hours are open/closed/unknown, never assumed open.
+For places in the plan the assistant reports exactly the hours stored with the plan (what the card shows and the
+schedule was built around); live TomTom lookups only add nearby places the plan doesn't have. Place mentions are
+`[[place:ID|Name]]`; links whose id the trip's data or this turn's tools don't contain are reduced to plain text.
 
 ## Model and cost
 
-The default model is Groq's `openai/gpt-oss-120b` with low reasoning effort, falling back once to
-`openai/gpt-oss-20b` when the main model is rate limited. Groq counts limits per model, and the free tier allows
-about 8,000 tokens a minute for the whole account. `ASSISTANT_TOKENS_PER_MINUTE` keeps the server under the limit
-itself, and `CHAT_MESSAGES_PER_MINUTE` limits each user.
+Groq's `openai/gpt-oss-120b` (low reasoning effort), falling back once to `openai/gpt-oss-20b` when rate limited.
+The free tier allows about 8,000 tokens a minute per model for the whole account. Each call carries ~1.6K fixed
+tokens (rules ~550, tool definitions ~960, trip section ~100-150), so an answer needing one lookup (two calls) costs
+roughly 3.5-4K tokens: about two such answers a minute on the main model, more with the fallback's own allowance.
+`ASSISTANT_TOKENS_PER_MINUTE` keeps the server from starting turns once the minute is spent ("busy, try again in N
+seconds"), and a provider 429 becomes the same message with its `retry-after`.
 
-Every token sent counts against that limit, so the prompt is kept small on our side (`prompts/builder.py`):
+Groq's prompt caching didn't engage for this account in testing (2026-10-23: no cached tokens at any size). The
+prompt is cache-ready anyway (each turn's prompt starts with the previous one; `tool_choice` never changes), and
+`python -m trip_assistant.llm.cache_check` re-tests an account. Each turn logs one line with its tools, tokens
+(cached share), first-token and total time.
 
-- Past turns are replayed as question and answer only, without the tool calls and results behind them.
-- History is a window of 4 to 7 past turns that moves 4 turns at a time.
+## Data sources and their limits
 
-The prompt is also cache-ready, in case the provider caches prompt prefixes. Each turn's prompt begins with exactly
-the previous turn's prompt: stable parts first, `tool_choice` never changes, and questions are replayed with their
-stored time stamp. When tested on 2026-10-23, Groq's free tier didn't cache at all (no cached-tokens field in
-responses). `python -m trip_assistant.llm.cache_check` re-tests an account, for example after a plan change, and
-each turn's log line reports its cached share.
+Itinerary, places, costs and weather are the planner's (OpenStreetMap via Geoapify, Wikipedia/Wikidata,
+Open-Meteo); see `recommendation_system/README.md`. OSM lists opening hours for only ~1 in 5 places; TomTom Search
+(`TOMTOM_API_KEY`) fills hours for restaurants, cafes, bars, markets and shops during planning
+(`recommendation_system/places/tomtom.py`) and, for places outside the plan, in nearby answers. TomTom has no hours
+for sights and no data in Japan, and one request covers only the ~100 places nearest a point (in central Madrid,
+about 160 m), so in planning it fills a few percent of a big city's places. Costs are estimates; there's no hotel on
+a trip yet (Story 2), so "near my hotel" gets an honest "no hotel saved". Distances are straight-line.
 
-## Running the tests
+## Evals
+
+```
+cd backend && source .venv/bin/activate
+python -m trip_assistant.evals.run_evals                 # 16 cases, a few minutes (paced under the token limit)
+python -m trip_assistant.evals.run_evals --only hours --json /tmp/evals.json
+```
+
+`evals/cases.py` asks about the fixed Paris trip (`tests/trip_fixtures.py`): the acceptance-criteria questions and
+traps (excluded and closed places, unknown hours, a day the trip doesn't have, a hotel, outside history, an edit
+request, "today"). An answer passes when every expected fact is in it, nothing forbidden is, and no unknown place
+link survives. Run it after changing the prompt, the tools or the model, and put the summary line in the PR.
+
+## Stories 9 and 10
+
+- **Edits (9):** write tools go in `tools/write/` and need `ToolRegistry(..., allow_writes=True)`; they should
+  build a change set the user previews and approves (never write directly), mapped onto `apply_plan_edits` and the
+  `/dates`, `/preferences`, `/budget`, `/must-visit` services. `plan_version` is the stale-proposal check until a
+  real revision counter exists (plan edits don't bump any timestamp today).
+- **Attachments and conflicts (10):** `attachments/` for uploads (type from content, 10 MB cap, Firebase Storage)
+  read into structured items; `conflicts/` for `check_change_set()`. `context.hours.is_open_at`, `context.nearby`,
+  `context.weather` and the budget view are the building blocks for its hours, weather and budget checks.
+
+## Tests
 
 ```
 cd backend && source .venv/bin/activate
 python -m pytest trip_assistant -q
 ```
 
-The tests never call Groq. The Firestore store tests run only against the emulator:
+The tests never call Groq or TomTom. The Firestore store tests run only against the emulator:
 `firebase emulators:start --only firestore`, then set `FIRESTORE_EMULATOR_HOST=127.0.0.1:8080`.
