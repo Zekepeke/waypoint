@@ -40,6 +40,9 @@ def _nearest_ten(usd: float) -> float:
 def transport_cost(
     request: GenerateRequest, pool: SearchPool, departure: Optional[ResolvedStop], config: RecommenderConfig,
 ) -> TransportCost:
+    suggest_transport = getattr(request.preferences, "suggest_transport", True) and getattr(request, "suggest_transport", True)
+    if not suggest_transport:
+        return TransportCost(kind="none", note="Travel suggestions disabled for this trip.")
     b = config.budget
     if request.trip_type == "road_trip":
         km = sum(leg.distance_km for leg in pool.legs)

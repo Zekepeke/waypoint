@@ -22,6 +22,7 @@ import {
 } from "@/lib/api";
 import { routes } from "@/lib/routes";
 import { normalizeUsername, USERNAME_HELP, USERNAME_TAKEN_MESSAGE, usernameFormatError } from "@/lib/username";
+import { LocationMultiPicker, type VerifiedPlace } from "@/components/LocationPicker";
 
 interface StyleOption {
   value: string;
@@ -245,6 +246,18 @@ function ProfileEditor({
     }
     return "F";
   });
+  const [selectedExcludedLocations, setSelectedExcludedLocations] = useState<VerifiedPlace[]>(
+    () => (profile.preferences?.excludedLocations ?? []) as VerifiedPlace[]
+  );
+  const [suggestTransport, setSuggestTransport] = useState<boolean>(
+    () => profile.preferences?.suggestTransport ?? true
+  );
+  const [suggestHotels, setSuggestHotels] = useState<boolean>(
+    () => profile.preferences?.suggestHotels ?? true
+  );
+  const [selectedExcludedStyles, setSelectedExcludedStyles] = useState<string[]>(
+    () => profile.preferences?.excludedStyles ?? []
+  );
   const [prefsSuccess, setPrefsSuccess] = useState<string | null>(null);
   const [prefsError, setPrefsError] = useState<string | null>(null);
   const [prefsSaving, setPrefsSaving] = useState(false);
@@ -320,7 +333,18 @@ function ProfileEditor({
 
   // --- Handlers: Style Preferences ---
   function toggleStyle(styleValue: string) {
+    if (selectedExcludedStyles.includes(styleValue)) return;
     setSelectedStyles((prev) =>
+      prev.includes(styleValue) ? prev.filter((s) => s !== styleValue) : [...prev, styleValue],
+    );
+    setSelectedExcludedStyles((prev) => prev.filter((s) => s !== styleValue));
+    setPrefsSuccess(null);
+    setPrefsError(null);
+  }
+
+  function toggleExcludedStyle(styleValue: string) {
+    if (selectedStyles.includes(styleValue)) return;
+    setSelectedExcludedStyles((prev) =>
       prev.includes(styleValue) ? prev.filter((s) => s !== styleValue) : [...prev, styleValue],
     );
     setPrefsSuccess(null);
@@ -328,7 +352,7 @@ function ProfileEditor({
   }
 
   function selectAllStyles() {
-    setSelectedStyles(AVAILABLE_STYLES.map((s) => s.value));
+    setSelectedStyles(AVAILABLE_STYLES.map((s) => s.value).filter((s) => !selectedExcludedStyles.includes(s)));
     setPrefsSuccess(null);
   }
 
@@ -338,7 +362,7 @@ function ProfileEditor({
   }
 
   function resetToDefaultStyles() {
-    setSelectedStyles(DEFAULT_STYLES);
+    setSelectedStyles(DEFAULT_STYLES.filter((s) => !selectedExcludedStyles.includes(s)));
     setPrefsSuccess(null);
   }
 
@@ -376,6 +400,10 @@ function ProfileEditor({
         accommodations: selectedAccommodations,
         preferredAirline: selectedAirline || null,
         temperatureUnit: selectedTempUnit,
+        excludedLocations: selectedExcludedLocations,
+        suggestTransport,
+        suggestHotels,
+        excludedStyles: selectedExcludedStyles,
       };
       await updateProfile({ preferences: prefsPayload });
       if (typeof window !== "undefined") {
@@ -387,7 +415,7 @@ function ProfileEditor({
         }
       }
       await refreshProfile();
-      setPrefsSuccess("Trip preferences saved! Your preferred temperature unit, styles, pacing, accommodations, and airline have been updated.");
+      setPrefsSuccess("Trip preferences saved! Your preferred temperature unit, styles, pacing, accommodations, airline, and excluded locations have been updated.");
     } catch (err: unknown) {
       if (err instanceof Error) {
         setPrefsError(err.message || "Failed to save preferences. Please try again.");
@@ -1003,13 +1031,17 @@ function ProfileEditor({
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3.5">
                   {AVAILABLE_STYLES.map((opt) => {
                     const isChecked = selectedStyles.includes(opt.value);
+                    const isExcluded = selectedExcludedStyles.includes(opt.value);
                     return (
                       <button
                         type="button"
                         key={opt.value}
+                        disabled={isExcluded}
                         onClick={() => toggleStyle(opt.value)}
                         className={`text-left p-4 rounded-2xl border transition-all relative flex flex-col justify-between ${
-                          isChecked
+                          isExcluded
+                            ? "opacity-40 bg-stone-100/80 border-stone-200 text-stone-400 cursor-not-allowed select-none"
+                            : isChecked
                             ? "bg-[#FAF5EC] border-[#C6923B] shadow-xs ring-1 ring-[#C6923B]"
                             : "bg-stone-50/50 hover:bg-stone-50 border-stone-200/80 hover:border-stone-300"
                         }`}
@@ -1020,20 +1052,24 @@ function ProfileEditor({
                           </span>
                           <div
                             className={`w-5 h-5 rounded-md flex items-center justify-center transition-colors ${
-                              isChecked
+                              isExcluded
+                                ? "border border-stone-300 bg-stone-100 text-stone-400 text-xs font-bold"
+                                : isChecked
                                 ? "bg-[#C6923B] text-white"
                                 : "border border-stone-300 bg-white"
                             }`}
                           >
-                            {isChecked && (
+                            {isExcluded ? (
+                              "—"
+                            ) : isChecked ? (
                               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
                                 <path d="M20 6L9 17l-5-5"/>
                               </svg>
-                            )}
+                            ) : null}
                           </div>
                         </div>
                         <div>
-                          <h3 className={`text-sm font-semibold mb-1 ${isChecked ? "text-[#8a5b12]" : "text-stone-800"}`}>
+                          <h3 className={`text-sm font-semibold mb-1 ${isExcluded ? "text-stone-400" : isChecked ? "text-[#8a5b12]" : "text-stone-800"}`}>
                             {opt.label}
                           </h3>
                           <p className="text-xs text-stone-500 line-clamp-2 leading-relaxed">
@@ -1046,10 +1082,197 @@ function ProfileEditor({
                 </div>
               </div>
 
+              {/* Trip Styles to Not Recommend */}
+              <div className="mb-8 pt-6 border-t border-stone-100">
+                <div className="flex items-center justify-between mb-4">
+                  <div>
+                    <div className="flex items-center gap-1.5">
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" className="text-stone-500 shrink-0">
+                        <path d="M4 4l8 8M12 4l-8 8" />
+                      </svg>
+                      <h3 className="text-xs sm:text-sm font-semibold text-stone-800">
+                        Trip Styles & Activities to Not Recommend
+                      </h3>
+                    </div>
+                    <p className="mt-0.5 text-xs text-stone-500">
+                      Styles and activities you want Waypoint to avoid suggesting on your trips.
+                    </p>
+                  </div>
+                  {selectedExcludedStyles.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedExcludedStyles([])}
+                      className="text-xs text-stone-400 hover:text-stone-600 transition-colors"
+                    >
+                      Clear all
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3.5">
+                  {AVAILABLE_STYLES.map((opt) => {
+                    const isExcluded = selectedExcludedStyles.includes(opt.value);
+                    const isSelected = selectedStyles.includes(opt.value);
+                    return (
+                      <button
+                        type="button"
+                        key={opt.value}
+                        disabled={isSelected}
+                        onClick={() => toggleExcludedStyle(opt.value)}
+                        className={`text-left p-4 rounded-2xl border transition-all relative flex flex-col justify-between ${
+                          isSelected
+                            ? "opacity-40 bg-stone-100/80 border-stone-200 text-stone-400 cursor-not-allowed select-none"
+                            : isExcluded
+                            ? "bg-rose-50/60 border-rose-300 shadow-xs ring-1 ring-rose-400"
+                            : "bg-stone-50/50 hover:bg-stone-50 border-stone-200/80 hover:border-stone-300"
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2 mb-2">
+                          <span className="text-xs font-semibold uppercase tracking-wider text-stone-400">
+                            {opt.category}
+                          </span>
+                          <div
+                            className={`w-5 h-5 rounded-md flex items-center justify-center transition-colors text-xs font-bold ${
+                              isSelected
+                                ? "border border-stone-300 bg-stone-100 text-stone-400"
+                                : isExcluded
+                                ? "bg-rose-600 text-white"
+                                : "border border-stone-300 bg-white text-stone-400"
+                            }`}
+                          >
+                            {isSelected ? "—" : isExcluded ? "✕" : ""}
+                          </div>
+                        </div>
+                        <div>
+                          <h3 className={`text-sm font-semibold mb-1 ${isSelected ? "text-stone-400" : isExcluded ? "text-rose-900" : "text-stone-800"}`}>
+                            {opt.label}
+                          </h3>
+                          <p className="text-xs text-stone-500 line-clamp-2 leading-relaxed">
+                            {opt.description}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 5. Travel & Hotel Suggestions */}
+              <div className="mb-8 pt-6 border-t border-stone-100">
+                <div className="mb-4">
+                  <h3 className="text-xs sm:text-sm font-semibold text-stone-800">
+                    Travel & Hotel Suggestions
+                  </h3>
+                  <p className="mt-0.5 text-xs text-stone-500">
+                    Control whether Waypoint suggests flights and hotel accommodations. These defaults will automatically prefill when you create a new trip.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {/* Flight Suggestions Toggle */}
+                  <div className="flex items-center justify-between p-4 rounded-2xl border border-stone-200/80 bg-stone-50/50">
+                    <div className="pr-4">
+                      <div className="font-semibold text-sm text-stone-900 flex items-center gap-1.5">
+                        <span>✈️</span>
+                        <span>Travel (Flight) Suggestions</span>
+                      </div>
+                      <div className="text-xs text-stone-500 mt-1 leading-snug">
+                        {suggestTransport
+                          ? "Suggested flight bookings and transit enabled"
+                          : "Flight and travel suggestions disabled"}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={suggestTransport}
+                      onClick={() => {
+                        setSuggestTransport((prev) => !prev);
+                        setPrefsSuccess(null);
+                      }}
+                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                        suggestTransport ? "bg-[#C6923B]" : "bg-stone-300"
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs ring-0 transition duration-200 ease-in-out ${
+                          suggestTransport ? "translate-x-5" : "translate-x-0"
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {/* Hotel Suggestions Toggle */}
+                  <div className="flex items-center justify-between p-4 rounded-2xl border border-stone-200/80 bg-stone-50/50">
+                    <div className="pr-4">
+                      <div className="font-semibold text-sm text-stone-900 flex items-center gap-1.5">
+                        <span>🏨</span>
+                        <span>Hotel (Accommodation) Suggestions</span>
+                      </div>
+                      <div className="text-xs text-stone-500 mt-1 leading-snug">
+                        {suggestHotels
+                          ? "Suggested hotel bookings and stays enabled"
+                          : "Hotel and accommodation suggestions disabled"}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={suggestHotels}
+                      onClick={() => {
+                        setSuggestHotels((prev) => !prev);
+                        setPrefsSuccess(null);
+                      }}
+                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                        suggestHotels ? "bg-[#C6923B]" : "bg-stone-300"
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs ring-0 transition duration-200 ease-in-out ${
+                          suggestHotels ? "translate-x-5" : "translate-x-0"
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Excluded Locations / Do Not Suggest */}
+              <div className="pt-6 border-t border-stone-200/80">
+                <div className="mb-4">
+                  <div className="flex items-center gap-2">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" className="text-stone-500 shrink-0">
+                      <path d="M4 4l8 8M12 4l-8 8" />
+                    </svg>
+                    <h3 className="text-sm sm:text-base font-semibold text-stone-900">
+                      Locations to Not Suggest
+                    </h3>
+                  </div>
+                  <p className="mt-1 text-xs sm:text-sm text-stone-500">
+                    Default locations to avoid suggesting on trips. When you create a new trip, these locations will be automatically prefilled.
+                  </p>
+                </div>
+                <LocationMultiPicker
+                  label="Add default location to not suggest"
+                  placeholder="Search places or cities to avoid..."
+                  places={selectedExcludedLocations}
+                  onAddPlace={(place) => {
+                    if (!selectedExcludedLocations.some((p) => p.placeId === place.placeId)) {
+                      setSelectedExcludedLocations((prev) => [...prev, place]);
+                    }
+                  }}
+                  onRemovePlace={(placeId) => {
+                    setSelectedExcludedLocations((prev) => prev.filter((p) => p.placeId !== placeId));
+                  }}
+                />
+              </div>
+
               <div className="flex items-center justify-between pt-4 border-t border-stone-100">
                 <span className="text-xs sm:text-sm text-stone-500 font-medium">
                   {selectedStyles.length} styles • {selectedAccommodations.length} accommodations
                   {selectedAirline ? ` • ${selectedAirline}` : ""}
+                  {selectedExcludedStyles.length > 0 ? ` • ${selectedExcludedStyles.length} styles excluded` : ""}
+                  {selectedExcludedLocations.length > 0 ? ` • ${selectedExcludedLocations.length} locations excluded` : ""}
                 </span>
                 <button
                   type="submit"

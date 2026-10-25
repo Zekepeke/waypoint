@@ -3,14 +3,18 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional
 
 from google.cloud.firestore import Client as FirestoreClient
 
-from app.errors import RouteNotComputable, RouteNotDrivable, TripAccessDenied, TripNotFound
-from app.repositories import trips as trips_repo
+from app.errors import ProfileNotFound, RouteNotComputable, RouteNotDrivable, TripAccessDenied, TripNotFound
+from app.repositories import trip_membership as membership_repo, trips as trips_repo, users as users_repo
 from app.schemas.places import TripRouteResult, TripRouteStop
 from app.schemas.trips import (
+    AddTripMemberRequest,
+    LocationUpdate,
+    MemberLocation,
     PlaceItem,
     RoadTripRouteValidationRequest,
     RoadTripRouteValidationResponse,
@@ -501,6 +505,26 @@ async def create_trip(
         await verify_destination_trip(payload, places_service)
     elif payload.trip_type == "road_trip":
         await verify_road_trip_route(payload, places_service)
+
+    if not payload.image_url:
+        dest_query = (
+            payload.primary_destination
+            if payload.trip_type == "destination"
+            else (payload.ending_city or payload.name)
+        )
+        if dest_query:
+            try:
+                from recommendation_system.api.dependencies import get_photo_finder
+                photo_finder = get_photo_finder()
+                trip_style = payload.preferences.trip_styles[0] if payload.preferences.trip_styles else None
+                photo = await photo_finder.find_destination_photo(dest_query, style=trip_style)
+                if photo:
+                    payload.image_url = photo.url
+                    payload.image_credit = photo.credit
+                    payload.image_credit_url = photo.credit_url
+            except Exception as exc:
+                logger.warning("Could not resolve scenic destination photo for %r: %r", dest_query, exc)
+
     return await asyncio.to_thread(trips_repo.create_trip, db, caller=caller, payload=payload)
 
 
@@ -555,7 +579,7 @@ def delete_trip(
     caller: UserOut,
     trip_id: str,
 ) -> None:
-    """Delete a trip. Fails with 404 if not found, or 403 if user lacks access."""
+    """Delete a trip. Fails with 404 if not found, or 403 if user lacks access or is not owner."""
     trip = trips_repo.get_trip(db, trip_id)
     if trip is None:
         raise TripNotFound()
@@ -564,10 +588,137 @@ def delete_trip(
         raise TripAccessDenied()
 
     member = trip.trip_members[caller.uid]
-    if member.role != "owner" and len(trip.trip_members) > 1:
+    if member.role != "owner":
         raise TripAccessDenied()
 
     trips_repo.delete_trip(db, trip_id)
+
+
+def add_trip_member(
+    db: FirestoreClient,
+    caller: UserOut,
+    trip_id: str,
+    payload: AddTripMemberRequest,
+) -> TripOut:
+    """Add a collaborator (editor or viewer) to the trip. Owners only."""
+    trip = trips_repo.get_trip(db, trip_id)
+    if trip is None:
+        raise TripNotFound()
+
+    member = trip.trip_members.get(caller.uid)
+    if member is None or member.role != "owner":
+        raise TripAccessDenied()
+
+    # Find the target user
+    target_user: Optional[UserOut] = None
+    if payload.user_id:
+        target_user = users_repo.get_user(db, payload.user_id)
+    elif payload.username:
+        target_user = users_repo.get_user_by_username(db, payload.username)
+    elif payload.email:
+        target_user = users_repo.get_user_by_email(db, payload.email)
+
+    if target_user is None:
+        raise ProfileNotFound()
+
+    updated = trips_repo.add_trip_member(db, trip_id, target_user, role=payload.role)
+    if updated is None:
+        raise TripNotFound()
+    return updated
+
+
+def remove_trip_member(
+    db: FirestoreClient,
+    caller: UserOut,
+    trip_id: str,
+    target_user_id: str,
+) -> TripOut:
+    """Remove a collaborator from the trip. Owners can remove anyone; members can remove themselves."""
+    trip = trips_repo.get_trip(db, trip_id)
+    if trip is None:
+        raise TripNotFound()
+
+    caller_member = trip.trip_members.get(caller.uid)
+    if caller_member is None:
+        raise TripAccessDenied()
+
+    if caller.uid != target_user_id and caller_member.role != "owner":
+        raise TripAccessDenied()
+
+    target_member = trip.trip_members.get(target_user_id)
+    if target_member and target_member.role == "owner":
+        raise TripAccessDenied()
+
+    updated = trips_repo.remove_trip_member(db, trip_id, target_user_id)
+    if updated is None:
+        raise TripNotFound()
+    return updated
+
+
+def _raise_for_location_outcome(outcome: membership_repo.LocationOutcome) -> None:
+    if outcome == "trip_not_found":
+        raise TripNotFound()
+    if outcome == "not_a_member":
+        raise TripAccessDenied()
+
+
+def share_location(
+    db: FirestoreClient,
+    caller: UserOut,
+    trip_id: str,
+    payload: LocationUpdate,
+) -> MemberLocation:
+    """Store the caller's position for this trip's members to see, turning sharing on. Members only."""
+    now = datetime.now(timezone.utc)
+    outcome = membership_repo.set_member_location(
+        db,
+        trip_id,
+        caller.uid,
+        latitude=payload.latitude,
+        longitude=payload.longitude,
+        accuracy=payload.accuracy,
+        updated_at=now,
+    )
+    _raise_for_location_outcome(outcome)
+    return MemberLocation(
+        user_id=caller.uid,
+        latitude=payload.latitude,
+        longitude=payload.longitude,
+        accuracy=payload.accuracy,
+        updated_at=now,
+    )
+
+
+def stop_sharing_location(db: FirestoreClient, caller: UserOut, trip_id: str) -> None:
+    """Turn the caller's location sharing off for this trip and delete their last position. Members only."""
+    _raise_for_location_outcome(membership_repo.clear_member_location(db, trip_id, caller.uid))
+
+
+def list_shared_locations(db: FirestoreClient, caller: UserOut, trip_id: str) -> list[MemberLocation]:
+    """Last shared position of every member sharing their location (the caller included). Members only:
+    a public trip's visitors never see where its members are."""
+    trip = trips_repo.get_trip(db, trip_id)
+    if trip is None:
+        raise TripNotFound()
+    if caller.uid not in trip.trip_members:
+        raise TripAccessDenied()
+
+    locations: list[MemberLocation] = []
+    for doc in membership_repo.shared_locations(db, trip_id):
+        member = trip.trip_members.get(doc["userId"])
+        if member is None or doc.get("locationUpdatedAt") is None:
+            continue  # left over from someone no longer in the trip, or never sent a position
+        locations.append(
+            MemberLocation(
+                user_id=doc["userId"],
+                username=member.username or doc.get("username"),
+                latitude=doc["lastLatitude"],
+                longitude=doc["lastLongitude"],
+                accuracy=doc.get("locationAccuracy"),
+                updated_at=doc["locationUpdatedAt"],
+            )
+        )
+    return locations
 
 
 async def _value(value: TripOut) -> TripOut:

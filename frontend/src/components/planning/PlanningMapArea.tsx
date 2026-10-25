@@ -2,8 +2,8 @@
 
 import React, { useEffect, type ReactNode } from "react";
 import dynamic from "next/dynamic";
-import type { TripLocation, TripMapRenderProps } from "./types";
-import type { TripRouteResult } from "@/lib/api";
+import type { TripLocation, TripMapRenderProps, SwapSuggestion } from "./types";
+import type { MemberLocation, TripRouteResult } from "@/lib/api";
 
 // The map (and mapbox-gl, the page's largest library) loads in its own bundle: the itinerary shows without waiting
 // for it, and its download starts as soon as this area mounts, alongside the trip's data.
@@ -24,9 +24,17 @@ export interface PlanningMapAreaProps {
   startCityName?: string | null;
   destinationCityName?: string | null;
   preferredAirline?: string | null;
+  startDate?: string | null;
+  endDate?: string | null;
   isLoading?: boolean;
+  /** The viewer's live position while they share their location. */
+  selfPosition?: { lat: number; lng: number; accuracy: number } | null;
+  /** Other members' last shared positions. */
+  memberLocations?: MemberLocation[];
   renderMap?: (props: TripMapRenderProps) => ReactNode;
   children?: ReactNode;
+  previewLocation?: (TripLocation | SwapSuggestion) | null;
+  onDismissPreview?: () => void;
 }
 
 export default function PlanningMapArea({
@@ -40,9 +48,15 @@ export default function PlanningMapArea({
   startCityName,
   destinationCityName,
   preferredAirline,
+  startDate,
+  endDate,
   isLoading = false,
+  selfPosition,
+  memberLocations,
   renderMap,
   children,
+  previewLocation,
+  onDismissPreview,
 }: PlanningMapAreaProps) {
   useEffect(() => {
     void loadTripMap();
@@ -54,7 +68,14 @@ export default function PlanningMapArea({
       aria-label="Trip route map"
     >
       {renderMap ? (
-        renderMap({ locations, selectedLocation, onSelectLocation, selectedDay })
+        renderMap({
+          locations,
+          selectedLocation,
+          onSelectLocation,
+          selectedDay,
+          previewLocation,
+          onDismissPreview,
+        })
       ) : isLoading ? (
         <div className="w-full h-full flex flex-col items-center justify-center bg-surface text-muted p-6 text-center select-none">
           <div className="w-8 h-8 rounded-full border-2 border-amber border-t-transparent animate-spin mb-3 shadow-xs" />
@@ -84,6 +105,8 @@ export default function PlanningMapArea({
         <TripMap
           locations={locations}
           selectedLocation={selectedLocation}
+          previewLocation={previewLocation}
+          onDismissPreview={onDismissPreview}
           onSelectLocation={onSelectLocation}
           selectedDay={selectedDay}
           tripId={tripId ?? undefined}
@@ -94,6 +117,10 @@ export default function PlanningMapArea({
           startCityName={startCityName ?? undefined}
           destinationCityName={destinationCityName ?? undefined}
           preferredAirline={preferredAirline ?? undefined}
+          startDate={startDate ?? undefined}
+          endDate={endDate ?? undefined}
+          selfPosition={selfPosition}
+          memberLocations={memberLocations}
         />
       )}
 

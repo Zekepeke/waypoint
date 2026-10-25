@@ -453,6 +453,118 @@ def test_delete_trip_not_found():
         app.dependency_overrides.clear()
 
 
+def test_delete_trip_as_editor_forbidden():
+    client = TestClient(app)
+    user = make_profile(uid="editor-1")
+    app.dependency_overrides[dependencies.optional_profile] = lambda: user
+
+    mock_db = MagicMock()
+    mock_doc = MagicMock()
+    mock_doc.exists = True
+    mock_doc.to_dict.return_value = {
+        "id": "trip-del-editor",
+        "name": "Trip to Delete",
+        "tripType": "destination",
+        "startDate": "2026-06-01",
+        "endDate": "2026-06-10",
+        "isRoundTrip": False,
+        "visibility": "private",
+        "destinationSummary": "Rome, Italy",
+        "preferences": {"budget": 1000},
+        "tripMembers": {
+            "owner-1": {
+                "role": "owner",
+                "joinedAt": datetime.now(timezone.utc).isoformat(),
+            },
+            "editor-1": {
+                "role": "editor",
+                "joinedAt": datetime.now(timezone.utc).isoformat(),
+            },
+        },
+        "createdAt": datetime.now(timezone.utc),
+        "updatedAt": datetime.now(timezone.utc),
+    }
+    mock_db.collection.return_value.document.return_value.get.return_value = mock_doc
+    app.dependency_overrides[get_db] = lambda: mock_db
+    try:
+        res = client.delete("/trips/trip-del-editor")
+        assert res.status_code == 403
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_add_trip_member_as_owner_success(monkeypatch):
+    from app.services import trips as trips_service
+
+    client = TestClient(app)
+    owner = make_profile(uid="owner-1")
+    app.dependency_overrides[dependencies.optional_profile] = lambda: owner
+    app.dependency_overrides[get_db] = lambda: MagicMock()
+
+    dummy_trip = TripOut(
+        id="trip-share-1",
+        name="Shared Trip",
+        trip_type="destination",
+        start_date=date(2026, 6, 1),
+        end_date=date(2026, 6, 10),
+        is_round_trip=False,
+        visibility="private",
+        destination_summary="Paris, France",
+        preferences=TripPreferencesOut(budget=1500),
+        trip_members={
+            "owner-1": TripMember(role="owner", joined_at=datetime.now(timezone.utc)),
+            "new-user": TripMember(role="editor", joined_at=datetime.now(timezone.utc), username="collab"),
+        },
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+    )
+    monkeypatch.setattr(trips_service, "add_trip_member", lambda db, caller, trip_id, payload: dummy_trip)
+
+    try:
+        res = client.post("/trips/trip-share-1/members", json={"userId": "new-user", "role": "editor"})
+        assert res.status_code == 200
+        data = res.json()
+        assert "new-user" in data["tripMembers"]
+        assert data["tripMembers"]["new-user"]["role"] == "editor"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_remove_trip_member_success(monkeypatch):
+    from app.services import trips as trips_service
+
+    client = TestClient(app)
+    owner = make_profile(uid="owner-1")
+    app.dependency_overrides[dependencies.optional_profile] = lambda: owner
+    app.dependency_overrides[get_db] = lambda: MagicMock()
+
+    dummy_trip = TripOut(
+        id="trip-share-1",
+        name="Shared Trip",
+        trip_type="destination",
+        start_date=date(2026, 6, 1),
+        end_date=date(2026, 6, 10),
+        is_round_trip=False,
+        visibility="private",
+        destination_summary="Paris, France",
+        preferences=TripPreferencesOut(budget=1500),
+        trip_members={
+            "owner-1": TripMember(role="owner", joined_at=datetime.now(timezone.utc)),
+        },
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+    )
+    monkeypatch.setattr(trips_service, "remove_trip_member", lambda db, caller, trip_id, target: dummy_trip)
+
+    try:
+        res = client.delete("/trips/trip-share-1/members/new-user")
+        assert res.status_code == 200
+        data = res.json()
+        assert "new-user" not in data["tripMembers"]
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_post_trip_with_place_ids_stores_and_returns_place_ids():
     client = TestClient(app)
     user = make_profile(uid="user-place-1")
@@ -1287,3 +1399,42 @@ def test_only_owners_and_editors_rename_and_names_cant_be_blank(monkeypatch):
         assert client.put("/trips/trip-ws-1/name", json={"name": "   "}).status_code == 422
     finally:
         app.dependency_overrides.clear()
+
+
+def test_set_excluded_locations_endpoint(monkeypatch):
+    owner = make_profile(uid="ws-owner")
+    app.dependency_overrides[dependencies.require_profile] = lambda: owner
+    app.dependency_overrides[get_db] = lambda: MagicMock()
+    saved: list = []
+
+    def fake_get_trip(db, tid):
+        return _workspace_trip("destination", owner.uid).model_copy(
+            update={"excluded_locations": saved}
+        )
+
+    def fake_set_excluded(db, trip_id, places):
+        nonlocal saved
+        saved = places
+        return _workspace_trip("destination", owner.uid).model_copy(
+            update={"excluded_locations": places}
+        )
+
+    monkeypatch.setattr("app.repositories.trips.get_trip", fake_get_trip)
+    monkeypatch.setattr("app.repositories.trips.set_excluded_locations", fake_set_excluded)
+
+    try:
+        client = TestClient(app)
+        payload = {
+            "excludedLocations": [
+                {"placeId": "osm_R12345", "name": "Versailles", "description": "Versailles, France"}
+            ]
+        }
+        res = client.put("/trips/trip-ws-1/excluded-locations", json=payload)
+        assert res.status_code == 200, res.text
+        data = res.json()
+        assert len(data["excludedLocations"]) == 1
+        assert data["excludedLocations"][0]["placeId"] == "osm_R12345"
+        assert data["excludedLocations"][0]["name"] == "Versailles"
+    finally:
+        app.dependency_overrides.clear()
+

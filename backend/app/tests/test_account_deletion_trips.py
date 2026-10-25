@@ -75,6 +75,22 @@ def test_member_is_removed_from_all_places_and_nothing_else_changes(emulator_db,
     assert len(list(trip_doc(emulator_db, t).collection("recommendations").stream())) == 1
 
 
+def test_owner_deletion_transfers_trip_to_shared_member(emulator_db, ids):
+    """When the owner account is deleted, ownership transfers to a shared member instead of deleting the trip."""
+    t = ids.trip("shared_transfer")
+    seed_trip(emulator_db, t, {
+        ids.me: _member("owner", 0),
+        ids.a: _member("viewer", 1),
+        ids.b: _member("editor", 2),
+    })
+
+    assert run(emulator_db, ids.me) == {"ownership_transferred": 1}
+
+    data = trip_doc(emulator_db, t).get().to_dict()
+    assert data["tripMembers"][ids.b]["role"] == "owner"
+    assert ids.me not in data["tripMembers"]
+
+
 def test_owner_transfer_prefers_editor_over_earlier_joined_viewer(emulator_db, ids):
     t = ids.trip("transfer")
     seed_trip(emulator_db, t, {
@@ -181,3 +197,5 @@ def test_full_delete_account_removes_trips_then_profile(api, emulator_db, ids, u
     assert not emulator_db.collection("usernames").document(unique_name).get().exists
     assert trip_doc(emulator_db, t).get().to_dict()["tripMembers"][ids.a]["role"] == "owner"
     assert api.delete("/user/me").status_code == 204  # retry after full success is clean
+
+

@@ -3,9 +3,10 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from google.cloud import firestore
 from google.cloud.firestore import Client as FirestoreClient
 
-from app.schemas.trips import MustVisitPlace, TripCreate, TripOut
+from app.schemas.trips import MustVisitPlace, PlaceItem, TripCreate, TripOut
 from app.schemas.users import UserOut
 
 TRIPS = "trips"
@@ -50,6 +51,10 @@ def create_trip(
         "isSharedOnHomepage": payload.is_shared_on_homepage,
         "tripMembers": {
             caller.uid: {
+                "userId": caller.uid,
+                "username": caller.username,
+                "email": caller.email,
+                "photoUrl": caller.photo_url,
                 "role": "owner",
                 "joinedAt": now,
                 "sharingLocation": False,
@@ -82,7 +87,12 @@ def create_trip(
         "stopsAlongWayPlaceIds": payload.stops_along_way_place_ids,
         "verifiedStops": [s.model_dump(by_alias=True) for s in payload.verified_stops],
         "mustVisit": [_must_visit_doc(m, caller.uid) for m in payload.must_visit],
+        "excludedLocations": [s.model_dump(by_alias=True) for s in (payload.excluded_locations or payload.preferences.excluded_locations)],
+        "excludedStyles": payload.excluded_styles or payload.preferences.excluded_styles,
         "preferences": payload.preferences.model_dump(by_alias=True, exclude_none=True),
+        "imageUrl": payload.image_url,
+        "imageCredit": payload.image_credit,
+        "imageCreditUrl": payload.image_credit_url,
         "createdAt": now,
         "updatedAt": now,
         "shareLink": None,
@@ -144,6 +154,16 @@ def list_user_trips(db: FirestoreClient, user_uid: str) -> list[TripOut]:
         pass
 
     try:
+        query_shared = db.collection(TRIPS).where("sharedUserIds", "array_contains", user_uid)
+        for snap in query_shared.stream():
+            if snap.id not in seen_ids:
+                data = snap.to_dict() or {}
+                seen_ids.add(snap.id)
+                trips.append(TripOut.model_validate({**data, "id": snap.id}))
+    except Exception:
+        pass
+
+    try:
         query_legacy = db.collection(TRIPS).where("memberUids", "array_contains", user_uid)
         for snap in query_legacy.stream():
             if snap.id not in seen_ids:
@@ -198,8 +218,26 @@ def set_budget(db: FirestoreClient, trip_id: str, budget: float) -> Optional[Tri
 def set_preferences(db: FirestoreClient, trip_id: str, changes: dict[str, Any]) -> Optional[TripOut]:
     """Change some of the trip's preferences, keyed by their stored names ("pace", "detourKm"...). None if the
     trip doesn't exist."""
-    db.collection(TRIPS).document(trip_id).update({
+    update_data: dict[str, Any] = {
         **{f"preferences.{key}": value for key, value in changes.items()},
+        "updatedAt": datetime.now(timezone.utc),
+    }
+    if "excludedLocations" in changes:
+        update_data["excludedLocations"] = changes["excludedLocations"]
+    if "excludedStyles" in changes:
+        update_data["excludedStyles"] = changes["excludedStyles"]
+    db.collection(TRIPS).document(trip_id).update(update_data)
+    return get_trip(db, trip_id)
+
+
+def set_excluded_locations(
+    db: FirestoreClient, trip_id: str, places: list[PlaceItem]
+) -> Optional[TripOut]:
+    """Replace the trip's excluded locations list. None if the trip doesn't exist."""
+    docs = [p.model_dump(by_alias=True) for p in places]
+    db.collection(TRIPS).document(trip_id).update({
+        "excludedLocations": docs,
+        "preferences.excludedLocations": docs,
         "updatedAt": datetime.now(timezone.utc),
     })
     return get_trip(db, trip_id)
@@ -223,6 +261,60 @@ def delete_trip(db: FirestoreClient, trip_id: str) -> None:
     Firestore does not cascade, and recursive_delete batches the writes itself. Deleting a missing
     trip is a no-op, so this is safe to retry."""
     db.recursive_delete(db.collection(TRIPS).document(trip_id))
+
+
+def add_trip_member(
+    db: FirestoreClient,
+    trip_id: str,
+    user: UserOut,
+    role: str = "editor",
+) -> Optional[TripOut]:
+    now = datetime.now(timezone.utc)
+    trip_ref = db.collection(TRIPS).document(trip_id)
+    member_data = {
+        "userId": user.uid,
+        "username": user.username,
+        "email": user.email,
+        "photoUrl": user.photo_url,
+        "role": role,
+        "joinedAt": now,
+        "sharingLocation": False,
+        "lastLatitude": None,
+        "lastLongitude": None,
+    }
+    batch = db.batch()
+    batch.update(
+        trip_ref,
+        {
+            f"tripMembers.{user.uid}": member_data,
+            "sharedUserIds": firestore.ArrayUnion([user.uid]),
+            "updatedAt": now,
+        },
+    )
+    batch.set(trip_ref.collection(MEMBERS).document(user.uid), member_data)
+    batch.commit()
+    return get_trip(db, trip_id)
+
+
+def remove_trip_member(
+    db: FirestoreClient,
+    trip_id: str,
+    user_uid: str,
+) -> Optional[TripOut]:
+    now = datetime.now(timezone.utc)
+    trip_ref = db.collection(TRIPS).document(trip_id)
+    batch = db.batch()
+    batch.update(
+        trip_ref,
+        {
+            f"tripMembers.{user_uid}": firestore.DELETE_FIELD,
+            "sharedUserIds": firestore.ArrayRemove([user_uid]),
+            "updatedAt": now,
+        },
+    )
+    batch.delete(trip_ref.collection(MEMBERS).document(user_uid))
+    batch.commit()
+    return get_trip(db, trip_id)
 
 
 # The trip's driving route as last drawn, so opening the trip again doesn't route it again. Stored with the plan's

@@ -1,0 +1,51 @@
+from __future__ import annotations
+
+from typing import Optional
+
+from pydantic import BaseModel, ConfigDict
+from pydantic.alias_generators import to_camel
+
+
+class _CamelModel(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+
+class AirportLocation(_CamelModel):
+    iata: str
+    name: str
+    latitude: float
+    longitude: float
+    city_name: Optional[str] = None
+
+
+class FlightSegment(_CamelModel):
+    origin: AirportLocation
+    destination: AirportLocation
+    airline: str
+    airline_code: Optional[str] = None
+    flight_number: str
+    departing_at: str
+    arriving_at: str
+    duration: str
+
+
+class FlightRouteResult(_CamelModel):
+    origin_airport: AirportLocation
+    destination_airport: AirportLocation
+    airline: str
+    flight_number: str
+    price_usd: Optional[float] = None
+    price_formatted: Optional[str] = None
+    duration_text: str
+    stops: int
+    segments: list[FlightSegment] = []
+    waypoints: list[dict[str, float]] = []
+    booking_url: Optional[str] = None
+    is_live: bool = True
+
+
+class FlightRouteResponse(_CamelModel):
+    has_flight: bool
+    flight: Optional[FlightRouteResult] = None
+    fallback_reason: Optional[str] = None
+

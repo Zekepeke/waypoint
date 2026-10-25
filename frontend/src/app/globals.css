@@ -20,3 +20,14 @@ body {
   line-height: var(--line-height-body);
   letter-spacing: var(--letter-spacing-body);
 }
+
+@keyframes map-pin-pulse {
+  0% {
+    transform: translateX(-50%) scale(0.6);
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateX(-50%) scale(2.2);
+    opacity: 0;
+  }
+}

@@ -56,8 +56,23 @@ class DayClock:
         if not options or self.location is None:
             return options[0] if options else None
         here = self.location
-        near = [sc for sc in options if geo.haversine_km(here, sc.place.location) <= self.ctx.config.schedule.meal_search_km]
-        return near[0] if near else min(options, key=lambda sc: geo.haversine_km(here, sc.place.location))
+        if self.ctx.food_excluded:
+            # Food & dining excluded: tailor meals to quick locations near adjacent activity (closest distance & low detour)
+            quick_types = {"fast_food", "cafe", "bakery", "sandwich", "bistro", "deli", "food_court", "convenience"}
+            def distance_and_quickness(sc: ScoredCandidate) -> float:
+                d = geo.haversine_km(here, sc.place.location)
+                all_types = set([sc.place.primary_type] + list(sc.place.types or []))
+                bonus = 0.5 if quick_types.intersection(all_types) else 0.0
+                return max(0.0, d - bonus)
+            return min(options, key=distance_and_quickness)
+        elif self.ctx.food_preferred:
+            # Food & dining preferred: more freedom to find top-rated food options further away
+            search_radius = self.ctx.config.schedule.meal_search_km * 2.5
+            near = [sc for sc in options if geo.haversine_km(here, sc.place.location) <= search_radius]
+            return near[0] if near else min(options, key=lambda sc: geo.haversine_km(here, sc.place.location))
+        else:
+            near = [sc for sc in options if geo.haversine_km(here, sc.place.location) <= self.ctx.config.schedule.meal_search_km]
+            return near[0] if near else min(options, key=lambda sc: geo.haversine_km(here, sc.place.location))
 
     def eat(self, label: str, window: MealWindow) -> None:
         step = self.ctx.config.travel.round_to_min

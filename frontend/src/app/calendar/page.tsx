@@ -21,6 +21,7 @@ import {
 } from "@/lib/api";
 import PlaceImage from "@/components/PlaceImage";
 import PlaceFacts from "@/components/PlaceFacts";
+import ShareTripModal from "@/components/planning/ShareTripModal";
 import { useAuth } from "@/context/AuthContext";
 import {
   TripDateRangePicker,
@@ -443,6 +444,7 @@ function CalendarPageContent() {
   const searchParams = useSearchParams();
   const tripId = searchParams.get("id");
   const { firebaseUser } = useAuth();
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [tempUnit, setTempUnit] = useTemperatureUnit();
 
   const initialCachedWorkspace = useMemo(
@@ -1155,6 +1157,14 @@ function CalendarPageContent() {
 
           <button
             type="button"
+            onClick={() => setIsShareModalOpen(true)}
+            className="rounded-lg border border-border bg-panel px-3 py-1.5 text-xs font-semibold text-muted hover:border-amber hover:text-ink transition-colors cursor-pointer"
+          >
+            Share
+          </button>
+
+          <button
+            type="button"
             onClick={() => {
               saveSharedTripWorkspace(tripId, {
                 trip,
@@ -1227,12 +1237,12 @@ function CalendarPageContent() {
               📅
             </div>
             <h2 className="font-display text-lg font-bold text-ink">
-              {trip ? "No schedule generated yet" : "No trip selected"}
+              {trip ? "No schedule generated yet" : "Error: Trip Cannot Load"}
             </h2>
             <p className="text-xs text-muted mt-2 max-w-sm mx-auto leading-relaxed">
               {trip
                 ? "This trip does not have an itinerary schedule generated yet. Return to the Trip Planner to generate or add stops."
-                : "Please select a trip from your dashboard to view its calendar schedule."}
+                : error || "This trip could not be loaded. Please return to your trips dashboard or try again."}
             </p>
             <button
               onClick={() => {
@@ -2473,6 +2483,20 @@ function CalendarPageContent() {
           </div>
         );
       })()}
+
+      <ShareTripModal
+        isOpen={isShareModalOpen}
+        onClose={() => setIsShareModalOpen(false)}
+        tripId={tripId || ""}
+        tripName={trip?.name || "Trip Calendar"}
+        currentUserId={firebaseUser?.uid}
+        tripMembers={trip?.tripMembers}
+        onMembersUpdated={(updatedMembers) => {
+          if (trip) {
+            setTrip({ ...trip, tripMembers: updatedMembers });
+          }
+        }}
+      />
     </div>
   );
 }

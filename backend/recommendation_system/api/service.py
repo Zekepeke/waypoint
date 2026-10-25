@@ -586,6 +586,21 @@ async def _fill_details(days: list[Day], recommendations: list[Recommendation]) 
     logger.info("Place details took %.2fs", time.perf_counter() - started)
 
 
+def _extract_excluded_from_request(req_dict: dict[str, Any]) -> tuple[set[str], set[str]]:
+    ex_places = req_dict.get("excludedPlaces", []) or req_dict.get("preferences", {}).get("excludedPlaces", []) or []
+    ids: set[str] = set()
+    names: set[str] = set()
+    for p in ex_places:
+        if isinstance(p, dict):
+            pid = p.get("placeId") or p.get("place_id")
+            name = p.get("name")
+            if pid:
+                ids.add(str(pid))
+            if name:
+                names.add(str(name).strip().lower())
+    return ids, names
+
+
 def list_recommendations(
     db: FirestoreClient, trip_id: str, status: Optional[str], limit: int
 ) -> RecommendationList:
@@ -593,6 +608,15 @@ def list_recommendations(
     if latest is None:
         raise RecommendationsNotGenerated()
     recs = repo.load_recommendations(db, trip_id)
+    ids, names = _extract_excluded_from_request(latest.get("request", {}))
+    if ids or names:
+        recs = [
+            r for r in recs
+            if r.place_id not in ids
+            and (not r.wikidata or r.wikidata not in ids)
+            and r.name.strip().lower() not in names
+            and (not r.town or r.town.strip().lower() not in names)
+        ]
     if status:
         recs = [r for r in recs if r.status == status]
     return RecommendationList(trip_id=trip_id, generated_at=latest["generatedAt"], items=recs[:limit])
@@ -633,6 +657,16 @@ async def get_plan_for_trip(
         asyncio.to_thread(repo.load_days, db, trip_id),
         asyncio.to_thread(repo.load_recommendations, db, trip_id, "suggested"),
     )
+    if latest:
+        ids, names = _extract_excluded_from_request(latest.get("request", {}))
+        if ids or names:
+            suggestions = [
+                s for s in suggestions
+                if s.place_id not in ids
+                and (not s.wikidata or s.wikidata not in ids)
+                and s.name.strip().lower() not in names
+                and (not s.town or s.town.strip().lower() not in names)
+            ]
     stops = [StopOut.model_validate(s) for s in (latest.get("stops", []) if latest else [])]
 
     if days and weather_service is not None and weather_service.is_configured():

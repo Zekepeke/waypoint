@@ -11,11 +11,14 @@ import {
   prefetchPlacePhotos,
   setPhotoTrip,
   savePlanDays,
+  shareTripLocation,
+  stopSharingTripLocation,
   toStoredMustVisit,
   updateTripBudget,
   updateTripDates,
   updateTripName,
   updateTripMustVisit,
+  updateTripExcludedLocations,
   type MustVisitPlace,
   type MustVisitTripContext,
   type BudgetSummary,
@@ -65,6 +68,7 @@ import {
 import InsertStopPicker from "@/components/itinerary/InsertStopPicker";
 import TimeRangeEditor from "@/components/itinerary/TimeRangeEditor";
 import { MustVisitPicker } from "@/components/MustVisitPicker";
+import { LocationMultiPicker, type VerifiedPlace } from "@/components/LocationPicker";
 import { useAuth } from "@/context/AuthContext";
 import { routes } from "@/lib/routes";
 import { DayWeatherTile, ActivityWeatherTile } from "@/components/WeatherTile";
@@ -72,11 +76,14 @@ import PlaceImage from "@/components/PlaceImage";
 import PlaceFacts from "@/components/PlaceFacts";
 import BudgetTracker, { CostBadge } from "@/components/itinerary/BudgetTracker";
 import { getNormalizedCoords } from "@/lib/mapCache";
+import { useLocationSharing } from "@/lib/useLocationSharing";
+import { useTripLocations } from "@/lib/useTripLocations";
 import {
   formatTimeWindow,
   formatShortAddress,
   groupLocationsByDayAndTime,
   PlanningHeader,
+  ShareTripModal,
   DayNavigationRow,
   PlanningMapArea,
   getTodayDateString,
@@ -200,6 +207,7 @@ function TripPlanningContent({
   const router = useRouter();
   const searchParams = useSearchParams();
   const tripId = searchParams.get("id");
+  const { firebaseUser, profile } = useAuth();
 
   // Temperature unit preference (Fahrenheit / Celsius)
   const [internalTempUnit, setInternalTempUnit] = useState<"F" | "C">(() => {
@@ -208,9 +216,15 @@ function TripPlanningContent({
       const saved = localStorage.getItem("waypoint_temp_unit");
       if (saved === "C" || saved === "F") return saved;
     }
-    return "F";
+    return profile?.preferences?.temperatureUnit ?? "F";
   });
   const activeTempUnit = incomingTempUnit ?? internalTempUnit;
+
+  useEffect(() => {
+    if (!incomingTempUnit && profile?.preferences?.temperatureUnit) {
+      setInternalTempUnit(profile.preferences.temperatureUnit);
+    }
+  }, [incomingTempUnit, profile?.preferences?.temperatureUnit]);
 
   const handleTempUnitChange = (unit: "F" | "C") => {
     setInternalTempUnit(unit);
@@ -262,7 +276,9 @@ function TripPlanningContent({
   );
   const [pageError, setPageError] = useState<string | null>(null);
 
-  const [isAddStopsOpen, setIsAddStopsOpen] = useState(true);
+  const [isAddStopsOpen, setIsAddStopsOpen] = useState(false);
+  const [selectedStyleFilter, setSelectedStyleFilter] = useState("all");
+  const [selectedLocationFilter, setSelectedLocationFilter] = useState("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showDetails, setShowDetails] = useState(false);
   const [suggestions, setSuggestions] = useState<SwapSuggestion[]>([]);
@@ -398,6 +414,12 @@ function TripPlanningContent({
           primaryDestination?: string;
           preferredAirline?: string;
           dailyDrivingDistance?: string | number;
+          excludedLocations?: VerifiedPlace[];
+          excludedStyles?: string[];
+          suggestHotels?: boolean;
+          suggestTransport?: boolean;
+          pacing?: string;
+          styles?: string[];
           createdAt?: string;
         }
         const found = stored.find(
@@ -419,8 +441,14 @@ function TripPlanningContent({
             startingCity: found.startingCity,
             primaryDestination: found.primaryDestination,
             preferences: {
-              preferredAirline: found.preferredAirline,
+              preferredAirline: found.preferredAirline ?? profile?.preferences?.preferredAirline,
               dailyDrivingDistance: found.dailyDrivingDistance != null ? Number(found.dailyDrivingDistance) : undefined,
+              excludedLocations: found.excludedLocations ?? profile?.preferences?.excludedLocations,
+              excludedStyles: found.excludedStyles ?? profile?.preferences?.excludedStyles,
+              suggestHotels: found.suggestHotels ?? profile?.preferences?.suggestHotels,
+              suggestTransport: found.suggestTransport ?? profile?.preferences?.suggestTransport,
+              pacing: (found.pacing as any) ?? profile?.preferences?.pacing,
+              styles: found.styles ?? profile?.preferences?.styles,
             },
             tripMembers: {},
             createdAt: found.createdAt || new Date().toISOString(),
@@ -440,15 +468,75 @@ function TripPlanningContent({
   const activeError = error || pageError;
 
   // Must-visit places (story 19): editable by the trip's owner and editors, replanned on every change.
-  const { firebaseUser } = useAuth();
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [isMustVisitOpen, setIsMustVisitOpen] = useState(false);
   // A search handed over from the suggestions panel when it had no match (story 15).
   const [mustVisitQuery, setMustVisitQuery] = useState<string | null>(null);
   const [mustVisitSaving, setMustVisitSaving] = useState(false);
   const [mustVisitError, setMustVisitError] = useState<string | null>(null);
+
+  // Excluded locations (places/cities to not suggest)
+  const [isExcludedOpen, setIsExcludedOpen] = useState(false);
+  const [excludedSaving, setExcludedSaving] = useState(false);
+  const [excludedError, setExcludedError] = useState<string | null>(null);
+  const [excludedLocations, setExcludedLocations] = useState<VerifiedPlace[]>(() => {
+    const trip = initialCachedWorkspace?.trip;
+    const tripExcluded = (trip?.preferences?.excludedLocations ?? trip?.excludedLocations ?? []) as VerifiedPlace[];
+    if (tripExcluded.length > 0) return tripExcluded;
+    return (profile?.preferences?.excludedLocations ?? []) as VerifiedPlace[];
+  });
+
+  useEffect(() => {
+    if (loadedTrip?.preferences?.excludedLocations && loadedTrip.preferences.excludedLocations.length > 0) {
+      setExcludedLocations(
+        loadedTrip.preferences.excludedLocations as VerifiedPlace[]
+      );
+    } else if (loadedTrip?.excludedLocations && loadedTrip.excludedLocations.length > 0) {
+      setExcludedLocations(
+        loadedTrip.excludedLocations as VerifiedPlace[]
+      );
+    } else if (profile?.preferences?.excludedLocations && profile.preferences.excludedLocations.length > 0) {
+      setExcludedLocations((prev) => (prev.length === 0 ? ((profile?.preferences?.excludedLocations ?? []) as VerifiedPlace[]) : prev));
+    }
+  }, [loadedTrip, profile]);
+
+
   const savedMustVisit = loadedTrip?.mustVisit ?? [];
   const myRole = firebaseUser ? loadedTrip?.tripMembers?.[firebaseUser.uid]?.role : undefined;
   const canEditMustVisit = Boolean(tripId && (myRole === "owner" || myRole === "editor"));
+  // Live location sharing (story 38), for any member of a saved trip. Only turning the toggle off deletes the
+  // stored position; otherwise members keep seeing the last one sent, with when it was sent.
+  const locationSharing = useLocationSharing({
+    minIntervalMs: 15_000,
+    onPosition: (pos) => {
+      if (!tripId) return;
+      shareTripLocation(tripId, { latitude: pos.lat, longitude: pos.lng, accuracy: pos.accuracy }).catch((err) => {
+        // No longer a member, or the trip is gone: stop. Anything else, the next fix tries again.
+        if (err instanceof ApiError && (err.status === 403 || err.status === 404)) locationSharing.reset();
+      });
+    },
+    onTurnOff: () => {
+      if (tripId) stopSharingTripLocation(tripId).catch(() => {});
+    },
+  });
+  // Everyone else sharing their location in this trip (story 39). Members only; your own position is the
+  // "you are here" dot instead.
+  const sharedLocations = useTripLocations(tripId, Boolean(tripId && myRole));
+  const otherMemberLocations = React.useMemo(
+    () => sharedLocations.filter((loc) => loc.userId !== firebaseUser?.uid),
+    [sharedLocations, firebaseUser?.uid],
+  );
+  // Sharing left on last visit (the tab closed while sharing) picks up again, so the switch matches what
+  // members see. Once per trip load: turning it off doesn't update loadedTrip, and mustn't restart it.
+  const resumedSharingForTrip = useRef<string | null>(null);
+  const sharingSaved = Boolean(firebaseUser && loadedTrip?.tripMembers?.[firebaseUser.uid]?.sharingLocation);
+  const { turnOn: resumeSharing } = locationSharing;
+  useEffect(() => {
+    // Wait for the real trip: a cached placeholder has no members yet.
+    if (!tripId || !myRole || resumedSharingForTrip.current === tripId) return;
+    resumedSharingForTrip.current = tripId;
+    if (sharingSaved) resumeSharing();
+  }, [tripId, myRole, sharingSaved, resumeSharing]);
   const mustVisitContext = React.useMemo<MustVisitTripContext | null>(() => {
     if (!loadedTrip || !loadedTrip.tripMembers || Object.keys(loadedTrip.tripMembers).length === 0) return null;
     const roundTrip = loadedTrip.roundTrip ?? loadedTrip.isRoundTrip ?? false;
@@ -491,6 +579,80 @@ function TripPlanningContent({
     } finally {
       setMustVisitSaving(false);
     }
+  }
+
+  async function handleAddExcludedLocation(place: VerifiedPlace) {
+    if (excludedLocations.some((p) => p.placeId === place.placeId)) return;
+    const next = [...excludedLocations, place];
+    await handleExcludedLocationsChange(next);
+  }
+
+  async function handleRemoveExcludedLocation(placeId: string) {
+    const next = excludedLocations.filter((p) => p.placeId !== placeId);
+    await handleExcludedLocationsChange(next);
+  }
+
+  async function handleExcludedLocationsChange(next: VerifiedPlace[]) {
+    setExcludedLocations(next);
+    const excludedIds = new Set(next.map((p) => p.placeId));
+    const excludedNames = new Set(next.map((p) => p.name.trim().toLowerCase()));
+    setAdditionalStops((prev) =>
+      prev.filter(
+        (s) =>
+          !excludedIds.has(s.id) &&
+          !excludedIds.has(s.placeId ?? "") &&
+          !excludedNames.has(s.name.trim().toLowerCase())
+      )
+    );
+
+    if (!tripId) return;
+    setExcludedSaving(true);
+    setExcludedError(null);
+    setCurrentSaveStatus("Replanning…");
+    try {
+      const token = (await firebaseUser?.getIdToken()) ?? undefined;
+      const updated = await updateTripExcludedLocations(tripId, next, token);
+      setLoadedTrip(updated);
+      const { plan } = await generateAndGetPlan(tripId, token);
+      const adapted = adaptPlanToTripLocations(plan, updated);
+      setPlanBudget(plan.budget ?? null);
+      setRawPlanDays(plan.days ?? []);
+      setLocations(adapted.locations);
+      onLocationsChange?.(adapted.locations);
+      setAdditionalStops(adapted.additionalStops);
+      setPlanDays(adapted.days);
+      followUpWhileEnriching(plan, { days: adapted.days, locations: adapted.locations });
+      setEditedByHand(false);
+      setSelectedId(null);
+      setShowDetails(false);
+      flash("Itinerary and suggestions updated to exclude those locations.", 4000);
+      setCurrentSaveStatus("Saved to cloud");
+    } catch (err) {
+      setExcludedError(
+        err instanceof ApiError ? err.message : "Couldn't update excluded locations. Please try again."
+      );
+      setCurrentSaveStatus("Not saved");
+    } finally {
+      setExcludedSaving(false);
+    }
+  }
+
+  async function excludeFromTrip(target: TripLocation | SwapSuggestion) {
+    if (isPlanned(locations, target)) {
+      const loc = target as TripLocation;
+      if (loc.mustVisit) {
+        showEditError(`${loc.name} is a must-visit place. Remove it from your must-visit places to take it out.`);
+        return;
+      }
+      removeFromPlan(loc);
+    }
+    const targetId = target.placeId || target.id;
+    const place: VerifiedPlace = {
+      placeId: targetId,
+      name: target.name,
+      description: target.formattedAddress || target.address || target.name,
+    };
+    await handleAddExcludedLocation(place);
   }
 
   const [isUpdatingDates, setIsUpdatingDates] = useState(false);
@@ -638,6 +800,17 @@ function TripPlanningContent({
       setLoadedTrip(trip);
       if (trip.name) setCurrentTripTitle(trip.name);
       if (trip.tripType) setTripType(trip.tripType);
+      if (trip.preferences?.excludedLocations && trip.preferences.excludedLocations.length > 0) {
+        setExcludedLocations(
+          trip.preferences.excludedLocations as VerifiedPlace[]
+        );
+      } else if (trip.excludedLocations && trip.excludedLocations.length > 0) {
+        setExcludedLocations(
+          trip.excludedLocations as VerifiedPlace[]
+        );
+      } else if (profile?.preferences?.excludedLocations && profile.preferences.excludedLocations.length > 0) {
+        setExcludedLocations(profile.preferences.excludedLocations as VerifiedPlace[]);
+      }
     } else if (workspace.tripTitle) {
       setCurrentTripTitle(workspace.tripTitle);
     }
@@ -832,11 +1005,7 @@ function TripPlanningContent({
   const handleShare =
     onShare ??
     (() => {
-      if (typeof window !== "undefined" && navigator.clipboard) {
-        navigator.clipboard.writeText(window.location.href);
-        setNotice("Trip link copied to clipboard!");
-        window.setTimeout(() => setNotice(""), 2800);
-      }
+      setIsShareModalOpen(true);
     });
 
   const handleViewCalendar =
@@ -1280,6 +1449,7 @@ function TripPlanningContent({
   }, []);
 
   async function selectLocation(location: TripLocation) {
+    setViewingStopId(null);
     if (selectedId === location.id) {
       setSelectedId(null);
       setShowDetails(false);
@@ -1387,12 +1557,243 @@ function TripPlanningContent({
     return () => window.removeEventListener("keydown", onKey);
   }, [placing]);
 
-  // Suggested stops matching the panel's search, by name, kind, area or description; accents don't matter.
+  // Activity style definitions and matcher
+  const activityStyleGroups = React.useMemo(
+    () => [
+      {
+        id: "culture",
+        label: "Culture & Sights",
+        categories: ["museum", "art", "historic", "monument", "landmark", "worship", "castle", "heritage", "plaza", "sight"],
+      },
+      {
+        id: "foodie",
+        label: "Food & Dining",
+        categories: ["restaurant", "cafe", "food", "market", "bakery", "bar", "bistro", "eatery"],
+      },
+      {
+        id: "outdoors",
+        label: "Nature & Outdoors",
+        categories: ["park", "nature", "beach", "viewpoint", "garden", "lake", "mountain", "trail", "scenic"],
+      },
+      {
+        id: "entertainment",
+        label: "Entertainment & Leisure",
+        categories: ["entertainment", "nightlife", "performing_arts", "theatre", "shopping", "attraction", "theme_park"],
+      },
+    ],
+    []
+  );
+
+  const matchesActivityStyle = React.useCallback(
+    (stop: SwapSuggestion, styleId: string): boolean => {
+      if (styleId === "all") return true;
+      const group = activityStyleGroups.find((g) => g.id === styleId);
+      if (!group) {
+        if (styleId === "other") {
+          return !activityStyleGroups.some((g) => matchesActivityStyle(stop, g.id));
+        }
+        return stop.category?.toLowerCase() === styleId.toLowerCase();
+      }
+      if (styleId === "foodie" && stop.isMeal) return true;
+      const cat = (stop.category || "").toLowerCase();
+      if (group.categories.some((c) => cat.includes(c))) return true;
+      const types = (stop.types || []).map((t) => t.toLowerCase());
+      return types.some((t) => group.categories.some((c) => t.includes(c)));
+    },
+    [activityStyleGroups]
+  );
+
+  // Helper distance calculation (Haversine formula in km)
+  const distanceBetweenKm = (a: { lat: number; lng: number }, b: { lat: number; lng: number }): number => {
+    const toRad = (d: number) => (d * Math.PI) / 180;
+    const dLat = toRad(b.lat - a.lat);
+    const dLng = toRad(b.lng - a.lng);
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
+    return 2 * 6371 * Math.asin(Math.sqrt(h));
+  };
+
+  const cleanCityName = (name: string): string => {
+    if (!name) return "";
+    let cleaned = name.trim();
+    cleaned = cleaned.split(",")[0].trim();
+    cleaned = cleaned.replace(/^(City of|Town of|Comune di)\s+/i, "");
+    cleaned = cleaned.replace(/^\d+\s+/, "");
+    return cleaned;
+  };
+
+  // Identify the major cities/towns for this trip to avoid listing dozens of tiny communes or micro-localities
+  interface MajorHub {
+    name: string;
+    coords: { lat: number; lng: number };
+    count: number;
+  }
+
+  const majorHubs = React.useMemo<MajorHub[]>(() => {
+    const hubMap = new Map<string, { latSum: number; lngSum: number; count: number }>();
+
+    // 1. Collect declared trip destinations and stops
+    const declaredNames: string[] = [];
+    if (loadedTrip?.primaryDestination) declaredNames.push(cleanCityName(loadedTrip.primaryDestination));
+    if (loadedTrip?.startingCity) declaredNames.push(cleanCityName(loadedTrip.startingCity));
+    if (loadedTrip?.endingCity) declaredNames.push(cleanCityName(loadedTrip.endingCity));
+    if (loadedTrip?.stopsAlongWay) loadedTrip.stopsAlongWay.forEach((s) => declaredNames.push(cleanCityName(s)));
+    if (loadedTrip?.stops) loadedTrip.stops.forEach((s) => s.name && declaredNames.push(cleanCityName(s.name)));
+    planDaysState.forEach((d) => {
+      const match = d.dayTitle.match(/(?:·|:|-)\s*([^·:-]+)$/);
+      if (match && match[1]) declaredNames.push(cleanCityName(match[1]));
+    });
+
+    // 2. Identify cities from the planned itinerary locations
+    locations.forEach((loc) => {
+      const coords = getNormalizedCoords(loc);
+      if (!coords) return;
+      const addr = loc.address || loc.formattedAddress;
+      const rawCity = addr ? formatShortAddress(addr, loc.name).split(",")[0].trim() : "";
+      const city = cleanCityName(rawCity);
+      if (!city || /^\d+$/.test(city)) return;
+
+      const existing = hubMap.get(city);
+      if (existing) {
+        existing.latSum += coords.lat;
+        existing.lngSum += coords.lng;
+        existing.count += 1;
+      } else {
+        hubMap.set(city, { latSum: coords.lat, lngSum: coords.lng, count: 1 });
+      }
+    });
+
+    // 3. Keep major hubs that have multiple planned stops, or are declared trip destinations
+    const hubs: MajorHub[] = [];
+    hubMap.forEach((data, name) => {
+      const isDeclared = declaredNames.some(
+        (d) => d.toLowerCase() === name.toLowerCase() || name.toLowerCase().includes(d.toLowerCase())
+      );
+      if (isDeclared || data.count >= 2 || hubMap.size <= 4) {
+        hubs.push({
+          name,
+          coords: { lat: data.latSum / data.count, lng: data.lngSum / data.count },
+          count: data.count,
+        });
+      }
+    });
+
+    // Merge hubs that are very close to each other (< 5 km) under the higher-count city name
+    const mergedHubs: MajorHub[] = [];
+    hubs.sort((a, b) => b.count - a.count).forEach((hub) => {
+      const close = mergedHubs.find((m) => distanceBetweenKm(m.coords, hub.coords) < 5);
+      if (!close) {
+        mergedHubs.push(hub);
+      }
+    });
+
+    // Fallback: If no hubs found from locations, cluster additionalStops with coords
+    if (mergedHubs.length === 0 && additionalStops.length > 0) {
+      additionalStops.forEach((stop) => {
+        const coords = getNormalizedCoords(stop);
+        if (!coords) return;
+        const addr = stop.address || stop.formattedAddress;
+        const city = cleanCityName(addr ? formatShortAddress(addr, stop.name).split(",")[0].trim() : "");
+        if (!city || /^\d+$/.test(city)) return;
+
+        const nearHub = mergedHubs.find((h) => distanceBetweenKm(h.coords, coords) < 15);
+        if (nearHub) {
+          nearHub.count += 1;
+        } else {
+          mergedHubs.push({ name: city, coords, count: 1 });
+        }
+      });
+    }
+
+    return mergedHubs;
+  }, [locations, loadedTrip, planDaysState, additionalStops]);
+
+  // Pins a suggestion to its nearest major city or town hub
+  const getSuggestionLocation = React.useCallback(
+    (stop: SwapSuggestion): string => {
+      const coords = getNormalizedCoords(stop);
+      if (coords && majorHubs.length > 0) {
+        let closestHub: MajorHub | null = null;
+        let minKm = Infinity;
+        for (const hub of majorHubs) {
+          const d = distanceBetweenKm(coords, hub.coords);
+          if (d < minKm) {
+            minKm = d;
+            closestHub = hub;
+          }
+        }
+        // If within 35 km (approx 22 miles) of a major hub, pin it to that major city/town
+        if (closestHub && minKm <= 35) {
+          return closestHub.name;
+        }
+      }
+
+      // If outside all major hubs or coords unavailable, fallback to cleaned city from address
+      const addr = stop.address || stop.formattedAddress;
+      if (addr) {
+        const short = formatShortAddress(addr, stop.name);
+        if (short) {
+          const city = cleanCityName(short.split(",")[0].trim());
+          if (city && city.length > 1 && !/^\d+$/.test(city)) {
+            const matchingHub = majorHubs.find((h) =>
+              addr.toLowerCase().includes(h.name.toLowerCase())
+            );
+            if (matchingHub) return matchingHub.name;
+            return city;
+          }
+        }
+      }
+
+      return majorHubs[0]?.name || "Other";
+    },
+    [majorHubs]
+  );
+
+  const styleOptions = React.useMemo(() => {
+    const options: { id: string; label: string; count: number }[] = [];
+    activityStyleGroups.forEach((group) => {
+      const count = additionalStops.filter((s) => matchesActivityStyle(s, group.id)).length;
+      if (count > 0) {
+        options.push({ id: group.id, label: group.label, count });
+      }
+    });
+    const uncategorizedCount = additionalStops.filter(
+      (s) => !activityStyleGroups.some((g) => matchesActivityStyle(s, g.id))
+    ).length;
+    if (uncategorizedCount > 0) {
+      options.push({ id: "other", label: "Other Activities", count: uncategorizedCount });
+    }
+    return options;
+  }, [additionalStops, activityStyleGroups, matchesActivityStyle]);
+
+  const locationOptions = React.useMemo(() => {
+    const counts = new Map<string, number>();
+    additionalStops.forEach((stop) => {
+      const loc = getSuggestionLocation(stop);
+      counts.set(loc, (counts.get(loc) ?? 0) + 1);
+    });
+    return Array.from(counts.entries())
+      .map(([label, count]) => ({ id: label, label, count }))
+      .sort((a, b) => b.count - a.count);
+  }, [additionalStops, getSuggestionLocation]);
+
+  // Additional activities matching search query, selected style, and selected location
   const foldText = (text: string) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   const shownStops = React.useMemo(() => {
     const words = foldText(stopQuery).split(/\s+/).filter(Boolean);
-    if (words.length === 0) return additionalStops;
     return additionalStops.filter((stop) => {
+      // 1. Style filter
+      if (selectedStyleFilter !== "all") {
+        if (!matchesActivityStyle(stop, selectedStyleFilter)) return false;
+      }
+
+      // 2. Location filter
+      if (selectedLocationFilter !== "all") {
+        const loc = getSuggestionLocation(stop);
+        if (loc.toLowerCase() !== selectedLocationFilter.toLowerCase()) return false;
+      }
+
+      // 3. Search text
+      if (words.length === 0) return true;
       const text = foldText(
         [
           stop.name,
@@ -1410,7 +1811,7 @@ function TripPlanningContent({
       );
       return words.every((word) => text.includes(word));
     });
-  }, [additionalStops, stopQuery]);
+  }, [additionalStops, stopQuery, selectedStyleFilter, selectedLocationFilter, matchesActivityStyle, getSuggestionLocation]);
   const viewingStop = additionalStops.find((stop) => stop.id === viewingStopId) ?? null;
   // While choosing where a suggested stop goes: the planned visits nearest it, closest first.
   const placingNear = React.useMemo(() => (placing ? nearestVisits(locations, placing, 3) : []), [placing, locations]);
@@ -1669,6 +2070,11 @@ function TripPlanningContent({
         onShare={handleShare}
         onSettings={handleSettings}
         regenerateHref={tripId && canEditMustVisit ? `/trips/create?edit=${encodeURIComponent(tripId)}` : null}
+        locationSharing={
+          tripId && myRole
+            ? { enabled: locationSharing.enabled, status: locationSharing.status, onToggle: locationSharing.toggle }
+            : null
+        }
         startDate={tripStartDate}
         endDate={tripEndDate}
         canEditDates={canEditPlan}
@@ -1925,12 +2331,69 @@ function TripPlanningContent({
                   </section>
                 )}
 
+                <section className="rounded-xl border border-border bg-surface/40 p-3">
+                  <button
+                    type="button"
+                    onClick={() => setIsExcludedOpen((open) => !open)}
+                    className="w-full flex items-center justify-between gap-2 bg-transparent border-0 p-0 cursor-pointer text-left"
+                    aria-expanded={isExcludedOpen}
+                  >
+                    <span>
+                      <span className="block font-display text-sm font-bold text-ink flex items-center gap-1.5">
+                        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" className="text-muted shrink-0">
+                          <path d="M4 4l8 8M12 4l-8 8" />
+                        </svg>
+                        <span>Locations & Activities to Not Suggest</span>
+                      </span>
+                      <span className="block text-[11px] text-muted mt-0.5">
+                        {excludedLocations.length > 0
+                          ? `${excludedLocations.length} place${excludedLocations.length === 1 ? "" : "s"} or activit${excludedLocations.length === 1 ? "y" : "ies"} excluded from suggestions`
+                          : "Places, activities, or cities to avoid suggesting on this trip"}
+                      </span>
+                      {(!loadedTrip?.preferences?.excludedLocations || loadedTrip.preferences.excludedLocations.length === 0) &&
+                        profile?.preferences?.excludedLocations &&
+                        profile.preferences.excludedLocations.length > 0 &&
+                        excludedLocations.length > 0 && (
+                          <span className="block text-[10px] text-[#8a5b12] font-medium mt-1">
+                            ✨ Auto-filled from your profile preferences
+                          </span>
+                      )}
+                    </span>
+                    <span className="text-xs font-semibold text-amber">{isExcludedOpen ? "Hide" : "Edit"}</span>
+                  </button>
+                  {isExcludedOpen && (
+                    <div className="mt-3">
+                      <LocationMultiPicker
+                        label="Add location or activity to not suggest"
+                        placeholder="Search places, activities, or cities to avoid..."
+                        places={excludedLocations}
+                        onAddPlace={handleAddExcludedLocation}
+                        onRemovePlace={handleRemoveExcludedLocation}
+                        disabled={!canEditMustVisit || excludedSaving}
+                      />
+                      {excludedSaving && (
+                        <p className="text-[11px] text-muted mt-2">Saving and updating suggestions…</p>
+                      )}
+                      {!canEditMustVisit && (
+                        <p className="text-[11px] text-muted mt-2">Only the trip&apos;s owner and editors can change these.</p>
+                      )}
+                      {excludedError && <p className="text-xs text-red-600 mt-2">{excludedError}</p>}
+                    </div>
+                  )}
+                </section>
+
                 {planBudget && (
                   <BudgetTracker
                     summary={planBudget}
                     visits={locations}
                     onChangeBudget={canEditMustVisit ? handleBudgetChange : undefined}
                     hasEdits={editedByHand}
+                    tripId={tripId}
+                    originCity={loadedTrip?.startingCity}
+                    destinationCity={loadedTrip?.primaryDestination}
+                    startDate={tripStartDate}
+                    endDate={tripEndDate}
+                    preferredAirline={loadedTrip?.preferences?.preferredAirline ?? profile?.preferences?.preferredAirline}
                   />
                 )}
 
@@ -2066,7 +2529,7 @@ function TripPlanningContent({
                                     );
                                   }}
                                   onDrop={dropOnSlot}
-                                  className={`group rounded-xl border bg-panel hover:border-amber/60 overflow-hidden cursor-pointer transition-all shadow-sm p-3.5 flex flex-col gap-2.5 ${
+                                  className={`group rounded-xl border bg-panel hover:border-amber/60 cursor-pointer transition-all shadow-sm p-3.5 flex flex-col gap-2.5 overflow-hidden ${
                                     isDragged ? "opacity-40" : ""
                                   } ${
                                     nearRank(location.id) === 0
@@ -2148,7 +2611,7 @@ function TripPlanningContent({
                                         </button>
                                         <button
                                           type="button"
-                                          onClick={() => removeFromPlan(location)}
+                                          onClick={() => void excludeFromTrip(location)}
                                           className="text-muted hover:text-red-600 bg-transparent border-0 p-1 cursor-pointer rounded hover:bg-surface transition-colors"
                                           aria-label={`Remove ${location.name}`}
                                           title={location.mustVisit ? "Must-visit places stay in the plan" : "Remove from the plan"}
@@ -2380,24 +2843,44 @@ function TripPlanningContent({
                         )}
                       </div>
 
-                      <button
-                        onClick={() => handleEditLocation(selectedLocation)}
-                        hidden={!canEditPlan}
-                        className="text-muted hover:text-ink bg-transparent border-0 p-0 cursor-pointer shrink-0"
-                        aria-label={`Change the date or time of ${selectedLocation.name}`}
-                        title="Change the date or time"
-                      >
-                        <svg
-                          width="15"
-                          height="15"
-                          viewBox="0 0 20 20"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="1.5"
+                      <div className="flex items-center gap-2 shrink-0">
+                        {canEditPlan && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void excludeFromTrip(selectedLocation);
+                              setSelectedId(null);
+                              setShowDetails(false);
+                            }}
+                            className="text-xs border rounded-lg px-2.5 py-1 font-medium transition-colors cursor-pointer flex items-center gap-1.5 text-muted hover:text-red-600 bg-surface hover:bg-surface/80 border-border"
+                            aria-label={`Remove ${selectedLocation.name}`}
+                            title={selectedLocation.mustVisit ? "Must-visit places stay in the plan" : "Remove from the plan"}
+                          >
+                            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
+                              <path d="M4 4l8 8M12 4l-8 8" />
+                            </svg>
+                            <span>Remove</span>
+                          </button>
+                        )}
+                        <button
+                          onClick={() => handleEditLocation(selectedLocation)}
+                          hidden={!canEditPlan}
+                          className="text-muted hover:text-ink bg-transparent border-0 p-0 cursor-pointer shrink-0"
+                          aria-label={`Change the date or time of ${selectedLocation.name}`}
+                          title="Change the date or time"
                         >
-                          <path d="m13.5 3.5 3 3L7 16H4v-3L13.5 3.5Z" />
-                        </svg>
-                      </button>
+                          <svg
+                            width="15"
+                            height="15"
+                            viewBox="0 0 20 20"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.5"
+                          >
+                            <path d="m13.5 3.5 3 3L7 16H4v-3L13.5 3.5Z" />
+                          </svg>
+                        </button>
+                      </div>
                     </div>
 
                     {(selectedLocation.nights != null ||
@@ -2680,23 +3163,36 @@ function TripPlanningContent({
                         </div>
 
                         {canEditPlan && (
-                          <div className="flex items-center gap-1.5 mt-2" role="group" aria-label={`Add ${suggestion.name} as well`}>
-                            <span className="text-[11px] text-muted">Keep this stop and add it</span>
+                          <div className="flex items-center justify-between gap-1.5 mt-2" role="group" aria-label={`Add ${suggestion.name} as well`}>
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[11px] text-muted">Keep this stop and add it</span>
+                              <button
+                                type="button"
+                                disabled={swappingId != null}
+                                onClick={() => addBesideSelected(suggestion, "before")}
+                                className="rounded-md border border-border bg-transparent px-2 py-0.5 text-[11px] font-semibold text-ink cursor-pointer hover:border-amber hover:text-amber transition-colors disabled:opacity-50"
+                              >
+                                Before
+                              </button>
+                              <button
+                                type="button"
+                                disabled={swappingId != null}
+                                onClick={() => addBesideSelected(suggestion, "after")}
+                                className="rounded-md border border-border bg-transparent px-2 py-0.5 text-[11px] font-semibold text-ink cursor-pointer hover:border-amber hover:text-amber transition-colors disabled:opacity-50"
+                              >
+                                After
+                              </button>
+                            </div>
                             <button
                               type="button"
-                              disabled={swappingId != null}
-                              onClick={() => addBesideSelected(suggestion, "before")}
-                              className="rounded-md border border-border bg-transparent px-2 py-0.5 text-[11px] font-semibold text-ink cursor-pointer hover:border-amber hover:text-amber transition-colors disabled:opacity-50"
+                              onClick={() => void excludeFromTrip(suggestion)}
+                              className="text-[11px] text-muted hover:text-rose-600 bg-transparent border-0 px-1 py-0.5 cursor-pointer rounded hover:bg-surface transition-colors flex items-center gap-1"
+                              title="Exclude from trip and avoid suggesting again"
                             >
-                              Before
-                            </button>
-                            <button
-                              type="button"
-                              disabled={swappingId != null}
-                              onClick={() => addBesideSelected(suggestion, "after")}
-                              className="rounded-md border border-border bg-transparent px-2 py-0.5 text-[11px] font-semibold text-ink cursor-pointer hover:border-amber hover:text-amber transition-colors disabled:opacity-50"
-                            >
-                              After
+                              <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
+                                <path d="M4 4l8 8M12 4l-8 8" />
+                              </svg>
+                              <span>Exclude</span>
                             </button>
                           </div>
                         )}
@@ -2738,6 +3234,8 @@ function TripPlanningContent({
         <PlanningMapArea
           locations={locations}
           selectedLocation={selectedLocation}
+          previewLocation={viewingStop}
+          onDismissPreview={() => setViewingStopId(null)}
           onSelectLocation={selectLocation}
           selectedDay={activeDayFilter}
           tripId={tripId}
@@ -2745,8 +3243,12 @@ function TripPlanningContent({
           tripType={loadedTrip?.tripType ?? tripType}
           startCityName={loadedTrip?.startingCity}
           destinationCityName={loadedTrip?.primaryDestination}
-          preferredAirline={loadedTrip?.preferences?.preferredAirline}
+          preferredAirline={loadedTrip?.preferences?.preferredAirline ?? profile?.preferences?.preferredAirline}
+          startDate={tripStartDate}
+          endDate={tripEndDate}
           isLoading={activeLoading}
+          selfPosition={locationSharing.position}
+          memberLocations={otherMemberLocations}
           renderMap={renderMap}
         >
           {/* Right-Side Collapsible Additional Suggested Stops Tile */}
@@ -2760,21 +3262,24 @@ function TripPlanningContent({
                       <div className="flex items-center gap-1.5">
                         <span className="w-2 h-2 rounded-full bg-amber animate-pulse" />
                         <h3 className="font-display text-sm font-bold text-ink truncate">
-                          Suggested Stops
+                          Additional Activities
                         </h3>
                         <span className="rounded-full bg-amber/15 text-amber px-1.5 py-0.2 text-[10px] font-bold">
                           {additionalStops.length}
                         </span>
                       </div>
                       <p className="text-[11px] text-muted truncate mt-0.5">
-                        Extra locations to add to your route
+                        Extra activities to add to your plan
                       </p>
                     </div>
 
                     <button
-                      onClick={() => setIsAddStopsOpen(false)}
+                      onClick={() => {
+                        setIsAddStopsOpen(false);
+                        setViewingStopId(null);
+                      }}
                       className="text-muted hover:text-ink p-1.5 rounded-lg hover:bg-surface transition-colors cursor-pointer shrink-0"
-                      aria-label="Collapse suggested stops menu"
+                      aria-label="Collapse additional activities menu"
                       title="Collapse menu"
                     >
                       <svg
@@ -2838,6 +3343,22 @@ function TripPlanningContent({
                         </div>
                         <div className="flex items-center gap-2 flex-wrap">
                           {renderStopAddButton(viewingStop, true)}
+                          {canEditPlan && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void excludeFromTrip(viewingStop);
+                                setViewingStopId(null);
+                              }}
+                              className="rounded-lg px-3 py-2 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition-colors cursor-pointer flex items-center gap-1.5"
+                              title="Exclude this location/activity from suggestions"
+                            >
+                              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
+                                <path d="M4 4l8 8M12 4l-8 8" />
+                              </svg>
+                              <span>Exclude from trip</span>
+                            </button>
+                          )}
                           {canEditPlan && !isPlanned(locations, viewingStop) && (
                             <span className="text-[11px] text-muted">or drag its card into your itinerary</span>
                           )}
@@ -2888,8 +3409,52 @@ function TripPlanningContent({
                     </div>
                   ) : (
                     <>
-                      {/* Search the suggestions */}
-                      <div className="px-3 pt-3">
+                      {/* Filter Controls: Style, Location & Search */}
+                      <div className="p-3 border-b border-border bg-surface/30 space-y-2">
+                        {/* Style and Location Selectors */}
+                        <div className="grid grid-cols-2 gap-2">
+                          {/* Activity Style Selector */}
+                          <div>
+                            <label className="block text-[10px] font-semibold text-muted uppercase tracking-wider mb-1">
+                              Style
+                            </label>
+                            <select
+                              value={selectedStyleFilter}
+                              onChange={(e) => setSelectedStyleFilter(e.target.value)}
+                              aria-label="Filter by activity style"
+                              className="w-full rounded-lg border border-border bg-surface px-2 py-1.5 text-xs text-ink focus:outline-none focus:border-amber cursor-pointer truncate"
+                            >
+                              <option value="all">All Styles ({additionalStops.length})</option>
+                              {styleOptions.map((opt) => (
+                                <option key={opt.id} value={opt.id}>
+                                  {opt.label} ({opt.count})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          {/* Location Selector */}
+                          <div>
+                            <label className="block text-[10px] font-semibold text-muted uppercase tracking-wider mb-1">
+                              Location
+                            </label>
+                            <select
+                              value={selectedLocationFilter}
+                              onChange={(e) => setSelectedLocationFilter(e.target.value)}
+                              aria-label="Filter by location"
+                              className="w-full rounded-lg border border-border bg-surface px-2 py-1.5 text-xs text-ink focus:outline-none focus:border-amber cursor-pointer truncate"
+                            >
+                              <option value="all">All Locations ({additionalStops.length})</option>
+                              {locationOptions.map((opt) => (
+                                <option key={opt.id} value={opt.id}>
+                                  {opt.label} ({opt.count})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+
+                        {/* Search Input */}
                         <div className="relative">
                           <svg
                             className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted pointer-events-none"
@@ -2908,24 +3473,52 @@ function TripPlanningContent({
                             type="search"
                             value={stopQuery}
                             onChange={(e) => setStopQuery(e.target.value)}
-                            placeholder="Search suggestions (museum, tapas, Gothic…)"
-                            aria-label="Search suggested stops"
+                            placeholder="Search activities (museum, cafe, scenic…)"
+                            aria-label="Search additional activities"
                             className="w-full rounded-lg border border-border bg-surface pl-8 pr-2.5 py-1.5 text-xs text-ink focus:outline-none focus:border-amber"
                           />
                         </div>
-                        {stopQuery.trim() && (
-                          <p className="text-[11px] text-muted mt-1.5">
-                            {shownStops.length} of {additionalStops.length} match
-                          </p>
+
+                        {/* Filter Status Counter & Reset */}
+                        {(stopQuery.trim() || selectedStyleFilter !== "all" || selectedLocationFilter !== "all") && (
+                          <div className="flex items-center justify-between text-[11px] text-muted pt-0.5">
+                            <span>
+                              {shownStops.length} of {additionalStops.length} match
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setStopQuery("");
+                                setSelectedStyleFilter("all");
+                                setSelectedLocationFilter("all");
+                              }}
+                              className="text-amber hover:underline cursor-pointer font-medium bg-transparent border-0 p-0"
+                            >
+                              Reset filters
+                            </button>
+                          </div>
                         )}
                       </div>
 
-                      {/* Suggested Stops List (scrollable) */}
+                      {/* Additional Activities List (scrollable) */}
                       <div className="p-3 overflow-y-auto space-y-2.5 max-h-[486px] min-h-0">
                         {shownStops.length === 0 && (
                           <div className="text-xs text-muted text-center py-6 space-y-2">
-                            <p>No suggestions match &quot;{stopQuery.trim()}&quot;.</p>
-                            {mustVisitContext && canEditMustVisit && (
+                            <p>No activities match the selected filters.</p>
+                            {(stopQuery.trim() || selectedStyleFilter !== "all" || selectedLocationFilter !== "all") && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setStopQuery("");
+                                  setSelectedStyleFilter("all");
+                                  setSelectedLocationFilter("all");
+                                }}
+                                className="font-semibold text-amber bg-transparent border-0 p-0 cursor-pointer hover:underline block mx-auto"
+                              >
+                                Clear all filters
+                              </button>
+                            )}
+                            {mustVisitContext && canEditMustVisit && stopQuery.trim() && (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -2934,7 +3527,7 @@ function TripPlanningContent({
                                   setShowDetails(false);
                                   listRef.current?.scrollTo({ top: 0, behavior: "smooth" });
                                 }}
-                                className="font-semibold text-amber bg-transparent border-0 p-0 cursor-pointer hover:underline"
+                                className="font-semibold text-amber bg-transparent border-0 p-0 cursor-pointer hover:underline block mx-auto mt-2"
                               >
                                 Search every place on your trip for &quot;{stopQuery.trim()}&quot;
                               </button>
@@ -2975,7 +3568,25 @@ function TripPlanningContent({
                                       {suggestion.name}
                                     </h4>
 
-                                    {renderStopAddButton(suggestion)}
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      {renderStopAddButton(suggestion)}
+                                      {canEditPlan && (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            void excludeFromTrip(suggestion);
+                                          }}
+                                          className="text-muted hover:text-rose-600 bg-transparent border-0 p-0.5 cursor-pointer rounded hover:bg-surface transition-colors flex items-center justify-center"
+                                          title="Exclude from trip and avoid suggesting again"
+                                          aria-label={`Exclude ${suggestion.name}`}
+                                        >
+                                          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
+                                            <path d="M4 4l8 8M12 4l-8 8" />
+                                          </svg>
+                                        </button>
+                                      )}
+                                    </div>
                                   </div>
 
                                   <div className="flex items-center gap-1.5 mt-0.5 text-[10px] overflow-hidden whitespace-nowrap">
@@ -3026,10 +3637,10 @@ function TripPlanningContent({
                 <button
                   onClick={() => setIsAddStopsOpen(true)}
                   className="flex items-center gap-2 rounded-xl border border-border bg-panel/95 backdrop-blur px-3.5 py-2 text-xs font-semibold text-ink shadow-md hover:border-amber/70 hover:bg-panel transition-all cursor-pointer group"
-                  aria-label="Expand suggested stops menu"
+                  aria-label="Expand additional activities menu"
                 >
                   <span className="w-2 h-2 rounded-full bg-amber group-hover:scale-125 transition-transform" />
-                  <span>Suggested Stops</span>
+                  <span>Additional Activities</span>
                   <span className="rounded-full bg-amber/15 text-amber px-1.5 py-0.2 text-[10px] font-bold">
                     {additionalStops.length}
                   </span>
@@ -3114,6 +3725,20 @@ function TripPlanningContent({
           )}
         </PlanningMapArea>
       </main>
+
+      <ShareTripModal
+        isOpen={isShareModalOpen}
+        onClose={() => setIsShareModalOpen(false)}
+        tripId={tripId || ""}
+        tripName={currentTripTitle}
+        currentUserId={firebaseUser?.uid}
+        tripMembers={loadedTrip?.tripMembers}
+        onMembersUpdated={(updatedMembers) => {
+          if (loadedTrip) {
+            setLoadedTrip({ ...loadedTrip, tripMembers: updatedMembers });
+          }
+        }}
+      />
     </div>
   );
 }
