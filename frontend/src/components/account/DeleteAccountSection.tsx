@@ -97,15 +97,15 @@ export default function DeleteAccountSection() {
   }
 
   return (
-    <section className="bg-white rounded-3xl border border-red-200 shadow-xs p-6 sm:p-8">
-      <h2 className="text-lg sm:text-xl font-serif text-red-800 font-semibold">Danger zone</h2>
-      <p className="mt-2 text-sm text-stone-600">
+    <section className="bg-(color:--color-surface) rounded-3xl border border-(color:--color-error) shadow-xs p-6 sm:p-8">
+      <h2 className="text-lg sm:text-xl font-display text-(color:--color-error) font-semibold">Danger zone</h2>
+      <p className="mt-2 text-sm text-(color:--color-text-secondary)">
         Permanently delete your account and everything tied to it. This cannot be undone.
       </p>
       <button
         type="button"
         onClick={openModal}
-        className="mt-5 px-5 py-2.5 rounded-xl border border-red-300 text-red-700 hover:bg-red-50 text-xs sm:text-sm font-medium transition-colors"
+        className="mt-5 px-5 py-2.5 rounded-xl border border-(color:--color-error) text-(color:--color-error) hover:bg-(color:--color-error-subtle) text-xs sm:text-sm font-medium transition-colors"
       >
         Delete account
       </button>

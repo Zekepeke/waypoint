@@ -45,17 +45,17 @@ export default function OffPathDistanceField({ tripType, value, onChange, error,
   const shown = Number.isFinite(parsed) ? parsed : fallback;
 
   return (
-    <div className="p-3.5 rounded-xl border border-stone-200 bg-stone-50/50 space-y-2.5">
+    <div className="p-3.5 rounded-xl border border-(color:--color-border) bg-(color:--color-background)/50 space-y-2.5">
       <div className="flex items-center justify-between gap-3">
         <div>
-          <label htmlFor={`off-path-${tripType}`} className="text-xs sm:text-sm font-medium text-stone-800">
+          <label htmlFor={`off-path-${tripType}`} className="text-xs sm:text-sm font-medium text-(color:--color-text-primary)">
             {copy.title}
           </label>
-          <div className="text-[11px] text-stone-500 mt-0.5 leading-snug">
+          <div className="text-[11px] text-(color:--color-text-secondary) mt-0.5 leading-snug">
             {copy.help(placeName?.trim() || "your destination")}
           </div>
         </div>
-        <span className="shrink-0 text-xs font-semibold text-[#C6923B] bg-white px-2.5 py-1 rounded-md border border-stone-200">
+        <span className="shrink-0 text-xs font-semibold text-(color:--color-accent) bg-(color:--color-surface) px-2.5 py-1 rounded-md border border-(color:--color-border)">
           {shown === 0 ? "Destination only" : `${shown} km · ${toMiles(shown)} mi`}
         </span>
       </div>
@@ -69,7 +69,7 @@ export default function OffPathDistanceField({ tripType, value, onChange, error,
           value={Math.min(max, Math.max(min, shown))}
           onChange={(e) => onChange(e.target.value)}
           aria-label={`${copy.title} in kilometers`}
-          className="flex-1 accent-[#C6923B] h-1.5 bg-stone-200 rounded-lg cursor-pointer"
+          className="flex-1 accent-(color:--color-accent) h-1.5 bg-(color:--color-surface-muted) rounded-lg cursor-pointer"
         />
         <div className="relative w-20 shrink-0">
           <input
@@ -82,22 +82,22 @@ export default function OffPathDistanceField({ tripType, value, onChange, error,
             placeholder={String(fallback)}
             aria-label={`${copy.title} in kilometers (${min} to ${max})`}
             aria-invalid={Boolean(error)}
-            className={`w-full rounded-lg border bg-white px-2.5 py-1 text-center text-xs font-medium text-stone-900 focus:outline-none transition-all [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
+            className={`w-full rounded-lg border bg-(color:--color-surface) px-2.5 py-1 text-center text-xs font-medium text-(color:--color-text-primary) focus:outline-none transition-all [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
               error
-                ? "border-red-500 ring-2 ring-red-500/20"
-                : "border-stone-300 focus:border-[#C6923B] focus:ring-1 focus:ring-[#C6923B]"
+                ? "border-(color:--color-error) ring-2 ring-(color:--color-error)/20"
+                : "border-(color:--color-border) focus:border-(color:--color-accent) focus:ring-1 focus:ring-(color:--color-focus)"
             }`}
           />
-          <span className="absolute right-2 top-1.5 text-[10px] text-stone-400 pointer-events-none">km</span>
+          <span className="absolute right-2 top-1.5 text-[10px] text-(color:--color-text-secondary) pointer-events-none">km</span>
         </div>
       </div>
       {error && (
-        <p className="text-xs text-red-600 mt-1 flex items-center gap-1 font-medium">
+        <p className="text-xs text-(color:--color-error) mt-1 flex items-center gap-1 font-medium">
           <span>⚠️</span>
           <span>{error}</span>
         </p>
       )}
-      <div className="flex justify-between text-[10px] text-stone-400 px-0.5">
+      <div className="flex justify-between text-[10px] text-(color:--color-text-secondary) px-0.5">
         <span>
           {min} km ({copy.low})
         </span>

@@ -74,7 +74,7 @@ export default function CompleteProfilePage() {
   }
 
   return (
-    <main style={{ display: "grid", placeItems: "center", minHeight: "100vh", padding: "var(--space-4)" }}>
+    <main style={{ display: "grid", placeItems: "center", minHeight: "calc(100vh - 4rem)", padding: "var(--space-4)" }}>
       <div className="wp-modal">
         <div className="wp-modal-body auth-body">
           <h1 className="wp-h3">Choose a username</h1>

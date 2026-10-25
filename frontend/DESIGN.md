@@ -182,7 +182,9 @@ There is no `--space-7` or `--space-9`.
 | `--control-height-sm` / `-md` / `-lg` | `2.25rem` / `2.75rem` / `3.25rem` | button and input heights |
 | `--breakpoint-sm` / `-md` / `-lg` / `-xl` | `40rem` / `48rem` / `64rem` / `80rem` | same values as Tailwind's defaults; the only custom media query is `max-width: 47.99rem` |
 
-Layout helpers: `.wp-container` (centered, max width, gutters), `.wp-section` (vertical padding), `.wp-section-header` (title row, stacks on mobile).
+Layout helpers: `.wp-container` (centered, max width, gutters), `.wp-container--narrow` (same gutters, capped at `--content-max` for forms and reading pages), `.wp-section` (vertical padding), `.wp-section-header` (title row, stacks on mobile).
+Tailwind padding, margin and sizing utilities lose to a `.wp-*` rule that sets the same property, because `theme.css` is not in a cascade layer.
+Use an inline style when you need to override one.
 
 ## Shape, elevation, motion
 
@@ -251,6 +253,8 @@ State is driven by ARIA attributes, not extra classes.
   Use `.wp-card-image` (12.5rem tall, image zooms on hover) and `.wp-card-body` (1.25rem padding) inside.
 - `.wp-card--flat` turns off the hover lift and image zoom, for cards that are not links.
   `.wp-card--padded` pads the card itself when it has no `.wp-card-body`.
+- `.wp-card-grid` is the responsive card grid (`--card-min-width` columns, `--grid-gutter` gap).
+- `.wp-card-badges` pins a row of `.wp-badge` to the top left of `.wp-card-image`, `.wp-card-action` pins an icon button to the top right, and `.wp-card-credit` truncates a photo credit chip.
 - `.wp-card-chip` with `--start` or `--end` is a dark translucent pill pinned to the bottom of `.wp-card-image` (rating, duration).
 - `.wp-badge` is a mono uppercase pill.
   Inside `.wp-card` it is pinned to the image's top left.
@@ -295,6 +299,12 @@ Use them in new code instead of hand-rolling buttons, inputs, cards, and modals.
 ### Navigation and chrome
 
 - `.wp-navbar` is a sticky 4rem translucent bar with `.wp-navbar-inner` for the flex row.
+  `SiteHeader` renders it once from the root layout (`src/app/layout.tsx`), so pages must not draw their own logo or user menu.
+  `.wp-nav-links` holds `.wp-nav-link` items, and the current page gets `aria-current="page"` (ink text with a terracotta underline).
+  Below 48rem the links and user menu move into `.wp-nav-menu`, a dropdown opened by a `.wp-nav-menu-button` (`aria-expanded`, Escape closes and returns focus, it also closes on route change and on an outside click).
+  `.wp-nav-actions` is the right hand group.
+  Signed in, the bar shows My Trips, Create Trip, Calendar and Settings; signed out it shows Log in and Sign up.
+  Neither appears until auth has loaded.
 - `.wp-logo` (Bricolage, semibold) and `.wp-logo-mark` (2rem pine circle).
 - `.wp-footer` has a top hairline.
 
@@ -318,15 +328,19 @@ As the page scrolls it rises into the pine statement band (`StatementBand`, with
 The pine bands use the inverse tokens (`--color-surface-inverse`, `--color-border-inverse`, `--color-accent-on-inverse`, `--color-scrim-inverse`) plus `--color-on-accent` and `--color-on-accent-muted` for text.
 On those bands a `.wp-emphasis` word is terracotta, which is 3.35:1 on pine-900 and only acceptable for large display text.
 The landing uses the sticky `SiteHeader`, not a transparent overlay nav.
-Below 40rem `SiteHeader` shows the logo and the two auth buttons only, with no menu for the section links.
+The landing shows its section links (Browse trips, How it works, Group trips) in the shared `SiteHeader` to signed out visitors; below 48rem they are hidden.
 Login and create account are one tabbed modal (`AuthModal`, built on `Modal`) over the landing page, served at `/login` and `/register`.
 Page-specific layout classes are prefixed `lp-` and `auth-`.
 Trip card artwork is a flat tinted placeholder until the illustrated scenes from the approved redesign are built.
-Most other pages have not moved to `.wp-*` classes yet.
-`trips/page.tsx`, `trips/create/page.tsx`, `profile/page.tsx` and several components (`MustVisitPicker`, `LocationPicker`, `EditableTripTitle`, `OffPathDistanceField`, `TripCreationProgress`, `TripMap`) still use Tailwind stone and red utilities plus hard-coded hex values, including the old gold (`#C6923B`, `#B3802F`, `#A27228`) and cream (`#FAF8F5`, `#FDF9F2`, `#EAE6DF`).
-`trip-planning/page.tsx` and `components/TripMap.tsx` use the legacy utilities (`bg-surface`, `text-muted`, `text-ink`, `text-amber`, `font-display`), which now resolve to the pine palette and Bricolage/Figtree.
+`SiteHeader` is now the app-wide nav, mounted in the root layout.
+It is hidden on `/weather`, `/calendar` and `/trip-planning`, which still draw their own full-bleed header (`OWN_HEADER_PREFIXES` in `SiteHeader.tsx`); remove a prefix once that page is migrated.
+`trips/page.tsx` is on `.wp-*` classes and the `Button`, `Card` and `Modal` components, with its delete confirmation on `Modal`.
+`trips/create/page.tsx`, `profile/page.tsx` and the components they use (`MustVisitPicker`, `LocationPicker`, `EditableTripTitle`, `OffPathDistanceField`, `TripCreationProgress`, `DeleteAccountSection`) now take every color from tokens (`bg-(color:--color-surface)` and similar), use `.wp-container`, and have no stone, red or hex colors left.
+Their buttons, inputs and cards are still hand written Tailwind in the token colors, not yet the `Button`, `Input` and `Card` components, so moving them onto those is the next step.
+Still on the old gold, cream and stone utilities: `calendar/page.tsx`, `weather/page.tsx`, `trip-planning/page.tsx` and the components `TripMap`, `planning/*` and `itinerary/*`.
 The hard-coded colors do not match the tokens, so migrating a page means replacing them, not keeping both.
 Migration order for the redesign: trips list, create trip, trip planning and itinerary, profile and settings.
+The first, second and last are done as above.
 
 ## Do
 

@@ -3,6 +3,7 @@ import { Bricolage_Grotesque, Figtree, Space_Mono } from "next/font/google";
 import "./globals.css";
 import { AuthProvider } from "@/context/AuthContext";
 import PreconnectHosts from "@/components/PreconnectHosts";
+import SiteHeader from "@/components/SiteHeader";
 
 const bricolage = Bricolage_Grotesque({
   variable: "--font-bricolage",
@@ -38,7 +39,10 @@ export default function RootLayout({
     >
       <body className="min-h-full flex flex-col">
         <PreconnectHosts />
-        <AuthProvider>{children}</AuthProvider>
+        <AuthProvider>
+          <SiteHeader />
+          {children}
+        </AuthProvider>
       </body>
     </html>
   );

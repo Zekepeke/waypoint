@@ -19,6 +19,7 @@ import {
   updateTripPreferences,
   validateMustVisitPlaces,
   validateRoadTripRoute,
+  type LocationOptionItem,
   type MustVisitPlace,
   type MustVisitTripContext,
   type TripCreatePayload,
@@ -40,7 +41,6 @@ import {
   readPersistedTripDates,
 } from "@/components/planning/TripDateRangePicker";
 import { useAuth } from "@/context/AuthContext";
-import UserMenu from "@/components/auth/UserMenu";
 import { routes } from "@/lib/routes";
 
 interface FieldErrors {
@@ -72,20 +72,21 @@ const ACCOMMODATION_OPTIONS = [
   "Bed & Breakfast",
 ];
 
-const ACTIVITY_OPTIONS = [
-  "Hiking",
-  "Beaches",
-  "Museums",
-  "Food Tours",
-  "Nightlife",
-  "Shopping",
-  "Wildlife",
-  "Water Sports",
-  "Cycling",
-  "Photography",
-  "Cooking Classes",
-  "Spa & Wellness",
-];
+/** An excluded location as saved in a profile, which older saves keyed as `place_id` or `id`. */
+type SavedExcludedLocation = Partial<LocationOptionItem> & { place_id?: string; id?: string; lat?: number; lon?: number };
+
+function normalizeExcludedLocations(raw: readonly SavedExcludedLocation[]): VerifiedPlace[] {
+  return raw
+    .map((loc) => ({
+      placeId: loc.placeId || loc.place_id || loc.id || "",
+      name: loc.name || "",
+      description: loc.description || loc.name || "",
+      types: loc.types || [],
+      lat: loc.lat,
+      lon: loc.lon,
+    }))
+    .filter((loc) => loc.placeId && loc.name);
+}
 
 export interface StyleOptionItem {
   value: string;
@@ -657,7 +658,7 @@ function getRegionBucket(text: string): string | null {
   const [pacingAutoFilled, setPacingAutoFilled] = useState<boolean>(
     () => !!profile?.preferences?.pacing
   );
-  const [activitiesAutoFilled, setActivitiesAutoFilled] = useState<boolean>(false);
+  const [, setActivitiesAutoFilled] = useState<boolean>(false);
   const [accommodationsAutoFilled, setAccommodationsAutoFilled] = useState<boolean>(
     () => (profile?.preferences?.accommodations?.length ?? 0) > 0
   );
@@ -665,15 +666,7 @@ function getRegionBucket(text: string): string | null {
     () => !!profile?.preferences?.preferredAirline
   );
   const [excludedLocations, setExcludedLocations] = useState<VerifiedPlace[]>(() => {
-    const raw = (profile?.preferences?.excludedLocations ?? []) as any[];
-    return raw.map((loc) => ({
-      placeId: loc.placeId || loc.place_id || loc.id || "",
-      name: loc.name || "",
-      description: loc.description || loc.name || "",
-      types: loc.types || [],
-      lat: loc.lat,
-      lon: loc.lon,
-    })).filter((loc) => loc.placeId && loc.name);
+    return normalizeExcludedLocations(profile?.preferences?.excludedLocations ?? []);
   });
   const [excludedLocationsAutoFilled, setExcludedLocationsAutoFilled] = useState<boolean>(() => {
     const raw = profile?.preferences?.excludedLocations ?? [];
@@ -935,14 +928,7 @@ function getRegionBucket(text: string): string | null {
     // 6. Auto-fill excluded locations
     const userExcludedLocations = userPrefs.excludedLocations;
     if (userExcludedLocations && userExcludedLocations.length > 0 && !userEditedExcludedLocations.current) {
-      const normalized: VerifiedPlace[] = (userExcludedLocations as any[]).map((loc) => ({
-        placeId: loc.placeId || loc.place_id || loc.id || "",
-        name: loc.name || "",
-        description: loc.description || loc.name || "",
-        types: loc.types || [],
-        lat: loc.lat,
-        lon: loc.lon,
-      })).filter((loc) => loc.placeId && loc.name);
+      const normalized = normalizeExcludedLocations(userExcludedLocations);
       if (normalized.length > 0) {
         setExcludedLocations(normalized);
         setExcludedLocationsAutoFilled(true);
@@ -1225,14 +1211,6 @@ function getRegionBucket(text: string): string | null {
     userEditedAccommodations.current = true;
     setAccommodationsAutoFilled(false);
     setSelectedAccommodations((prev) =>
-      prev.includes(item) ? prev.filter((i) => i !== item) : [...prev, item]
-    );
-  }
-
-  function toggleActivity(item: string) {
-    userEditedActivities.current = true;
-    setActivitiesAutoFilled(false);
-    setSelectedActivities((prev) =>
       prev.includes(item) ? prev.filter((i) => i !== item) : [...prev, item]
     );
   }
@@ -1801,44 +1779,44 @@ function getRegionBucket(text: string): string | null {
 
   if (isEditing && !editingTrip) {
     return (
-      <div className="min-h-screen bg-[#FAF8F5] flex flex-col items-center justify-center gap-4 p-6 text-center">
+      <div className="flex-1 flex flex-col items-center justify-center gap-4 p-6 text-center">
         {editLoadError ? (
           <>
-            <p role="alert" className="text-sm text-red-600 max-w-sm">{editLoadError}</p>
+            <p role="alert" className="text-sm text-(color:--color-error) max-w-sm">{editLoadError}</p>
             <button
               type="button"
               onClick={() => router.push(editTripId ? `/trip-planning?id=${encodeURIComponent(editTripId)}` : "/trips")}
-              className="px-4 py-2 rounded-lg border border-stone-300 bg-white text-sm text-stone-700 hover:bg-stone-50"
+              className="px-4 py-2 rounded-lg border border-(color:--color-border) bg-(color:--color-surface) text-sm text-(color:--color-text-primary) hover:bg-(color:--color-background)"
             >
               Back to the trip
             </button>
           </>
         ) : (
-          <p role="status" aria-live="polite" className="text-sm text-stone-500">Loading your trip…</p>
+          <p role="status" aria-live="polite" className="text-sm text-(color:--color-text-secondary)">Loading your trip…</p>
         )}
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-[#FAF8F5] text-stone-900 antialiased flex flex-col font-sans selection:bg-[#C6923B]/20 selection:text-[#885d1e]">
+    <div className="flex-1 text-(color:--color-text-primary) antialiased flex flex-col font-sans selection:bg-(color:--color-accent)/20 selection:text-(color:--color-accent)">
       {/* Top Header & Stepper */}
-      <header className="w-full bg-[#FAF8F5] border-b border-stone-200/60 sticky top-0 z-30">
-        <div className="max-w-5xl mx-auto px-4 py-4 sm:py-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <header className="w-full bg-(color:--color-background) border-b border-(color:--color-border) sticky top-16 z-30">
+        <div className="wp-container py-4 sm:py-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
           {/* Back link & Title */}
           <div className="flex items-center gap-3">
             <button
               type="button"
               onClick={handleBack}
-              className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-stone-600 hover:text-stone-950 transition-colors"
+              className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-(color:--color-text-secondary) hover:text-(color:--color-text-primary) transition-colors"
             >
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 19l-7-7m0 0l7-7m-7 7h18" />
               </svg>
               <span>Back</span>
             </button>
-            <span className="text-stone-300">|</span>
-            <span className="font-serif text-lg sm:text-xl text-stone-800 tracking-tight">
+            <span className="text-(color:--color-border)">|</span>
+            <span className="font-display text-lg sm:text-xl text-(color:--color-text-primary) tracking-tight">
               {isEditing ? "Edit & Regenerate" : "Plan Your Trip"}
             </span>
           </div>
@@ -1847,9 +1825,9 @@ function getRegionBucket(text: string): string | null {
           <div className="flex items-center justify-center flex-1 max-w-md mx-auto md:mx-0">
             <div className="flex items-center w-full justify-between relative">
               {/* Connecting progress lines background */}
-              <div className="absolute top-4 left-6 right-6 h-0.5 bg-stone-200 -z-0" />
+              <div className="absolute top-4 left-6 right-6 h-0.5 bg-(color:--color-surface-muted) -z-0" />
               <div
-                className="absolute top-4 left-6 h-0.5 bg-[#C6923B] transition-all duration-300 -z-0"
+                className="absolute top-4 left-6 h-0.5 bg-(color:--color-accent) transition-all duration-300 -z-0"
                 style={{
                   width: `${((Math.min(currentStep, 4) - 1) / 3) * 100}%`,
                   maxWidth: "calc(100% - 3rem)",
@@ -1884,14 +1862,14 @@ function getRegionBucket(text: string): string | null {
                   >
                     <div
                       className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-semibold transition-all duration-200 ${isCompleted
-                        ? "bg-[#C6923B] text-white shadow-xs"
+                        ? "bg-(color:--color-accent) text-(color:--color-on-accent) shadow-xs"
                         : isActive
-                          ? "bg-[#C6923B] text-white ring-4 ring-[#C6923B]/15 shadow-xs"
-                          : "bg-white border border-stone-300 text-stone-400 group-hover:border-stone-400"
+                          ? "bg-(color:--color-accent) text-(color:--color-on-accent) ring-4 ring-(color:--color-focus)/15 shadow-xs"
+                          : "bg-(color:--color-surface) border border-(color:--color-border) text-(color:--color-text-secondary) group-hover:border-(color:--color-border-strong)"
                         }`}
                     >
                       {isCompleted ? (
-                        <svg className="w-4 h-4 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <svg className="w-4 h-4 text-(color:--color-on-accent)" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
                         </svg>
                       ) : (
@@ -1900,10 +1878,10 @@ function getRegionBucket(text: string): string | null {
                     </div>
                     <span
                       className={`mt-1.5 text-[11px] sm:text-xs transition-colors whitespace-nowrap ${isActive
-                        ? "font-semibold text-[#C6923B]"
+                        ? "font-semibold text-(color:--color-accent)"
                         : isCompleted
-                          ? "font-medium text-[#C6923B]/90"
-                          : "text-stone-400 font-normal"
+                          ? "font-medium text-(color:--color-accent)/90"
+                          : "text-(color:--color-text-secondary) font-normal"
                         }`}
                     >
                       {step.label}
@@ -1913,35 +1891,34 @@ function getRegionBucket(text: string): string | null {
               })}
             </div>
           </div>
-          <UserMenu className="self-end md:self-auto" usernameClassName="hidden sm:inline text-xs sm:text-sm text-stone-600" buttonClassName="px-3 py-2 rounded-xl border border-stone-200 text-stone-700 hover:bg-stone-100 font-medium text-xs sm:text-sm transition-all" />
         </div>
       </header>
 
       {/* Main Content Area */}
-      <main className="flex-1 max-w-3xl w-full mx-auto px-4 py-8 sm:py-12 flex flex-col justify-center">
-        <div className="bg-white rounded-2xl border border-[#EAE6DF] shadow-xs p-6 sm:p-10 transition-all">
+      <main className="wp-container wp-container--narrow flex-1 py-8 sm:py-12 flex flex-col justify-center">
+        <div className="bg-(color:--color-surface) rounded-2xl border border-(color:--color-border) shadow-xs p-6 sm:p-10 transition-all">
           {/* Unauthenticated Alert Banner */}
           {!authLoading && !currentUser && (
-            <div className="mb-6 p-4 rounded-xl border border-amber-200 bg-amber-50/70 text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in shadow-xs">
+            <div className="mb-6 p-4 rounded-xl border border-(color:--color-sun) bg-(color:--color-warning-subtle)/70 text-(color:--color-warning) flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in shadow-xs">
               <div className="flex items-center gap-2.5">
-                <svg className="w-5 h-5 text-[#C6923B] shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <svg className="w-5 h-5 text-(color:--color-accent) shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
                 </svg>
                 <div>
-                  <p className="text-sm font-semibold text-stone-900">Sign in required to save</p>
-                  <p className="text-xs text-stone-600">You must be logged in to create and save a trip to your account.</p>
+                  <p className="text-sm font-semibold text-(color:--color-text-primary)">Sign in required to save</p>
+                  <p className="text-xs text-(color:--color-text-secondary)">You must be logged in to create and save a trip to your account.</p>
                 </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <Link
                   href="/login"
-                  className="inline-flex items-center justify-center px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-[#C6923B] text-white hover:bg-[#b08133] transition-colors shadow-xs"
+                  className="inline-flex items-center justify-center px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-(color:--color-accent) text-(color:--color-on-accent) hover:bg-(color:--color-accent-hover) transition-colors shadow-xs"
                 >
                   Log In
                 </Link>
                 <Link
                   href="/register"
-                  className="inline-flex items-center justify-center px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-stone-300 bg-white text-stone-700 hover:bg-stone-50 transition-colors"
+                  className="inline-flex items-center justify-center px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-primary) hover:bg-(color:--color-background) transition-colors"
                 >
                   Sign Up
                 </Link>
@@ -1951,7 +1928,7 @@ function getRegionBucket(text: string): string | null {
 
           {/* General Form Error */}
           {fieldErrors.general && (
-            <div className="mb-6 p-3.5 bg-red-50 border border-red-200 text-red-800 text-xs sm:text-sm rounded-xl flex items-center gap-2 animate-in fade-in">
+            <div className="mb-6 p-3.5 bg-(color:--color-error-subtle) border border-(color:--color-error) text-(color:--color-error) text-xs sm:text-sm rounded-xl flex items-center gap-2 animate-in fade-in">
               <span>⚠️</span>
               <span className="font-medium">{fieldErrors.general}</span>
             </div>
@@ -1961,16 +1938,16 @@ function getRegionBucket(text: string): string | null {
           {currentStep === 1 && (
             <div className="space-y-7 animate-in fade-in duration-200">
               <div>
-                <h1 className="font-serif text-2xl sm:text-3xl font-normal text-stone-900 tracking-tight">
+                <h1 className="font-display text-2xl sm:text-3xl font-normal text-(color:--color-text-primary) tracking-tight">
                   Trip Basics
                 </h1>
-                <p className="mt-1 text-xs sm:text-sm text-stone-500">
+                <p className="mt-1 text-xs sm:text-sm text-(color:--color-text-secondary)">
                   Start with the essentials — you can refine everything later.
                 </p>
               </div>
 
               {isEditing && (
-                <p className="rounded-xl border border-[#C6923B]/40 bg-[#FDF9F2] px-3.5 py-3 text-xs sm:text-sm text-[#7a5418] leading-relaxed">
+                <p className="rounded-xl border border-(color:--color-accent)/40 bg-(color:--color-surface) px-3.5 py-3 text-xs sm:text-sm text-(color:--color-accent) leading-relaxed">
                   You&apos;re editing <span className="font-semibold">{editingTrip?.name}</span>. Change the dates, budget,
                   style, pace, off-path distance or must-visit places, then save to regenerate its itinerary. The trip
                   type and places stay as they are; make a new trip to go somewhere else. Saving replaces any changes
@@ -1981,7 +1958,7 @@ function getRegionBucket(text: string): string | null {
 
               {/* Trip Type */}
               <div>
-                <label className="block text-[11px] font-semibold text-stone-500 uppercase tracking-wider mb-2.5">
+                <label className="block text-[11px] font-semibold text-(color:--color-text-secondary) uppercase tracking-wider mb-2.5">
                   Trip Type
                 </label>
                 <div className="grid grid-cols-2 gap-3.5">
@@ -1996,8 +1973,8 @@ function getRegionBucket(text: string): string | null {
                       setFieldErrors({});
                     }}
                     className={`flex items-center justify-center gap-2.5 py-3 px-4 rounded-xl border text-sm font-medium transition-all ${tripType === "destination"
-                      ? "border-[#C6923B] bg-[#FDF9F2] text-[#A27228] shadow-xs ring-1 ring-[#C6923B]"
-                      : "border-stone-200 bg-white text-stone-600 hover:border-stone-300 hover:bg-stone-50/50"
+                      ? "border-(color:--color-accent) bg-(color:--color-surface) text-(color:--color-accent) shadow-xs ring-1 ring-(color:--color-focus)"
+                      : "border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-secondary) hover:border-(color:--color-border) hover:bg-(color:--color-background)/50"
                       }`}
                   >
                     <svg className="w-4 h-4 text-current" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -2022,8 +1999,8 @@ function getRegionBucket(text: string): string | null {
                       setFieldErrors({});
                     }}
                     className={`flex items-center justify-center gap-2.5 py-3 px-4 rounded-xl border text-sm font-medium transition-all ${tripType === "road_trip"
-                      ? "border-[#C6923B] bg-[#FDF9F2] text-[#A27228] shadow-xs ring-1 ring-[#C6923B]"
-                      : "border-stone-200 bg-white text-stone-600 hover:border-stone-300 hover:bg-stone-50/50"
+                      ? "border-(color:--color-accent) bg-(color:--color-surface) text-(color:--color-accent) shadow-xs ring-1 ring-(color:--color-focus)"
+                      : "border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-secondary) hover:border-(color:--color-border) hover:bg-(color:--color-background)/50"
                       }`}
                   >
                     <svg className="w-4 h-4 text-current" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -2041,8 +2018,8 @@ function getRegionBucket(text: string): string | null {
 
               {/* Trip Name */}
               <div>
-                <label className="block text-[11px] font-semibold text-stone-500 uppercase tracking-wider mb-2">
-                  Trip Name <span className="text-red-500">*</span>
+                <label className="block text-[11px] font-semibold text-(color:--color-text-secondary) uppercase tracking-wider mb-2">
+                  Trip Name <span className="text-(color:--color-error)">*</span>
                 </label>
                 <input
                   type="text"
@@ -2054,14 +2031,14 @@ function getRegionBucket(text: string): string | null {
                     }
                   }}
                   placeholder='e.g. "Summer in Spain"'
-                  className={`w-full rounded-lg border bg-white px-3.5 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none transition-all ${
+                  className={`w-full rounded-lg border bg-(color:--color-surface) px-3.5 py-2.5 text-sm text-(color:--color-text-primary) placeholder:text-(color:--color-text-secondary) focus:outline-none transition-all ${
                     fieldErrors.name
-                      ? "border-red-500 ring-2 ring-red-500/20"
-                      : "border-stone-300 focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20"
+                      ? "border-(color:--color-error) ring-2 ring-(color:--color-error)/20"
+                      : "border-(color:--color-border) focus:border-(color:--color-accent) focus:ring-2 focus:ring-(color:--color-focus)/20"
                   }`}
                 />
                 {fieldErrors.name && (
-                  <p className="text-xs text-red-600 mt-1.5 flex items-center gap-1 font-medium">
+                  <p className="text-xs text-(color:--color-error) mt-1.5 flex items-center gap-1 font-medium">
                     <span>⚠️</span>
                     <span>{fieldErrors.name}</span>
                   </p>
@@ -2091,7 +2068,7 @@ function getRegionBucket(text: string): string | null {
                         helperText="Departure city (used for flight route & travel planning)"
                       />
                       {isLocationExcluded(startingCity, excludedLocations) && (
-                        <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
+                        <p className="text-xs text-(color:--color-warning) bg-(color:--color-warning-subtle) border border-(color:--color-sun) rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
                           <span>⚠️</span>
                           <span>Note: You have this location on your do not suggest list.</span>
                         </p>
@@ -2116,7 +2093,7 @@ function getRegionBucket(text: string): string | null {
                         helperText="Primary destination for stay, sights & activities"
                       />
                       {isLocationExcluded(primaryDestination, excludedLocations) && (
-                        <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
+                        <p className="text-xs text-(color:--color-warning) bg-(color:--color-warning-subtle) border border-(color:--color-sun) rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
                           <span>⚠️</span>
                           <span>Note: You have this location on your do not suggest list.</span>
                         </p>
@@ -2126,14 +2103,14 @@ function getRegionBucket(text: string): string | null {
                   </fieldset>
 
                   {/* Travel (Flight) Suggestions Toggle */}
-                  <div className="space-y-1.5 pt-6 border-t border-stone-200">
-                    <div className="flex items-center justify-between p-3.5 rounded-xl border border-stone-200 bg-stone-50/50">
+                  <div className="space-y-1.5 pt-6 border-t border-(color:--color-border)">
+                    <div className="flex items-center justify-between p-3.5 rounded-xl border border-(color:--color-border) bg-(color:--color-background)/50">
                       <div>
-                        <div className="text-xs sm:text-sm font-medium text-stone-800 flex items-center gap-1.5">
+                        <div className="text-xs sm:text-sm font-medium text-(color:--color-text-primary) flex items-center gap-1.5">
                           <span>✈️</span>
                           <span>Travel (Flight) Suggestions</span>
                         </div>
-                        <div className="text-[11px] text-stone-500 mt-0.5 leading-snug">
+                        <div className="text-[11px] text-(color:--color-text-secondary) mt-0.5 leading-snug">
                           {suggestTransport
                             ? "Suggest flight bookings and transit routes for this trip"
                             : "Flight and travel suggestions disabled (if you already have travel planned)"}
@@ -2149,27 +2126,27 @@ function getRegionBucket(text: string): string | null {
                           setSuggestTransport(!suggestTransport);
                         }}
                         className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                          suggestTransport ? "bg-[#C6923B]" : "bg-stone-300"
+                          suggestTransport ? "bg-(color:--color-accent)" : "bg-(color:--color-border)"
                         }`}
                       >
                         <span
-                          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs ring-0 transition duration-200 ease-in-out ${
+                          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-(color:--color-surface) shadow-xs ring-0 transition duration-200 ease-in-out ${
                             suggestTransport ? "translate-x-5" : "translate-x-0"
                           }`}
                         />
                       </button>
                     </div>
                     {suggestTransportAutoFilled && (
-                      <p className="text-[11px] text-[#8a5b12] flex items-center gap-1 font-medium">
+                      <p className="text-[11px] text-(color:--color-accent) flex items-center gap-1 font-medium">
                         <span>✨</span>
-                        <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-[#70480d]">trip preferences</Link></span>
+                        <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">trip preferences</Link></span>
                       </p>
                     )}
                   </div>
 
                   {/* Preferred Airline Selection (Destination trips only) */}
                   <div className={!suggestTransport ? "opacity-60" : ""}>
-                    <label className="block text-[11px] font-semibold text-stone-500 uppercase tracking-wider mb-2">
+                    <label className="block text-[11px] font-semibold text-(color:--color-text-secondary) uppercase tracking-wider mb-2">
                       Preferred Airline
                     </label>
                     <select
@@ -2180,7 +2157,7 @@ function getRegionBucket(text: string): string | null {
                         setAirlineAutoFilled(false);
                         setPreferredAirline(e.target.value);
                       }}
-                      className="w-full rounded-lg border border-stone-300 bg-white px-3.5 py-2.5 text-sm text-stone-900 focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20 focus:outline-none transition-all disabled:bg-stone-100 disabled:text-stone-400"
+                      className="w-full rounded-lg border border-(color:--color-border) bg-(color:--color-surface) px-3.5 py-2.5 text-sm text-(color:--color-text-primary) focus:border-(color:--color-accent) focus:ring-2 focus:ring-(color:--color-focus)/20 focus:outline-none transition-all disabled:bg-(color:--color-surface-muted) disabled:text-(color:--color-text-secondary)"
                     >
                       {AIRLINE_OPTIONS.map((airline) => (
                         <option key={airline.value} value={airline.value}>
@@ -2189,16 +2166,16 @@ function getRegionBucket(text: string): string | null {
                       ))}
                     </select>
                     {!suggestTransport ? (
-                      <p className="mt-1 text-[11px] text-amber-700 font-medium">
+                      <p className="mt-1 text-[11px] text-(color:--color-warning) font-medium">
                         Flight suggestions disabled for this trip.
                       </p>
                     ) : airlineAutoFilled ? (
-                      <p className="text-[11px] text-[#8a5b12] mt-1.5 flex items-center gap-1 font-medium">
+                      <p className="text-[11px] text-(color:--color-accent) mt-1.5 flex items-center gap-1 font-medium">
                         <span>✨</span>
-                        <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-[#70480d]">trip preferences</Link></span>
+                        <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">trip preferences</Link></span>
                       </p>
                     ) : (
-                      <p className="mt-1 text-[11px] text-stone-400">
+                      <p className="mt-1 text-[11px] text-(color:--color-text-secondary)">
                         Specify an airline preference for flight discovery and booking.
                       </p>
                     )}
@@ -2223,7 +2200,7 @@ function getRegionBucket(text: string): string | null {
                     }
                   />
                   {additionalStops.some((s) => isLocationExcluded(s, excludedLocations)) && (
-                    <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
+                    <p className="text-xs text-(color:--color-warning) bg-(color:--color-warning-subtle) border border-(color:--color-sun) rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
                       <span>⚠️</span>
                       <span>
                         Note: You have{" "}
@@ -2290,7 +2267,7 @@ function getRegionBucket(text: string): string | null {
                         helperText="Starting city for your road trip"
                       />
                       {isLocationExcluded(startingCity, excludedLocations) && (
-                        <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
+                        <p className="text-xs text-(color:--color-warning) bg-(color:--color-warning-subtle) border border-(color:--color-sun) rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
                           <span>⚠️</span>
                           <span>Note: You have this location on your do not suggest list.</span>
                         </p>
@@ -2343,7 +2320,7 @@ function getRegionBucket(text: string): string | null {
                         helperText={isRoundTrip ? "Automatic for round trips" : "Ending city for your road trip"}
                       />
                       {!isRoundTrip && isLocationExcluded(endingCity, excludedLocations) && (
-                        <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
+                        <p className="text-xs text-(color:--color-warning) bg-(color:--color-warning-subtle) border border-(color:--color-sun) rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
                           <span>⚠️</span>
                           <span>Note: You have this location on your do not suggest list.</span>
                         </p>
@@ -2426,7 +2403,7 @@ function getRegionBucket(text: string): string | null {
                     }}
                   />
                   {stopsAlongWay.some((s) => isLocationExcluded(s, excludedLocations)) && (
-                    <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
+                    <p className="text-xs text-(color:--color-warning) bg-(color:--color-warning-subtle) border border-(color:--color-sun) rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
                       <span>⚠️</span>
                       <span>
                         Note: You have{" "}
@@ -2448,17 +2425,17 @@ function getRegionBucket(text: string): string | null {
                   />
 
                   {/* Daily Driving Distance (Miles, Road Trip only) */}
-                  <div className="p-3.5 rounded-xl border border-stone-200 bg-stone-50/50 space-y-2.5">
+                  <div className="p-3.5 rounded-xl border border-(color:--color-border) bg-(color:--color-background)/50 space-y-2.5">
                     <div className="flex items-center justify-between">
                       <div>
-                        <div className="text-xs sm:text-sm font-medium text-stone-800">
+                        <div className="text-xs sm:text-sm font-medium text-(color:--color-text-primary)">
                           Daily Driving Distance
                         </div>
-                        <div className="text-[11px] text-stone-500 mt-0.5 leading-snug">
+                        <div className="text-[11px] text-(color:--color-text-secondary) mt-0.5 leading-snug">
                           Target driving distance per day between stops
                         </div>
                       </div>
-                      <span className="text-xs font-semibold text-[#C6923B] bg-white px-2.5 py-1 rounded-md border border-stone-200">
+                      <span className="text-xs font-semibold text-(color:--color-accent) bg-(color:--color-surface) px-2.5 py-1 rounded-md border border-(color:--color-border)">
                         {dailyDrivingDistance ? `${dailyDrivingDistance} miles` : "300 miles"}
                       </span>
                     </div>
@@ -2470,7 +2447,7 @@ function getRegionBucket(text: string): string | null {
                         step="25"
                         value={dailyDrivingDistance || "300"}
                         onChange={(e) => setDailyDrivingDistance(e.target.value)}
-                        className="flex-1 accent-[#C6923B] h-1.5 bg-stone-200 rounded-lg cursor-pointer"
+                        className="flex-1 accent-(color:--color-accent) h-1.5 bg-(color:--color-surface-muted) rounded-lg cursor-pointer"
                       />
                       <div className="relative w-24 shrink-0">
                         <input
@@ -2480,12 +2457,12 @@ function getRegionBucket(text: string): string | null {
                           value={dailyDrivingDistance}
                           onChange={(e) => setDailyDrivingDistance(e.target.value)}
                           placeholder="300"
-                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-center text-xs font-medium text-stone-900 focus:outline-none focus:border-[#C6923B] focus:ring-1 focus:ring-[#C6923B] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                          className="w-full rounded-lg border border-(color:--color-border) bg-(color:--color-surface) px-2.5 py-1 text-center text-xs font-medium text-(color:--color-text-primary) focus:outline-none focus:border-(color:--color-accent) focus:ring-1 focus:ring-(color:--color-focus) [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                         />
-                        <span className="absolute right-2 top-1.5 text-[10px] text-stone-400 pointer-events-none">mi</span>
+                        <span className="absolute right-2 top-1.5 text-[10px] text-(color:--color-text-secondary) pointer-events-none">mi</span>
                       </div>
                     </div>
-                    <div className="flex justify-between text-[10px] text-stone-400 px-0.5">
+                    <div className="flex justify-between text-[10px] text-(color:--color-text-secondary) px-0.5">
                       <span>100 mi (relaxed)</span>
                       <span>300 mi (standard)</span>
                       <span>600+ mi (endurance)</span>
@@ -2496,10 +2473,10 @@ function getRegionBucket(text: string): string | null {
 
               {/* Round Trip Toggle (Road Trip Only) */}
               {tripType === "road_trip" && (
-                <div className="flex items-center justify-between p-3.5 rounded-xl border border-stone-200 bg-stone-50/50">
+                <div className="flex items-center justify-between p-3.5 rounded-xl border border-(color:--color-border) bg-(color:--color-background)/50">
                   <div>
-                    <div className="text-xs sm:text-sm font-medium text-stone-800">Round Trip</div>
-                    <div className="text-[11px] text-stone-500 mt-0.5 leading-snug">
+                    <div className="text-xs sm:text-sm font-medium text-(color:--color-text-primary)">Round Trip</div>
+                    <div className="text-[11px] text-(color:--color-text-secondary) mt-0.5 leading-snug">
                       End your road trip back in your starting city
                     </div>
                   </div>
@@ -2536,11 +2513,11 @@ function getRegionBucket(text: string): string | null {
                         }
                       }
                     }}
-                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${isRoundTrip ? "bg-[#C6923B]" : "bg-stone-300"
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${isRoundTrip ? "bg-(color:--color-accent)" : "bg-(color:--color-border)"
                       }`}
                   >
                     <span
-                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs ring-0 transition duration-200 ease-in-out ${isRoundTrip ? "translate-x-5" : "translate-x-0"
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-(color:--color-surface) shadow-xs ring-0 transition duration-200 ease-in-out ${isRoundTrip ? "translate-x-5" : "translate-x-0"
                         }`}
                     />
                   </button>
@@ -2548,15 +2525,15 @@ function getRegionBucket(text: string): string | null {
               )}
 
               {/* Locations to Not Suggest */}
-              <div className="p-4 rounded-xl border border-stone-200 bg-stone-50/50 space-y-3">
+              <div className="p-4 rounded-xl border border-(color:--color-border) bg-(color:--color-background)/50 space-y-3">
                 <div>
-                  <div className="flex items-center gap-1.5 text-xs sm:text-sm font-medium text-stone-800">
-                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" className="text-stone-500 shrink-0">
+                  <div className="flex items-center gap-1.5 text-xs sm:text-sm font-medium text-(color:--color-text-primary)">
+                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" className="text-(color:--color-text-secondary) shrink-0">
                       <path d="M4 4l8 8M12 4l-8 8" />
                     </svg>
                     <span>Locations to Not Suggest</span>
                   </div>
-                  <div className="text-[11px] text-stone-500 mt-0.5">
+                  <div className="text-[11px] text-(color:--color-text-secondary) mt-0.5">
                     Places or cities Waypoint should avoid suggesting as detours or stops for this trip
                   </div>
                 </div>
@@ -2578,9 +2555,9 @@ function getRegionBucket(text: string): string | null {
                   }}
                 />
                 {excludedLocationsAutoFilled && (
-                  <p className="text-[11px] text-[#8a5b12] flex items-center gap-1 font-medium">
+                  <p className="text-[11px] text-(color:--color-accent) flex items-center gap-1 font-medium">
                     <span>✨</span>
-                    <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-[#70480d]">trip preferences</Link></span>
+                    <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">trip preferences</Link></span>
                   </p>
                 )}
               </div>
@@ -2589,8 +2566,8 @@ function getRegionBucket(text: string): string | null {
               <div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-[11px] font-semibold text-stone-500 uppercase tracking-wider mb-2">
-                      Departure Date <span className="text-red-500">*</span>
+                    <label className="block text-[11px] font-semibold text-(color:--color-text-secondary) uppercase tracking-wider mb-2">
+                      Departure Date <span className="text-(color:--color-error)">*</span>
                     </label>
                     <input
                       type="date"
@@ -2623,22 +2600,22 @@ function getRegionBucket(text: string): string | null {
                           general: undefined,
                         }));
                       }}
-                      className={`w-full rounded-lg border bg-white px-3.5 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none transition-all ${
+                      className={`w-full rounded-lg border bg-(color:--color-surface) px-3.5 py-2.5 text-sm text-(color:--color-text-primary) placeholder:text-(color:--color-text-secondary) focus:outline-none transition-all ${
                         fieldErrors.departureDate
-                          ? "border-red-500 ring-2 ring-red-500/20"
-                          : "border-stone-300 focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20"
+                          ? "border-(color:--color-error) ring-2 ring-(color:--color-error)/20"
+                          : "border-(color:--color-border) focus:border-(color:--color-accent) focus:ring-2 focus:ring-(color:--color-focus)/20"
                       }`}
                     />
                     {fieldErrors.departureDate && (
-                      <p className="text-xs text-red-600 mt-1.5 flex items-center gap-1 font-medium">
+                      <p className="text-xs text-(color:--color-error) mt-1.5 flex items-center gap-1 font-medium">
                         <span>⚠️</span>
                         <span>{fieldErrors.departureDate}</span>
                       </p>
                     )}
                   </div>
                   <div>
-                    <label className="block text-[11px] font-semibold text-stone-500 uppercase tracking-wider mb-2">
-                      Return Date <span className="text-red-500">*</span>
+                    <label className="block text-[11px] font-semibold text-(color:--color-text-secondary) uppercase tracking-wider mb-2">
+                      Return Date <span className="text-(color:--color-error)">*</span>
                     </label>
                     <input
                       type="date"
@@ -2666,14 +2643,14 @@ function getRegionBucket(text: string): string | null {
                           general: undefined,
                         }));
                       }}
-                      className={`w-full rounded-lg border bg-white px-3.5 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none transition-all ${
+                      className={`w-full rounded-lg border bg-(color:--color-surface) px-3.5 py-2.5 text-sm text-(color:--color-text-primary) placeholder:text-(color:--color-text-secondary) focus:outline-none transition-all ${
                         fieldErrors.returnDate
-                          ? "border-red-500 ring-2 ring-red-500/20"
-                          : "border-stone-300 focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20"
+                          ? "border-(color:--color-error) ring-2 ring-(color:--color-error)/20"
+                          : "border-(color:--color-border) focus:border-(color:--color-accent) focus:ring-2 focus:ring-(color:--color-focus)/20"
                       }`}
                     />
                     {fieldErrors.returnDate && (
-                      <p className="text-xs text-red-600 mt-1.5 flex items-center gap-1 font-medium">
+                      <p className="text-xs text-(color:--color-error) mt-1.5 flex items-center gap-1 font-medium">
                         <span>⚠️</span>
                         <span>{fieldErrors.returnDate}</span>
                       </p>
@@ -2684,11 +2661,11 @@ function getRegionBucket(text: string): string | null {
 
               {/* Total Budget */}
               <div>
-                <label className="block text-[11px] font-semibold text-stone-500 uppercase tracking-wider mb-2">
-                  Total Budget <span className="text-red-500">*</span>
+                <label className="block text-[11px] font-semibold text-(color:--color-text-secondary) uppercase tracking-wider mb-2">
+                  Total Budget <span className="text-(color:--color-error)">*</span>
                 </label>
                 <div className="relative">
-                  <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center text-stone-400 text-sm font-medium">
+                  <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center text-(color:--color-text-secondary) text-sm font-medium">
                     $
                   </span>
                   <input
@@ -2701,20 +2678,20 @@ function getRegionBucket(text: string): string | null {
                       }
                     }}
                     placeholder="e.g. 4500"
-                    className={`w-full rounded-lg border bg-white pl-8 pr-3.5 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none transition-all ${
+                    className={`w-full rounded-lg border bg-(color:--color-surface) pl-8 pr-3.5 py-2.5 text-sm text-(color:--color-text-primary) placeholder:text-(color:--color-text-secondary) focus:outline-none transition-all ${
                       fieldErrors.budget
-                        ? "border-red-500 ring-2 ring-red-500/20"
-                        : "border-stone-300 focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20"
+                        ? "border-(color:--color-error) ring-2 ring-(color:--color-error)/20"
+                        : "border-(color:--color-border) focus:border-(color:--color-accent) focus:ring-2 focus:ring-(color:--color-focus)/20"
                     }`}
                   />
                 </div>
                 {fieldErrors.budget ? (
-                  <p className="text-xs text-red-600 mt-1.5 flex items-center gap-1 font-medium">
+                  <p className="text-xs text-(color:--color-error) mt-1.5 flex items-center gap-1 font-medium">
                     <span>⚠️</span>
                     <span>{fieldErrors.budget}</span>
                   </p>
                 ) : (
-                  <p className="text-[11px] text-stone-500 mt-1.5 leading-snug">
+                  <p className="text-[11px] text-(color:--color-text-secondary) mt-1.5 leading-snug">
                     For one traveler: {tripType === "road_trip" ? "fuel" : "your flight"}, food and activities. We
                     plan around it, picking cheaper places when needed. Hotels aren&apos;t included yet.
                   </p>
@@ -2723,7 +2700,7 @@ function getRegionBucket(text: string): string | null {
 
               {/* Trip Pacing */}
               <div>
-                <label className="block text-[11px] font-semibold text-stone-500 uppercase tracking-wider mb-2.5">
+                <label className="block text-[11px] font-semibold text-(color:--color-text-secondary) uppercase tracking-wider mb-2.5">
                   Trip Pacing
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -2735,12 +2712,12 @@ function getRegionBucket(text: string): string | null {
                       setPacing("relaxed");
                     }}
                     className={`p-3.5 rounded-xl border text-center transition-all ${pacing === "relaxed"
-                      ? "border-[#C6923B] bg-[#FDF9F2] ring-1 ring-[#C6923B] shadow-xs"
-                      : "border-stone-200 bg-white hover:border-stone-300"
+                      ? "border-(color:--color-accent) bg-(color:--color-surface) ring-1 ring-(color:--color-focus) shadow-xs"
+                      : "border-(color:--color-border) bg-(color:--color-surface) hover:border-(color:--color-border)"
                       }`}
                   >
-                    <div className="font-semibold text-sm text-stone-900">Relaxed</div>
-                    <div className="text-[11px] text-stone-500 mt-0.5 leading-snug">Few stops, lots of downtime</div>
+                    <div className="font-semibold text-sm text-(color:--color-text-primary)">Relaxed</div>
+                    <div className="text-[11px] text-(color:--color-text-secondary) mt-0.5 leading-snug">Few stops, lots of downtime</div>
                   </button>
 
                   <button
@@ -2751,12 +2728,12 @@ function getRegionBucket(text: string): string | null {
                       setPacing("moderate");
                     }}
                     className={`p-3.5 rounded-xl border text-center transition-all ${pacing === "moderate"
-                      ? "border-[#C6923B] bg-[#FDF9F2] ring-1 ring-[#C6923B] shadow-xs"
-                      : "border-stone-200 bg-white hover:border-stone-300"
+                      ? "border-(color:--color-accent) bg-(color:--color-surface) ring-1 ring-(color:--color-focus) shadow-xs"
+                      : "border-(color:--color-border) bg-(color:--color-surface) hover:border-(color:--color-border)"
                       }`}
                   >
-                    <div className="font-semibold text-sm text-stone-900">Moderate</div>
-                    <div className="text-[11px] text-stone-500 mt-0.5 leading-snug">Balanced mix of activity and rest</div>
+                    <div className="font-semibold text-sm text-(color:--color-text-primary)">Moderate</div>
+                    <div className="text-[11px] text-(color:--color-text-secondary) mt-0.5 leading-snug">Balanced mix of activity and rest</div>
                   </button>
 
                   <button
@@ -2767,18 +2744,18 @@ function getRegionBucket(text: string): string | null {
                       setPacing("packed");
                     }}
                     className={`p-3.5 rounded-xl border text-center transition-all ${pacing === "packed"
-                      ? "border-[#C6923B] bg-[#FDF9F2] ring-1 ring-[#C6923B] shadow-xs"
-                      : "border-stone-200 bg-white hover:border-stone-300"
+                      ? "border-(color:--color-accent) bg-(color:--color-surface) ring-1 ring-(color:--color-focus) shadow-xs"
+                      : "border-(color:--color-border) bg-(color:--color-surface) hover:border-(color:--color-border)"
                       }`}
                   >
-                    <div className="font-semibold text-sm text-stone-900">Packed</div>
-                    <div className="text-[11px] text-stone-500 mt-0.5 leading-snug">Maximize every day</div>
+                    <div className="font-semibold text-sm text-(color:--color-text-primary)">Packed</div>
+                    <div className="text-[11px] text-(color:--color-text-secondary) mt-0.5 leading-snug">Maximize every day</div>
                   </button>
                 </div>
                 {pacingAutoFilled && (
-                  <p className="text-[11px] text-[#8a5b12] mt-2 flex items-center gap-1 font-medium">
+                  <p className="text-[11px] text-(color:--color-accent) mt-2 flex items-center gap-1 font-medium">
                     <span>✨</span>
-                    <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-[#70480d]">trip preferences</Link></span>
+                    <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">trip preferences</Link></span>
                   </p>
                 )}
               </div>
@@ -2789,23 +2766,23 @@ function getRegionBucket(text: string): string | null {
           {currentStep === 2 && (
             <div className="space-y-7 animate-in fade-in duration-200">
               <div>
-                <h1 className="font-serif text-2xl sm:text-3xl font-normal text-stone-900 tracking-tight">
+                <h1 className="font-display text-2xl sm:text-3xl font-normal text-(color:--color-text-primary) tracking-tight">
                   Accommodation
                 </h1>
-                <p className="mt-1 text-xs sm:text-sm text-stone-500">
+                <p className="mt-1 text-xs sm:text-sm text-(color:--color-text-secondary)">
                   Where do you like to stay? Select all that apply.
                 </p>
               </div>
 
               {/* Hotel & Accommodation Suggestions Toggle */}
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between p-3.5 rounded-xl border border-stone-200 bg-stone-50/50">
+                <div className="flex items-center justify-between p-3.5 rounded-xl border border-(color:--color-border) bg-(color:--color-background)/50">
                   <div>
-                    <div className="text-xs sm:text-sm font-medium text-stone-800 flex items-center gap-1.5">
+                    <div className="text-xs sm:text-sm font-medium text-(color:--color-text-primary) flex items-center gap-1.5">
                       <span>🏨</span>
                       <span>Hotel & Accommodation Suggestions</span>
                     </div>
-                    <div className="text-[11px] text-stone-500 mt-0.5 leading-snug">
+                    <div className="text-[11px] text-(color:--color-text-secondary) mt-0.5 leading-snug">
                       {suggestHotels
                         ? "Suggest hotels and places to stay for this trip"
                         : "Hotel suggestions disabled (if you already have lodging booked)"}
@@ -2821,20 +2798,20 @@ function getRegionBucket(text: string): string | null {
                       setSuggestHotels(!suggestHotels);
                     }}
                     className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                      suggestHotels ? "bg-[#C6923B]" : "bg-stone-300"
+                      suggestHotels ? "bg-(color:--color-accent)" : "bg-(color:--color-border)"
                     }`}
                   >
                     <span
-                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs ring-0 transition duration-200 ease-in-out ${
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-(color:--color-surface) shadow-xs ring-0 transition duration-200 ease-in-out ${
                         suggestHotels ? "translate-x-5" : "translate-x-0"
                       }`}
                     />
                   </button>
                 </div>
                 {suggestHotelsAutoFilled && (
-                  <p className="text-[11px] text-[#8a5b12] flex items-center gap-1 font-medium">
+                  <p className="text-[11px] text-(color:--color-accent) flex items-center gap-1 font-medium">
                     <span>✨</span>
-                    <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-[#70480d]">trip preferences</Link></span>
+                    <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">trip preferences</Link></span>
                   </p>
                 )}
               </div>
@@ -2845,9 +2822,9 @@ function getRegionBucket(text: string): string | null {
                   {/* Accommodation Tag Pills */}
                   <div className="space-y-2">
                     {accommodationsAutoFilled && (
-                      <p className="text-[11px] text-[#8a5b12] flex items-center gap-1 font-medium">
+                      <p className="text-[11px] text-(color:--color-accent) flex items-center gap-1 font-medium">
                         <span>✨</span>
-                        <span>Pre-selected based on your <Link href={routes.profile} className="underline hover:text-[#70480d]">accommodation preferences</Link></span>
+                        <span>Pre-selected based on your <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">accommodation preferences</Link></span>
                       </p>
                     )}
                     <div className="flex flex-wrap gap-2.5">
@@ -2859,8 +2836,8 @@ function getRegionBucket(text: string): string | null {
                             type="button"
                             onClick={() => toggleAccommodation(option)}
                             className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-medium border transition-all ${isSelected
-                              ? "border-[#C6923B] bg-[#FDF9F2] text-[#A27228] shadow-xs ring-1 ring-[#C6923B]"
-                              : "border-stone-200 bg-white text-stone-700 hover:border-stone-300 hover:bg-stone-50/50"
+                              ? "border-(color:--color-accent) bg-(color:--color-surface) text-(color:--color-accent) shadow-xs ring-1 ring-(color:--color-focus)"
+                              : "border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-primary) hover:border-(color:--color-border) hover:bg-(color:--color-background)/50"
                               }`}
                           >
                             {option}
@@ -2872,7 +2849,7 @@ function getRegionBucket(text: string): string | null {
 
                   {/* Specific Accommodation Requests */}
                   <div className="pt-2">
-                    <label className="block text-[11px] font-semibold text-stone-500 uppercase tracking-wider mb-2">
+                    <label className="block text-[11px] font-semibold text-(color:--color-text-secondary) uppercase tracking-wider mb-2">
                       Any Specific Accommodation Requests?
                     </label>
                     <textarea
@@ -2880,7 +2857,7 @@ function getRegionBucket(text: string): string | null {
                       value={accommodationRequests}
                       onChange={(e) => setAccommodationRequests(e.target.value)}
                       placeholder="e.g. prefer ocean-facing rooms, need accessible facilities..."
-                      className="w-full rounded-lg border border-stone-300 bg-white px-3.5 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20 transition-all resize-y"
+                      className="w-full rounded-lg border border-(color:--color-border) bg-(color:--color-surface) px-3.5 py-2.5 text-sm text-(color:--color-text-primary) placeholder:text-(color:--color-text-secondary) focus:outline-none focus:border-(color:--color-accent) focus:ring-2 focus:ring-(color:--color-focus)/20 transition-all resize-y"
                     />
                   </div>
                 </>
@@ -2892,10 +2869,10 @@ function getRegionBucket(text: string): string | null {
           {currentStep === 3 && (
             <div className="space-y-7 animate-in fade-in duration-200">
               <div>
-                <h1 className="font-serif text-2xl sm:text-3xl font-normal text-stone-900 tracking-tight">
+                <h1 className="font-display text-2xl sm:text-3xl font-normal text-(color:--color-text-primary) tracking-tight">
                   Activities & Styles
                 </h1>
-                <p className="mt-1 text-xs sm:text-sm text-stone-500">
+                <p className="mt-1 text-xs sm:text-sm text-(color:--color-text-secondary)">
                   What do you want to experience? Pick your favorite vibes, activities, and must-see spots — or tell us what to skip.
                 </p>
               </div>
@@ -2920,12 +2897,12 @@ function getRegionBucket(text: string): string | null {
                   }
                 />
                 {mustVisitNotice && (
-                  <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
+                  <p className="text-xs text-(color:--color-warning) bg-(color:--color-warning-subtle) border border-(color:--color-sun) rounded-md px-3 py-2">
                     {mustVisitNotice}
                   </p>
                 )}
                 {fieldErrors.mustVisit && (
-                  <p className="text-xs text-red-600 font-medium">{fieldErrors.mustVisit}</p>
+                  <p className="text-xs text-(color:--color-error) font-medium">{fieldErrors.mustVisit}</p>
                 )}
               </div>
 
@@ -2933,10 +2910,10 @@ function getRegionBucket(text: string): string | null {
               <div className="space-y-3 pt-2">
                 <div className="flex items-center justify-between">
                   <div>
-                    <label className="block text-xs sm:text-sm font-semibold text-stone-900">
+                    <label className="block text-xs sm:text-sm font-semibold text-(color:--color-text-primary)">
                       Trip Styles & Vibes
                     </label>
-                    <p className="text-xs text-stone-500 mt-0.5">
+                    <p className="text-xs text-(color:--color-text-secondary) mt-0.5">
                       Select the vibes and styles you want Waypoint to recommend for this trip.
                     </p>
                   </div>
@@ -2949,7 +2926,7 @@ function getRegionBucket(text: string): string | null {
                         setSelectedStyles([]);
                         setTripStyle("");
                       }}
-                      className="text-xs text-stone-400 hover:text-stone-600 transition-colors"
+                      className="text-xs text-(color:--color-text-secondary) hover:text-(color:--color-text-secondary) transition-colors"
                     >
                       Clear
                     </button>
@@ -2957,9 +2934,9 @@ function getRegionBucket(text: string): string | null {
                 </div>
 
                 {tripStyleAutoFilled && (
-                  <p className="text-[11px] text-[#8a5b12] flex items-center gap-1 font-medium">
+                  <p className="text-[11px] text-(color:--color-accent) flex items-center gap-1 font-medium">
                     <span>✨</span>
-                    <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-[#70480d]">trip preferences</Link></span>
+                    <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">trip preferences</Link></span>
                   </p>
                 )}
 
@@ -2975,33 +2952,33 @@ function getRegionBucket(text: string): string | null {
                         onClick={() => toggleSelectedStyle(opt.value)}
                         className={`text-left p-3 rounded-xl border transition-all relative flex flex-col justify-between ${
                           isExcluded
-                            ? "opacity-40 bg-stone-100 border-stone-200 text-stone-400 cursor-not-allowed select-none"
+                            ? "opacity-40 bg-(color:--color-surface-muted) border-(color:--color-border) text-(color:--color-text-secondary) cursor-not-allowed select-none"
                             : isSelected
-                            ? "border-[#C6923B] bg-[#FDF9F2] text-[#A27228] shadow-xs ring-1 ring-[#C6923B]"
-                            : "border-stone-200 bg-white text-stone-700 hover:border-stone-300 hover:bg-stone-50/50"
+                            ? "border-(color:--color-accent) bg-(color:--color-surface) text-(color:--color-accent) shadow-xs ring-1 ring-(color:--color-focus)"
+                            : "border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-primary) hover:border-(color:--color-border) hover:bg-(color:--color-background)/50"
                         }`}
                       >
                         <div className="flex items-start justify-between gap-1 mb-1.5">
-                          <span className="text-[10px] font-semibold uppercase tracking-wider text-stone-400">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-(color:--color-text-secondary)">
                             {opt.category}
                           </span>
                           <div
                             className={`w-4 h-4 rounded flex items-center justify-center transition-colors text-[10px] ${
                               isExcluded
-                                ? "border border-stone-300 bg-stone-100 text-stone-400"
+                                ? "border border-(color:--color-border) bg-(color:--color-surface-muted) text-(color:--color-text-secondary)"
                                 : isSelected
-                                ? "bg-[#C6923B] text-white"
-                                : "border border-stone-300 bg-white"
+                                ? "bg-(color:--color-accent) text-(color:--color-on-accent)"
+                                : "border border-(color:--color-border) bg-(color:--color-surface)"
                             }`}
                           >
                             {isExcluded ? "—" : isSelected && "✓"}
                           </div>
                         </div>
                         <div>
-                          <div className={`text-xs sm:text-sm font-semibold ${isExcluded ? "text-stone-400" : isSelected ? "text-[#8a5b12]" : "text-stone-800"}`}>
+                          <div className={`text-xs sm:text-sm font-semibold ${isExcluded ? "text-(color:--color-text-secondary)" : isSelected ? "text-(color:--color-accent)" : "text-(color:--color-text-primary)"}`}>
                             {opt.label}
                           </div>
-                          <div className="text-[11px] text-stone-500 line-clamp-2 mt-0.5 leading-snug">
+                          <div className="text-[11px] text-(color:--color-text-secondary) line-clamp-2 mt-0.5 leading-snug">
                             {opt.description}
                           </div>
                         </div>
@@ -3012,18 +2989,18 @@ function getRegionBucket(text: string): string | null {
               </div>
 
               {/* Trip Styles to Not Recommend */}
-              <div className="space-y-3 pt-4 border-t border-stone-200">
+              <div className="space-y-3 pt-4 border-t border-(color:--color-border)">
                 <div className="flex items-center justify-between">
                   <div>
                     <div className="flex items-center gap-1.5">
-                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" className="text-stone-500 shrink-0">
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" className="text-(color:--color-text-secondary) shrink-0">
                         <path d="M4 4l8 8M12 4l-8 8" />
                       </svg>
-                      <label className="block text-xs sm:text-sm font-semibold text-stone-900">
+                      <label className="block text-xs sm:text-sm font-semibold text-(color:--color-text-primary)">
                         Styles & Activities to Not Recommend
                       </label>
                     </div>
-                    <p className="text-xs text-stone-500 mt-0.5">
+                    <p className="text-xs text-(color:--color-text-secondary) mt-0.5">
                       Choose styles or activity types Waypoint should avoid suggesting on this trip.
                     </p>
                   </div>
@@ -3035,7 +3012,7 @@ function getRegionBucket(text: string): string | null {
                         setExcludedStylesAutoFilled(false);
                         setExcludedStyles([]);
                       }}
-                      className="text-xs text-stone-400 hover:text-stone-600 transition-colors"
+                      className="text-xs text-(color:--color-text-secondary) hover:text-(color:--color-text-secondary) transition-colors"
                     >
                       Clear
                     </button>
@@ -3043,9 +3020,9 @@ function getRegionBucket(text: string): string | null {
                 </div>
 
                 {excludedStylesAutoFilled && (
-                  <p className="text-[11px] text-[#8a5b12] flex items-center gap-1 font-medium">
+                  <p className="text-[11px] text-(color:--color-accent) flex items-center gap-1 font-medium">
                     <span>✨</span>
-                    <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-[#70480d]">trip preferences</Link></span>
+                    <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">trip preferences</Link></span>
                   </p>
                 )}
 
@@ -3061,33 +3038,33 @@ function getRegionBucket(text: string): string | null {
                         onClick={() => toggleExcludedStyle(opt.value)}
                         className={`text-left p-3 rounded-xl border transition-all relative flex flex-col justify-between ${
                           isSelected
-                            ? "opacity-40 bg-stone-100 border-stone-200 text-stone-400 cursor-not-allowed select-none"
+                            ? "opacity-40 bg-(color:--color-surface-muted) border-(color:--color-border) text-(color:--color-text-secondary) cursor-not-allowed select-none"
                             : isExcluded
                             ? "bg-rose-50/70 border-rose-300 shadow-xs ring-1 ring-rose-400 text-rose-900"
-                            : "border-stone-200 bg-white text-stone-700 hover:border-stone-300 hover:bg-stone-50/50"
+                            : "border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-primary) hover:border-(color:--color-border) hover:bg-(color:--color-background)/50"
                         }`}
                       >
                         <div className="flex items-start justify-between gap-1 mb-1.5">
-                          <span className="text-[10px] font-semibold uppercase tracking-wider text-stone-400">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-(color:--color-text-secondary)">
                             {opt.category}
                           </span>
                           <div
                             className={`w-4 h-4 rounded flex items-center justify-center transition-colors text-[10px] font-bold ${
                               isSelected
-                                ? "border border-stone-300 bg-stone-100 text-stone-400"
+                                ? "border border-(color:--color-border) bg-(color:--color-surface-muted) text-(color:--color-text-secondary)"
                                 : isExcluded
-                                ? "bg-rose-600 text-white"
-                                : "border border-stone-300 bg-white text-stone-400"
+                                ? "bg-rose-600 text-(color:--color-on-accent)"
+                                : "border border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-secondary)"
                             }`}
                           >
                             {isSelected ? "—" : isExcluded ? "✕" : ""}
                           </div>
                         </div>
                         <div>
-                          <div className={`text-xs sm:text-sm font-semibold ${isSelected ? "text-stone-400" : isExcluded ? "text-rose-900" : "text-stone-800"}`}>
+                          <div className={`text-xs sm:text-sm font-semibold ${isSelected ? "text-(color:--color-text-secondary)" : isExcluded ? "text-rose-900" : "text-(color:--color-text-primary)"}`}>
                             {opt.label}
                           </div>
-                          <div className="text-[11px] text-stone-500 line-clamp-2 mt-0.5 leading-snug">
+                          <div className="text-[11px] text-(color:--color-text-secondary) line-clamp-2 mt-0.5 leading-snug">
                             {opt.description}
                           </div>
                         </div>
@@ -3098,8 +3075,8 @@ function getRegionBucket(text: string): string | null {
               </div>
 
               {/* Anything Else You'd Like to Include */}
-              <div className="pt-2 border-t border-stone-200">
-                <label className="block text-[11px] font-semibold text-stone-500 uppercase tracking-wider mb-2">
+              <div className="pt-2 border-t border-(color:--color-border)">
+                <label className="block text-[11px] font-semibold text-(color:--color-text-secondary) uppercase tracking-wider mb-2">
                   Anything Else You&apos;d Like to Include?
                 </label>
                 <textarea
@@ -3107,7 +3084,7 @@ function getRegionBucket(text: string): string | null {
                   value={activityRequests}
                   onChange={(e) => setActivityRequests(e.target.value)}
                   placeholder="e.g. a day trip to a nearby island, a concert, local markets..."
-                  className="w-full rounded-lg border border-stone-300 bg-white px-3.5 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20 transition-all resize-y"
+                  className="w-full rounded-lg border border-(color:--color-border) bg-(color:--color-surface) px-3.5 py-2.5 text-sm text-(color:--color-text-primary) placeholder:text-(color:--color-text-secondary) focus:outline-none focus:border-(color:--color-accent) focus:ring-2 focus:ring-(color:--color-focus)/20 transition-all resize-y"
                 />
               </div>
             </div>
@@ -3117,44 +3094,44 @@ function getRegionBucket(text: string): string | null {
           {currentStep === 4 && (
             <div className="space-y-7 animate-in fade-in duration-200">
               <div>
-                <h1 className="font-serif text-2xl sm:text-3xl font-normal text-stone-900 tracking-tight">
+                <h1 className="font-display text-2xl sm:text-3xl font-normal text-(color:--color-text-primary) tracking-tight">
                   Review your trip
                 </h1>
-                <p className="mt-1 text-xs sm:text-sm text-stone-500">
+                <p className="mt-1 text-xs sm:text-sm text-(color:--color-text-secondary)">
                   Everything look good? Hit generate to build your itinerary.
                 </p>
               </div>
 
               {/* Summary Card with Golden Banner */}
-              <div className="rounded-xl border border-stone-200/90 overflow-hidden bg-white shadow-xs">
+              <div className="rounded-xl border border-(color:--color-border)/90 overflow-hidden bg-(color:--color-surface) shadow-xs">
                 {/* Golden Ochre Banner */}
-                <div className="bg-[#C6923B] px-6 py-5 text-white">
-                  <div className="text-[10px] font-semibold uppercase tracking-widest text-white/80">
+                <div className="bg-(color:--color-accent) px-6 py-5 text-(color:--color-on-accent)">
+                  <div className="text-[10px] font-semibold uppercase tracking-widest text-(color:--color-on-accent)/80">
                     {tripType === "destination" ? "Destination Trip" : "Road Trip"}
                   </div>
-                  <div className="font-serif text-2xl font-normal mt-0.5 tracking-tight">
+                  <div className="font-display text-2xl font-normal mt-0.5 tracking-tight">
                     {tripName.trim() || "Untitled Trip"}
                   </div>
                 </div>
 
                 {/* Details Table */}
-                <div className="p-6 divide-y divide-stone-100 text-xs sm:text-sm">
-                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                    <span className="text-stone-400 font-medium">Type</span>
-                    <span className="font-medium text-stone-900">
+                <div className="p-6 divide-y divide-(color:--color-border) text-xs sm:text-sm">
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
+                    <span className="text-(color:--color-text-secondary) font-medium">Type</span>
+                    <span className="font-medium text-(color:--color-text-primary)">
                       {tripType === "destination" ? "Destination Trip" : "Road Trip"}
                     </span>
                   </div>
 
                   {tripType === "destination" ? (
                     <>
-                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                        <span className="text-stone-400 font-medium">Departure City</span>
-                        <div className="text-stone-900">
+                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
+                        <span className="text-(color:--color-text-secondary) font-medium">Departure City</span>
+                        <div className="text-(color:--color-text-primary)">
                           {startingCity ? (
                             <div>
                               <span className="font-semibold">{startingCity.name}</span>
-                              <span className="text-xs text-stone-500 block">
+                              <span className="text-xs text-(color:--color-text-secondary) block">
                                 {startingCity.description}
                               </span>
                             </div>
@@ -3164,13 +3141,13 @@ function getRegionBucket(text: string): string | null {
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                        <span className="text-stone-400 font-medium">Destination</span>
-                        <div className="text-stone-900">
+                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
+                        <span className="text-(color:--color-text-secondary) font-medium">Destination</span>
+                        <div className="text-(color:--color-text-primary)">
                           {primaryDestination ? (
                             <div>
                               <span className="font-semibold">{primaryDestination.name}</span>
-                              <span className="text-xs text-stone-500 block">
+                              <span className="text-xs text-(color:--color-text-secondary) block">
                                 {primaryDestination.description}
                               </span>
                             </div>
@@ -3180,31 +3157,31 @@ function getRegionBucket(text: string): string | null {
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                        <span className="text-stone-400 font-medium">Off-Path Distance</span>
-                        <span className="text-stone-900">
+                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
+                        <span className="text-(color:--color-text-secondary) font-medium">Off-Path Distance</span>
+                        <span className="text-(color:--color-text-primary)">
                           {(clampOffPathKm("destination", detourKm) ?? 0) > 0
                             ? `Up to ${clampOffPathKm("destination", detourKm)} km outside ${primaryDestination?.name ?? "the destination"}`
                             : "Destination only"}
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                        <span className="text-stone-400 font-medium">Preferred Airline</span>
-                        <span className="text-stone-900">
+                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
+                        <span className="text-(color:--color-text-secondary) font-medium">Preferred Airline</span>
+                        <span className="text-(color:--color-text-primary)">
                           {preferredAirline || "No Preference"}
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                        <span className="text-stone-400 font-medium">Additional Stops</span>
-                        <div className="text-stone-900">
+                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
+                        <span className="text-(color:--color-text-secondary) font-medium">Additional Stops</span>
+                        <div className="text-(color:--color-text-primary)">
                           {additionalStops.length > 0 ? (
                             <div className="flex flex-wrap gap-1.5">
                               {additionalStops.map((stop) => (
                                 <span
                                   key={stop.placeId}
-                                  className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs bg-stone-100 text-stone-800 border border-stone-200"
+                                  className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs bg-(color:--color-surface-muted) text-(color:--color-text-primary) border border-(color:--color-border)"
                                 >
                                   {stop.name}
                                 </span>
@@ -3218,13 +3195,13 @@ function getRegionBucket(text: string): string | null {
                     </>
                   ) : (
                     <>
-                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                        <span className="text-stone-400 font-medium">Starting City</span>
-                        <div className="text-stone-900">
+                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
+                        <span className="text-(color:--color-text-secondary) font-medium">Starting City</span>
+                        <div className="text-(color:--color-text-primary)">
                           {startingCity ? (
                             <div>
                               <span className="font-semibold">{startingCity.name}</span>
-                              <span className="text-xs text-stone-500 block">
+                              <span className="text-xs text-(color:--color-text-secondary) block">
                                 {startingCity.description}
                               </span>
                             </div>
@@ -3234,14 +3211,14 @@ function getRegionBucket(text: string): string | null {
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                        <span className="text-stone-400 font-medium">Ending City</span>
-                        <div className="text-stone-900">
+                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
+                        <span className="text-(color:--color-text-secondary) font-medium">Ending City</span>
+                        <div className="text-(color:--color-text-primary)">
                           {isRoundTrip ? (
                             startingCity ? (
                               <div>
                                 <span className="font-semibold">{startingCity.name}</span>
-                                <span className="text-xs text-[#A27228] font-medium block">
+                                <span className="text-xs text-(color:--color-accent) font-medium block">
                                   Round trip back to starting city
                                 </span>
                               </div>
@@ -3251,7 +3228,7 @@ function getRegionBucket(text: string): string | null {
                           ) : endingCity ? (
                             <div>
                               <span className="font-semibold">{endingCity.name}</span>
-                              <span className="text-xs text-stone-500 block">
+                              <span className="text-xs text-(color:--color-text-secondary) block">
                                 {endingCity.description}
                               </span>
                             </div>
@@ -3261,15 +3238,15 @@ function getRegionBucket(text: string): string | null {
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                        <span className="text-stone-400 font-medium">Stops Along the Way</span>
-                        <div className="text-stone-900">
+                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
+                        <span className="text-(color:--color-text-secondary) font-medium">Stops Along the Way</span>
+                        <div className="text-(color:--color-text-primary)">
                           {stopsAlongWay.length > 0 ? (
                             <div className="flex flex-wrap gap-1.5">
                               {stopsAlongWay.map((stop) => (
                                 <span
                                   key={stop.placeId}
-                                  className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs bg-stone-100 text-stone-800 border border-stone-200"
+                                  className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs bg-(color:--color-surface-muted) text-(color:--color-text-primary) border border-(color:--color-border)"
                                 >
                                   {stop.name}
                                 </span>
@@ -3281,35 +3258,35 @@ function getRegionBucket(text: string): string | null {
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                        <span className="text-stone-400 font-medium">Off-Path Distance</span>
-                        <span className="text-stone-900">
+                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
+                        <span className="text-(color:--color-text-secondary) font-medium">Off-Path Distance</span>
+                        <span className="text-(color:--color-text-primary)">
                           {`${clampOffPathKm("road_trip", detourKm) ?? OFF_PATH_LIMITS.road_trip.default} km off the route`}
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                        <span className="text-stone-400 font-medium">Daily Driving</span>
-                        <span className="text-stone-900">
+                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
+                        <span className="text-(color:--color-text-secondary) font-medium">Daily Driving</span>
+                        <span className="text-(color:--color-text-primary)">
                           {dailyDrivingDistance ? `${dailyDrivingDistance} miles` : "300 miles (default)"}
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                        <span className="text-stone-400 font-medium">Round Trip</span>
-                        <span className="text-stone-900">{isRoundTrip ? "Yes" : "No"}</span>
+                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
+                        <span className="text-(color:--color-text-secondary) font-medium">Round Trip</span>
+                        <span className="text-(color:--color-text-primary)">{isRoundTrip ? "Yes" : "No"}</span>
                       </div>
                     </>
                   )}
 
-                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                    <span className="text-stone-400 font-medium">Dates</span>
-                    <span className="text-stone-900">{formatDatesDisplay()}</span>
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
+                    <span className="text-(color:--color-text-secondary) font-medium">Dates</span>
+                    <span className="text-(color:--color-text-primary)">{formatDatesDisplay()}</span>
                   </div>
 
-                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                    <span className="text-stone-400 font-medium">Trip Styles</span>
-                    <span className="text-stone-900">
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
+                    <span className="text-(color:--color-text-secondary) font-medium">Trip Styles</span>
+                    <span className="text-(color:--color-text-primary)">
                       {selectedStyles.length > 0
                         ? selectedStyles
                             .map((s) => AVAILABLE_STYLES.find((opt) => opt.value === s)?.label || s)
@@ -3318,9 +3295,9 @@ function getRegionBucket(text: string): string | null {
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                    <span className="text-stone-400 font-medium">Excluded Styles</span>
-                    <span className="text-stone-900">
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
+                    <span className="text-(color:--color-text-secondary) font-medium">Excluded Styles</span>
+                    <span className="text-(color:--color-text-primary)">
                       {excludedStyles.length > 0
                         ? excludedStyles
                             .map((s) => AVAILABLE_STYLES.find((opt) => opt.value === s)?.label || s)
@@ -3329,9 +3306,9 @@ function getRegionBucket(text: string): string | null {
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                    <span className="text-stone-400 font-medium">Excluded Locations</span>
-                    <div className="text-stone-900">
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
+                    <span className="text-(color:--color-text-secondary) font-medium">Excluded Locations</span>
+                    <div className="text-(color:--color-text-primary)">
                       {excludedLocations.length > 0 ? (
                         <div className="flex flex-wrap gap-1.5">
                           {excludedLocations.map((loc) => (
@@ -3352,49 +3329,49 @@ function getRegionBucket(text: string): string | null {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                    <span className="text-stone-400 font-medium">Budget</span>
-                    <span className="text-stone-900">{formatBudgetDisplay()}</span>
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
+                    <span className="text-(color:--color-text-secondary) font-medium">Budget</span>
+                    <span className="text-(color:--color-text-primary)">{formatBudgetDisplay()}</span>
                   </div>
 
-                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                    <span className="text-stone-400 font-medium">Pacing</span>
-                    <span className="text-stone-900 capitalize">{pacing || "—"}</span>
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
+                    <span className="text-(color:--color-text-secondary) font-medium">Pacing</span>
+                    <span className="text-(color:--color-text-primary) capitalize">{pacing || "—"}</span>
                   </div>
 
-                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                    <span className="text-stone-400 font-medium">Accommodation</span>
-                    <span className="text-stone-900">
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
+                    <span className="text-(color:--color-text-secondary) font-medium">Accommodation</span>
+                    <span className="text-(color:--color-text-primary)">
                       {selectedAccommodations.length > 0 ? selectedAccommodations.join(", ") : "—"}
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                    <span className="text-stone-400 font-medium">Hotel Suggestions</span>
-                    <span className="text-stone-900">{suggestHotels ? "Enabled" : "Disabled"}</span>
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
+                    <span className="text-(color:--color-text-secondary) font-medium">Hotel Suggestions</span>
+                    <span className="text-(color:--color-text-primary)">{suggestHotels ? "Enabled" : "Disabled"}</span>
                   </div>
 
-                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                    <span className="text-stone-400 font-medium">Flight Suggestions</span>
-                    <span className="text-stone-900">{suggestTransport ? "Enabled" : "Disabled"}</span>
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
+                    <span className="text-(color:--color-text-secondary) font-medium">Flight Suggestions</span>
+                    <span className="text-(color:--color-text-primary)">{suggestTransport ? "Enabled" : "Disabled"}</span>
                   </div>
 
-                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                    <span className="text-stone-400 font-medium">Activities</span>
-                    <span className="text-stone-900">
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
+                    <span className="text-(color:--color-text-secondary) font-medium">Activities</span>
+                    <span className="text-(color:--color-text-primary)">
                       {selectedActivities.length > 0 ? selectedActivities.join(", ") : "—"}
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-stone-700">
-                    <span className="text-stone-400 font-medium">Must-Visit Places</span>
-                    <div className="text-stone-900">
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
+                    <span className="text-(color:--color-text-secondary) font-medium">Must-Visit Places</span>
+                    <div className="text-(color:--color-text-primary)">
                       {mustVisit.length > 0 ? (
                         <div className="flex flex-wrap gap-1.5">
                           {mustVisit.map((place) => (
                             <span
                               key={place.placeId}
-                              className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs bg-[#FDF9F2] text-[#A27228] border border-[#C6923B]/30"
+                              className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs bg-(color:--color-surface) text-(color:--color-accent) border border-(color:--color-accent)/30"
                               title={place.address ?? undefined}
                             >
                               ★ {place.name}
@@ -3415,12 +3392,12 @@ function getRegionBucket(text: string): string | null {
 
 
           {/* Card Footer Across All Steps */}
-          <div className="mt-10 pt-6 border-t border-stone-100 flex items-center justify-between">
+          <div className="mt-10 pt-6 border-t border-(color:--color-border) flex items-center justify-between">
             {/* Left Action: Home on step 1, Back on step 2-4 */}
             {currentStep === 1 ? (
               <Link
                 href="/trips"
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-stone-200 bg-white text-stone-700 text-xs sm:text-sm font-medium hover:bg-stone-50 transition-colors"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-primary) text-xs sm:text-sm font-medium hover:bg-(color:--color-background) transition-colors"
               >
                 <span>←</span>
                 <span>Home</span>
@@ -3429,7 +3406,7 @@ function getRegionBucket(text: string): string | null {
               <button
                 type="button"
                 onClick={handleBack}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-stone-200 bg-white text-stone-700 text-xs sm:text-sm font-medium hover:bg-stone-50 transition-colors"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-primary) text-xs sm:text-sm font-medium hover:bg-(color:--color-background) transition-colors"
               >
                 <span>←</span>
                 <span>Back</span>
@@ -3442,8 +3419,8 @@ function getRegionBucket(text: string): string | null {
                 <span
                   key={dot}
                   className={`transition-all duration-300 ${currentStep === dot
-                    ? "w-6 h-1.5 bg-[#C6923B] rounded-full"
-                    : "w-1.5 h-1.5 bg-stone-300 rounded-full"
+                    ? "w-6 h-1.5 bg-(color:--color-accent) rounded-full"
+                    : "w-1.5 h-1.5 bg-(color:--color-border) rounded-full"
                     }`}
                 />
               ))}
@@ -3454,7 +3431,7 @@ function getRegionBucket(text: string): string | null {
               <button
                 type="button"
                 onClick={handleNext}
-                className="inline-flex items-center gap-1.5 px-6 py-2.5 rounded-lg bg-[#C6923B] hover:bg-[#B3802F] text-white text-xs sm:text-sm font-medium transition-colors shadow-xs"
+                className="inline-flex items-center gap-1.5 px-6 py-2.5 rounded-lg bg-(color:--color-accent) hover:bg-(color:--color-accent-hover) text-(color:--color-on-accent) text-xs sm:text-sm font-medium transition-colors shadow-xs"
               >
                 <span>Continue</span>
                 <span>→</span>
@@ -3464,11 +3441,11 @@ function getRegionBucket(text: string): string | null {
                 type="button"
                 onClick={handleOpenTripPlan}
                 disabled={isSubmitting}
-                className="inline-flex items-center gap-1.5 px-6 py-2.5 rounded-lg bg-[#C6923B] hover:bg-[#B3802F] text-white text-xs sm:text-sm font-medium transition-colors shadow-xs disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 px-6 py-2.5 rounded-lg bg-(color:--color-accent) hover:bg-(color:--color-accent-hover) text-(color:--color-on-accent) text-xs sm:text-sm font-medium transition-colors shadow-xs disabled:opacity-60"
               >
                 {isSubmitting ? (
                   <>
-                    <svg className="animate-spin -ml-1 mr-2 h-4 w-4 text-white" fill="none" viewBox="0 0 24 24">
+                    <svg className="animate-spin -ml-1 mr-2 h-4 w-4 text-(color:--color-on-accent)" fill="none" viewBox="0 0 24 24">
                       <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                       <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" />
                     </svg>
@@ -3490,10 +3467,10 @@ export default function CreateTripPage() {
   return (
     <Suspense
       fallback={
-        <div className="min-h-screen bg-[#FAF8F5] flex items-center justify-center p-6 select-none">
+        <div className="flex-1 flex items-center justify-center p-6 select-none">
           <div className="flex flex-col items-center gap-3">
-            <div className="w-8 h-8 rounded-full border-2 border-[#C6923B] border-t-transparent animate-spin" />
-            <p className="text-sm font-medium text-stone-600">Loading trip builder...</p>
+            <div className="w-8 h-8 rounded-full border-2 border-(color:--color-accent) border-t-transparent animate-spin" />
+            <p className="text-sm font-medium text-(color:--color-text-secondary)">Loading trip builder...</p>
           </div>
         </div>
       }
