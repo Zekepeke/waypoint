@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
 import GoogleSignInButton, { GOOGLE_GENERIC_ERROR, googleErrorMessage } from "@/components/auth/GoogleSignIn";
+import PasswordInput from "@/components/auth/PasswordInput";
 import { useAuth } from "@/context/AuthContext";
 import { completeProfileDestination, postAuthDestination, routes } from "@/lib/routes";
 
@@ -99,7 +100,7 @@ export default function LoginForm({ onForgotPassword }: LoginFormProps = {}) {
             Forgot password?
           </button>
         </div>
-        <input id="login-password" type="password" autoComplete="current-password" className="wp-control"
+        <PasswordInput id="login-password" autoComplete="current-password" className="wp-control"
           value={password} disabled={busy || googleBusy} onChange={(e) => setPassword(e.target.value)} aria-invalid={error ? true : undefined} />
       </div>
 

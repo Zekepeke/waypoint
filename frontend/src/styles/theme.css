@@ -51,6 +51,11 @@
   --color-on-accent-muted: rgb(248 245 236 / 72%);
   --color-photo-wash-start: rgb(238 235 221 / 50%);
   --color-photo-wash-mid: rgb(238 235 221 / 75%);
+  --color-surface-inverse: var(--palette-pine-900);
+  --color-border-inverse: rgb(248 245 236 / 16%);
+  --color-accent-on-inverse: var(--palette-pine-100);
+  --color-scrim-inverse: rgb(18 41 31 / 82%);
+  --color-sage: var(--palette-sage);
   --color-focus: rgb(185 90 43 / 40%);
   --color-google-blue: #4285f4;
   --color-google-green: #34a853;
@@ -125,8 +130,13 @@
   --duration-tab: 200ms;
   --duration-modal: 250ms;
   --duration-image: 400ms;
+  --duration-reveal: 700ms;
+  --duration-lift: 1500ms;
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --ease-enter: cubic-bezier(0, 0, 0.2, 1);
+  --ease-lift: cubic-bezier(0.45, 0, 0.15, 1);
+  --ease-reveal: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-accordion: cubic-bezier(0.4, 0, 0.2, 1);
 
   /* Layout */
   --breakpoint-sm: 40rem;

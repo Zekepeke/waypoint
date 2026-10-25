@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import PasswordInput from "@/components/auth/PasswordInput";
 
 const MIN_PASSWORD_LENGTH = 6;
 
@@ -91,9 +92,8 @@ export default function ResetPasswordForm({ onBackToLogin }: ResetPasswordFormPr
         <label htmlFor="new-password" className="wp-label">
           New password
         </label>
-        <input
+        <PasswordInput
           id="new-password"
-          type="password"
           autoComplete="new-password"
           autoFocus
           className="wp-control"
@@ -109,9 +109,8 @@ export default function ResetPasswordForm({ onBackToLogin }: ResetPasswordFormPr
         <label htmlFor="confirm-new-password" className="wp-label">
           Confirm new password
         </label>
-        <input
+        <PasswordInput
           id="confirm-new-password"
-          type="password"
           autoComplete="new-password"
           className="wp-control"
           value={confirm}

@@ -6,25 +6,25 @@ const STEPS = [
 
 export default function HowItWorks() {
   return (
-    <section className="lp-band wp-section" id="how">
+    <section className="lp-section lp-how" id="how" aria-labelledby="lp-how-title">
       <div className="wp-container">
-        <div className="wp-section-header">
-          <div className="lp-head-stack">
-            <span className="wp-eyebrow">How it works</span>
-            <h2 className="wp-h2">
-              From a sentence to a <span className="wp-emphasis">real itinerary</span>
-            </h2>
-          </div>
+        <div className="lp-head-stack lp-how-head">
+          <span className="wp-eyebrow">How it works</span>
+          <h2 className="lp-title" id="lp-how-title">
+            From a sentence to a <span className="wp-emphasis">real itinerary</span>
+          </h2>
         </div>
-        <div className="lp-steps">
+        <ol className="lp-steps">
           {STEPS.map((s, i) => (
-            <div className="lp-step" key={s.title}>
-              <span className="wp-marker lp-step-marker">{i + 1}</span>
+            <li className="lp-step" key={s.title}>
+              <span className="lp-step-num" aria-hidden="true">
+                {String(i + 1).padStart(2, "0")}
+              </span>
               <h3 className="wp-h3">{s.title}</h3>
               <p className="wp-body lp-muted">{s.body}</p>
-            </div>
+            </li>
           ))}
-        </div>
+        </ol>
       </div>
     </section>
   );
