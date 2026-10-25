@@ -9,25 +9,40 @@ from pydantic import BaseModel
 
 from trip_assistant.context.views import budget_view
 from trip_assistant.context.weather import weather_for_day
-from trip_assistant.tools.read.itinerary import DayArgs, _snapshot, no_plan
+from typing import Optional
+
+from pydantic import Field
+
+from trip_assistant.tools.read.itinerary import _snapshot, no_plan
 from trip_assistant.tools.registry import Tool, ToolContext
 
 
-class GetWeather(Tool[DayArgs]):
+class WeatherArgs(BaseModel):
+    day: Optional[int] = Field(default=None, ge=1, description="Day number; leave out for the whole trip.")
+
+
+class GetWeather(Tool[WeatherArgs]):
     name = "get_weather"
-    description = ("A day's weather: condition, high/low °F, rain chance, sunrise/sunset, and per-activity "
-                   "weather when known. Says when it's a monthly average rather than a forecast, or why there's none.")
-    args_model = DayArgs
+    description = "Weather for one day, or with no day a line per day for the whole trip."
+    args_model = WeatherArgs
 
-    def label(self, args: DayArgs) -> str:
-        return f"Checking the weather on day {args.day}"
+    def label(self, args: WeatherArgs) -> str:
+        return f"Checking the weather on day {args.day}" if args.day else "Checking the weather for your trip"
 
-    async def run(self, args: DayArgs, ctx: ToolContext) -> Mapping[str, object]:
+    async def run(self, args: WeatherArgs, ctx: ToolContext) -> Mapping[str, object]:
         snapshot = _snapshot(ctx)
         if (missing := no_plan(snapshot)) is not None:
             return missing
         today = ctx.today or datetime.now(timezone.utc).date()
-        return await weather_for_day(snapshot, args.day, ctx.weather, today)
+        if args.day is not None:
+            return await weather_for_day(snapshot, args.day, ctx.weather, today)
+        days = []
+        for number in snapshot.day_numbers:
+            facts = await weather_for_day(snapshot, number, ctx.weather, today)
+            weather = facts.get("weather")
+            days.append({"day": number, "date": facts.get("date"),
+                         **(weather if isinstance(weather, dict) else {"note": facts.get("note")})})
+        return {"found": True, "days": days}
 
 
 class NoArgs(BaseModel):
@@ -36,8 +51,7 @@ class NoArgs(BaseModel):
 
 class GetBudget(Tool[NoArgs]):
     name = "get_budget"
-    description = ("The trip's estimated cost for one traveler against their budget: total, remaining, getting "
-                   "there, activities, meals, local transit, per day. Hotels aren't included.")
+    description = "Estimated cost for one traveler against the budget, by category and day."
     args_model = NoArgs
 
     def label(self, args: NoArgs) -> str:

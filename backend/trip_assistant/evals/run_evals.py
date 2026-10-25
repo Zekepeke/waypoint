@@ -38,8 +38,9 @@ from trip_assistant.tests import trip_fixtures as fx
 from trip_assistant.tools.read import READ_TOOLS
 from trip_assistant.tools.registry import ToolContext, ToolRegistry
 
-# Wait before a case until the last minute's spend is under this, so a turn (two or three calls) fits under 8K.
-PACE_TOKENS = 3500
+# Wait before a case until the last minute's spend is under this, so a turn (two or three calls, ~4-6K tokens
+# uncached) fits under the free tier's 8K a minute and the run measures the assistant, not the rate limit.
+PACE_TOKENS = 2000
 
 
 @dataclass
@@ -111,6 +112,10 @@ async def run(cases: list[Case], llm: LLMClient) -> list[CaseResult]:
         if len(recent) == 2 and all(r.error and r.error.startswith("ASSISTANT_UNAVAILABLE") for r in recent):
             print("\nThe model can't be reached (twice in a row); stopping. Check GROQ_API_KEY and that this network "
                   "can reach api.groq.com: python -m trip_assistant.llm.cache_check", file=sys.stderr)
+            break
+        if len(recent) == 2 and all(r.error and r.error.startswith("ASSISTANT_BUSY") for r in recent):
+            print("\nBoth models are rate limited (twice in a row); stopping. Waits of minutes mean the free tier's "
+                  "daily or hourly token allowance is spent: try again later.", file=sys.stderr)
             break
     return results
 

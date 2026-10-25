@@ -17,7 +17,7 @@ from app.main import app
 from app.dependencies import get_weather_service
 from app.services.weather import WeatherService
 from recommendation_system.places.tomtom import TomTomHours
-from trip_assistant.api.dependencies import get_conversation_store, get_llm_client, get_tomtom
+from trip_assistant.api.dependencies import get_conversation_store, get_flight_lookup, get_llm_client, get_tomtom
 from trip_assistant.conversations.repository import InMemoryConversationStore
 from trip_assistant.llm.fake import ScriptedLLMClient
 from trip_assistant.tests import trip_fixtures as fx
@@ -45,6 +45,8 @@ def _fresh_limits() -> None:
     from trip_assistant.prompts.context_block import clear_rendered
     clear_places_cache()
     clear_rendered()
+    from trip_assistant.tools.read.trip_info import clear_flight_cache
+    clear_flight_cache()
 
 
 @pytest.fixture
@@ -73,6 +75,7 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> Iterator[Harness]:
     app.dependency_overrides[get_llm_client] = lambda: llm
     app.dependency_overrides[get_weather_service] = lambda: WeatherService(enabled=False)
     app.dependency_overrides[get_tomtom] = lambda: TomTomHours(None)
+    app.dependency_overrides[get_flight_lookup] = lambda: (None, False)
     yield h
     app.dependency_overrides.clear()
 

@@ -48,7 +48,8 @@ def make_trip(trip_id: str = TRIP_ID, members: Optional[dict[str, Role]] = None)
         primary_destination="Paris, France",
         stops=[PlaceItem(place_id="place-paris", name="Paris, France")],
         preferences=TripPreferencesOut(budget=1500, pace="moderate"),
-        trip_members={uid: TripMember(role=role, joined_at=now) for uid, role in roles.items()},
+        trip_members={uid: TripMember(role=role, joined_at=now, username=uid.replace("-", "_"))
+                      for uid, role in roles.items()},
         created_at=now,
         updated_at=now,
     )

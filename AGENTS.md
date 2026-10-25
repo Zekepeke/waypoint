@@ -85,7 +85,7 @@ real APIs and spends the shared Geoapify quota (3,000 credits/day, roughly 60-10
 
 After changing anything in `backend/trip_assistant/` that shapes answers (the rules in `prompts/`, the tools in
 `tools/read/`, the views in `context/`, the model), run its grounding evals:
-`cd backend && python -m trip_assistant.evals.run_evals` (17 questions with known answers about a fixed trip, real
+`cd backend && python -m trip_assistant.evals.run_evals` (22 questions with known answers about a fixed trip, real
 Groq calls paced under the free tier's tokens-per-minute limit). See `backend/trip_assistant/README.md`.
 
 ## Team and story ownership

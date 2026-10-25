@@ -131,6 +131,23 @@ def test_rate_limited_primary_falls_back_once() -> None:
     assert isinstance(completed, Completed) and completed.model == FALLBACK
 
 
+def test_a_server_error_on_the_primary_is_retried_on_the_primary() -> None:
+    models: list[str] = []
+    statuses = iter([503, 200])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        model = json.loads(request.content)["model"]
+        models.append(model)
+        if next(statuses) == 503:
+            return httpx.Response(503, json={"error": {"message": "busy"}})
+        return _sse(_chunk(model, {"content": "ok"}), _chunk(model, {}, "stop", USAGE))
+
+    events = _collect(handler)
+    assert models == [PRIMARY, PRIMARY]
+    completed = events[-1]
+    assert isinstance(completed, Completed) and completed.model == PRIMARY
+
+
 def test_both_models_rate_limited_is_busy_with_retry_after() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(429, json={"error": {"message": "rate limited"}}, headers={"retry-after": "7"})

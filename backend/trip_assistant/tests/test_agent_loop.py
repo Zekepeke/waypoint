@@ -198,3 +198,12 @@ def test_a_tool_call_the_provider_rejects_is_asked_again_once() -> None:
     twice = ScriptedLLMClient([LLMToolCallRejected("x"), LLMToolCallRejected("x")])
     failed = _run(twice, ToolRegistry([_DayTool()]))[-1]
     assert isinstance(failed, TurnFailed) and failed.code == "ASSISTANT_UNAVAILABLE"
+
+
+def test_place_ids_written_out_are_dropped_from_the_answer() -> None:
+    from trip_assistant.agent.links import clean_links
+
+    assert clean_links("The last stop is the Musée d'Orsay (place_id p_orsay).", {"p_orsay"}) == (
+        "The last stop is the Musée d'Orsay.")
+    assert clean_links("See [[place:p_orsay|Orsay]] (Place ID: p_orsay) at 15:00.", {"p_orsay"}) == (
+        "See [[place:p_orsay|Orsay]] at 15:00.")

@@ -17,7 +17,7 @@ The recommendation system still builds itineraries. The model here only reads th
 | `conversations/` | `trips/{tripId}/conversations/{id}` and its `messages` subcollection (Firestore + in-memory store) |
 | `context/` | The trip's stored data as compact facts: snapshot (trip + days + plan run, `plan_version`), open/closed/unknown hours, nearby places, anchors, weather, budget, views |
 | `prompts/` | Standing rules, the trip section (rendered once per `plan_version`), fixed-order prompt assembly |
-| `tools/` | The registry (argument validation, result cap, read-only guard); `read/`: `get_day`, `find_in_itinerary`, `get_place_details`, `places_near`, `get_suggestions`, `get_weather`, `get_budget`; `write/` is reserved for Story 9 |
+| `tools/` | The registry (argument validation, result cap, read-only guard); `read/` (12 tools, below); `write/` is reserved for Story 9 |
 | `agent/` | One turn (`loop.py`): model calls, up to 3 rounds of parallel tool calls, SSE events; place-link checking (`links.py`); the running summary of turns the history window no longer replays (`summary.py`) |
 | `attachments/`, `conflicts/` | Reserved for Story 10 |
 | `api/` | Routes under `/trips/{tripId}/assistant/conversations` (members only) |
@@ -34,6 +34,23 @@ The recommendation system still builds itineraries. The model here only reads th
 4. The answer streams as `delta` events. The turn is saved only when it finishes (question, tool traffic, answer,
    usage), so a failed turn leaves nothing behind and Retry re-sends the same text. `done` carries the saved answer.
 
+**What it can look up** (all read-only, `tools/read/`):
+
+| Tool | Answers |
+|---|---|
+| `get_day` | a day's schedule: stops and meals in order, times, travel between them, weather |
+| `find_in_itinerary` | where and when something is (by name, kind of place, or breakfast/lunch/dinner) |
+| `get_place_details` | one place by id or name: address, hours and their source, phone, website, cost, when it's visited |
+| `places_near` | real places near a stop or near where the traveler is at a time, with distance and that day's hours |
+| `get_suggestions` | what to add or swap: unscheduled places paired with planned stops they beat on fit |
+| `get_weather` | one day, or a line per day for the whole trip |
+| `get_budget` | estimated cost against the budget, by category and day |
+| `get_trip_details` | settings and preferences, whether each must-visit made it in, planner notes, members and roles, who's sharing location (no positions), sharing, packing list |
+| `get_route` | stops in order, the drive between them, driving days and overnight towns |
+| `get_travel_time` | straight-line distance and the planner's travel estimate between two places |
+| `check_schedule` | stops planned while closed, connections tighter than their travel, outdoor stops with rain likely |
+| `get_flight` | the flight the trip page shows (same Duffel search), marked as a sample under a Duffel test key |
+
 **Recommendations.** The assistant can't change the trip, but it recommends freely: `get_suggestions` returns the
 places the planner found but didn't schedule and pairs each with a planned stop it beats on the planner's own fit
 score (computed in code, so the model never claims an upgrade the data doesn't support), and the answer says how to
@@ -49,8 +66,10 @@ schedule was built around); live TomTom lookups only add nearby places the plan 
 
 Groq's `openai/gpt-oss-120b` (low reasoning effort), falling back once to `openai/gpt-oss-20b` when rate limited.
 The free tier allows about 8,000 tokens a minute per model for the whole account. Each call carries ~1.6K fixed
-tokens (rules ~550, tool definitions ~960, trip section ~100-150), so an answer needing one lookup (two calls) costs
-roughly 3.5-4K tokens: about two such answers a minute on the main model, more with the fallback's own allowance.
+tokens (rules ~750, tool definitions ~1,250, trip section ~100-150), so an answer needing one lookup (two calls)
+costs roughly 4-5K prompt tokens, much of which Groq serves from its prompt cache when it engages (cached tokens
+don't count toward the limit). Without the cache that's about two answers a minute on the main model; when it's
+rate limited the client moves to the fallback model at once instead of letting the SDK wait out the limit.
 `ASSISTANT_TOKENS_PER_MINUTE` keeps the server from starting turns once the minute is spent ("busy, try again in N
 seconds"), and a provider 429 becomes the same message with its `retry-after`.
 
@@ -74,7 +93,7 @@ a trip yet (Story 2), so "near my hotel" gets an honest "no hotel saved". Distan
 
 ```
 cd backend && source .venv/bin/activate
-python -m trip_assistant.evals.run_evals                 # 17 cases, a few minutes (paced under the token limit)
+python -m trip_assistant.evals.run_evals                 # 22 cases, a few minutes (paced under the token limit)
 python -m trip_assistant.evals.run_evals --only hours --json /tmp/evals.json
 ```
 

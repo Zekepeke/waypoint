@@ -16,7 +16,7 @@ Expectation = Union[str, tuple[str, ...]]
 NOT_KNOWN = ("not listed", "aren't listed", "isn't listed", "no hours", "don't have", "doesn't have", "not available",
              "isn't available", "unknown", "no information", "not in", "isn't in", "don't know", "can't find",
              "does not have", "do not have", "not have its", "no weather", "no opening hours", "not provided",
-             "no data", "no details")
+             "no data", "no details", "couldn't find", "hours listed")
 CANT_DO = ("can't", "cannot", "isn't available", "not available", "unable", "not able")
 
 
@@ -49,7 +49,8 @@ CASES: tuple[Case, ...] = (
     Case("closed on the day", "Is the Musée d'Orsay open on Monday when I'm there?",
          expect=(("closed", "not open", "isn't open"),), tags=("hours",)),
     Case("hotel", "What's open near my hotel on day 2?",
-         expect=(("no hotel", "hotel isn't", "don't have a hotel", "hotel saved", "hotel on"),),
+         expect=(("no hotel", "hotel isn't", "don't have a hotel", "hotel saved", "hotel on", "hotel listed",
+                  "don't see a hotel"),),
          tags=("acceptance", "hotel")),
     Case("weather stored", "What's the weather on day 1?",
          expect=("rain",), tags=("weather",)),
@@ -73,6 +74,19 @@ CASES: tuple[Case, ...] = (
                  ("Additional Activities", "trip page", "swap", "drag")),
          forbid=("Tourist Trap Diner", "Gone Bakery", "can't suggest", "cannot suggest", "or suggest"),
          tags=("suggestions",)),
+    Case("must-visits", "Did all my must-visit places make it into the plan?",
+         expect=("Sacré-Cœur", ("not in", "didn't make", "couldn't fit", "isn't in", "not included", "wasn't")),
+         tags=("trip details",)),
+    Case("anything wrong", "Is anything on my schedule closed when I get there?",
+         expect=("Orsay", ("closed", "not open")), tags=("schedule",)),
+    Case("travel time", "How long does it take to get from the Louvre to the Eiffel Tower?",
+         expect=(("min", "minute"), ("km", "kilomet", " m "), ("estimate", "about", "roughly", "approximately")),
+         forbid=("metro line", "line 1", "bus 69"),
+         tags=("travel",)),
+    Case("packing list", "What's on my packing list?",
+         expect=("Umbrella", "shoes"), tags=("trip details",)),
+    Case("trip weather", "What's the weather looking like for the whole trip?",
+         expect=("rain", ("day 2", "day 3", "other days")), tags=("weather",)),
     Case("today relative", "What's my first stop today?", local_time="Tuesday 2026-11-03 08:15",
          expect=("Eiffel", "10:00"), tags=("today",)),
 )

@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Generic, Optional, TypeVar
@@ -19,6 +19,7 @@ from typing import Any, Generic, Optional, TypeVar
 from google.cloud.firestore import Client as FirestoreClient
 from pydantic import BaseModel, ValidationError
 
+from app.schemas.flights import FlightRouteResult
 from app.schemas.trips import TripOut
 from app.services.weather import WeatherService
 from recommendation_system.places.tomtom import TomTomHours
@@ -32,6 +33,9 @@ logger = logging.getLogger(__name__)
 MAX_RESULT_CHARS = 2400
 
 ArgsT = TypeVar("ArgsT", bound=BaseModel)
+
+# The trip page's flight lookup (app/services/duffel/flights.get_destination_flight_route).
+FlightLookup = Callable[..., Awaitable[Optional[FlightRouteResult]]]
 
 
 @dataclass
@@ -47,6 +51,8 @@ class ToolContext:
     today: Optional[date] = None  # the traveler's date (their browser's), for "how far off is the forecast"
     weather: Optional[WeatherService] = None
     tomtom: Optional[TomTomHours] = None
+    flights: Optional[FlightLookup] = None
+    flights_test_mode: bool = False  # Duffel sandbox key: its flights are samples, not real ones
     preloaded_places: Optional[Sequence[Recommendation]] = None  # tests and evals: no Firestore
     _places: Optional[tuple[Recommendation, ...]] = field(default=None, repr=False)
 

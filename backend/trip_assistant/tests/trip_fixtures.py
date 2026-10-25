@@ -7,7 +7,7 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from typing import Any, Optional
 
-from app.schemas.trips import PlaceItem, TripOut
+from app.schemas.trips import MustVisitPlace, PlaceItem, TripOut
 from recommendation_system.schemas import Activity, Day, Recommendation
 from recommendation_system.schemas.common import LatLngOut
 from recommendation_system.schemas.itinerary import DayWeather, StopOut
@@ -82,6 +82,7 @@ def latest(**extra: Any) -> dict[str, Any]:
         "stops": [StopOut(index=0, query="Paris", name="Paris", location=LatLngOut(lat=PARIS[0], lng=PARIS[1]),
                           radius_km=8.0, days=3).model_dump(by_alias=True, mode="json")],
         "request": {"excludedPlaces": []},
+        "warnings": ["Couldn't fit Sacré-Cœur into your plan: it isn't open while you're nearby."],
         **extra,
     }
 
@@ -91,5 +92,8 @@ def trip() -> TripOut:
         "start_date": MONDAY,
         "end_date": date(2026, 11, 4),
         "excluded_locations": [PlaceItem(place_id="p_excluded", name="Tourist Trap Diner")],
+        "must_visit": [MustVisitPlace(place_id="p_louvre", name="Louvre Museum"),
+                       MustVisitPlace(place_id="p_sacre", name="Sacré-Cœur")],
+        "packing_list": ["Umbrella", "Comfortable shoes"],
         "updated_at": datetime(2026, 10, 20, tzinfo=timezone.utc),
     })

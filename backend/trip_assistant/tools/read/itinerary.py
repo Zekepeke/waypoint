@@ -39,8 +39,7 @@ class DayArgs(BaseModel):
 
 class GetDay(Tool[DayArgs]):
     name = "get_day"
-    description = ("One day's schedule: every stop and meal in order with its place_id, start/end time, travel "
-                   "minutes from the previous stop, cost estimate, plus the day's stop, weather and overnight town.")
+    description = "One day's schedule: stops and meals in order with times, travel between them, and weather."
     args_model = DayArgs
 
     def label(self, args: DayArgs) -> str:
@@ -72,8 +71,7 @@ _MEALS = {"breakfast": ("05:00", "10:59"), "brunch": ("09:00", "12:59"), "lunch"
 
 class FindInItinerary(Tool[FindArgs]):
     name = "find_in_itinerary"
-    description = ("Find where and when something is on the itinerary, by place name or kind of stop (category "
-                   "such as museum, restaurant, park, or breakfast/lunch/dinner). Returns each match's day and time.")
+    description = "Where and when something is on the itinerary, by name, kind of place, or breakfast/lunch/dinner."
     args_model = FindArgs
 
     def label(self, args: FindArgs) -> str:
@@ -117,9 +115,8 @@ MAX_NAME_MATCHES = 5
 
 class GetPlaceDetails(Tool[PlaceArgs]):
     name = "get_place_details"
-    description = ("Everything stored about one place, by place_id or by name (in the itinerary or among the "
-                   "trip's other places): what it is, address, phone, website, opening hours (and their source), "
-                   "cost estimate, and when the itinerary visits it, if it does.")
+    description = ("One place by place_id or name: what it is, address, phone, website, hours, cost, and when "
+                   "it's visited.")
     args_model = PlaceArgs
 
     def label(self, args: PlaceArgs) -> str:
@@ -127,36 +124,43 @@ class GetPlaceDetails(Tool[PlaceArgs]):
 
     async def run(self, args: PlaceArgs, ctx: ToolContext) -> Mapping[str, object]:
         snapshot = _snapshot(ctx)
-        if not args.place_id and not args.name:
-            return {"found": False, "note": "Give a place_id or a name."}
-        itinerary = [a for d in snapshot.days for a in d.activities if a.place_id]
-        places = await ctx.places()
-        if args.place_id:
-            place: Optional[Union[Activity, Recommendation]] = next(
-                (a for a in itinerary if a.place_id == args.place_id), None
-            ) or next((r for r in places if r.place_id == args.place_id), None)
-            if place is None:
-                return {"found": False, "note": f"No place with id {args.place_id} is part of this trip's data."}
-            return {"found": True, **place_details_view(snapshot, place)}
+        found = await find_place(ctx, args.place_id, args.name)
+        if isinstance(found, dict):
+            return found
+        return {"found": True, **place_details_view(snapshot, found)}
 
-        wanted = _plain(args.name or "")
-        # The itinerary first (that's where the traveler's places are), then the trip's other places.
-        candidates: list[Union[Activity, Recommendation]] = [*itinerary, *places]
-        in_itinerary = len(itinerary)
-        exact = [p for p in candidates[:in_itinerary] if _plain(p.name) == wanted] or [
-            p for p in candidates[in_itinerary:] if _plain(p.name) == wanted]
-        if len(exact) == 1:
-            return {"found": True, **place_details_view(snapshot, exact[0])}
-        partial = exact or [p for p in candidates[:in_itinerary] if wanted in _plain(p.name)] or [
-            p for p in candidates[in_itinerary:] if wanted in _plain(p.name)]
-        unique = list({p.place_id: p for p in partial}.values())
-        if len(unique) == 1:
-            return {"found": True, **place_details_view(snapshot, unique[0])}
-        if not unique:
-            return {"found": False, "note": f"No place called '{args.name}' is part of this trip's data."}
-        return {
-            "found": False,
-            "note": f"Several places match '{args.name}'; ask again with one of these place_ids.",
-            "matches": [{"place_id": p.place_id, "name": p.name, "category": p.category, "address": p.address}
-                        for p in unique[:MAX_NAME_MATCHES]],
-        }
+
+Place = Union[Activity, Recommendation]
+
+
+async def find_place(ctx: ToolContext, place_id: Optional[str], name: Optional[str]) -> Union[Place, dict[str, object]]:
+    """A place in the itinerary or among the trip's other places, by id or by name (exact, then partial; the
+    itinerary first). When it can't settle on one place, the answer to give instead: not found, or the matches."""
+    snapshot = _snapshot(ctx)
+    if not place_id and not name:
+        return {"found": False, "note": "Give a place_id or a name."}
+    itinerary: list[Place] = [a for d in snapshot.days for a in d.activities if a.place_id]
+    others: list[Place] = list(await ctx.places())
+    if place_id:
+        match = next((p for p in itinerary if p.place_id == place_id), None) or next(
+            (p for p in others if p.place_id == place_id), None)
+        if match is None:
+            return {"found": False, "note": f"No place with id {place_id} is part of this trip's data."}
+        return match
+    wanted = _plain(name or "")
+    exact = [p for p in itinerary if _plain(p.name) == wanted] or [p for p in others if _plain(p.name) == wanted]
+    if len(exact) == 1:
+        return exact[0]
+    partial = exact or [p for p in itinerary if wanted in _plain(p.name)] or [
+        p for p in others if wanted in _plain(p.name)]
+    unique = list({p.place_id: p for p in partial}.values())
+    if len(unique) == 1:
+        return unique[0]
+    if not unique:
+        return {"found": False, "note": f"No place called '{name}' is part of this trip's data."}
+    return {
+        "found": False,
+        "note": f"Several places match '{name}'; ask again with one of these place_ids.",
+        "matches": [{"place_id": p.place_id, "name": p.name, "category": p.category, "address": p.address}
+                    for p in unique[:MAX_NAME_MATCHES]],
+    }

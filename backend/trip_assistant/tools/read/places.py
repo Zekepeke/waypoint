@@ -21,23 +21,21 @@ HHMM = r"^([01]\d|2[0-3]):[0-5]\d$"
 
 
 class NearbyArgs(BaseModel):
-    day: Optional[int] = Field(default=None, ge=1, description="Day number; with time, searches near where the "
-                               "traveler is then; alone, near that day's stop. Needed to know opening hours.")
+    day: Optional[int] = Field(default=None, ge=1, description="Day number; with time, near where the traveler is "
+                               "then. Needed for opening hours.")
     time: Optional[str] = Field(default=None, pattern=HHMM, description="Local time HH:MM, e.g. 18:00.")
-    end_time: Optional[str] = Field(default=None, pattern=HHMM, description="Optional: must stay open until this time.")
-    place_id: Optional[str] = Field(default=None, max_length=512,
-                                    description="Search near this place (a place_id from another tool) instead.")
+    end_time: Optional[str] = Field(default=None, pattern=HHMM, description="Must stay open until then.")
+    place_id: Optional[str] = Field(default=None, max_length=512, description="Or search near this place.")
     categories: list[Category] = Field(default_factory=list, max_length=5,
                                        description="Kinds of place; empty means any.")
     radius_km: float = Field(default=DEFAULT_RADIUS_KM, gt=0, le=MAX_RADIUS_KM)
-    open_only: bool = Field(default=True, description="Only places known to be open then (needs a day).")
+    open_only: bool = Field(default=True, description="Only places known to be open then.")
 
 
 class PlacesNear(Tool[NearbyArgs]):
     name = "places_near"
-    description = ("Real places near a stop or near where the traveler is on a day/time, nearest first, with "
-                   "straight-line distance and that day's opening hours. With open_only, only places known to be "
-                   "open then; places with no hours listed are counted but left out.")
+    description = ("Real places near a stop, or near where the traveler is on a day and time: nearest first, with "
+                   "distance and that day's hours.")
     args_model = NearbyArgs
 
     def label(self, args: NearbyArgs) -> str:

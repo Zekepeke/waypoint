@@ -28,9 +28,8 @@ _MEALS = frozenset({"restaurant", "cafe"})
 
 
 class SuggestionArgs(BaseModel):
-    day: Optional[int] = Field(default=None, ge=1, description="Only suggestions near this day's stops.")
-    categories: list[Category] = Field(default_factory=list, max_length=5,
-                                       description="Kinds of place; empty means sights and activities (no meals).")
+    day: Optional[int] = Field(default=None, ge=1, description="Only near this day's stops.")
+    categories: list[Category] = Field(default_factory=list, max_length=5, description="Empty: sights, no meals.")
     limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
 
 
@@ -97,10 +96,8 @@ def planned_view(day: Day, activity: Activity) -> dict[str, object]:
 
 class GetSuggestions(Tool[SuggestionArgs]):
     name = "get_suggestions"
-    description = ("Ideas to add or swap, from the places the planner found for this trip but didn't schedule: "
-                   "swap_ideas pair a better-fitting place with a planned stop it beats; also_worth_a_look are good "
-                   "additions that don't beat a planned stop. Each has how well it fits the trip, why, fame, hours "
-                   "and the day it's near.")
+    description = ("Ideas to add or swap from places the planner found but didn't schedule: swap_ideas pair one "
+                   "with a planned stop it beats; also_worth_a_look are additions.")
     args_model = SuggestionArgs
 
     def label(self, args: SuggestionArgs) -> str:
@@ -148,11 +145,11 @@ class GetSuggestions(Tool[SuggestionArgs]):
         for rec, near in picked:
             beaten = [(d, a) for d, a in planned if (a.score or 0.0) < rec.score and a.place_id not in used]
             same_day = [(d, a) for d, a in beaten if near and day_number(d) == near[0]]
-            target = (same_day or beaten or [None])[0]
-            if target is None:
+            options = same_day or beaten
+            if not options:
                 also.append(suggestion_view(rec, near))
                 continue
-            day, activity = target
+            day, activity = options[0]
             used.add(activity.place_id or "")
             swaps.append({"add": suggestion_view(rec, near), "instead_of": planned_view(day, activity),
                           "same_day": bool(near and day_number(day) == near[0])})

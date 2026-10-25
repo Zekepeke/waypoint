@@ -38,7 +38,7 @@ def test_every_tool_is_read_only_and_in_a_stable_order() -> None:
     assert all(tool.read_only for tool in READ_TOOLS)
     assert [spec.name for spec in REGISTRY.specs()] == [
         "get_day", "find_in_itinerary", "get_place_details", "places_near", "get_suggestions", "get_weather",
-        "get_budget"]
+        "get_budget", "get_trip_details", "get_route", "get_travel_time", "check_schedule", "get_flight"]
 
 
 def test_first_stop_on_day_3_and_when() -> None:
@@ -203,7 +203,7 @@ def test_a_turn_answers_from_the_tool_and_keeps_only_real_links(harness: Harness
     assert tool_message.role == "tool" and '"name":"Musée Rodin"' in (tool_message.content or "")
     # The system prompt carries the trip section; tools are offered on every call.
     assert "Days:\n- Day 1 (Mon 2026-11-02, Paris)" in (harness.llm.calls[0].messages[0].content or "")
-    assert [len(call.tools) for call in harness.llm.calls] == [7, 7]
+    assert [len(call.tools) for call in harness.llm.calls] == [12, 12]
 
 
 def test_links_to_places_a_tool_returned_are_kept(harness: Harness) -> None:

@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
-from typing import Annotated, Any
+from typing import Annotated, Any, Optional
 
 from fastapi import APIRouter, Depends, Path, Response, status
 from fastapi.concurrency import run_in_threadpool
@@ -39,6 +39,7 @@ from trip_assistant.agent.summary import summarize
 from trip_assistant.api.dependencies import (
     get_conversation_store,
     get_llm_client,
+    get_flight_lookup,
     get_token_budget,
     get_tomtom,
     get_tool_registry,
@@ -63,7 +64,7 @@ from trip_assistant.prompts.builder import build_messages, format_local_time, hi
 from trip_assistant.context.snapshot import TripSnapshot, load_trip_snapshot
 from trip_assistant.prompts.context_block import render_trip_section
 from trip_assistant.prompts.system import SYSTEM_RULES
-from trip_assistant.tools.registry import ToolContext, ToolRegistry
+from trip_assistant.tools.registry import FlightLookup, ToolContext, ToolRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -179,6 +180,7 @@ async def send_message(
     db: FirestoreClient = Depends(get_db),
     weather: WeatherService = Depends(get_weather_service),
     tomtom: TomTomHours = Depends(get_tomtom),
+    flight_lookup: tuple[Optional[FlightLookup], bool] = Depends(get_flight_lookup),
 ) -> StreamingResponse:
     conversation = await run_in_threadpool(_owned, store, trip.id, conversation_id, caller.uid)
     snapshot = await load_trip_snapshot(db, trip)
@@ -189,7 +191,7 @@ async def send_message(
     local_time = format_local_time(payload.client_now)
     today = payload.client_now.date() if payload.client_now else datetime.now(timezone.utc).date()
     ctx = ToolContext(trip_id=trip.id, trip=trip, user_id=caller.uid, db=db, snapshot=snapshot, today=today,
-                      weather=weather, tomtom=tomtom)
+                      weather=weather, tomtom=tomtom, flights=flight_lookup[0], flights_test_mode=flight_lookup[1])
     known_ids = _itinerary_ids(snapshot) | ids_in_links(m.content or "" for m in history)
 
     async def events() -> AsyncIterator[bytes]:

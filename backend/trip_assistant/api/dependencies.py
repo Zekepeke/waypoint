@@ -22,7 +22,7 @@ from trip_assistant.conversations.repository import ConversationStore, Firestore
 from trip_assistant.llm.client import GroqLLMClient, LLMClient
 from trip_assistant.llm.usage import TokenBudget, token_budget
 from trip_assistant.tools.read import READ_TOOLS
-from trip_assistant.tools.registry import ToolRegistry
+from trip_assistant.tools.registry import FlightLookup, ToolRegistry
 
 
 def require_trip_member(
@@ -79,6 +79,18 @@ def get_tool_registry() -> ToolRegistry:
 
 def get_token_budget() -> TokenBudget:
     return token_budget
+
+
+def get_flight_lookup() -> tuple[Optional[FlightLookup], bool]:
+    """The trip page's flight search (Duffel) and whether its key is a sandbox one (sample flights). None when no
+    Duffel key is set, as the trip page then shows no flight either."""
+    from app.services.duffel.client import get_duffel_client
+    from app.services.duffel.flights import get_destination_flight_route
+
+    client = get_duffel_client()
+    if not client.is_configured:
+        return None, False
+    return get_destination_flight_route, client.is_test_mode
 
 
 def get_tomtom() -> TomTomHours:

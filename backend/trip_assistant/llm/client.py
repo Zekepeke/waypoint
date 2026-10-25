@@ -120,6 +120,9 @@ class GroqLLMClient:
         self.temperature = temperature
         # The SDK retries connection errors, 408/409/429 and 5xx itself, with backoff.
         self._client = AsyncGroq(api_key=api_key, timeout=timeout_s, max_retries=max_retries, http_client=http_client)
+        # The first try on the primary model doesn't retry by itself: on a 429 the SDK would wait out the limit
+        # (seconds to a minute) before trying the same model again, when the fallback model can answer right away.
+        self._first_try = self._client.with_options(max_retries=0)
 
     async def aclose(self) -> None:
         await self._client.close()
@@ -193,14 +196,17 @@ class GroqLLMClient:
     async def _open(
         self, messages: Sequence[ChatMessage], tools: Sequence[ToolSpec], max_tokens: int, tool_choice: ToolChoice
     ) -> tuple[AsyncStream[ChatCompletionChunk], str]:
-        """Start the stream on the primary model, or once on the fallback model if the primary is rate limited."""
-        try:
+        """Start the stream on the primary model, or at once on the fallback model if the primary is rate limited.
+        A connection or server error on the primary gets its normal retries."""
+        if self.fallback_model is None:
             return await self._create(self.model, messages, tools, max_tokens, tool_choice), self.model
+        try:
+            return await self._create(self.model, messages, tools, max_tokens, tool_choice, first_try=True), self.model
         except groq.RateLimitError:
-            if self.fallback_model is None:
-                raise
-            logger.info("Groq rate limited %s; retrying on %s", self.model, self.fallback_model)
+            logger.info("Groq rate limited %s; answering on %s", self.model, self.fallback_model)
             return await self._create(self.fallback_model, messages, tools, max_tokens, tool_choice), self.fallback_model
+        except (groq.APIConnectionError, groq.InternalServerError):
+            return await self._create(self.model, messages, tools, max_tokens, tool_choice), self.model
 
     async def _create(
         self,
@@ -209,9 +215,11 @@ class GroqLLMClient:
         tools: Sequence[ToolSpec],
         max_tokens: int,
         tool_choice: ToolChoice,
+        first_try: bool = False,
     ) -> AsyncStream[ChatCompletionChunk]:
         reasoning = self.reasoning_effort is not None
-        return await self._client.chat.completions.create(
+        client = self._first_try if first_try else self._client
+        return await client.chat.completions.create(
             model=model,
             messages=[_message_payload(message) for message in messages],
             stream=True,

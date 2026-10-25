@@ -47,8 +47,9 @@ logger = logging.getLogger(__name__)
 
 MAX_TOOL_ROUNDS = 3
 ANSWER_MAX_TOKENS = 400
-# Past this, no new model call starts; each call is also bounded by the client's own timeout.
-TURN_DEADLINE_S = 15.0
+# Past this, no new model call starts; each call is also bounded by the client's own timeout. Groq sometimes takes
+# 12-13 s to start answering (seen in evals, 2026-10-26), so a lookup turn needs room for one slow call.
+TURN_DEADLINE_S = 25.0
 LOOKUP_LIMIT_REACHED = {"error": "Lookup limit reached for this question. Answer now from what you already have."}
 
 
