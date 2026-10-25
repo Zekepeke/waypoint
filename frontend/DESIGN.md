@@ -285,6 +285,7 @@ Use them in new code instead of hand-rolling buttons, inputs, cards, and modals.
 - `.wp-modal--wide` raises the width to 36rem.
   `.wp-modal-header` holds a `.wp-modal-title` and an optional `.wp-modal-description`.
   `.wp-modal-footer` is a right aligned action row.
+  The row wraps when the buttons do not fit, and each `.wp-button` in it keeps its label on one line (`white-space: nowrap`), so at narrow widths a whole button moves to the next line instead of its text breaking.
 - `.wp-modal-close` positions a `.wp-icon-button` in the modal's top right corner.
 - `.wp-alert` is an inline error banner, and `.wp-alert--info` is the neutral variant.
 - `.wp-toast`, `.wp-tooltip`, and `.wp-dropdown` share an outlined, soft-shadow base.
