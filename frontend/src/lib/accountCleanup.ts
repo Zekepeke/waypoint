@@ -3,7 +3,8 @@
 
 const DRAFTS_KEY = "waypoint_trips";
 const LATEST_DATES_KEY = "waypoint_latest_trip_dates";
-const CACHE_PREFIXES = ["waypoint_route_v2_", "waypoint_map_viewport_", "waypoint_shared_workspace_v1:"];
+// The last is the trip assistant's conversation list (lib/assistantCache's STORED_LIST_PREFIX).
+const CACHE_PREFIXES = ["waypoint_route_v2_", "waypoint_map_viewport_", "waypoint_shared_workspace_v1:", "waypoint_assistant_v1:"];
 
 function removeByPrefix(store: Storage, prefixes: string[]): void {
   for (const key of Object.keys(store)) {

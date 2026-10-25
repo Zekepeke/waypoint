@@ -55,11 +55,19 @@ beforeEach(() => {
 });
 
 describe("AssistantPanel", () => {
-  it("opens on a new conversation with suggested questions that fill the box", async () => {
+  it("opens on a new conversation with suggested questions that are asked as soon as they're tapped", async () => {
+    api.streamAssistantMessage.mockImplementationOnce(async (_t, _c, _q, handlers: AssistantStreamHandlers) => {
+      handlers.onDone(answer("Day 2 looks sunny, around 18°C."), {
+        promptTokens: 1, cachedTokens: 0, completionTokens: 1, model: "m", latencyMs: 1,
+      });
+    });
     renderPanel();
     expect(screen.getByRole("heading", { name: "Ask about this trip" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "What's the weather on day 2?" }));
-    expect(screen.getByRole("textbox", { name: "Ask about this trip" })).toHaveValue("What's the weather on day 2?");
+    expect(api.streamAssistantMessage).toHaveBeenCalledWith(
+      "trip-1", "c1", "What's the weather on day 2?", expect.anything(), expect.anything());
+    expect(await screen.findByText("Day 2 looks sunny, around 18°C.")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Ask about this trip" })).toHaveValue(""); // nothing left to send
   });
 
   it("streams an answer, shows lookups while they run, and links places to the trip page", async () => {

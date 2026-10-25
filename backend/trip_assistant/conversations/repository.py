@@ -69,6 +69,10 @@ def _message_doc(message: NewMessage, seq: int, created_at: datetime) -> dict[st
     return {**message.model_dump(by_alias=True), "seq": seq, "createdAt": created_at}
 
 
+# What the conversation list shows (ConversationOut), read without the rest of each document.
+_LIST_FIELDS = ["ownerUid", "title", "createdAt", "updatedAt", "messageCount", "turnStarts"]
+
+
 class FirestoreConversationStore:
     def __init__(self, db: FirestoreClient) -> None:
         self._db = db
@@ -98,7 +102,11 @@ class FirestoreConversationStore:
 
     def list_for_owner(self, trip_id: str, owner_uid: str) -> list[Conversation]:
         # Filter only and sort here: ordering by updatedAt in the query would need a composite index.
-        query = self._conversations(trip_id).where(filter=firestore.FieldFilter("ownerUid", "==", owner_uid))
+        query = (
+            self._conversations(trip_id)
+            .where(filter=firestore.FieldFilter("ownerUid", "==", owner_uid))
+            .select(_LIST_FIELDS)  # not the summary, which only the prompt uses
+        )
         conversations = [self._parse(trip_id, snap) for snap in query.stream()]
         return sorted(conversations, key=lambda c: c.updated_at, reverse=True)
 

@@ -88,7 +88,7 @@ export default function MessageList({
       <div className="space-y-4 py-2">
         <div>
           <span className="wp-eyebrow">Try asking</span>
-          <p className="wp-meta mt-1">Pick one to start, or type your own question.</p>
+          <p className="wp-meta mt-1">Tap one to ask it, or type your own question.</p>
         </div>
         <div className="flex flex-wrap gap-2">
           {SUGGESTED_QUESTIONS.map((question) => (

@@ -509,10 +509,12 @@ function TripPlanningContent({
   const savedMustVisit = loadedTrip?.mustVisit ?? [];
   const myRole = firebaseUser ? loadedTrip?.tripMembers?.[firebaseUser.uid]?.role : undefined;
 
-  // The trip assistant's past conversations, fetched while the page settles so the chat opens with them listed.
+  // The trip assistant's past conversations, fetched alongside the trip (not after it) so the chat opens with them
+  // listed. Non-members get a 403 here, which is ignored: they never see the assistant.
+  const signedInUid = firebaseUser?.uid;
   useEffect(() => {
-    if (tripId && myRole) prefetchConversations(tripId);
-  }, [tripId, myRole]);
+    if (tripId && signedInUid) prefetchConversations(tripId);
+  }, [tripId, signedInUid]);
   const canEditMustVisit = Boolean(tripId && (myRole === "owner" || myRole === "editor"));
   // Live location sharing (story 38), for any member of a saved trip. Only turning the toggle off deletes the
   // stored position; otherwise members keep seeing the last one sent, with when it was sent.

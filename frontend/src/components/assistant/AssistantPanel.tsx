@@ -42,6 +42,7 @@ function messageOf(error: unknown): string {
 export default function AssistantPanel({ tripId, onClose, canOpenPlace, onOpenPlace }: AssistantPanelProps) {
   // Usually already loaded: the trip page prefetches them (lib/assistantCache).
   const [conversations, setConversations] = useState<AssistantConversation[]>(() => cachedConversations(tripId) ?? []);
+  const [listLoading, setListLoading] = useState(() => cachedConversations(tripId) === undefined);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
   const [draft, setDraft] = useState("");
@@ -51,7 +52,6 @@ export default function AssistantPanel({ tripId, onClose, canOpenPlace, onOpenPl
   const [failure, setFailure] = useState<Failure | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadingConversation, setLoadingConversation] = useState(false);
-  const [suggestionPicks, setSuggestionPicks] = useState(0); // refocuses the box after a suggestion fills it
   const abortRef = useRef<AbortController | null>(null);
   const selectionRef = useRef(0); // the latest selection, so a slower earlier load can't replace it
   const busy = pendingQuestion !== null || loadingConversation;
@@ -77,10 +77,15 @@ export default function AssistantPanel({ tripId, onClose, canOpenPlace, onOpenPl
     let cancelled = false;
     loadConversations(tripId).then(
       (list) => {
-        if (!cancelled) setConversations(list);
+        if (cancelled) return;
+        setConversations(list);
+        setListLoading(false);
       },
       (error: unknown) => {
-        if (!cancelled) setLoadError(messageOf(error));
+        if (cancelled) return;
+        setListLoading(false);
+        // A failed refresh of a list already shown isn't worth an error; a list that never came is.
+        if (cachedConversations(tripId) === undefined) setLoadError(messageOf(error));
       },
     );
     return () => {
@@ -221,6 +226,7 @@ export default function AssistantPanel({ tripId, onClose, canOpenPlace, onOpenPl
       <div className="border-b border-border px-4 py-2.5">
         <ConversationSwitcher
           conversations={conversations}
+          listLoading={listLoading}
           activeId={activeId}
           disabled={busy}
           onSelect={(id) => void selectConversation(id)}
@@ -245,8 +251,7 @@ export default function AssistantPanel({ tripId, onClose, canOpenPlace, onOpenPl
             canOpenPlace={canOpenPlace}
             onOpenPlace={onOpenPlace}
             onPickSuggestion={(question) => {
-              setDraft(question);
-              setSuggestionPicks((n) => n + 1);
+              if (!busy) void ask(question); // asked at once: no paste-then-Send
             }}
           />
         )}
@@ -268,7 +273,7 @@ export default function AssistantPanel({ tripId, onClose, canOpenPlace, onOpenPl
           onDraftChange={setDraft}
           onSend={() => void ask(draft.trim())}
           busy={busy}
-          focusKey={`${activeId ?? "new"}-${suggestionPicks}`}
+          focusKey={activeId ?? "new"}
         />
       </div>
     </section>

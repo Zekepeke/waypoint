@@ -6,6 +6,8 @@ import type { AssistantConversation } from "@/lib/assistant";
 
 export type ConversationSwitcherProps = {
   conversations: AssistantConversation[];
+  /** The saved conversations haven't arrived yet (none stored on this device either). */
+  listLoading?: boolean;
   /** null: a new conversation, not saved until its first question. */
   activeId: string | null;
   /** While an answer streams or a conversation loads: switching, renaming and deleting wait. */
@@ -45,6 +47,7 @@ const title = (c: AssistantConversation) => c.title || "Untitled conversation";
 /** The current conversation's name, a button to start a new one, and the saved ones (rename or delete each). */
 export default function ConversationSwitcher({
   conversations,
+  listLoading = false,
   activeId,
   disabled,
   onSelect,
@@ -113,7 +116,7 @@ export default function ConversationSwitcher({
           New conversation
         </Button>
 
-        {conversations.length > 0 && (
+        {(conversations.length > 0 || listLoading) && (
           <div className="wp-select" ref={menuRef}>
             <Button
               variant="ghost"
@@ -132,6 +135,11 @@ export default function ConversationSwitcher({
 
             {menuOpen && (
               <div className="wp-dropdown wp-select-menu !left-auto right-0 !w-72 max-h-72 overflow-y-auto !p-1.5">
+                {conversations.length === 0 && (
+                  <p className="wp-meta inline-flex items-center gap-2 px-3 py-2">
+                    <span className="wp-spinner" aria-hidden="true" /> Loading past conversations…
+                  </p>
+                )}
                 <ul className="space-y-1" aria-label="Past conversations">
                   {conversations.map((c) => {
                     const current = c.id === activeId;
