@@ -12,7 +12,9 @@ touching `recommendation_system/` code. Ends with the audit checkpoint.
 | `hours.py` | `periods_for(opening_hours, opening_periods)`; `is_open_at(periods, day_date, start_hhmm, end_hhmm) -> bool | None` (None = unknown); `describe_hours(osm) -> str` |
 | `nearby.py` | `async places_near(snapshot, center, *, radius_km, categories, at, open_only, limit, places_client=None) -> NearbyResult` — stored recs first (haversine), one capped Geoapify fallback |
 | `anchors.py` | resolve an anchor: itinerary place_id → coords; day number → that day's stop centre / first activity; never a hotel |
-| `timezone.py` | `async trip_timezone(lat, lng) -> str | None` via Open-Meteo `timezone=auto` (cached 24 h); `local_now(tz, client_now)` |
+| ~~`timezone.py`~~ | dropped: plan times are local; "now" is the browser's clientNow |
+| `tomtom.py` | `TomTomHours.nearby(center, radius_km, categories)` (added after the audit checkpoint) |
+| `weather.py` | `weather_for_day(snapshot, n, service, today)` |
 
 ## Rules
 

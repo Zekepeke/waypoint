@@ -26,6 +26,16 @@ def _no_live_http(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", blocked)
     monkeypatch.setenv("GEOAPIF_API_KEY", "")
     monkeypatch.setenv("MAPBOX_API_KEY", "")
+    _no_tomtom(monkeypatch)
+
+
+def _no_tomtom(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real .env may hold a TomTom key; tests that want TomTom pass tomtom_key= themselves."""
+    from recommendation_system.config import get_recommender_settings
+    from recommendation_system.places.tomtom import reset_tomtom_state
+
+    monkeypatch.setattr(get_recommender_settings(), "tomtom_api_key", None)
+    reset_tomtom_state()
 
 
 @pytest.fixture

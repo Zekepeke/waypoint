@@ -21,8 +21,8 @@ Stories 9 (plain-language edits) and 10 (attachments + conflict warnings) get pl
 ## Wave checklist
 
 - [x] Wave 0 — these planning docs
-- [~] Wave 1 — scaffold + Groq connection → **commit 1** (implemented 2026-10-23, awaiting Ryan's review)
-- [ ] Wave 2 — trip data layer + audit → **commit 2** (checkpoint: stop if a new API key is needed)
+- [x] Wave 1 — scaffold + Groq connection → **commit 1** (`038d898`, which also included this folder)
+- [~] Wave 2 — trip data layer + audit → **commit 2** (checkpoint hit → TomTom key added; implemented, awaiting review)
 - [ ] Wave 3 — prompts + read-only tools + agent loop → **commit 3**
 - [ ] Wave 4 — frontend assistant panel → **commit 4**
 - [ ] Wave 5 — evals + hardening + docs → **commit 5**, then delete this folder
@@ -64,3 +64,37 @@ Stories 9 (plain-language edits) and 10 (attachments + conflict warnings) get pl
 - Firestore emulator works locally: `firebase emulators:start --only firestore --project demo-waypoint`, then
   `FIRESTORE_EMULATOR_HOST=127.0.0.1:8080` → `test_firestore_store.py` runs instead of skipping.
 - Smoke script lives in the session scratchpad (`smoke_live.py`); recreate from wave-1 notes if needed.
+
+## Notes from Wave 2 (carry forward)
+
+- Built: `context/snapshot.py`, `hours.py`, `views.py`, `anchors.py`, `nearby.py`, `tomtom.py`, `weather.py`.
+  Dropped `timezone.py` (plan times are local wall-clock; "now" comes from the browser's clientNow).
+- Wave 3 wiring: tools need a `TripSnapshot` in ToolContext (load once per turn in the router via
+  `load_trip_snapshot`), `load_places` lazily for places_near/get_place_details, a `TomTomHours` dependency
+  (settings.tomtom_api_key / tomtom_requests_per_day), and `WeatherService` (app.dependencies.get_weather_service).
+  Trip section = render from `views.overview(snapshot)` keyed by plan_version.
+- Planner observation (not ours): the real Paris plan put L'Ambroisie (3-Michelin-star) as a $16 07:30 breakfast.
+  Worth an itinerary-reviewer pass by whoever owns recommendation quality.
+
+## Wave 2 addition (2026-10-24, Ryan: "parity between what the user sees and what the LLM says")
+
+TomTom moved into the planner: `recommendation_system/places/tomtom.py` (client, pacing 4/s, coalescing per spot,
+429 retry, daily cap shared with the assistant) + `opendata.search_nearby` fills hours for food/drink/shop searches
+before scheduling (1 s grace past Geoapify). Hours written in OSM format (`format_opening_hours`, round-trip tested)
+with `hoursSource="tomtom"` on Place/Recommendation/Activity; card credits "Hours from TomTom" (frontend PlaceFacts).
+Assistant nearby: plan places keep their stored hours (never live-overridden); live TomTom adds only non-plan places.
+Real runs: Paris 2.93 s (was 4.28), 8 TomTom requests; road trip 3.41 s (was 4.35), 14; stored places with hours
+82->105 / 219->262; nothing scheduled outside known hours. First attempt hit TomTom 429s (all searches at once) ->
+pacing + coalescing fixed it. Settings live in RecommenderSettings (TOMTOM_API_KEY, TOMTOM_REQUESTS_PER_DAY,
+TOMTOM_HOURS_IN_PLANNING), not app/config.py. itinerary-reviewer run requested (4 trips).
+
+### itinerary-reviewer pass (4 trips: Madrid, Santa Fe, Nashville->NOLA road trip, Kyoto) + fixes
+- Fixed (ours/parity): meal open check now at arrival time incl. travel (`day_clock._open_for_meal`; Kyoto udon
+  19:55-21:10 vs Mo-Su 11:00-21:00 gone); `_join_at_midnight` two-pass (no leftover 00:00 tails); `_norm` keeps any
+  script; TomTom weeks with < 4 days of hours = unknown (one-off weeks like "Sa only").
+- Open: TomTom coverage in planning is low (0-3% of candidates; 100 nearest results sit within ~0.16 km of a
+  bubble centre in Madrid; Japan has no TomTom POIs). Better coverage needs targeted lookups for likely-scheduled
+  meal/bar candidates (cost: ~10-20 requests + rate-limit time per generation). Awaiting Ryan's call.
+- Pre-existing planner issues reported (not ours): meal-type fit (Botín/L'Ambroisie as 07:30 breakfasts), nightlife
+  style never scheduled, sights without hours scheduled when closed, local dinner times (Madrid 18:45), office
+  towers/bridges as anchors, misclassification (Civil Rights Museum = lodging), road-trip endpoint cities 0 days.

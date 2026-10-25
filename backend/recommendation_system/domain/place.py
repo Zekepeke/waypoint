@@ -38,6 +38,8 @@ class Place:
     website: Optional[str] = None
     phone: Optional[str] = None
     opening_hours: Optional[str] = None  # OSM's opening_hours tag as written ("Mo-Su 09:00-20:00")
+    # Where the hours came from when not OSM: "tomtom" (places/tomtom.py), written in OSM's format above.
+    hours_source: Optional[str] = None
     address: Optional[str] = None
     summary: Optional[str] = None  # what it is, in a line: Wikipedia's short description or OSM's description tag
     wikidata: Optional[str] = None  # "Q48435"; places with one share it as their id across sources
@@ -57,6 +59,8 @@ class Place:
     def merge(self, other: "Place") -> None:
         """Fill fields this sighting lacks from another sighting of the same place (e.g. a Wikipedia
         result gets OSM's opening hours and cuisines, an OSM result gets Wikidata's fame and photo)."""
+        if self.opening_hours is None and other.opening_hours is not None:
+            self.hours_source = other.hours_source
         for name in ("opening_periods", "website", "phone", "opening_hours", "address", "summary", "wikidata", "brand", "country_code",
                      "town", "image_url", "rating", "price_level", "primary_type", "fee", "charge",
                      "image_credit", "image_credit_url"):

@@ -852,6 +852,8 @@ export interface PlanActivity {
   website?: string | null;
   phone?: string | null;
   openingHours?: string | null;
+  /** "tomtom" when the hours came from TomTom (the card credits it); otherwise they are OpenStreetMap's. */
+  hoursSource?: string | null;
   /** One line on what it is ("Basilica under construction since 1882"). */
   summary?: string | null;
   /** A paragraph on what it is: Wikipedia's lead, or one built from its OpenStreetMap data. */
@@ -918,6 +920,8 @@ export interface PlanSuggestion {
   website?: string | null;
   phone?: string | null;
   openingHours?: string | null;
+  /** "tomtom" when the hours came from TomTom (the card credits it); otherwise they are OpenStreetMap's. */
+  hoursSource?: string | null;
   summary?: string | null;
   about?: string | null;
   wikipediaUrl?: string | null;

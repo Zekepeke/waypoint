@@ -376,3 +376,26 @@ def test_food_preferred_allows_wider_search_radius_for_destination_dining(config
     pref_ctx.food_preferred = True
     [pref_day] = plan_stay([TUESDAY], STOP, [], items, [far_destination, plain_local], pref_ctx, 0)
     assert "destination_dining" in [a.place_id for a in pref_day.activities if a.is_meal]
+
+
+def test_a_meal_spot_must_still_be_open_once_the_traveler_gets_there(config):
+    """Opening hours are checked at the meal's real start, travel included: a dinner spot open at 19:45 but
+    closing at 21:00 isn't picked when getting there pushes the 75-minute dinner past closing."""
+    from recommendation_system import geo
+    from recommendation_system.places.opening_hours import parse_opening_hours
+    from recommendation_system.scheduling.day_clock import DayClock
+
+    here = LatLng(41.39, 2.17)
+    there = geo.offset_km(here, 3.0, 0.0)  # both spots the same distance away
+    closes_at_nine = scored(config, "closes_21", there.lat, there.lng, "restaurant", "restaurant", rank=1)
+    closes_at_nine.place.opening_periods = parse_opening_hours("Mo-Su 11:00-21:00")
+    open_late = scored(config, "open_late", there.lat, there.lng, "restaurant", "restaurant", rank=2)
+    open_late.place.opening_periods = parse_opening_hours("Mo-Su 11:00-23:30")
+    clock = DayClock(TUESDAY, ctx(config), meal_pool=[closes_at_nine, open_late])
+    clock.location, clock.t = here, 19 * 60 + 45
+
+    clock.eat("Dinner", config.meals.dinner)
+
+    dinner = clock.activities[-1]
+    assert dinner.place_id == "open_late"
+    assert dinner.travel_minutes_from_previous > 0

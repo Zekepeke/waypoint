@@ -21,6 +21,7 @@ from recommendation_system.places.geoapify import GeoapifyClient
 from recommendation_system.places.mapbox import MapboxDirections
 from recommendation_system.places.mapbox_geocoding import MapboxGeocoder, MapboxSuggestion, geoapify_type
 from recommendation_system.places.photon import PhotonClient, photon_available, photon_unreliable
+from recommendation_system.places.tomtom import HOURS_CATEGORIES, LivePlace, TomTomHours, fill_hours
 from recommendation_system.places.wikimedia import WikimediaClient
 
 logger = logging.getLogger(__name__)
@@ -47,6 +48,9 @@ _route_cache: TTLCache[list[Route]] = TTLCache(SEARCH_CACHE_TTL_S, max_items=200
 SUGGESTION_PREFIX = "mbx_"
 FAST_WAIT_S = 0.2  # the full search gets this long to answer first (Mapbox takes ~0.15 s)
 PHOTON_HEDGE_S = 0.8  # a must-visit search waits this long for Photon before asking Geoapify too
+# A food/drink/shop search waits at most this long for TomTom's hours once its own results are in (TomTom usually
+# answers in ~0.2 s, alongside Geoapify); past it the places keep OSM's hours.
+TOMTOM_GRACE_S = 1.0
 _suggestions: TTLCache[MapboxSuggestion] = TTLCache(3600, max_items=20_000)
 _resolved: TTLCache[LocationOption] = TTLCache(SEARCH_CACHE_TTL_S, max_items=5000)
 # Full searches still running, by query: a second request for the same text (the picker asking for the full list
@@ -82,6 +86,7 @@ class OpenDataPlacesClient:
         config: Optional[RecommenderConfig] = None,
         http: Optional[httpx.AsyncClient] = None,
         owns_http: Optional[bool] = None,
+        tomtom_key: Optional[str] = None,
     ) -> None:
         """Pass a long-lived `http` (owns_http=False) to reuse its connections across requests; by default
         a client passed in is still closed on exit, as before."""
@@ -98,11 +103,14 @@ class OpenDataPlacesClient:
         self.mapbox_geocoder = MapboxGeocoder(
             mapbox_token if mapbox_token is not None else settings.mapbox_api_key, self._http)
         self.photon = PhotonClient(self._http, self._config, settings.wikimedia_user_agent)
+        planning_key = settings.tomtom_api_key if settings.tomtom_hours_in_planning else None
+        self.tomtom = TomTomHours(tomtom_key if tomtom_key is not None else planning_key,
+                                  requests_per_day=settings.tomtom_requests_per_day, http=self._http)
 
     @property
     def request_count(self) -> int:
         return (self.geoapify.request_count + self.wikimedia.request_count + self.mapbox.request_count
-                + self.photon.request_count + self.mapbox_geocoder.request_count)
+                + self.photon.request_count + self.mapbox_geocoder.request_count + self.tomtom.request_count)
 
     async def __aenter__(self) -> "OpenDataPlacesClient":
         return self
@@ -379,7 +387,20 @@ class OpenDataPlacesClient:
                tuple(categories), limit)
         if (hit := _search_cache.get(key)) is not None:
             return _copies(hit)
-        places = await self.geoapify.search(center, min(radius_km, s.max_radius_km), categories, limit)
+        radius = min(radius_km, s.max_radius_km)
+        hours = self._hours_categories(included_types)
+        hours_task = (asyncio.create_task(self.tomtom.nearby(center, radius, hours))
+                      if hours and self.tomtom.configured else None)
+        try:
+            places = await self.geoapify.search(center, radius, categories, limit)
+        except BaseException:
+            if hours_task is not None:
+                hours_task.cancel()
+            raise
+        if hours_task is not None:
+            live = await self._tomtom_result(hours_task)
+            if live:
+                fill_hours(places, live)
         if self._config.sources.osm_fame_lookups:
             # Fame for OSM places that link to Wikidata (the Colosseum, a famous restaurant), pooled with the
             # landmark searches' lookups: a few batched calls per trip, and sights a landmark search missed
@@ -389,6 +410,25 @@ class OpenDataPlacesClient:
                 place.notability = max(place.notability, fame.get(place.wikidata or "", 0))
         _search_cache.put(key, _copies(places))
         return places
+
+    def _hours_categories(self, included_types: list[str]) -> frozenset[str]:
+        """The searched types' categories that TomTom has hours for (restaurant, cafe, nightlife, market, shopping)."""
+        wanted = set(included_types)
+        return frozenset(
+            name for name, category in self._config.categories.items()
+            if name in HOURS_CATEGORIES and wanted & set(category.types)
+        )
+
+    @staticmethod
+    async def _tomtom_result(task: "asyncio.Task[Optional[list[LivePlace]]]") -> Optional[list[LivePlace]]:
+        try:
+            return await asyncio.wait_for(task, TOMTOM_GRACE_S)
+        except asyncio.TimeoutError:
+            logger.info("TomTom hours took longer than %.1fs; keeping OSM hours for this search", TOMTOM_GRACE_S)
+            return None
+        except Exception as exc:  # hours are a bonus: never fail a search over them
+            logger.warning("TomTom hours lookup failed: %r", exc)
+            return None
 
     async def compute_route(self, stops: list[LatLng]) -> Route:
         key = ("route", tuple(point_key(p.lat, p.lng) for p in stops))

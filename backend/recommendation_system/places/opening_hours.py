@@ -116,3 +116,39 @@ def parse_opening_hours(value: Optional[str]) -> Optional[list[dict[str, Any]]]:
                 "close": {"day": close_day, "hour": end_in_day // 60, "minute": end_in_day % 60},
             })
     return periods
+
+
+_OSM_DAY = {0: "Su", 1: "Mo", 2: "Tu", 3: "We", 4: "Th", 5: "Fr", 6: "Sa"}
+
+
+def _clock(total: int) -> str:
+    return f"{total // 60:02d}:{total % 60:02d}"
+
+
+def format_opening_hours(periods: Optional[list[dict[str, Any]]]) -> Optional[str]:
+    """Periods back to an OSM opening_hours string ("Mo-Fr 09:00-18:00; Sa 10:00-14:00; Su off"), for hours that
+    came from another source: the trip page shows it and parse_opening_hours reads it back to the same periods.
+    Weekdays with the same spans are grouped Monday-first; a weekday with none is written "off"."""
+    if periods is None:
+        return None
+    if any(p.get("close") is None for p in periods if p.get("open")):
+        return "24/7"
+    spans: dict[int, list[str]] = {day: [] for day in range(7)}
+    for period in sorted(periods, key=lambda p: (p["open"].get("day", 0), p["open"].get("hour", 0), p["open"].get("minute", 0))):
+        opened, closed = period["open"], period["close"]
+        start = opened.get("hour", 0) * 60 + opened.get("minute", 0)
+        end = closed.get("hour", 0) * 60 + closed.get("minute", 0)
+        end_label = "24:00" if end == 0 and closed.get("day") != opened.get("day") else _clock(end)
+        spans[opened.get("day", 0)].append(f"{_clock(start)}-{end_label}")
+    rules: list[str] = []
+    order = [_DAYS[d] for d in _ORDER]  # Monday first
+    i = 0
+    while i < len(order):
+        j = i
+        while j + 1 < len(order) and spans[order[j + 1]] == spans[order[i]]:
+            j += 1
+        days = _OSM_DAY[order[i]] if i == j else f"{_OSM_DAY[order[i]]}-{_OSM_DAY[order[j]]}"
+        times = ",".join(spans[order[i]]) or "off"
+        rules.append(f"{days} {times}")
+        i = j + 1
+    return "; ".join(rules)

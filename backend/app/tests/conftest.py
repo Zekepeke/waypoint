@@ -114,3 +114,13 @@ def _fresh_weather_state() -> None:
     """Forecasts and Open-Meteo outages are remembered across requests; each test mocks its own."""
     from app.services.weather import reset_weather_state
     reset_weather_state()
+
+
+@pytest.fixture(autouse=True)
+def _no_tomtom_in_planning(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real .env may hold a TomTom key: keep the planner's place searches from using it in tests."""
+    from recommendation_system.config import get_recommender_settings
+    from recommendation_system.places.tomtom import reset_tomtom_state
+
+    monkeypatch.setattr(get_recommender_settings(), "tomtom_api_key", None)
+    reset_tomtom_state()

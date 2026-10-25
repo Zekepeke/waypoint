@@ -1,0 +1,89 @@
+"""A small, fixed Paris trip for the context tests: 3 days from Monday 2026-11-02, with places chosen to catch the
+usual mistakes (a bar open past midnight, a museum closed Mondays, a cafe with no hours, an excluded place, a closed
+business, lodging, and one place out of range)."""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+from typing import Any, Optional
+
+from app.schemas.trips import PlaceItem, TripOut
+from recommendation_system.schemas import Activity, Day, Recommendation
+from recommendation_system.schemas.common import LatLngOut
+from recommendation_system.schemas.itinerary import DayWeather, StopOut
+from trip_assistant.tests.helpers import make_trip
+
+MONDAY = date(2026, 11, 2)
+PARIS = (48.8566, 2.3522)
+LOUVRE = (48.8606, 2.3376)
+
+
+def _activity(place_id: Optional[str], name: str, category: str, start: str, end: str, at: tuple[float, float],
+              **extra: Any) -> Activity:
+    return Activity(place_id=place_id, name=name, category=category, start_time=start, end_time=end,
+                    location=LatLngOut(lat=at[0], lng=at[1]), estimated_cost_usd=extra.pop("cost", 0.0), **extra)
+
+
+def days() -> list[Day]:
+    return [
+        Day(date=MONDAY, day_index=0, kind="explore", stop_index=0, stop_name="Paris", activities=[
+            _activity("p_louvre", "Louvre Museum", "museum", "09:00", "11:30", LOUVRE,
+                      opening_hours="We-Mo 09:00-18:00", cost=24.0, must_visit=True),
+            _activity("p_bistro", "Bistro Lunch", "restaurant", "12:30", "13:30", (48.8610, 2.3400), is_meal=True,
+                      cost=25.0),
+            _activity("p_orsay", "Musée d'Orsay", "museum", "15:00", "17:00", (48.8600, 2.3266),
+                      opening_hours="Tu-Su 09:30-18:00", cost=16.0),
+        ], weather=DayWeather(max_temperature=55.4, min_temperature=44.6, precipitation_likelihood=60,
+                              condition="Light rain", sunrise="2026-11-02T07:38", sunset="2026-11-02T17:22")),
+        Day(date=date(2026, 11, 3), day_index=1, kind="explore", stop_index=0, stop_name="Paris", activities=[
+            _activity("p_tower", "Eiffel Tower", "landmark", "10:00", "12:00", (48.8584, 2.2945), cost=30.0),
+            _activity("p_dinner", "Dinner Place", "restaurant", "19:00", "20:15", (48.8570, 2.3000), is_meal=True,
+                      cost=40.0),
+        ]),
+        Day(date=date(2026, 11, 4), day_index=2, kind="explore", stop_index=0, stop_name="Paris", activities=[
+            _activity("p_rodin", "Musée Rodin", "museum", "10:00", "11:30", (48.8553, 2.3159),
+                      opening_hours="Tu-Su 10:00-18:30", cost=14.0),
+        ]),
+    ]
+
+
+def _rec(place_id: str, name: str, category: str, at: tuple[float, float], rank: int, **extra: Any) -> Recommendation:
+    return Recommendation(place_id=place_id, name=name, category=category, location=LatLngOut(lat=at[0], lng=at[1]),
+                          score=1.0, score_breakdown={}, reasons=[], status=extra.pop("status", "suggested"), rank=rank,
+                          segment="stop", fetched_at=datetime(2026, 10, 1, tzinfo=timezone.utc), **extra)
+
+
+def recommendations() -> list[Recommendation]:
+    return [
+        _rec("p_louvre", "Louvre Museum", "museum", LOUVRE, 1, opening_hours="We-Mo 09:00-18:00", status="scheduled"),
+        _rec("p_latebar", "Late Bar", "nightlife", (48.8612, 2.3390), 2, opening_hours="Mo-Su 18:00-02:00",
+             address="1 Rue de Rivoli"),
+        _rec("p_cafe", "Café Sans Heures", "cafe", (48.8601, 2.3380), 3),  # no hours listed
+        _rec("p_monclosed", "Closed Mondays Gallery", "art", (48.8615, 2.3360), 4, opening_hours="Tu-Su 10:00-18:00"),
+        _rec("p_excluded", "Tourist Trap Diner", "restaurant", (48.8607, 2.3378), 5, opening_hours="Mo-Su 08:00-23:00"),
+        _rec("p_gone", "Gone Bakery", "cafe", (48.8603, 2.3372), 6, opening_hours="Mo-Su 07:00-19:00",
+             business_status="CLOSED_PERMANENTLY"),
+        _rec("p_hotel", "Hôtel du Louvre", "lodging", (48.8630, 2.3355), 7, opening_hours="24/7"),
+        _rec("p_far", "Far Away Brasserie", "restaurant", (48.8890, 2.3800), 8, opening_hours="Mo-Su 08:00-23:00"),
+        _rec("p_market", "Marché Saint-Honoré", "market", (48.8640, 2.3330), 9, opening_hours="Mo-Sa 08:00-20:00"),
+    ]
+
+
+def latest(**extra: Any) -> dict[str, Any]:
+    return {
+        "status": "complete",
+        "generatedAt": "2026-10-20T12:00:00Z",
+        "stops": [StopOut(index=0, query="Paris", name="Paris", location=LatLngOut(lat=PARIS[0], lng=PARIS[1]),
+                          radius_km=8.0, days=3).model_dump(by_alias=True, mode="json")],
+        "request": {"excludedPlaces": []},
+        **extra,
+    }
+
+
+def trip() -> TripOut:
+    return make_trip().model_copy(update={
+        "start_date": MONDAY,
+        "end_date": date(2026, 11, 4),
+        "excluded_locations": [PlaceItem(place_id="p_excluded", name="Tourist Trap Diner")],
+        "updated_at": datetime(2026, 10, 20, tzinfo=timezone.utc),
+    })

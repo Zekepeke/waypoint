@@ -104,6 +104,7 @@ def activity_from_recommendation(rec: Recommendation, config: RecommenderConfig)
         website=rec.website,
         phone=rec.phone,
         opening_hours=rec.opening_hours,
+        hours_source=rec.hours_source,
         summary=rec.summary,
         about=rec.about,
         wikipedia_url=rec.wikipedia_url,

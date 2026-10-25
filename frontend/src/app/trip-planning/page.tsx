@@ -3056,6 +3056,7 @@ function TripPlanningContent({
                         about={selectedLocation.about}
                         address={selectedLocation.address}
                         openingHours={selectedLocation.openingHours}
+                        hoursSource={selectedLocation.hoursSource}
                         phone={selectedLocation.phone}
                         website={selectedLocation.website}
                         wikipediaUrl={selectedLocation.wikipediaUrl}
@@ -3400,6 +3401,7 @@ function TripPlanningContent({
                             about={viewingStop.about}
                             address={viewingStop.address || viewingStop.formattedAddress}
                             openingHours={viewingStop.openingHours}
+                            hoursSource={viewingStop.hoursSource}
                             phone={viewingStop.phone}
                             website={viewingStop.website}
                             wikipediaUrl={viewingStop.wikipediaUrl}

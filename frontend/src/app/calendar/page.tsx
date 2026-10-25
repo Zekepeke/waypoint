@@ -86,6 +86,7 @@ export interface CalendarActivityItem {
   weather?: PlanActivityWeather | null;
   dayWeather?: PlanDayWeather | null;
   openingHours?: string | null;
+  hoursSource?: string | null;
   mustVisit?: boolean;
   summary?: string | null;
   about?: string | null;
@@ -123,6 +124,7 @@ export interface CalendarMealItem {
   weather?: PlanActivityWeather | null;
   dayWeather?: PlanDayWeather | null;
   openingHours?: string | null;
+  hoursSource?: string | null;
   mustVisit?: boolean;
   summary?: string | null;
   about?: string | null;
@@ -373,6 +375,7 @@ function buildCalendarDaysFromLocations(
           weather: loc.weather ?? null,
           dayWeather: day.dayWeather ?? null,
           openingHours: loc.openingHours ?? null,
+          hoursSource: loc.hoursSource ?? null,
           mustVisit: loc.mustVisit,
           summary: loc.summary,
           about: loc.about,
@@ -409,6 +412,7 @@ function buildCalendarDaysFromLocations(
           weather: loc.weather ?? null,
           dayWeather: day.dayWeather ?? null,
           openingHours: loc.openingHours ?? null,
+          hoursSource: loc.hoursSource ?? null,
           mustVisit: loc.mustVisit,
           summary: loc.summary,
           about: loc.about,
@@ -2413,6 +2417,7 @@ function CalendarPageContent() {
                     about={selectedLocation.about}
                     address={selectedLocation.address || selectedLocation.formattedAddress}
                     openingHours={selectedLocation.openingHours}
+                    hoursSource={selectedLocation.hoursSource}
                     phone={selectedLocation.phone}
                     website={selectedLocation.website}
                     wikipediaUrl={selectedLocation.wikipediaUrl}

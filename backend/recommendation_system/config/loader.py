@@ -47,6 +47,12 @@ class RecommenderSettings(BaseSettings):
                                           validation_alias=AliasChoices("PEXELS_API_KEY", "PEXELS_KEY"))
     duffel_api_token: Optional[str] = Field(default=None,
                                             validation_alias=AliasChoices("DUFFEL_API_TOKEN", "DUFFEL_TOKEN"))
+    # TomTom Search (places/tomtom.py): opening hours for restaurants, cafes, bars, markets and shops that OSM has
+    # none for, filled in during place searches so the plan schedules around them. Optional, free 2,500 requests a
+    # day; the trip assistant shares the daily cap. TOMTOM_HOURS_IN_PLANNING=false keeps it out of planning.
+    tomtom_api_key: Optional[str] = None
+    tomtom_requests_per_day: int = 2000
+    tomtom_hours_in_planning: bool = True
     wikimedia_user_agent: str = "Waypoint/0.1 (Purdue CS307 trip planner; https://github.com/Zekepeke/waypoint)"
 
     model_config = SettingsConfigDict(env_file=ENV_FILE, env_file_encoding="utf-8", extra="ignore")

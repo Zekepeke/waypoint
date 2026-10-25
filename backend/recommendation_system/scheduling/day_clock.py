@@ -35,14 +35,25 @@ class DayClock:
         self.activities: list[Activity] = []
         self.has_stop = False
 
-    def _pick_spot(self, window: MealWindow, start: int) -> Optional[ScoredCandidate]:
+    def _arrival(self, sc: ScoredCandidate, window: MealWindow) -> int:
+        """When the meal there would start: after getting there from here, and no earlier than the window."""
+        travel = travel_minutes(self.location, sc.place.location, self.ctx.config) if self.location is not None else 0
+        return round_up(max(self.t + travel, window.earliest), self.ctx.config.travel.round_to_min)
+
+    def _open_for_meal(self, sc: ScoredCandidate, window: MealWindow, wday: int) -> bool:
+        # Checked at the time the meal would actually start there (travel included), so a spot that closes
+        # while the traveler is still walking over isn't picked.
+        start = self._arrival(sc, window)
+        return sc.place.is_open_for(wday, start, start + window.duration_min)
+
+    def _pick_spot(self, window: MealWindow) -> Optional[ScoredCandidate]:
         """A must-visit pinned to today if it's open, else the best-ranked open spot of the right kind within
         meal_search_km, else the nearest one."""
         wday = sunday_weekday(self.day)
         if self.meal_pool is not None:
             for sc in self.pinned_meals:
                 if (sc.category in window.categories and sc.place.id not in self.ctx.used_meals
-                        and sc.place.is_open_for(wday, start, start + window.duration_min)):
+                        and self._open_for_meal(sc, window, wday)):
                     return sc
         if not self.meal_pool:
             return None
@@ -51,7 +62,7 @@ class DayClock:
             sc for sc in self.meal_pool
             if sc.category in window.categories and sc.place.id not in self.ctx.used_meals
             and sc.place.primary_type not in avoid and not avoid.intersection(sc.place.types)
-            and sc.place.is_open_for(wday, start, start + window.duration_min)
+            and self._open_for_meal(sc, window, wday)
         ]
         if not options or self.location is None:
             return options[0] if options else None
@@ -77,7 +88,7 @@ class DayClock:
     def eat(self, label: str, window: MealWindow) -> None:
         step = self.ctx.config.travel.round_to_min
         start = round_up(max(self.t, window.earliest), step)
-        spot = self._pick_spot(window, start)
+        spot = self._pick_spot(window)
         if spot is None:
             self.activities.append(placeholder_meal(label, start, start + window.duration_min))
             self.t = start + window.duration_min
