@@ -48,7 +48,7 @@ export default function Hero({ filters, setRegion, setStyle, setDuration, childr
         <div className="wp-hero-wash lp-hero-wash" />
       </div>
 
-      <div className="lp-hero-type lp-reveal">
+      <div className="lp-hero-type">
         <div className="lp-hero-top">
           <p className="lp-hero-kicker" aria-hidden="true">Trip planning,</p>
           <p className="lp-hero-sub lp-hero-sub--desktop">
@@ -70,7 +70,7 @@ export default function Hero({ filters, setRegion, setStyle, setDuration, childr
         </p>
       </div>
 
-      <div className="lp-hero-actions lp-reveal">
+      <div className="lp-hero-actions">
         <form className="wp-search lp-search" onSubmit={handleFind} aria-label="Find a trip">
           <Dropdown variant="search" label="Destination" options={REGIONS} value={filters.region} onChange={setRegion} />
           <Dropdown

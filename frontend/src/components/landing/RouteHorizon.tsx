@@ -17,17 +17,17 @@ const STOPS: [number, number][] = [
 ];
 
 /**
- * Layered ridgelines with the dotted route threading four numbered stops. Rises with the intro, rests at the
+ * Layered ridgelines with the dotted route threading four numbered stops. Rests at the
  * bottom of the hero, then drifts up and scales into the dark statement band as the page scrolls.
  */
-export default function RouteHorizon({ active }: { active: boolean }) {
+export default function RouteHorizon() {
   const wrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const wrap = wrapRef.current;
     const hero = document.getElementById("lp-hero");
     const dark = document.getElementById("lp-dark");
-    if (!active || !wrap || !hero || !dark) return;
+    if (!wrap || !hero || !dark) return;
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
 
     const rest = () => {
@@ -82,7 +82,7 @@ export default function RouteHorizon({ active }: { active: boolean }) {
       window.cancelAnimationFrame(frame);
       rest();
     };
-  }, [active]);
+  }, []);
 
   return (
     <div className="lp-horizon" ref={wrapRef} aria-hidden="true">

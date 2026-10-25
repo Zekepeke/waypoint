@@ -1,4 +1,3 @@
-import CountUp from "@/components/landing/CountUp";
 import { premadeTrips, STYLE_LABELS } from "@/lib/premadeTrips";
 
 // Every number is derived from the trip data on this page, so it stays true as trips are added.
@@ -29,7 +28,7 @@ export default function StatementBand() {
               <div className="lp-stat" key={s.label}>
                 <dt className="lp-stat-label">{s.label}</dt>
                 <dd className="lp-stat-value">
-                  <CountUp end={s.end} className="lp-stat-num" />
+                  <span className="lp-stat-num">{s.end}</span>
                 </dd>
               </div>
             ))}

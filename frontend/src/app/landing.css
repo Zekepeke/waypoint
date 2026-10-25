@@ -17,22 +17,6 @@ html:has(.lp-stage) body { overflow-x: clip; }
 .lp-eyebrow-inverse { display: block; color: var(--color-accent-on-inverse); font-family: var(--font-mono); font-size: var(--font-size-label); letter-spacing: var(--letter-spacing-eyebrow); text-transform: uppercase; }
 .lp-section { position: relative; z-index: 26; padding-block: clamp(4rem, 9vw, 8rem); background: var(--color-background); scroll-margin-top: var(--lp-nav-h); }
 
-/* ---------- Intro ---------- */
-@keyframes lp-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
-
-.lp-preloader { position: fixed; inset: 0; z-index: 100; display: none; align-items: center; justify-content: center; background: var(--color-surface-inverse); cursor: pointer; transition: transform var(--duration-lift) var(--ease-lift); }
-html[data-wp-intro="play"] .lp-preloader { display: flex; }
-.lp-preloader:is([data-phase="lifting"], [data-phase="revealed"], [data-phase="done"]) { transform: translateY(-100%); }
-.lp-preloader-word { display: inline-flex; align-items: center; color: var(--color-on-accent); font: var(--font-weight-semibold) 2.6rem/1 var(--font-display); letter-spacing: var(--letter-spacing-tight); }
-.lp-preloader-word [data-on="false"] { opacity: 0; }
-.lp-preloader-dot { color: var(--color-highlight); font-weight: var(--font-weight-bold); }
-.lp-preloader-cursor { display: inline-block; width: 3px; height: 1.1em; margin-left: 2px; border-radius: 2px; background: var(--color-on-accent); animation: lp-blink 0.7s step-end infinite; }
-
-/* Hero text waits for the lift, then drops in; only while the intro is actually playing */
-html[data-wp-intro="play"] .lp-reveal { opacity: 0; transform: translateY(-28px); }
-.lp-stage:is([data-phase="revealed"], [data-phase="done"]) .lp-reveal { opacity: 1; transform: none; transition: opacity var(--duration-reveal) var(--ease-reveal) 100ms, transform var(--duration-reveal) var(--ease-reveal) 100ms; }
-.lp-stage:is([data-phase="revealed"], [data-phase="done"]) .lp-hero-actions.lp-reveal { transition-delay: 220ms; }
-
 /* ---------- Hero ---------- */
 .lp-hero { position: relative; min-height: calc(100vh - var(--lp-nav-h)); min-height: calc(100svh - var(--lp-nav-h)); padding-bottom: 16rem; overflow: visible; }
 .lp-hero-backdrop { position: absolute; inset: 0; z-index: 0; overflow: hidden; background: var(--color-background); }
@@ -78,8 +62,6 @@ html[data-wp-intro="play"] .lp-reveal { opacity: 0; transform: translateY(-28px)
 
 /* ---------- Route horizon (fixed, scroll-driven) ---------- */
 .lp-horizon { position: fixed; z-index: 22; bottom: 0; left: 50%; width: 100%; min-width: 1400px; transform: translateX(-50%); pointer-events: none; will-change: transform; }
-html[data-wp-intro="play"] .lp-horizon-inner { transform: translateY(102vh); }
-.lp-stage:is([data-phase="lifting"], [data-phase="revealed"]) .lp-horizon-inner { transform: translateY(0); transition: transform var(--duration-lift) var(--ease-lift) 400ms; }
 .lp-horizon-svg { display: block; width: 100%; height: auto; overflow: visible; }
 .lp-horizon-inner { position: relative; }
 .lp-ridge--far { fill: var(--color-sage); }
@@ -226,7 +208,7 @@ html[data-wp-intro="play"] .lp-horizon-inner { transform: translateY(102vh); }
   .lp-filters { justify-content: flex-start; max-width: none; }
 }
 
-/* ---------- Reduced motion: no intro, no scroll choreography, horizon rests at the foot of the hero ---------- */
+/* ---------- Reduced motion: no scroll choreography, horizon rests at the foot of the hero ---------- */
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   .lp-horizon { position: absolute; }
