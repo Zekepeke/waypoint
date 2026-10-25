@@ -31,7 +31,7 @@ import {
   LocationMultiPicker,
   type VerifiedPlace,
 } from "@/components/LocationPicker";
-import { Button } from "@/components/ui";
+import { Button, Input, Textarea } from "@/components/ui";
 import { MustVisitPicker } from "@/components/MustVisitPicker";
 import { saveSharedTripWorkspace, workspaceFromPlan } from "@/lib/tripPlanCache";
 import TripCreationProgress, { type CreationStage } from "@/components/TripCreationProgress";
@@ -1927,7 +1927,7 @@ function getRegionBucket(text: string): string | null {
                   Trip Basics
                 </h1>
                 <p className="mt-1 text-xs sm:text-sm text-(color:--color-text-secondary)">
-                  Start with the essentials — you can refine everything later.
+                  Start with the essentials - you can refine everything later.
                 </p>
               </div>
 
@@ -1999,10 +1999,8 @@ function getRegionBucket(text: string): string | null {
 
               {/* Trip Name */}
               <div>
-                <label className="wp-label mb-2 block">
-                  Trip Name <span className="text-(color:--color-error)">*</span>
-                </label>
-                <input
+                <Input
+                  label={<>Trip Name <span className="text-(color:--color-error)">*</span></>}
                   type="text"
                   value={tripName}
                   onChange={(e) => {
@@ -2012,15 +2010,8 @@ function getRegionBucket(text: string): string | null {
                     }
                   }}
                   placeholder='e.g. "Summer in Spain"'
-                  aria-invalid={Boolean(fieldErrors.name) || undefined}
-                  className="wp-control"
+                  error={fieldErrors.name}
                 />
-                {fieldErrors.name && (
-                  <p className="text-xs text-(color:--color-error) mt-1.5 flex items-center gap-1 font-medium">
-                    <span>⚠️</span>
-                    <span>{fieldErrors.name}</span>
-                  </p>
-                )}
               </div>
 
               {/* Destination Trip: Departure City, Primary Destination, Airline & Additional Stops */}
@@ -2544,10 +2535,8 @@ function getRegionBucket(text: string): string | null {
               <div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="wp-label mb-2 block">
-                      Departure Date <span className="text-(color:--color-error)">*</span>
-                    </label>
-                    <input
+                    <Input
+                      label={<>Departure Date <span className="text-(color:--color-error)">*</span></>}
                       type="date"
                       value={departureDate}
                       onChange={(e) => {
@@ -2578,21 +2567,12 @@ function getRegionBucket(text: string): string | null {
                           general: undefined,
                         }));
                       }}
-                      aria-invalid={Boolean(fieldErrors.departureDate) || undefined}
-                  className="wp-control"
+                      error={fieldErrors.departureDate}
                     />
-                    {fieldErrors.departureDate && (
-                      <p className="text-xs text-(color:--color-error) mt-1.5 flex items-center gap-1 font-medium">
-                        <span>⚠️</span>
-                        <span>{fieldErrors.departureDate}</span>
-                      </p>
-                    )}
                   </div>
                   <div>
-                    <label className="wp-label mb-2 block">
-                      Return Date <span className="text-(color:--color-error)">*</span>
-                    </label>
-                    <input
+                    <Input
+                      label={<>Return Date <span className="text-(color:--color-error)">*</span></>}
                       type="date"
                       value={returnDate}
                       onChange={(e) => {
@@ -2618,15 +2598,8 @@ function getRegionBucket(text: string): string | null {
                           general: undefined,
                         }));
                       }}
-                      aria-invalid={Boolean(fieldErrors.returnDate) || undefined}
-                  className="wp-control"
+                      error={fieldErrors.returnDate}
                     />
-                    {fieldErrors.returnDate && (
-                      <p className="text-xs text-(color:--color-error) mt-1.5 flex items-center gap-1 font-medium">
-                        <span>⚠️</span>
-                        <span>{fieldErrors.returnDate}</span>
-                      </p>
-                    )}
                   </div>
                 </div>
               </div>
@@ -2811,15 +2784,12 @@ function getRegionBucket(text: string): string | null {
 
                   {/* Specific Accommodation Requests */}
                   <div className="pt-2">
-                    <label className="wp-label mb-2 block">
-                      Any Specific Accommodation Requests?
-                    </label>
-                    <textarea
+                    <Textarea
+                      label="Any Specific Accommodation Requests?"
                       rows={4}
                       value={accommodationRequests}
                       onChange={(e) => setAccommodationRequests(e.target.value)}
                       placeholder="e.g. prefer ocean-facing rooms, need accessible facilities..."
-                      className="wp-control"
                     />
                   </div>
                 </>
@@ -2835,7 +2805,7 @@ function getRegionBucket(text: string): string | null {
                   Activities & Styles
                 </h1>
                 <p className="mt-1 text-xs sm:text-sm text-(color:--color-text-secondary)">
-                  What do you want to experience? Pick your favorite vibes, activities, and must-see spots — or tell us what to skip.
+                  What do you want to experience? Pick your favorite vibes, activities, and must-see spots - or tell us what to skip.
                 </p>
               </div>
 
@@ -3016,15 +2986,12 @@ function getRegionBucket(text: string): string | null {
 
               {/* Anything Else You'd Like to Include */}
               <div className="pt-2 border-t border-(color:--color-border)">
-                <label className="wp-label mb-2 block">
-                  Anything Else You&apos;d Like to Include?
-                </label>
-                <textarea
+                <Textarea
+                  label="Anything Else You&apos;d Like to Include?"
                   rows={4}
                   value={activityRequests}
                   onChange={(e) => setActivityRequests(e.target.value)}
                   placeholder="e.g. a day trip to a nearby island, a concert, local markets..."
-                  className="wp-control"
                 />
               </div>
             </div>

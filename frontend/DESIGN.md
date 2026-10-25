@@ -308,7 +308,7 @@ Use them in new code instead of hand-rolling buttons, inputs, cards, and modals.
   `.wp-nav-links` holds `.wp-nav-link` items, and the current page gets `aria-current="page"` (ink text with a terracotta underline).
   Below 48rem the links and user menu move into `.wp-nav-menu`, a dropdown opened by a `.wp-nav-menu-button` (`aria-expanded`, Escape closes and returns focus, it also closes on route change and on an outside click).
   `.wp-nav-actions` is the right hand group.
-  Signed in, the bar shows My Trips, Create Trip, Calendar and Settings; signed out it shows Log in and Sign up.
+  Signed in, the bar shows My Trips, Create Trip and Settings (the calendar is per trip, reached from the trip planner); signed out it shows Log in and Sign up.
   Neither appears until auth has loaded.
 - `.wp-logo` (Bricolage, semibold) and `.wp-logo-mark` (2rem pine circle).
 - `.wp-footer` has a top hairline.

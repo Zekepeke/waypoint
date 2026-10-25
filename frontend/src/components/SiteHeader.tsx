@@ -19,7 +19,6 @@ interface NavItem {
 const APP_LINKS: NavItem[] = [
   { label: "My Trips", href: routes.myTrips, isActive: (p) => p === routes.myTrips },
   { label: "Create Trip", href: routes.createTrip, isActive: (p) => p === routes.createTrip },
-  { label: "Calendar", href: routes.calendar, isActive: (p) => p === routes.calendar },
   { label: "Settings", href: routes.preferences, isActive: (p) => p === routes.profile || p === "/settings" },
 ];
 
