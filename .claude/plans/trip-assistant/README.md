@@ -24,7 +24,7 @@ Stories 9 (plain-language edits) and 10 (attachments + conflict warnings) get pl
 - [x] Wave 1 — scaffold + Groq connection → **commit 1** (`038d898`, which also included this folder)
 - [x] Wave 2 — trip data layer + audit → **commit 2** (`8a38c6b`)
 - [x] Wave 3 — prompts + read-only tools + agent loop → **commit 3**
-- [ ] Wave 4 — frontend assistant panel → **commit 4**
+- [x] Wave 4 — frontend assistant panel → **commit 4**
 - [ ] Wave 5 — evals + hardening + docs → **commit 5**, then delete this folder
 
 ## Review / commit protocol (every wave)
@@ -110,3 +110,15 @@ TOMTOM_HOURS_IN_PLANNING), not app/config.py. itinerary-reviewer run requested (
 - **Live Groq blocked from this machine since 2026-10-25**: every call (even GET /models) returns 403 "Access
   denied. Please check your network settings." from IP 195.252.220.217 (it worked on 10-23). Network, not code or
   key. Live checks deferred: `scratchpad/live_tools.py` (real Groq + real tools over audit/paris_tt2.json).
+
+## Notes from Wave 4 (2026-10-25)
+
+- `src/lib/assistant.ts` (CRUD + fetch/getReader SSE stream; refusals before streaming throw ApiError),
+  `src/lib/assistantFormat.ts` (pure: parseFrames, splitPlaceLinks, localNowIso), `src/components/assistant/`
+  (AssistantPanel mounted only while open = fresh conversation each open; ConversationSwitcher; MessageList with
+  place-link buttons; Composer, Enter sends). api.ts now exports errorFromResponse/apiUrl/authHeaders/apiRequest.
+- Header "Assistant" toggle + panel only for trip members (myRole). Links: itinerary stop -> selectLocation (card
+  + map pin); suggestion -> setViewingStopId preview; anything else plain text. Small screens close the panel.
+- Verified: tsc, eslint (new files clean; page.tsx 7 problems before and after), `npm run build`, and the real
+  backend SSE body parsed by assistantFormat under Node in 7-byte chunks (scratchpad/sse/check.mjs).
+- Not verified in a browser: needs a Firebase sign-in on a real trip (and Groq is 403 from this network today).

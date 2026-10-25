@@ -101,6 +101,7 @@ import {
   type TripMapRenderProps,
   type TripPlanningPageProps,
 } from "@/components/planning";
+import { AssistantPanel } from "@/components/assistant";
 
 export type {
   PlaceGeometry,
@@ -304,6 +305,7 @@ function TripPlanningContent({
   // The suggested stops panel: what's typed in its search, and the stop open in it for a closer look.
   const [stopQuery, setStopQuery] = useState("");
   const [viewingStopId, setViewingStopId] = useState<string | null>(null);
+  const [assistantOpen, setAssistantOpen] = useState(false);
   const saveTimer = useRef<number | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const saveChain = useRef<Promise<void>>(Promise.resolve());
@@ -1448,6 +1450,25 @@ function TripPlanningContent({
     listRef.current?.scrollTo({ top: 0, behavior: "smooth" });
   }, []);
 
+  const closeAssistant = React.useCallback(() => setAssistantOpen(false), []);
+
+  // Place links in the assistant's answers ([[place:id|Name]]): an itinerary stop opens its card and centres its
+  // map pin; a suggestion is previewed on the map. Places the trip page doesn't show stay plain text.
+  const canOpenAssistantPlace = (placeId: string) =>
+    locations.some((loc) => loc.placeId === placeId) ||
+    additionalStops.some((stop) => (stop.placeId ?? stop.place_id) === placeId);
+
+  const openAssistantPlace = (placeId: string) => {
+    const stop = locations.find((loc) => loc.placeId === placeId);
+    if (typeof window !== "undefined" && window.innerWidth < 640) setAssistantOpen(false); // the panel covers the page
+    if (stop) {
+      if (selectedId !== stop.id) void selectLocation(stop);
+      return;
+    }
+    const suggestion = additionalStops.find((s) => (s.placeId ?? s.place_id) === placeId);
+    if (suggestion) setViewingStopId(suggestion.id);
+  };
+
   async function selectLocation(location: TripLocation) {
     setViewingStopId(null);
     if (selectedId === location.id) {
@@ -2075,6 +2096,8 @@ function TripPlanningContent({
             ? { enabled: locationSharing.enabled, status: locationSharing.status, onToggle: locationSharing.toggle }
             : null
         }
+        onToggleAssistant={tripId && myRole ? () => setAssistantOpen((isOpen) => !isOpen) : null}
+        assistantOpen={assistantOpen}
         startDate={tripStartDate}
         endDate={tripEndDate}
         canEditDates={canEditPlan}
@@ -3727,6 +3750,15 @@ function TripPlanningContent({
           )}
         </PlanningMapArea>
       </main>
+
+      {tripId && myRole && assistantOpen && (
+        <AssistantPanel
+          tripId={tripId}
+          onClose={closeAssistant}
+          canOpenPlace={canOpenAssistantPlace}
+          onOpenPlace={openAssistantPlace}
+        />
+      )}
 
       <ShareTripModal
         isOpen={isShareModalOpen}

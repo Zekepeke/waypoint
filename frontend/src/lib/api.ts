@@ -114,7 +114,11 @@ async function request<T>(path: string, init: RequestInit = {}, explicitToken?: 
     }
     return (await res.json()) as T;
   }
+  throw await errorFromResponse(res);
+}
 
+/** The ApiError (or subclass) a failed response's error envelope describes. */
+export async function errorFromResponse(res: Response): Promise<ApiError> {
   let body: { error?: { code?: string; message?: string; field?: string | null } } = {};
   try {
     body = await res.json();
@@ -124,9 +128,24 @@ async function request<T>(path: string, init: RequestInit = {}, explicitToken?: 
   const code = body.error?.code ?? "INTERNAL_ERROR";
   const message = body.error?.message ?? "Something went wrong. Please try again.";
   // Before the generic 401: a stale login is not a bad session.
-  if (res.status === 401 && code === RECENT_LOGIN_CODE) throw new RecentLoginRequiredError(message);
-  if (res.status === 401) throw new UnauthorizedError(code, message);
-  throw new ApiError(res.status, code, message, body.error?.field ?? null);
+  if (res.status === 401 && code === RECENT_LOGIN_CODE) return new RecentLoginRequiredError(message);
+  if (res.status === 401) return new UnauthorizedError(code, message);
+  return new ApiError(res.status, code, message, body.error?.field ?? null);
+}
+
+/** For callers that need the raw response (streams): the backend URL for a path, and the auth header to send. */
+export function apiUrl(path: string): string {
+  return `${API_BASE_URL}${path}`;
+}
+
+export async function authHeaders(): Promise<Record<string, string>> {
+  const token = await currentToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+/** The JSON request helper used throughout this file, for API modules split out of it (lib/assistant.ts). */
+export function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  return request<T>(path, init);
 }
 
 export async function createProfile(username: string): Promise<User> {
