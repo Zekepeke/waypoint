@@ -64,7 +64,7 @@ html[data-wp-intro="play"] .lp-reveal { opacity: 0; transform: translateY(-28px)
 @media (max-width: 39.99rem) {
   .lp-hero { padding-bottom: 16rem; }
   .lp-hero-sub--desktop { display: none; }
-  .lp-hero-type { padding-top: var(--space-8); }
+  .lp-hero-type { padding-top: var(--space-5); }
   .lp-hero-top { justify-content: flex-start; }
   .lp-hero-kicker { font-size: 8vw; }
   .lp-hero-headline { font-size: 13vw; line-height: 0.95; }
@@ -95,7 +95,7 @@ html[data-wp-intro="play"] .lp-horizon-inner { transform: translateY(102vh); }
 .lp-horizon-halo { fill: none; stroke: var(--route-line); stroke-width: 1.5; opacity: 0.6; }
 /* Stops are real .wp-marker elements placed by their position in the 1400 x 400 viewBox */
 .lp-horizon-stop { position: absolute; transform: translate(-50%, -50%); }
-@media (max-width: 39.99rem) { .lp-horizon { min-width: 900px; } }
+@media (max-width: 39.99rem) { .lp-horizon { min-width: 700px; } }
 
 /* ---------- Statement band (sticky) ---------- */
 .lp-dark-outer { position: relative; z-index: 20; height: 200vh; }

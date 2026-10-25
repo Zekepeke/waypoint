@@ -43,7 +43,7 @@ export default function RouteHorizon({ active }: { active: boolean }) {
       frame = 0;
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      const baseW = Math.max(vw, vw < 640 ? 900 : 1400);
+      const baseW = Math.max(vw, vw < 640 ? 700 : 1400);
       const heroRect = hero.getBoundingClientRect();
       const darkRect = dark.getBoundingClientRect();
       const imgH = wrap.offsetHeight;

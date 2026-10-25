@@ -109,6 +109,11 @@ Tokens like `--color-accent` and `--color-text-secondary` are plain CSS variable
 | `--color-warning` / `--color-warning-subtle` | `#8a6a14` / `#f3e8c0` | warning text / background |
 | `--color-error` / `--color-error-subtle` | `#a8432f` / `#f3dcd4` | error text / background |
 | `--color-info` / `--color-info-subtle` | `#3f6b73` / `#dbe7e6` | info text / background |
+| `--color-surface-inverse` | pine-900 | dark bands on the landing (statement, gallery, closing CTA, intro overlay, near ridge) |
+| `--color-border-inverse` | paper-light at 16% | hairlines on inverse bands |
+| `--color-accent-on-inverse` | pine-100 | eyebrows and focus rings on inverse bands |
+| `--color-scrim-inverse` | pine-900 at 82% | caption panels over photos |
+| `--color-sage` | sage | illustration only (far ridge) |
 | `--color-focus` | terracotta at 40% | focus ring colour |
 | `--color-overlay` | ink at 45% | modal scrim |
 | `--color-nav-background` | paper at 94% | translucent navbar |
@@ -188,6 +193,7 @@ Layout helpers: `.wp-container` (centered, max width, gutters), `.wp-section` (v
 - Focus: `--focus-ring` is a 3px `--color-focus` ring, paired with an ink border.
 - Durations: `--duration-fast` 100ms (button press), `-hover` 150ms, `-tab` 200ms (card hover), `-modal` 250ms, `-image` 400ms.
 - Easing: `--ease-standard` and `--ease-enter` (modal entrance).
+- Landing motion: `--duration-reveal` 700ms, `--duration-lift` 1500ms, `--ease-lift`, `--ease-reveal`, `--ease-accordion` (gallery tiles).
 - Keyframes: `waypoint-spin`, `waypoint-pulse`, `waypoint-modal-in`.
 - `--route-line` is the colour of map route lines and defaults to terracotta.
 
@@ -279,6 +285,14 @@ State is driven by ARIA attributes, not extra classes.
 ## Current adoption status
 
 The landing page (`LandingPage`, rendered by `src/app/page.tsx`, with `src/app/landing.css` for layout only) and the shared `SiteHeader` and `SiteFooter` components use `.wp-*` classes and tokens.
+The landing is a scroll sequence built by `LandingStage`.
+A short intro types the wordmark on a pine overlay, then the hero appears: a misty full-bleed photo under `.wp-hero-wash`, a left-aligned display headline with one `.wp-emphasis` word, the subline on the right, the `.wp-search` bar built from the shared `Dropdown`, and a pine `.wp-button--primary` Find button.
+`RouteHorizon` draws three ridgelines at the foot of the hero (sage, pine, and the inverse pine) with a dotted `--route-line` route and four numbered `.wp-marker` stops.
+As the page scrolls it rises into the pine statement band (`StatementBand`, with count-up stats), a photo gallery that slides over it (`TripGallery`), then the paper sections (`Browse`, `HowItWorks`, `GroupTrips`) and a pine closing band (`ClosingCta`).
+The pine bands use the inverse tokens (`--color-surface-inverse`, `--color-border-inverse`, `--color-accent-on-inverse`, `--color-scrim-inverse`) plus `--color-on-accent` and `--color-on-accent-muted` for text.
+On those bands a `.wp-emphasis` word is terracotta, which is 3.35:1 on pine-900 and only acceptable for large display text.
+The landing uses the sticky `SiteHeader`, not a transparent overlay nav.
+Below 40rem `SiteHeader` shows the logo and the two auth buttons only, with no menu for the section links.
 Login and create account are one tabbed modal (`AuthModal`) over the landing page, served at `/login` and `/register`.
 Page-specific layout classes are prefixed `lp-` and `auth-`.
 Trip card artwork is a flat tinted placeholder until the illustrated scenes from the approved redesign are built.
