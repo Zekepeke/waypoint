@@ -44,9 +44,10 @@ class LLMClient(Protocol):
         *,
         max_tokens: int = 400,
         tool_choice: ToolChoice = "auto",
+        model: Optional[str] = None,
     ) -> AsyncIterator[LLMEvent]:
         """Stream one model response: text deltas, then (if the model asked for tools) one ToolCallsReady, then
-        Completed. Raises LLMBusy or LLMUnavailable."""
+        Completed. `model` picks a specific model (no fallback). Raises LLMBusy or LLMUnavailable."""
         ...
 
 
@@ -124,9 +125,13 @@ class GroqLLMClient:
         *,
         max_tokens: int = 400,
         tool_choice: ToolChoice = "auto",
+        model: Optional[str] = None,
     ) -> AsyncIterator[LLMEvent]:
         try:
-            stream, model = await self._open(messages, tools, max_tokens, tool_choice)
+            if model is not None:
+                stream = await self._create(model, messages, tools, max_tokens, tool_choice)
+            else:
+                stream, model = await self._open(messages, tools, max_tokens, tool_choice)
         except groq.RateLimitError as exc:
             raise LLMBusy(_retry_after(exc)) from exc
         except (groq.APIConnectionError, groq.InternalServerError) as exc:  # APITimeoutError is a connection error

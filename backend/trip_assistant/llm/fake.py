@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
-from typing import Union
+from typing import Optional, Union
 
 from trip_assistant.llm.types import (
     ChatMessage,
@@ -29,6 +29,7 @@ class RecordedCall:
     tools: list[ToolSpec]
     max_tokens: int
     tool_choice: ToolChoice
+    model: Optional[str] = None
 
 
 @dataclass
@@ -43,8 +44,9 @@ class ScriptedLLMClient:
         *,
         max_tokens: int = 400,
         tool_choice: ToolChoice = "auto",
+        model: Optional[str] = None,
     ) -> AsyncIterator[LLMEvent]:
-        self.calls.append(RecordedCall(list(messages), list(tools), max_tokens, tool_choice))
+        self.calls.append(RecordedCall(list(messages), list(tools), max_tokens, tool_choice, model))
         if not self.scripts:
             raise AssertionError("ScriptedLLMClient ran out of scripted responses")
         script = self.scripts.pop(0)

@@ -12,13 +12,18 @@ import json
 import logging
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import date
 from typing import Any, Generic, Optional, TypeVar
 
 from google.cloud.firestore import Client as FirestoreClient
 from pydantic import BaseModel, ValidationError
 
 from app.schemas.trips import TripOut
+from app.services.weather import WeatherService
+from recommendation_system.places.tomtom import TomTomHours
+from recommendation_system.schemas import Recommendation
+from trip_assistant.context.snapshot import TripSnapshot, load_places, usable_places
 from trip_assistant.llm.types import ToolCall, ToolSpec
 
 logger = logging.getLogger(__name__)
@@ -31,12 +36,29 @@ ArgsT = TypeVar("ArgsT", bound=BaseModel)
 
 @dataclass
 class ToolContext:
-    """What a tool may look at during one turn. Wave 2 adds the trip's loaded snapshot."""
+    """What a tool may look at during one turn: the trip as loaded for it, and the read-only services behind the
+    lookups. `places` are the trip's scored places, read on first use (most questions don't need them)."""
 
     trip_id: str
     trip: TripOut
     user_id: str
     db: Optional[FirestoreClient] = None
+    snapshot: Optional[TripSnapshot] = None
+    today: Optional[date] = None  # the traveler's date (their browser's), for "how far off is the forecast"
+    weather: Optional[WeatherService] = None
+    tomtom: Optional[TomTomHours] = None
+    preloaded_places: Optional[Sequence[Recommendation]] = None  # tests and evals: no Firestore
+    _places: Optional[tuple[Recommendation, ...]] = field(default=None, repr=False)
+
+    async def places(self) -> tuple[Recommendation, ...]:
+        if self._places is None:
+            if self.preloaded_places is not None:
+                self._places = usable_places(self.snapshot, self.preloaded_places) if self.snapshot else ()
+            elif self.snapshot is not None and self.db is not None:
+                self._places = await load_places(self.db, self.snapshot)
+            else:
+                self._places = ()
+        return self._places
 
 
 @dataclass(frozen=True)

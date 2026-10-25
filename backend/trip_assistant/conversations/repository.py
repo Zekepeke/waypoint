@@ -51,6 +51,10 @@ class ConversationStore(Protocol):
         """Save one turn (its question first) together. Raises ConversationNotFound if the conversation is gone."""
         ...
 
+    def update_summary(self, trip_id: str, conversation_id: str, summary: str, through_turn: int) -> None:
+        """The summary of every turn before `through_turn`."""
+        ...
+
 
 def _check_turn(messages: Sequence[NewMessage]) -> None:
     if not messages or messages[0].role != "user":
@@ -111,6 +115,11 @@ class FirestoreConversationStore:
 
     def delete(self, trip_id: str, conversation_id: str) -> None:
         self._db.recursive_delete(self._conversations(trip_id).document(conversation_id))
+
+    def update_summary(self, trip_id: str, conversation_id: str, summary: str, through_turn: int) -> None:
+        # Not updatedAt: a summary isn't activity, and the list is ordered by it.
+        self._conversations(trip_id).document(conversation_id).update(
+            {"summary": summary, "summaryThroughTurn": through_turn})
 
     def list_messages(self, trip_id: str, conversation_id: str, *, from_seq: int = 0) -> list[StoredMessage]:
         messages = self._conversations(trip_id).document(conversation_id).collection(MESSAGES)
@@ -194,6 +203,12 @@ class InMemoryConversationStore:
         with self._lock:
             self._conversations.pop((trip_id, conversation_id), None)
             self._messages.pop((trip_id, conversation_id), None)
+
+    def update_summary(self, trip_id: str, conversation_id: str, summary: str, through_turn: int) -> None:
+        with self._lock:
+            conversation = self._conversations.get((trip_id, conversation_id))
+            if conversation is not None:
+                conversation.summary, conversation.summary_through_turn = summary, through_turn
 
     def list_messages(self, trip_id: str, conversation_id: str, *, from_seq: int = 0) -> list[StoredMessage]:
         with self._lock:

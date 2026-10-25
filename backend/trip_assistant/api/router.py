@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator
+from datetime import datetime, timezone
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Path, Response, status
@@ -23,18 +24,23 @@ from fastapi.responses import StreamingResponse
 from google.cloud.firestore import Client as FirestoreClient
 
 from app.config import Settings, get_settings
-from app.dependencies import require_profile
+from app.dependencies import get_weather_service, require_profile
 from app.errors import ConversationNotFound, ErrorResponse
 from app.firebase import get_db
 from app.rate_limit import limit_chat_messages
 from app.schemas.trips import TripOut
 from app.schemas.users import UserOut
+from app.services.weather import WeatherService
+from recommendation_system.places.tomtom import TomTomHours
 from trip_assistant.agent.events import ASSISTANT_ERROR, TurnFailed, encode_event, encode_sse
+from trip_assistant.agent.links import ids_in_links
 from trip_assistant.agent.loop import TurnCompleted, run_turn
+from trip_assistant.agent.summary import summarize
 from trip_assistant.api.dependencies import (
     get_conversation_store,
     get_llm_client,
     get_token_budget,
+    get_tomtom,
     get_tool_registry,
     require_trip_member,
 )
@@ -54,7 +60,8 @@ from trip_assistant.conversations.repository import ConversationStore
 from trip_assistant.llm.client import LLMClient
 from trip_assistant.llm.usage import TokenBudget
 from trip_assistant.prompts.builder import build_messages, format_local_time, history_window_start
-from trip_assistant.prompts.context_block import render_trip_basics
+from trip_assistant.context.snapshot import TripSnapshot, load_trip_snapshot
+from trip_assistant.prompts.context_block import render_trip_section
 from trip_assistant.prompts.system import SYSTEM_RULES
 from trip_assistant.tools.registry import ToolContext, ToolRegistry
 
@@ -68,6 +75,10 @@ _ERRORS: dict[int | str, dict[str, Any]] = {
     404: {"model": ErrorResponse},
     503: {"model": ErrorResponse},
 }
+
+
+def _itinerary_ids(snapshot: TripSnapshot) -> set[str]:
+    return {a.place_id for d in snapshot.days for a in d.activities if a.place_id}
 
 
 def _owned(store: ConversationStore, trip_id: str, conversation_id: str, uid: str) -> Conversation:
@@ -166,23 +177,40 @@ async def send_message(
     budget: TokenBudget = Depends(get_token_budget),
     settings: Settings = Depends(get_settings),
     db: FirestoreClient = Depends(get_db),
+    weather: WeatherService = Depends(get_weather_service),
+    tomtom: TomTomHours = Depends(get_tomtom),
 ) -> StreamingResponse:
     conversation = await run_in_threadpool(_owned, store, trip.id, conversation_id, caller.uid)
+    snapshot = await load_trip_snapshot(db, trip)
     turn_starts = conversation.turn_starts
-    from_seq = turn_starts[history_window_start(len(turn_starts))] if turn_starts else 0
+    window_start = history_window_start(len(turn_starts))
+    from_seq = turn_starts[window_start] if turn_starts else 0
     history = await run_in_threadpool(store.list_messages, trip.id, conversation_id, from_seq=from_seq)
     local_time = format_local_time(payload.client_now)
-    prompt = build_messages(
-        rules=SYSTEM_RULES,
-        trip_section=render_trip_basics(trip),
-        summary=conversation.summary,
-        history=history,
-        question=payload.content,
-        local_time=local_time,
-    )
-    ctx = ToolContext(trip_id=trip.id, trip=trip, user_id=caller.uid, db=db)
+    today = payload.client_now.date() if payload.client_now else datetime.now(timezone.utc).date()
+    ctx = ToolContext(trip_id=trip.id, trip=trip, user_id=caller.uid, db=db, snapshot=snapshot, today=today,
+                      weather=weather, tomtom=tomtom)
+    known_ids = _itinerary_ids(snapshot) | ids_in_links(m.content or "" for m in history)
 
     async def events() -> AsyncIterator[bytes]:
+        summary = conversation.summary
+        if window_start > conversation.summary_through_turn:
+            # The window just moved past some turns: fold them into the summary (one small call, every few turns).
+            dropped = await run_in_threadpool(
+                store.list_messages, trip.id, conversation_id, from_seq=turn_starts[conversation.summary_through_turn])
+            refreshed = await summarize(llm, summary, [m for m in dropped if m.seq < from_seq], budget,
+                                        model=settings.groq_fallback_model)
+            if refreshed is not None:
+                summary = refreshed
+                await run_in_threadpool(store.update_summary, trip.id, conversation_id, refreshed, window_start)
+        prompt = build_messages(
+            rules=SYSTEM_RULES,
+            trip_section=render_trip_section(snapshot),
+            summary=summary,
+            history=history,
+            question=payload.content,
+            local_time=local_time,
+        )
         async for event in run_turn(
             llm=llm,
             registry=registry,
@@ -193,6 +221,7 @@ async def send_message(
             budget=budget,
             tokens_per_minute=settings.assistant_tokens_per_minute,
             local_time=local_time,
+            known_place_ids=known_ids,
         ):
             if not isinstance(event, TurnCompleted):
                 yield encode_event(event)

@@ -172,19 +172,23 @@ def clear_places_cache() -> None:
     _places_cache.clear()
 
 
+def usable_places(snapshot: TripSnapshot, recs: Sequence[Recommendation]) -> tuple[Recommendation, ...]:
+    """Scored places minus the ones the traveler excluded or that are closed for good."""
+    return tuple(
+        rec for rec in recs
+        if not snapshot.is_excluded(rec.place_id, rec.name, rec.wikidata, rec.town)
+        and (rec.business_status or "").upper() not in ("CLOSED", "CLOSED_PERMANENTLY")
+    )
+
+
 async def load_places(db: FirestoreClient, snapshot: TripSnapshot) -> tuple[Recommendation, ...]:
-    """The trip's scored places (scheduled, suggested and below the suggestion bar) minus the ones the traveler
-    excluded or that are closed for good."""
+    """The trip's scored places (scheduled, suggested and below the suggestion bar), as usable_places."""
     if snapshot.plan_state != "ready":
         return ()
     key = (snapshot.trip_id, snapshot.generated_at)
     if (hit := _places_cache.get(key)) is not None:
         return hit
     recs = await asyncio.to_thread(plan_repo.load_recommendations, db, snapshot.trip_id)
-    places = tuple(
-        rec for rec in recs
-        if not snapshot.is_excluded(rec.place_id, rec.name, rec.wikidata, rec.town)
-        and (rec.business_status or "").upper() not in ("CLOSED", "CLOSED_PERMANENTLY")
-    )
+    places = usable_places(snapshot, recs)
     _places_cache.put(key, places)
     return places

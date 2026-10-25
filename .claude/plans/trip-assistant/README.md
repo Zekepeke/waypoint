@@ -22,8 +22,8 @@ Stories 9 (plain-language edits) and 10 (attachments + conflict warnings) get pl
 
 - [x] Wave 0 — these planning docs
 - [x] Wave 1 — scaffold + Groq connection → **commit 1** (`038d898`, which also included this folder)
-- [~] Wave 2 — trip data layer + audit → **commit 2** (checkpoint hit → TomTom key added; implemented, awaiting review)
-- [ ] Wave 3 — prompts + read-only tools + agent loop → **commit 3**
+- [x] Wave 2 — trip data layer + audit → **commit 2** (`8a38c6b`)
+- [x] Wave 3 — prompts + read-only tools + agent loop → **commit 3**
 - [ ] Wave 4 — frontend assistant panel → **commit 4**
 - [ ] Wave 5 — evals + hardening + docs → **commit 5**, then delete this folder
 
@@ -98,3 +98,15 @@ TOMTOM_HOURS_IN_PLANNING), not app/config.py. itinerary-reviewer run requested (
 - Pre-existing planner issues reported (not ours): meal-type fit (Botín/L'Ambroisie as 07:30 breakfasts), nightlife
   style never scheduled, sights without hours scheduled when closed, local dinner times (Madrid 18:45), office
   towers/bridges as anchors, misclassification (Civil Rights Museum = lodging), road-trip endpoint cities 0 days.
+
+## Notes from Wave 3 (2026-10-25)
+
+- Tools (`tools/read/`): get_day, find_in_itinerary, get_place_details, places_near, get_weather, get_budget
+  (~870 tokens of specs). ToolContext carries the snapshot, today (from clientNow), WeatherService, TomTomHours and
+  lazily loaded places. Trip section = `prompts/context_block.render_trip_section(snapshot)`, cached per plan_version.
+- Links: `agent/links.py`; known ids = itinerary ids + ids in replayed answers + ids in this turn's tool results.
+- Summary: `agent/summary.py`, refreshed only when the history window jumps, on GROQ_FALLBACK_MODEL; stored via
+  `ConversationStore.update_summary` (doesn't bump updatedAt).
+- **Live Groq blocked from this machine since 2026-10-25**: every call (even GET /models) returns 403 "Access
+  denied. Please check your network settings." from IP 195.252.220.217 (it worked on 10-23). Network, not code or
+  key. Live checks deferred: `scratchpad/live_tools.py` (real Groq + real tools over audit/paris_tt2.json).

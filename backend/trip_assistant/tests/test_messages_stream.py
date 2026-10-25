@@ -7,7 +7,8 @@ from pydantic import BaseModel, Field
 from app.config import Settings, get_settings
 from app.main import app
 from trip_assistant.api.dependencies import get_llm_client, get_tool_registry
-from trip_assistant.llm.fake import reply, tool_calls
+from trip_assistant.agent.summary import SUMMARY_RULES
+from trip_assistant.llm.fake import Script, reply, tool_calls
 from trip_assistant.llm.types import LLMUnavailable, Usage
 from trip_assistant.llm.usage import token_budget
 from trip_assistant.tests.helpers import Harness, event_names, parse_sse
@@ -69,7 +70,8 @@ def test_prompt_has_rules_trip_and_history_in_order(harness: Harness) -> None:
     assert system.content is not None
     assert system.content.startswith("You are Waypoint's trip assistant.")
     assert "Name: Paris Long Weekend" in system.content
-    assert "Dates: 2026-11-06 to 2026-11-08 (3 days)" in system.content
+    assert "Dates: 2026-11-02 to 2026-11-04 (3 days)" in system.content
+    assert "- Day 3 (Wed 2026-11-04, Paris): 1 stops and 0 meals, 10:00-11:30" in system.content
     # The system message is identical turn to turn, so the provider can serve it from cache.
     assert first.messages[0] == system
     assert [(m.role, m.content) for m in second.messages[1:]] == [
@@ -218,20 +220,36 @@ def test_each_prompt_starts_with_the_previous_one(harness: Harness) -> None:
     assert prompts[2][-1].content == "(Sent Saturday 2026-11-07 18:30 traveler's local time)\nQuestion 2"
 
 
-def test_history_window_moves_in_jumps(harness: Harness) -> None:
-    app.dependency_overrides[get_settings] = lambda: Settings(chat_messages_per_minute=100, groq_api_key="test")
+def test_history_window_moves_in_jumps_and_summarizes_what_it_drops(harness: Harness) -> None:
+    app.dependency_overrides[get_settings] = lambda: Settings(chat_messages_per_minute=100, groq_api_key="test",
+                                                              groq_fallback_model="small-model")
     turns = 13
-    harness.llm.scripts = [reply(f"Answer {n}.") for n in range(turns)]
+    # The window moves before turns 8 and 12: each time, one summary call comes before that turn's answer.
+    scripts: list[Script] = [reply(f"Answer {n}.") for n in range(8)]
+    scripts += [reply("- Asked about questions 0 to 3.")]
+    scripts += [reply(f"Answer {n}.") for n in range(8, 12)]
+    scripts += [reply("- Asked about questions 0 to 7.")]
+    scripts += [reply("Answer 12.")]
+    harness.llm.scripts = scripts
     conversation_id = _new_conversation(harness)
     for n in range(turns):
         _send(harness, conversation_id, f"Question {n}")
 
-    replayed = [sum(1 for m in call.messages if m.role == "user") - 1 for call in harness.llm.calls]
+    summary_calls = [c for c in harness.llm.calls if c.messages[0].content == SUMMARY_RULES]
+    answer_calls = [c for c in harness.llm.calls if c.messages[0].content != SUMMARY_RULES]
+    assert len(summary_calls) == 2 and all(c.model == "small-model" and c.tools == [] for c in summary_calls)
+    assert "Traveler: Question 0" in (summary_calls[0].messages[1].content or "")
+
+    replayed = [sum(1 for m in call.messages if m.role == "user") - 1 for call in answer_calls]
     # 4 to 7 past turns once there are enough, and the window jumps by 4 turns at a time.
     assert replayed == [0, 1, 2, 3, 4, 5, 6, 7, 4, 5, 6, 7, 4]
-    first_replayed = [call.messages[1].content for call in harness.llm.calls]
+    first_replayed = [call.messages[1].content for call in answer_calls]
     assert first_replayed[8:12] == ["Question 4"] * 4
     assert first_replayed[12] == "Question 8"
+    assert "# Earlier in this conversation\n- Asked about questions 0 to 3." in (answer_calls[8].messages[0].content or "")
     for n in (8, 9, 10):  # within a window, each prompt still begins with the previous one
-        earlier, later = harness.llm.calls[n].messages, harness.llm.calls[n + 1].messages
+        earlier, later = answer_calls[n].messages, answer_calls[n + 1].messages
         assert later[: len(earlier)] == earlier
+    conversation = harness.store.get("trip-1", conversation_id)
+    assert conversation is not None
+    assert (conversation.summary, conversation.summary_through_turn) == ("- Asked about questions 0 to 7.", 8)

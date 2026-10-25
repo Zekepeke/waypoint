@@ -15,6 +15,8 @@ from app.firebase import get_db
 from app.repositories import trips as trips_repo
 from app.schemas.trips import TripOut
 from app.schemas.users import UserOut
+from recommendation_system.config import get_recommender_settings
+from recommendation_system.places.tomtom import TomTomHours
 from recommendation_system.schemas.common import TripId
 from trip_assistant.conversations.repository import ConversationStore, FirestoreConversationStore
 from trip_assistant.llm.client import GroqLLMClient, LLMClient
@@ -77,3 +79,10 @@ def get_tool_registry() -> ToolRegistry:
 
 def get_token_budget() -> TokenBudget:
     return token_budget
+
+
+def get_tomtom() -> TomTomHours:
+    """Live hours for nearby places outside the plan. Uses TOMTOM_API_KEY whether or not planning does, and
+    shares the planner's daily request cap."""
+    settings = get_recommender_settings()
+    return TomTomHours(settings.tomtom_api_key, requests_per_day=settings.tomtom_requests_per_day)

@@ -15,8 +15,8 @@ The recommendation system still builds itineraries. The model here only reads th
 | `conversations/` | `trips/{tripId}/conversations/{id}` and its `messages` subcollection (Firestore + in-memory store) |
 | `context/` | The trip's stored data turned into compact facts for the prompt and tools: days, places, open/closed/unknown hours, nearby places, weather, budget. TomTom Search (`TOMTOM_API_KEY`, optional) adds hours for nearby restaurants, cafes, bars and shops, which OpenStreetMap lacks for about 4 in 5 places |
 | `prompts/` | Standing rules and the fixed-order prompt assembly |
-| `tools/` | The tool registry; `read/` holds read-only tools, `write/` is reserved for Story 9's edits |
-| `agent/` | One turn: model calls, tool rounds, the SSE events streamed to the browser |
+| `tools/` | The tool registry; `read/` holds the read-only tools (`get_day`, `find_in_itinerary`, `get_place_details`, `places_near`, `get_weather`, `get_budget`), `write/` is reserved for Story 9's edits |
+| `agent/` | One turn: model calls, tool rounds, the SSE events streamed to the browser; place-link checking (`links.py`) and the running summary of turns the history window no longer replays (`summary.py`) |
 | `attachments/`, `conflicts/` | Reserved for Story 10 |
 | `api/` | Routes under `/trips/{tripId}/assistant/conversations` |
 

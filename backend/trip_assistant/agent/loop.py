@@ -26,6 +26,7 @@ from trip_assistant.agent.events import (
     ToolStarted,
     TurnFailed,
 )
+from trip_assistant.agent.links import clean_links, ids_in_tool_result
 from trip_assistant.conversations.models import MessageUsage, NewMessage, StoredToolCall
 from trip_assistant.llm.client import LLMClient
 from trip_assistant.llm.types import (
@@ -90,9 +91,13 @@ async def run_turn(
     budget: TokenBudget,
     tokens_per_minute: int,
     local_time: Optional[str] = None,
+    known_place_ids: Optional[set[str]] = None,
     deadline_s: float = TURN_DEADLINE_S,
 ) -> AsyncIterator[AgentEvent]:
-    """`prompt` already ends with the question (see prompts.builder); `question` is the text to save for it."""
+    """`prompt` already ends with the question (see prompts.builder); `question` is the text to save for it.
+    `known_place_ids` are the ids a place link may use besides those this turn's tools return (the itinerary's,
+    and links in the replayed history); others are reduced to plain names in the saved answer."""
+    known = set(known_place_ids or ())
     started = time.monotonic()
     usage = Usage()
     model = ""
@@ -148,6 +153,7 @@ async def run_turn(
                     yield ToolStarted(call.id, call.name, registry.label(call))
                 results = list(await asyncio.gather(*(registry.dispatch(call, ctx) for call in calls)))
             for result in results:
+                known |= ids_in_tool_result(result.content)
                 if rounds <= MAX_TOOL_ROUNDS:
                     yield ToolFinished(result.call_id, result.name, result.ok)
                 messages.append(
@@ -171,7 +177,7 @@ async def run_turn(
         yield TurnFailed(ASSISTANT_ERROR, "Something went wrong while answering. Please try again.")
         return
 
-    answer = "".join(answer_parts).strip()
+    answer = clean_links("".join(answer_parts).strip(), known)
     if not answer:
         finish("empty")
         yield TurnFailed(ASSISTANT_ERROR, "The assistant didn't come up with an answer. Please try again.")
