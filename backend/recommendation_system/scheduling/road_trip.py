@@ -316,8 +316,21 @@ class _RouteDay:
         if not options:
             self._record(None, label, start, start + window.duration_min, is_meal=True)
             return
-        near = [sc for sc in options if geo.haversine_km(here, sc.place.location) <= self.cfg.schedule.meal_search_km]
-        spot = near[0] if near else min(options, key=lambda sc: geo.haversine_km(here, sc.place.location))
+        if self.ctx.food_excluded:
+            quick_types = {"fast_food", "cafe", "bakery", "sandwich", "bistro", "deli", "food_court", "convenience"}
+            def distance_and_quickness(sc: ScoredCandidate) -> float:
+                d = geo.haversine_km(here, sc.place.location)
+                all_types = set([sc.place.primary_type] + list(sc.place.types or []))
+                bonus = 0.5 if quick_types.intersection(all_types) else 0.0
+                return max(0.0, d - bonus)
+            spot = min(options, key=distance_and_quickness)
+        elif self.ctx.food_preferred:
+            search_radius = self.cfg.schedule.meal_search_km * 2.5
+            near = [sc for sc in options if geo.haversine_km(here, sc.place.location) <= search_radius]
+            spot = near[0] if near else min(options, key=lambda sc: geo.haversine_km(here, sc.place.location))
+        else:
+            near = [sc for sc in options if geo.haversine_km(here, sc.place.location) <= self.cfg.schedule.meal_search_km]
+            spot = near[0] if near else min(options, key=lambda sc: geo.haversine_km(here, sc.place.location))
         self.since += travel_minutes(here, spot.place.location, self.cfg)
         start = round_up(max(self.t + self.since, window.earliest), self._step())
         self._record(spot, label, start, start + window.duration_min, is_meal=True)

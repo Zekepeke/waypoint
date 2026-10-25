@@ -1,4 +1,5 @@
-"""Removing one user from the trips they belong to (account deletion).
+"""Trip membership changes: removing one user from the trips they belong to (account deletion), and
+members' live location sharing.
 
 A trip records its members in four places that must stay in step:
   trips/{id}.tripMembers          map uid -> {role, joinedAt, ...}   (the source of truth for roles)
@@ -20,6 +21,10 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 from app.repositories.trips import MEMBERS, TRIPS
 
 Outcome = Literal["not_a_member", "sole_member", "member_removed", "ownership_transferred"]
+
+# When True, account deletion transfers trip ownership to the earliest-joined
+# collaborator if other people were invited; if False, trips are deleted outright.
+ENABLE_OWNERSHIP_TRANSFER: bool = True
 
 _TRANSACTION_ATTEMPTS = 20
 _LATEST = datetime.max.replace(tzinfo=timezone.utc)
@@ -93,6 +98,9 @@ def _leave_in_transaction(
     role = members[uid].get("role") if uid in members else ("viewer" if members else "owner")
     other_owner = any(m.get("role") == "owner" for m in others.values())
 
+    if role == "owner" and not other_owner and not ENABLE_OWNERSHIP_TRANSFER:
+        return "sole_member", None  # Temporary stop: delete trip outright instead of transferring ownership
+
     new_owner: Optional[str] = None
     if role == "owner" and not other_owner:
         new_owner = _pick_new_owner(others, extras)
@@ -132,3 +140,90 @@ def leave_trip(db: FirestoreClient, trip_id: str, uid: str) -> tuple[Outcome, Op
         db.collection(TRIPS).document(trip_id),
         uid,
     )
+
+
+# Live location sharing (story 38). The on/off flag is kept on both member records, so the member list
+# can show who is sharing; the coordinates go on the members/{uid} doc only, since tripMembers is part of
+# the trip that GET /trips/{id} returns to anyone who can view it (public trips included).
+LocationOutcome = Literal["saved", "trip_not_found", "not_a_member"]
+
+_LOCATION_CLEARED: dict[str, Any] = {
+    "lastLatitude": None,
+    "lastLongitude": None,
+    "locationAccuracy": None,
+    "locationUpdatedAt": None,
+}
+
+
+@firestore.transactional
+def _set_location_in_transaction(
+    transaction: firestore.Transaction,
+    trip_ref: firestore.DocumentReference,
+    uid: str,
+    location: Optional[dict[str, Any]],
+) -> LocationOutcome:
+    snap = trip_ref.get(transaction=transaction)
+    if not snap.exists:
+        return "trip_not_found"
+    members = (snap.to_dict() or {}).get("tripMembers")
+    # Checked in the transaction: writing after the member was removed would bring back a partial
+    # tripMembers entry (no role or joinedAt) that breaks the whole trip.
+    if not isinstance(members, dict) or uid not in members:
+        return "not_a_member"
+
+    sharing = location is not None
+    if bool(members[uid].get("sharingLocation")) != sharing:  # the trip doc only changes on a toggle
+        transaction.update(trip_ref, {FieldPath("tripMembers", uid, "sharingLocation").to_api_repr(): sharing})
+    transaction.set(
+        trip_ref.collection(MEMBERS).document(uid),
+        {"userId": uid, "sharingLocation": sharing, **(location or _LOCATION_CLEARED)},
+        merge=True,
+    )
+    return "saved"
+
+
+def set_member_location(
+    db: FirestoreClient,
+    trip_id: str,
+    uid: str,
+    *,
+    latitude: float,
+    longitude: float,
+    accuracy: Optional[float],
+    updated_at: datetime,
+) -> LocationOutcome:
+    """Turn sharing on for uid in this trip (if it wasn't) and store their latest position."""
+    return _set_location_in_transaction(
+        db.transaction(max_attempts=_TRANSACTION_ATTEMPTS),
+        db.collection(TRIPS).document(trip_id),
+        uid,
+        {
+            "lastLatitude": latitude,
+            "lastLongitude": longitude,
+            "locationAccuracy": accuracy,
+            "locationUpdatedAt": updated_at,
+        },
+    )
+
+
+def clear_member_location(db: FirestoreClient, trip_id: str, uid: str) -> LocationOutcome:
+    """Turn sharing off for uid in this trip and forget their last position."""
+    return _set_location_in_transaction(
+        db.transaction(max_attempts=_TRANSACTION_ATTEMPTS),
+        db.collection(TRIPS).document(trip_id),
+        uid,
+        None,
+    )
+
+
+def shared_locations(db: FirestoreClient, trip_id: str) -> list[dict[str, Any]]:
+    """The members/{uid} docs of everyone sharing their location in this trip who has sent a position yet,
+    however long ago: members see the last position and when it was sent."""
+    query = (
+        db.collection(TRIPS)
+        .document(trip_id)
+        .collection(MEMBERS)
+        .where(filter=FieldFilter("sharingLocation", "==", True))
+    )
+    docs = [{**(snap.to_dict() or {}), "userId": snap.id} for snap in query.stream()]
+    return [d for d in docs if d.get("lastLatitude") is not None and d.get("lastLongitude") is not None]

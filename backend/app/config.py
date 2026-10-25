@@ -28,6 +28,10 @@ class Settings(BaseSettings):
     # Mapbox is driving directions. Weather (Open-Meteo) and Wikipedia/Wikidata need no key.
     geoapify_api_key: str = Field(default="", validation_alias=AliasChoices("GEOAPIF_API_KEY", "GEOAPIFY_API_KEY"))
     mapbox_api_key: str = ""
+    unsplash_access_key: str = Field(default="", validation_alias=AliasChoices("UNSPLASH_ACCESS_KEY", "UNSPLASH_KEY"))
+    pexels_api_key: str = Field(default="", validation_alias=AliasChoices("PEXELS_API_KEY", "PEXELS_KEY"))
+    # Duffel API (Flights and Stays/Accommodations). Optional; distance formulas & fallback used when omitted.
+    duffel_api_token: str = Field(default="", validation_alias=AliasChoices("DUFFEL_API_TOKEN", "DUFFEL_TOKEN"))
     enable_weather: bool = True
     enable_wikipedia_photos: bool = False
     # Per-user limits on endpoints that spend shared third-party quota (app/rate_limit.py).
@@ -35,6 +39,10 @@ class Settings(BaseSettings):
     # Place photos for plan cards (free sources, but a plan shows dozens of cards at once).
     photo_requests_per_minute: int = 300
     generations_per_hour: int = 30
+    # Live location updates from a member sharing their position (the browser sends one every ~15 s).
+    location_updates_per_minute: int = 20
+    # Reads of the trip's shared locations (an open planner polls every ~10 s).
+    location_reads_per_minute: int = 30
 
     model_config = SettingsConfigDict(
         env_file=ENV_FILE,

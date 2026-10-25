@@ -69,6 +69,17 @@ def slugify(text: str) -> str:
     return slug or "session"
 
 
+# Context the IDE extension attaches to a prompt (open file, selection, diagnostics), not the user's words.
+INJECTED_CONTEXT = re.compile(
+    r"<(ide_opened_file|ide_selection|ide_diagnostics|system-reminder)\b[^>]*>.*?</\1>\s*",
+    re.DOTALL,
+)
+
+
+def strip_injected_context(text: str) -> str:
+    return INJECTED_CONTEXT.sub("", text).strip()
+
+
 def append_prompt_entry(prompt_text: str, tool: str, session_id: str) -> Path:
     root = get_repo_root()
     name = get_first_name(root)
@@ -78,6 +89,7 @@ def append_prompt_entry(prompt_text: str, tool: str, session_id: str) -> Path:
     log_dir.mkdir(parents=True, exist_ok=True)
     path = log_dir / f"{now:%Y-%m-%d}-{name}.md"
 
+    prompt_text = strip_injected_context(prompt_text)
     if not prompt_text:
         prompt_text = "*(no prompt text captured)*"
 

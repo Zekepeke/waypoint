@@ -34,4 +34,5 @@ def search_fingerprint(request: GenerateRequest, config: RecommenderConfig) -> s
 
 def searched_activity_types(request: GenerateRequest, config: RecommenderConfig) -> list[str]:
     """The place types this request's activity searches ask for (its styles' types)."""
-    return activity_types(effective_styles(request, config), config)
+    excluded = list(set(request.excluded_styles) | set(request.preferences.excluded_styles))
+    return activity_types(effective_styles(request, config), config, excluded)

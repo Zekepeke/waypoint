@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import date
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, Path, Query, Response, status
@@ -16,10 +17,14 @@ from app.dependencies import (
 )
 from app.errors import ErrorResponse
 from app.firebase import get_db
-from app.rate_limit import limit_places_optional
+from app.rate_limit import limit_location_reads, limit_location_updates, limit_places_optional
+from app.schemas.flights import FlightRouteResponse
 from app.schemas.places import TripRouteResult
+from app.services.duffel import get_destination_flight_route
 from app.schemas.trips import (
     AddTripMemberRequest,
+    LocationUpdate,
+    MemberLocation,
     NameUpdate,
     RoadTripRouteValidationRequest,
     RoadTripRouteValidationResponse,
@@ -110,6 +115,74 @@ async def get_trip_route_query(
 ) -> TripRouteResult:
     """Fetch driving route between stops for a trip (Mapbox Directions, Geoapify fallback) using trip_id query parameter."""
     return await trips_service.get_trip_route(db, caller, trip_id, places_service)
+
+
+@router.get(
+    "/flight-route",
+    response_model=FlightRouteResponse,
+    summary="Get live flight route between departure city and destination using Duffel Air",
+)
+async def get_flight_route_preview(
+    origin: Annotated[Optional[str], Query(description="Departure city name")] = None,
+    destination: Annotated[Optional[str], Query(description="Destination city name")] = None,
+    departure_date: Annotated[Optional[date], Query(description="Departure date (YYYY-MM-DD)")] = None,
+    return_date: Annotated[Optional[date], Query(description="Return date (YYYY-MM-DD)")] = None,
+    airline: Annotated[Optional[str], Query(description="Preferred airline")] = None,
+) -> FlightRouteResponse:
+    """Fetch live flight route and waypoints for destination trips via Duffel (falls back to mock if unconfigured/failed)."""
+    if not origin or not destination:
+        return FlightRouteResponse(has_flight=False, fallback_reason="Origin or destination city missing")
+
+    try:
+        flight = await get_destination_flight_route(
+            departure_city=origin,
+            destination_city=destination,
+            departure_date=departure_date,
+            return_date=return_date,
+            preferred_airline=airline,
+        )
+        if flight:
+            return FlightRouteResponse(has_flight=True, flight=flight)
+        return FlightRouteResponse(has_flight=False, fallback_reason="No live flights found or Duffel unconfigured")
+    except Exception as exc:
+        logger.warning("Error fetching flight route preview: %r", exc)
+        return FlightRouteResponse(has_flight=False, fallback_reason=str(exc))
+
+
+@router.get(
+    "/{trip_id}/flight-route",
+    response_model=FlightRouteResponse,
+    summary="Get live flight route for a saved destination trip",
+)
+async def get_trip_flight_route(
+    trip_id: Annotated[str, Path(description="Trip ID")],
+    caller: UserOut = Depends(optional_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> FlightRouteResponse:
+    """Fetch live flight route, airport locations and waypoints for a saved destination trip."""
+    try:
+        trip = trips_service.get_trip(db, caller, trip_id)
+        if trip.trip_type != "destination":
+            return FlightRouteResponse(has_flight=False, fallback_reason="Trip is not a destination trip")
+        departure = trip.starting_city or getattr(trip.preferences, "starting_city", None)
+        destination = trip.ending_city or (trip.stops[0].name if trip.stops else None)
+        if not departure or not destination:
+            return FlightRouteResponse(has_flight=False, fallback_reason="Departure or destination city missing")
+        airline = getattr(trip.preferences, "preferred_airline", None)
+
+        flight = await get_destination_flight_route(
+            departure_city=departure,
+            destination_city=destination,
+            departure_date=trip.start_date,
+            return_date=trip.end_date,
+            preferred_airline=airline,
+        )
+        if flight:
+            return FlightRouteResponse(has_flight=True, flight=flight)
+        return FlightRouteResponse(has_flight=False, fallback_reason="No live flights found or Duffel unconfigured")
+    except Exception as exc:
+        logger.warning("Error fetching trip flight route for %s: %r", trip_id, exc)
+        return FlightRouteResponse(has_flight=False, fallback_reason=str(exc))
 
 
 @router.get(
@@ -265,5 +338,67 @@ def remove_trip_member(
 ) -> TripOut:
     """Remove a collaborator from the trip. Owners can remove anyone; members can remove themselves."""
     return trips_service.remove_trip_member(db, caller, trip_id, user_id)
+
+
+@router.put(
+    "/{trip_id}/location",
+    response_model=MemberLocation,
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        429: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+def share_location(
+    trip_id: Annotated[str, Path()],
+    payload: LocationUpdate,
+    caller: UserOut = Depends(limit_location_updates),
+    db: FirestoreClient = Depends(get_db),
+) -> MemberLocation:
+    """Share the caller's current position with the trip's members (turns sharing on). Members only."""
+    return trips_service.share_location(db, caller, trip_id, payload)
+
+
+@router.delete(
+    "/{trip_id}/location",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+def stop_sharing_location(
+    trip_id: Annotated[str, Path()],
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> Response:
+    """Stop sharing the caller's location with this trip and delete their last position. Members only."""
+    trips_service.stop_sharing_location(db, caller, trip_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
+    "/{trip_id}/locations",
+    response_model=list[MemberLocation],
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        429: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+def list_shared_locations(
+    trip_id: Annotated[str, Path()],
+    caller: UserOut = Depends(limit_location_reads),
+    db: FirestoreClient = Depends(get_db),
+) -> list[MemberLocation]:
+    """Last shared position of every member sharing their location, with when it was sent. Members only."""
+    return trips_service.list_shared_locations(db, caller, trip_id)
 
 

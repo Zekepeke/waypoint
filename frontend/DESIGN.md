@@ -1,18 +1,38 @@
 # Waypoint Design System
 
-Waypoint uses a warm editorial travel look: cream paper, near-black ink, one gold accent, a serif display face, and a clean sans for UI.
+Waypoint looks like a quiet travel print: warm paper, deep pine ink, thin outlines, flat colour, and a terracotta and sun accent.
+Trips feel like posters and tickets, not SaaS dashboards.
 This document describes what exists in `src/styles/theme.css` today.
 If this file and `theme.css` disagree, `theme.css` wins and this file is the bug.
+The approved visual reference is `.lavish/waypoint-poster-redesign.html` at the repo root (Pine skin).
 
 ## How it is wired
 
 - `src/styles/theme.css` holds all tokens (`:root` custom properties), a Tailwind `@theme inline` block, keyframes, and the `.wp-*` component classes.
 - `src/app/globals.css` imports Tailwind, then `theme.css`, then maps the font tokens to the `next/font` variables and styles `body`.
-- `src/app/layout.tsx` loads Fraunces (normal and italic) and Outfit through `next/font/google` and exposes them as `--font-fraunces` and `--font-outfit`.
-- `globals.css` overrides `--font-family-display` and `--font-family-body` after the `theme.css` import, so the literal `'Fraunces'` and `'Outfit'` names in `theme.css` are only a fallback.
-  Do not remove that override or the fonts will silently fall back to Georgia and system-ui.
+- `src/app/layout.tsx` loads Bricolage Grotesque, Figtree and Space Mono through `next/font/google` and exposes them as `--font-bricolage`, `--font-figtree` and `--font-space-mono`.
+- `globals.css` overrides `--font-family-display`, `--font-family-body` and `--font-family-mono` after the `theme.css` import, so the literal family names in `theme.css` are only a fallback.
+  Do not remove that override or the fonts will silently fall back to system-ui.
 - The theme is light only.
   There is no dark mode block, and `prefers-color-scheme` is not handled.
+
+## Look and feel
+
+- Flat.
+  No gradients (except `.wp-hero-wash` over photos), no glass, no neumorphism, no emoji, no pastel icon tiles.
+- Outlined.
+  Cards, buttons, chips and panels use a 1.5px ink outline (`--border-line` with `--color-border-strong`).
+  Hairline dividers and idle inputs use the soft `--color-border`.
+- Round.
+  Buttons, chips, tags and segmented controls are pills.
+  Cards and panels use `--radius-md` (1rem).
+- Calm type.
+  Headlines are sentence case, semibold, tightly tracked.
+  Small labels are monospace uppercase.
+- One loud thing per view.
+  Pine is the primary action, terracotta highlights one word or one route, sun marks pins and avatars.
+- Scenes, not stock.
+  Trip artwork is flat illustration or real place photos, never decorative blobs.
 
 ## Using tokens
 
@@ -29,17 +49,18 @@ Tokens like `--color-accent` and `--color-text-secondary` are plain CSS variable
 
 | Utility | Resolves to |
 | --- | --- |
-| `bg-background`, `bg-ground` | cream `#faf8f4` |
-| `bg-surface`, `bg-panel` | white `#ffffff` |
-| `bg-surface-muted` | warm-100 `#f3efe8` |
-| `border-border` | warm-200 `#e2ddd4` |
-| `text-muted` | warm-700 `#756b5c` |
-| `text-ink` | ink `#1a1712` |
-| `text-amber`, `bg-amber`, `border-amber` | gold-700 `#a66f18` |
-| `font-display` | Fraunces |
-| `font-body`, `font-sans` | Outfit (`font-sans` is remapped in `globals.css`) |
-
-`font-mono` is not themed and uses Tailwind's default monospace stack.
+| `bg-background`, `bg-ground` | paper `#eeebdd` |
+| `bg-surface`, `bg-panel` | paper-light `#f8f5ec` |
+| `bg-surface-muted` | paper-deep `#e1ddc8` |
+| `border-border` | line `#cdc9b3` |
+| `text-muted` | ink-soft `#55645a` |
+| `text-ink` | ink `#16291f` |
+| `text-amber`, `bg-amber`, `border-amber` | legacy alias for pine-700 `#234a39` |
+| `text-highlight`, `bg-highlight`, `border-highlight` | terracotta `#b95a2b` |
+| `bg-sun`, `text-sun`, `border-sun` | sun `#d9b653` |
+| `font-display` | Bricolage Grotesque |
+| `font-body`, `font-sans` | Figtree (`font-sans` is remapped in `globals.css`) |
+| `font-mono` | Space Mono |
 
 ## Color
 
@@ -47,79 +68,103 @@ Tokens like `--color-accent` and `--color-text-secondary` are plain CSS variable
 
 | Token | Value |
 | --- | --- |
-| `--palette-cream` | `#faf8f4` |
-| `--palette-white` | `#ffffff` |
-| `--palette-warm-100` | `#f3efe8` |
-| `--palette-warm-200` | `#e2ddd4` |
-| `--palette-warm-600` | `#8a8173` |
-| `--palette-warm-700` | `#756b5c` |
-| `--palette-ink` | `#1a1712` |
-| `--palette-gold-100` | `#f4ead8` |
-| `--palette-gold-700` | `#a66f18` |
-| `--palette-gold-800` | `#8b5b12` |
-| `--palette-gold-900` | `#70480d` |
+| `--palette-paper` | `#eeebdd` |
+| `--palette-paper-light` | `#f8f5ec` |
+| `--palette-paper-deep` | `#e1ddc8` |
+| `--palette-ink` | `#16291f` |
+| `--palette-ink-soft` | `#55645a` |
+| `--palette-ink-faint` | `#66736a` |
+| `--palette-line` | `#cdc9b3` |
+| `--palette-pine-100` | `#d9e0c9` |
+| `--palette-pine-700` | `#234a39` |
+| `--palette-pine-800` | `#1a3a2d` |
+| `--palette-pine-900` | `#12291f` |
+| `--palette-terracotta` | `#b95a2b` |
+| `--palette-terracotta-100` | `#f0dccb` |
+| `--palette-sun` | `#d9b653` |
+| `--palette-sun-100` | `#f3e8c0` |
+| `--palette-sage` | `#7a9f68` |
 
 ### Semantic tokens (use these)
 
 | Token | Value | Use |
 | --- | --- | --- |
-| `--color-background` | cream | page background |
-| `--color-surface` | white | cards, panels, modals |
-| `--color-surface-muted` | warm-100 | segmented control track, hover fills, skeletons, assistant chat bubbles |
-| `--color-border` | warm-200 | all hairlines and outlines |
+| `--color-background` | paper | page background |
+| `--color-surface` | paper-light | cards, panels, modals, inputs |
+| `--color-surface-muted` | paper-deep | segmented track, hover fills, skeletons, assistant chat bubbles |
+| `--color-border` | line | soft hairlines, idle inputs |
+| `--color-border-strong` | ink | outlines on cards, buttons, chips, panels, modals |
 | `--color-text-primary` | ink | headings and body text |
-| `--color-text-secondary` | warm-700 | supporting text, helper text, inactive tabs |
-| `--color-text-placeholder` | warm-600 | input placeholders, utility buttons |
-| `--color-accent` | gold-700 | primary actions, eyebrows, links, route line |
-| `--color-accent-hover` | gold-800 | hover on accent |
-| `--color-accent-pressed` | gold-900 | active on accent |
-| `--color-accent-subtle` | gold-100 | selected chip, user chat bubble, focus ring fill |
-| `--color-on-accent` | white | text on accent backgrounds |
-| `--color-on-accent-muted` | white at 70% | secondary text on accent backgrounds |
-| `--color-success` / `--color-success-subtle` | `#52705b` / `#e9f0ea` | success text / background |
-| `--color-warning` / `--color-warning-subtle` | `#936719` / `#f7edd9` | warning text / background |
-| `--color-error` / `--color-error-subtle` | `#a04437` / `#f7e9e6` | error text / background |
-| `--color-info` / `--color-info-subtle` | `#4f6e78` / `#e7eff1` | info text / background |
+| `--color-text-secondary` | ink-soft | supporting text, helper text, inactive tabs |
+| `--color-text-placeholder` | ink-faint | input placeholders, utility buttons |
+| `--color-accent` | pine-700 | primary actions, links, eyebrows |
+| `--color-accent-hover` | pine-800 | hover on accent |
+| `--color-accent-pressed` | pine-900 | active on accent |
+| `--color-accent-subtle` | pine-100 | selected dropdown row, soft pine fills |
+| `--color-on-accent` | paper-light | text on accent backgrounds |
+| `--color-on-accent-muted` | paper-light at 72% | secondary text on accent backgrounds |
+| `--color-highlight` / `--color-highlight-subtle` | terracotta / terracotta-100 | one emphasised word, map route, selected tab underline |
+| `--color-sun` / `--color-sun-subtle` | sun / sun-100 | map pins, avatars, user chat bubble |
+| `--color-success` / `--color-success-subtle` | `#4d7a52` / `#e0ead8` | success text / background |
+| `--color-warning` / `--color-warning-subtle` | `#8a6a14` / `#f3e8c0` | warning text / background |
+| `--color-error` / `--color-error-subtle` | `#a8432f` / `#f3dcd4` | error text / background |
+| `--color-error-hover`, `--color-error-pressed` | `#8f3524`, `#772a1b` | hover and active fill of `.wp-button--danger` |
+| `--color-on-error` | paper-light | text on error backgrounds |
+| `--color-info` / `--color-info-subtle` | `#3f6b73` / `#dbe7e6` | info text / background |
+| `--color-surface-inverse` | pine-900 | dark bands on the landing (statement, gallery, closing CTA, intro overlay, near ridge) |
+| `--color-border-inverse` | paper-light at 16% | hairlines on inverse bands |
+| `--color-accent-on-inverse` | pine-100 | eyebrows and focus rings on inverse bands |
+| `--color-scrim-inverse` | pine-900 at 82% | caption panels over photos |
+| `--color-sage` | sage | illustration only (far ridge) |
+| `--color-focus` | terracotta at 40% | focus ring colour |
 | `--color-overlay` | ink at 45% | modal scrim |
-| `--color-nav-background` | cream at 92% | translucent navbar |
-| `--color-photo-wash-start`, `--color-photo-wash-mid` | cream at 50% / 75% | gradient over hero photos (`.wp-hero-wash`) |
+| `--color-nav-background` | paper at 94% | translucent navbar |
+| `--color-photo-wash-start`, `--color-photo-wash-mid` | paper at 50% / 75% | gradient over hero photos (`.wp-hero-wash`) |
 | `--color-google-blue`, `-green`, `-yellow`, `-red` | brand colors | the Google sign-in logo only |
 
-Legacy aliases kept for the existing pages: `--color-ground` (cream), `--color-panel` (white), `--color-muted` (warm-700), `--color-ink` (ink), `--color-amber` (gold-700).
+Legacy aliases kept for the existing pages: `--color-ground` (paper), `--color-panel` (paper-light), `--color-muted` (ink-soft), `--color-ink` (ink), `--color-amber` (pine-700).
 Prefer the semantic names in new code.
+
+### Illustration palette
+
+Trip scenes use four swatches taken from the tokens: pine, terracotta, sun and sage, on paper with ink outlines.
+Each scene picks one swatch for the sky, one for the sun, and two for the land.
+Never use a swatch outside this set for artwork.
 
 ## Typography
 
-Two families:
+Three families:
 
-- Display: Fraunces, serif.
-  Headlines, the logo, and italic emphasis.
-- Body: Outfit, sans-serif.
-  Everything else.
+- Display: Bricolage Grotesque.
+  Headlines, the logo, big numbers, and map pin numbers.
+- Body: Figtree.
+  Everything else, including buttons and inputs.
+- Mono: Space Mono.
+  Eyebrows, labels, tags, times, and small metadata.
 
 ### Scale
 
 | Token | Value | `.wp-*` class |
 | --- | --- | --- |
-| `--font-size-display` | `clamp(2.5rem, 6vw, 4.75rem)` | `.wp-display` (light, line-height 1.05) |
-| `--font-size-h1` | `clamp(2rem, 4vw, 3.5rem)` | `.wp-h1` |
-| `--font-size-h2` | `clamp(1.75rem, 3.5vw, 2.75rem)` | `.wp-h2` |
+| `--font-size-display` | `clamp(2.75rem, 6vw, 5.25rem)` | `.wp-display` (semibold, line-height 0.98) |
+| `--font-size-h1` | `clamp(2.25rem, 4.4vw, 3.5rem)` | `.wp-h1` |
+| `--font-size-h2` | `clamp(2rem, 3.8vw, 3.25rem)` | `.wp-h2` |
 | `--font-size-h3` | `1.5rem` | `.wp-h3` |
-| `--font-size-h4` | `1.125rem` | `.wp-h4` (regular weight) |
-| `--font-size-body-lg` | `1.0625rem` | `.wp-body-lg` |
-| `--font-size-body` | `0.9375rem` | `.wp-body` (also the `body` default) |
+| `--font-size-h4` | `1.125rem` | `.wp-h4` |
+| `--font-size-body-lg` | `1.125rem` | `.wp-body-lg` |
+| `--font-size-body` | `1rem` | `.wp-body` (also the `body` default) |
 | `--font-size-body-sm` | `0.875rem` | `.wp-body-sm` |
 | `--font-size-caption` | `0.75rem` | `.wp-caption` |
-| `--font-size-label` | `0.7rem` | `.wp-label`, `.wp-eyebrow`, `.wp-badge` |
+| `--font-size-label` | `0.6875rem` | `.wp-label`, `.wp-eyebrow`, `.wp-badge`, `.wp-tag` |
 
-Headings `.wp-h1` to `.wp-h4` and `.wp-display` use weight 300 (light), except `.wp-h4` at 400.
-Other classes: `.wp-eyebrow` (gold uppercase label, no leading rule), `.wp-label` (ink uppercase label), `.wp-emphasis` (gold italic Fraunces for a highlighted word inside a heading).
+Headings `.wp-h1` to `.wp-h4` and `.wp-display` use weight 600 with `--letter-spacing-tight` (-0.035em).
+Other classes: `.wp-eyebrow` (pine mono uppercase label), `.wp-label` (ink mono uppercase label), `.wp-emphasis` (terracotta colour for one highlighted word inside a heading, no italics because the display face has none).
 
 ### Other typography tokens
 
-- Weights: `--font-weight-light` 300, `-regular` 400, `-medium` 500, `-semibold` 600.
-- Line heights: `--line-height-tight` 1.1, `-heading` 1.2, `-body` 1.6.
-- Letter spacing: `--letter-spacing-tight` -0.02em, `-body` 0.01em, `-label` 0.1em, `-eyebrow` 0.12em.
+- Weights: `--font-weight-light` 300, `-regular` 400, `-medium` 500, `-semibold` 600, `-bold` 700.
+- Line heights: `--line-height-tight` 1, `-heading` 1.15, `-body` 1.55.
+- Letter spacing: `--letter-spacing-tight` -0.035em, `-body` 0, `-label` 0.1em, `-eyebrow` 0.12em.
 
 ## Spacing and layout
 
@@ -134,22 +179,27 @@ There is no `--space-7` or `--space-9`.
 | `--section-padding` | `4rem` (`3rem` below 48rem) | vertical rhythm for `.wp-section` |
 | `--grid-gutter` | `1.5rem` (`1rem` below 48rem) | gap for card grids |
 | `--card-min-width` | `18.75rem` | for `repeat(auto-fill, minmax(var(--card-min-width), 1fr))` |
-| `--control-height-sm` / `-md` / `-lg` | `2rem` / `2.5rem` / `3rem` | button and input heights |
+| `--control-height-sm` / `-md` / `-lg` | `2.25rem` / `2.75rem` / `3.25rem` | button and input heights |
 | `--breakpoint-sm` / `-md` / `-lg` / `-xl` | `40rem` / `48rem` / `64rem` / `80rem` | same values as Tailwind's defaults; the only custom media query is `max-width: 47.99rem` |
 
-Layout helpers: `.wp-container` (centered, max width, gutters), `.wp-section` (vertical padding), `.wp-section-header` (title row, stacks on mobile).
+Layout helpers: `.wp-container` (centered, max width, gutters), `.wp-container--narrow` (same gutters, capped at `--content-max` for forms and reading pages), `.wp-section` (vertical padding), `.wp-section-header` (title row, stacks on mobile).
+Tailwind padding, margin and sizing utilities lose to a `.wp-*` rule that sets the same property, because `theme.css` is not in a cascade layer.
+Use an inline style when you need to override one.
 
 ## Shape, elevation, motion
 
-- Radius: `--radius-xs` 0.125rem (chips, segments, badges), `--radius-sm` 0.25rem (buttons, inputs), `--radius-md` 0.5rem (cards, modals, panels), `--radius-full` (avatars, spinner, markers).
-- Border: `--border-hairline` is 1px.
-  All borders use `--color-border` unless showing state.
-- Shadows: `--shadow-soft` (card hover, toasts, dropdowns, markers), `--shadow-floating` (modals), `--shadow-active` (selected segment).
-- Focus: `--focus-ring` is a 3px `--color-accent-subtle` ring, paired with an accent border.
+- Radius: `--radius-xs` 0.375rem, `--radius-sm` 0.625rem (inputs, dropdowns), `--radius-md` 1rem (cards, modals, panels), `--radius-lg` 1.25rem (large feature blocks), `--radius-full` (buttons, chips, tags, avatars, markers).
+- Border: `--border-hairline` is 1px for dividers.
+  `--border-line` is 1.5px for outlines.
+  Outlines use `--color-border-strong`, dividers and idle inputs use `--color-border`.
+- Shadows: elevation comes from outlines, not blur.
+  `--shadow-soft` is a faint shadow used only on toasts and dropdowns, `--shadow-floating` is for modals, and `--shadow-active` is `none`.
+- Focus: `--focus-ring` is a 3px `--color-focus` ring, paired with an ink border.
 - Durations: `--duration-fast` 100ms (button press), `-hover` 150ms, `-tab` 200ms (card hover), `-modal` 250ms, `-image` 400ms.
 - Easing: `--ease-standard` and `--ease-enter` (modal entrance).
+- Landing motion: `--duration-reveal` 700ms, `--duration-lift` 1500ms, `--ease-lift`, `--ease-reveal`, `--ease-accordion` (gallery tiles).
 - Keyframes: `waypoint-spin`, `waypoint-pulse`, `waypoint-modal-in`.
-- `--route-line` is the color of map route lines and defaults to the accent.
+- `--route-line` is the colour of map route lines and defaults to terracotta.
 
 ## `.wp-*` classes
 
@@ -160,16 +210,19 @@ State is driven by ARIA attributes, not extra classes.
 ### Buttons
 
 - `.wp-button` is the base and must be combined with a variant.
-- Variants: `--primary` (gold fill), `--secondary` (white, bordered), `--google` (same look as secondary), `--ghost` (gold text, no chrome), `--utility` (dashed, placeholder-colored).
-- Sizes: default 2.5rem, `--sm` 2rem, `--lg` 3rem.
+- Variants: `--primary` (pine fill, ink outline), `--secondary` (transparent, ink outline), `--google` (same look as secondary), `--ghost` (pine underlined text, no chrome), `--danger` (error fill, ink outline, for destructive actions), `--utility` (dashed, placeholder-colored).
+- Sizes: default 2.75rem, `--sm` 2.25rem, `--lg` 3.25rem.
 - Behavior: lifts 1px on hover, `:disabled` is 48% opacity with no lift, `:focus-visible` shows the focus ring.
 - `.wp-spinner` is a small inline loading ring that inherits `currentColor`.
-- `.wp-icon-button` is a 2rem square, borderless icon button.
+- `aria-busy="true"` on a button hides its `.wp-button-label` and centers a `.wp-spinner` over it, so the width does not change.
+  `aria-disabled="true"` looks like `:disabled`.
+- `.wp-icon-button` is a 2.25rem square, borderless icon button.
 
 ### Forms
 
 - `.wp-field` stacks a label, control, and helper with a 0.5rem gap.
 - `.wp-control` is the input, select, and textarea style.
+  It has a soft outline that turns ink on hover and focus.
   Mark invalid with `aria-invalid="true"`.
 - `.wp-textarea` adds a 6rem minimum height and vertical resize.
 - `.wp-helper` is helper text, `.wp-helper--error` turns it red.
@@ -177,91 +230,141 @@ State is driven by ARIA attributes, not extra classes.
 
 ### Selection
 
-- `.wp-segmented` with `.wp-segment` is a pill toggle.
-  Selected state is `aria-pressed="true"`.
+- `.wp-segmented` with `.wp-segment` is an outlined pill toggle.
+  Selected state is `aria-pressed="true"` and fills the segment with ink.
 - `.wp-tabs` with `.wp-tab` is an underlined tab bar.
-  Selected state is `aria-selected="true"`.
-- `.wp-chip` is a filter or choice chip.
-  Selected state is `aria-pressed="true"`.
+  Selected state is `aria-selected="true"` and underlines in terracotta.
+- `.wp-chip` is a filter or choice pill.
+  Selected state is `aria-pressed="true"` and fills with ink.
+- `.wp-option` is a larger outlined choice tile (a button) for picking one or several of a few options, such as trip type or travel style.
+  Selected state is `aria-pressed="true"` and fills with `--color-accent-subtle`.
+  Modifiers: `--exclude` (selected state uses the error colors), `--inline` (single row, icon beside label), `--center` (centered content).
+  `:disabled` is 40% opacity on the muted fill.
 
 ### Dropdown and search
 
 - `.wp-select` wraps a `.wp-control.wp-select-trigger` button and a `.wp-dropdown.wp-select-menu` listbox of `.wp-dropdown-item.wp-select-option` rows.
   Selected row uses `aria-selected="true"`, and an optional `.wp-meta` shows a hint on the right.
   Use the shared `Dropdown` component in `src/components/Dropdown.tsx` rather than a native `select`.
-- `.wp-search` is the pill search bar.
+- `.wp-search` is the outlined pill search bar.
   Each `.wp-search-segment` holds a `.wp-search-trigger` with a `.wp-search-label` over its value.
   End the bar with a `.wp-search-submit` button.
   It stacks vertically below 48rem.
 
 ### Cards and content
 
-- `.wp-card` is a bordered card that lifts and gains `--shadow-soft` on hover.
+- `.wp-card` is an ink-outlined card that lifts 3px on hover.
   Use `.wp-card-image` (12.5rem tall, image zooms on hover) and `.wp-card-body` (1.25rem padding) inside.
+- `.wp-card--flat` turns off the hover lift and image zoom, for cards that are not links.
+  `.wp-card--padded` pads the card itself when it has no `.wp-card-body`.
+- `.wp-card-grid` is the responsive card grid (`--card-min-width` columns, `--grid-gutter` gap).
+- `.wp-card-badges` pins a row of `.wp-badge` to the top left of `.wp-card-image`, `.wp-card-action` pins an icon button to the top right, and `.wp-card-credit` truncates a photo credit chip.
 - `.wp-card-chip` with `--start` or `--end` is a dark translucent pill pinned to the bottom of `.wp-card-image` (rating, duration).
-- `.wp-badge` is an uppercase tag.
+- `.wp-badge` is a mono uppercase pill.
   Inside `.wp-card` it is pinned to the image's top left.
-- `.wp-avatar` is a 1.75rem circle that works as an image or an initials fallback.
+- `.wp-tag` is the same pill for use anywhere, and `.wp-tag--solid` inverts it to ink.
+- `.wp-avatar` is a 1.75rem sun-yellow circle that works as an image or an initials fallback.
 - `.wp-meta` is small secondary text for dates and counts.
 - `.wp-skeleton` is a pulsing loading placeholder.
   Give it explicit dimensions.
 - `.wp-image-fallback` fills its parent when an image fails.
 - `.wp-state` is the bordered empty, error, or loading block.
-- `.wp-panel` is a plain bordered white container.
+- `.wp-panel` is a plain ink-outlined container.
+- `.wp-card--panel` makes a card a form or section container: it does not clip overflow (so dropdowns can extend past the edge) and pads `--space-6`, or `--space-8` from 40rem up.
+
+### React components (`src/components/ui`)
+
+Thin wrappers over the classes above, imported from `@/components/ui`.
+Use them in new code instead of hand-rolling buttons, inputs, cards, and modals.
+
+- `Button`: `variant` (`primary`, `secondary`, `ghost`, `danger`), `size` (`sm`, `md`, `lg`), `loading`, `disabled`, and `href` to render a Next `Link`.
+  A disabled or loading link gets `aria-disabled`, `tabIndex={-1}`, and does not navigate.
+- `Input` and `Textarea`: `label`, `error`, `hint`, forwarded ref, an auto id, and `aria-invalid` and `aria-describedby` wired for you.
+  `adornment` places a control inside the right edge (see `PasswordInput`).
+- `Card`: `as`, `interactive`, `padded`, `href`, with `Card.Image` and `Card.Body`.
+  Flat unless `interactive` or `href`.
+- `Modal`: `open`, `onClose`, `title`, `description`, `footer`, `busy`, `size`, `closeOnBackdrop`, `initialFocusRef`.
+  It portals to the body, traps focus, returns focus to the opener, locks body scroll, and closes on Escape or backdrop unless `busy`.
+  Omit `title` and pass `ariaLabel` for a bare header (the auth tabs).
+  Use `initialFocusRef` instead of `autoFocus` inside a modal.
 
 ### Overlays
 
-- `.wp-modal-overlay` is the fixed scrim (z-index 100) and `.wp-modal` is the dialog (max width 26.25rem) with `.wp-modal-body` (2rem padding).
+- `.wp-modal-overlay` is the fixed scrim (z-index 100) and `.wp-modal` is the outlined dialog (max width 26.25rem) with `.wp-modal-body` (2rem padding).
+- `.wp-modal--wide` raises the width to 36rem.
+  `.wp-modal-header` holds a `.wp-modal-title` and an optional `.wp-modal-description`.
+  `.wp-modal-footer` is a right aligned action row.
+  The row wraps when the buttons do not fit, and each `.wp-button` in it keeps its label on one line (`white-space: nowrap`), so at narrow widths a whole button moves to the next line instead of its text breaking.
 - `.wp-modal-close` positions a `.wp-icon-button` in the modal's top right corner.
-- `.wp-alert` is an inline error banner, and `.wp-alert--info` is the neutral variant.
-- `.wp-toast`, `.wp-tooltip`, and `.wp-dropdown` share a bordered, soft-shadow base.
+- `.wp-alert` is an inline error banner, and `.wp-alert--info` is the neutral variant, and `.wp-alert--success` is the green confirmation variant.
+- `.wp-toast`, `.wp-tooltip`, and `.wp-dropdown` share an outlined, soft-shadow base.
   `.wp-dropdown-item` is a row inside a dropdown.
-  `.wp-tooltip` is ink on white.
+  `.wp-tooltip` is paper on ink.
 
 ### Navigation and chrome
 
 - `.wp-navbar` is a sticky 4rem translucent bar with `.wp-navbar-inner` for the flex row.
-- `.wp-logo` (Fraunces, semibold) and `.wp-logo-mark` (2rem gold square).
+  `SiteHeader` renders it once from the root layout (`src/app/layout.tsx`), so pages must not draw their own logo or user menu.
+  `.wp-nav-links` holds `.wp-nav-link` items, and the current page gets `aria-current="page"` (ink text with a terracotta underline).
+  Below 48rem the links and user menu move into `.wp-nav-menu`, a dropdown opened by a `.wp-nav-menu-button` (`aria-expanded`, Escape closes and returns focus, it also closes on route change and on an outside click).
+  `.wp-nav-actions` is the right hand group.
+  Signed in, the bar shows My Trips, Create Trip and Settings (the calendar is per trip, reached from the trip planner); signed out it shows Log in and Sign up.
+  Neither appears until auth has loaded.
+- `.wp-logo` (Bricolage, semibold) and `.wp-logo-mark` (2rem pine circle).
 - `.wp-footer` has a top hairline.
 
 ### Trip-specific
 
 - `.wp-stop` is an itinerary row with a three column grid: marker, content, actions.
-- `.wp-marker` is a numbered gold map pin.
-  `.wp-marker--suggested` is the outlined variant for suggestions not yet on the itinerary.
-- `.wp-route-line` is a 4rem by 3px connector in `--route-line`.
+- `.wp-marker` is a numbered sun-yellow map pin with an ink outline.
+  `.wp-marker--suggested` is the dashed variant for suggestions not yet on the itinerary.
+- `.wp-route-line` is a 4rem dotted terracotta connector in `--route-line`.
 - `.wp-chat` lays out `.wp-bubble` messages.
-  `.wp-bubble--user` is right aligned with the subtle gold fill.
-- `.wp-hero-wash` is the cream gradient laid over hero photos.
+  `.wp-bubble--user` is right aligned with the sun-subtle fill.
+- `.wp-hero-wash` is the paper gradient laid over hero photos.
 
 ## Current adoption status
 
 The landing page (`LandingPage`, rendered by `src/app/page.tsx`, with `src/app/landing.css` for layout only) and the shared `SiteHeader` and `SiteFooter` components use `.wp-*` classes and tokens.
-Login and create account are one tabbed modal (`AuthModal`) over the landing page, served at `/login` and `/register`.
+The landing is a scroll sequence built by `LandingStage`.
+A short intro types the wordmark on a pine overlay, then the hero appears: a misty full-bleed photo under `.wp-hero-wash`, a left-aligned display headline with one `.wp-emphasis` word, the subline on the right, the `.wp-search` bar built from the shared `Dropdown`, and a pine `.wp-button--primary` Find button.
+`RouteHorizon` draws three ridgelines at the foot of the hero (sage, pine, and the inverse pine) with a dotted `--route-line` route and four numbered `.wp-marker` stops.
+As the page scrolls it rises into the pine statement band (`StatementBand`, with count-up stats), a photo gallery that slides over it (`TripGallery`), then the paper sections (`Browse`, `HowItWorks`, `GroupTrips`) and a pine closing band (`ClosingCta`).
+The pine bands use the inverse tokens (`--color-surface-inverse`, `--color-border-inverse`, `--color-accent-on-inverse`, `--color-scrim-inverse`) plus `--color-on-accent` and `--color-on-accent-muted` for text.
+On those bands a `.wp-emphasis` word is terracotta, which is 3.35:1 on pine-900 and only acceptable for large display text.
+The landing uses the sticky `SiteHeader`, not a transparent overlay nav.
+The landing shows its section links (Browse trips, How it works, Group trips) in the shared `SiteHeader` to signed out visitors; below 48rem they are hidden.
+Login and create account are one tabbed modal (`AuthModal`, built on `Modal`) over the landing page, served at `/login` and `/register`.
 Page-specific layout classes are prefixed `lp-` and `auth-`.
-Trip card artwork is a gradient placeholder until real photos exist.
-No other page uses `.wp-*` classes yet.
-`trips/page.tsx` and `trips/create/page.tsx` use Tailwind stone and red utilities plus hard-coded gold hex values (`#C6923B`, `#B3802F`, `#A27228`, `#FAF8F5`, `#FDF9F2`, `#EAE6DF`).
-`trip-planning/page.tsx` and `components/TripMap.tsx` use the legacy utilities (`bg-surface`, `text-muted`, `text-ink`, `text-amber`, `font-display`), which now resolve to the warm palette and Fraunces/Outfit.
-Those hard-coded colors do not match the tokens (for example `#C6923B` is lighter than `--color-accent` `#a66f18`), so migrating a page means replacing them, not keeping both.
+Trip card artwork is a flat tinted placeholder until the illustrated scenes from the approved redesign are built.
+`SiteHeader` is now the app-wide nav, mounted in the root layout.
+It is hidden on `/weather`, `/calendar` and `/trip-planning`, which still draw their own full-bleed header (`OWN_HEADER_PREFIXES` in `SiteHeader.tsx`); remove a prefix once that page is migrated.
+`trips/page.tsx` is on `.wp-*` classes and the `Button`, `Card` and `Modal` components, with its delete confirmation on `Modal`.
+`trips/create/page.tsx`, `profile/page.tsx` and the components they use (`MustVisitPicker`, `LocationPicker`, `EditableTripTitle`, `OffPathDistanceField`, `TripCreationProgress`, `DeleteAccountSection`) now take every color from tokens (`bg-(color:--color-surface)` and similar), use `.wp-container`, and have no stone, red or hex colors left.
+Their buttons, inputs and cards are still hand written Tailwind in the token colors, not yet the `Button`, `Input` and `Card` components, so moving them onto those is the next step.
+Still on the old gold, cream and stone utilities: `calendar/page.tsx`, `weather/page.tsx`, `trip-planning/page.tsx` and the components `TripMap`, `planning/*` and `itinerary/*`.
+The hard-coded colors do not match the tokens, so migrating a page means replacing them, not keeping both.
+Migration order for the redesign: trips list, create trip, trip planning and itinerary, profile and settings.
+The first, second and last are done as above.
 
 ## Do
 
 - Reach for a `.wp-*` class first, then a themed Tailwind utility, then `var(--token)`.
 - Use semantic tokens (`--color-accent`, `--color-text-secondary`) in components, never `--palette-*`.
-- Use Fraunces only for headlines, the logo, and `.wp-emphasis`.
-  Use Outfit for all UI text, including buttons and inputs.
-- Keep headings light (300).
-  Weight 600 is for buttons, labels, badges, and the logo.
-- Use gold sparingly: primary action, selected state, eyebrow, and the route.
+- Use Bricolage only for headlines, the logo, big numbers and pin numbers.
+  Use Figtree for all UI text, including buttons and inputs.
+  Use Space Mono only for short uppercase labels, tags and times.
+- Keep headings semibold (600) and sentence case.
+- Use pine for the primary action and terracotta for one highlight.
   One primary button per view.
+- Outline interactive and container elements with `--border-line` and `--color-border-strong`.
 - Pick spacing from the `--space-*` scale and keep to the 4px grid.
 - Express state with ARIA attributes (`aria-pressed`, `aria-selected`, `aria-invalid`) so styling and accessibility stay in sync.
 - Keep a visible focus state on every interactive element.
   Use `--focus-ring`.
 - Use `--color-text-primary` or `--color-text-secondary` for text.
   Contrast has not been formally audited, so check new combinations.
-- Use `--color-on-accent` for text on gold.
+- Use `--color-on-accent` for text on pine.
 - Use `next/image` or `.wp-image-fallback` behavior for photos, and keep a skeleton while they load.
 
 ## Don't
@@ -270,13 +373,15 @@ Those hard-coded colors do not match the tokens (for example `#C6923B` is lighte
   Add or reuse a token instead.
 - Don't use `--color-text-placeholder` for text that must be read.
   It is for placeholders and de-emphasized controls only.
-- Don't use `--color-accent` as small body text on cream without checking contrast.
-  Use it for large text, uppercase labels, and fills.
-- Don't introduce a new font, a second accent color, or gradients other than `.wp-hero-wash`.
+- Don't use terracotta or sun as small body text on paper.
+  Use them for large text, fills, pins and the route.
+- Don't introduce a new font, a third accent colour, or gradients other than `.wp-hero-wash`.
+- Don't add offset "hard" shadows, rotated stickers, or heavy uppercase display type.
+  The look is calm, not loud.
 - Don't use pure black or `#fff` page backgrounds.
-  The page is cream and cards are white.
-- Don't use `rounded-xl`, `rounded-2xl`, or large radii.
-  Max is `--radius-md`, except full circles.
+  The page is paper and cards are paper-light.
+- Don't use italics in display text.
+  Bricolage has no italic.
 - Don't invent spacing values like `--space-7`, or one-off pixel sizes for controls.
   Use `--control-height-*`.
 - Don't add dark mode styles piecemeal.
@@ -291,6 +396,6 @@ Those hard-coded colors do not match the tokens (for example `#C6923B` is lighte
 
 ## Visual reference
 
-`public/styleguide.html` is an optional rendered reference.
+`public/styleguide.html` is an optional rendered reference from the previous design.
 It links to a `tokens.css` that is not in the repo, so it may not render fully.
-It is not a source of truth.
+It is out of date and is not a source of truth.

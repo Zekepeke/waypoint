@@ -110,6 +110,8 @@ export type TripMapRenderProps = {
   selectedLocation: TripLocation | null;
   onSelectLocation: (location: TripLocation) => void;
   selectedDay?: number | null;
+  previewLocation?: (TripLocation | SwapSuggestion) | null;
+  onDismissPreview?: () => void;
 };
 
 export type TripPlanningPageProps = {

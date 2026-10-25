@@ -9,6 +9,9 @@ import {
   type UserSearchResult,
 } from "@/lib/api";
 
+// Stable default: an inline `= {}` is a new object each render and would retrigger the members effect forever.
+const NO_MEMBERS: Record<string, TripMember> = {};
+
 interface ShareTripModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -25,7 +28,7 @@ export default function ShareTripModal({
   tripId,
   tripName,
   currentUserId,
-  tripMembers = {},
+  tripMembers = NO_MEMBERS,
   onMembersUpdated,
 }: ShareTripModalProps) {
   const [members, setMembers] = useState<Record<string, TripMember>>(tripMembers);

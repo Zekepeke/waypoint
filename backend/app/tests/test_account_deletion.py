@@ -168,3 +168,65 @@ def test_a_failed_firestore_step_never_reaches_auth_deletion(calls, monkeypatch,
 
     assert res.status_code == 503  # Firestore outage, retryable
     assert "auth_user" not in calls
+
+
+def test_delete_trips_transfers_ownership_when_trip_is_shared(monkeypatch):
+    deleted = []
+    monkeypatch.setattr(account_deletion.trip_membership, "trip_ids_for_user", lambda db, uid: ["t1"])
+    monkeypatch.setattr(account_deletion.trip_membership, "leave_trip", lambda db, tid, uid: ("ownership_transferred", "new_owner"))
+    monkeypatch.setattr(account_deletion.trips_repo, "delete_trip", lambda db, tid: deleted.append(tid))
+
+    counts = account_deletion._delete_trips(None, "user-owner")  # type: ignore[arg-type]
+    assert counts == {"ownership_transferred": 1}
+    assert deleted == []
+
+
+def test_delete_trips_deletes_trip_when_sole_member(monkeypatch):
+    deleted = []
+    monkeypatch.setattr(account_deletion.trip_membership, "trip_ids_for_user", lambda db, uid: ["t1"])
+    monkeypatch.setattr(account_deletion.trip_membership, "leave_trip", lambda db, tid, uid: ("sole_member", None))
+    monkeypatch.setattr(account_deletion.trips_repo, "delete_trip", lambda db, tid: deleted.append(tid))
+
+    counts = account_deletion._delete_trips(None, "user-owner")  # type: ignore[arg-type]
+    assert counts == {"deleted": 1}
+    assert deleted == ["t1"]
+
+
+def test_delete_trips_removes_member_without_deleting_trip_for_collaborator(monkeypatch):
+    deleted = []
+    monkeypatch.setattr(account_deletion.trip_membership, "trip_ids_for_user", lambda db, uid: ["t1"])
+    monkeypatch.setattr(account_deletion.trip_membership, "leave_trip", lambda db, tid, uid: ("member_removed", None))
+    monkeypatch.setattr(account_deletion.trips_repo, "delete_trip", lambda db, tid: deleted.append(tid))
+
+    counts = account_deletion._delete_trips(None, "user-collab")  # type: ignore[arg-type]
+    assert counts == {"member_removed": 1}
+    assert deleted == []
+
+
+def test_leave_in_transaction_ownership_transfer(monkeypatch):
+    from unittest.mock import MagicMock
+    from app.repositories import trip_membership
+
+    tx = MagicMock()
+    trip_ref = MagicMock()
+    snap = MagicMock()
+    snap.exists = True
+    snap.to_dict.return_value = {
+        "tripMembers": {"owner-1": {"role": "owner"}, "collab-2": {"role": "editor"}},
+        "sharedUserIds": ["owner-1", "collab-2"],
+    }
+    trip_ref.get.return_value = snap
+
+    fn = getattr(trip_membership._leave_in_transaction, "to_wrap", trip_membership._leave_in_transaction)
+
+    # Ownership transfer is enabled: deleting the owner transfers ownership to the next eligible member
+    outcome, new_owner = fn(tx, trip_ref, "owner-1")
+    assert outcome == "ownership_transferred"
+    assert new_owner == "collab-2"
+
+    # Collaborator deleting account returns member_removed (does not delete trip)
+    outcome, new_owner = fn(tx, trip_ref, "collab-2")
+    assert outcome == "member_removed"
+    assert new_owner is None
+
+

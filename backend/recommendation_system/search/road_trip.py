@@ -206,8 +206,9 @@ async def road_trip_pool(request: GenerateRequest, client: PlacesClient, config:
 
     bubbles: list[Bubble] = []
     areas: list[SearchArea] = []
+    excluded = list(set(request.excluded_styles) | set(request.preferences.excluded_styles))
     for i in spots:
-        stop_bubbles, stop_areas = cover_stop(stops[i], len(bubbles), styles, config)
+        stop_bubbles, stop_areas = cover_stop(stops[i], len(bubbles), styles, config, excluded_styles=excluded)
         bubbles += stop_bubbles
         areas += landmark_areas(stops[i], config) + stop_areas
     areas += landmark_areas(stops[0], config, center_only=True)  # one thing to do before leaving; meals come from the corridor

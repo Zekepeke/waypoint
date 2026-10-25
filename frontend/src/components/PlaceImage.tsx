@@ -4,6 +4,7 @@
 
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { fetchPlacePhoto, peekPlacePhoto, type PlacePhoto } from "@/lib/api";
+import { lookupKnownAirportOrCityCoords, geocodeViaBackend } from "@/lib/cityCoords";
 
 const MAPBOX_TOKEN = process.env.NEXT_PUBLIC_MAPBOX_TOKEN || "";
 
@@ -71,10 +72,40 @@ export default function PlaceImage({
   priority = false,
   stored,
 }: PlaceImageProps) {
-  const hasCoords = lat != null && lng != null && Number.isFinite(lat) && Number.isFinite(lng);
+  // If coordinates are not passed directly (e.g. for a trip destination), resolve them from known hubs or backend geocoder
+  const [resolvedCoords, setResolvedCoords] = useState<{ lat: number; lng: number } | null>(() => {
+    if (lat != null && lng != null && Number.isFinite(lat) && Number.isFinite(lng)) {
+      return { lat, lng };
+    }
+    return lookupKnownAirportOrCityCoords(name);
+  });
+
+  // Coordinates passed in later win over the resolved ones (adjusting state while rendering, not in an effect).
+  if (
+    lat != null && lng != null && Number.isFinite(lat) && Number.isFinite(lng) &&
+    (resolvedCoords?.lat !== lat || resolvedCoords?.lng !== lng)
+  ) {
+    setResolvedCoords({ lat, lng });
+  }
+
+  const effectiveLat = lat ?? resolvedCoords?.lat;
+  const effectiveLng = lng ?? resolvedCoords?.lng;
+  const hasCoords =
+    effectiveLat != null &&
+    effectiveLng != null &&
+    Number.isFinite(effectiveLat) &&
+    Number.isFinite(effectiveLng);
+
+  // The primary name of the place (e.g. "Barcelona" from "Barcelona, Spain") for photo lookup
+  const lookupName = name.split(",")[0].trim() || name;
+
   // undefined: not looked up yet. A photo another card (or the page's prefetch) already found shows at once.
   const [found, setFound] = useState<PlacePhoto | null | undefined>(() =>
-    stored?.photoChecked ? null : hasCoords ? peekPlacePhoto(name, lat as number, lng as number) : undefined
+    stored?.photoChecked
+      ? null
+      : hasCoords
+        ? peekPlacePhoto(lookupName, effectiveLat as number, effectiveLng as number)
+        : undefined
   );
   const [broken, setBroken] = useState<ReadonlySet<string>>(() => new Set());
   const ownImage = imageUrl && !broken.has(imageUrl) ? imageUrl : null;
@@ -98,18 +129,38 @@ export default function PlaceImage({
     return () => observer.disconnect();
   }, [near]);
 
+  // Geocode destination if coords are missing and card is in/near viewport
+  useEffect(() => {
+    if (resolvedCoords || ownImage || !name || !near) return;
+    let cancelled = false;
+    geocodeViaBackend(name).then((coords) => {
+      if (!cancelled && coords) {
+        setResolvedCoords(coords);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [resolvedCoords, ownImage, name, near]);
+
   useEffect(() => {
     if (ownImage || !hasCoords || found !== undefined || !near) return;
     let cancelled = false;
-    fetchPlacePhoto(name, lat as number, lng as number, "visible", stored?.placeId ?? null).then((photo) => {
+    fetchPlacePhoto(
+      lookupName,
+      effectiveLat as number,
+      effectiveLng as number,
+      "visible",
+      stored?.placeId ?? null
+    ).then((photo) => {
       if (!cancelled) setFound(photo);
     });
     return () => {
       cancelled = true;
     };
-  }, [ownImage, hasCoords, found, near, name, lat, lng, stored?.placeId]);
+  }, [ownImage, hasCoords, found, near, lookupName, effectiveLat, effectiveLng, stored?.placeId]);
 
-  const mapUrl = hasCoords ? staticMapUrl(lat as number, lng as number) : null;
+  const mapUrl = hasCoords ? staticMapUrl(effectiveLat as number, effectiveLng as number) : null;
   let shown: Shown | null = null;
   if (ownImage) {
     shown = {
@@ -122,7 +173,7 @@ export default function PlaceImage({
   } else if (found !== undefined || !hasCoords) {
     shown = mapUrl && !broken.has(mapUrl) ? { url: mapUrl, credit: "© Mapbox © OpenStreetMap", creditUrl: "https://www.mapbox.com/about/maps/" } : null;
   }
-  const lookingUp = !shown && hasCoords && found === undefined;
+  const lookingUp = !shown && (hasCoords || !resolvedCoords) && found === undefined;
 
   // A stored Mapillary photo's link is signed and expires after a while: when it stops loading, look the place
   // up once more for a fresh link (the backend stores it over the old one) instead of settling for the map.
@@ -132,7 +183,13 @@ export default function PlaceImage({
     setBroken((prev) => new Set(prev).add(url));
     if (!refreshed && hasCoords && url === ownImage && stored?.imageCredit?.includes("Mapillary")) {
       setRefreshed(true);
-      void fetchPlacePhoto(name, lat as number, lng as number, "visible", stored?.placeId ?? null).then(setFound);
+      void fetchPlacePhoto(
+        lookupName,
+        effectiveLat as number,
+        effectiveLng as number,
+        "visible",
+        stored?.placeId ?? null
+      ).then(setFound);
     }
   }
 

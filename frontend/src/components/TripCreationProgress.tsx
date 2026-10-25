@@ -33,12 +33,12 @@ export default function TripCreationProgress({ stage }: { stage: CreationStage }
 
   return (
     <div className="mt-4" role="status" aria-live="polite">
-      <div className="flex items-center justify-between text-xs font-medium text-stone-600 mb-1.5">
+      <div className="flex items-center justify-between text-xs font-medium text-(color:--color-text-secondary) mb-1.5">
         <span>{label}</span>
-        <span className="font-mono text-[#A27228]">{Math.round(percent)}%</span>
+        <span className="font-mono text-(color:--color-accent)">{Math.round(percent)}%</span>
       </div>
       <div
-        className="h-1.5 w-full rounded-full bg-stone-100 overflow-hidden"
+        className="h-1.5 w-full rounded-full bg-(color:--color-surface-muted) overflow-hidden"
         role="progressbar"
         aria-valuemin={0}
         aria-valuemax={100}
@@ -46,7 +46,7 @@ export default function TripCreationProgress({ stage }: { stage: CreationStage }
         aria-label="Creating your trip"
       >
         <div
-          className="h-full rounded-full bg-[#C6923B] transition-[width] duration-200 ease-out"
+          className="h-full rounded-full bg-(color:--color-accent) transition-[width] duration-200 ease-out"
           style={{ width: `${percent}%` }}
         />
       </div>

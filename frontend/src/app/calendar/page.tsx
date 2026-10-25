@@ -1063,7 +1063,7 @@ function CalendarPageContent() {
               if (tripId) {
                 router.push(`/trip-planning?id=${encodeURIComponent(tripId)}`);
               } else {
-                router.push("/trip-planning");
+                router.push("/trips");
               }
             }}
             className="flex items-center gap-1.5 text-xs font-semibold text-muted hover:text-ink transition-colors bg-transparent border border-border/80 hover:border-amber rounded-lg px-2.5 py-1.5 cursor-pointer"
@@ -1237,12 +1237,12 @@ function CalendarPageContent() {
               📅
             </div>
             <h2 className="font-display text-lg font-bold text-ink">
-              {trip ? "No schedule generated yet" : "No trip selected"}
+              {trip ? "No schedule generated yet" : "Error: Trip Cannot Load"}
             </h2>
             <p className="text-xs text-muted mt-2 max-w-sm mx-auto leading-relaxed">
               {trip
                 ? "This trip does not have an itinerary schedule generated yet. Return to the Trip Planner to generate or add stops."
-                : "Please select a trip from your dashboard to view its calendar schedule."}
+                : error || "This trip could not be loaded. Please return to your trips dashboard or try again."}
             </p>
             <button
               onClick={() => {

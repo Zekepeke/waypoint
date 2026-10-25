@@ -1,15 +1,13 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState, type FormEvent } from "react";
 import { updatePassword, type User as FirebaseUser } from "firebase/auth";
 import { FirebaseError } from "firebase/app";
 
+import { Button, Card, Input } from "@/components/ui";
 import DeleteAccountSection from "@/components/account/DeleteAccountSection";
 import GoogleLogo from "@/components/auth/GoogleLogo";
-import UserMenu from "@/components/auth/UserMenu";
-import Logo from "@/components/Logo";
 import { useAuth } from "@/context/AuthContext";
 import {
   ApiError,
@@ -22,6 +20,7 @@ import {
 } from "@/lib/api";
 import { routes } from "@/lib/routes";
 import { normalizeUsername, USERNAME_HELP, USERNAME_TAKEN_MESSAGE, usernameFormatError } from "@/lib/username";
+import { LocationMultiPicker, type VerifiedPlace } from "@/components/LocationPicker";
 
 interface StyleOption {
   value: string;
@@ -209,12 +208,14 @@ function ProfileEditor({
     return "username";
   });
 
-  useEffect(() => {
-    const currentTab = searchParams.get("tab");
-    if (currentTab === "preferences" || currentTab === "password" || currentTab === "username") {
-      setActiveTab(currentTab);
+  // Follow the URL when ?tab= changes (adjusting state while rendering, not in an effect).
+  const [syncedTabParam, setSyncedTabParam] = useState(tabParam);
+  if (tabParam !== syncedTabParam) {
+    setSyncedTabParam(tabParam);
+    if (tabParam === "preferences" || tabParam === "password" || tabParam === "username") {
+      setActiveTab(tabParam);
     }
-  }, [searchParams]);
+  }
 
   // Username form state initialized from profile
   const [usernameInput, setUsernameInput] = useState(profile.username);
@@ -245,6 +246,18 @@ function ProfileEditor({
     }
     return "F";
   });
+  const [selectedExcludedLocations, setSelectedExcludedLocations] = useState<VerifiedPlace[]>(
+    () => (profile.preferences?.excludedLocations ?? []) as VerifiedPlace[]
+  );
+  const [suggestTransport, setSuggestTransport] = useState<boolean>(
+    () => profile.preferences?.suggestTransport ?? true
+  );
+  const [suggestHotels, setSuggestHotels] = useState<boolean>(
+    () => profile.preferences?.suggestHotels ?? true
+  );
+  const [selectedExcludedStyles, setSelectedExcludedStyles] = useState<string[]>(
+    () => profile.preferences?.excludedStyles ?? []
+  );
   const [prefsSuccess, setPrefsSuccess] = useState<string | null>(null);
   const [prefsError, setPrefsError] = useState<string | null>(null);
   const [prefsSaving, setPrefsSaving] = useState(false);
@@ -320,7 +333,18 @@ function ProfileEditor({
 
   // --- Handlers: Style Preferences ---
   function toggleStyle(styleValue: string) {
+    if (selectedExcludedStyles.includes(styleValue)) return;
     setSelectedStyles((prev) =>
+      prev.includes(styleValue) ? prev.filter((s) => s !== styleValue) : [...prev, styleValue],
+    );
+    setSelectedExcludedStyles((prev) => prev.filter((s) => s !== styleValue));
+    setPrefsSuccess(null);
+    setPrefsError(null);
+  }
+
+  function toggleExcludedStyle(styleValue: string) {
+    if (selectedStyles.includes(styleValue)) return;
+    setSelectedExcludedStyles((prev) =>
       prev.includes(styleValue) ? prev.filter((s) => s !== styleValue) : [...prev, styleValue],
     );
     setPrefsSuccess(null);
@@ -328,7 +352,7 @@ function ProfileEditor({
   }
 
   function selectAllStyles() {
-    setSelectedStyles(AVAILABLE_STYLES.map((s) => s.value));
+    setSelectedStyles(AVAILABLE_STYLES.map((s) => s.value).filter((s) => !selectedExcludedStyles.includes(s)));
     setPrefsSuccess(null);
   }
 
@@ -338,7 +362,7 @@ function ProfileEditor({
   }
 
   function resetToDefaultStyles() {
-    setSelectedStyles(DEFAULT_STYLES);
+    setSelectedStyles(DEFAULT_STYLES.filter((s) => !selectedExcludedStyles.includes(s)));
     setPrefsSuccess(null);
   }
 
@@ -376,6 +400,10 @@ function ProfileEditor({
         accommodations: selectedAccommodations,
         preferredAirline: selectedAirline || null,
         temperatureUnit: selectedTempUnit,
+        excludedLocations: selectedExcludedLocations,
+        suggestTransport,
+        suggestHotels,
+        excludedStyles: selectedExcludedStyles,
       };
       await updateProfile({ preferences: prefsPayload });
       if (typeof window !== "undefined") {
@@ -387,7 +415,7 @@ function ProfileEditor({
         }
       }
       await refreshProfile();
-      setPrefsSuccess("Trip preferences saved! Your preferred temperature unit, styles, pacing, accommodations, and airline have been updated.");
+      setPrefsSuccess("Trip preferences saved! Your preferred temperature unit, styles, pacing, accommodations, airline, and excluded locations have been updated.");
     } catch (err: unknown) {
       if (err instanceof Error) {
         setPrefsError(err.message || "Failed to save preferences. Please try again.");
@@ -471,65 +499,33 @@ function ProfileEditor({
   }
 
   return (
-    <div className="min-h-screen bg-[#FAF8F5] text-stone-900 antialiased font-sans selection:bg-[#C6923B]/20 selection:text-[#885d1e]">
-      {/* Top Navigation Bar */}
-      <header className="border-b border-stone-200/60 bg-[#FAF8F5]/90 backdrop-blur-xs sticky top-0 z-30">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-4 sm:gap-6">
-            <button
-              type="button"
-              onClick={handleBack}
-              className="flex items-center gap-2 text-sm text-stone-600 hover:text-stone-900 transition-colors cursor-pointer bg-transparent border-0 p-0"
-              aria-label="Back"
-            >
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-              >
-                <path d="M13 8H3M7 4 3 8l4 4" />
-              </svg>
-              <span>Back</span>
-            </button>
-            <div className="h-5 w-px bg-stone-200" />
-            <Logo />
-            <nav className="hidden sm:flex items-center gap-4 text-xs sm:text-sm font-medium text-stone-600">
-              <Link href={routes.myTrips} className="hover:text-stone-900 transition-colors">
-                My Trips
-              </Link>
-              <Link href="/trips/create" className="hover:text-stone-900 transition-colors">
-                Plan a Trip
-              </Link>
-            </nav>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <UserMenu
-              usernameClassName="text-xs sm:text-sm text-stone-600"
-              buttonClassName="px-3 py-2 rounded-xl border border-stone-200 text-stone-700 hover:bg-stone-100 font-medium text-xs sm:text-sm transition-all"
-            />
-          </div>
-        </div>
-      </header>
-
+    <div className="flex-1 text-(color:--color-text-primary) antialiased font-sans selection:bg-(color:--color-accent)/20 selection:text-(color:--color-accent)">
       {/* Main Content */}
-      <main className="max-w-4xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
+      <main className="wp-container wp-container--narrow py-8 sm:py-12">
+        <button
+          type="button"
+          onClick={handleBack}
+          className="mb-6 flex items-center gap-2 text-sm text-(color:--color-text-secondary) hover:text-(color:--color-text-primary) transition-colors cursor-pointer bg-transparent border-0 p-0"
+          aria-label="Back"
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+            <path d="M13 8H3M7 4 3 8l4 4" />
+          </svg>
+          <span>Back</span>
+        </button>
         {/* Profile Header Hero */}
-        <div className="bg-white rounded-3xl border border-stone-200/80 shadow-xs p-6 sm:p-8 mb-8">
+        <Card className="wp-card--panel mb-8">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6">
             <div className="flex items-center gap-4 sm:gap-5">
-              <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-gradient-to-br from-[#C6923B] to-[#996a1e] flex items-center justify-center text-white font-serif text-2xl sm:text-3xl font-medium shadow-sm ring-4 ring-[#FAF8F5]">
+              <div className="wp-avatar shrink-0 font-display font-semibold" style={{ width: "4.5rem", height: "4.5rem", fontSize: "1.75rem" }}>
                 {profile.username.charAt(0).toUpperCase()}
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <h1 className="text-xl sm:text-2xl font-serif text-stone-900 font-semibold tracking-tight">
+                  <h1 className="text-xl sm:text-2xl font-display text-(color:--color-text-primary) font-semibold tracking-tight">
                     {profile.username}
                   </h1>
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-stone-100 text-stone-700 border border-stone-200">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-(color:--color-surface-muted) text-(color:--color-text-primary) border border-(color:--color-border)">
                     {profile.authProvider === "google.com" ? (
                       <>
                         <GoogleLogo size={12} /> Google
@@ -545,32 +541,26 @@ function ProfileEditor({
                     )}
                   </span>
                 </div>
-                <p className="mt-1 text-xs sm:text-sm text-stone-500 font-normal">{profile.email}</p>
-                <p className="mt-1 text-xs text-stone-400">
+                <p className="mt-1 text-xs sm:text-sm text-(color:--color-text-secondary) font-normal">{profile.email}</p>
+                <p className="mt-1 text-xs text-(color:--color-text-secondary)">
                   {selectedStyles.length} trip {selectedStyles.length === 1 ? "style" : "styles"} favored
                 </p>
               </div>
             </div>
 
-            <Link
-              href="/trips/create"
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#C6923B] hover:bg-[#B3802F] text-white font-medium text-xs sm:text-sm transition-all shadow-xs self-start sm:self-auto"
-            >
-              <span>+</span>
+            <Button href={routes.createTrip} className="self-start sm:self-auto">
+              <span aria-hidden="true">+</span>
               <span>New Itinerary</span>
-            </Link>
+            </Button>
           </div>
 
           {/* Tab Navigation Controls */}
-          <div className="mt-8 pt-6 border-t border-stone-100 flex flex-wrap gap-2">
+          <div className="mt-8 pt-6 border-t border-(color:--color-border) flex flex-wrap gap-2">
             <button
               type="button"
               onClick={() => setActiveTab("username")}
-              className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-medium transition-all flex items-center gap-2 ${
-                activeTab === "username"
-                  ? "bg-stone-900 text-white shadow-xs"
-                  : "bg-stone-100/80 text-stone-600 hover:bg-stone-200/70"
-              }`}
+              aria-pressed={activeTab === "username"}
+              className="wp-chip inline-flex items-center gap-2"
             >
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
@@ -581,11 +571,8 @@ function ProfileEditor({
             <button
               type="button"
               onClick={() => setActiveTab("preferences")}
-              className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-medium transition-all flex items-center gap-2 ${
-                activeTab === "preferences"
-                  ? "bg-stone-900 text-white shadow-xs"
-                  : "bg-stone-100/80 text-stone-600 hover:bg-stone-200/70"
-              }`}
+              aria-pressed={activeTab === "preferences"}
+              className="wp-chip inline-flex items-center gap-2"
             >
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <circle cx="12" cy="12" r="10" />
@@ -594,7 +581,7 @@ function ProfileEditor({
               Trip Preferences
               {selectedStyles.length > 0 && (
                 <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-semibold ${
-                  activeTab === "preferences" ? "bg-white/20 text-white" : "bg-stone-200 text-stone-700"
+                  activeTab === "preferences" ? "bg-(color:--color-surface)/20 text-(color:--color-on-accent)" : "bg-(color:--color-surface-muted) text-(color:--color-text-primary)"
                 }`}>
                   {selectedStyles.length}
                 </span>
@@ -603,11 +590,8 @@ function ProfileEditor({
             <button
               type="button"
               onClick={() => setActiveTab("password")}
-              className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-medium transition-all flex items-center gap-2 ${
-                activeTab === "password"
-                  ? "bg-stone-900 text-white shadow-xs"
-                  : "bg-stone-100/80 text-stone-600 hover:bg-stone-200/70"
-              }`}
+              aria-pressed={activeTab === "password"}
+              className="wp-chip inline-flex items-center gap-2"
             >
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
@@ -616,21 +600,21 @@ function ProfileEditor({
               Password & Security
             </button>
           </div>
-        </div>
+        </Card>
 
         {/* Tab 1: Username & Profile Details */}
         {activeTab === "username" && (
-          <section className="bg-white rounded-3xl border border-stone-200/80 shadow-xs p-6 sm:p-8">
+          <Card as="section" className="wp-card--panel">
             <div className="mb-6">
-              <h2 className="text-lg sm:text-xl font-serif text-stone-900 font-semibold">Change Username</h2>
-              <p className="mt-1 text-xs sm:text-sm text-stone-500">
+              <h2 className="text-lg sm:text-xl font-display text-(color:--color-text-primary) font-semibold">Change Username</h2>
+              <p className="mt-1 text-xs sm:text-sm text-(color:--color-text-secondary)">
                 Your username is unique and visible on trip invites, member rosters, and shared itineraries.
               </p>
             </div>
 
             {usernameSuccess && (
-              <div className="mb-6 p-4 rounded-xl bg-emerald-50 border border-emerald-200/80 flex items-start gap-3 text-emerald-800 text-xs sm:text-sm">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-emerald-600 shrink-0 mt-0.5">
+              <div role="status" className="wp-alert wp-alert--success mb-6 flex items-start gap-3">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-(color:--color-success) shrink-0 mt-0.5">
                   <path d="M20 6L9 17l-5-5"/>
                 </svg>
                 <span>{usernameSuccess}</span>
@@ -638,8 +622,8 @@ function ProfileEditor({
             )}
 
             {usernameError && (
-              <div className="mb-6 p-4 rounded-xl bg-red-50 border border-red-200/80 flex items-start gap-3 text-red-800 text-xs sm:text-sm">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-red-600 shrink-0 mt-0.5">
+              <div role="alert" className="wp-alert mb-6 flex items-start gap-3">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-(color:--color-error) shrink-0 mt-0.5">
                   <circle cx="12" cy="12" r="10"/>
                   <line x1="12" y1="8" x2="12" y2="12"/>
                   <line x1="12" y1="16" x2="12.01" y2="16"/>
@@ -650,11 +634,11 @@ function ProfileEditor({
 
             <form onSubmit={handleUsernameSubmit} noValidate className="space-y-6 max-w-lg">
               <div>
-                <label htmlFor="username-input" className="block text-xs sm:text-sm font-medium text-stone-700 mb-1.5">
+                <label htmlFor="username-input" className="wp-label mb-2 block">
                   Username
                 </label>
                 <div className="relative">
-                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-stone-400 text-sm">@</span>
+                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-(color:--color-text-secondary) text-sm">@</span>
                   <input
                     id="username-input"
                     type="text"
@@ -668,54 +652,43 @@ function ProfileEditor({
                     autoCapitalize="none"
                     autoComplete="username"
                     spellCheck={false}
-                    className="w-full pl-8 pr-4 py-2.5 rounded-xl border border-stone-200 bg-stone-50/50 text-stone-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#C6923B] focus:border-transparent transition-all"
+                    className="wp-control"
+                    style={{ paddingLeft: "2rem" }}
                     placeholder="traveler_jane"
                   />
                 </div>
-                <p className="mt-2 text-xs text-stone-500 leading-relaxed">{USERNAME_HELP}</p>
+                <p className="mt-2 text-xs text-(color:--color-text-secondary) leading-relaxed">{USERNAME_HELP}</p>
               </div>
 
               <div className="pt-2 flex items-center gap-3">
-                <button
-                  type="submit"
-                  disabled={usernameSaving || normalizeUsername(usernameInput) === profile.username}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#C6923B] hover:bg-[#B3802F] text-white text-xs sm:text-sm font-medium transition-all shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {usernameSaving ? (
-                    <>
-                      <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                      <span>Saving...</span>
-                    </>
-                  ) : (
-                    "Save Username"
-                  )}
-                </button>
+                <Button type="submit" disabled={normalizeUsername(usernameInput) === profile.username} loading={usernameSaving}>
+                  {usernameSaving ? "Saving..." : "Save Username"}
+                </Button>
                 {normalizeUsername(usernameInput) !== profile.username && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
                     onClick={() => {
                       setUsernameInput(profile.username);
                       setUsernameError(null);
                       setUsernameSuccess(null);
                     }}
-                    className="px-4 py-2.5 rounded-xl border border-stone-200 text-stone-600 hover:bg-stone-50 text-xs sm:text-sm font-medium transition-all"
                   >
                     Reset
-                  </button>
+                  </Button>
                 )}
               </div>
             </form>
 
-            <div className="mt-10 pt-6 border-t border-stone-100">
-              <h3 className="text-sm font-medium text-stone-800 mb-2">Account Info</h3>
+            <div className="mt-10 pt-6 border-t border-(color:--color-border)">
+              <h3 className="text-sm font-medium text-(color:--color-text-primary) mb-2">Account Info</h3>
               <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs sm:text-sm">
-                <div className="p-4 rounded-2xl bg-stone-50/80 border border-stone-200/60">
-                  <dt className="text-stone-400 font-normal">Registered Email</dt>
-                  <dd className="mt-1 font-medium text-stone-800">{profile.email}</dd>
+                <div className="p-4 rounded-2xl bg-(color:--color-background)/80 border border-(color:--color-border)/60">
+                  <dt className="text-(color:--color-text-secondary) font-normal">Registered Email</dt>
+                  <dd className="mt-1 font-medium text-(color:--color-text-primary)">{profile.email}</dd>
                 </div>
-                <div className="p-4 rounded-2xl bg-stone-50/80 border border-stone-200/60">
-                  <dt className="text-stone-400 font-normal">Sign-in Method</dt>
-                  <dd className="mt-1 font-medium text-stone-800 flex items-center gap-1.5">
+                <div className="p-4 rounded-2xl bg-(color:--color-background)/80 border border-(color:--color-border)/60">
+                  <dt className="text-(color:--color-text-secondary) font-normal">Sign-in Method</dt>
+                  <dd className="mt-1 font-medium text-(color:--color-text-primary) flex items-center gap-1.5">
                     {profile.authProvider === "google.com" ? (
                       <>
                         <GoogleLogo size={14} /> Google Account
@@ -727,24 +700,24 @@ function ProfileEditor({
                 </div>
               </dl>
             </div>
-          </section>
+          </Card>
         )}
 
         {/* Tab 2: Trip Preferences */}
         {activeTab === "preferences" && (
-          <section className="bg-white rounded-3xl border border-stone-200/80 shadow-xs p-6 sm:p-8">
+          <Card as="section" className="wp-card--panel">
             <div className="mb-6">
-              <h2 className="text-lg sm:text-xl font-serif text-stone-900 font-semibold">
+              <h2 className="text-lg sm:text-xl font-display text-(color:--color-text-primary) font-semibold">
                 Trip Preferences
               </h2>
-              <p className="mt-1 text-xs sm:text-sm text-stone-500">
+              <p className="mt-1 text-xs sm:text-sm text-(color:--color-text-secondary)">
                 Customize your travel defaults. Waypoint will automatically pre-fill these preferences when you create new itineraries.
               </p>
             </div>
 
             {prefsSuccess && (
-              <div className="mb-6 p-4 rounded-xl bg-emerald-50 border border-emerald-200/80 flex items-start gap-3 text-emerald-800 text-xs sm:text-sm">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-emerald-600 shrink-0 mt-0.5">
+              <div role="status" className="wp-alert wp-alert--success mb-6 flex items-start gap-3">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-(color:--color-success) shrink-0 mt-0.5">
                   <path d="M20 6L9 17l-5-5"/>
                 </svg>
                 <span>{prefsSuccess}</span>
@@ -752,8 +725,8 @@ function ProfileEditor({
             )}
 
             {prefsError && (
-              <div className="mb-6 p-4 rounded-xl bg-red-50 border border-red-200/80 flex items-start gap-3 text-red-800 text-xs sm:text-sm">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-red-600 shrink-0 mt-0.5">
+              <div role="alert" className="wp-alert mb-6 flex items-start gap-3">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-(color:--color-error) shrink-0 mt-0.5">
                   <circle cx="12" cy="12" r="10"/>
                   <line x1="12" y1="8" x2="12" y2="12"/>
                   <line x1="12" y1="16" x2="12.01" y2="16"/>
@@ -765,52 +738,46 @@ function ProfileEditor({
             <form onSubmit={handlePreferencesSubmit}>
               {/* 1. Temperature Unit Preference */}
               <div className="mb-8">
-                <label className="block text-xs sm:text-sm font-semibold text-stone-800 mb-1">
+                <label className="block text-xs sm:text-sm font-semibold text-(color:--color-text-primary) mb-1">
                   Temperature Unit
                 </label>
-                <p className="text-xs text-stone-500 mb-4">
+                <p className="text-xs text-(color:--color-text-secondary) mb-4">
                   Choose how temperatures and weather forecasts appear across your trip itineraries and calendars.
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-md">
                   <button
                     type="button"
                     onClick={() => handleTempUnitSelect("F")}
-                    className={`p-4 rounded-2xl border text-left transition-all cursor-pointer ${
-                      selectedTempUnit === "F"
-                        ? "border-[#C6923B] bg-[#FAF5EC] ring-1 ring-[#C6923B] shadow-xs"
-                        : "border-stone-200/80 bg-stone-50/50 hover:bg-stone-50"
-                    }`}
+                    aria-pressed={selectedTempUnit === "F"}
+                    className="wp-option"
                   >
                     <div className="flex items-center justify-between">
-                      <div className="font-semibold text-sm text-stone-900">Fahrenheit (°F)</div>
-                      <span className="text-xs font-bold text-[#885d1e] bg-[#C6923B]/15 px-2 py-0.5 rounded-full">°F</span>
+                      <div className="font-semibold text-sm text-(color:--color-text-primary)">Fahrenheit (°F)</div>
+                      <span className="text-xs font-bold text-(color:--color-accent) bg-(color:--color-accent)/15 px-2 py-0.5 rounded-full">°F</span>
                     </div>
-                    <div className="text-xs text-stone-500 mt-1 leading-snug">Standard US temperature format</div>
+                    <div className="text-xs text-(color:--color-text-secondary) mt-1 leading-snug">Standard US temperature format</div>
                   </button>
                   <button
                     type="button"
                     onClick={() => handleTempUnitSelect("C")}
-                    className={`p-4 rounded-2xl border text-left transition-all cursor-pointer ${
-                      selectedTempUnit === "C"
-                        ? "border-[#C6923B] bg-[#FAF5EC] ring-1 ring-[#C6923B] shadow-xs"
-                        : "border-stone-200/80 bg-stone-50/50 hover:bg-stone-50"
-                    }`}
+                    aria-pressed={selectedTempUnit === "C"}
+                    className="wp-option"
                   >
                     <div className="flex items-center justify-between">
-                      <div className="font-semibold text-sm text-stone-900">Celsius (°C)</div>
-                      <span className="text-xs font-bold text-[#885d1e] bg-[#C6923B]/15 px-2 py-0.5 rounded-full">°C</span>
+                      <div className="font-semibold text-sm text-(color:--color-text-primary)">Celsius (°C)</div>
+                      <span className="text-xs font-bold text-(color:--color-accent) bg-(color:--color-accent)/15 px-2 py-0.5 rounded-full">°C</span>
                     </div>
-                    <div className="text-xs text-stone-500 mt-1 leading-snug">Standard metric temperature format</div>
+                    <div className="text-xs text-(color:--color-text-secondary) mt-1 leading-snug">Standard metric temperature format</div>
                   </button>
                 </div>
               </div>
 
               {/* 2. Preferred Airline */}
-              <div className="mb-8 pt-6 border-t border-stone-100">
-                <label className="block text-xs sm:text-sm font-semibold text-stone-800 mb-1">
+              <div className="mb-8 pt-6 border-t border-(color:--color-border)">
+                <label className="block text-xs sm:text-sm font-semibold text-(color:--color-text-primary) mb-1">
                   Preferred Airline
                 </label>
-                <p className="text-xs text-stone-500 mb-3">
+                <p className="text-xs text-(color:--color-text-secondary) mb-3">
                   Specify a preferred airline for flight discovery and booking. This will automatically pre-fill when you create a new trip.
                 </p>
                 <div className="relative max-w-md">
@@ -820,7 +787,8 @@ function ProfileEditor({
                       setSelectedAirline(e.target.value);
                       setPrefsSuccess(null);
                     }}
-                    className="w-full appearance-none rounded-xl border border-stone-300 bg-white px-4 py-2.5 pr-10 text-xs sm:text-sm text-stone-900 focus:outline-none focus:border-[#C6923B] focus:ring-2 focus:ring-[#C6923B]/20 transition-all cursor-pointer"
+                    className="wp-control appearance-none cursor-pointer"
+                    style={{ paddingRight: "2.5rem" }}
                   >
                     {AIRLINE_OPTIONS.map((airline) => (
                       <option key={airline.value} value={airline.value}>
@@ -828,7 +796,7 @@ function ProfileEditor({
                       </option>
                     ))}
                   </select>
-                  <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3.5 text-stone-400">
+                  <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3.5 text-(color:--color-text-secondary)">
                     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
                     </svg>
@@ -837,11 +805,11 @@ function ProfileEditor({
               </div>
 
               {/* 2. Default Trip Pacing */}
-              <div className="mb-8 pt-6 border-t border-stone-100">
-                <label className="block text-xs sm:text-sm font-semibold text-stone-800 mb-1">
+              <div className="mb-8 pt-6 border-t border-(color:--color-border)">
+                <label className="block text-xs sm:text-sm font-semibold text-(color:--color-text-primary) mb-1">
                   Default Trip Pacing
                 </label>
-                <p className="text-xs text-stone-500 mb-4">
+                <p className="text-xs text-(color:--color-text-secondary) mb-4">
                   How full do you like your travel days? This sets the initial pacing on the trip creation page.
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -851,14 +819,11 @@ function ProfileEditor({
                       setSelectedPacing("relaxed");
                       setPrefsSuccess(null);
                     }}
-                    className={`p-4 rounded-2xl border text-left transition-all ${
-                      selectedPacing === "relaxed"
-                        ? "border-[#C6923B] bg-[#FAF5EC] ring-1 ring-[#C6923B] shadow-xs"
-                        : "border-stone-200/80 bg-stone-50/50 hover:bg-stone-50"
-                    }`}
+                    aria-pressed={selectedPacing === "relaxed"}
+                    className="wp-option"
                   >
-                    <div className="font-semibold text-sm text-stone-900">Relaxed</div>
-                    <div className="text-xs text-stone-500 mt-1 leading-snug">Few stops, plenty of downtime</div>
+                    <div className="font-semibold text-sm text-(color:--color-text-primary)">Relaxed</div>
+                    <div className="text-xs text-(color:--color-text-secondary) mt-1 leading-snug">Few stops, plenty of downtime</div>
                   </button>
                   <button
                     type="button"
@@ -866,14 +831,11 @@ function ProfileEditor({
                       setSelectedPacing("moderate");
                       setPrefsSuccess(null);
                     }}
-                    className={`p-4 rounded-2xl border text-left transition-all ${
-                      selectedPacing === "moderate"
-                        ? "border-[#C6923B] bg-[#FAF5EC] ring-1 ring-[#C6923B] shadow-xs"
-                        : "border-stone-200/80 bg-stone-50/50 hover:bg-stone-50"
-                    }`}
+                    aria-pressed={selectedPacing === "moderate"}
+                    className="wp-option"
                   >
-                    <div className="font-semibold text-sm text-stone-900">Moderate</div>
-                    <div className="text-xs text-stone-500 mt-1 leading-snug">Balanced mix of activity and rest</div>
+                    <div className="font-semibold text-sm text-(color:--color-text-primary)">Moderate</div>
+                    <div className="text-xs text-(color:--color-text-secondary) mt-1 leading-snug">Balanced mix of activity and rest</div>
                   </button>
                   <button
                     type="button"
@@ -881,44 +843,29 @@ function ProfileEditor({
                       setSelectedPacing("packed");
                       setPrefsSuccess(null);
                     }}
-                    className={`p-4 rounded-2xl border text-left transition-all ${
-                      selectedPacing === "packed"
-                        ? "border-[#C6923B] bg-[#FAF5EC] ring-1 ring-[#C6923B] shadow-xs"
-                        : "border-stone-200/80 bg-stone-50/50 hover:bg-stone-50"
-                    }`}
+                    aria-pressed={selectedPacing === "packed"}
+                    className="wp-option"
                   >
-                    <div className="font-semibold text-sm text-stone-900">Packed</div>
-                    <div className="text-xs text-stone-500 mt-1 leading-snug">Maximize sightseeing every day</div>
+                    <div className="font-semibold text-sm text-(color:--color-text-primary)">Packed</div>
+                    <div className="text-xs text-(color:--color-text-secondary) mt-1 leading-snug">Maximize sightseeing every day</div>
                   </button>
                 </div>
               </div>
 
               {/* 3. Accommodation Preferences */}
-              <div className="mb-8 pt-6 border-t border-stone-100">
+              <div className="mb-8 pt-6 border-t border-(color:--color-border)">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
                   <div>
-                    <label className="block text-xs sm:text-sm font-semibold text-stone-800">
+                    <label className="block text-xs sm:text-sm font-semibold text-(color:--color-text-primary)">
                       Accommodation Preferences
                     </label>
-                    <p className="mt-0.5 text-xs text-stone-500">
+                    <p className="mt-0.5 text-xs text-(color:--color-text-secondary)">
                       Where do you prefer to stay? These choices will automatically pre-fill when you create a new trip.
                     </p>
                   </div>
                   <div className="flex items-center gap-2 text-xs">
-                    <button
-                      type="button"
-                      onClick={selectAllAccommodations}
-                      className="px-2.5 py-1.5 rounded-lg border border-stone-200 text-stone-600 hover:bg-stone-50 font-medium transition-all"
-                    >
-                      Select All
-                    </button>
-                    <button
-                      type="button"
-                      onClick={clearAccommodations}
-                      className="px-2.5 py-1.5 rounded-lg border border-stone-200 text-stone-600 hover:bg-stone-50 font-medium transition-all"
-                    >
-                      Clear All
-                    </button>
+                    <Button variant="secondary" size="sm" onClick={selectAllAccommodations}>Select All</Button>
+                    <Button variant="secondary" size="sm" onClick={clearAccommodations}>Clear All</Button>
                   </div>
                 </div>
 
@@ -930,21 +877,18 @@ function ProfileEditor({
                         type="button"
                         key={opt.value}
                         onClick={() => toggleAccommodation(opt.value)}
-                        className={`text-left p-3.5 rounded-2xl border transition-all relative flex flex-col justify-between ${
-                          isChecked
-                            ? "bg-[#FAF5EC] border-[#C6923B] shadow-xs ring-1 ring-[#C6923B]"
-                            : "bg-stone-50/50 hover:bg-stone-50 border-stone-200/80 hover:border-stone-300"
-                        }`}
-                      >
+                        aria-pressed={isChecked}
+                    className="wp-option"
+                  >
                         <div className="flex items-start justify-between gap-2 mb-1.5">
-                          <h3 className={`text-sm font-semibold ${isChecked ? "text-[#8a5b12]" : "text-stone-800"}`}>
+                          <h3 className={`text-sm font-semibold ${isChecked ? "text-(color:--color-accent)" : "text-(color:--color-text-primary)"}`}>
                             {opt.label}
                           </h3>
                           <div
                             className={`w-4 h-4 rounded flex items-center justify-center transition-colors shrink-0 mt-0.5 ${
                               isChecked
-                                ? "bg-[#C6923B] text-white"
-                                : "border border-stone-300 bg-white"
+                                ? "bg-(color:--color-accent) text-(color:--color-on-accent)"
+                                : "border border-(color:--color-border) bg-(color:--color-surface)"
                             }`}
                           >
                             {isChecked && (
@@ -954,7 +898,7 @@ function ProfileEditor({
                             )}
                           </div>
                         </div>
-                        <p className="text-xs text-stone-500 leading-relaxed">
+                        <p className="text-xs text-(color:--color-text-secondary) leading-relaxed">
                           {opt.description}
                         </p>
                       </button>
@@ -964,79 +908,64 @@ function ProfileEditor({
               </div>
 
               {/* 4. Trip Style Preferences */}
-              <div className="mb-8 pt-6 border-t border-stone-100">
+              <div className="mb-8 pt-6 border-t border-(color:--color-border)">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
                   <div>
-                    <label className="block text-xs sm:text-sm font-semibold text-stone-800">
+                    <label className="block text-xs sm:text-sm font-semibold text-(color:--color-text-primary)">
                       Trip Style Preferences
                     </label>
-                    <p className="mt-0.5 text-xs text-stone-500">
+                    <p className="mt-0.5 text-xs text-(color:--color-text-secondary)">
                       Select your default travel styles. Waypoint customizes recommendations, landmark ranking, and meal spots around these preferences.
                     </p>
                   </div>
 
                   <div className="flex items-center gap-2 text-xs">
-                    <button
-                      type="button"
-                      onClick={selectAllStyles}
-                      className="px-2.5 py-1.5 rounded-lg border border-stone-200 text-stone-600 hover:bg-stone-50 font-medium transition-all"
-                    >
-                      Select All
-                    </button>
-                    <button
-                      type="button"
-                      onClick={clearStyles}
-                      className="px-2.5 py-1.5 rounded-lg border border-stone-200 text-stone-600 hover:bg-stone-50 font-medium transition-all"
-                    >
-                      Clear All
-                    </button>
-                    <button
-                      type="button"
-                      onClick={resetToDefaultStyles}
-                      className="px-2.5 py-1.5 rounded-lg border border-stone-200 text-stone-600 hover:bg-stone-50 font-medium transition-all"
-                    >
-                      Defaults
-                    </button>
+                    <Button variant="secondary" size="sm" onClick={selectAllStyles}>Select All</Button>
+                    <Button variant="secondary" size="sm" onClick={clearStyles}>Clear All</Button>
+                    <Button variant="secondary" size="sm" onClick={resetToDefaultStyles}>Defaults</Button>
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3.5">
                   {AVAILABLE_STYLES.map((opt) => {
                     const isChecked = selectedStyles.includes(opt.value);
+                    const isExcluded = selectedExcludedStyles.includes(opt.value);
                     return (
                       <button
                         type="button"
                         key={opt.value}
+                        disabled={isExcluded}
                         onClick={() => toggleStyle(opt.value)}
-                        className={`text-left p-4 rounded-2xl border transition-all relative flex flex-col justify-between ${
-                          isChecked
-                            ? "bg-[#FAF5EC] border-[#C6923B] shadow-xs ring-1 ring-[#C6923B]"
-                            : "bg-stone-50/50 hover:bg-stone-50 border-stone-200/80 hover:border-stone-300"
-                        }`}
+                        aria-pressed={isChecked}
+                        className="wp-option"
                       >
                         <div className="flex items-start justify-between gap-2 mb-2">
-                          <span className="text-xs font-semibold uppercase tracking-wider text-stone-400">
+                          <span className="text-xs font-semibold uppercase tracking-wider text-(color:--color-text-secondary)">
                             {opt.category}
                           </span>
                           <div
                             className={`w-5 h-5 rounded-md flex items-center justify-center transition-colors ${
-                              isChecked
-                                ? "bg-[#C6923B] text-white"
-                                : "border border-stone-300 bg-white"
+                              isExcluded
+                                ? "border border-(color:--color-border) bg-(color:--color-surface-muted) text-(color:--color-text-secondary) text-xs font-bold"
+                                : isChecked
+                                ? "bg-(color:--color-accent) text-(color:--color-on-accent)"
+                                : "border border-(color:--color-border) bg-(color:--color-surface)"
                             }`}
                           >
-                            {isChecked && (
+                            {isExcluded ? (
+                              "—"
+                            ) : isChecked ? (
                               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
                                 <path d="M20 6L9 17l-5-5"/>
                               </svg>
-                            )}
+                            ) : null}
                           </div>
                         </div>
                         <div>
-                          <h3 className={`text-sm font-semibold mb-1 ${isChecked ? "text-[#8a5b12]" : "text-stone-800"}`}>
+                          <h3 className={`text-sm font-semibold mb-1 ${isExcluded ? "text-(color:--color-text-secondary)" : isChecked ? "text-(color:--color-accent)" : "text-(color:--color-text-primary)"}`}>
                             {opt.label}
                           </h3>
-                          <p className="text-xs text-stone-500 line-clamp-2 leading-relaxed">
+                          <p className="text-xs text-(color:--color-text-secondary) line-clamp-2 leading-relaxed">
                             {opt.description}
                           </p>
                         </div>
@@ -1046,57 +975,220 @@ function ProfileEditor({
                 </div>
               </div>
 
-              <div className="flex items-center justify-between pt-4 border-t border-stone-100">
-                <span className="text-xs sm:text-sm text-stone-500 font-medium">
+              {/* Trip Styles to Not Recommend */}
+              <div className="mb-8 pt-6 border-t border-(color:--color-border)">
+                <div className="flex items-center justify-between mb-4">
+                  <div>
+                    <div className="flex items-center gap-1.5">
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" className="text-(color:--color-text-secondary) shrink-0">
+                        <path d="M4 4l8 8M12 4l-8 8" />
+                      </svg>
+                      <h3 className="text-xs sm:text-sm font-semibold text-(color:--color-text-primary)">
+                        Trip Styles & Activities to Not Recommend
+                      </h3>
+                    </div>
+                    <p className="mt-0.5 text-xs text-(color:--color-text-secondary)">
+                      Styles and activities you want Waypoint to avoid suggesting on your trips.
+                    </p>
+                  </div>
+                  {selectedExcludedStyles.length > 0 && (
+                    <Button variant="ghost" size="sm" onClick={() => setSelectedExcludedStyles([])}>Clear all</Button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3.5">
+                  {AVAILABLE_STYLES.map((opt) => {
+                    const isExcluded = selectedExcludedStyles.includes(opt.value);
+                    const isSelected = selectedStyles.includes(opt.value);
+                    return (
+                      <button
+                        type="button"
+                        key={opt.value}
+                        disabled={isSelected}
+                        onClick={() => toggleExcludedStyle(opt.value)}
+                        aria-pressed={isExcluded}
+                        className="wp-option wp-option--exclude"
+                      >
+                        <div className="flex items-start justify-between gap-2 mb-2">
+                          <span className="text-xs font-semibold uppercase tracking-wider text-(color:--color-text-secondary)">
+                            {opt.category}
+                          </span>
+                          <div
+                            className={`w-5 h-5 rounded-md flex items-center justify-center transition-colors text-xs font-bold ${
+                              isSelected
+                                ? "border border-(color:--color-border) bg-(color:--color-surface-muted) text-(color:--color-text-secondary)"
+                                : isExcluded
+                                ? "bg-(color:--color-error) text-(color:--color-on-accent)"
+                                : "border border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-secondary)"
+                            }`}
+                          >
+                            {isSelected ? "—" : isExcluded ? "✕" : ""}
+                          </div>
+                        </div>
+                        <div>
+                          <h3 className={`text-sm font-semibold mb-1 ${isSelected ? "text-(color:--color-text-secondary)" : isExcluded ? "text-(color:--color-error)" : "text-(color:--color-text-primary)"}`}>
+                            {opt.label}
+                          </h3>
+                          <p className="text-xs text-(color:--color-text-secondary) line-clamp-2 leading-relaxed">
+                            {opt.description}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 5. Travel & Hotel Suggestions */}
+              <div className="mb-8 pt-6 border-t border-(color:--color-border)">
+                <div className="mb-4">
+                  <h3 className="text-xs sm:text-sm font-semibold text-(color:--color-text-primary)">
+                    Travel & Hotel Suggestions
+                  </h3>
+                  <p className="mt-0.5 text-xs text-(color:--color-text-secondary)">
+                    Control whether Waypoint suggests flights and hotel accommodations. These defaults will automatically prefill when you create a new trip.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {/* Flight Suggestions Toggle */}
+                  <div className="flex items-center justify-between p-4 rounded-2xl border border-(color:--color-border)/80 bg-(color:--color-background)/50">
+                    <div className="pr-4">
+                      <div className="font-semibold text-sm text-(color:--color-text-primary) flex items-center gap-1.5">
+                        <span>Travel (Flight) Suggestions</span>
+                      </div>
+                      <div className="text-xs text-(color:--color-text-secondary) mt-1 leading-snug">
+                        {suggestTransport
+                          ? "Suggested flight bookings and transit enabled"
+                          : "Flight and travel suggestions disabled"}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={suggestTransport}
+                      onClick={() => {
+                        setSuggestTransport((prev) => !prev);
+                        setPrefsSuccess(null);
+                      }}
+                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                        suggestTransport ? "bg-(color:--color-accent)" : "bg-(color:--color-border)"
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-(color:--color-surface) shadow-xs ring-0 transition duration-200 ease-in-out ${
+                          suggestTransport ? "translate-x-5" : "translate-x-0"
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {/* Hotel Suggestions Toggle */}
+                  <div className="flex items-center justify-between p-4 rounded-2xl border border-(color:--color-border)/80 bg-(color:--color-background)/50">
+                    <div className="pr-4">
+                      <div className="font-semibold text-sm text-(color:--color-text-primary) flex items-center gap-1.5">
+                        <span>Hotel (Accommodation) Suggestions</span>
+                      </div>
+                      <div className="text-xs text-(color:--color-text-secondary) mt-1 leading-snug">
+                        {suggestHotels
+                          ? "Suggested hotel bookings and stays enabled"
+                          : "Hotel and accommodation suggestions disabled"}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={suggestHotels}
+                      onClick={() => {
+                        setSuggestHotels((prev) => !prev);
+                        setPrefsSuccess(null);
+                      }}
+                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                        suggestHotels ? "bg-(color:--color-accent)" : "bg-(color:--color-border)"
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-(color:--color-surface) shadow-xs ring-0 transition duration-200 ease-in-out ${
+                          suggestHotels ? "translate-x-5" : "translate-x-0"
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Excluded Locations / Do Not Suggest */}
+              <div className="pt-6 border-t border-(color:--color-border)/80">
+                <div className="mb-4">
+                  <div className="flex items-center gap-2">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" className="text-(color:--color-text-secondary) shrink-0">
+                      <path d="M4 4l8 8M12 4l-8 8" />
+                    </svg>
+                    <h3 className="text-sm sm:text-base font-semibold text-(color:--color-text-primary)">
+                      Locations to Not Suggest
+                    </h3>
+                  </div>
+                  <p className="mt-1 text-xs sm:text-sm text-(color:--color-text-secondary)">
+                    Default locations to avoid suggesting on trips. When you create a new trip, these locations will be automatically prefilled.
+                  </p>
+                </div>
+                <LocationMultiPicker
+                  label="Add default location to not suggest"
+                  placeholder="Search places or cities to avoid..."
+                  places={selectedExcludedLocations}
+                  onAddPlace={(place) => {
+                    if (!selectedExcludedLocations.some((p) => p.placeId === place.placeId)) {
+                      setSelectedExcludedLocations((prev) => [...prev, place]);
+                    }
+                  }}
+                  onRemovePlace={(placeId) => {
+                    setSelectedExcludedLocations((prev) => prev.filter((p) => p.placeId !== placeId));
+                  }}
+                />
+              </div>
+
+              <div className="flex items-center justify-between pt-4 border-t border-(color:--color-border)">
+                <span className="text-xs sm:text-sm text-(color:--color-text-secondary) font-medium">
                   {selectedStyles.length} styles • {selectedAccommodations.length} accommodations
                   {selectedAirline ? ` • ${selectedAirline}` : ""}
+                  {selectedExcludedStyles.length > 0 ? ` • ${selectedExcludedStyles.length} styles excluded` : ""}
+                  {selectedExcludedLocations.length > 0 ? ` • ${selectedExcludedLocations.length} locations excluded` : ""}
                 </span>
-                <button
-                  type="submit"
-                  disabled={prefsSaving}
-                  className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[#C6923B] hover:bg-[#B3802F] text-white text-xs sm:text-sm font-medium transition-all shadow-xs disabled:opacity-50"
-                >
-                  {prefsSaving ? (
-                    <>
-                      <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                      <span>Saving Preferences...</span>
-                    </>
-                  ) : (
-                    "Save Preferences"
-                  )}
-                </button>
+                <Button type="submit" loading={prefsSaving}>
+                  {prefsSaving ? "Saving Preferences..." : "Save Preferences"}
+                </Button>
               </div>
             </form>
-          </section>
+          </Card>
         )}
 
         {/* Tab 3: Password & Security */}
         {activeTab === "password" && (
-          <section className="bg-white rounded-3xl border border-stone-200/80 shadow-xs p-6 sm:p-8">
+          <Card as="section" className="wp-card--panel">
             <div className="mb-6">
-              <h2 className="text-lg sm:text-xl font-serif text-stone-900 font-semibold">
+              <h2 className="text-lg sm:text-xl font-display text-(color:--color-text-primary) font-semibold">
                 Password & Security
               </h2>
-              <p className="mt-1 text-xs sm:text-sm text-stone-500">
+              <p className="mt-1 text-xs sm:text-sm text-(color:--color-text-secondary)">
                 Manage your credentials, trigger a password reset email, or update your password.
               </p>
             </div>
 
             {profile.authProvider === "google.com" ? (
-              <div className="p-6 rounded-2xl bg-stone-50 border border-stone-200/80 flex items-start gap-4">
-                <div className="p-3 bg-white rounded-xl shadow-xs border border-stone-200/60">
+              <div className="p-6 rounded-2xl bg-(color:--color-background) border border-(color:--color-border)/80 flex items-start gap-4">
+                <div className="p-3 bg-(color:--color-surface) rounded-xl shadow-xs border border-(color:--color-border)/60">
                   <GoogleLogo size={24} />
                 </div>
                 <div>
-                  <h3 className="text-sm font-semibold text-stone-800">Linked with Google</h3>
-                  <p className="mt-1 text-xs sm:text-sm text-stone-600 leading-relaxed">
+                  <h3 className="text-sm font-semibold text-(color:--color-text-primary)">Linked with Google</h3>
+                  <p className="mt-1 text-xs sm:text-sm text-(color:--color-text-secondary) leading-relaxed">
                     You sign in with your Google Account ({profile.email}). Passwords and two-factor authentication are managed through your Google security settings.
                   </p>
                   <a
                     href="https://myaccount.google.com/security"
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 mt-3 text-xs font-medium text-[#C6923B] hover:text-[#B3802F] hover:underline"
+                    className="inline-flex items-center gap-1.5 mt-3 text-xs font-medium text-(color:--color-accent) hover:text-(color:--color-accent-hover) hover:underline"
                   >
                     <span>Manage Google Security</span>
                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -1110,36 +1202,24 @@ function ProfileEditor({
             ) : (
               <div className="space-y-10">
                 {/* Method A: Password Reset Email */}
-                <div className="p-6 rounded-2xl bg-[#FAF8F5] border border-stone-200/80">
+                <div className="p-6 rounded-2xl bg-(color:--color-background) border border-(color:--color-border)/80">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <div>
-                      <h3 className="text-sm sm:text-base font-semibold text-stone-800">
+                      <h3 className="text-sm sm:text-base font-semibold text-(color:--color-text-primary)">
                         Reset via Email Link
                       </h3>
-                      <p className="mt-1 text-xs sm:text-sm text-stone-600 max-w-lg">
+                      <p className="mt-1 text-xs sm:text-sm text-(color:--color-text-secondary) max-w-lg">
                         We will send a secure password reset link to <strong>{firebaseUser.email}</strong>. Use this if you prefer resetting through your inbox.
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={handleSendResetEmail}
-                      disabled={resetEmailSending}
-                      className="px-4 py-2.5 rounded-xl border border-stone-300 bg-white hover:bg-stone-50 text-stone-800 text-xs sm:text-sm font-medium transition-all shadow-xs shrink-0 disabled:opacity-50"
-                    >
-                      {resetEmailSending ? (
-                        <div className="flex items-center gap-2">
-                          <div className="w-3.5 h-3.5 border-2 border-stone-800 border-t-transparent rounded-full animate-spin" />
-                          <span>Sending...</span>
-                        </div>
-                      ) : (
-                        "Send Reset Link"
-                      )}
-                    </button>
+                    <Button variant="secondary" className="shrink-0" onClick={handleSendResetEmail} loading={resetEmailSending}>
+                      {resetEmailSending ? "Sending..." : "Send Reset Link"}
+                    </Button>
                   </div>
 
                   {resetEmailSuccess && (
-                    <div className="mt-4 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 flex items-start gap-2.5 text-xs sm:text-sm text-emerald-800">
-                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-emerald-600 shrink-0 mt-0.5">
+                    <div role="status" className="wp-alert wp-alert--success mt-4 flex items-start gap-3">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-(color:--color-success) shrink-0 mt-0.5">
                         <path d="M20 6L9 17l-5-5"/>
                       </svg>
                       <span>{resetEmailSuccess}</span>
@@ -1147,8 +1227,8 @@ function ProfileEditor({
                   )}
 
                   {resetEmailError && (
-                    <div className="mt-4 p-3.5 rounded-xl bg-red-50 border border-red-200 flex items-start gap-2.5 text-xs sm:text-sm text-red-800">
-                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-red-600 shrink-0 mt-0.5">
+                    <div role="alert" className="wp-alert mt-4 flex items-start gap-3">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-(color:--color-error) shrink-0 mt-0.5">
                         <circle cx="12" cy="12" r="10"/>
                         <line x1="12" y1="8" x2="12" y2="12"/>
                         <line x1="12" y1="16" x2="12.01" y2="16"/>
@@ -1160,16 +1240,16 @@ function ProfileEditor({
 
                 {/* Method B: Direct Password Change */}
                 <div>
-                  <h3 className="text-sm sm:text-base font-semibold text-stone-800 mb-1">
+                  <h3 className="text-sm sm:text-base font-semibold text-(color:--color-text-primary) mb-1">
                     Set a New Password Now
                   </h3>
-                  <p className="text-xs sm:text-sm text-stone-500 mb-6">
+                  <p className="text-xs sm:text-sm text-(color:--color-text-secondary) mb-6">
                     Enter your new password below. It must be at least {MIN_PASSWORD_LENGTH} characters long.
                   </p>
 
                   {passwordSuccess && (
-                    <div className="mb-6 p-4 rounded-xl bg-emerald-50 border border-emerald-200/80 flex items-start gap-3 text-emerald-800 text-xs sm:text-sm">
-                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-emerald-600 shrink-0 mt-0.5">
+                    <div role="status" className="wp-alert wp-alert--success mb-6 flex items-start gap-3">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-(color:--color-success) shrink-0 mt-0.5">
                         <path d="M20 6L9 17l-5-5"/>
                       </svg>
                       <span>{passwordSuccess}</span>
@@ -1177,8 +1257,8 @@ function ProfileEditor({
                   )}
 
                   {passwordError && (
-                    <div className="mb-6 p-4 rounded-xl bg-red-50 border border-red-200/80 flex items-start gap-3 text-red-800 text-xs sm:text-sm">
-                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-red-600 shrink-0 mt-0.5">
+                    <div role="alert" className="wp-alert mb-6 flex items-start gap-3">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-(color:--color-error) shrink-0 mt-0.5">
                         <circle cx="12" cy="12" r="10"/>
                         <line x1="12" y1="8" x2="12" y2="12"/>
                         <line x1="12" y1="16" x2="12.01" y2="16"/>
@@ -1188,74 +1268,49 @@ function ProfileEditor({
                   )}
 
                   <form onSubmit={handleDirectPasswordSubmit} className="space-y-4 max-w-md">
-                    <div>
-                      <div className="flex items-center justify-between mb-1.5">
-                        <label htmlFor="new-pwd" className="text-xs sm:text-sm font-medium text-stone-700">
-                          New Password
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => setShowPassword((prev) => !prev)}
-                          className="text-xs text-stone-500 hover:text-stone-700 font-medium"
-                        >
+                    <Input
+                      id="new-pwd"
+                      label="New Password"
+                      type={showPassword ? "text" : "password"}
+                      value={newPassword}
+                      onChange={(e) => {
+                        setNewPassword(e.target.value);
+                        setPasswordError(null);
+                      }}
+                      autoComplete="new-password"
+                      disabled={passwordSaving}
+                      placeholder="••••••••"
+                      adornment={
+                        <button type="button" className="wp-input-action wp-caption font-medium" onClick={() => setShowPassword((prev) => !prev)}>
                           {showPassword ? "Hide" : "Show"}
                         </button>
-                      </div>
-                      <input
-                        id="new-pwd"
-                        type={showPassword ? "text" : "password"}
-                        value={newPassword}
-                        onChange={(e) => {
-                          setNewPassword(e.target.value);
-                          setPasswordError(null);
-                        }}
-                        autoComplete="new-password"
-                        disabled={passwordSaving}
-                        className="w-full px-4 py-2.5 rounded-xl border border-stone-200 bg-stone-50/50 text-stone-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#C6923B] focus:border-transparent transition-all"
-                        placeholder="••••••••"
-                      />
-                    </div>
+                      }
+                    />
 
-                    <div>
-                      <label htmlFor="confirm-pwd" className="block text-xs sm:text-sm font-medium text-stone-700 mb-1.5">
-                        Confirm New Password
-                      </label>
-                      <input
-                        id="confirm-pwd"
-                        type={showPassword ? "text" : "password"}
-                        value={confirmPassword}
-                        onChange={(e) => {
-                          setConfirmPassword(e.target.value);
-                          setPasswordError(null);
-                        }}
-                        autoComplete="new-password"
-                        disabled={passwordSaving}
-                        className="w-full px-4 py-2.5 rounded-xl border border-stone-200 bg-stone-50/50 text-stone-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#C6923B] focus:border-transparent transition-all"
-                        placeholder="••••••••"
-                      />
-                    </div>
+                    <Input
+                      id="confirm-pwd"
+                      label="Confirm New Password"
+                      type={showPassword ? "text" : "password"}
+                      value={confirmPassword}
+                      onChange={(e) => {
+                        setConfirmPassword(e.target.value);
+                        setPasswordError(null);
+                      }}
+                      autoComplete="new-password"
+                      disabled={passwordSaving}
+                      placeholder="••••••••"
+                    />
 
                     <div className="pt-2">
-                      <button
-                        type="submit"
-                        disabled={passwordSaving || !newPassword || !confirmPassword}
-                        className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#C6923B] hover:bg-[#B3802F] text-white text-xs sm:text-sm font-medium transition-all shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
-                      >
-                        {passwordSaving ? (
-                          <>
-                            <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                            <span>Updating Password...</span>
-                          </>
-                        ) : (
-                          "Update Password"
-                        )}
-                      </button>
+                      <Button type="submit" disabled={!newPassword || !confirmPassword} loading={passwordSaving}>
+                  {passwordSaving ? "Updating Password..." : "Update Password"}
+                </Button>
                     </div>
                   </form>
                 </div>
               </div>
             )}
-          </section>
+          </Card>
         )}
         <DeleteAccountSection />
       </main>
@@ -1276,9 +1331,9 @@ function ProfileContent() {
 
   if (loading || !firebaseUser || !profile) {
     return (
-      <div className="min-h-screen bg-[#FAF8F5] flex items-center justify-center">
-        <div className="flex flex-col items-center gap-3 text-stone-600">
-          <div className="w-8 h-8 border-3 border-[#C6923B] border-t-transparent rounded-full animate-spin" />
+      <div className="min-h-screen bg-(color:--color-background) flex items-center justify-center">
+        <div className="flex flex-col items-center gap-3 text-(color:--color-text-secondary)">
+          <div className="w-8 h-8 border-3 border-(color:--color-accent) border-t-transparent rounded-full animate-spin" />
           <p className="text-sm font-medium">Loading profile...</p>
         </div>
       </div>
@@ -1300,9 +1355,9 @@ export default function ProfilePage() {
   return (
     <Suspense
       fallback={
-        <div className="min-h-screen bg-[#FAF8F5] flex items-center justify-center">
-          <div className="flex flex-col items-center gap-3 text-stone-600">
-            <div className="w-8 h-8 border-3 border-[#C6923B] border-t-transparent rounded-full animate-spin" />
+        <div className="min-h-screen bg-(color:--color-background) flex items-center justify-center">
+          <div className="flex flex-col items-center gap-3 text-(color:--color-text-secondary)">
+            <div className="w-8 h-8 border-3 border-(color:--color-accent) border-t-transparent rounded-full animate-spin" />
             <p className="text-sm font-medium">Loading profile...</p>
           </div>
         </div>

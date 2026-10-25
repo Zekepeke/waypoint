@@ -3,8 +3,9 @@
 
 /* next/font exposes hashed family names via these variables; point the theme font tokens at them. */
 :root {
-  --font-family-display: var(--font-fraunces), Georgia, serif;
-  --font-family-body: var(--font-outfit), system-ui, sans-serif;
+  --font-family-display: var(--font-bricolage), system-ui, sans-serif;
+  --font-family-body: var(--font-figtree), system-ui, sans-serif;
+  --font-family-mono: var(--font-space-mono), ui-monospace, monospace;
 }
 
 @theme inline {
@@ -18,4 +19,15 @@ body {
   font-size: var(--font-size-body);
   line-height: var(--line-height-body);
   letter-spacing: var(--letter-spacing-body);
+}
+
+@keyframes map-pin-pulse {
+  0% {
+    transform: translateX(-50%) scale(0.6);
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateX(-50%) scale(2.2);
+    opacity: 0;
+  }
 }

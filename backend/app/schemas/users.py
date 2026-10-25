@@ -6,6 +6,8 @@ from typing import Annotated, Literal, Optional
 from pydantic import BaseModel, BeforeValidator, ConfigDict, StringConstraints
 from pydantic.alias_generators import to_camel
 
+from app.schemas.trips import PlaceItem
+
 # Doc ids may not contain "/", be "." / "..", or match __.*__, so the first
 # character must be alphanumeric and only [a-z0-9_] is allowed after it.
 USERNAME_PATTERN = r"^[a-z0-9][a-z0-9_]{2,19}$"
@@ -34,6 +36,11 @@ class UserPreferences(_CamelModel):
     preferred_airline: Optional[str] = None
     accommodations: list[str] = []
     temperature_unit: Optional[str] = None
+    excluded_locations: list[PlaceItem] = []
+    suggest_hotels: bool = True
+    suggest_transport: bool = True
+    excluded_styles: list[str] = []
+    excluded_activities: list[str] = []
 
 
 class UserCreate(_CamelModel):

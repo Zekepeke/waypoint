@@ -7,6 +7,7 @@ import { useRef, useState, type FormEvent } from "react";
 import { ApiError, createProfile, isUsernameAvailable } from "@/lib/api";
 import GoogleSignInButton, { GOOGLE_GENERIC_ERROR, googleErrorMessage } from "@/components/auth/GoogleSignIn";
 import PasswordInput from "@/components/auth/PasswordInput";
+import { Button, Input } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
 import { completeProfileDestination, postAuthDestination } from "@/lib/routes";
 import { normalizeUsername, USERNAME_HELP, USERNAME_TAKEN_MESSAGE, usernameFormatError } from "@/lib/username";
@@ -134,9 +135,6 @@ export default function RegisterForm() {
     setErrors({ form: GENERIC_ERROR });
   }
 
-  const invalid = (field: Field) => (errors[field] ? true : undefined);
-  const describedBy = (field: Field) => (errors[field] ? `${field}-error` : undefined);
-
   return (
     <form onSubmit={onSubmit} noValidate className="auth-form">
       <p className="wp-body-sm auth-lede">Plan your next trip in minutes.</p>
@@ -152,45 +150,25 @@ export default function RegisterForm() {
         </p>
       )}
 
-      <div className="wp-field">
-        <label htmlFor="reg-email" className="wp-label">Email address</label>
-        <input id="reg-email" type="email" autoComplete="email" autoFocus className="wp-control" placeholder="you@example.com"
-          value={email} disabled={awaitingUsername || busy || googleBusy} onChange={(e) => setEmail(e.target.value)}
-          aria-invalid={invalid("email")} aria-describedby={describedBy("email")} />
-        {errors.email && <p id="email-error" role="alert" className="wp-helper wp-helper--error">{errors.email}</p>}
-      </div>
+      <Input id="reg-email" label="Email address" type="email" autoComplete="email" autoFocus placeholder="you@example.com"
+        value={email} disabled={awaitingUsername || busy || googleBusy} onChange={(e) => setEmail(e.target.value)}
+        error={errors.email} />
 
-      <div className="wp-field">
-        <label htmlFor="reg-username" className="wp-label">Username</label>
-        <input id="reg-username" type="text" autoComplete="username" autoCapitalize="none" spellCheck={false} className="wp-control"
-          value={username} disabled={busy || googleBusy} onChange={(e) => setUsername(e.target.value)}
-          aria-invalid={invalid("username")} aria-describedby={errors.username ? "username-error" : "username-help"} />
-        {errors.username ? (
-          <p id="username-error" role="alert" className="wp-helper wp-helper--error">{errors.username}</p>
-        ) : (
-          <p id="username-help" className="wp-helper">{USERNAME_HELP}</p>
-        )}
-      </div>
+      <Input id="reg-username" label="Username" type="text" autoComplete="username" autoCapitalize="none" spellCheck={false}
+        value={username} disabled={busy || googleBusy} onChange={(e) => setUsername(e.target.value)}
+        error={errors.username} hint={USERNAME_HELP} />
 
-      <div className="wp-field">
-        <label htmlFor="reg-password" className="wp-label">Password</label>
-        <PasswordInput id="reg-password" autoComplete="new-password" className="wp-control"
-          value={password} disabled={awaitingUsername || busy || googleBusy} onChange={(e) => setPassword(e.target.value)}
-          aria-invalid={invalid("password")} aria-describedby={describedBy("password")} />
-        {errors.password && <p id="password-error" role="alert" className="wp-helper wp-helper--error">{errors.password}</p>}
-      </div>
+      <PasswordInput id="reg-password" label="Password" autoComplete="new-password"
+        value={password} disabled={awaitingUsername || busy || googleBusy} onChange={(e) => setPassword(e.target.value)}
+        error={errors.password} />
 
-      <div className="wp-field">
-        <label htmlFor="reg-confirm" className="wp-label">Confirm password</label>
-        <PasswordInput id="reg-confirm" autoComplete="new-password" className="wp-control"
-          value={confirm} disabled={awaitingUsername || busy || googleBusy} onChange={(e) => setConfirm(e.target.value)}
-          aria-invalid={invalid("confirm")} aria-describedby={describedBy("confirm")} />
-        {errors.confirm && <p id="confirm-error" role="alert" className="wp-helper wp-helper--error">{errors.confirm}</p>}
-      </div>
+      <PasswordInput id="reg-confirm" label="Confirm password" autoComplete="new-password"
+        value={confirm} disabled={awaitingUsername || busy || googleBusy} onChange={(e) => setConfirm(e.target.value)}
+        error={errors.confirm} />
 
-      <button type="submit" disabled={busy || googleBusy} className="wp-button wp-button--primary wp-button--lg auth-submit">
-        {busy ? <><span className="wp-spinner" aria-hidden="true" />Creating account</> : awaitingUsername ? "Save username" : "Create account"}
-      </button>
+      <Button type="submit" size="lg" className="auth-submit" disabled={googleBusy} loading={busy}>
+        {awaitingUsername ? "Save username" : "Create account"}
+      </Button>
     </form>
   );
 }

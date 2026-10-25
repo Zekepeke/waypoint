@@ -197,6 +197,8 @@ def test_patch_me_success(monkeypatch):
                     "styles": ["sightseeing", "food"],
                     "accommodations": ["Hotel", "Resort"],
                     "preferredAirline": "Delta Air Lines",
+                    "suggestHotels": False,
+                    "suggestTransport": False,
                 },
             },
         )
@@ -208,6 +210,8 @@ def test_patch_me_success(monkeypatch):
     assert body["preferences"]["styles"] == ["sightseeing", "food"]
     assert body["preferences"]["accommodations"] == ["Hotel", "Resort"]
     assert body["preferences"]["preferredAirline"] == "Delta Air Lines"
+    assert body["preferences"]["suggestHotels"] is False
+    assert body["preferences"]["suggestTransport"] is False
 
 
 

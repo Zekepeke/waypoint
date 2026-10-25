@@ -20,6 +20,13 @@ class _CamelModel(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
 
+class PlaceItem(_CamelModel):
+    place_id: str
+    name: str
+    description: Optional[str] = None
+    types: list[str] = Field(default_factory=list)
+
+
 class TripPreferencesInput(_CamelModel):
     budget: Optional[float] = Field(default=None, ge=0)
     pace: Pace = "moderate"
@@ -45,6 +52,8 @@ class TripPreferencesInput(_CamelModel):
     # Set when the traveler narrows detourKm after picking must-visits: the range those were accepted under, so
     # they stay on the trip (PUT /trips/{tripId}/preferences). Never set by trip creation.
     must_visit_detour_km: Optional[float] = Field(default=None, ge=0)
+    excluded_locations: list[PlaceItem] = Field(default_factory=list)
+    excluded_styles: list[str] = Field(default_factory=list)
 
     @property
     def off_path_km(self) -> Optional[float]:
@@ -81,14 +90,8 @@ class TripPreferencesOut(_CamelModel):
     detour_km: Optional[float] = None
     route_style: RouteStyle = "fastest"
     must_visit_detour_km: Optional[float] = None
-
-
-
-class PlaceItem(_CamelModel):
-    place_id: str
-    name: str
-    description: Optional[str] = None
-    types: list[str] = Field(default_factory=list)
+    excluded_locations: list[PlaceItem] = Field(default_factory=list)
+    excluded_styles: list[str] = Field(default_factory=list)
 
 
 class LatLngIn(_CamelModel):
@@ -140,6 +143,10 @@ class PreferencesUpdate(_CamelModel):
     activity_requests: Optional[str] = Field(default=None, max_length=1000)
     accommodation_requests: Optional[str] = Field(default=None, max_length=1000)
     daily_driving_distance: Optional[float] = Field(default=None, gt=0, le=1500)
+    excluded_locations: Optional[list[PlaceItem]] = None
+    excluded_styles: Optional[list[str]] = None
+    suggest_hotels: Optional[bool] = None
+    suggest_transport: Optional[bool] = None
 
     @model_validator(mode="after")
     def _validate(self) -> "PreferencesUpdate":
@@ -154,6 +161,12 @@ class PreferencesUpdate(_CamelModel):
                 raise ValueError("Pick at least one trip style.")
             self.styles = list(dict.fromkeys(self.styles))
         return self
+
+
+class ExcludedLocationsUpdate(_CamelModel):
+    """Body of PUT /trips/{tripId}/excluded-locations: the trip's excluded locations."""
+
+    excluded_locations: list[PlaceItem] = Field(default_factory=list)
 
 
 class DatesUpdate(_CamelModel):
@@ -222,10 +235,25 @@ class TripCreate(_CamelModel):
 
     must_visit: list[MustVisitPlace] = Field(default_factory=list)
 
+    excluded_locations: list[PlaceItem] = Field(default_factory=list)
+    excluded_styles: list[str] = Field(default_factory=list)
+
+    image_url: Optional[str] = None
+    image_credit: Optional[str] = None
+    image_credit_url: Optional[str] = None
+
     preferences: TripPreferencesInput = Field(default_factory=TripPreferencesInput)
 
     @model_validator(mode="after")
     def _validate_dates_and_destinations(self) -> "TripCreate":
+        if self.excluded_locations and not self.preferences.excluded_locations:
+            self.preferences.excluded_locations = self.excluded_locations
+        elif self.preferences.excluded_locations and not self.excluded_locations:
+            self.excluded_locations = self.preferences.excluded_locations
+        if self.excluded_styles and not self.preferences.excluded_styles:
+            self.preferences.excluded_styles = self.excluded_styles
+        elif self.preferences.excluded_styles and not self.excluded_styles:
+            self.excluded_styles = self.preferences.excluded_styles
         if not self.name or not self.name.strip():
             raise ValueError("Trip name is required")
         if self.end_date < self.start_date:
@@ -306,6 +334,23 @@ class TripMember(_CamelModel):
     last_longitude: Optional[float] = None
 
 
+class LocationUpdate(_CamelModel):
+    """A member's current position while they share it with the trip (story 38)."""
+
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    accuracy: Optional[float] = Field(default=None, ge=0, description="Accuracy radius in meters")
+
+
+class MemberLocation(_CamelModel):
+    user_id: str
+    username: Optional[str] = None
+    latitude: float
+    longitude: float
+    accuracy: Optional[float] = None
+    updated_at: datetime
+
+
 class AddTripMemberRequest(_CamelModel):
     user_id: Optional[str] = None
     username: Optional[str] = None
@@ -343,6 +388,8 @@ class TripOut(_CamelModel):
     verified_stops: list[PlaceItem] = Field(default_factory=list)
 
     must_visit: list[MustVisitPlace] = Field(default_factory=list)
+    excluded_locations: list[PlaceItem] = Field(default_factory=list)
+    excluded_styles: list[str] = Field(default_factory=list)
 
     preferences: TripPreferencesOut
     trip_members: dict[str, TripMember] = Field(default_factory=dict)
@@ -350,11 +397,28 @@ class TripOut(_CamelModel):
     updated_at: datetime
     share_link: Optional[str] = None
     packing_list: list[str] = Field(default_factory=list)
+    image_url: Optional[str] = None
+    image_credit: Optional[str] = None
+    image_credit_url: Optional[str] = None
 
     @model_validator(mode="before")
     @classmethod
     def _normalize_trip_members(cls, data: Any) -> Any:
         if isinstance(data, dict):
+            ex = data.get("excluded_locations") or data.get("excludedLocations")
+            ex_st = data.get("excluded_styles") or data.get("excludedStyles")
+            prefs = data.get("preferences")
+            if isinstance(prefs, dict):
+                p_ex = prefs.get("excluded_locations") or prefs.get("excludedLocations")
+                if ex and not p_ex:
+                    prefs["excludedLocations"] = ex
+                elif p_ex and not ex:
+                    data["excludedLocations"] = p_ex
+                p_ex_st = prefs.get("excluded_styles") or prefs.get("excludedStyles")
+                if ex_st and not p_ex_st:
+                    prefs["excludedStyles"] = ex_st
+                elif p_ex_st and not ex_st:
+                    data["excludedStyles"] = p_ex_st
             members = data.get("trip_members") or data.get("tripMembers")
             if isinstance(members, list):
                 norm: dict[str, Any] = {}

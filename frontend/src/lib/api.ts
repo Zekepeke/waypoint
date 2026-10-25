@@ -19,6 +19,11 @@ export interface UserPreferences {
   preferredAirline?: string | null;
   accommodations?: string[];
   temperatureUnit?: "F" | "C";
+  excludedLocations?: LocationOptionItem[];
+  suggestHotels?: boolean;
+  suggestTransport?: boolean;
+  excludedStyles?: string[];
+  excludedActivities?: string[];
 }
 
 /** The app profile from the class diagram. Separate from the Firebase Auth user. */
@@ -207,6 +212,9 @@ export interface TripPreferencesPayload {
   roundTrip?: boolean;
   isRoundTrip?: boolean;
   routeStyle?: "fastest" | "scenic";
+  excludedLocations?: LocationOptionItem[];
+  excludedStyles?: string[];
+  excludedActivities?: string[];
 }
 
 export interface LocationOptionItem {
@@ -603,6 +611,19 @@ export function updateTripMustVisit(
   );
 }
 
+/** Replace a saved trip's excluded locations (places to not suggest). Regenerate afterwards. */
+export function updateTripExcludedLocations(
+  tripId: string,
+  excludedLocations: LocationOptionItem[],
+  token?: string,
+): Promise<TripResponse> {
+  return request<TripResponse>(
+    `/trips/${encodeURIComponent(tripId)}/excluded-locations`,
+    { method: "PUT", body: JSON.stringify({ excludedLocations }) },
+    token,
+  );
+}
+
 /** Change a saved trip's budget (one traveler, USD). Owners and editors only. Regenerate afterwards. */
 /** Rename a saved trip (1-100 characters). Owners and editors only. */
 export function updateTripName(tripId: string, name: string, token?: string): Promise<TripResponse> {
@@ -635,6 +656,11 @@ export interface TripPreferencesUpdate {
   accommodationRequests?: string | null;
   /** Miles a day, road trips. */
   dailyDrivingDistance?: number | null;
+  excludedLocations?: LocationOptionItem[];
+  excludedStyles?: string[];
+  excludedActivities?: string[];
+  suggestHotels?: boolean;
+  suggestTransport?: boolean;
 }
 
 /**
@@ -695,8 +721,14 @@ export interface TripCreatePayload {
   stopsAlongWayPlaceIds?: string[];
 
   mustVisit?: MustVisitPlace[];
+  excludedLocations?: LocationOptionItem[];
+  excludedStyles?: string[];
+  excludedActivities?: string[];
 
   preferences?: TripPreferencesPayload;
+  imageUrl?: string | null;
+  imageCredit?: string | null;
+  imageCreditUrl?: string | null;
 }
 
 export interface TripMember {
@@ -724,6 +756,9 @@ export interface TripResponse {
   sharedUserIds?: string[];
   isSharedOnHomepage?: boolean;
   destinationSummary: string;
+  imageUrl?: string | null;
+  imageCredit?: string | null;
+  imageCreditUrl?: string | null;
   stops?: StopInput[];
   primaryDestination?: string | null;
   primaryDestinationPlaceId?: string | null;
@@ -736,6 +771,9 @@ export interface TripResponse {
   stopsAlongWay: string[];
   stopsAlongWayPlaceIds?: string[];
   mustVisit?: MustVisitPlace[];
+  excludedLocations?: LocationOptionItem[];
+  excludedStyles?: string[];
+  excludedActivities?: string[];
   preferences: TripPreferencesPayload;
   tripMembers: Record<string, TripMember>;
   createdAt: string;
@@ -1013,6 +1051,36 @@ export function removeTripMember(
   );
 }
 
+export interface MemberLocation {
+  userId: string;
+  username?: string | null;
+  latitude: number;
+  longitude: number;
+  accuracy: number | null;
+  updatedAt: string;
+}
+
+/** Share the signed-in member's current position with the trip (turns sharing on). */
+export function shareTripLocation(
+  tripId: string,
+  position: { latitude: number; longitude: number; accuracy?: number | null },
+): Promise<MemberLocation> {
+  return request<MemberLocation>(`/trips/${encodeURIComponent(tripId)}/location`, {
+    method: "PUT",
+    body: JSON.stringify(position),
+  });
+}
+
+/** Last shared position of every member sharing their location (the caller included). Members only. */
+export function getTripLocations(tripId: string): Promise<MemberLocation[]> {
+  return request<MemberLocation[]>(`/trips/${encodeURIComponent(tripId)}/locations`);
+}
+
+/** Stop sharing the signed-in member's location with the trip and delete their last position. */
+export function stopSharingTripLocation(tripId: string): Promise<void> {
+  return request<void>(`/trips/${encodeURIComponent(tripId)}/location`, { method: "DELETE" });
+}
+
 export function generateTripPlan(
   tripId: string,
   payload?: Record<string, unknown>,
@@ -1165,5 +1233,70 @@ export async function validateRoadTripRoute(
   }
 }
 
+export interface AirportLocation {
+  iata: string;
+  name: string;
+  latitude: number;
+  longitude: number;
+  cityName?: string | null;
+}
 
+export interface FlightSegment {
+  origin: AirportLocation;
+  destination: AirportLocation;
+  airline: string;
+  airlineCode?: string | null;
+  flightNumber: string;
+  departingAt: string;
+  arrivingAt: string;
+  duration: string;
+}
 
+export interface FlightRouteResult {
+  originAirport: AirportLocation;
+  destinationAirport: AirportLocation;
+  airline: string;
+  flightNumber: string;
+  priceUsd?: number | null;
+  priceFormatted?: string | null;
+  durationText: string;
+  stops: number;
+  segments: FlightSegment[];
+  waypoints: Array<{ lat: number; lng: number }>;
+  bookingUrl?: string | null;
+  isLive: boolean;
+}
+
+export interface FlightRouteResponse {
+  hasFlight: boolean;
+  flight?: FlightRouteResult | null;
+  fallbackReason?: string | null;
+}
+
+/** Get live flight route, airport locations and waypoints for a saved destination trip */
+export function getTripFlightRoute(tripId: string, token?: string): Promise<FlightRouteResponse> {
+  return request<FlightRouteResponse>(
+    `/trips/${encodeURIComponent(tripId)}/flight-route`,
+    { method: "GET" },
+    token,
+  );
+}
+
+/** Preview live flight route between departure city and destination using Duffel Air */
+export function getFlightRoutePreview(
+  origin: string,
+  destination: string,
+  departureDate: string,
+  returnDate?: string,
+  airline?: string,
+  token?: string,
+): Promise<FlightRouteResponse> {
+  const params = new URLSearchParams({
+    origin,
+    destination,
+    departure_date: departureDate,
+  });
+  if (returnDate) params.set("return_date", returnDate);
+  if (airline) params.set("airline", airline);
+  return request<FlightRouteResponse>(`/trips/flight-route?${params.toString()}`, { method: "GET" }, token);
+}

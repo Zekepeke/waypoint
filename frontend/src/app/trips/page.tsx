@@ -1,18 +1,22 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
 import { ApiError, deleteTrip, listTrips, updateTripName, type TripResponse } from "@/lib/api";
 import EditableTripTitle from "@/components/EditableTripTitle";
+import { getDefaultTripPhoto } from "@/lib/defaultTripPhotos";
+import { lookupKnownAirportOrCityCoords } from "@/lib/cityCoords";
+import { getNormalizedCoords } from "@/lib/mapCache";
 import {
   forgetSharedTripWorkspace,
   prefetchTripWorkspace,
+  readSharedTripWorkspace,
   renameSharedTripWorkspace,
 } from "@/lib/tripPlanCache";
 import { useAuth } from "@/context/AuthContext";
-import UserMenu from "@/components/auth/UserMenu";
+import { Button, Card, Modal } from "@/components/ui";
+import { routes } from "@/lib/routes";
 
 interface FeaturedTrip {
   id: string;
@@ -34,7 +38,7 @@ const FEATURED_TRIPS: FeaturedTrip[] = [
     destination: "Positano, Italy",
     duration: "9 days",
     description:
-      "Cliffside villages, cerulean caves, and the scent of lemon groves — the definitive Mediterranean slow trip.",
+      "Cliffside villages, cerulean caves, and the scent of lemon groves - the definitive Mediterranean slow trip.",
     imageUrl:
       "https://images.unsplash.com/photo-1533105079780-92b9be482077?auto=format&fit=crop&w=800&q=80",
   },
@@ -118,6 +122,11 @@ interface SavedTrip {
   isOwner?: boolean;
   role?: string;
   ownerName?: string;
+  lat?: number | null;
+  lng?: number | null;
+  imageUrl?: string | null;
+  imageCredit?: string | null;
+  imageCreditUrl?: string | null;
 }
 
 function calculateDays(startDate?: string, endDate?: string): number {
@@ -127,29 +136,6 @@ function calculateDays(startDate?: string, endDate?: string): number {
   const diffTime = end.getTime() - start.getTime();
   const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
   return diffDays > 0 ? diffDays : 1;
-}
-
-function getTripImage(destination: string, style?: string): string {
-  const lower = (destination + " " + (style || "")).toLowerCase();
-  if (lower.includes("spain") || lower.includes("barcelona")) {
-    return "https://images.unsplash.com/photo-1583422409516-2895a77efded?auto=format&fit=crop&w=800&q=80";
-  }
-  if (lower.includes("japan") || lower.includes("tokyo") || lower.includes("kyoto")) {
-    return "https://images.unsplash.com/photo-1493976040374-85c8e12f0c0e?auto=format&fit=crop&w=800&q=80";
-  }
-  if (lower.includes("italy") || lower.includes("rome") || lower.includes("amalfi")) {
-    return "https://images.unsplash.com/photo-1533105079780-92b9be482077?auto=format&fit=crop&w=800&q=80";
-  }
-  if (lower.includes("beach") || lower.includes("coast") || lower.includes("island")) {
-    return "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=800&q=80";
-  }
-  if (lower.includes("road") || lower.includes("drive")) {
-    return "https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?auto=format&fit=crop&w=800&q=80";
-  }
-  if (lower.includes("mountain") || lower.includes("hike") || lower.includes("outdoor")) {
-    return "https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=800&q=80";
-  }
-  return "https://images.unsplash.com/photo-1488646953014-85cb44e25828?auto=format&fit=crop&w=800&q=80";
 }
 
 export default function TripsPage() {
@@ -277,12 +263,27 @@ export default function TripsPage() {
           const ownerEntry = Object.values(rt.tripMembers || {}).find((m) => m.role === "owner");
           const ownerName = ownerEntry?.username || (isOwner ? "You" : undefined);
 
+          const ws = readSharedTripWorkspace(rt.id);
+          const firstLocWithCoords = ws?.locations.find((l) => getNormalizedCoords(l) != null);
+          const cachedCoords = firstLocWithCoords ? getNormalizedCoords(firstLocWithCoords) : null;
+          const destName = rt.destinationSummary || rt.primaryDestination || rt.name;
+          const knownCoords = lookupKnownAirportOrCityCoords(destName);
+
+          const defaultPhoto = getDefaultTripPhoto(destName, rt.preferences?.tripStyles?.[0]);
+          const finalImageUrl = rt.imageUrl || ws?.trip?.imageUrl || defaultPhoto.url;
+          const finalImageCredit = rt.imageUrl
+            ? (rt.imageCredit ?? ws?.trip?.imageCredit ?? null)
+            : defaultPhoto.credit;
+          const finalImageCreditUrl = rt.imageUrl
+            ? (rt.imageCreditUrl ?? ws?.trip?.imageCreditUrl ?? null)
+            : defaultPhoto.creditUrl;
+
           return {
             id: rt.id,
             userId: currentUid,
             name: rt.name,
             type: rt.tripType,
-            destination: rt.destinationSummary,
+            destination: destName,
             departureDate: rt.startDate,
             returnDate: rt.endDate,
             budget: rt.preferences?.budget,
@@ -294,6 +295,11 @@ export default function TripsPage() {
             isOwner,
             role,
             ownerName,
+            lat: cachedCoords?.lat ?? knownCoords?.lat ?? null,
+            lng: cachedCoords?.lng ?? knownCoords?.lng ?? null,
+            imageUrl: finalImageUrl,
+            imageCredit: finalImageCredit,
+            imageCreditUrl: finalImageCreditUrl,
           };
         });
 
@@ -301,7 +307,34 @@ export default function TripsPage() {
         const remoteIds = new Set(mappedRemote.map((t) => t.id));
         const unsyncedDrafts = userLocalDrafts
           .filter((lt) => !remoteIds.has(lt.id))
-          .map((lt) => ({ ...lt, isOwner: true, role: "owner", canEdit: true }));
+          .map((lt) => {
+            const ws = readSharedTripWorkspace(lt.id);
+            const firstLocWithCoords = ws?.locations.find((l) => getNormalizedCoords(l) != null);
+            const cachedCoords = firstLocWithCoords ? getNormalizedCoords(firstLocWithCoords) : null;
+            const destName = lt.destination || lt.name;
+            const knownCoords = lookupKnownAirportOrCityCoords(destName);
+            const defaultPhoto = getDefaultTripPhoto(destName, lt.style);
+            const finalImageUrl = lt.imageUrl || ws?.trip?.imageUrl || defaultPhoto.url;
+            const finalImageCredit = lt.imageUrl
+              ? (lt.imageCredit ?? ws?.trip?.imageCredit ?? null)
+              : defaultPhoto.credit;
+            const finalImageCreditUrl = lt.imageUrl
+              ? (lt.imageCreditUrl ?? ws?.trip?.imageCreditUrl ?? null)
+              : defaultPhoto.creditUrl;
+
+            return {
+              ...lt,
+              isOwner: true,
+              role: "owner",
+              canEdit: true,
+              destination: destName,
+              lat: lt.lat ?? cachedCoords?.lat ?? knownCoords?.lat ?? null,
+              lng: lt.lng ?? cachedCoords?.lng ?? knownCoords?.lng ?? null,
+              imageUrl: finalImageUrl,
+              imageCredit: finalImageCredit,
+              imageCreditUrl: finalImageCreditUrl,
+            };
+          });
         const combined = [...mappedRemote, ...unsyncedDrafts];
 
         setTrips(combined);
@@ -327,549 +360,385 @@ export default function TripsPage() {
 
   if (authLoading) {
     return (
-      <div className="min-h-screen bg-[#FAF8F5] flex items-center justify-center p-6 select-none">
-        <div className="flex flex-col items-center gap-3">
-          <div className="w-8 h-8 rounded-full border-2 border-[#C6923B] border-t-transparent animate-spin" />
-          <p className="text-sm font-medium text-stone-600">Verifying account access...</p>
+      <main className="wp-container wp-section flex justify-center select-none">
+        <div role="status" className="flex flex-col items-center gap-3" style={{ color: "var(--color-accent)" }}>
+          <span className="wp-spinner" style={{ width: "2rem", height: "2rem" }} aria-hidden="true" />
+          <p className="wp-body-sm font-medium" style={{ color: "var(--color-text-secondary)" }}>Verifying account access...</p>
         </div>
-      </div>
+      </main>
     );
   }
 
   if (!firebaseUser) {
     return (
-      <div className="min-h-screen bg-[#FAF8F5] flex items-center justify-center p-6 text-center select-none">
-        <div className="max-w-md w-full rounded-2xl border border-stone-200 bg-white p-8 shadow-sm">
-          <h2 className="font-serif text-2xl font-normal text-stone-900">Sign in to view your trips</h2>
-          <p className="text-xs sm:text-sm text-stone-500 mt-2">
+      <main className="wp-container wp-section flex justify-center text-center select-none">
+        <div className="wp-state w-full max-w-md">
+          <h2 className="wp-h3">Sign in to view your trips</h2>
+          <p className="wp-body-sm mt-2" style={{ color: "var(--color-text-secondary)" }}>
             You must be signed in to access and manage your itineraries.
           </p>
           <div className="mt-6 flex justify-center">
-            <Link
-              href="/login"
-              className="px-5 py-2.5 rounded-xl bg-[#C6923B] hover:bg-[#B3802F] text-white text-sm font-medium transition-colors shadow-xs"
-            >
-              Sign In
-            </Link>
+            <Button href={routes.login}>Sign In</Button>
           </div>
         </div>
-      </div>
+      </main>
     );
   }
 
+  const trashIcon = (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+            </svg>
+  );
+  const pinIcon = (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
+                <path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z" />
+                <circle cx="12" cy="9.5" r="2.5" />
+              </svg>
+  );
+
   return (
-    <div className="min-h-screen bg-[#FAF8F5] text-stone-900 antialiased font-sans selection:bg-[#C6923B]/20 selection:text-[#885d1e]">
-      {/* Top Header */}
-      <header className="border-b border-stone-200/60 bg-[#FAF8F5]/90 backdrop-blur-xs sticky top-0 z-30">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <span className="font-serif text-2xl tracking-tight text-stone-900 font-normal">Waypoint</span>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <Link
-              href="/trips/create"
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#C6923B] hover:bg-[#B3802F] text-white font-medium text-xs sm:text-sm transition-all shadow-xs"
-            >
-              <span>+</span>
-              <span>Plan a Trip</span>
-            </Link>
-            <UserMenu usernameClassName="text-xs sm:text-sm text-stone-600" buttonClassName="px-3 py-2 rounded-xl border border-stone-200 text-stone-700 hover:bg-stone-100 font-medium text-xs sm:text-sm transition-all" />
-          </div>
-        </div>
-      </header>
-
-      {/* Main Content Area */}
-      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
-        {/* Navigation Tabs */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
-          <div>
-            <h1 className="text-2xl sm:text-3xl font-serif font-normal text-stone-900 tracking-tight">
-              {activeTab === "featured" ? "Curated Itineraries" : "Your Journeys"}
-            </h1>
-            <p className="mt-1 text-xs sm:text-sm text-stone-500">
-              {activeTab === "featured"
-                ? "Handcrafted itineraries designed for authentic travel pacing and discovery."
-                : "Manage and revisit your custom itineraries."}
-            </p>
-          </div>
-
-          <div className="inline-flex rounded-xl bg-stone-200/60 p-1 self-start sm:self-auto border border-stone-200">
-            <button
-              type="button"
-              onClick={() => setActiveTab("featured")}
-              className={`px-4 py-1.5 rounded-lg text-xs sm:text-sm font-medium transition-all ${
-                activeTab === "featured"
-                  ? "bg-white text-stone-900 shadow-2xs"
-                  : "text-stone-500 hover:text-stone-900"
-              }`}
-            >
-              Curated (6)
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab("my_trips")}
-              className={`px-4 py-1.5 rounded-lg text-xs sm:text-sm font-medium transition-all ${
-                activeTab === "my_trips"
-                  ? "bg-white text-stone-900 shadow-2xs"
-                  : "text-stone-500 hover:text-stone-900"
-              }`}
-            >
-              My Trips {trips.length > 0 && `(${trips.length})`}
-            </button>
-          </div>
+    <main className="wp-container wp-section">
+      {/* Page heading and tab toggle */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
+        <div>
+          <h1 className="wp-h2">{activeTab === "featured" ? "Curated Itineraries" : "Your Journeys"}</h1>
+          <p className="wp-body-sm mt-2" style={{ color: "var(--color-text-secondary)" }}>
+            {activeTab === "featured"
+              ? "Handcrafted itineraries designed for authentic travel pacing and discovery."
+              : "Manage and revisit your custom itineraries."}
+          </p>
         </div>
 
-        {/* FEATURED ITINERARIES GRID */}
-        {activeTab === "featured" && (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-7 animate-in fade-in duration-300">
-            {FEATURED_TRIPS.map((trip) => (
-              <div
-                key={trip.id}
-                className="bg-white rounded-2xl border border-[#EAE6DF] shadow-xs overflow-hidden flex flex-col hover:border-[#C6923B]/40 hover:shadow-md transition-all group"
-              >
-                {/* Image Banner */}
-                <div className="relative h-52 sm:h-56 w-full overflow-hidden bg-stone-100">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={trip.imageUrl}
-                    alt={trip.name}
-                    loading="lazy"
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 ease-out"
-                  />
-                  <div className="absolute top-3.5 left-3.5">
-                    <span className="px-2.5 py-1 rounded bg-[#FAF8F5]/90 backdrop-blur-xs border border-[#E8E2D2] text-[10px] font-bold tracking-widest uppercase text-[#A27228] shadow-2xs">
-                      {trip.tag}
-                    </span>
-                  </div>
+        <div className="wp-segmented self-start sm:self-auto">
+          <button type="button" className="wp-segment" aria-pressed={activeTab === "featured"} onClick={() => setActiveTab("featured")}>
+            Curated (6)
+          </button>
+          <button type="button" className="wp-segment" aria-pressed={activeTab === "my_trips"} onClick={() => setActiveTab("my_trips")}>
+            My Trips {trips.length > 0 && `(${trips.length})`}
+          </button>
+        </div>
+      </div>
+
+      {/* FEATURED ITINERARIES GRID */}
+      {activeTab === "featured" && (
+        <div className="wp-card-grid">
+          {FEATURED_TRIPS.map((trip) => (
+            <Card key={trip.id} className="flex flex-col">
+              <Card.Image>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={trip.imageUrl} alt={trip.name} loading="lazy" />
+                <span className="wp-badge">{trip.tag}</span>
+              </Card.Image>
+              <Card.Body className="flex flex-col flex-1">
+                <div className="flex items-baseline justify-between gap-3">
+                  <h3 className="wp-h4">{trip.name}</h3>
+                  <span className="wp-h4 shrink-0">{trip.price}</span>
                 </div>
-
-                {/* Card Body */}
-                <div className="p-5 sm:p-6 flex flex-col flex-1">
-                  {/* Title & Price */}
-                  <div className="flex items-baseline justify-between gap-3">
-                    <h3 className="font-serif text-lg sm:text-xl font-normal text-stone-900 tracking-tight leading-snug">
-                      {trip.name}
-                    </h3>
-                    <span className="font-serif text-base sm:text-lg font-medium text-[#C6923B] shrink-0">
-                      {trip.price}
-                    </span>
-                  </div>
-
-                  {/* Destination & Duration */}
-                  <div className="flex items-center gap-1.5 text-xs text-stone-500 mt-2">
-                    <span className="text-[11px]">📍</span>
-                    <span className="truncate">{trip.destination}</span>
-                    <span className="text-stone-300">·</span>
-                    <span className="shrink-0">{trip.duration}</span>
-                  </div>
-
-                  {/* Description */}
-                  <p className="text-xs sm:text-[13px] text-stone-500 mt-3.5 leading-relaxed line-clamp-2">
-                    {trip.description}
-                  </p>
-
-                  {/* Action Button */}
-                  <div className="mt-auto pt-6">
-                    <Link
-                      href={`/trips/create?template=${encodeURIComponent(trip.name)}`}
-                      className="block w-full py-2.5 px-4 rounded-xl border border-stone-200 bg-white hover:bg-stone-50 text-xs sm:text-sm font-medium text-stone-700 transition-colors shadow-2xs text-center"
-                    >
-                      View itinerary
-                    </Link>
-                  </div>
+                <div className="wp-meta flex items-center gap-1.5 mt-2">
+                  {pinIcon}
+                  <span className="truncate">{trip.destination}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="shrink-0">{trip.duration}</span>
                 </div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* MY SAVED TRIPS TAB */}
-        {activeTab === "my_trips" && (
-          <div>
-            {loading && trips.length === 0 ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-7">
-                {[1, 2, 3].map((n) => (
-                  <div
-                    key={n}
-                    className="bg-white rounded-2xl border border-stone-200 overflow-hidden shadow-xs animate-pulse flex flex-col"
-                  >
-                    <div className="h-52 bg-stone-200" />
-                    <div className="p-6 space-y-3 flex-1">
-                      <div className="h-5 bg-stone-200 rounded w-2/3" />
-                      <div className="h-4 bg-stone-200 rounded w-1/2" />
-                      <div className="h-3 bg-stone-200 rounded w-full pt-4" />
-                      <div className="h-9 bg-stone-200 rounded mt-6" />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : trips.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-stone-300 p-12 text-center bg-white/70">
-                <p className="text-stone-700 font-medium text-base">No saved trips yet</p>
-                <p className="text-xs sm:text-sm text-stone-400 mt-1 max-w-sm mx-auto">
-                  Create your own custom route or customize one of our curated itineraries.
+                <p className="wp-body-sm line-clamp-2 mt-3" style={{ color: "var(--color-text-secondary)" }}>
+                  {trip.description}
                 </p>
-                <div className="mt-6 flex items-center justify-center gap-3">
-                  <Link
-                    href="/trips/create"
-                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#C6923B] hover:bg-[#B3802F] text-white text-xs sm:text-sm font-medium transition-colors shadow-xs"
-                  >
-                    Plan your first trip →
-                  </Link>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab("featured")}
-                    className="px-5 py-2.5 rounded-xl border border-stone-200 bg-white hover:bg-stone-50 text-xs sm:text-sm font-medium text-stone-700 transition-colors"
-                  >
-                    Browse curated
-                  </button>
+                <div className="mt-auto pt-6">
+                  <Button href={`${routes.createTrip}?template=${encodeURIComponent(trip.name)}`} variant="secondary" size="sm" className="w-full">
+                    View itinerary
+                  </Button>
                 </div>
+              </Card.Body>
+            </Card>
+          ))}
+        </div>
+      )}
+
+      {/* MY SAVED TRIPS TAB */}
+      {activeTab === "my_trips" && (
+        <div>
+          {loading && trips.length === 0 ? (
+            <div className="wp-card-grid" aria-busy="true">
+              {[1, 2, 3].map((n) => (
+                <Card key={n}>
+                  <div className="wp-skeleton" style={{ height: "12.5rem", borderRadius: 0 }} />
+                  <Card.Body className="space-y-3">
+                    <div className="wp-skeleton" style={{ height: "1.25rem", width: "66%" }} />
+                    <div className="wp-skeleton" style={{ height: "1rem", width: "50%" }} />
+                    <div className="wp-skeleton" style={{ height: "2.25rem", marginTop: "1.5rem" }} />
+                  </Card.Body>
+                </Card>
+              ))}
+            </div>
+          ) : trips.length === 0 ? (
+            <div className="wp-state">
+              <p className="wp-h4">No saved trips yet</p>
+              <p className="wp-body-sm mx-auto mt-1 max-w-sm" style={{ color: "var(--color-text-secondary)" }}>
+                Create your own custom route or customize one of our curated itineraries.
+              </p>
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                <Button href={routes.createTrip}>Plan your first trip →</Button>
+                <Button variant="secondary" onClick={() => setActiveTab("featured")}>
+                  Browse curated
+                </Button>
               </div>
-            ) : (() => {
-              const createdTrips = trips.filter((t) => t.isOwner !== false);
-              const sharedTrips = trips.filter((t) => t.isOwner === false);
+            </div>
+          ) : (() => {
+            const createdTrips = trips.filter((t) => t.isOwner !== false);
+            const sharedTrips = trips.filter((t) => t.isOwner === false);
 
-              const renderTripCard = (trip: SavedTrip) => {
-                const days = calculateDays(trip.departureDate, trip.returnDate);
-                const isOwner = trip.isOwner !== false;
-                const tag = isOwner
-                  ? trip.style
-                    ? trip.style.toUpperCase()
-                    : trip.type === "road_trip"
-                      ? "ROAD TRIP"
-                      : "DESTINATION"
-                  : "SHARED TRIP";
-                const price = trip.budget
-                  ? `$${Number(trip.budget).toLocaleString()}`
-                  : "$—";
-                const image = getTripImage(trip.destination, trip.style);
+            const renderTripCard = (trip: SavedTrip) => {
+              const days = calculateDays(trip.departureDate, trip.returnDate);
+              const isOwner = trip.isOwner !== false;
+              const tag = isOwner
+                ? trip.style
+                  ? trip.style.toUpperCase()
+                  : trip.type === "road_trip"
+                    ? "ROAD TRIP"
+                    : "DESTINATION"
+                : "SHARED TRIP";
+              const price = trip.budget
+                ? `$${Number(trip.budget).toLocaleString()}`
+                : "$-";
 
-                return (
-                  <div
-                    key={trip.id}
-                    role="link"
-                    tabIndex={0}
-                    aria-label={`Open ${trip.name}`}
-                    onClick={() => openTrip(trip.id)}
-                    onKeyDown={(e) => {
-                      if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
-                        e.preventDefault();
-                        openTrip(trip.id);
-                      }
-                    }}
-                    onMouseEnter={() => void prefetchTripWorkspace(trip.id)}
-                    onTouchStart={() => void prefetchTripWorkspace(trip.id)}
-                    className="cursor-pointer bg-white rounded-2xl border border-[#EAE6DF] shadow-xs overflow-hidden flex flex-col hover:border-[#C6923B]/40 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C6923B]/50 transition-all group"
-                  >
-                    {/* Image Banner */}
-                    <div className="relative h-52 sm:h-56 w-full overflow-hidden bg-stone-100">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={image}
-                        alt={trip.name}
-                        loading="lazy"
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 ease-out"
-                      />
-                      <div className="absolute top-3.5 left-3.5 flex items-center gap-1.5 flex-wrap">
-                        <span
-                          className={`px-2.5 py-1 rounded backdrop-blur-xs border text-[10px] font-bold tracking-widest uppercase shadow-2xs ${
-                            isOwner
-                              ? "bg-[#FAF8F5]/90 border-[#E8E2D2] text-[#A27228]"
-                              : "bg-emerald-500/90 border-emerald-400 text-white"
-                          }`}
-                        >
-                          {tag}
-                        </span>
-                        {!isOwner && (
-                          <span className="px-2 py-0.5 rounded bg-white/90 text-emerald-800 border border-emerald-200 text-[9px] font-bold uppercase tracking-wider backdrop-blur-xs shadow-2xs">
-                            Can Edit
-                          </span>
+              return (
+                <Card
+                  key={trip.id}
+                  interactive
+                  role="link"
+                  tabIndex={0}
+                  aria-label={`Open ${trip.name}`}
+                  onClick={() => openTrip(trip.id)}
+                  onKeyDown={(e) => {
+                    if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+                      e.preventDefault();
+                      openTrip(trip.id);
+                    }
+                  }}
+                  onMouseEnter={() => void prefetchTripWorkspace(trip.id)}
+                  onTouchStart={() => void prefetchTripWorkspace(trip.id)}
+                  className="flex flex-col cursor-pointer"
+                >
+                  <Card.Image>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={trip.imageUrl || getDefaultTripPhoto(trip.destination, trip.style).url}
+                      alt={trip.name}
+                      loading="lazy"
+                    />
+                    {trip.imageCredit && (
+                      <span className="wp-card-chip wp-card-chip--end wp-card-credit">
+                        {trip.imageCreditUrl ? (
+                          <a
+                            href={trip.imageCreditUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="hover:underline"
+                          >
+                            {trip.imageCredit}
+                          </a>
+                        ) : (
+                          trip.imageCredit
                         )}
-                      </div>
+                      </span>
+                    )}
+                    <div className="wp-card-badges">
+                      <span className="wp-badge">{tag}</span>
+                      {!isOwner && <span className="wp-badge">Can Edit</span>}
+                    </div>
 
-                      {/* Delete button: ONLY visible to the owner who created the trip */}
+                    {/* Delete button: ONLY visible to the owner who created the trip */}
+                    {isOwner && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setTripToDelete({ id: trip.id, name: trip.name });
+                        }}
+                        aria-label={`Delete ${trip.name}`}
+                        title="Delete trip"
+                        className="wp-icon-button wp-card-action"
+                      >
+                        {trashIcon}
+                      </button>
+                    )}
+                  </Card.Image>
+
+                  <Card.Body className="flex flex-col flex-1">
+                    <div className="flex items-baseline justify-between gap-3">
+                      <h3 className="min-w-0">
+                        <EditableTripTitle
+                          title={trip.name}
+                          canEdit={Boolean(trip.canEdit)}
+                          onRename={(name) => handleRenameTrip(trip.id, name)}
+                          editWith="pencil"
+                          textClassName="wp-h4"
+                          inputClassName="wp-h4 w-full max-w-[16rem]"
+                        />
+                      </h3>
+                      <span className="wp-h4 shrink-0">{price}</span>
+                    </div>
+
+                    <div className="wp-meta flex items-center gap-1.5 mt-2">
+                      {pinIcon}
+                      <span className="truncate">{trip.destination || "Flexible Route"}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="shrink-0">{days} days</span>
+                    </div>
+
+                    {/* Owner attribution for shared trips */}
+                    {!isOwner && trip.ownerName && (
+                      <p className="wp-caption mt-2 font-medium" style={{ color: "var(--color-accent)" }}>
+                        Created by @{trip.ownerName}
+                      </p>
+                    )}
+
+                    <p className="wp-body-sm line-clamp-2 mt-3" style={{ color: "var(--color-text-secondary)" }}>
+                      {trip.type === "road_trip"
+                        ? "Scenic road trip route with curated waypoints, detours, and driving pacing."
+                        : "Personalized itinerary with curated daily activities, pacing, and accommodations."}
+                    </p>
+
+                    <div className="mt-auto pt-6 flex items-center gap-2">
+                      <Button
+                        href={`/trip-planning?id=${encodeURIComponent(trip.id)}`}
+                        variant="secondary"
+                        size="sm"
+                        className="flex-1"
+                        onMouseEnter={() => void prefetchTripWorkspace(trip.id)}
+                        onFocus={() => void prefetchTripWorkspace(trip.id)}
+                        onTouchStart={() => void prefetchTripWorkspace(trip.id)}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        View itinerary
+                      </Button>
+                      {/* Only owners get the delete button */}
                       {isOwner && (
-                        <button
-                          type="button"
+                        <Button
+                          variant="secondary"
+                          size="sm"
                           onClick={(e) => {
-                            e.preventDefault();
                             e.stopPropagation();
                             setTripToDelete({ id: trip.id, name: trip.name });
                           }}
-                          aria-label={`Delete ${trip.name}`}
                           title="Delete trip"
-                          className="absolute top-3.5 right-3.5 w-8 h-8 rounded-full bg-white/90 hover:bg-red-50 hover:text-red-600 text-stone-400 backdrop-blur-xs border border-stone-200/80 flex items-center justify-center transition-all shadow-2xs opacity-80 group-hover:opacity-100"
+                          aria-label={`Delete ${trip.name}`}
                         >
-                          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                            <path
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              strokeWidth={1.8}
-                              d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
-                            />
-                          </svg>
-                        </button>
+                          {trashIcon}
+                        </Button>
                       )}
                     </div>
-
-                    {/* Card Body */}
-                    <div className="p-5 sm:p-6 flex flex-col flex-1">
-                      {/* Title & Price */}
-                      <div className="flex items-baseline justify-between gap-3">
-                        <h3 className="min-w-0">
-                          <EditableTripTitle
-                            title={trip.name}
-                            canEdit={Boolean(trip.canEdit)}
-                            onRename={(name) => handleRenameTrip(trip.id, name)}
-                            editWith="pencil"
-                            textClassName="font-serif text-lg sm:text-xl font-normal text-stone-900 tracking-tight leading-snug"
-                            inputClassName="w-full max-w-[16rem] font-serif text-lg sm:text-xl font-normal text-stone-900 leading-snug"
-                          />
-                        </h3>
-                        <span className="font-serif text-base sm:text-lg font-medium text-[#C6923B] shrink-0">
-                          {price}
-                        </span>
-                      </div>
-
-                      {/* Destination & Duration */}
-                      <div className="flex items-center gap-1.5 text-xs text-stone-500 mt-2">
-                        <span className="text-[11px]">📍</span>
-                        <span className="truncate">{trip.destination || "Flexible Route"}</span>
-                        <span className="text-stone-300">·</span>
-                        <span className="shrink-0">{days} days</span>
-                      </div>
-
-                      {/* Owner attribution for shared trips */}
-                      {!isOwner && trip.ownerName && (
-                        <p className="text-[11px] text-[#A27228] font-medium mt-2 flex items-center gap-1">
-                          <span>👤</span>
-                          <span>Created by @{trip.ownerName}</span>
-                        </p>
-                      )}
-
-                      {/* Description */}
-                      <p className="text-xs sm:text-[13px] text-stone-500 mt-3 leading-relaxed line-clamp-2">
-                        {trip.type === "road_trip"
-                          ? "Scenic road trip route with curated waypoints, detours, and driving pacing."
-                          : "Personalized itinerary with curated daily activities, pacing, and accommodations."}
-                      </p>
-
-                      {/* Action Buttons */}
-                      <div className="mt-auto pt-6 flex items-center gap-2">
-                        <Link
-                          href={`/trip-planning?id=${encodeURIComponent(trip.id)}`}
-                          onMouseEnter={() => void prefetchTripWorkspace(trip.id)}
-                          onFocus={() => void prefetchTripWorkspace(trip.id)}
-                          onTouchStart={() => void prefetchTripWorkspace(trip.id)}
-                          onClick={(e) => e.stopPropagation()}
-                          className="flex-1 py-2.5 px-4 rounded-xl border border-stone-200 bg-white hover:bg-stone-50 text-xs sm:text-sm font-medium text-stone-700 transition-colors shadow-2xs text-center"
-                        >
-                          View itinerary
-                        </Link>
-                        {/* Only owners get the delete button */}
-                        {isOwner && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setTripToDelete({ id: trip.id, name: trip.name });
-                            }}
-                            title="Delete trip"
-                            aria-label={`Delete ${trip.name}`}
-                            className="py-2.5 px-3 rounded-xl border border-stone-200 bg-white hover:bg-red-50 hover:border-red-200 hover:text-red-600 text-stone-400 transition-colors shadow-2xs shrink-0 flex items-center justify-center"
-                          >
-                            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                              <path
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                strokeWidth={1.8}
-                                d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
-                              />
-                            </svg>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              };
-
-              return (
-                <div className="space-y-8 animate-in fade-in duration-300">
-                  {/* Sub-navigation Filters */}
-                  <div className="flex items-center gap-2 border-b border-stone-200 pb-4 overflow-x-auto">
-                    <button
-                      type="button"
-                      onClick={() => setSubFilter("all")}
-                      className={`px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-medium transition-all cursor-pointer whitespace-nowrap ${
-                        subFilter === "all"
-                          ? "bg-[#C6923B] text-white shadow-2xs"
-                          : "bg-stone-100 text-stone-600 hover:bg-stone-200/70"
-                      }`}
-                    >
-                      All Journeys ({trips.length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSubFilter("created")}
-                      className={`px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-medium transition-all cursor-pointer whitespace-nowrap ${
-                        subFilter === "created"
-                          ? "bg-[#C6923B] text-white shadow-2xs"
-                          : "bg-stone-100 text-stone-600 hover:bg-stone-200/70"
-                      }`}
-                    >
-                      Created by You ({createdTrips.length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSubFilter("shared")}
-                      className={`px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-medium transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
-                        subFilter === "shared"
-                          ? "bg-[#C6923B] text-white shadow-2xs"
-                          : "bg-stone-100 text-stone-600 hover:bg-stone-200/70"
-                      }`}
-                    >
-                      <span>Trips You&apos;re Added To</span>
-                      <span
-                        className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
-                          subFilter === "shared"
-                            ? "bg-white/20 text-white"
-                            : "bg-emerald-100 text-emerald-800"
-                        }`}
-                      >
-                        {sharedTrips.length}
-                      </span>
-                    </button>
-                  </div>
-
-                  {/* Panel Section: Created by You */}
-                  {(subFilter === "all" || subFilter === "created") && (
-                    <div className="space-y-4">
-                      {subFilter === "all" && (
-                        <div className="flex items-baseline justify-between border-b border-stone-200/60 pb-2">
-                          <div>
-                            <h2 className="text-lg sm:text-xl font-serif text-stone-900 font-normal">
-                              Trips Created by You ({createdTrips.length})
-                            </h2>
-                            <p className="text-xs text-stone-500 mt-0.5">
-                              Itineraries you own and manage. You can edit, share, or delete these trips.
-                            </p>
-                          </div>
-                        </div>
-                      )}
-
-                      {createdTrips.length === 0 ? (
-                        <div className="rounded-2xl border border-dashed border-stone-200 p-8 text-center bg-white/60">
-                          <p className="text-stone-700 font-medium text-sm">No trips created by you yet</p>
-                          <Link
-                            href="/trips/create"
-                            className="inline-block mt-3 px-4 py-2 rounded-xl bg-[#C6923B] text-white text-xs font-medium hover:bg-[#B3802F] transition-colors"
-                          >
-                            Plan a Trip →
-                          </Link>
-                        </div>
-                      ) : (
-                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-7">
-                          {createdTrips.map(renderTripCard)}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Panel Section: Trips You're Added To (Shared With You) */}
-                  {(subFilter === "all" || subFilter === "shared") && (
-                    <div className={`space-y-4 ${subFilter === "all" && createdTrips.length > 0 ? "pt-6 border-t border-stone-200" : ""}`}>
-                      <div className="flex items-baseline justify-between border-b border-stone-200/60 pb-2">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <h2 className="text-lg sm:text-xl font-serif text-stone-900 font-normal">
-                              Trips You&apos;re Added To ({sharedTrips.length})
-                            </h2>
-                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-emerald-500/10 text-emerald-800 border border-emerald-500/20">
-                              Collaborator
-                            </span>
-                          </div>
-                          <p className="text-xs text-stone-500 mt-0.5">
-                            Trips created by other travelers where you have been invited to collaborate and edit.
-                          </p>
-                        </div>
-                      </div>
-
-                      {sharedTrips.length === 0 ? (
-                        <div className="rounded-2xl border border-dashed border-stone-200 p-8 text-center bg-white/60">
-                          <div className="w-10 h-10 rounded-full bg-emerald-50 text-emerald-700 flex items-center justify-center text-lg mx-auto mb-2">
-                            👥
-                          </div>
-                          <p className="text-stone-700 font-medium text-sm">No shared trips yet</p>
-                          <p className="text-xs text-stone-400 mt-1 max-w-sm mx-auto">
-                            When someone adds your username or email to their trip, it will appear in this panel.
-                          </p>
-                        </div>
-                      ) : (
-                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-7">
-                          {sharedTrips.map(renderTripCard)}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
+                  </Card.Body>
+                </Card>
               );
-            })()}
-          </div>
-        )}
-      </main>
+            };
+
+            return (
+              <div className="space-y-8">
+                {/* Sub-navigation filters */}
+                <div className="flex flex-wrap items-center gap-2 pb-4" style={{ borderBottom: "var(--border-hairline) solid var(--color-border)" }}>
+                  <button type="button" className="wp-chip" aria-pressed={subFilter === "all"} onClick={() => setSubFilter("all")}>
+                    All Journeys ({trips.length})
+                  </button>
+                  <button type="button" className="wp-chip" aria-pressed={subFilter === "created"} onClick={() => setSubFilter("created")}>
+                    Created by You ({createdTrips.length})
+                  </button>
+                  <button type="button" className="wp-chip" aria-pressed={subFilter === "shared"} onClick={() => setSubFilter("shared")}>
+                    Trips You&apos;re Added To ({sharedTrips.length})
+                  </button>
+                </div>
+
+                {/* Panel Section: Created by You */}
+                {(subFilter === "all" || subFilter === "created") && (
+                  <section className="space-y-4">
+                    {subFilter === "all" && (
+                      <div className="pb-2" style={{ borderBottom: "var(--border-hairline) solid var(--color-border)" }}>
+                        <h2 className="wp-h3">Trips Created by You ({createdTrips.length})</h2>
+                        <p className="wp-body-sm mt-1" style={{ color: "var(--color-text-secondary)" }}>
+                          Itineraries you own and manage. You can edit, share, or delete these trips.
+                        </p>
+                      </div>
+                    )}
+
+                    {createdTrips.length === 0 ? (
+                      <div className="wp-state">
+                        <p className="wp-h4">No trips created by you yet</p>
+                        <div className="mt-4 flex justify-center">
+                          <Button href={routes.createTrip} size="sm">Plan a Trip →</Button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="wp-card-grid">{createdTrips.map(renderTripCard)}</div>
+                    )}
+                  </section>
+                )}
+
+                {/* Panel Section: Trips You're Added To (Shared With You) */}
+                {(subFilter === "all" || subFilter === "shared") && (
+                  <section
+                    className="space-y-4"
+                    style={subFilter === "all" && createdTrips.length > 0 ? { paddingTop: "var(--space-6)", borderTop: "var(--border-hairline) solid var(--color-border)" } : undefined}
+                  >
+                    <div className="pb-2" style={{ borderBottom: "var(--border-hairline) solid var(--color-border)" }}>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="wp-h3">Trips You&apos;re Added To ({sharedTrips.length})</h2>
+                        <span className="wp-tag">Collaborator</span>
+                      </div>
+                      <p className="wp-body-sm mt-1" style={{ color: "var(--color-text-secondary)" }}>
+                        Trips created by other travelers where you have been invited to collaborate and edit.
+                      </p>
+                    </div>
+
+                    {sharedTrips.length === 0 ? (
+                      <div className="wp-state">
+                        <p className="wp-h4">No shared trips yet</p>
+                        <p className="wp-body-sm mx-auto mt-1 max-w-sm" style={{ color: "var(--color-text-secondary)" }}>
+                          When someone adds your username or email to their trip, it will appear in this panel.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="wp-card-grid">{sharedTrips.map(renderTripCard)}</div>
+                    )}
+                  </section>
+                )}
+              </div>
+            );
+          })()}
+        </div>
+      )}
 
       {/* Toast Notification */}
       {deleteNotification && (
-        <div className="fixed bottom-6 right-6 z-50 bg-stone-900 text-white text-xs sm:text-sm px-4 py-3 rounded-xl shadow-lg border border-stone-800 flex items-center gap-2.5 animate-in fade-in slide-in-from-bottom-2">
-          <span>🗑️</span>
-          <span>{deleteNotification}</span>
+        <div role="status" className="wp-toast fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:bottom-6 z-50 wp-body-sm">
+          {deleteNotification}
         </div>
       )}
 
       {/* Confirmation Modal */}
-      {tripToDelete && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in">
-          <div className="bg-white rounded-2xl border border-stone-200 p-6 sm:p-7 max-w-md w-full shadow-xl animate-in zoom-in-95">
-            <div className="w-10 h-10 rounded-full bg-red-50 text-red-600 flex items-center justify-center mb-4">
-              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
-                />
-              </svg>
-            </div>
-            <h3 className="font-serif text-xl font-normal text-stone-900 tracking-tight">
-              Delete trip?
-            </h3>
-            <p className="text-xs sm:text-sm text-stone-500 mt-2 leading-relaxed">
-              Are you sure you want to delete <span className="font-medium text-stone-800">“{tripToDelete.name}”</span>? This action will remove the itinerary from your saved trips.
-            </p>
-
-            <div className="mt-6 flex items-center justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => setTripToDelete(null)}
-                disabled={isDeleting}
-                className="px-4 py-2 rounded-xl border border-stone-200 bg-white hover:bg-stone-50 text-xs sm:text-sm font-medium text-stone-700 transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmDelete}
-                disabled={isDeleting}
-                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs sm:text-sm font-medium transition-colors shadow-xs flex items-center gap-1.5"
-              >
-                {isDeleting ? "Deleting..." : "Delete Trip"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
+      <Modal
+        open={tripToDelete !== null}
+        onClose={() => setTripToDelete(null)}
+        busy={isDeleting}
+        closeOnBackdrop={false}
+        title="Delete trip?"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setTripToDelete(null)} disabled={isDeleting}>
+              Cancel
+            </Button>
+            <Button variant="danger" onClick={handleConfirmDelete} loading={isDeleting}>
+              Delete Trip
+            </Button>
+          </>
+        }
+      >
+        <p className="wp-body-sm" style={{ color: "var(--color-text-secondary)" }}>
+          Are you sure you want to delete <strong style={{ color: "var(--color-text-primary)" }}>“{tripToDelete?.name}”</strong>? This action will remove the itinerary from your saved trips.
+        </p>
+      </Modal>
+    </main>
   );
 }
