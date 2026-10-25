@@ -101,7 +101,8 @@ import {
   type TripMapRenderProps,
   type TripPlanningPageProps,
 } from "@/components/planning";
-import { AssistantPanel } from "@/components/assistant";
+import { AssistantPanel, AssistantPlaceCard } from "@/components/assistant";
+import { prefetchConversations } from "@/lib/assistantCache";
 
 export type {
   PlaceGeometry,
@@ -306,6 +307,8 @@ function TripPlanningContent({
   const [stopQuery, setStopQuery] = useState("");
   const [viewingStopId, setViewingStopId] = useState<string | null>(null);
   const [assistantOpen, setAssistantOpen] = useState(false);
+  // A place the assistant linked to, shown up close beside the chat.
+  const [assistantPlaceId, setAssistantPlaceId] = useState<string | null>(null);
   const saveTimer = useRef<number | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const saveChain = useRef<Promise<void>>(Promise.resolve());
@@ -505,6 +508,11 @@ function TripPlanningContent({
 
   const savedMustVisit = loadedTrip?.mustVisit ?? [];
   const myRole = firebaseUser ? loadedTrip?.tripMembers?.[firebaseUser.uid]?.role : undefined;
+
+  // The trip assistant's past conversations, fetched while the page settles so the chat opens with them listed.
+  useEffect(() => {
+    if (tripId && myRole) prefetchConversations(tripId);
+  }, [tripId, myRole]);
   const canEditMustVisit = Boolean(tripId && (myRole === "owner" || myRole === "editor"));
   // Live location sharing (story 38), for any member of a saved trip. Only turning the toggle off deletes the
   // stored position; otherwise members keep seeing the last one sent, with when it was sent.
@@ -1450,17 +1458,20 @@ function TripPlanningContent({
     listRef.current?.scrollTo({ top: 0, behavior: "smooth" });
   }, []);
 
-  const closeAssistant = React.useCallback(() => setAssistantOpen(false), []);
+  const closeAssistant = React.useCallback(() => {
+    setAssistantOpen(false);
+    setAssistantPlaceId(null);
+  }, []);
 
-  // Place links in the assistant's answers ([[place:id|Name]]): an itinerary stop opens its card and centres its
-  // map pin; a suggestion is previewed on the map. Places the trip page doesn't show stay plain text.
+  // Place links in the assistant's answers ([[place:id|Name]]) open the place's card beside the chat, and show it
+  // on the map: an itinerary stop is selected, a suggestion previewed. Places the trip page doesn't show stay text.
   const canOpenAssistantPlace = (placeId: string) =>
     locations.some((loc) => loc.placeId === placeId) ||
     additionalStops.some((stop) => (stop.placeId ?? stop.place_id) === placeId);
 
   const openAssistantPlace = (placeId: string) => {
+    setAssistantPlaceId(placeId);
     const stop = locations.find((loc) => loc.placeId === placeId);
-    if (typeof window !== "undefined" && window.innerWidth < 640) setAssistantOpen(false); // the panel covers the page
     if (stop) {
       if (selectedId !== stop.id) void selectLocation(stop);
       return;
@@ -1468,6 +1479,17 @@ function TripPlanningContent({
     const suggestion = additionalStops.find((s) => (s.placeId ?? s.place_id) === placeId);
     if (suggestion) setViewingStopId(suggestion.id);
   };
+
+  const closeAssistantPlace = () => {
+    setAssistantPlaceId(null);
+    setViewingStopId(null);
+  };
+
+  const assistantStop = assistantPlaceId ? locations.find((loc) => loc.placeId === assistantPlaceId) ?? null : null;
+  const assistantSuggestion =
+    assistantPlaceId && !assistantStop
+      ? additionalStops.find((stop) => (stop.placeId ?? stop.place_id) === assistantPlaceId) ?? null
+      : null;
 
   async function selectLocation(location: TripLocation) {
     setViewingStopId(null);
@@ -3283,6 +3305,7 @@ function TripPlanningContent({
                     type="button"
                     onClick={() => {
                       setAssistantOpen((isOpen) => !isOpen);
+                      setAssistantPlaceId(null);
                       setIsAddStopsOpen(false); // the two share this corner
                     }}
                     aria-pressed={assistantOpen}
@@ -3708,13 +3731,45 @@ function TripPlanningContent({
                   )}
                 </div>
               ) : tripId && myRole && assistantOpen ? (
-                <div className="flex min-h-0 max-h-[42rem] w-80 flex-1 flex-col overflow-hidden rounded-2xl border border-border bg-panel/95 shadow-xl backdrop-blur-md animate-in fade-in zoom-in-95 duration-150 origin-top-right sm:w-96">
-                  <AssistantPanel
-                    tripId={tripId}
-                    onClose={closeAssistant}
-                    canOpenPlace={canOpenAssistantPlace}
-                    onOpenPlace={openAssistantPlace}
-                  />
+                /* The chat, and a place it linked to beside it (on narrower screens, in its place until closed) */
+                <div className="flex min-h-0 max-h-[42rem] flex-1 items-start justify-end gap-2">
+                  {(assistantStop ?? assistantSuggestion) && (
+                    <div
+                      key={assistantPlaceId}
+                      className="flex max-h-full w-80 flex-col overflow-hidden rounded-2xl border border-border bg-panel/95 shadow-xl backdrop-blur-md animate-in fade-in zoom-in-95 duration-150 origin-top-right sm:w-96 xl:w-80"
+                    >
+                      {assistantStop ? (
+                        <AssistantPlaceCard
+                          place={assistantStop}
+                          when={`Day ${assistantStop.dayNumber ?? 1}${
+                            assistantStop.startTime
+                              ? ` · ${formatTimeWindow(assistantStop.startTime, assistantStop.endTime)}`
+                              : ""
+                          }`}
+                          onClose={closeAssistantPlace}
+                        />
+                      ) : assistantSuggestion ? (
+                        <AssistantPlaceCard
+                          place={assistantSuggestion}
+                          when={null}
+                          actions={renderStopAddButton(assistantSuggestion, true)}
+                          onClose={closeAssistantPlace}
+                        />
+                      ) : null}
+                    </div>
+                  )}
+                  <div
+                    className={`h-full min-h-0 w-80 flex-col overflow-hidden rounded-2xl border border-border bg-panel/95 shadow-xl backdrop-blur-md animate-in fade-in zoom-in-95 duration-150 origin-top-right sm:w-96 ${
+                      assistantStop ?? assistantSuggestion ? "hidden xl:flex" : "flex"
+                    }`}
+                  >
+                    <AssistantPanel
+                      tripId={tripId}
+                      onClose={closeAssistant}
+                      canOpenPlace={canOpenAssistantPlace}
+                      onOpenPlace={openAssistantPlace}
+                    />
+                  </div>
                 </div>
               ) : null}
             </div>

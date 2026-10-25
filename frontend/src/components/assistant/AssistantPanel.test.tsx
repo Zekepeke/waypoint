@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import AssistantPanel from "@/components/assistant/AssistantPanel";
 import * as assistant from "@/lib/assistant";
+import { clearAssistantCache, prefetchConversations } from "@/lib/assistantCache";
 import type { AssistantMessage, AssistantStreamHandlers } from "@/lib/assistant";
 
 vi.mock("@/lib/assistant", async (importOriginal) => {
@@ -47,6 +48,8 @@ function renderPanel(overrides: Partial<React.ComponentProps<typeof AssistantPan
 }
 
 beforeEach(() => {
+  clearAssistantCache();
+  vi.clearAllMocks();
   api.listConversations.mockResolvedValue([]);
   api.createConversation.mockResolvedValue(conversation);
 });
@@ -116,8 +119,8 @@ describe("AssistantPanel", () => {
       ],
     });
     renderPanel();
-    // On a new conversation the "new" button is off: it starts a conversation, it isn't one.
-    expect(screen.getByRole("button", { name: /New conversation/ })).toBeDisabled();
+    // The "new" button is always available, even on a conversation that's already new.
+    expect(screen.getByRole("button", { name: /New conversation/ })).toBeEnabled();
     await userEvent.click(await screen.findByRole("button", { name: /Past conversations/ }));
     const list = screen.getByRole("list", { name: "Past conversations" });
     expect(list.textContent).toBe("Dinner plans"); // titles only: no counts, no "new" entry
@@ -160,6 +163,32 @@ describe("AssistantPanel", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Delete" }));
     expect(api.deleteConversation).toHaveBeenCalledWith("trip-1", "c1");
     expect(confirmSpy).not.toHaveBeenCalled(); // no browser pop-up
+  });
+
+  it("lists past conversations the trip page prefetched as soon as it opens", async () => {
+    api.listConversations.mockResolvedValue([{ ...conversation, title: "Dinner plans", messageCount: 4, questionCount: 1 }]);
+    prefetchConversations("trip-1");
+    await waitFor(() => expect(api.listConversations).toHaveBeenCalledTimes(1));
+    await Promise.resolve();
+    renderPanel();
+    // Synchronously there: no wait for a request on opening.
+    expect(screen.getByRole("button", { name: /Past conversations/ })).toBeInTheDocument();
+  });
+
+  it("opens a conversation loaded ahead (on hover) without a loading state", async () => {
+    api.listConversations.mockResolvedValue([{ ...conversation, title: "Dinner plans", messageCount: 4, questionCount: 1 }]);
+    api.getConversation.mockResolvedValue({
+      conversation,
+      messages: [{ id: "m2", seq: 1, role: "assistant", content: "Dinner Place at 19:00.", createdAt: "" }],
+    });
+    renderPanel();
+    await userEvent.click(await screen.findByRole("button", { name: /Past conversations/ }));
+    await userEvent.hover(screen.getByRole("button", { name: "Dinner plans" }));
+    await waitFor(() => expect(api.getConversation).toHaveBeenCalledTimes(1));
+    await Promise.resolve();
+    await userEvent.click(screen.getByRole("button", { name: "Dinner plans" }));
+    expect(screen.getByText("Dinner Place at 19:00.")).toBeInTheDocument();
+    expect(screen.queryByText("Loading conversation…")).toBeNull();
   });
 
   it("closes on Escape", async () => {

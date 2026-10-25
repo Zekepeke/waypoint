@@ -11,6 +11,8 @@ export type ConversationSwitcherProps = {
   /** While an answer streams or a conversation loads: switching, renaming and deleting wait. */
   disabled: boolean;
   onSelect: (id: string | null) => void;
+  /** The pointer or focus reached a saved conversation: load it ahead of the click. */
+  onPreview?: (id: string) => void;
   onRename: (id: string, title: string) => void;
   onDelete: (id: string) => void;
 };
@@ -46,6 +48,7 @@ export default function ConversationSwitcher({
   activeId,
   disabled,
   onSelect,
+  onPreview,
   onRename,
   onDelete,
 }: ConversationSwitcherProps) {
@@ -100,9 +103,9 @@ export default function ConversationSwitcher({
           variant="secondary"
           size="sm"
           className="shrink-0 whitespace-nowrap"
-          disabled={disabled || activeId === null}
+          disabled={disabled}
           onClick={() => onSelect(null)}
-          title={activeId === null ? "You're already in a new conversation" : "Start a new conversation"}
+          title="Start a new conversation"
         >
           <Icon size={14}>
             <path d="M12 5v14M5 12h14" />
@@ -170,6 +173,8 @@ export default function ConversationSwitcher({
                                 current ? "font-semibold text-(--color-accent)" : "text-ink"
                               }`}
                               title={title(c)}
+                              onPointerEnter={() => onPreview?.(c.id)}
+                              onFocus={() => onPreview?.(c.id)}
                               onClick={() => {
                                 setMenuOpen(false);
                                 if (!current) onSelect(c.id);

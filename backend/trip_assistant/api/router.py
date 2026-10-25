@@ -13,6 +13,7 @@ ordinary JSON error; once streaming, failures arrive as an `error` event.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
@@ -119,14 +120,19 @@ def list_conversations(
     response_model=ConversationDetailOut,
     responses=_ERRORS,
 )
-def get_conversation(
+async def get_conversation(
     conversation_id: Annotated[ConversationId, Path()],
     trip: TripOut = Depends(require_trip_member),
     caller: UserOut = Depends(require_profile),
     store: ConversationStore = Depends(get_conversation_store),
 ) -> ConversationDetailOut:
-    conversation = _owned(store, trip.id, conversation_id, caller.uid)
-    messages = store.list_messages(trip.id, conversation_id)
+    # The conversation and its messages are read together; the messages go out only if the caller owns it.
+    conversation, messages = await asyncio.gather(
+        run_in_threadpool(store.get, trip.id, conversation_id),
+        run_in_threadpool(store.list_messages, trip.id, conversation_id),
+    )
+    if conversation is None or conversation.owner_uid != caller.uid:
+        raise ConversationNotFound()
     return ConversationDetailOut(conversation=ConversationOut.of(conversation), messages=visible_messages(messages))
 
 

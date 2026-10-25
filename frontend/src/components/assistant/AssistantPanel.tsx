@@ -6,13 +6,20 @@ import { ApiError } from "@/lib/api";
 import {
   createConversation,
   deleteConversation,
-  getConversation,
-  listConversations,
   renameConversation,
   streamAssistantMessage,
   type AssistantConversation,
   type AssistantMessage,
 } from "@/lib/assistant";
+import {
+  cachedConversation,
+  cachedConversations,
+  forgetConversation,
+  loadConversation,
+  loadConversations,
+  prefetchConversation,
+  storeConversations,
+} from "@/lib/assistantCache";
 import Composer from "./Composer";
 import ConversationSwitcher from "./ConversationSwitcher";
 import MessageList, { type PlaceLinkHandlers } from "./MessageList";
@@ -33,7 +40,8 @@ function messageOf(error: unknown): string {
  * the container it's given (the trip page floats it over the map). Mount it while it's open: each opening starts a
  * new conversation (saved with its first question), and past ones are in the switcher. */
 export default function AssistantPanel({ tripId, onClose, canOpenPlace, onOpenPlace }: AssistantPanelProps) {
-  const [conversations, setConversations] = useState<AssistantConversation[]>([]);
+  // Usually already loaded: the trip page prefetches them (lib/assistantCache).
+  const [conversations, setConversations] = useState<AssistantConversation[]>(() => cachedConversations(tripId) ?? []);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
   const [draft, setDraft] = useState("");
@@ -45,21 +53,29 @@ export default function AssistantPanel({ tripId, onClose, canOpenPlace, onOpenPl
   const [loadingConversation, setLoadingConversation] = useState(false);
   const [suggestionPicks, setSuggestionPicks] = useState(0); // refocuses the box after a suggestion fills it
   const abortRef = useRef<AbortController | null>(null);
+  const selectionRef = useRef(0); // the latest selection, so a slower earlier load can't replace it
   const busy = pendingQuestion !== null || loadingConversation;
+
+  const updateList = (change: (list: AssistantConversation[]) => AssistantConversation[]) =>
+    setConversations((list) => {
+      const next = change(list);
+      storeConversations(tripId, next);
+      return next;
+    });
 
   const refreshList = useCallback(async () => {
     try {
-      setConversations(await listConversations(tripId));
+      setConversations(await loadConversations(tripId, { fresh: true }));
       setLoadError(null);
     } catch (error) {
       setLoadError(messageOf(error));
     }
   }, [tripId]);
 
-  // The member's earlier conversations on this trip, for the switcher.
+  // The member's earlier conversations on this trip, for the switcher: shown from the cache at once, refreshed here.
   useEffect(() => {
     let cancelled = false;
-    listConversations(tripId).then(
+    loadConversations(tripId).then(
       (list) => {
         if (!cancelled) setConversations(list);
       },
@@ -84,18 +100,25 @@ export default function AssistantPanel({ tripId, onClose, canOpenPlace, onOpenPl
   }, [onClose]);
 
   const selectConversation = async (id: string | null) => {
+    const selection = ++selectionRef.current;
     setFailure(null);
     setActiveId(id);
-    setMessages([]);
-    if (id === null) return;
-    setLoadingConversation(true);
-    try {
-      const detail = await getConversation(tripId, id);
-      setMessages(detail.messages);
-    } catch (error) {
-      setLoadError(messageOf(error));
-    } finally {
+    if (id === null) {
+      setMessages([]);
       setLoadingConversation(false);
+      return;
+    }
+    // A conversation opened before (or prefetched from the switcher) shows at once; otherwise wait for it.
+    const cached = cachedConversation(tripId, id);
+    setMessages(cached?.messages ?? []);
+    setLoadingConversation(!cached);
+    try {
+      const detail = await loadConversation(tripId, id);
+      if (selectionRef.current === selection) setMessages(detail.messages);
+    } catch (error) {
+      if (selectionRef.current === selection && !cached) setLoadError(messageOf(error));
+    } finally {
+      if (selectionRef.current === selection) setLoadingConversation(false);
     }
   };
 
@@ -139,6 +162,7 @@ export default function AssistantPanel({ tripId, onClose, canOpenPlace, onOpenPl
               createdAt: answer.createdAt,
             };
             setMessages((previous) => [...previous, asked, answer]);
+            forgetConversation(tripId, conversationId ?? "");
             setPendingQuestion(null);
             setStreamedText("");
             setToolStatus(null);
@@ -157,7 +181,7 @@ export default function AssistantPanel({ tripId, onClose, canOpenPlace, onOpenPl
   const rename = async (id: string, title: string) => {
     try {
       const updated = await renameConversation(tripId, id, title);
-      setConversations((list) => list.map((c) => (c.id === id ? updated : c)));
+      updateList((list) => list.map((c) => (c.id === id ? updated : c)));
     } catch (error) {
       setLoadError(messageOf(error));
     }
@@ -166,8 +190,9 @@ export default function AssistantPanel({ tripId, onClose, canOpenPlace, onOpenPl
   const remove = async (id: string) => {
     try {
       await deleteConversation(tripId, id);
-      setConversations((list) => list.filter((c) => c.id !== id));
-      void selectConversation(null);
+      forgetConversation(tripId, id);
+      updateList((list) => list.filter((c) => c.id !== id));
+      if (id === activeId) void selectConversation(null);
     } catch (error) {
       setLoadError(messageOf(error));
     }
@@ -199,6 +224,7 @@ export default function AssistantPanel({ tripId, onClose, canOpenPlace, onOpenPl
           activeId={activeId}
           disabled={busy}
           onSelect={(id) => void selectConversation(id)}
+          onPreview={(id) => prefetchConversation(tripId, id)}
           onRename={(id, title) => void rename(id, title)}
           onDelete={(id) => void remove(id)}
         />
