@@ -293,7 +293,8 @@
 .wp-modal-description { margin: var(--space-2) 0 0; color: var(--color-text-secondary); font-size: var(--font-size-body-sm); }
 .wp-modal-header + .wp-modal-body { padding-top: var(--space-4); }
 .wp-modal-body:has(+ .wp-modal-footer) { padding-bottom: var(--space-4); }
-.wp-modal-footer { display: flex; justify-content: flex-end; gap: var(--space-3); padding: 0 var(--space-8) var(--space-8); }
+.wp-modal-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-3); padding: 0 var(--space-8) var(--space-8); }
+.wp-modal-footer .wp-button { white-space: nowrap; }
 .wp-modal:focus { outline: none; }
 .wp-modal-close { position: absolute; top: var(--space-4); right: var(--space-4); border-radius: var(--radius-full); background: var(--color-surface-muted); }
 .wp-alert { padding: var(--space-3); border: var(--border-hairline) solid var(--color-error); border-radius: var(--radius-sm); background: var(--color-error-subtle); color: var(--color-error); font-size: var(--font-size-body-sm); }
