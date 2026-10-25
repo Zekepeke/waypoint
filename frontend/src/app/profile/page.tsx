@@ -1,11 +1,11 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState, type FormEvent } from "react";
 import { updatePassword, type User as FirebaseUser } from "firebase/auth";
 import { FirebaseError } from "firebase/app";
 
+import { Button, Card, Input } from "@/components/ui";
 import DeleteAccountSection from "@/components/account/DeleteAccountSection";
 import GoogleLogo from "@/components/auth/GoogleLogo";
 import { useAuth } from "@/context/AuthContext";
@@ -512,7 +512,7 @@ function ProfileEditor({
           <span>Back</span>
         </button>
         {/* Profile Header Hero */}
-        <div className="bg-(color:--color-surface) rounded-3xl border border-(color:--color-border)/80 shadow-xs p-6 sm:p-8 mb-8">
+        <Card className="wp-card--panel mb-8">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6">
             <div className="flex items-center gap-4 sm:gap-5">
               <div className="wp-avatar shrink-0 font-display font-semibold" style={{ width: "4.5rem", height: "4.5rem", fontSize: "1.75rem" }}>
@@ -546,13 +546,10 @@ function ProfileEditor({
               </div>
             </div>
 
-            <Link
-              href="/trips/create"
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-(color:--color-accent) hover:bg-(color:--color-accent-hover) text-(color:--color-on-accent) font-medium text-xs sm:text-sm transition-all shadow-xs self-start sm:self-auto"
-            >
-              <span>+</span>
+            <Button href={routes.createTrip} className="self-start sm:self-auto">
+              <span aria-hidden="true">+</span>
               <span>New Itinerary</span>
-            </Link>
+            </Button>
           </div>
 
           {/* Tab Navigation Controls */}
@@ -601,11 +598,11 @@ function ProfileEditor({
               Password & Security
             </button>
           </div>
-        </div>
+        </Card>
 
         {/* Tab 1: Username & Profile Details */}
         {activeTab === "username" && (
-          <section className="bg-(color:--color-surface) rounded-3xl border border-(color:--color-border)/80 shadow-xs p-6 sm:p-8">
+          <Card as="section" className="wp-card--panel">
             <div className="mb-6">
               <h2 className="text-lg sm:text-xl font-display text-(color:--color-text-primary) font-semibold">Change Username</h2>
               <p className="mt-1 text-xs sm:text-sm text-(color:--color-text-secondary)">
@@ -614,7 +611,7 @@ function ProfileEditor({
             </div>
 
             {usernameSuccess && (
-              <div className="mb-6 p-4 rounded-xl bg-(color:--color-success-subtle) border border-(color:--color-success)/80 flex items-start gap-3 text-(color:--color-success) text-xs sm:text-sm">
+              <div role="status" className="wp-alert wp-alert--success mb-6 flex items-start gap-3">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-(color:--color-success) shrink-0 mt-0.5">
                   <path d="M20 6L9 17l-5-5"/>
                 </svg>
@@ -623,7 +620,7 @@ function ProfileEditor({
             )}
 
             {usernameError && (
-              <div className="mb-6 p-4 rounded-xl bg-(color:--color-error-subtle) border border-(color:--color-error)/80 flex items-start gap-3 text-(color:--color-error) text-xs sm:text-sm">
+              <div role="alert" className="wp-alert mb-6 flex items-start gap-3">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-(color:--color-error) shrink-0 mt-0.5">
                   <circle cx="12" cy="12" r="10"/>
                   <line x1="12" y1="8" x2="12" y2="12"/>
@@ -635,7 +632,7 @@ function ProfileEditor({
 
             <form onSubmit={handleUsernameSubmit} noValidate className="space-y-6 max-w-lg">
               <div>
-                <label htmlFor="username-input" className="block text-xs sm:text-sm font-medium text-(color:--color-text-primary) mb-1.5">
+                <label htmlFor="username-input" className="wp-label mb-2 block">
                   Username
                 </label>
                 <div className="relative">
@@ -653,7 +650,8 @@ function ProfileEditor({
                     autoCapitalize="none"
                     autoComplete="username"
                     spellCheck={false}
-                    className="w-full pl-8 pr-4 py-2.5 rounded-xl border border-(color:--color-border) bg-(color:--color-background)/50 text-(color:--color-text-primary) text-sm focus:outline-none focus:ring-2 focus:ring-(color:--color-focus) focus:border-transparent transition-all"
+                    className="wp-control"
+                    style={{ paddingLeft: "2rem" }}
                     placeholder="traveler_jane"
                   />
                 </div>
@@ -661,32 +659,20 @@ function ProfileEditor({
               </div>
 
               <div className="pt-2 flex items-center gap-3">
-                <button
-                  type="submit"
-                  disabled={usernameSaving || normalizeUsername(usernameInput) === profile.username}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-(color:--color-accent) hover:bg-(color:--color-accent-hover) text-(color:--color-on-accent) text-xs sm:text-sm font-medium transition-all shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {usernameSaving ? (
-                    <>
-                      <div className="w-4 h-4 border-2 border-(color:--color-surface) border-t-transparent rounded-full animate-spin" />
-                      <span>Saving...</span>
-                    </>
-                  ) : (
-                    "Save Username"
-                  )}
-                </button>
+                <Button type="submit" disabled={normalizeUsername(usernameInput) === profile.username} loading={usernameSaving}>
+                  {usernameSaving ? "Saving..." : "Save Username"}
+                </Button>
                 {normalizeUsername(usernameInput) !== profile.username && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
                     onClick={() => {
                       setUsernameInput(profile.username);
                       setUsernameError(null);
                       setUsernameSuccess(null);
                     }}
-                    className="px-4 py-2.5 rounded-xl border border-(color:--color-border) text-(color:--color-text-secondary) hover:bg-(color:--color-background) text-xs sm:text-sm font-medium transition-all"
                   >
                     Reset
-                  </button>
+                  </Button>
                 )}
               </div>
             </form>
@@ -712,12 +698,12 @@ function ProfileEditor({
                 </div>
               </dl>
             </div>
-          </section>
+          </Card>
         )}
 
         {/* Tab 2: Trip Preferences */}
         {activeTab === "preferences" && (
-          <section className="bg-(color:--color-surface) rounded-3xl border border-(color:--color-border)/80 shadow-xs p-6 sm:p-8">
+          <Card as="section" className="wp-card--panel">
             <div className="mb-6">
               <h2 className="text-lg sm:text-xl font-display text-(color:--color-text-primary) font-semibold">
                 Trip Preferences
@@ -728,7 +714,7 @@ function ProfileEditor({
             </div>
 
             {prefsSuccess && (
-              <div className="mb-6 p-4 rounded-xl bg-(color:--color-success-subtle) border border-(color:--color-success)/80 flex items-start gap-3 text-(color:--color-success) text-xs sm:text-sm">
+              <div role="status" className="wp-alert wp-alert--success mb-6 flex items-start gap-3">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-(color:--color-success) shrink-0 mt-0.5">
                   <path d="M20 6L9 17l-5-5"/>
                 </svg>
@@ -737,7 +723,7 @@ function ProfileEditor({
             )}
 
             {prefsError && (
-              <div className="mb-6 p-4 rounded-xl bg-(color:--color-error-subtle) border border-(color:--color-error)/80 flex items-start gap-3 text-(color:--color-error) text-xs sm:text-sm">
+              <div role="alert" className="wp-alert mb-6 flex items-start gap-3">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-(color:--color-error) shrink-0 mt-0.5">
                   <circle cx="12" cy="12" r="10"/>
                   <line x1="12" y1="8" x2="12" y2="12"/>
@@ -760,11 +746,8 @@ function ProfileEditor({
                   <button
                     type="button"
                     onClick={() => handleTempUnitSelect("F")}
-                    className={`p-4 rounded-2xl border text-left transition-all cursor-pointer ${
-                      selectedTempUnit === "F"
-                        ? "border-(color:--color-accent) bg-(color:--color-accent-subtle) ring-1 ring-(color:--color-focus) shadow-xs"
-                        : "border-(color:--color-border)/80 bg-(color:--color-background)/50 hover:bg-(color:--color-background)"
-                    }`}
+                    aria-pressed={selectedTempUnit === "F"}
+                    className="wp-option"
                   >
                     <div className="flex items-center justify-between">
                       <div className="font-semibold text-sm text-(color:--color-text-primary)">Fahrenheit (°F)</div>
@@ -775,11 +758,8 @@ function ProfileEditor({
                   <button
                     type="button"
                     onClick={() => handleTempUnitSelect("C")}
-                    className={`p-4 rounded-2xl border text-left transition-all cursor-pointer ${
-                      selectedTempUnit === "C"
-                        ? "border-(color:--color-accent) bg-(color:--color-accent-subtle) ring-1 ring-(color:--color-focus) shadow-xs"
-                        : "border-(color:--color-border)/80 bg-(color:--color-background)/50 hover:bg-(color:--color-background)"
-                    }`}
+                    aria-pressed={selectedTempUnit === "C"}
+                    className="wp-option"
                   >
                     <div className="flex items-center justify-between">
                       <div className="font-semibold text-sm text-(color:--color-text-primary)">Celsius (°C)</div>
@@ -805,7 +785,8 @@ function ProfileEditor({
                       setSelectedAirline(e.target.value);
                       setPrefsSuccess(null);
                     }}
-                    className="w-full appearance-none rounded-xl border border-(color:--color-border) bg-(color:--color-surface) px-4 py-2.5 pr-10 text-xs sm:text-sm text-(color:--color-text-primary) focus:outline-none focus:border-(color:--color-accent) focus:ring-2 focus:ring-(color:--color-focus)/20 transition-all cursor-pointer"
+                    className="wp-control appearance-none cursor-pointer"
+                    style={{ paddingRight: "2.5rem" }}
                   >
                     {AIRLINE_OPTIONS.map((airline) => (
                       <option key={airline.value} value={airline.value}>
@@ -836,11 +817,8 @@ function ProfileEditor({
                       setSelectedPacing("relaxed");
                       setPrefsSuccess(null);
                     }}
-                    className={`p-4 rounded-2xl border text-left transition-all ${
-                      selectedPacing === "relaxed"
-                        ? "border-(color:--color-accent) bg-(color:--color-accent-subtle) ring-1 ring-(color:--color-focus) shadow-xs"
-                        : "border-(color:--color-border)/80 bg-(color:--color-background)/50 hover:bg-(color:--color-background)"
-                    }`}
+                    aria-pressed={selectedPacing === "relaxed"}
+                    className="wp-option"
                   >
                     <div className="font-semibold text-sm text-(color:--color-text-primary)">Relaxed</div>
                     <div className="text-xs text-(color:--color-text-secondary) mt-1 leading-snug">Few stops, plenty of downtime</div>
@@ -851,11 +829,8 @@ function ProfileEditor({
                       setSelectedPacing("moderate");
                       setPrefsSuccess(null);
                     }}
-                    className={`p-4 rounded-2xl border text-left transition-all ${
-                      selectedPacing === "moderate"
-                        ? "border-(color:--color-accent) bg-(color:--color-accent-subtle) ring-1 ring-(color:--color-focus) shadow-xs"
-                        : "border-(color:--color-border)/80 bg-(color:--color-background)/50 hover:bg-(color:--color-background)"
-                    }`}
+                    aria-pressed={selectedPacing === "moderate"}
+                    className="wp-option"
                   >
                     <div className="font-semibold text-sm text-(color:--color-text-primary)">Moderate</div>
                     <div className="text-xs text-(color:--color-text-secondary) mt-1 leading-snug">Balanced mix of activity and rest</div>
@@ -866,11 +841,8 @@ function ProfileEditor({
                       setSelectedPacing("packed");
                       setPrefsSuccess(null);
                     }}
-                    className={`p-4 rounded-2xl border text-left transition-all ${
-                      selectedPacing === "packed"
-                        ? "border-(color:--color-accent) bg-(color:--color-accent-subtle) ring-1 ring-(color:--color-focus) shadow-xs"
-                        : "border-(color:--color-border)/80 bg-(color:--color-background)/50 hover:bg-(color:--color-background)"
-                    }`}
+                    aria-pressed={selectedPacing === "packed"}
+                    className="wp-option"
                   >
                     <div className="font-semibold text-sm text-(color:--color-text-primary)">Packed</div>
                     <div className="text-xs text-(color:--color-text-secondary) mt-1 leading-snug">Maximize sightseeing every day</div>
@@ -890,20 +862,8 @@ function ProfileEditor({
                     </p>
                   </div>
                   <div className="flex items-center gap-2 text-xs">
-                    <button
-                      type="button"
-                      onClick={selectAllAccommodations}
-                      className="px-2.5 py-1.5 rounded-lg border border-(color:--color-border) text-(color:--color-text-secondary) hover:bg-(color:--color-background) font-medium transition-all"
-                    >
-                      Select All
-                    </button>
-                    <button
-                      type="button"
-                      onClick={clearAccommodations}
-                      className="px-2.5 py-1.5 rounded-lg border border-(color:--color-border) text-(color:--color-text-secondary) hover:bg-(color:--color-background) font-medium transition-all"
-                    >
-                      Clear All
-                    </button>
+                    <Button variant="secondary" size="sm" onClick={selectAllAccommodations}>Select All</Button>
+                    <Button variant="secondary" size="sm" onClick={clearAccommodations}>Clear All</Button>
                   </div>
                 </div>
 
@@ -915,12 +875,9 @@ function ProfileEditor({
                         type="button"
                         key={opt.value}
                         onClick={() => toggleAccommodation(opt.value)}
-                        className={`text-left p-3.5 rounded-2xl border transition-all relative flex flex-col justify-between ${
-                          isChecked
-                            ? "bg-(color:--color-accent-subtle) border-(color:--color-accent) shadow-xs ring-1 ring-(color:--color-focus)"
-                            : "bg-(color:--color-background)/50 hover:bg-(color:--color-background) border-(color:--color-border)/80 hover:border-(color:--color-border)"
-                        }`}
-                      >
+                        aria-pressed={isChecked}
+                    className="wp-option"
+                  >
                         <div className="flex items-start justify-between gap-2 mb-1.5">
                           <h3 className={`text-sm font-semibold ${isChecked ? "text-(color:--color-accent)" : "text-(color:--color-text-primary)"}`}>
                             {opt.label}
@@ -961,27 +918,9 @@ function ProfileEditor({
                   </div>
 
                   <div className="flex items-center gap-2 text-xs">
-                    <button
-                      type="button"
-                      onClick={selectAllStyles}
-                      className="px-2.5 py-1.5 rounded-lg border border-(color:--color-border) text-(color:--color-text-secondary) hover:bg-(color:--color-background) font-medium transition-all"
-                    >
-                      Select All
-                    </button>
-                    <button
-                      type="button"
-                      onClick={clearStyles}
-                      className="px-2.5 py-1.5 rounded-lg border border-(color:--color-border) text-(color:--color-text-secondary) hover:bg-(color:--color-background) font-medium transition-all"
-                    >
-                      Clear All
-                    </button>
-                    <button
-                      type="button"
-                      onClick={resetToDefaultStyles}
-                      className="px-2.5 py-1.5 rounded-lg border border-(color:--color-border) text-(color:--color-text-secondary) hover:bg-(color:--color-background) font-medium transition-all"
-                    >
-                      Defaults
-                    </button>
+                    <Button variant="secondary" size="sm" onClick={selectAllStyles}>Select All</Button>
+                    <Button variant="secondary" size="sm" onClick={clearStyles}>Clear All</Button>
+                    <Button variant="secondary" size="sm" onClick={resetToDefaultStyles}>Defaults</Button>
                   </div>
                 </div>
 
@@ -995,13 +934,8 @@ function ProfileEditor({
                         key={opt.value}
                         disabled={isExcluded}
                         onClick={() => toggleStyle(opt.value)}
-                        className={`text-left p-4 rounded-2xl border transition-all relative flex flex-col justify-between ${
-                          isExcluded
-                            ? "opacity-40 bg-(color:--color-surface-muted)/80 border-(color:--color-border) text-(color:--color-text-secondary) cursor-not-allowed select-none"
-                            : isChecked
-                            ? "bg-(color:--color-accent-subtle) border-(color:--color-accent) shadow-xs ring-1 ring-(color:--color-focus)"
-                            : "bg-(color:--color-background)/50 hover:bg-(color:--color-background) border-(color:--color-border)/80 hover:border-(color:--color-border)"
-                        }`}
+                        aria-pressed={isChecked}
+                        className="wp-option"
                       >
                         <div className="flex items-start justify-between gap-2 mb-2">
                           <span className="text-xs font-semibold uppercase tracking-wider text-(color:--color-text-secondary)">
@@ -1056,13 +990,7 @@ function ProfileEditor({
                     </p>
                   </div>
                   {selectedExcludedStyles.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setSelectedExcludedStyles([])}
-                      className="text-xs text-(color:--color-text-secondary) hover:text-(color:--color-text-secondary) transition-colors"
-                    >
-                      Clear all
-                    </button>
+                    <Button variant="ghost" size="sm" onClick={() => setSelectedExcludedStyles([])}>Clear all</Button>
                   )}
                 </div>
 
@@ -1076,13 +1004,8 @@ function ProfileEditor({
                         key={opt.value}
                         disabled={isSelected}
                         onClick={() => toggleExcludedStyle(opt.value)}
-                        className={`text-left p-4 rounded-2xl border transition-all relative flex flex-col justify-between ${
-                          isSelected
-                            ? "opacity-40 bg-(color:--color-surface-muted)/80 border-(color:--color-border) text-(color:--color-text-secondary) cursor-not-allowed select-none"
-                            : isExcluded
-                            ? "bg-rose-50/60 border-rose-300 shadow-xs ring-1 ring-rose-400"
-                            : "bg-(color:--color-background)/50 hover:bg-(color:--color-background) border-(color:--color-border)/80 hover:border-(color:--color-border)"
-                        }`}
+                        aria-pressed={isExcluded}
+                        className="wp-option wp-option--exclude"
                       >
                         <div className="flex items-start justify-between gap-2 mb-2">
                           <span className="text-xs font-semibold uppercase tracking-wider text-(color:--color-text-secondary)">
@@ -1093,7 +1016,7 @@ function ProfileEditor({
                               isSelected
                                 ? "border border-(color:--color-border) bg-(color:--color-surface-muted) text-(color:--color-text-secondary)"
                                 : isExcluded
-                                ? "bg-rose-600 text-(color:--color-on-accent)"
+                                ? "bg-(color:--color-error) text-(color:--color-on-accent)"
                                 : "border border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-secondary)"
                             }`}
                           >
@@ -1101,7 +1024,7 @@ function ProfileEditor({
                           </div>
                         </div>
                         <div>
-                          <h3 className={`text-sm font-semibold mb-1 ${isSelected ? "text-(color:--color-text-secondary)" : isExcluded ? "text-rose-900" : "text-(color:--color-text-primary)"}`}>
+                          <h3 className={`text-sm font-semibold mb-1 ${isSelected ? "text-(color:--color-text-secondary)" : isExcluded ? "text-(color:--color-error)" : "text-(color:--color-text-primary)"}`}>
                             {opt.label}
                           </h3>
                           <p className="text-xs text-(color:--color-text-secondary) line-clamp-2 leading-relaxed">
@@ -1130,7 +1053,6 @@ function ProfileEditor({
                   <div className="flex items-center justify-between p-4 rounded-2xl border border-(color:--color-border)/80 bg-(color:--color-background)/50">
                     <div className="pr-4">
                       <div className="font-semibold text-sm text-(color:--color-text-primary) flex items-center gap-1.5">
-                        <span>✈️</span>
                         <span>Travel (Flight) Suggestions</span>
                       </div>
                       <div className="text-xs text-(color:--color-text-secondary) mt-1 leading-snug">
@@ -1163,7 +1085,6 @@ function ProfileEditor({
                   <div className="flex items-center justify-between p-4 rounded-2xl border border-(color:--color-border)/80 bg-(color:--color-background)/50">
                     <div className="pr-4">
                       <div className="font-semibold text-sm text-(color:--color-text-primary) flex items-center gap-1.5">
-                        <span>🏨</span>
                         <span>Hotel (Accommodation) Suggestions</span>
                       </div>
                       <div className="text-xs text-(color:--color-text-secondary) mt-1 leading-snug">
@@ -1231,28 +1152,17 @@ function ProfileEditor({
                   {selectedExcludedStyles.length > 0 ? ` • ${selectedExcludedStyles.length} styles excluded` : ""}
                   {selectedExcludedLocations.length > 0 ? ` • ${selectedExcludedLocations.length} locations excluded` : ""}
                 </span>
-                <button
-                  type="submit"
-                  disabled={prefsSaving}
-                  className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-(color:--color-accent) hover:bg-(color:--color-accent-hover) text-(color:--color-on-accent) text-xs sm:text-sm font-medium transition-all shadow-xs disabled:opacity-50"
-                >
-                  {prefsSaving ? (
-                    <>
-                      <div className="w-4 h-4 border-2 border-(color:--color-surface) border-t-transparent rounded-full animate-spin" />
-                      <span>Saving Preferences...</span>
-                    </>
-                  ) : (
-                    "Save Preferences"
-                  )}
-                </button>
+                <Button type="submit" loading={prefsSaving}>
+                  {prefsSaving ? "Saving Preferences..." : "Save Preferences"}
+                </Button>
               </div>
             </form>
-          </section>
+          </Card>
         )}
 
         {/* Tab 3: Password & Security */}
         {activeTab === "password" && (
-          <section className="bg-(color:--color-surface) rounded-3xl border border-(color:--color-border)/80 shadow-xs p-6 sm:p-8">
+          <Card as="section" className="wp-card--panel">
             <div className="mb-6">
               <h2 className="text-lg sm:text-xl font-display text-(color:--color-text-primary) font-semibold">
                 Password & Security
@@ -1300,25 +1210,13 @@ function ProfileEditor({
                         We will send a secure password reset link to <strong>{firebaseUser.email}</strong>. Use this if you prefer resetting through your inbox.
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={handleSendResetEmail}
-                      disabled={resetEmailSending}
-                      className="px-4 py-2.5 rounded-xl border border-(color:--color-border) bg-(color:--color-surface) hover:bg-(color:--color-background) text-(color:--color-text-primary) text-xs sm:text-sm font-medium transition-all shadow-xs shrink-0 disabled:opacity-50"
-                    >
-                      {resetEmailSending ? (
-                        <div className="flex items-center gap-2">
-                          <div className="w-3.5 h-3.5 border-2 border-(color:--color-border-strong) border-t-transparent rounded-full animate-spin" />
-                          <span>Sending...</span>
-                        </div>
-                      ) : (
-                        "Send Reset Link"
-                      )}
-                    </button>
+                    <Button variant="secondary" className="shrink-0" onClick={handleSendResetEmail} loading={resetEmailSending}>
+                      {resetEmailSending ? "Sending..." : "Send Reset Link"}
+                    </Button>
                   </div>
 
                   {resetEmailSuccess && (
-                    <div className="mt-4 p-3.5 rounded-xl bg-(color:--color-success-subtle) border border-(color:--color-success) flex items-start gap-2.5 text-xs sm:text-sm text-(color:--color-success)">
+                    <div role="status" className="wp-alert wp-alert--success mt-4 flex items-start gap-3">
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-(color:--color-success) shrink-0 mt-0.5">
                         <path d="M20 6L9 17l-5-5"/>
                       </svg>
@@ -1327,7 +1225,7 @@ function ProfileEditor({
                   )}
 
                   {resetEmailError && (
-                    <div className="mt-4 p-3.5 rounded-xl bg-(color:--color-error-subtle) border border-(color:--color-error) flex items-start gap-2.5 text-xs sm:text-sm text-(color:--color-error)">
+                    <div role="alert" className="wp-alert mt-4 flex items-start gap-3">
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-(color:--color-error) shrink-0 mt-0.5">
                         <circle cx="12" cy="12" r="10"/>
                         <line x1="12" y1="8" x2="12" y2="12"/>
@@ -1348,7 +1246,7 @@ function ProfileEditor({
                   </p>
 
                   {passwordSuccess && (
-                    <div className="mb-6 p-4 rounded-xl bg-(color:--color-success-subtle) border border-(color:--color-success)/80 flex items-start gap-3 text-(color:--color-success) text-xs sm:text-sm">
+                    <div role="status" className="wp-alert wp-alert--success mb-6 flex items-start gap-3">
                       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-(color:--color-success) shrink-0 mt-0.5">
                         <path d="M20 6L9 17l-5-5"/>
                       </svg>
@@ -1357,7 +1255,7 @@ function ProfileEditor({
                   )}
 
                   {passwordError && (
-                    <div className="mb-6 p-4 rounded-xl bg-(color:--color-error-subtle) border border-(color:--color-error)/80 flex items-start gap-3 text-(color:--color-error) text-xs sm:text-sm">
+                    <div role="alert" className="wp-alert mb-6 flex items-start gap-3">
                       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-(color:--color-error) shrink-0 mt-0.5">
                         <circle cx="12" cy="12" r="10"/>
                         <line x1="12" y1="8" x2="12" y2="12"/>
@@ -1368,74 +1266,49 @@ function ProfileEditor({
                   )}
 
                   <form onSubmit={handleDirectPasswordSubmit} className="space-y-4 max-w-md">
-                    <div>
-                      <div className="flex items-center justify-between mb-1.5">
-                        <label htmlFor="new-pwd" className="text-xs sm:text-sm font-medium text-(color:--color-text-primary)">
-                          New Password
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => setShowPassword((prev) => !prev)}
-                          className="text-xs text-(color:--color-text-secondary) hover:text-(color:--color-text-primary) font-medium"
-                        >
+                    <Input
+                      id="new-pwd"
+                      label="New Password"
+                      type={showPassword ? "text" : "password"}
+                      value={newPassword}
+                      onChange={(e) => {
+                        setNewPassword(e.target.value);
+                        setPasswordError(null);
+                      }}
+                      autoComplete="new-password"
+                      disabled={passwordSaving}
+                      placeholder="••••••••"
+                      adornment={
+                        <button type="button" className="wp-input-action wp-caption font-medium" onClick={() => setShowPassword((prev) => !prev)}>
                           {showPassword ? "Hide" : "Show"}
                         </button>
-                      </div>
-                      <input
-                        id="new-pwd"
-                        type={showPassword ? "text" : "password"}
-                        value={newPassword}
-                        onChange={(e) => {
-                          setNewPassword(e.target.value);
-                          setPasswordError(null);
-                        }}
-                        autoComplete="new-password"
-                        disabled={passwordSaving}
-                        className="w-full px-4 py-2.5 rounded-xl border border-(color:--color-border) bg-(color:--color-background)/50 text-(color:--color-text-primary) text-sm focus:outline-none focus:ring-2 focus:ring-(color:--color-focus) focus:border-transparent transition-all"
-                        placeholder="••••••••"
-                      />
-                    </div>
+                      }
+                    />
 
-                    <div>
-                      <label htmlFor="confirm-pwd" className="block text-xs sm:text-sm font-medium text-(color:--color-text-primary) mb-1.5">
-                        Confirm New Password
-                      </label>
-                      <input
-                        id="confirm-pwd"
-                        type={showPassword ? "text" : "password"}
-                        value={confirmPassword}
-                        onChange={(e) => {
-                          setConfirmPassword(e.target.value);
-                          setPasswordError(null);
-                        }}
-                        autoComplete="new-password"
-                        disabled={passwordSaving}
-                        className="w-full px-4 py-2.5 rounded-xl border border-(color:--color-border) bg-(color:--color-background)/50 text-(color:--color-text-primary) text-sm focus:outline-none focus:ring-2 focus:ring-(color:--color-focus) focus:border-transparent transition-all"
-                        placeholder="••••••••"
-                      />
-                    </div>
+                    <Input
+                      id="confirm-pwd"
+                      label="Confirm New Password"
+                      type={showPassword ? "text" : "password"}
+                      value={confirmPassword}
+                      onChange={(e) => {
+                        setConfirmPassword(e.target.value);
+                        setPasswordError(null);
+                      }}
+                      autoComplete="new-password"
+                      disabled={passwordSaving}
+                      placeholder="••••••••"
+                    />
 
                     <div className="pt-2">
-                      <button
-                        type="submit"
-                        disabled={passwordSaving || !newPassword || !confirmPassword}
-                        className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-(color:--color-accent) hover:bg-(color:--color-accent-hover) text-(color:--color-on-accent) text-xs sm:text-sm font-medium transition-all shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
-                      >
-                        {passwordSaving ? (
-                          <>
-                            <div className="w-4 h-4 border-2 border-(color:--color-surface) border-t-transparent rounded-full animate-spin" />
-                            <span>Updating Password...</span>
-                          </>
-                        ) : (
-                          "Update Password"
-                        )}
-                      </button>
+                      <Button type="submit" disabled={!newPassword || !confirmPassword} loading={passwordSaving}>
+                  {passwordSaving ? "Updating Password..." : "Update Password"}
+                </Button>
                     </div>
                   </form>
                 </div>
               </div>
             )}
-          </section>
+          </Card>
         )}
         <DeleteAccountSection />
       </main>

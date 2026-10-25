@@ -3,7 +3,7 @@
 import { signOut } from "firebase/auth";
 import { useRef, useState, type FormEvent } from "react";
 
-import { Button, Input, Modal } from "@/components/ui";
+import { Button, Card, Input, Modal } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
 import { deleteAccount, RecentLoginRequiredError } from "@/lib/api";
 import { clearLocalAccountData } from "@/lib/accountCleanup";
@@ -97,18 +97,14 @@ export default function DeleteAccountSection() {
   }
 
   return (
-    <section className="bg-(color:--color-surface) rounded-3xl border border-(color:--color-error) shadow-xs p-6 sm:p-8">
+    <Card as="section" className="wp-card--panel" style={{ borderColor: "var(--color-error)" }}>
       <h2 className="text-lg sm:text-xl font-display text-(color:--color-error) font-semibold">Danger zone</h2>
       <p className="mt-2 text-sm text-(color:--color-text-secondary)">
         Permanently delete your account and everything tied to it. This cannot be undone.
       </p>
-      <button
-        type="button"
-        onClick={openModal}
-        className="mt-5 px-5 py-2.5 rounded-xl border border-(color:--color-error) text-(color:--color-error) hover:bg-(color:--color-error-subtle) text-xs sm:text-sm font-medium transition-colors"
-      >
+      <Button variant="danger" className="mt-5" onClick={openModal}>
         Delete account
-      </button>
+      </Button>
 
       <Modal
         open={open}
@@ -188,6 +184,6 @@ export default function DeleteAccountSection() {
           )}
         </form>
       </Modal>
-    </section>
+    </Card>
   );
 }

@@ -31,6 +31,7 @@ import {
   LocationMultiPicker,
   type VerifiedPlace,
 } from "@/components/LocationPicker";
+import { Button } from "@/components/ui";
 import { MustVisitPicker } from "@/components/MustVisitPicker";
 import { saveSharedTripWorkspace, workspaceFromPlan } from "@/lib/tripPlanCache";
 import TripCreationProgress, { type CreationStage } from "@/components/TripCreationProgress";
@@ -1783,13 +1784,7 @@ function getRegionBucket(text: string): string | null {
         {editLoadError ? (
           <>
             <p role="alert" className="text-sm text-(color:--color-error) max-w-sm">{editLoadError}</p>
-            <button
-              type="button"
-              onClick={() => router.push(editTripId ? `/trip-planning?id=${encodeURIComponent(editTripId)}` : "/trips")}
-              className="px-4 py-2 rounded-lg border border-(color:--color-border) bg-(color:--color-surface) text-sm text-(color:--color-text-primary) hover:bg-(color:--color-background)"
-            >
-              Back to the trip
-            </button>
+            <Button variant="secondary" onClick={() => router.push(editTripId ? `/trip-planning?id=${encodeURIComponent(editTripId)}` : "/trips")}>Back to the trip</Button>
           </>
         ) : (
           <p role="status" aria-live="polite" className="text-sm text-(color:--color-text-secondary)">Loading your trip…</p>
@@ -1822,7 +1817,7 @@ function getRegionBucket(text: string): string | null {
           </div>
 
           {/* Stepper */}
-          <div className="flex items-center justify-center flex-1 max-w-md mx-auto md:mx-0">
+          <div className="flex items-center justify-center flex-1 w-full max-w-md mx-auto md:mx-0">
             <div className="flex items-center w-full justify-between relative">
               {/* Connecting progress lines background */}
               <div className="absolute top-4 left-6 right-6 h-0.5 bg-(color:--color-surface-muted) -z-0" />
@@ -1880,8 +1875,8 @@ function getRegionBucket(text: string): string | null {
                       className={`mt-1.5 text-[11px] sm:text-xs transition-colors whitespace-nowrap ${isActive
                         ? "font-semibold text-(color:--color-accent)"
                         : isCompleted
-                          ? "font-medium text-(color:--color-accent)/90"
-                          : "text-(color:--color-text-secondary) font-normal"
+                          ? "hidden sm:inline font-medium text-(color:--color-accent)/90"
+                          : "hidden sm:inline text-(color:--color-text-secondary) font-normal"
                         }`}
                     >
                       {step.label}
@@ -1910,18 +1905,8 @@ function getRegionBucket(text: string): string | null {
                 </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                <Link
-                  href="/login"
-                  className="inline-flex items-center justify-center px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-(color:--color-accent) text-(color:--color-on-accent) hover:bg-(color:--color-accent-hover) transition-colors shadow-xs"
-                >
-                  Log In
-                </Link>
-                <Link
-                  href="/register"
-                  className="inline-flex items-center justify-center px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-primary) hover:bg-(color:--color-background) transition-colors"
-                >
-                  Sign Up
-                </Link>
+                <Button href={routes.login} size="sm">Log In</Button>
+                <Button href={routes.createAccount} variant="secondary" size="sm">Sign Up</Button>
               </div>
             </div>
           )}
@@ -1958,7 +1943,7 @@ function getRegionBucket(text: string): string | null {
 
               {/* Trip Type */}
               <div>
-                <label className="block text-[11px] font-semibold text-(color:--color-text-secondary) uppercase tracking-wider mb-2.5">
+                <label className="wp-label mb-2 block">
                   Trip Type
                 </label>
                 <div className="grid grid-cols-2 gap-3.5">
@@ -1972,10 +1957,8 @@ function getRegionBucket(text: string): string | null {
                       setIsRoundTrip(false);
                       setFieldErrors({});
                     }}
-                    className={`flex items-center justify-center gap-2.5 py-3 px-4 rounded-xl border text-sm font-medium transition-all ${tripType === "destination"
-                      ? "border-(color:--color-accent) bg-(color:--color-surface) text-(color:--color-accent) shadow-xs ring-1 ring-(color:--color-focus)"
-                      : "border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-secondary) hover:border-(color:--color-border) hover:bg-(color:--color-background)/50"
-                      }`}
+                    aria-pressed={tripType === "destination"}
+                    className="wp-option wp-option--inline"
                   >
                     <svg className="w-4 h-4 text-current" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                       <path
@@ -1998,10 +1981,8 @@ function getRegionBucket(text: string): string | null {
                       setTripType("road_trip");
                       setFieldErrors({});
                     }}
-                    className={`flex items-center justify-center gap-2.5 py-3 px-4 rounded-xl border text-sm font-medium transition-all ${tripType === "road_trip"
-                      ? "border-(color:--color-accent) bg-(color:--color-surface) text-(color:--color-accent) shadow-xs ring-1 ring-(color:--color-focus)"
-                      : "border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-secondary) hover:border-(color:--color-border) hover:bg-(color:--color-background)/50"
-                      }`}
+                    aria-pressed={tripType === "road_trip"}
+                    className="wp-option wp-option--inline"
                   >
                     <svg className="w-4 h-4 text-current" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                       <path
@@ -2018,7 +1999,7 @@ function getRegionBucket(text: string): string | null {
 
               {/* Trip Name */}
               <div>
-                <label className="block text-[11px] font-semibold text-(color:--color-text-secondary) uppercase tracking-wider mb-2">
+                <label className="wp-label mb-2 block">
                   Trip Name <span className="text-(color:--color-error)">*</span>
                 </label>
                 <input
@@ -2031,11 +2012,8 @@ function getRegionBucket(text: string): string | null {
                     }
                   }}
                   placeholder='e.g. "Summer in Spain"'
-                  className={`w-full rounded-lg border bg-(color:--color-surface) px-3.5 py-2.5 text-sm text-(color:--color-text-primary) placeholder:text-(color:--color-text-secondary) focus:outline-none transition-all ${
-                    fieldErrors.name
-                      ? "border-(color:--color-error) ring-2 ring-(color:--color-error)/20"
-                      : "border-(color:--color-border) focus:border-(color:--color-accent) focus:ring-2 focus:ring-(color:--color-focus)/20"
-                  }`}
+                  aria-invalid={Boolean(fieldErrors.name) || undefined}
+                  className="wp-control"
                 />
                 {fieldErrors.name && (
                   <p className="text-xs text-(color:--color-error) mt-1.5 flex items-center gap-1 font-medium">
@@ -2146,7 +2124,7 @@ function getRegionBucket(text: string): string | null {
 
                   {/* Preferred Airline Selection (Destination trips only) */}
                   <div className={!suggestTransport ? "opacity-60" : ""}>
-                    <label className="block text-[11px] font-semibold text-(color:--color-text-secondary) uppercase tracking-wider mb-2">
+                    <label className="wp-label mb-2 block">
                       Preferred Airline
                     </label>
                     <select
@@ -2157,7 +2135,7 @@ function getRegionBucket(text: string): string | null {
                         setAirlineAutoFilled(false);
                         setPreferredAirline(e.target.value);
                       }}
-                      className="w-full rounded-lg border border-(color:--color-border) bg-(color:--color-surface) px-3.5 py-2.5 text-sm text-(color:--color-text-primary) focus:border-(color:--color-accent) focus:ring-2 focus:ring-(color:--color-focus)/20 focus:outline-none transition-all disabled:bg-(color:--color-surface-muted) disabled:text-(color:--color-text-secondary)"
+                      className="wp-control"
                     >
                       {AIRLINE_OPTIONS.map((airline) => (
                         <option key={airline.value} value={airline.value}>
@@ -2566,7 +2544,7 @@ function getRegionBucket(text: string): string | null {
               <div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-[11px] font-semibold text-(color:--color-text-secondary) uppercase tracking-wider mb-2">
+                    <label className="wp-label mb-2 block">
                       Departure Date <span className="text-(color:--color-error)">*</span>
                     </label>
                     <input
@@ -2600,11 +2578,8 @@ function getRegionBucket(text: string): string | null {
                           general: undefined,
                         }));
                       }}
-                      className={`w-full rounded-lg border bg-(color:--color-surface) px-3.5 py-2.5 text-sm text-(color:--color-text-primary) placeholder:text-(color:--color-text-secondary) focus:outline-none transition-all ${
-                        fieldErrors.departureDate
-                          ? "border-(color:--color-error) ring-2 ring-(color:--color-error)/20"
-                          : "border-(color:--color-border) focus:border-(color:--color-accent) focus:ring-2 focus:ring-(color:--color-focus)/20"
-                      }`}
+                      aria-invalid={Boolean(fieldErrors.departureDate) || undefined}
+                  className="wp-control"
                     />
                     {fieldErrors.departureDate && (
                       <p className="text-xs text-(color:--color-error) mt-1.5 flex items-center gap-1 font-medium">
@@ -2614,7 +2589,7 @@ function getRegionBucket(text: string): string | null {
                     )}
                   </div>
                   <div>
-                    <label className="block text-[11px] font-semibold text-(color:--color-text-secondary) uppercase tracking-wider mb-2">
+                    <label className="wp-label mb-2 block">
                       Return Date <span className="text-(color:--color-error)">*</span>
                     </label>
                     <input
@@ -2643,11 +2618,8 @@ function getRegionBucket(text: string): string | null {
                           general: undefined,
                         }));
                       }}
-                      className={`w-full rounded-lg border bg-(color:--color-surface) px-3.5 py-2.5 text-sm text-(color:--color-text-primary) placeholder:text-(color:--color-text-secondary) focus:outline-none transition-all ${
-                        fieldErrors.returnDate
-                          ? "border-(color:--color-error) ring-2 ring-(color:--color-error)/20"
-                          : "border-(color:--color-border) focus:border-(color:--color-accent) focus:ring-2 focus:ring-(color:--color-focus)/20"
-                      }`}
+                      aria-invalid={Boolean(fieldErrors.returnDate) || undefined}
+                  className="wp-control"
                     />
                     {fieldErrors.returnDate && (
                       <p className="text-xs text-(color:--color-error) mt-1.5 flex items-center gap-1 font-medium">
@@ -2661,7 +2633,7 @@ function getRegionBucket(text: string): string | null {
 
               {/* Total Budget */}
               <div>
-                <label className="block text-[11px] font-semibold text-(color:--color-text-secondary) uppercase tracking-wider mb-2">
+                <label className="wp-label mb-2 block">
                   Total Budget <span className="text-(color:--color-error)">*</span>
                 </label>
                 <div className="relative">
@@ -2678,11 +2650,9 @@ function getRegionBucket(text: string): string | null {
                       }
                     }}
                     placeholder="e.g. 4500"
-                    className={`w-full rounded-lg border bg-(color:--color-surface) pl-8 pr-3.5 py-2.5 text-sm text-(color:--color-text-primary) placeholder:text-(color:--color-text-secondary) focus:outline-none transition-all ${
-                      fieldErrors.budget
-                        ? "border-(color:--color-error) ring-2 ring-(color:--color-error)/20"
-                        : "border-(color:--color-border) focus:border-(color:--color-accent) focus:ring-2 focus:ring-(color:--color-focus)/20"
-                    }`}
+                    aria-invalid={Boolean(fieldErrors.budget) || undefined}
+                  className="wp-control"
+                  style={{ paddingLeft: "2rem" }}
                   />
                 </div>
                 {fieldErrors.budget ? (
@@ -2700,7 +2670,7 @@ function getRegionBucket(text: string): string | null {
 
               {/* Trip Pacing */}
               <div>
-                <label className="block text-[11px] font-semibold text-(color:--color-text-secondary) uppercase tracking-wider mb-2.5">
+                <label className="wp-label mb-2 block">
                   Trip Pacing
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -2711,10 +2681,8 @@ function getRegionBucket(text: string): string | null {
                       setPacingAutoFilled(false);
                       setPacing("relaxed");
                     }}
-                    className={`p-3.5 rounded-xl border text-center transition-all ${pacing === "relaxed"
-                      ? "border-(color:--color-accent) bg-(color:--color-surface) ring-1 ring-(color:--color-focus) shadow-xs"
-                      : "border-(color:--color-border) bg-(color:--color-surface) hover:border-(color:--color-border)"
-                      }`}
+                    aria-pressed={pacing === "relaxed"}
+                    className="wp-option wp-option--center"
                   >
                     <div className="font-semibold text-sm text-(color:--color-text-primary)">Relaxed</div>
                     <div className="text-[11px] text-(color:--color-text-secondary) mt-0.5 leading-snug">Few stops, lots of downtime</div>
@@ -2727,10 +2695,8 @@ function getRegionBucket(text: string): string | null {
                       setPacingAutoFilled(false);
                       setPacing("moderate");
                     }}
-                    className={`p-3.5 rounded-xl border text-center transition-all ${pacing === "moderate"
-                      ? "border-(color:--color-accent) bg-(color:--color-surface) ring-1 ring-(color:--color-focus) shadow-xs"
-                      : "border-(color:--color-border) bg-(color:--color-surface) hover:border-(color:--color-border)"
-                      }`}
+                    aria-pressed={pacing === "moderate"}
+                    className="wp-option wp-option--center"
                   >
                     <div className="font-semibold text-sm text-(color:--color-text-primary)">Moderate</div>
                     <div className="text-[11px] text-(color:--color-text-secondary) mt-0.5 leading-snug">Balanced mix of activity and rest</div>
@@ -2743,10 +2709,8 @@ function getRegionBucket(text: string): string | null {
                       setPacingAutoFilled(false);
                       setPacing("packed");
                     }}
-                    className={`p-3.5 rounded-xl border text-center transition-all ${pacing === "packed"
-                      ? "border-(color:--color-accent) bg-(color:--color-surface) ring-1 ring-(color:--color-focus) shadow-xs"
-                      : "border-(color:--color-border) bg-(color:--color-surface) hover:border-(color:--color-border)"
-                      }`}
+                    aria-pressed={pacing === "packed"}
+                    className="wp-option wp-option--center"
                   >
                     <div className="font-semibold text-sm text-(color:--color-text-primary)">Packed</div>
                     <div className="text-[11px] text-(color:--color-text-secondary) mt-0.5 leading-snug">Maximize every day</div>
@@ -2835,10 +2799,8 @@ function getRegionBucket(text: string): string | null {
                             key={option}
                             type="button"
                             onClick={() => toggleAccommodation(option)}
-                            className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-medium border transition-all ${isSelected
-                              ? "border-(color:--color-accent) bg-(color:--color-surface) text-(color:--color-accent) shadow-xs ring-1 ring-(color:--color-focus)"
-                              : "border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-primary) hover:border-(color:--color-border) hover:bg-(color:--color-background)/50"
-                              }`}
+                            aria-pressed={isSelected}
+                            className="wp-chip"
                           >
                             {option}
                           </button>
@@ -2849,7 +2811,7 @@ function getRegionBucket(text: string): string | null {
 
                   {/* Specific Accommodation Requests */}
                   <div className="pt-2">
-                    <label className="block text-[11px] font-semibold text-(color:--color-text-secondary) uppercase tracking-wider mb-2">
+                    <label className="wp-label mb-2 block">
                       Any Specific Accommodation Requests?
                     </label>
                     <textarea
@@ -2857,7 +2819,7 @@ function getRegionBucket(text: string): string | null {
                       value={accommodationRequests}
                       onChange={(e) => setAccommodationRequests(e.target.value)}
                       placeholder="e.g. prefer ocean-facing rooms, need accessible facilities..."
-                      className="w-full rounded-lg border border-(color:--color-border) bg-(color:--color-surface) px-3.5 py-2.5 text-sm text-(color:--color-text-primary) placeholder:text-(color:--color-text-secondary) focus:outline-none focus:border-(color:--color-accent) focus:ring-2 focus:ring-(color:--color-focus)/20 transition-all resize-y"
+                      className="wp-control"
                     />
                   </div>
                 </>
@@ -2918,18 +2880,12 @@ function getRegionBucket(text: string): string | null {
                     </p>
                   </div>
                   {selectedStyles.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
+                    <Button variant="ghost" size="sm" onClick={() => {
                         userEditedStyle.current = true;
                         setTripStyleAutoFilled(false);
                         setSelectedStyles([]);
                         setTripStyle("");
-                      }}
-                      className="text-xs text-(color:--color-text-secondary) hover:text-(color:--color-text-secondary) transition-colors"
-                    >
-                      Clear
-                    </button>
+                      }}>Clear</Button>
                   )}
                 </div>
 
@@ -2950,13 +2906,8 @@ function getRegionBucket(text: string): string | null {
                         type="button"
                         disabled={isExcluded}
                         onClick={() => toggleSelectedStyle(opt.value)}
-                        className={`text-left p-3 rounded-xl border transition-all relative flex flex-col justify-between ${
-                          isExcluded
-                            ? "opacity-40 bg-(color:--color-surface-muted) border-(color:--color-border) text-(color:--color-text-secondary) cursor-not-allowed select-none"
-                            : isSelected
-                            ? "border-(color:--color-accent) bg-(color:--color-surface) text-(color:--color-accent) shadow-xs ring-1 ring-(color:--color-focus)"
-                            : "border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-primary) hover:border-(color:--color-border) hover:bg-(color:--color-background)/50"
-                        }`}
+                        aria-pressed={isSelected}
+                        className="wp-option"
                       >
                         <div className="flex items-start justify-between gap-1 mb-1.5">
                           <span className="text-[10px] font-semibold uppercase tracking-wider text-(color:--color-text-secondary)">
@@ -3005,17 +2956,11 @@ function getRegionBucket(text: string): string | null {
                     </p>
                   </div>
                   {excludedStyles.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
+                    <Button variant="ghost" size="sm" onClick={() => {
                         userEditedExcludedStyles.current = true;
                         setExcludedStylesAutoFilled(false);
                         setExcludedStyles([]);
-                      }}
-                      className="text-xs text-(color:--color-text-secondary) hover:text-(color:--color-text-secondary) transition-colors"
-                    >
-                      Clear
-                    </button>
+                      }}>Clear</Button>
                   )}
                 </div>
 
@@ -3036,13 +2981,8 @@ function getRegionBucket(text: string): string | null {
                         type="button"
                         disabled={isSelected}
                         onClick={() => toggleExcludedStyle(opt.value)}
-                        className={`text-left p-3 rounded-xl border transition-all relative flex flex-col justify-between ${
-                          isSelected
-                            ? "opacity-40 bg-(color:--color-surface-muted) border-(color:--color-border) text-(color:--color-text-secondary) cursor-not-allowed select-none"
-                            : isExcluded
-                            ? "bg-rose-50/70 border-rose-300 shadow-xs ring-1 ring-rose-400 text-rose-900"
-                            : "border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-primary) hover:border-(color:--color-border) hover:bg-(color:--color-background)/50"
-                        }`}
+                        aria-pressed={isExcluded}
+                        className="wp-option wp-option--exclude"
                       >
                         <div className="flex items-start justify-between gap-1 mb-1.5">
                           <span className="text-[10px] font-semibold uppercase tracking-wider text-(color:--color-text-secondary)">
@@ -3053,7 +2993,7 @@ function getRegionBucket(text: string): string | null {
                               isSelected
                                 ? "border border-(color:--color-border) bg-(color:--color-surface-muted) text-(color:--color-text-secondary)"
                                 : isExcluded
-                                ? "bg-rose-600 text-(color:--color-on-accent)"
+                                ? "bg-(color:--color-error) text-(color:--color-on-accent)"
                                 : "border border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-secondary)"
                             }`}
                           >
@@ -3061,7 +3001,7 @@ function getRegionBucket(text: string): string | null {
                           </div>
                         </div>
                         <div>
-                          <div className={`text-xs sm:text-sm font-semibold ${isSelected ? "text-(color:--color-text-secondary)" : isExcluded ? "text-rose-900" : "text-(color:--color-text-primary)"}`}>
+                          <div className={`text-xs sm:text-sm font-semibold ${isSelected ? "text-(color:--color-text-secondary)" : isExcluded ? "text-(color:--color-error)" : "text-(color:--color-text-primary)"}`}>
                             {opt.label}
                           </div>
                           <div className="text-[11px] text-(color:--color-text-secondary) line-clamp-2 mt-0.5 leading-snug">
@@ -3076,7 +3016,7 @@ function getRegionBucket(text: string): string | null {
 
               {/* Anything Else You'd Like to Include */}
               <div className="pt-2 border-t border-(color:--color-border)">
-                <label className="block text-[11px] font-semibold text-(color:--color-text-secondary) uppercase tracking-wider mb-2">
+                <label className="wp-label mb-2 block">
                   Anything Else You&apos;d Like to Include?
                 </label>
                 <textarea
@@ -3084,7 +3024,7 @@ function getRegionBucket(text: string): string | null {
                   value={activityRequests}
                   onChange={(e) => setActivityRequests(e.target.value)}
                   placeholder="e.g. a day trip to a nearby island, a concert, local markets..."
-                  className="w-full rounded-lg border border-(color:--color-border) bg-(color:--color-surface) px-3.5 py-2.5 text-sm text-(color:--color-text-primary) placeholder:text-(color:--color-text-secondary) focus:outline-none focus:border-(color:--color-accent) focus:ring-2 focus:ring-(color:--color-focus)/20 transition-all resize-y"
+                  className="wp-control"
                 />
               </div>
             </div>
@@ -3314,7 +3254,7 @@ function getRegionBucket(text: string): string | null {
                           {excludedLocations.map((loc) => (
                             <span
                               key={loc.placeId}
-                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs bg-rose-50 text-rose-800 border border-rose-200"
+                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs bg-(color:--color-error-subtle) text-(color:--color-error) border border-(color:--color-error)"
                             >
                               <svg width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.5">
                                 <path d="M4 4l8 8M12 4l-8 8" />
@@ -3395,22 +3335,15 @@ function getRegionBucket(text: string): string | null {
           <div className="mt-10 pt-6 border-t border-(color:--color-border) flex items-center justify-between">
             {/* Left Action: Home on step 1, Back on step 2-4 */}
             {currentStep === 1 ? (
-              <Link
-                href="/trips"
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-primary) text-xs sm:text-sm font-medium hover:bg-(color:--color-background) transition-colors"
-              >
+              <Button href={routes.myTrips} variant="secondary" size="sm">
                 <span>←</span>
                 <span>Home</span>
-              </Link>
+              </Button>
             ) : (
-              <button
-                type="button"
-                onClick={handleBack}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-primary) text-xs sm:text-sm font-medium hover:bg-(color:--color-background) transition-colors"
-              >
+              <Button variant="secondary" size="sm" onClick={handleBack}>
                 <span>←</span>
                 <span>Back</span>
-              </button>
+              </Button>
             )}
 
             {/* Center: Pagination Dots */}
@@ -3428,33 +3361,14 @@ function getRegionBucket(text: string): string | null {
 
             {/* Right Action: Continue on steps 1-3, Open trip plan on step 4 */}
             {currentStep < 4 ? (
-              <button
-                type="button"
-                onClick={handleNext}
-                className="inline-flex items-center gap-1.5 px-6 py-2.5 rounded-lg bg-(color:--color-accent) hover:bg-(color:--color-accent-hover) text-(color:--color-on-accent) text-xs sm:text-sm font-medium transition-colors shadow-xs"
-              >
+              <Button onClick={handleNext}>
                 <span>Continue</span>
                 <span>→</span>
-              </button>
+              </Button>
             ) : (
-              <button
-                type="button"
-                onClick={handleOpenTripPlan}
-                disabled={isSubmitting}
-                className="inline-flex items-center gap-1.5 px-6 py-2.5 rounded-lg bg-(color:--color-accent) hover:bg-(color:--color-accent-hover) text-(color:--color-on-accent) text-xs sm:text-sm font-medium transition-colors shadow-xs disabled:opacity-60"
-              >
-                {isSubmitting ? (
-                  <>
-                    <svg className="animate-spin -ml-1 mr-2 h-4 w-4 text-(color:--color-on-accent)" fill="none" viewBox="0 0 24 24">
-                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" />
-                    </svg>
-                    <span>Generating...</span>
-                  </>
-                ) : (
-                  <span>{isEditing ? "Save & regenerate" : "Open trip plan"}</span>
-                )}
-              </button>
+              <Button onClick={handleOpenTripPlan} loading={isSubmitting}>
+                {isSubmitting ? "Generating..." : isEditing ? "Save & regenerate" : "Open trip plan"}
+              </Button>
             )}
           </div>
         </div>
