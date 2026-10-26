@@ -2434,6 +2434,8 @@ function TripPlanningContent({
                     onChangeBudget={canEditMustVisit ? handleBudgetChange : undefined}
                     hasEdits={editedByHand}
                     tripId={tripId}
+                    flight={loadedTrip?.flightRoute?.flight}
+                    flightResponse={loadedTrip?.flightRoute}
                     originCity={loadedTrip?.startingCity}
                     destinationCity={loadedTrip?.primaryDestination}
                     startDate={tripStartDate}

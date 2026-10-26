@@ -16,6 +16,9 @@ from recommendation_system.places.photos import (
     PlacePhotoFinder,
     bearing_deg,
     evaluate_scenic_photo,
+    extract_photo_location,
+    is_photo_outside_range,
+    lookup_city_coordinates,
     pick_commons,
     pick_mapillary,
 )
@@ -432,10 +435,32 @@ def test_evaluate_scenic_photo_accepts_scenic_types():
     assert allowed is True
     assert score > 0
 
+    # Tourist Attractions, Outdoors, and Nature queries
+    allowed, score = evaluate_scenic_photo("Famous tourist attraction in historic city center")
+    assert allowed is True
+    assert score > 0
+
+    allowed, score = evaluate_scenic_photo("Stunning outdoors scenery along hiking trail")
+    assert allowed is True
+    assert score > 0
+
+    allowed, score = evaluate_scenic_photo("Pristine nature reserve with alpine lake")
+    assert allowed is True
+    assert score > 0
+
+    # Confirm tourist attraction isn't accidentally rejected by tourist filter,
+    # but actual tourists at a tourist attraction are still rejected
+    assert evaluate_scenic_photo("Popular tourist attraction")[0] is True
+    assert evaluate_scenic_photo("Group of tourists posing at tourist attraction")[0] is False
+
     # Style boosting
     _, score_neutral = evaluate_scenic_photo("Mountain landscape with pine trees")
     _, score_nature = evaluate_scenic_photo("Mountain landscape with pine trees", style="nature")
     assert score_nature > score_neutral
+
+    _, score_city_neutral = evaluate_scenic_photo("Historic tourist attraction and architecture")
+    _, score_city_boosted = evaluate_scenic_photo("Historic tourist attraction and architecture", style="sightseeing")
+    assert score_city_boosted > score_city_neutral
 
 
 def test_find_destination_photo_skips_people_and_selects_scenic():
@@ -515,4 +540,124 @@ def test_find_destination_photo_falls_through_when_all_are_people():
     assert photo.source == "pexels"
     assert photo.url == "https://images.pexels.com/lake-como.jpg"
     assert calls == ["api.unsplash.com", "api.pexels.com"]
+
+
+def test_extract_photo_location_and_range_check():
+    # Direct Unsplash GPS coordinates in Paris
+    paris_item = {
+        "id": "paris-1",
+        "location": {
+            "name": "Paris, France",
+            "position": {"latitude": 48.8584, "longitude": 2.2945},
+        },
+    }
+    paris_pt = LatLng(48.8566, 2.3522)
+    extracted = extract_photo_location(paris_item)
+    assert extracted is not None
+    assert abs(extracted.lat - 48.8584) < 0.001
+    assert abs(extracted.lng - 2.2945) < 0.001
+    assert is_photo_outside_range(paris_item, paris_pt, max_range_km=50.0) is False
+
+    # Photo in Las Vegas (>8000 km from Paris)
+    vegas_item = {
+        "id": "vegas-1",
+        "location": {
+            "name": "Paris Las Vegas Hotel & Casino",
+            "position": {"latitude": 36.1125, "longitude": -115.1707},
+        },
+    }
+    extracted_vegas = extract_photo_location(vegas_item)
+    assert extracted_vegas is not None
+    assert is_photo_outside_range(vegas_item, paris_pt, max_range_km=50.0) is True
+
+    # Photo without GPS coords but alt mentions another city far away
+    far_text_item = {
+        "id": "far-1",
+        "alt_description": "Replica of Eiffel Tower in Tokyo, Japan at sunset",
+    }
+    assert is_photo_outside_range(far_text_item, paris_pt, max_range_km=50.0) is True
+
+
+def test_find_destination_photo_skips_out_of_range_photos():
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.host)
+        if request.url.host == "api.unsplash.com":
+            return httpx.Response(200, json={
+                "results": [
+                    {
+                        "id": "unsplash-vegas",
+                        "alt_description": "Eiffel Tower casino replica on Las Vegas strip",
+                        "location": {
+                            "name": "Las Vegas, Nevada",
+                            "position": {"latitude": 36.1125, "longitude": -115.1707},
+                        },
+                        "urls": {"regular": "https://images.unsplash.com/vegas-replica.jpg"},
+                    },
+                    {
+                        "id": "unsplash-paris",
+                        "alt_description": "Scenic view of Eiffel Tower and Seine river in Paris",
+                        "location": {
+                            "name": "Paris, France",
+                            "position": {"latitude": 48.8584, "longitude": 2.2945},
+                        },
+                        "user": {"name": "Paris Explorer", "links": {"html": "https://unsplash.com/@paris"}},
+                        "urls": {"regular": "https://images.unsplash.com/paris-real.jpg"},
+                    },
+                ]
+            })
+        return httpx.Response(404)
+
+    finder = _finder(handler, unsplash_key="UNSPLASH_SECRET")
+    # Query destination photo for Paris, France
+    photo = asyncio.run(finder.find_destination_photo("Paris, France"))
+    assert photo is not None
+    assert photo.source == "unsplash"
+    # Vegas replica was skipped due to exceeding range, genuine Paris photo was picked
+    assert photo.url == "https://images.unsplash.com/paris-real.jpg"
+    assert photo.credit == "Photo by Paris Explorer on Unsplash"
+
+
+def test_find_destination_photo_falls_through_when_all_are_outside_range():
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.host)
+        if request.url.host == "api.unsplash.com":
+            # All results are far outside Paris range
+            return httpx.Response(200, json={
+                "results": [
+                    {
+                        "id": "unsplash-texas",
+                        "alt_description": "Eiffel Tower in Paris Texas with cowboy hat",
+                        "location": {
+                            "position": {"latitude": 33.6609, "longitude": -95.5555},
+                        },
+                        "urls": {"regular": "https://images.unsplash.com/texas.jpg"},
+                    },
+                ]
+            })
+        if request.url.host == "api.pexels.com":
+            # Pexels has genuine Paris photo
+            return httpx.Response(200, json={
+                "photos": [
+                    {
+                        "id": 888,
+                        "alt": "Panoramic view of Paris skyline at sunset",
+                        "url": "https://www.pexels.com/photo/paris-skyline-888",
+                        "photographer": "French Artist",
+                        "src": {"large2x": "https://images.pexels.com/paris-pexels.jpg"},
+                    }
+                ]
+            })
+        return httpx.Response(404)
+
+    finder = _finder(handler, unsplash_key="UNSPLASH_SECRET", pexels_key="PEXELS_SECRET")
+    photo = asyncio.run(finder.find_destination_photo("Paris, France", location=LatLng(48.8566, 2.3522)))
+    assert photo is not None
+    assert photo.source == "pexels"
+    assert photo.url == "https://images.pexels.com/paris-pexels.jpg"
+    assert calls == ["api.unsplash.com", "api.pexels.com"]
+
 

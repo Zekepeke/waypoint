@@ -62,7 +62,7 @@ const MAP_STYLE_URL = process.env.NEXT_PUBLIC_MAPBOX_STYLE_URL || "mapbox://styl
 // Mapbox Standard draws added layers into "slots"; routes go in the middle one, under the place labels.
 const ROUTE_SLOT = MAP_STYLE_URL.includes("/standard") ? "middle" : undefined;
 
-import { lookupKnownAirportOrCityCoords, geocodeViaBackend } from "@/lib/cityCoords";
+import { lookupKnownAirportOrCityCoords, lookupAirportCoords, geocodeViaBackend } from "@/lib/cityCoords";
 
 /** Points along the great circle from a to b, so a flight path curves the way a real one does. */
 function greatCirclePoints(a: LatLng, b: LatLng, steps = 64): LatLng[] {
@@ -1551,12 +1551,23 @@ export default function TripMap({
 
         const isPreview = Boolean(previewLocationRef.current);
 
-        // === REAL DUFFEL FLIGHT PATH ===
+        // === REAL FLIGHT PATH ===
         if (liveFlight && liveFlight.waypoints && liveFlight.waypoints.length >= 2) {
           const originAirport = liveFlight.originAirport;
           const destAirport = liveFlight.destinationAirport;
-          const startPoint: LatLng = { lat: originAirport.latitude, lng: originAirport.longitude };
-          const endPoint: LatLng = { lat: destAirport.latitude, lng: destAirport.longitude };
+
+          // Ensure coordinates come from the airport location
+          const airportStart =
+            (originAirport.latitude !== 0 || originAirport.longitude !== 0)
+              ? { lat: originAirport.latitude, lng: originAirport.longitude }
+              : lookupAirportCoords(originAirport.iata) ?? lookupAirportCoords(depCity);
+          const airportEnd =
+            (destAirport.latitude !== 0 || destAirport.longitude !== 0)
+              ? { lat: destAirport.latitude, lng: destAirport.longitude }
+              : lookupAirportCoords(destAirport.iata) ?? lookupAirportCoords(destCity);
+
+          const startPoint: LatLng = airportStart ?? { lat: originAirport.latitude, lng: originAirport.longitude };
+          const endPoint: LatLng = airportEnd ?? { lat: destAirport.latitude, lng: destAirport.longitude };
 
           flightEndpointsRef.current = {
             start: startPoint,
@@ -1622,7 +1633,7 @@ export default function TripMap({
             ],
             [
               "font-size: 10px; color: #0284c7; margin-top: 6px; font-weight: 600; background: #e0f2fe; padding: 2px 6px; border-radius: 4px; display: inline-block;",
-              "✨ Live Duffel Flight Path",
+              liveFlight.provider === "ignav" ? "✨ Live Ignav Flight Path" : "✨ Live Flight Path",
             ],
           ];
           for (const [css, text] of rows) {
@@ -1703,19 +1714,21 @@ export default function TripMap({
           return;
         }
 
-        // === FALLBACK: Great-Circle City Center Path ===
-        // 1. Resolve destination coords (from props, locations list, known cities, or the backend geocoder)
-        let resolvedDestCoords: LatLng | null = destinationCoords ?? null;
-        if (!resolvedDestCoords && locations.length > 0) {
-          resolvedDestCoords = getNormalizedCoords(locations[0]);
-        }
+        // === FALLBACK: Great-Circle Airport Path ===
+        // 1. Resolve destination airport coords (from airport dictionary, known cities, or geocoder)
+        let resolvedDestCoords: LatLng | null =
+          (destinationCityName ? lookupAirportCoords(destinationCityName) : null) ?? destinationCoords ?? null;
         if (!resolvedDestCoords && destinationCityName) {
           resolvedDestCoords =
             lookupKnownAirportOrCityCoords(destinationCityName) ?? (await geocodeViaBackend(destinationCityName));
         }
+        if (!resolvedDestCoords && locations.length > 0) {
+          resolvedDestCoords = getNormalizedCoords(locations[0]);
+        }
 
-        // 2. Resolve departure coords (from props, known airport dictionary, or the backend geocoder)
-        let resolvedStartCoords: LatLng | null = startCoords ?? null;
+        // 2. Resolve departure airport coords (from airport dictionary, known cities, or geocoder)
+        let resolvedStartCoords: LatLng | null =
+          (startCityName ? lookupAirportCoords(startCityName) : null) ?? startCoords ?? null;
         if (!resolvedStartCoords && startCityName) {
           resolvedStartCoords =
             lookupKnownAirportOrCityCoords(startCityName) ?? (await geocodeViaBackend(startCityName));

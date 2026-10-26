@@ -515,15 +515,69 @@ async def create_trip(
         if dest_query:
             try:
                 from recommendation_system.api.dependencies import get_photo_finder
+                from recommendation_system.domain import LatLng
+
                 photo_finder = get_photo_finder()
                 trip_style = payload.preferences.trip_styles[0] if payload.preferences.trip_styles else None
-                photo = await photo_finder.find_destination_photo(dest_query, style=trip_style)
+
+                dest_loc: Optional[LatLng] = None
+                if payload.stops:
+                    stop_coords, _ = await _resolve_trip_stops([payload.stops[0]], places_service)
+                    if stop_coords:
+                        dest_loc = LatLng(stop_coords[0][0], stop_coords[0][1])
+                if dest_loc is None:
+                    known_c = _lookup_known_city_coords(dest_query)
+                    if known_c:
+                        dest_loc = LatLng(known_c[0], known_c[1])
+
+                photo = await photo_finder.find_destination_photo(
+                    dest_query,
+                    style=trip_style,
+                    location=dest_loc,
+                )
                 if photo:
                     payload.image_url = photo.url
                     payload.image_credit = photo.credit
                     payload.image_credit_url = photo.credit_url
             except Exception as exc:
                 logger.warning("Could not resolve scenic destination photo for %r: %r", dest_query, exc)
+
+    if payload.trip_type == "destination" and payload.preferences.suggest_transport and not payload.flight_route:
+        departure = payload.starting_city or getattr(payload.preferences, "starting_city", None)
+        destination = payload.primary_destination or (payload.stops[0].name if payload.stops else None)
+        if departure and destination:
+            try:
+                from app.services.duffel import get_destination_flight_route
+                from app.schemas.flights import FlightRouteResponse
+
+                flight = await get_destination_flight_route(
+                    departure_city=departure,
+                    destination_city=destination,
+                    departure_date=payload.start_date,
+                    return_date=payload.end_date,
+                    preferred_airline=getattr(payload.preferences, "preferred_airline", None),
+                )
+                if flight:
+                    opts = getattr(flight, "options", None) or [flight]
+                    suggs = getattr(flight, "additional_suggestions", None) or (opts[1:] if len(opts) > 1 else [])
+                    payload.flight_route = FlightRouteResponse(
+                        has_flight=True,
+                        flight=flight,
+                        options=opts,
+                        additional_suggestions=suggs,
+                        provider=flight.provider or "duffel",
+                    )
+                else:
+                    payload.flight_route = FlightRouteResponse(
+                        has_flight=False,
+                        fallback_reason="No flights found",
+                    )
+            except Exception as flight_err:
+                logger.warning("Could not pre-search flight during trip creation: %r", flight_err)
+                payload.flight_route = FlightRouteResponse(
+                    has_flight=False,
+                    fallback_reason=str(flight_err),
+                )
 
     return await asyncio.to_thread(trips_repo.create_trip, db, caller=caller, payload=payload)
 

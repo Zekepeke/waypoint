@@ -6,6 +6,7 @@ from typing import Annotated, Any, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from pydantic.alias_generators import to_camel
 
+from app.schemas.flights import FlightRouteResponse
 from recommendation_system.config import get_recommender_config
 from recommendation_system.schemas.request import check_off_path
 
@@ -241,6 +242,7 @@ class TripCreate(_CamelModel):
     image_url: Optional[str] = None
     image_credit: Optional[str] = None
     image_credit_url: Optional[str] = None
+    flight_route: Optional[FlightRouteResponse] = None
 
     preferences: TripPreferencesInput = Field(default_factory=TripPreferencesInput)
 
@@ -400,6 +402,7 @@ class TripOut(_CamelModel):
     image_url: Optional[str] = None
     image_credit: Optional[str] = None
     image_credit_url: Optional[str] = None
+    flight_route: Optional[FlightRouteResponse] = None
 
     @model_validator(mode="before")
     @classmethod

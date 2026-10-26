@@ -5,8 +5,10 @@ import logging
 from datetime import date
 from typing import Annotated, Optional
 
-from fastapi import APIRouter, Depends, Path, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
 from google.cloud.firestore import Client as FirestoreClient
+from pydantic import BaseModel, ConfigDict, Field
+from pydantic.alias_generators import to_camel
 
 from app.dependencies import (
     get_places_service,
@@ -120,7 +122,7 @@ async def get_trip_route_query(
 @router.get(
     "/flight-route",
     response_model=FlightRouteResponse,
-    summary="Get live flight route between departure city and destination using Duffel Air",
+    summary="Get live flight route between departure city and destination using Ignav (Duffel fallback)",
 )
 async def get_flight_route_preview(
     origin: Annotated[Optional[str], Query(description="Departure city name")] = None,
@@ -129,7 +131,7 @@ async def get_flight_route_preview(
     return_date: Annotated[Optional[date], Query(description="Return date (YYYY-MM-DD)")] = None,
     airline: Annotated[Optional[str], Query(description="Preferred airline")] = None,
 ) -> FlightRouteResponse:
-    """Fetch live flight route and waypoints for destination trips via Duffel (falls back to mock if unconfigured/failed)."""
+    """Fetch live flight route, options and waypoints for destination trips via 2-tier Ignav/Duffel system."""
     if not origin or not destination:
         return FlightRouteResponse(has_flight=False, fallback_reason="Origin or destination city missing")
 
@@ -142,11 +144,24 @@ async def get_flight_route_preview(
             preferred_airline=airline,
         )
         if flight:
-            return FlightRouteResponse(has_flight=True, flight=flight)
-        return FlightRouteResponse(has_flight=False, fallback_reason="No live flights found or Duffel unconfigured")
+            opts = getattr(flight, "options", None) or [flight]
+            suggs = getattr(flight, "additional_suggestions", None) or (opts[1:] if len(opts) > 1 else [])
+            return FlightRouteResponse(
+                has_flight=True,
+                flight=flight,
+                options=opts,
+                additional_suggestions=suggs,
+                provider=flight.provider or "duffel",
+            )
+        return FlightRouteResponse(has_flight=False, fallback_reason="No live flights found or unconfigured")
     except Exception as exc:
         logger.warning("Error fetching flight route preview: %r", exc)
         return FlightRouteResponse(has_flight=False, fallback_reason=str(exc))
+
+
+class FlightSelectRequest(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+    option_index: int = Field(default=0, ge=0)
 
 
 @router.get(
@@ -156,16 +171,32 @@ async def get_flight_route_preview(
 )
 async def get_trip_flight_route(
     trip_id: Annotated[str, Path(description="Trip ID")],
+    refresh: Annotated[bool, Query(description="Force re-querying flight providers instead of cached trip plan")] = False,
     caller: UserOut = Depends(optional_profile),
     db: FirestoreClient = Depends(get_db),
 ) -> FlightRouteResponse:
-    """Fetch live flight route, airport locations and waypoints for a saved destination trip."""
+    """Fetch live flight route, airport locations and waypoints for a saved destination trip.
+    Checks the trip plan first to avoid redundant external API calls unless refresh=true."""
     try:
         trip = trips_service.get_trip(db, caller, trip_id)
         if trip.trip_type != "destination":
             return FlightRouteResponse(has_flight=False, fallback_reason="Trip is not a destination trip")
+
+        # 1. Check if flight options are already saved in the trip plan
+        if not refresh:
+            try:
+                doc = db.collection("trips").document(trip_id).get()
+                if doc.exists:
+                    data = doc.to_dict() or {}
+                    stored_flight = data.get("flightRoute")
+                    if stored_flight and isinstance(stored_flight, dict) and stored_flight.get("hasFlight"):
+                        logger.info("Serving stored flight route & options for trip %s from trip plan", trip_id)
+                        return FlightRouteResponse.model_validate(stored_flight)
+            except Exception as read_err:
+                logger.warning("Failed reading cached flightRoute for trip %s: %r", trip_id, read_err)
+
         departure = trip.starting_city or getattr(trip.preferences, "starting_city", None)
-        destination = trip.ending_city or (trip.stops[0].name if trip.stops else None)
+        destination = trip.primary_destination or trip.ending_city or (trip.stops[0].name if trip.stops else None)
         if not departure or not destination:
             return FlightRouteResponse(has_flight=False, fallback_reason="Departure or destination city missing")
         airline = getattr(trip.preferences, "preferred_airline", None)
@@ -178,11 +209,68 @@ async def get_trip_flight_route(
             preferred_airline=airline,
         )
         if flight:
-            return FlightRouteResponse(has_flight=True, flight=flight)
-        return FlightRouteResponse(has_flight=False, fallback_reason="No live flights found or Duffel unconfigured")
+            opts = getattr(flight, "options", None) or [flight]
+            suggs = getattr(flight, "additional_suggestions", None) or (opts[1:] if len(opts) > 1 else [])
+            resp = FlightRouteResponse(
+                has_flight=True,
+                flight=flight,
+                options=opts,
+                additional_suggestions=suggs,
+                provider=flight.provider or "duffel",
+            )
+            # Store flight options and additional suggestions into the trip plan
+            try:
+                db.collection("trips").document(trip_id).set(
+                    {"flightRoute": resp.model_dump(by_alias=True, mode="json")},
+                    merge=True,
+                )
+                logger.info("Persisted flight options into trip plan for %s", trip_id)
+            except Exception as store_err:
+                logger.warning("Could not persist flightRoute into trip plan for %s: %r", trip_id, store_err)
+
+            return resp
+        return FlightRouteResponse(has_flight=False, fallback_reason="No live flights found or unconfigured")
     except Exception as exc:
         logger.warning("Error fetching trip flight route for %s: %r", trip_id, exc)
         return FlightRouteResponse(has_flight=False, fallback_reason=str(exc))
+
+
+@router.put(
+    "/{trip_id}/flight-route/select",
+    response_model=FlightRouteResponse,
+    summary="Select active flight option in trip plan",
+)
+async def select_trip_flight_option(
+    trip_id: Annotated[str, Path(description="Trip ID")],
+    payload: FlightSelectRequest,
+    caller: UserOut = Depends(optional_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> FlightRouteResponse:
+    """Update active flight option in the trip plan."""
+    trips_service.get_trip(db, caller, trip_id)
+    doc = db.collection("trips").document(trip_id).get()
+    if not doc.exists:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    data = doc.to_dict() or {}
+    stored_flight = data.get("flightRoute")
+    if not stored_flight or not isinstance(stored_flight, dict):
+        raise HTTPException(status_code=400, detail="No flight options stored for this trip")
+
+    flight_resp = FlightRouteResponse.model_validate(stored_flight)
+    if not flight_resp.options or payload.option_index >= len(flight_resp.options):
+        raise HTTPException(status_code=400, detail="Option index out of range")
+
+    chosen = flight_resp.options[payload.option_index]
+    flight_resp.flight = chosen
+    flight_resp.additional_suggestions = [
+        opt for idx, opt in enumerate(flight_resp.options) if idx != payload.option_index
+    ]
+
+    db.collection("trips").document(trip_id).set(
+        {"flightRoute": flight_resp.model_dump(by_alias=True, mode="json")},
+        merge=True,
+    )
+    return flight_resp
 
 
 @router.get(

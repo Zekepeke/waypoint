@@ -1,0 +1,281 @@
+from __future__ import annotations
+
+import logging
+from typing import Any, Optional
+
+import httpx
+
+from app.config import get_settings
+from app.schemas.flights import AirportLocation, FlightRouteResult, FlightSegment
+from app.services.flights.airports import get_airport_location
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_IGNAV_BASE_URL = "https://ignav.com/api"
+DEFAULT_TIMEOUT_S = 12.0
+
+
+class IgnavError(Exception):
+    """Raised when an Ignav API call fails."""
+
+    def __init__(self, message: str, status_code: Optional[int] = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class IgnavClient:
+    """Async client for the Ignav Flight Prices & Booking Links REST API (https://ignav.com/docs)."""
+
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        base_url: str = DEFAULT_IGNAV_BASE_URL,
+        http_client: Optional[httpx.AsyncClient] = None,
+        timeout: float = DEFAULT_TIMEOUT_S,
+    ) -> None:
+        self.api_key = api_key if api_key is not None else get_settings().ignav_api_key
+        self.base_url = base_url.rstrip("/")
+        self._http_client = http_client
+        self._timeout = timeout
+
+    @property
+    def is_configured(self) -> bool:
+        """True if an Ignav API key is configured."""
+        return bool(self.api_key and self.api_key.strip())
+
+    def _headers(self) -> dict[str, str]:
+        return {
+            "X-Api-Key": self.api_key,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+
+    async def _request(self, method: str, path: str, json_body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+        if not self.is_configured:
+            raise IgnavError("Ignav API key is not configured.", status_code=401)
+
+        url = f"{self.base_url}{path}"
+        headers = self._headers()
+
+        async def _do(client: httpx.AsyncClient) -> httpx.Response:
+            return await client.request(method, url, json=json_body, headers=headers, timeout=self._timeout)
+
+        try:
+            if self._http_client is not None:
+                res = await _do(self._http_client)
+            else:
+                async with httpx.AsyncClient() as client:
+                    res = await _do(client)
+
+            if res.status_code in (401, 403):
+                raise IgnavError("Ignav API authentication failed. Verify your X-Api-Key.", status_code=res.status_code)
+            if res.status_code == 429:
+                raise IgnavError("Ignav API rate limit exceeded.", status_code=429)
+            if res.status_code >= 400:
+                raise IgnavError(f"Ignav API returned HTTP {res.status_code}: {res.text}", status_code=res.status_code)
+
+            return res.json()
+        except httpx.RequestError as exc:
+            raise IgnavError(f"Ignav network request failed: {exc}") from exc
+
+    async def search_round_trip(
+        self,
+        origin: str,
+        destination: str,
+        departure_date: str,
+        return_date: str,
+        cabin_class: str = "economy",
+        preferred_airline: Optional[str] = None,
+    ) -> list[FlightRouteResult]:
+        """Search round-trip flight fares on Ignav."""
+        body: dict[str, Any] = {
+            "origin": origin.upper(),
+            "destination": destination.upper(),
+            "departure_date": departure_date,
+            "return_date": return_date,
+            "cabin_class": cabin_class,
+        }
+        res = await self._request("POST", "/fares/round-trip", json_body=body)
+        itineraries = list(res.get("itineraries") or [])
+        return parse_ignav_itineraries(itineraries, origin, destination, preferred_airline=preferred_airline)
+
+    async def search_one_way(
+        self,
+        origin: str,
+        destination: str,
+        departure_date: str,
+        cabin_class: str = "economy",
+        preferred_airline: Optional[str] = None,
+    ) -> list[FlightRouteResult]:
+        """Search one-way flight fares on Ignav."""
+        body: dict[str, Any] = {
+            "origin": origin.upper(),
+            "destination": destination.upper(),
+            "departure_date": departure_date,
+            "cabin_class": cabin_class,
+        }
+        res = await self._request("POST", "/fares/one-way", json_body=body)
+        itineraries = list(res.get("itineraries") or [])
+        return parse_ignav_itineraries(itineraries, origin, destination, preferred_airline=preferred_airline)
+
+    async def get_booking_link(self, ignav_id: str) -> Optional[str]:
+        """Retrieve booking link for an itinerary using its unique ignav_id."""
+        try:
+            res = await self._request("POST", "/fares/booking-links", json_body={"ignav_id": ignav_id})
+            links = res.get("links") or res.get("booking_links") or []
+            if isinstance(links, list) and links:
+                first = links[0]
+                if isinstance(first, str):
+                    return first
+                if isinstance(first, dict):
+                    return first.get("url") or first.get("booking_url")
+            if isinstance(res.get("booking_url"), str):
+                return res["booking_url"]
+        except Exception as exc:
+            logger.warning("Could not fetch Ignav booking link for %s: %r", ignav_id, exc)
+        return f"https://ignav.com/book/{ignav_id}"
+
+
+def parse_ignav_itineraries(
+    itineraries: list[dict[str, Any]],
+    origin_iata: str,
+    destination_iata: str,
+    preferred_airline: Optional[str] = None,
+) -> list[FlightRouteResult]:
+    """Parse raw Ignav itineraries JSON into a list of structured FlightRouteResult options."""
+    if not itineraries:
+        return []
+
+    results: list[FlightRouteResult] = []
+
+    for item in itineraries:
+        try:
+            price_info = item.get("price") or {}
+            price_val = float(price_info.get("amount") or 0.0)
+            price_currency = str(price_info.get("currency") or "USD")
+            formatted_price = f"${price_val:,.0f}" if price_currency == "USD" else f"{price_currency} {price_val:,.0f}"
+
+            outbound = item.get("outbound") or {}
+            carrier_name = str(outbound.get("carrier") or "Airline")
+            total_duration_mins = int(outbound.get("duration_minutes") or 0)
+            duration_text = (
+                f"{total_duration_mins // 60}h {total_duration_mins % 60}m"
+                if total_duration_mins > 0
+                else "Direct"
+            )
+
+            raw_segments = list(outbound.get("segments") or [])
+            parsed_segments: list[FlightSegment] = []
+            waypoints: list[dict[str, float]] = []
+
+            for seg in raw_segments:
+                orig_code = str(seg.get("departure_airport") or origin_iata).upper()
+                dest_code = str(seg.get("arrival_airport") or destination_iata).upper()
+
+                orig_loc = get_airport_location(orig_code)
+                dest_loc = get_airport_location(dest_code)
+
+                # Collect coordinates along segments
+                if orig_loc.latitude != 0.0 or orig_loc.longitude != 0.0:
+                    waypoints.append({"lat": orig_loc.latitude, "lng": orig_loc.longitude})
+                if dest_loc.latitude != 0.0 or dest_loc.longitude != 0.0:
+                    waypoints.append({"lat": dest_loc.latitude, "lng": dest_loc.longitude})
+
+                carrier_code = str(seg.get("marketing_carrier_code") or "").upper()
+                flight_num = str(seg.get("flight_number") or "").strip()
+                full_flight_num = (
+                    f"{carrier_code} {flight_num}".strip()
+                    if carrier_code and flight_num and not flight_num.startswith(carrier_code)
+                    else (flight_num or carrier_code or "Flight")
+                )
+
+                seg_duration = int(seg.get("duration_minutes") or 0)
+                seg_duration_text = (
+                    f"{seg_duration // 60}h {seg_duration % 60}m"
+                    if seg_duration > 0
+                    else duration_text
+                )
+
+                parsed_segments.append(
+                    FlightSegment(
+                        origin=orig_loc,
+                        destination=dest_loc,
+                        airline=str(seg.get("operating_carrier_name") or carrier_name),
+                        airline_code=carrier_code or None,
+                        flight_number=full_flight_num,
+                        departing_at=str(seg.get("departure_time_local") or ""),
+                        arriving_at=str(seg.get("arrival_time_local") or ""),
+                        duration=seg_duration_text,
+                    )
+                )
+
+            # Overall origin and destination
+            first_origin = parsed_segments[0].origin if parsed_segments else get_airport_location(origin_iata)
+            final_destination = parsed_segments[-1].destination if parsed_segments else get_airport_location(destination_iata)
+            overall_flight_num = parsed_segments[0].flight_number if parsed_segments else "Flight"
+
+            # Clean ordered waypoints
+            clean_waypoints: list[dict[str, float]] = []
+            if first_origin.latitude != 0.0 or first_origin.longitude != 0.0:
+                clean_waypoints.append({"lat": first_origin.latitude, "lng": first_origin.longitude})
+            for s in parsed_segments[:-1]:
+                if (s.destination.latitude != 0.0 or s.destination.longitude != 0.0) and (
+                    not clean_waypoints or clean_waypoints[-1]["lat"] != s.destination.latitude or clean_waypoints[-1]["lng"] != s.destination.longitude
+                ):
+                    clean_waypoints.append({"lat": s.destination.latitude, "lng": s.destination.longitude})
+            if final_destination.latitude != 0.0 or final_destination.longitude != 0.0:
+                if not clean_waypoints or clean_waypoints[-1]["lat"] != final_destination.latitude or clean_waypoints[-1]["lng"] != final_destination.longitude:
+                    clean_waypoints.append({"lat": final_destination.latitude, "lng": final_destination.longitude})
+
+            ignav_id = item.get("ignav_id") or ""
+            booking_url = (
+                f"https://ignav.com/book/{ignav_id}"
+                if ignav_id
+                else f"https://www.google.com/travel/flights?q=Flights%20to%20{final_destination.iata}%20from%20{first_origin.iata}"
+            )
+
+            stops_count = max(0, len(parsed_segments) - 1)
+
+            results.append(
+                FlightRouteResult(
+                    origin_airport=first_origin,
+                    destination_airport=final_destination,
+                    airline=carrier_name,
+                    flight_number=overall_flight_num,
+                    price_usd=price_val if price_val > 0 else None,
+                    price_formatted=formatted_price if price_val > 0 else None,
+                    duration_text=duration_text,
+                    stops=stops_count,
+                    segments=parsed_segments,
+                    waypoints=clean_waypoints if len(clean_waypoints) >= 2 else waypoints,
+                    booking_url=booking_url,
+                    is_live=True,
+                    provider="ignav",
+                )
+            )
+        except Exception as exc:
+            logger.warning("Failed parsing Ignav itinerary option: %r", exc)
+            continue
+
+    if not results:
+        return []
+
+    # Sort: Preferred airline first (if matching), then by price ascending
+    if preferred_airline:
+        target = preferred_airline.strip().lower()
+        results.sort(
+            key=lambda r: (
+                0 if target in r.airline.lower() else 1,
+                r.price_usd or 999999.0,
+            )
+        )
+    else:
+        results.sort(key=lambda r: r.price_usd or 999999.0)
+
+    return results
+
+
+def get_ignav_client() -> IgnavClient:
+    """Dependency helper to create a default IgnavClient."""
+    return IgnavClient()
+

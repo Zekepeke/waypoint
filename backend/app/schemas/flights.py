@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 
@@ -42,10 +42,24 @@ class FlightRouteResult(_CamelModel):
     waypoints: list[dict[str, float]] = []
     booking_url: Optional[str] = None
     is_live: bool = True
+    provider: Optional[str] = None  # "ignav" or "duffel"
+    options: list[FlightRouteResult] = Field(default_factory=list)
+    additional_suggestions: list[FlightRouteResult] = Field(default_factory=list)
+    nearby_origin_used: Optional[str] = None
+    nearby_destination_used: Optional[str] = None
 
 
 class FlightRouteResponse(_CamelModel):
     has_flight: bool
     flight: Optional[FlightRouteResult] = None
+    options: list[FlightRouteResult] = Field(default_factory=list)
+    additional_suggestions: list[FlightRouteResult] = Field(default_factory=list)
+    provider: Optional[str] = None
     fallback_reason: Optional[str] = None
+    nearby_origin_used: Optional[str] = None
+    nearby_destination_used: Optional[str] = None
+
+
+FlightRouteResult.model_rebuild()
+
 

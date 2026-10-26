@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import type { BudgetSummary, FlightRouteResult } from "@/lib/api";
+import { useEffect, useState } from "react";
+import type { BudgetSummary, FlightRouteResponse, FlightRouteResult } from "@/lib/api";
 import FlightDetailsWidget from "./FlightDetailsWidget";
 
 /** A visit as far as cost goes. */
@@ -60,21 +60,33 @@ export interface LiveBudget {
   status: BudgetSummary["status"];
 }
 
+function isLiveFlight(f?: FlightRouteResult | null): boolean {
+  if (!f) return false;
+  return Boolean(f.isLive && (f.provider === "ignav" || f.provider === "duffel"));
+}
+
 /**
  * The trip's cost as the plan stands now: the visits' own estimates, plus getting there and getting around from
  * the generated summary (those don't change with edits). Mirrors the backend's budget.summarize.
+ * Uses the real flight cost when a real flight exists instead of the estimated distance cost.
  */
-export function liveBudget(summary: BudgetSummary, visits: CostedVisit[]): LiveBudget {
+export function liveBudget(
+  summary: BudgetSummary,
+  visits: CostedVisit[],
+  realFlightCostUsd?: number | null
+): LiveBudget {
   const activitiesUsd = visits.reduce((sum, v) => sum + (!v.isMeal ? v.estimatedCostUsd ?? 0 : 0), 0);
   const mealsUsd = visits.reduce((sum, v) => sum + (v.isMeal ? v.estimatedCostUsd ?? 0 : 0), 0);
-  const totalUsd = summary.transport.usd + activitiesUsd + mealsUsd + summary.localTransitUsd;
+  const transportUsd =
+    realFlightCostUsd != null && realFlightCostUsd > 0 ? realFlightCostUsd : summary.transport.usd;
+  const totalUsd = transportUsd + activitiesUsd + mealsUsd + summary.localTransitUsd;
   const budgetUsd = summary.budgetUsd ?? null;
   return {
     totalUsd,
     activitiesUsd,
     mealsUsd,
     localTransitUsd: summary.localTransitUsd,
-    transportUsd: summary.transport.usd,
+    transportUsd,
     budgetUsd,
     remainingUsd: budgetUsd == null ? null : budgetUsd - totalUsd,
     status: budgetUsd == null ? "no_budget" : totalUsd <= budgetUsd ? "within" : "over",
@@ -115,6 +127,8 @@ export interface BudgetTrackerProps {
   tripId?: string | null;
   /** Directly provided flight route result if already fetched. */
   flight?: FlightRouteResult | null;
+  /** Full flight route response from trip document if already stored. */
+  flightResponse?: FlightRouteResponse | null;
   /** Departure city name. */
   originCity?: string | null;
   /** Destination city name. */
@@ -134,6 +148,7 @@ export default function BudgetTracker({
   hasEdits = false,
   tripId,
   flight,
+  flightResponse,
   originCity,
   destinationCity,
   startDate,
@@ -164,12 +179,43 @@ export default function BudgetTracker({
       setSaving(false);
     }
   }
-  const live = liveBudget(summary, visits);
+
+  const initialFlight =
+    flight && isLiveFlight(flight)
+      ? flight
+      : flightResponse?.flight && isLiveFlight(flightResponse.flight)
+      ? flightResponse.flight
+      : null;
+  const [activeFlight, setActiveFlight] = useState<FlightRouteResult | null>(initialFlight);
+
+  useEffect(() => {
+    if (flight && isLiveFlight(flight)) {
+      setActiveFlight(flight);
+    } else if (flightResponse?.flight && isLiveFlight(flightResponse.flight)) {
+      setActiveFlight(flightResponse.flight);
+    } else if (flightResponse && !flightResponse.hasFlight) {
+      setActiveFlight(null);
+    }
+  }, [flight, flightResponse]);
+
+  const realFlightPrice =
+    activeFlight && activeFlight.priceUsd != null && activeFlight.priceUsd > 0
+      ? activeFlight.priceUsd
+      : null;
+
+  const live = liveBudget(summary, visits, realFlightPrice);
   const over = live.status === "over";
   const share = live.budgetUsd ? Math.min(1, live.totalUsd / live.budgetUsd) : 0;
 
   const rows: { label: string; usd: number; note?: string }[] = [
-    { label: transportLabel(summary), usd: live.transportUsd, note: summary.transport.note },
+    {
+      label: transportLabel(summary),
+      usd: live.transportUsd,
+      note:
+        realFlightPrice != null
+          ? `${activeFlight?.airline ? `${activeFlight.airline} ` : ""}real flight fare`
+          : summary.transport.note,
+    },
     { label: "Food", usd: live.mealsUsd },
     { label: "Tickets & activities", usd: live.activitiesUsd },
   ];
@@ -228,7 +274,8 @@ export default function BudgetTracker({
                 {row.label.startsWith("Flight") && (
                   <div className="pt-1 pb-1">
                     <FlightDetailsWidget
-                      flight={flight}
+                      flight={activeFlight ?? flight ?? flightResponse?.flight}
+                      flightResponse={flightResponse}
                       tripId={tripId}
                       originCity={originCity ?? summary.transport.origin}
                       destinationCity={destinationCity ?? summary.transport.destination}
@@ -237,6 +284,7 @@ export default function BudgetTracker({
                       preferredAirline={preferredAirline}
                       estimatedCostUsd={live.transportUsd}
                       defaultExpanded={true}
+                      onFlightSelect={(selected) => setActiveFlight(selected)}
                     />
                   </div>
                 )}

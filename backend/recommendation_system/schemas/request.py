@@ -112,6 +112,7 @@ class GenerateRequest(CamelModel):
     # Destination trips: the city the traveler flies from, picked like a stop. Only used to price the flight;
     # never searched.
     departure: Optional[StopInput] = None
+    real_flight_cost_usd: Optional[float] = None
     refresh_search: bool = False
 
     @field_validator("must_visit")

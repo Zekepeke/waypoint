@@ -99,6 +99,9 @@ def create_trip(
         "packingList": [],
     }
 
+    if payload.flight_route:
+        trip_data["flightRoute"] = payload.flight_route.model_dump(by_alias=True, mode="json")
+
     member_data: dict[str, Any] = {
         "userId": caller.uid,
         "username": caller.username,

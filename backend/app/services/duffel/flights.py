@@ -59,49 +59,17 @@ def parse_duration_text(iso_duration: str) -> str:
     return " ".join(parts) or iso_duration
 
 
-async def resolve_city_iata(city_name: str, client: DuffelClient) -> Optional[str]:
-    """Resolve a city name to an IATA metro or airport code using Duffel's Places API."""
-    cleaned = _clean_query(city_name)
-    if not cleaned:
-        return None
+from app.services.flights.airports import (
+    _clean_city_query,
+    get_stored_city_iata,
+    resolve_city_iata as _resolve_iata_store,
+)
 
-    # If already a 3-letter IATA code, return directly
-    if len(cleaned) == 3 and cleaned.isalpha():
-        return cleaned.upper()
 
-    key = cleaned.lower()
-    if key in _CITY_IATA_CACHE:
-        return _CITY_IATA_CACHE[key]
-
-    if not client.is_configured:
-        return None
-
-    try:
-        res = await client.get("/places/suggestions", params={"query": cleaned})
-        data = res.get("data", [])
-        if not data or not isinstance(data, list):
-            _CITY_IATA_CACHE[key] = None
-            return None
-
-        # Prefer metro/city IATA code (e.g. LON, NYC, PAR)
-        for place in data:
-            if isinstance(place, dict) and place.get("type") == "city" and place.get("iata_code"):
-                iata = str(place["iata_code"]).upper()
-                _CITY_IATA_CACHE[key] = iata
-                return iata
-
-        # Fallback to first airport with an IATA code
-        for place in data:
-            if isinstance(place, dict) and place.get("iata_code"):
-                iata = str(place["iata_code"]).upper()
-                _CITY_IATA_CACHE[key] = iata
-                return iata
-
-    except Exception as exc:
-        logger.warning("Duffel city IATA lookup failed for '%s': %r", city_name, exc)
-
-    _CITY_IATA_CACHE[key] = None
-    return None
+async def resolve_city_iata(city_name: str, client: Optional[DuffelClient] = None) -> Optional[str]:
+    """Resolve a city name to an IATA metro or airport code using local persistent storage and Duffel Places API."""
+    duffel = client or get_duffel_client()
+    return await _resolve_iata_store(city_name, duffel_client=duffel)
 
 
 async def get_destination_flight_route(
@@ -112,20 +80,25 @@ async def get_destination_flight_route(
     preferred_airline: Optional[str] = None,
     client: Optional[DuffelClient] = None,
 ) -> Optional[FlightRouteResult]:
-    """Retrieve actual flight route data for a destination trip via Duffel Air.
+    """Retrieve actual flight route data for a destination trip via the 2-tier flight system.
 
-    Returns None if Duffel is not configured, airports cannot be resolved, or no flights are found,
-    allowing the frontend and planner to seamlessly use the great-circle fallback.
+    Tries Ignav (Tier 1) first, then falls back to Duffel (Tier 2).
+    Returns None if neither provider finds flights, allowing the frontend to seamlessly use the geodesic fallback.
     """
     duffel = client or get_duffel_client()
-    if not duffel.is_configured:
-        return None
+    from app.services.flights.service import get_flight_route_2tier
 
-    origin_iata = await resolve_city_iata(departure_city, duffel)
-    dest_iata = await resolve_city_iata(destination_city, duffel)
-
-    if not origin_iata or not dest_iata or origin_iata == dest_iata:
-        return None
+    res = await get_flight_route_2tier(
+        departure_city=departure_city,
+        destination_city=destination_city,
+        departure_date=departure_date,
+        return_date=return_date,
+        preferred_airline=preferred_airline,
+        duffel_client=duffel,
+    )
+    if res.has_flight and res.flight:
+        return res.flight
+    return None
 
     today = date.today()
     dep_date: date

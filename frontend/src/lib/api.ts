@@ -799,6 +799,7 @@ export interface TripResponse {
   updatedAt: string;
   shareLink: string | null;
   packingList: string[];
+  flightRoute?: FlightRouteResponse | null;
 }
 export interface PlanHourlyForecastPoint {
   time: string;
@@ -1288,19 +1289,46 @@ export interface FlightRouteResult {
   waypoints: Array<{ lat: number; lng: number }>;
   bookingUrl?: string | null;
   isLive: boolean;
+  provider?: "ignav" | "duffel" | "scheduled" | null;
 }
 
 export interface FlightRouteResponse {
   hasFlight: boolean;
   flight?: FlightRouteResult | null;
+  options?: FlightRouteResult[];
+  additionalSuggestions?: FlightRouteResult[];
+  provider?: "ignav" | "duffel" | "scheduled" | null;
   fallbackReason?: string | null;
+  nearbyOriginUsed?: string | null;
+  nearbyDestinationUsed?: string | null;
 }
 
 /** Get live flight route, airport locations and waypoints for a saved destination trip */
-export function getTripFlightRoute(tripId: string, token?: string): Promise<FlightRouteResponse> {
+export function getTripFlightRoute(
+  tripId: string,
+  refresh: boolean = false,
+  token?: string,
+): Promise<FlightRouteResponse> {
+  const qs = refresh ? "?refresh=true" : "";
   return request<FlightRouteResponse>(
-    `/trips/${encodeURIComponent(tripId)}/flight-route`,
+    `/trips/${encodeURIComponent(tripId)}/flight-route${qs}`,
     { method: "GET" },
+    token,
+  );
+}
+
+/** Select and persist an active flight option on the trip plan */
+export function selectTripFlightOption(
+  tripId: string,
+  optionIndex: number,
+  token?: string,
+): Promise<FlightRouteResponse> {
+  return request<FlightRouteResponse>(
+    `/trips/${encodeURIComponent(tripId)}/flight-route/select`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ optionIndex }),
+    },
     token,
   );
 }

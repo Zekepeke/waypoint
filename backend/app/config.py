@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     pexels_api_key: str = Field(default="", validation_alias=AliasChoices("PEXELS_API_KEY", "PEXELS_KEY"))
     # Duffel API (Flights and Stays/Accommodations). Optional; distance formulas & fallback used when omitted.
     duffel_api_token: str = Field(default="", validation_alias=AliasChoices("DUFFEL_API_TOKEN", "DUFFEL_TOKEN"))
+    # Ignav Flight Prices & Booking Links API (ignav.com). Optional primary flight provider; falls back to Duffel.
+    ignav_api_key: str = Field(default="", validation_alias=AliasChoices("IGNAV_API_KEY", "IGNAV_KEY"))
     enable_weather: bool = True
     enable_wikipedia_photos: bool = False
     # Per-user limits on endpoints that spend shared third-party quota (app/rate_limit.py).

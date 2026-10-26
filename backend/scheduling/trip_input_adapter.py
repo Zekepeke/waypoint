@@ -361,6 +361,16 @@ def trip_json_to_generate_request(trip_data: Union[dict[str, Any], str, Path]) -
         suggest_transport=suggest_transport,
     )
 
+    flight_route = data.get("flightRoute") or data.get("flight_route")
+    real_flight_cost_usd = None
+    if isinstance(flight_route, dict):
+        flight_obj = flight_route.get("flight")
+        if isinstance(flight_obj, dict) and flight_obj.get("isLive") and flight_obj.get("priceUsd"):
+            try:
+                real_flight_cost_usd = float(flight_obj["priceUsd"])
+            except (ValueError, TypeError):
+                real_flight_cost_usd = None
+
     return GenerateRequest(
         trip_type=trip_type,
         start_date=start_date,
@@ -374,6 +384,7 @@ def trip_json_to_generate_request(trip_data: Union[dict[str, Any], str, Path]) -
         suggest_hotels=suggest_hotels,
         suggest_transport=suggest_transport,
         departure=extract_departure({**data, "tripType": trip_type}),
+        real_flight_cost_usd=real_flight_cost_usd,
     )
 
 
