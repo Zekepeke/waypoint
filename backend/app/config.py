@@ -43,6 +43,16 @@ class Settings(BaseSettings):
     location_updates_per_minute: int = 20
     # Reads of the trip's shared locations (an open planner polls every ~10 s).
     location_reads_per_minute: int = 30
+    # Trip assistant (backend/trip_assistant): Groq-hosted LLM. Without a key the assistant answers 503.
+    groq_api_key: str = ""
+    groq_model: str = "openai/gpt-oss-120b"
+    # Used once when the primary model is rate limited (Groq counts limits per model).
+    groq_fallback_model: str = "openai/gpt-oss-20b"
+    groq_timeout_s: float = 20.0
+    chat_messages_per_minute: int = 6
+    # Groq's free tier allows 8,000 tokens a minute for the whole account; stay under it ourselves so users
+    # get a clear "busy" message instead of a provider error. Cached prompt tokens don't count.
+    assistant_tokens_per_minute: int = 7000
 
     model_config = SettingsConfigDict(
         env_file=ENV_FILE,

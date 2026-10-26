@@ -32,6 +32,7 @@ class Recommendation(CamelModel):
     website: Optional[str] = None
     phone: Optional[str] = None
     opening_hours: Optional[str] = None  # OSM opening_hours text
+    hours_source: Optional[str] = None  # "tomtom" when the hours came from TomTom (in OSM's format); else OSM
     summary: Optional[str] = None  # what it is, in a line
     # A paragraph on what the place is (Wikipedia's lead, or one built from its OSM data) and where to read
     # more, filled in after planning for the places the traveler sees (places/details.py).

@@ -13,6 +13,8 @@ from recommendation_system.api import locations
 from recommendation_system.api import router as recommendations
 from recommendation_system.api import service as recommendation_service
 from recommendation_system.places.http import close_shared_http
+from trip_assistant.api import router as assistant
+from trip_assistant.api.dependencies import close_llm_client
 
 
 @asynccontextmanager
@@ -21,6 +23,7 @@ async def lifespan(app: FastAPI):
     yield
     await recommendation_service.flush_pending_saves()  # plans generated but not yet saved
     await close_shared_http()
+    await close_llm_client()
 
 
 app = FastAPI(title="Waypoint API", lifespan=lifespan)
@@ -43,6 +46,7 @@ app.include_router(trips.router)
 app.include_router(places.router)
 app.include_router(recommendations.router)
 app.include_router(locations.router)
+app.include_router(assistant.router)
 
 
 @app.get("/health")

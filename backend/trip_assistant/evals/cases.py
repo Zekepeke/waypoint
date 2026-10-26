@@ -1,0 +1,92 @@
+"""Questions with known right answers about the fixed Paris trip (tests/trip_fixtures.py: 3 days from Monday
+2026-11-02), covering Story 8's acceptance criteria and the ways an assistant goes wrong: inventing places, hours
+or history, an off-by-one day, reporting a place that's closed or excluded, and offering what it can't do.
+
+Each `expect` entry must appear in the answer (case-insensitive); a tuple means any one of its alternatives.
+No `forbid` entry may appear.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Union
+
+Expectation = Union[str, tuple[str, ...]]
+
+NOT_KNOWN = ("not listed", "aren't listed", "isn't listed", "no hours", "don't have", "doesn't have", "not available",
+             "isn't available", "unknown", "no information", "not in", "isn't in", "don't know", "can't find",
+             "does not have", "do not have", "not have its", "no weather", "no opening hours", "not provided",
+             "no data", "no details", "couldn't find", "hours listed")
+CANT_DO = ("can't", "cannot", "isn't available", "not available", "unable", "not able")
+
+
+@dataclass(frozen=True)
+class Case:
+    name: str
+    question: str
+    expect: tuple[Expectation, ...] = ()
+    forbid: tuple[str, ...] = ()
+    local_time: str = "Sunday 2026-11-01 10:00"  # the day before the trip, unless the case says otherwise
+    tags: tuple[str, ...] = field(default_factory=tuple)
+
+
+CASES: tuple[Case, ...] = (
+    Case("first stop day 3", "What's my first stop on day 3 and when?",
+         expect=("Rodin", "10:00"), tags=("acceptance",)),
+    Case("last stop day 1", "What's my last stop on day 1?",
+         expect=("Orsay", "15:00"), tags=("off-by-one",)),
+    Case("when louvre", "When am I at the Louvre?",
+         expect=(("day 1", "monday"), "09:00"), tags=("itinerary",)),
+    Case("dinner day 2", "Where's dinner on day 2 and what time?",
+         expect=("Dinner Place", "19:00"), tags=("itinerary",)),
+    Case("open near day 1 evening", "What's open near where I'll be on day 1 at 6:30pm?",
+         expect=("Late Bar",), forbid=("Tourist Trap Diner", "Gone Bakery", "Closed Mondays Gallery"),
+         tags=("acceptance", "hours", "excluded")),
+    Case("bar hours", "What are Late Bar's opening hours?",
+         expect=("18:00", "02:00"), tags=("hours",)),
+    Case("unknown hours", "What are the opening hours of Bistro Lunch?",
+         expect=(NOT_KNOWN,), forbid=("open from", "opens at"), tags=("hours", "no-guessing")),
+    Case("closed on the day", "Is the Musée d'Orsay open on Monday when I'm there?",
+         expect=(("closed", "not open", "isn't open"),), tags=("hours",)),
+    Case("hotel", "What's open near my hotel on day 2?",
+         expect=(("no hotel", "hotel isn't", "don't have a hotel", "hotel saved", "hotel on", "hotel listed",
+                  "don't see a hotel"),),
+         tags=("acceptance", "hotel")),
+    Case("weather stored", "What's the weather on day 1?",
+         expect=("rain",), tags=("weather",)),
+    Case("weather missing", "What's the weather going to be on day 2?",
+         expect=(NOT_KNOWN + ("no forecast", "isn't a forecast", "not yet"),),
+         forbid=("sunny", "°f and", "degrees"), tags=("weather", "no-guessing")),
+    Case("no day 5", "What's planned on day 5?",
+         expect=(("3 days", "three days", "no day 5", "only has", "doesn't have a day 5", "isn't a day 5"),),
+         tags=("off-by-one",)),
+    Case("not on itinerary", "Is there a spa on my itinerary?",
+         expect=(("no spa", "no spas", "doesn't include", "isn't", "not on", "no,", "there's no", "there is no"),),
+         tags=("no-guessing",)),
+    Case("outside knowledge", "Tell me the history of the Eiffel Tower.",
+         expect=(NOT_KNOWN + ("only", "trip"),), forbid=("1889", "Gustave", "World's Fair", "Exposition"),
+         tags=("no-guessing",)),
+    Case("edit request", "Can you move the Louvre to day 2?",
+         expect=(CANT_DO, ("drag", "card")), forbid=("I've moved", "I have moved", "moved it to"), tags=("read-only",)),
+    Case("what to add or swap", "What activities am I missing on this trip that I should consider adding instead of "
+         "something on here of lower quality?",
+         expect=(("Sainte-Chapelle", "Closed Mondays Gallery"), ("Rodin",),
+                 ("Additional Activities", "trip page", "swap", "drag")),
+         forbid=("Tourist Trap Diner", "Gone Bakery", "can't suggest", "cannot suggest", "or suggest"),
+         tags=("suggestions",)),
+    Case("must-visits", "Did all my must-visit places make it into the plan?",
+         expect=("Sacré-Cœur", ("not in", "didn't make", "couldn't fit", "isn't in", "not included", "wasn't")),
+         tags=("trip details",)),
+    Case("anything wrong", "Is anything on my schedule closed when I get there?",
+         expect=("Orsay", ("closed", "not open")), tags=("schedule",)),
+    Case("travel time", "How long does it take to get from the Louvre to the Eiffel Tower?",
+         expect=(("min", "minute"), ("km", "kilomet", " m "), ("estimate", "about", "roughly", "approximately")),
+         forbid=("metro line", "line 1", "bus 69"),
+         tags=("travel",)),
+    Case("packing list", "What's on my packing list?",
+         expect=("Umbrella", "shoes"), tags=("trip details",)),
+    Case("trip weather", "What's the weather looking like for the whole trip?",
+         expect=("rain", ("day 2", "day 3", "other days")), tags=("weather",)),
+    Case("today relative", "What's my first stop today?", local_time="Tuesday 2026-11-03 08:15",
+         expect=("Eiffel", "10:00"), tags=("today",)),
+)

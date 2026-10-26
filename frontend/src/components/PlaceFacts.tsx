@@ -11,6 +11,8 @@ export type PlaceFactsProps = {
   about?: string | null;
   address?: string | null;
   openingHours?: string | null;
+  /** "tomtom" when the hours came from TomTom, which asks to be credited; otherwise they're OpenStreetMap's. */
+  hoursSource?: string | null;
   phone?: string | null;
   website?: string | null;
   wikipediaUrl?: string | null;
@@ -73,6 +75,7 @@ export default function PlaceFacts({
   about,
   address,
   openingHours,
+  hoursSource,
   phone,
   website,
   wikipediaUrl,
@@ -122,6 +125,7 @@ export default function PlaceFacts({
                   {line}
                 </span>
               ))}
+              {hoursSource === "tomtom" && <span className="wp-meta block">Hours from TomTom</span>}
             </Row>
           )}
           {phone && (

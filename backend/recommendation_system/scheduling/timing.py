@@ -93,6 +93,7 @@ def to_activity(sc: ScoredCandidate, start: int, end: int, travel: int, is_meal:
         website=sc.place.website,
         phone=sc.place.phone,
         opening_hours=sc.place.opening_hours,
+        hours_source=sc.place.hours_source,
         summary=sc.place.summary,
     )
 

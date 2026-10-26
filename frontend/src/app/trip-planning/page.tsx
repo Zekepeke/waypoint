@@ -101,6 +101,8 @@ import {
   type TripMapRenderProps,
   type TripPlanningPageProps,
 } from "@/components/planning";
+import { AssistantPanel, AssistantPlaceCard } from "@/components/assistant";
+import { prefetchConversations } from "@/lib/assistantCache";
 
 export type {
   PlaceGeometry,
@@ -304,6 +306,9 @@ function TripPlanningContent({
   // The suggested stops panel: what's typed in its search, and the stop open in it for a closer look.
   const [stopQuery, setStopQuery] = useState("");
   const [viewingStopId, setViewingStopId] = useState<string | null>(null);
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  // A place the assistant linked to, shown up close beside the chat.
+  const [assistantPlaceId, setAssistantPlaceId] = useState<string | null>(null);
   const saveTimer = useRef<number | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const saveChain = useRef<Promise<void>>(Promise.resolve());
@@ -503,6 +508,13 @@ function TripPlanningContent({
 
   const savedMustVisit = loadedTrip?.mustVisit ?? [];
   const myRole = firebaseUser ? loadedTrip?.tripMembers?.[firebaseUser.uid]?.role : undefined;
+
+  // The trip assistant's past conversations, fetched alongside the trip (not after it) so the chat opens with them
+  // listed. Non-members get a 403 here, which is ignored: they never see the assistant.
+  const signedInUid = firebaseUser?.uid;
+  useEffect(() => {
+    if (tripId && signedInUid) prefetchConversations(tripId);
+  }, [tripId, signedInUid]);
   const canEditMustVisit = Boolean(tripId && (myRole === "owner" || myRole === "editor"));
   // Live location sharing (story 38), for any member of a saved trip. Only turning the toggle off deletes the
   // stored position; otherwise members keep seeing the last one sent, with when it was sent.
@@ -1447,6 +1459,39 @@ function TripPlanningContent({
   const scrollSidebarToTop = React.useCallback(() => {
     listRef.current?.scrollTo({ top: 0, behavior: "smooth" });
   }, []);
+
+  const closeAssistant = React.useCallback(() => {
+    setAssistantOpen(false);
+    setAssistantPlaceId(null);
+  }, []);
+
+  // Place links in the assistant's answers ([[place:id|Name]]) open the place's card beside the chat, and show it
+  // on the map: an itinerary stop is selected, a suggestion previewed. Places the trip page doesn't show stay text.
+  const canOpenAssistantPlace = (placeId: string) =>
+    locations.some((loc) => loc.placeId === placeId) ||
+    additionalStops.some((stop) => (stop.placeId ?? stop.place_id) === placeId);
+
+  const openAssistantPlace = (placeId: string) => {
+    setAssistantPlaceId(placeId);
+    const stop = locations.find((loc) => loc.placeId === placeId);
+    if (stop) {
+      if (selectedId !== stop.id) void selectLocation(stop);
+      return;
+    }
+    const suggestion = additionalStops.find((s) => (s.placeId ?? s.place_id) === placeId);
+    if (suggestion) setViewingStopId(suggestion.id);
+  };
+
+  const closeAssistantPlace = () => {
+    setAssistantPlaceId(null);
+    setViewingStopId(null);
+  };
+
+  const assistantStop = assistantPlaceId ? locations.find((loc) => loc.placeId === assistantPlaceId) ?? null : null;
+  const assistantSuggestion =
+    assistantPlaceId && !assistantStop
+      ? additionalStops.find((stop) => (stop.placeId ?? stop.place_id) === assistantPlaceId) ?? null
+      : null;
 
   async function selectLocation(location: TripLocation) {
     setViewingStopId(null);
@@ -3056,6 +3101,7 @@ function TripPlanningContent({
                         about={selectedLocation.about}
                         address={selectedLocation.address}
                         openingHours={selectedLocation.openingHours}
+                        hoursSource={selectedLocation.hoursSource}
                         phone={selectedLocation.phone}
                         website={selectedLocation.website}
                         wikipediaUrl={selectedLocation.wikipediaUrl}
@@ -3251,11 +3297,64 @@ function TripPlanningContent({
           memberLocations={otherMemberLocations}
           renderMap={renderMap}
         >
-          {/* Right-Side Collapsible Additional Suggested Stops Tile */}
-          {additionalStops.length > 0 && (
-            <div className="absolute top-4 right-14 bottom-36 z-20 flex flex-col items-end pointer-events-none [&>*]:pointer-events-auto">
-              {isAddStopsOpen ? (
-                <div className="w-80 sm:w-96 rounded-2xl border border-border bg-panel/95 backdrop-blur-md shadow-xl overflow-hidden flex flex-col max-h-full transition-all animate-in fade-in zoom-in-95 duration-150">
+          {/* Top right of the map: the trip assistant (Story 8) and Additional Activities as pills side by side.
+              Opening one shows its card under the pills and collapses the other. */}
+          {(additionalStops.length > 0 || (tripId && myRole)) && (
+            <div className="absolute top-4 right-14 bottom-36 z-20 flex flex-col items-end gap-2 pointer-events-none [&>*]:pointer-events-auto">
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {tripId && myRole && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAssistantOpen((isOpen) => !isOpen);
+                      setAssistantPlaceId(null);
+                      setIsAddStopsOpen(false); // the two share this corner
+                    }}
+                    aria-pressed={assistantOpen}
+                    className={`flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold shadow-md backdrop-blur transition-all cursor-pointer group ${
+                      assistantOpen
+                        ? "border-amber bg-amber text-white"
+                        : "border-border bg-panel/95 text-ink hover:border-amber/70 hover:bg-panel"
+                    }`}
+                    aria-label={assistantOpen ? "Close the trip assistant" : "Open the trip assistant"}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+                      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
+                      className={`transition-transform group-hover:scale-110 ${assistantOpen ? "" : "text-amber"}`}>
+                      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                    </svg>
+                    <span>Ask about this trip</span>
+                  </button>
+                )}
+                {additionalStops.length > 0 && !isAddStopsOpen && (
+                  <button
+                    onClick={() => {
+                      setIsAddStopsOpen(true);
+                      setAssistantOpen(false); // they share the right side of the map
+                    }}
+                    className="flex items-center gap-2 rounded-xl border border-border bg-panel/95 backdrop-blur px-3.5 py-2 text-xs font-semibold text-ink shadow-md hover:border-amber/70 hover:bg-panel transition-all cursor-pointer group"
+                    aria-label="Expand additional activities menu"
+                  >
+                    <span className="w-2 h-2 rounded-full bg-amber group-hover:scale-125 transition-transform" />
+                    <span>Additional Activities</span>
+                    <span className="rounded-full bg-amber/15 text-amber px-1.5 py-0.2 text-[10px] font-bold">
+                      {additionalStops.length}
+                    </span>
+                    <svg
+                      width="14"
+                      height="14"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                    >
+                      <path d="M6 4l4 4-4 4" />
+                    </svg>
+                  </button>
+                )}
+              </div>
+              {additionalStops.length > 0 && isAddStopsOpen ? (
+                <div className="w-80 sm:w-96 rounded-2xl border border-border bg-panel/95 backdrop-blur-md shadow-xl overflow-hidden flex flex-col min-h-0 max-h-full transition-all animate-in fade-in zoom-in-95 duration-150">
                   {/* Tile Header */}
                   <div className="p-3.5 border-b border-border flex items-center justify-between bg-surface/50">
                     <div className="min-w-0 pr-2">
@@ -3400,6 +3499,7 @@ function TripPlanningContent({
                             about={viewingStop.about}
                             address={viewingStop.address || viewingStop.formattedAddress}
                             openingHours={viewingStop.openingHours}
+                            hoursSource={viewingStop.hoursSource}
                             phone={viewingStop.phone}
                             website={viewingStop.website}
                             wikipediaUrl={viewingStop.wikipediaUrl}
@@ -3632,30 +3732,48 @@ function TripPlanningContent({
                     </>
                   )}
                 </div>
-              ) : (
-                /* Collapsed Pill Button */
-                <button
-                  onClick={() => setIsAddStopsOpen(true)}
-                  className="flex items-center gap-2 rounded-xl border border-border bg-panel/95 backdrop-blur px-3.5 py-2 text-xs font-semibold text-ink shadow-md hover:border-amber/70 hover:bg-panel transition-all cursor-pointer group"
-                  aria-label="Expand additional activities menu"
-                >
-                  <span className="w-2 h-2 rounded-full bg-amber group-hover:scale-125 transition-transform" />
-                  <span>Additional Activities</span>
-                  <span className="rounded-full bg-amber/15 text-amber px-1.5 py-0.2 text-[10px] font-bold">
-                    {additionalStops.length}
-                  </span>
-                  <svg
-                    width="14"
-                    height="14"
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
+              ) : tripId && myRole && assistantOpen ? (
+                /* The chat, and a place it linked to beside it (on narrower screens, in its place until closed) */
+                <div className="flex min-h-0 max-h-[42rem] flex-1 items-start justify-end gap-2">
+                  {(assistantStop ?? assistantSuggestion) && (
+                    <div
+                      key={assistantPlaceId}
+                      className="flex max-h-full w-80 flex-col overflow-hidden rounded-2xl border border-border bg-panel/95 shadow-xl backdrop-blur-md animate-in fade-in zoom-in-95 duration-150 origin-top-right sm:w-96 xl:w-80"
+                    >
+                      {assistantStop ? (
+                        <AssistantPlaceCard
+                          place={assistantStop}
+                          when={`Day ${assistantStop.dayNumber ?? 1}${
+                            assistantStop.startTime
+                              ? ` · ${formatTimeWindow(assistantStop.startTime, assistantStop.endTime)}`
+                              : ""
+                          }`}
+                          onClose={closeAssistantPlace}
+                        />
+                      ) : assistantSuggestion ? (
+                        <AssistantPlaceCard
+                          place={assistantSuggestion}
+                          when={null}
+                          actions={renderStopAddButton(assistantSuggestion, true)}
+                          onClose={closeAssistantPlace}
+                        />
+                      ) : null}
+                    </div>
+                  )}
+                  <div
+                    className={`h-full min-h-0 w-80 flex-col overflow-hidden rounded-2xl border border-border bg-panel/95 shadow-xl backdrop-blur-md animate-in fade-in zoom-in-95 duration-150 origin-top-right sm:w-96 ${
+                      assistantStop ?? assistantSuggestion ? "hidden xl:flex" : "flex"
+                    }`}
                   >
-                    <path d="M6 4l4 4-4 4" />
-                  </svg>
-                </button>
-              )}
+                    <AssistantPanel
+                      tripId={tripId}
+                      onClose={closeAssistant}
+                      canOpenPlace={canOpenAssistantPlace}
+                      onOpenPlace={openAssistantPlace}
+                    />
+                  </div>
+                </div>
+              ) : null}
             </div>
           )}
 
@@ -3725,6 +3843,7 @@ function TripPlanningContent({
           )}
         </PlanningMapArea>
       </main>
+
 
       <ShareTripModal
         isOpen={isShareModalOpen}

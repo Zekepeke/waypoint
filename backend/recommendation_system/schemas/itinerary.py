@@ -89,6 +89,7 @@ class Activity(CamelModel):
     website: Optional[str] = None
     phone: Optional[str] = None
     opening_hours: Optional[str] = None
+    hours_source: Optional[str] = None  # "tomtom" when the hours came from TomTom; else OSM
     summary: Optional[str] = None
     about: Optional[str] = None
     wikipedia_url: Optional[str] = None

@@ -21,6 +21,7 @@ backend loads that exact place's bounds (Geoapify place details) and rejects any
 | **Mapbox Directions** (`places/mapbox.py`) | driving routes, alternatives, avoid-motorways | `MAPBOX_API_KEY`, optional; free 100k requests/month |
 | **Mapbox Geocoding** (`places/mapbox_geocoding.py`) | instant location suggestions while typing (~0.2 s; Geoapify's full list follows). Never stored: a picked suggestion is resolved to the same OSM place via Geoapify (`GET /locations/resolve`) | `MAPBOX_API_KEY`; free 100k requests/month |
 | OSM `opening_hours` (`places/opening_hours.py`) | opening periods for scheduling | parsed locally |
+| **TomTom Search** (`places/tomtom.py`) | opening hours for restaurants, cafes, bars, markets and shops OSM has none for (OSM tags hours for only ~1 in 5 places), filled into those searches before scheduling: the plan avoids their closed hours, cards show them (in OSM's format, credited via `hoursSource: "tomtom"`), and edits check them. One request per search spot, shared by its meal/cafe/bar searches, alongside Geoapify; waits at most 1 s past Geoapify's answer, else OSM hours stand. No hours for sights. | `TOMTOM_API_KEY`, optional; free 2,500 requests/day; ~8-15 per fresh generation; spaced 4/s (its rate limit); `TOMTOM_HOURS_IN_PLANNING=false` turns it off |
 
 **Speed budget: ~5 s per generation.** Every search runs at once; a stop gets at most
 `search.max_bubbles_per_stop` bubbles (they grow instead of multiplying) and
@@ -44,7 +45,8 @@ stored search ~0.6 s. Before these changes the same trips took 15–27 s to gene
 
 **Free-tier ceilings.** Geoapify's 3,000 credits/day is the binding one: a city trip costs roughly
 60–100 credits (a category search costs 1 credit per 20 results), a long road trip ~200, so about 25–40
-fresh generations a day; re-plans from a stored search and cached searches are free. Open-Meteo's free
+fresh generations a day; re-plans from a stored search and cached searches are free. TomTom's 2,500
+requests/day allow a few hundred fresh generations (shared with the trip assistant). Open-Meteo's free
 plan is non-commercial only, and Photon's public server asks for fair use; a production deployment would
 need a paid Geoapify plan, an Open-Meteo API key, and its own Photon instance (or Geoapify autocomplete only).
 Endpoints that spend quota are signed-in only and rate-limited per user (`app/rate_limit.py`,
@@ -201,7 +203,7 @@ creation form in edit mode for it), then the client generates again:
 | `config/` | `defaults.yaml` holds **every tunable** (threshold, weights, paces, styles → place types, OSM/Wikidata type mapping, search sizes, drive limits). `models.py` validates it. |
 | `domain/` | Internal dataclasses: `Place`, `Candidate`, `ScoredCandidate`, stops, routes, the search pool. |
 | `geo/` | Distances, the bubble grid, polylines (decode / sample / project), clustering. |
-| `places/` | `PlacesClient` interface and the open-data implementation: Geoapify (OSM), Wikipedia/Wikidata, Mapbox, and the OSM opening-hours parser. |
+| `places/` | `PlacesClient` interface and the open-data implementation: Geoapify (OSM), Wikipedia/Wikidata, Mapbox, TomTom (opening hours), and the OSM opening-hours parser and writer. |
 | `search/` | `destination.py` (bubble grid over the city) and `road_trip.py` (a corridor along the whole route + bubbles at stopping spots). |
 | `scoring/` | `components.py` (each 0-1 signal), `scorer.py` (combine + status + rank), `reasons.py`, `selection.py` (top N with variety). |
 | `budget/` | `pricing.py` (each place's cost), `transport.py` (flight or fuel), `fit.py` (steering toward cheaper places), `summary.py` (the total against the budget). |

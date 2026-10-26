@@ -1,0 +1,184 @@
+"""Tools the model can call, and the one place their calls are validated and run.
+
+A tool declares its arguments as a pydantic model (that becomes the JSON Schema the model sees), a short label the
+chat shows while it runs, and whether it only reads. Every call goes through ToolRegistry.dispatch: unknown tools,
+arguments that don't validate and tools that fail come back to the model as an error result instead of breaking
+the turn, and results are capped so one tool can't flood the prompt.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from abc import ABC, abstractmethod
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Any, Generic, Optional, TypeVar
+
+from google.cloud.firestore import Client as FirestoreClient
+from pydantic import BaseModel, ValidationError
+
+from app.schemas.flights import FlightRouteResult
+from app.schemas.trips import TripOut
+from app.services.weather import WeatherService
+from recommendation_system.places.tomtom import TomTomHours
+from recommendation_system.schemas import Recommendation
+from trip_assistant.context.snapshot import TripSnapshot, load_places, usable_places
+from trip_assistant.llm.types import ToolCall, ToolSpec
+
+logger = logging.getLogger(__name__)
+
+# ~600 tokens: enough for a day's schedule or a list of nearby places, small enough to keep turns cheap.
+MAX_RESULT_CHARS = 2400
+
+ArgsT = TypeVar("ArgsT", bound=BaseModel)
+
+# The trip page's flight lookup (app/services/duffel/flights.get_destination_flight_route).
+FlightLookup = Callable[..., Awaitable[Optional[FlightRouteResult]]]
+
+
+@dataclass
+class ToolContext:
+    """What a tool may look at during one turn: the trip as loaded for it, and the read-only services behind the
+    lookups. `places` are the trip's scored places, read on first use (most questions don't need them)."""
+
+    trip_id: str
+    trip: TripOut
+    user_id: str
+    db: Optional[FirestoreClient] = None
+    snapshot: Optional[TripSnapshot] = None
+    today: Optional[date] = None  # the traveler's date (their browser's), for "how far off is the forecast"
+    weather: Optional[WeatherService] = None
+    tomtom: Optional[TomTomHours] = None
+    flights: Optional[FlightLookup] = None
+    flights_test_mode: bool = False  # Duffel sandbox key: its flights are samples, not real ones
+    preloaded_places: Optional[Sequence[Recommendation]] = None  # tests and evals: no Firestore
+    _places: Optional[tuple[Recommendation, ...]] = field(default=None, repr=False)
+
+    async def places(self) -> tuple[Recommendation, ...]:
+        if self._places is None:
+            if self.preloaded_places is not None:
+                self._places = usable_places(self.snapshot, self.preloaded_places) if self.snapshot else ()
+            elif self.snapshot is not None and self.db is not None:
+                self._places = await load_places(self.db, self.snapshot)
+            else:
+                self._places = ()
+        return self._places
+
+
+@dataclass(frozen=True)
+class ToolResult:
+    call_id: str
+    name: str
+    content: str  # compact JSON handed back to the model
+    ok: bool
+
+
+class Tool(ABC, Generic[ArgsT]):
+    name: str
+    description: str
+    args_model: type[ArgsT]
+    read_only: bool = True
+
+    def label(self, args: ArgsT) -> str:
+        """What the chat shows while this runs, e.g. "Checking day 2"."""
+        return "Looking that up"
+
+    @abstractmethod
+    async def run(self, args: ArgsT, ctx: ToolContext) -> Mapping[str, object]:
+        """Return JSON-serialisable facts. Raise nothing on missing data: return it as a fact ("found": false)."""
+
+    def spec(self) -> ToolSpec:
+        return ToolSpec(name=self.name, description=self.description, parameters=_compact_schema(self.args_model))
+
+
+# A registry holds tools with different argument models.
+AnyTool = Tool[Any]
+
+
+# Validation keywords left out of what the model sees. Groq enforces the schema itself and rejects the whole turn
+# when a call breaks it (an empty query, "6pm" for a time); without them the call reaches ToolRegistry.dispatch,
+# which validates against the full pydantic model and tells the model what to fix.
+_MODEL_FACING_DROPS = frozenset({
+    "title", "minLength", "maxLength", "pattern", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
+    "minItems", "maxItems",
+})
+
+
+def _model_facing(node: object, in_properties: bool = False) -> object:
+    if isinstance(node, dict):
+        return {
+            key: _model_facing(value, in_properties=key == "properties" and not in_properties)
+            for key, value in node.items()
+            if in_properties or key not in _MODEL_FACING_DROPS  # property names are kept, whatever they're called
+        }
+    if isinstance(node, list):
+        return [_model_facing(item) for item in node]
+    return node
+
+
+def _compact_schema(model: type[BaseModel]) -> dict[str, object]:
+    """The JSON Schema the model sees: types, enums, defaults and descriptions, without pydantic's titles (they
+    repeat the field names) or the validation keywords above."""
+    schema = _model_facing(model.model_json_schema())
+    assert isinstance(schema, dict)
+    return schema
+
+
+def encode_result(payload: Mapping[str, object]) -> str:
+    text = json.dumps(payload, separators=(",", ":"), ensure_ascii=False, default=str)
+    if len(text) > MAX_RESULT_CHARS:
+        return text[:MAX_RESULT_CHARS] + "...[truncated]"
+    return text
+
+
+class ToolRegistry:
+    def __init__(self, tools: Sequence[AnyTool] = (), *, allow_writes: bool = False) -> None:
+        self._tools: dict[str, AnyTool] = {}
+        for tool in tools:
+            if not tool.read_only and not allow_writes:
+                raise ValueError(f"{tool.name} changes the trip; this registry only allows read-only tools")
+            if tool.name in self._tools:
+                raise ValueError(f"Two tools are named {tool.name}")
+            self._tools[tool.name] = tool
+
+    def __len__(self) -> int:
+        return len(self._tools)
+
+    def specs(self) -> list[ToolSpec]:
+        """Stable order (registration order), so the prompt prefix stays identical turn to turn."""
+        return [tool.spec() for tool in self._tools.values()]
+
+    def _parse(self, call: ToolCall) -> tuple[Optional[AnyTool], Optional[BaseModel], Optional[str]]:
+        tool = self._tools.get(call.name)
+        if tool is None:
+            return None, None, f"There is no tool named {call.name}."
+        try:
+            raw = json.loads(call.arguments or "{}")
+            return tool, tool.args_model.model_validate(raw), None
+        except (json.JSONDecodeError, ValidationError) as exc:
+            return tool, None, f"Invalid arguments: {_short_error(exc)}"
+
+    def label(self, call: ToolCall) -> str:
+        tool, args, _ = self._parse(call)
+        if tool is None or args is None:
+            return "Looking that up"
+        return tool.label(args)
+
+    async def dispatch(self, call: ToolCall, ctx: ToolContext) -> ToolResult:
+        tool, args, error = self._parse(call)
+        if tool is None or args is None:
+            return ToolResult(call.id, call.name, encode_result({"error": error}), ok=False)
+        try:
+            payload = await tool.run(args, ctx)
+        except Exception:
+            logger.exception("Assistant tool %s failed (trip %s)", call.name, ctx.trip_id)
+            return ToolResult(call.id, call.name, encode_result({"error": "This lookup failed. Don't guess the answer."}), ok=False)
+        return ToolResult(call.id, call.name, encode_result(payload), ok=True)
+
+
+def _short_error(exc: Exception) -> str:
+    if isinstance(exc, ValidationError):
+        return "; ".join(f"{'.'.join(str(p) for p in err['loc']) or 'arguments'}: {err['msg']}" for err in exc.errors()[:3])
+    return "arguments must be a JSON object"

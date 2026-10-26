@@ -53,6 +53,7 @@ photos_window = SlidingWindow(60.0)
 generation_window = SlidingWindow(3600.0)
 location_window = SlidingWindow(60.0)
 location_reads_window = SlidingWindow(60.0)
+chat_window = SlidingWindow(60.0)
 
 
 def _client_key(request: Request, caller: UserOut) -> str:
@@ -115,4 +116,13 @@ def limit_location_reads(
 ) -> UserOut:
     """At most LOCATION_READS_PER_MINUTE reads of a trip's shared locations a minute (the planner polls them)."""
     location_reads_window.hit(f"user:{caller.uid}", settings.location_reads_per_minute)
+    return caller
+
+
+def limit_chat_messages(
+    caller: UserOut = Depends(require_profile),
+    settings: Settings = Depends(get_settings),
+) -> UserOut:
+    """At most CHAT_MESSAGES_PER_MINUTE trip-assistant messages a minute: every one spends the shared Groq quota."""
+    chat_window.hit(f"user:{caller.uid}", settings.chat_messages_per_minute)
     return caller

@@ -265,7 +265,8 @@ async def fill_plan_details(days: list[Day], recommendations: list[Recommendatio
         act.address = act.address or rec.address
         act.website = act.website or rec.website
         act.phone = act.phone or rec.phone
-        act.opening_hours = act.opening_hours or rec.opening_hours
+        if not act.opening_hours and rec.opening_hours:
+            act.opening_hours, act.hours_source = rec.opening_hours, rec.hours_source
         act.summary = act.summary or rec.summary
 
     qids = [q for q in ([_qid(r.place_id, r.wikidata) for r in shown]

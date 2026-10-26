@@ -27,6 +27,8 @@ export type PlaceInfo = {
   website?: string | null;
   phone?: string | null;
   openingHours?: string | null;
+  /** "tomtom" when the hours came from TomTom (the card credits it); otherwise they are OpenStreetMap's. */
+  hoursSource?: string | null;
   wikipediaUrl?: string | null;
   /** One traveler's estimated cost in USD (0 = free), and how it was estimated. */
   estimatedCostUsd?: number | null;
