@@ -1,9 +1,10 @@
 import Link from "next/link";
 import { routes } from "@/lib/routes";
 
+/** The last scene: night falls over the ridges and the page ends where the trip does. */
 export default function ClosingCta() {
   return (
-    <section className="lp-cta" aria-labelledby="lp-cta-title">
+    <section className="lp-cta" id="lp-cta" aria-labelledby="lp-cta-title">
       <div className="wp-container lp-cta-inner">
         <h2 className="lp-cta-title" id="lp-cta-title">
           Close the tabs.

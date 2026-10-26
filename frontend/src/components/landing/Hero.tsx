@@ -14,6 +14,7 @@ import {
   type StyleFilter,
   type TripFilters,
 } from "@/components/landing/filters";
+import ThemeSwitch from "@/components/landing/ThemeSwitch";
 import { tripPhotos } from "@/lib/tripPhotos";
 
 const CHECK = (
@@ -27,7 +28,7 @@ interface HeroProps {
   setRegion: (v: string) => void;
   setStyle: (v: StyleFilter) => void;
   setDuration: (v: string) => void;
-  /** The route horizon, which lives in the hero so reduced-motion users get it as a static footer. */
+  /** The landscape, which lives in the hero so reduced-motion users get it as a static footer. */
   children?: ReactNode;
 }
 
@@ -44,18 +45,14 @@ export default function Hero({ filters, setRegion, setStyle, setDuration, childr
   return (
     <section className="lp-hero" id="lp-hero" aria-labelledby="lp-hero-title">
       <div className="lp-hero-backdrop" aria-hidden="true">
-        <Image src={backdrop.src} alt="" fill preload sizes="100vw" className="lp-hero-photo" />
+        <Image src={backdrop.src} alt="" fill loading="eager" fetchPriority="high" sizes="100vw" className="lp-hero-photo" />
         <div className="wp-hero-wash lp-hero-wash" />
       </div>
 
       <div className="lp-hero-type">
         <div className="lp-hero-top">
           <p className="lp-hero-kicker" aria-hidden="true">Trip planning,</p>
-          <p className="lp-hero-sub lp-hero-sub--desktop">
-            Describe where you want to go.
-            <br />
-            Get an editable day-by-day plan from real places.
-          </p>
+          <ThemeSwitch />
         </div>
         <div className="lp-hero-headline-wrap">
           <h1 className="lp-hero-headline" id="lp-hero-title">
@@ -63,11 +60,6 @@ export default function Hero({ filters, setRegion, setStyle, setDuration, childr
             minus the <span className="wp-emphasis">spreadsheet.</span>
           </h1>
         </div>
-        <p className="lp-hero-sub lp-hero-sub--mobile">
-          Describe a trip. Get an editable,
-          <br />
-          day-by-day itinerary from real places.
-        </p>
       </div>
 
       <div className="lp-hero-actions">

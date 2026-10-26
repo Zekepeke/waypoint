@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 
-import UserMenu from "@/components/auth/UserMenu";
+import AccountMenu from "@/components/auth/AccountMenu";
 import Logo from "@/components/Logo";
 import { useAuth } from "@/context/AuthContext";
 import { routes } from "@/lib/routes";
@@ -16,23 +16,21 @@ interface NavItem {
   isActive: (pathname: string) => boolean;
 }
 
+// Settings live in the account menu (AccountMenu), alongside the rest of the profile.
 const APP_LINKS: NavItem[] = [
   { label: "My Trips", href: routes.myTrips, isActive: (p) => p === routes.myTrips },
   { label: "Create Trip", href: routes.createTrip, isActive: (p) => p === routes.createTrip },
-  { label: "Settings", href: routes.preferences, isActive: (p) => p === routes.profile || p === "/settings" },
 ];
 
 const LANDING_LINKS = [
   { label: "Browse trips", href: "#trips" },
-  { label: "How it works", href: "#how" },
+  { label: "The planner", href: "#planner" },
   { label: "Group trips", href: "#groups" },
 ];
 
 /** The landing page and the auth modal routes that render it. */
 const LANDING_PATHS: string[] = [routes.landing, routes.login, routes.createAccount];
 
-/** Pages that still draw their own full-bleed header. Remove an entry once the page uses the app nav. */
-const OWN_HEADER_PREFIXES = ["/weather", "/calendar", "/trip-planning"];
 
 /** The app-wide navigation bar, mounted once in the root layout. */
 export default function SiteHeader() {
@@ -63,8 +61,6 @@ export default function SiteHeader() {
     };
   }, [menuOpen]);
 
-  if (OWN_HEADER_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))) return null;
-
   const onLanding = LANDING_PATHS.includes(pathname);
   // Auth-dependent parts stay out of the DOM until Firebase has answered, so the wrong buttons never flash.
   const signedIn = !loading && Boolean(firebaseUser);
@@ -73,7 +69,7 @@ export default function SiteHeader() {
   const toggleMenu = () => setMenuPath(menuOpen ? null : pathname);
 
   return (
-    <header className="wp-navbar" ref={headerRef}>
+    <header className={onLanding ? "wp-navbar wp-navbar--landing" : "wp-navbar"} ref={headerRef}>
       <div className="wp-container wp-navbar-inner">
         <Logo />
 
@@ -97,13 +93,13 @@ export default function SiteHeader() {
         {signedOut && (
           <div className="wp-nav-actions">
             <Link className="wp-button wp-button--ghost" href={routes.login} scroll={false}>Log in</Link>
-            <Link className="wp-button wp-button--primary wp-button--sm" href={routes.createAccount} scroll={false}>Sign up</Link>
+            <Link className="wp-button wp-button--primary" href={routes.createAccount} scroll={false}>Sign up</Link>
           </div>
         )}
 
         {signedIn && (
           <div className={showAppLinks ? "wp-nav-actions wp-nav-actions--desktop" : "wp-nav-actions"}>
-            <UserMenu showMyTrips={false} usernameClassName="wp-body-sm" buttonClassName="wp-button wp-button--secondary wp-button--sm" />
+            <AccountMenu />
           </div>
         )}
         {showAppLinks && (
@@ -133,7 +129,7 @@ export default function SiteHeader() {
             ))}
           </nav>
           <div className="wp-nav-menu-account">
-            <UserMenu showMyTrips={false} usernameClassName="wp-body-sm" buttonClassName="wp-button wp-button--secondary wp-button--sm" />
+            <AccountMenu variant="inline" />
           </div>
         </div>
       )}

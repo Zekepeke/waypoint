@@ -2,7 +2,6 @@
 
 import React, { Suspense, useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import UserMenu from "@/components/auth/UserMenu";
 import { routes } from "@/lib/routes";
 import {
   getTrip,
@@ -1049,8 +1048,8 @@ function CalendarPageContent() {
 
   return (
     <div className="min-h-screen bg-ground font-body text-ink flex flex-col antialiased selection:bg-amber/20 selection:text-ink">
-      {/* Top Application Header */}
-      <header className="sticky top-0 z-30 min-h-16 py-2 shrink-0 border-b border-border bg-panel/95 backdrop-blur-md px-4 sm:px-6 flex flex-wrap items-center justify-between gap-3">
+      {/* Page toolbar, under the app nav (SiteHeader) */}
+      <header className="sticky top-(--nav-height) z-30 min-h-16 py-2 shrink-0 border-b border-border bg-panel/95 backdrop-blur-md px-4 sm:px-6 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <button
             onClick={() => {
@@ -1166,46 +1165,6 @@ function CalendarPageContent() {
           >
             Share
           </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              saveSharedTripWorkspace(tripId, {
-                trip,
-                tripTitle,
-                startDate: effectiveStartDate,
-                endDate: effectiveEndDate,
-                locations,
-                days: planDaysState,
-                additionalStops,
-                rawPlanDays,
-              });
-              router.push(routes.preferences);
-            }}
-            className="rounded-lg border border-border bg-panel p-2 text-muted hover:border-amber hover:text-ink hover:bg-surface transition-colors cursor-pointer inline-flex items-center justify-center"
-            title="User Preferences & Settings"
-            aria-label="User Preferences & Settings"
-          >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className="w-4 h-4"
-            >
-              <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
-              <circle cx="12" cy="12" r="3" />
-            </svg>
-          </button>
-
-          <UserMenu
-            usernameClassName="hidden md:inline text-xs text-muted"
-            buttonClassName="rounded-lg border border-border bg-panel px-3 py-1.5 text-xs font-semibold text-muted hover:border-amber hover:text-ink transition-colors cursor-pointer"
-          />
         </div>
       </header>
 

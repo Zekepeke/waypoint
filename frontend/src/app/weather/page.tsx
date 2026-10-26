@@ -2,7 +2,6 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import Logo from "@/components/Logo";
 import {
   DayWeatherTile,
   ActivityWeatherTile,
@@ -391,11 +390,10 @@ export default function WeatherShowcasePage() {
 
   return (
     <div className="min-h-screen bg-background text-ink flex flex-col">
-      {/* Top Navigation */}
-      <header className="sticky top-0 z-30 border-b border-border bg-nav-background backdrop-blur-md">
-        <div className="wp-container flex h-16 items-center justify-between">
+      {/* Page toolbar, under the app nav (SiteHeader) */}
+      <header className="sticky top-(--nav-height) z-30 border-b border-border bg-nav-background backdrop-blur-md">
+        <div className="wp-container flex h-14 items-center justify-between">
           <div className="flex items-center gap-4">
-            <Logo />
             <span className="hidden sm:inline-block text-xs font-semibold uppercase tracking-wider text-muted bg-surface-muted px-2.5 py-1 rounded-md border border-border/50">
               Weather Experience
             </span>
@@ -427,13 +425,6 @@ export default function WeatherShowcasePage() {
                 °C
               </button>
             </div>
-
-            <Link
-              href="/trips"
-              className="text-xs font-semibold text-muted hover:text-ink px-3 py-1.5 rounded-lg border border-border/80 bg-surface/80 hover:bg-surface transition-colors"
-            >
-              My Trips
-            </Link>
           </div>
         </div>
       </header>
