@@ -1041,24 +1041,6 @@ function TripPlanningContent({
       router.push(tripId ? `/calendar?id=${encodeURIComponent(tripId)}` : "/calendar");
     });
 
-  const handleSettings = () => {
-    saveSharedTripWorkspace(tripId, {
-      trip: loadedTrip,
-      tripTitle: currentTripTitle,
-      tripType,
-      startDate: tripStartDate,
-      endDate: tripEndDate,
-      locations,
-      days: planDaysState,
-      additionalStops,
-      rawPlanDays,
-      planBudget,
-      routeData,
-    });
-    void flushPlanSave();
-    router.push(routes.preferences);
-  };
-
   // Owners and editors can rearrange the plan (and a preview without a saved trip is the viewer's own).
   const canEditPlan = !tripId || canEditMustVisit;
   const editDays = React.useMemo(() => planDays(planDaysState, locations), [planDaysState, locations]);
@@ -2096,7 +2078,8 @@ function TripPlanningContent({
 
   return (
     <div
-      className={`h-screen min-h-screen bg-ground font-body text-ink flex flex-col overflow-hidden ${
+      // Fills the window under the app nav (SiteHeader).
+      className={`h-[calc(100dvh-var(--nav-height))] bg-ground font-body text-ink flex flex-col overflow-hidden ${
         isResizingSidebar ? "select-none cursor-col-resize" : ""
       }`}
     >
@@ -2113,7 +2096,6 @@ function TripPlanningContent({
         onTempUnitChange={handleTempUnitChange}
         onBack={handleBack}
         onShare={handleShare}
-        onSettings={handleSettings}
         regenerateHref={tripId && canEditMustVisit ? `/trips/create?edit=${encodeURIComponent(tripId)}` : null}
         locationSharing={
           tripId && myRole
@@ -3866,7 +3848,7 @@ export default function TripPlanningPage() {
   return (
     <Suspense
       fallback={
-        <div className="h-screen w-screen flex flex-col items-center justify-center bg-ground text-ink">
+        <div className="h-[calc(100dvh-var(--nav-height))] w-full flex flex-col items-center justify-center bg-ground text-ink">
           <div className="w-8 h-8 border-4 border-amber border-t-transparent rounded-full animate-spin mb-4" />
           <p className="text-sm font-semibold text-muted">Loading your itinerary workspace...</p>
         </div>

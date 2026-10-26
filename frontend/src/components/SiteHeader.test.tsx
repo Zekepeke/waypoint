@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import SiteHeader from "@/components/SiteHeader";
-import { authLoading, needsProfile, signedIn, signedOut } from "@/test/authContext";
+import { auth, authLoading, needsProfile, signedIn, signedOut } from "@/test/authContext";
 import { setPathname } from "@/test/navigation";
 
 vi.mock("@/context/AuthContext", () => import("@/test/authContext"));
@@ -22,19 +22,48 @@ describe("SiteHeader", () => {
     expect(screen.queryByRole("button", { name: "Log out" })).not.toBeInTheDocument();
   });
 
-  it("signed in: shows My Trips, Create Trip, Settings and the user menu, not Log in / Sign up", () => {
+  it("signed in: shows My Trips, Create Trip and the account menu, not Log in / Sign up", () => {
     signedIn();
     setPathname("/trips");
     render(<SiteHeader />);
     const links = within(primaryNav());
     expect(links.getByRole("link", { name: "My Trips" })).toHaveAttribute("href", "/trips");
     expect(links.getByRole("link", { name: "Create Trip" })).toHaveAttribute("href", "/trips/create");
-    expect(links.getByRole("link", { name: "Settings" })).toHaveAttribute("href", "/profile?tab=preferences");
-    // UserMenu is rendered for desktop and again in the mobile menu.
-    expect(screen.getAllByRole("link", { name: /traveler/ })[0]).toHaveAttribute("href", "/profile");
-    expect(screen.getAllByRole("button", { name: "Log out" }).length).toBeGreaterThan(0);
+    // Settings moved into the account menu.
+    expect(links.queryByRole("link", { name: "Settings" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Account: traveler" })).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("link", { name: "Log in" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Sign up" })).not.toBeInTheDocument();
+  });
+
+  it("opens the account menu with the profile link and Log out", async () => {
+    signedIn();
+    setPathname("/trips");
+    render(<SiteHeader />);
+    const user = userEvent.setup();
+    const account = screen.getByRole("button", { name: "Account: traveler" });
+    // The mobile menu has its own copy, hidden until the Menu button opens it.
+    expect(screen.queryByRole("button", { name: "Log out" })).not.toBeInTheDocument();
+
+    await user.click(account);
+    expect(account).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("link", { name: "Account & username" })).toHaveAttribute("href", "/profile");
+    expect(screen.getByRole("link", { name: "Trip preferences" })).toHaveAttribute("href", "/profile?tab=preferences");
+    expect(screen.getByRole("link", { name: "Password & security" })).toHaveAttribute("href", "/profile?tab=password");
+    await user.click(screen.getByRole("button", { name: "Log out" }));
+    expect(auth.logout).toHaveBeenCalled();
+  });
+
+  it("closes the account menu with Escape and returns focus to it", async () => {
+    signedIn();
+    setPathname("/trips");
+    render(<SiteHeader />);
+    const user = userEvent.setup();
+    const account = screen.getByRole("button", { name: "Account: traveler" });
+    await user.click(account);
+    await user.keyboard("{Escape}");
+    expect(account).toHaveAttribute("aria-expanded", "false");
+    expect(account).toHaveFocus();
   });
 
   it("renders no auth-dependent controls while auth is loading", () => {
@@ -56,7 +85,6 @@ describe("SiteHeader", () => {
   it.each([
     ["/trips", "My Trips"],
     ["/trips/create", "Create Trip"],
-    ["/profile", "Settings"],
   ])("marks the active route with aria-current: %s -> %s", (path, label) => {
     signedIn();
     setPathname(path);
@@ -73,11 +101,19 @@ describe("SiteHeader", () => {
     expect(document.querySelector("[aria-current]")).toBeNull();
   });
 
-  it.each(["/weather", "/calendar", "/trip-planning", "/trip-planning/abc"])("renders nothing on %s, which draws its own header", (path) => {
+  it("marks the account menu as current on the profile page", () => {
+    signedIn();
+    setPathname("/profile");
+    render(<SiteHeader />);
+    expect(screen.getByRole("button", { name: "Account: traveler" })).toHaveAttribute("aria-current", "page");
+    expect(document.querySelectorAll("[aria-current]")).toHaveLength(1);
+  });
+
+  it.each(["/weather", "/calendar", "/trip-planning"])("shows the app nav on %s too", (path) => {
     signedIn();
     setPathname(path);
-    const { container } = render(<SiteHeader />);
-    expect(container).toBeEmptyDOMElement();
+    render(<SiteHeader />);
+    expect(within(primaryNav()).getByRole("link", { name: "My Trips" })).toBeInTheDocument();
   });
 
   describe("mobile menu", () => {

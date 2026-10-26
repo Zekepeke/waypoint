@@ -13,8 +13,10 @@ The approved visual reference is `.lavish/waypoint-poster-redesign.html` at the 
 - `src/app/layout.tsx` loads Bricolage Grotesque, Figtree and Space Mono through `next/font/google` and exposes them as `--font-bricolage`, `--font-figtree` and `--font-space-mono`.
 - `globals.css` overrides `--font-family-display`, `--font-family-body` and `--font-family-mono` after the `theme.css` import, so the literal family names in `theme.css` are only a fallback.
   Do not remove that override or the fonts will silently fall back to system-ui.
-- The theme is light only.
-  There is no dark mode block, and `prefers-color-scheme` is not handled.
+- The theme is light by default.
+  A dark theme lives in `theme.css` under `:root[data-theme='dark']`, which redefines the semantic tokens (not the palette).
+  Only the landing page and its auth modal routes set `data-theme="dark"`, from the day/night switch in the hero (`ThemeSwitch`, remembered in `localStorage` as `waypoint-theme`, applied before first paint by a small script in `layout.tsx`); other pages still have hard-coded colors and stay light, and leaving the landing removes the attribute.
+  `prefers-color-scheme` is not followed.
 
 ## Look and feel
 
@@ -111,7 +113,7 @@ Tokens like `--color-accent` and `--color-text-secondary` are plain CSS variable
 | `--color-error-hover`, `--color-error-pressed` | `#8f3524`, `#772a1b` | hover and active fill of `.wp-button--danger` |
 | `--color-on-error` | paper-light | text on error backgrounds |
 | `--color-info` / `--color-info-subtle` | `#3f6b73` / `#dbe7e6` | info text / background |
-| `--color-surface-inverse` | pine-900 | dark bands on the landing (statement, gallery, closing CTA, intro overlay, near ridge) |
+| `--color-surface-inverse` | pine-900 | the near ridge and the night sky on the landing |
 | `--color-border-inverse` | paper-light at 16% | hairlines on inverse bands |
 | `--color-accent-on-inverse` | pine-100 | eyebrows and focus rings on inverse bands |
 | `--color-scrim-inverse` | pine-900 at 82% | caption panels over photos |
@@ -119,8 +121,15 @@ Tokens like `--color-accent` and `--color-text-secondary` are plain CSS variable
 | `--color-focus` | terracotta at 40% | focus ring colour |
 | `--color-overlay` | ink at 45% | modal scrim |
 | `--color-nav-background` | paper at 94% | translucent navbar |
+| `--color-nav-background-inverse` | pine-900 at 92% | the landing navbar during the night scene |
 | `--color-photo-wash-start`, `--color-photo-wash-mid` | paper at 50% / 75% | gradient over hero photos (`.wp-hero-wash`) |
+| `--color-on-dark`, `--color-on-dark-muted` | paper-light, at 72% | text over a dark landing sky or photo overlay, in either theme |
+| `--color-on-light`, `--color-on-light-muted` | ink, ink-soft | text over a light landing sky, in either theme |
+| `--color-on-sun` | ink | text on sun fills (markers, avatars), in either theme |
+| `--color-night-ground` | ink | the landing footer before Landscape sets `--lp-ground` |
 | `--color-google-blue`, `-green`, `-yellow`, `-red` | brand colors | the Google sign-in logo only |
+
+The dark theme also adds palette shades `--palette-pine-200`, `-pine-600`, `-terracotta-300`, `-terracotta-900` and `-sun-900`.
 
 Legacy aliases kept for the existing pages: `--color-ground` (paper), `--color-panel` (paper-light), `--color-muted` (ink-soft), `--color-ink` (ink), `--color-amber` (pine-700).
 Prefer the semantic names in new code.
@@ -197,7 +206,7 @@ Use an inline style when you need to override one.
 - Focus: `--focus-ring` is a 3px `--color-focus` ring, paired with an ink border.
 - Durations: `--duration-fast` 100ms (button press), `-hover` 150ms, `-tab` 200ms (card hover), `-modal` 250ms, `-image` 400ms.
 - Easing: `--ease-standard` and `--ease-enter` (modal entrance).
-- Landing motion: `--duration-reveal` 700ms, `--duration-lift` 1500ms, `--ease-lift`, `--ease-reveal`, `--ease-accordion` (gallery tiles).
+- Landing motion: `--duration-reveal` 700ms, `--duration-lift` 1500ms, `--ease-lift`, `--ease-reveal`, `--ease-accordion`.
 - Keyframes: `waypoint-spin`, `waypoint-pulse`, `waypoint-modal-in`.
 - `--route-line` is the colour of map route lines and defaults to terracotta.
 
@@ -303,12 +312,14 @@ Use them in new code instead of hand-rolling buttons, inputs, cards, and modals.
 
 ### Navigation and chrome
 
-- `.wp-navbar` is a sticky 4rem translucent bar with `.wp-navbar-inner` for the flex row.
+- `.wp-navbar` is a sticky translucent bar, `--nav-height` tall (5rem, 4rem below 48rem), with `.wp-navbar-inner` for the flex row, a larger logo, display-face links that draw the dotted route under them on hover and on the current page, and a full-size Sign up button.
+  Pages put their own toolbars and full-height layouts under it with `--nav-height` (`sticky top-(--nav-height)`, `h-[calc(100dvh-var(--nav-height))]`).
+  `.wp-navbar--landing` (the landing and its auth modal routes) only adds the night behavior: it turns pine with `--color-nav-background-inverse` during the landing's night scene.
   `SiteHeader` renders it once from the root layout (`src/app/layout.tsx`), so pages must not draw their own logo or user menu.
   `.wp-nav-links` holds `.wp-nav-link` items, and the current page gets `aria-current="page"` (ink text with a terracotta underline).
   Below 48rem the links and user menu move into `.wp-nav-menu`, a dropdown opened by a `.wp-nav-menu-button` (`aria-expanded`, Escape closes and returns focus, it also closes on route change and on an outside click).
   `.wp-nav-actions` is the right hand group.
-  Signed in, the bar shows My Trips, Create Trip and Settings (the calendar is per trip, reached from the trip planner); signed out it shows Log in and Sign up.
+  Signed in, the bar shows My Trips and Create Trip (the calendar is per trip, reached from the trip planner) and an account chip (`AccountMenu`, `.wp-account-*`): the profile photo or the username's initial on a sun avatar with the username, opening a menu with who is signed in and how, the profile page's three tabs (Account & username, Trip preferences, Password & security; these replace the old Settings link), and Log out. It is marked current on the profile page, and the mobile menu shows the same identity inline. Signed out it shows Log in and Sign up.
   Neither appears until auth has loaded.
 - `.wp-logo` (Bricolage, semibold) and `.wp-logo-mark` (2rem pine circle).
 - `.wp-footer` has a top hairline.
@@ -328,17 +339,28 @@ Use them in new code instead of hand-rolling buttons, inputs, cards, and modals.
 The landing page (`LandingPage`, rendered by `src/app/page.tsx`, with `src/app/landing.css` for layout only) and the shared `SiteHeader` and `SiteFooter` components use `.wp-*` classes and tokens.
 The landing is a scroll sequence built by `LandingStage`.
 A short intro types the wordmark on a pine overlay, then the hero appears: a misty full-bleed photo under `.wp-hero-wash`, a left-aligned display headline with one `.wp-emphasis` word, the subline on the right, the `.wp-search` bar built from the shared `Dropdown`, and a pine `.wp-button--primary` Find button.
-`RouteHorizon` draws three ridgelines at the foot of the hero (sage, pine, and the inverse pine) with a dotted `--route-line` route and four numbered `.wp-marker` stops.
-As the page scrolls it rises into the pine statement band (`StatementBand`, with count-up stats), a photo gallery that slides over it (`TripGallery`), then the paper sections (`Browse`, `HowItWorks`, `GroupTrips`) and a pine closing band (`ClosingCta`).
-The pine bands use the inverse tokens (`--color-surface-inverse`, `--color-border-inverse`, `--color-accent-on-inverse`, `--color-scrim-inverse`) plus `--color-on-accent` and `--color-on-accent-muted` for text.
-On those bands a `.wp-emphasis` word is terracotta, which is 3.35:1 on pine-900 and only acceptable for large display text.
+`Landscape` draws three ridgelines at the foot of the hero (sage, pine, and the inverse pine) with a dotted `--route-line` route and four numbered `.wp-marker` stops.
+The ridges then stay pinned to the bottom of the viewport for the whole page, over the scenes, so content rises out from behind them, and they change shape scene by scene (`landGeometry.ts`): rolling hills under the trips, a low coast under the planner, golden hills under group trips, and the hero's peaks again, taller, at night.
+The sky behind the page shifts with them (paper, then sun-subtle, highlight-subtle at dusk, and pine-900 at night), with a flat sun disc sliding along the horizon and a moon and stars at night.
+Every color comes from a token, read at runtime and mixed in JS; there are still no CSS gradients.
+Each ridge, and the route on the near one, keeps its own share of the visible strip, so the route and its stops stay on screen in every scene; at night the land also lifts clear of the footer.
+Not every scene is driven by the page scroll.
+`TripShelf` is a row of premade-trip postcards the reader moves through sideways (swipe, mouse drag, or the arrow buttons beside the style chips), with a dotted route under it whose pin tracks the position; the hero search and the chips filter it.
+`PlannerTour` is a mock of the trip planner on a real Lisbon day that plays itself when it comes into view (stops and route on a map drawn from real coordinates, a stop's details, a suggested swap, an assistant answer added to the plan) and pauses off screen; the reader can jump to a step, pause it, open any stop from the list or the map, and press Swap or Add to plan themselves.
+`CrewScene` (invite, vote and album cards that rise in, via `useScrollProgress`) and `ClosingCta` follow, ending on the night ridges with the footer continuing the night ground.
+A day/night switch sits in the hero's top right (where a subline used to be). Night turns the landing dark and runs its day backwards: the moon travels the ridges and the page ends at dawn with the sun up, so the two bodies trade places (`FRAMES` and `DARK_FRAMES` in `landGeometry.ts`, which use palette swatches since the land is an illustration). Flipping it grows the new theme out of the switch in a circle (View Transitions), or cross-fades where those are not supported.
+The travelling body follows one arc for the whole page, keyed to scroll progress (`skyArc`): it rises out of the ridges on the left as the hero scrolls away, crosses the top of the sky mid-page, and sets into the ridges on the right at dusk, warming toward terracotta as it gets low; then the closing body rises out of the mountains (`finaleRise`). Both glide toward their place rather than jumping. Once the closing content comes on screen, the land gives way to it: the hills drop to let it through and the final peaks rise behind it, sized at runtime so the tallest peak stays clear on any window height. Landscape reports the sky's brightness as `data-lp-sky` on `<html>` (the closing text and, in the light theme, the navbar follow it) and the near ridge's color as `--lp-ground` (the footer).
+While the planner tour plays, a demo cursor glides to what each step looks at and clicks, with a ripple; it hides while the reader's own pointer is over the planner.
+With reduced motion nothing follows the scroll and nothing plays on its own: the ridges rest at the foot of the hero, the planner rests on the full day and steps only when asked, and the crew and closing scenes get flat sun-subtle and pine bands.
+On the night scene text uses `--color-on-accent` and `--color-on-accent-muted`, and a `.wp-emphasis` word is terracotta, which is 3.35:1 on pine-900 and only acceptable for large display text.
+Landing copy stays short and concrete: show the product rather than describe it, and avoid stat bands and numbered "how it works" steps.
 The landing uses the sticky `SiteHeader`, not a transparent overlay nav.
-The landing shows its section links (Browse trips, How it works, Group trips) in the shared `SiteHeader` to signed out visitors; below 48rem they are hidden.
+The landing shows its section links (Browse trips, The planner, Group trips) in the shared `SiteHeader` to signed out visitors; below 48rem they are hidden.
 Login and create account are one tabbed modal (`AuthModal`, built on `Modal`) over the landing page, served at `/login` and `/register`.
 Page-specific layout classes are prefixed `lp-` and `auth-`.
 Trip card artwork is a flat tinted placeholder until the illustrated scenes from the approved redesign are built.
-`SiteHeader` is now the app-wide nav, mounted in the root layout.
-It is hidden on `/weather`, `/calendar` and `/trip-planning`, which still draw their own full-bleed header (`OWN_HEADER_PREFIXES` in `SiteHeader.tsx`); remove a prefix once that page is migrated.
+`SiteHeader` is the app-wide nav, mounted in the root layout, on every page.
+`/weather` and `/calendar` keep their page controls in a toolbar under it, and `/trip-planning` fits its full-height layout and `PlanningHeader` under it.
 `trips/page.tsx` is on `.wp-*` classes and the `Button`, `Card` and `Modal` components, with its delete confirmation on `Modal`.
 `trips/create/page.tsx`, `profile/page.tsx` and the components they use (`MustVisitPicker`, `LocationPicker`, `EditableTripTitle`, `OffPathDistanceField`, `TripCreationProgress`, `DeleteAccountSection`) now take every color from tokens (`bg-(color:--color-surface)` and similar), use `.wp-container`, and have no stone, red or hex colors left.
 Their buttons, inputs and cards are still hand written Tailwind in the token colors, not yet the `Button`, `Input` and `Card` components, so moving them onto those is the next step.
@@ -385,7 +407,7 @@ The first, second and last are done as above.
 - Don't invent spacing values like `--space-7`, or one-off pixel sizes for controls.
   Use `--control-height-*`.
 - Don't add dark mode styles piecemeal.
-  The system is light only until tokens for it are added to `theme.css`.
+  Dark values belong in the `:root[data-theme='dark']` token block in `theme.css`; a component that looks wrong in the dark theme should be fixed by using the right semantic token, not by a one-off `[data-theme='dark']` rule.
 - Don't put the Google brand colors anywhere except the Google sign-in logo.
 - Don't use an em dash in UI copy or docs.
   Use a plain hyphen.

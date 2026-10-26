@@ -1,0 +1,365 @@
+"use client";
+
+import Image from "next/image";
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import { STYLES, createTripUrl, type StyleFilter, type TripFilters } from "@/components/landing/filters";
+import { STYLE_LABELS, durationBucket, premadeTrips, type PremadeTrip } from "@/lib/premadeTrips";
+import { routes } from "@/lib/routes";
+import { tripPhotos } from "@/lib/tripPhotos";
+
+interface TripShelfProps {
+  filters: TripFilters;
+  setStyle: (v: StyleFilter) => void;
+  clearFilters: () => void;
+}
+
+/** The first and last points of a trip's route motif, for its start and end pins. */
+function routeEnds(d: string): [[number, number], [number, number]] {
+  const n = d.match(/-?[\d.]+/g)?.map(Number) ?? [0, 0, 0, 0];
+  return [[n[0], n[1]], [n[n.length - 2], n[n.length - 1]]];
+}
+
+function Postcard({ trip, index }: { trip: PremadeTrip; index: number }) {
+  const photo = tripPhotos[trip.id];
+  const [start, end] = routeEnds(trip.route);
+  return (
+    <li className="lp-post" data-post style={{ "--lp-i": index } as React.CSSProperties}>
+      <Link className="lp-post-link" href={routes.tripPreview(trip.id)} draggable={false}>
+        <div className="lp-post-photo">
+          {photo ? (
+            <Image src={photo.src} alt={photo.alt} fill sizes="(max-width: 1023px) 80vw, 26rem" className="lp-post-img" draggable={false} />
+          ) : (
+            <div className="wp-image-fallback" />
+          )}
+          <span className="wp-badge lp-post-place">{trip.place}</span>
+          <span className="wp-card-chip wp-card-chip--start">★ {trip.rating.toFixed(2)} ({trip.reviews})</span>
+          <span className="wp-card-chip wp-card-chip--end">{trip.days} days</span>
+        </div>
+        <div className="lp-post-body">
+          <div className="lp-post-text">
+            <h3 className="lp-post-title">{trip.title}</h3>
+            <p className="wp-body-sm lp-muted">{trip.blurb}</p>
+          </div>
+          <div className="lp-post-foot">
+            <svg className="lp-post-route" viewBox="0 0 300 200" aria-hidden="true" focusable="false">
+              <path d={trip.route} />
+              <circle cx={start[0]} cy={start[1]} r="14" />
+              <circle cx={end[0]} cy={end[1]} r="14" />
+            </svg>
+            <span className="wp-meta">
+              {STYLE_LABELS[trip.style]} · {trip.stops} stops · {"$".repeat(trip.price)}
+            </span>
+          </div>
+        </div>
+      </Link>
+    </li>
+  );
+}
+
+const ARROW = (d: string) => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d={d} />
+  </svg>
+);
+
+const reduceMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** The progress route under the row: a dotted wave that ripples as the row scrolls. Sizes in px. */
+const WAVE = { amp: 7, length: 150, step: 6, pin: 32 };
+/** Radians the wave travels per px the row scrolls. */
+const WAVE_SPEED = 0.012;
+
+/**
+ * The premade trips as a row of postcards the reader moves through sideways: swipe, drag with a mouse,
+ * or use the arrows. A dotted route under the row tracks how far along it they are.
+ */
+export default function TripShelf({ filters, setStyle, clearFilters }: TripShelfProps) {
+  const sectionRef = useRef<HTMLElement>(null);
+  const trackRef = useRef<HTMLUListElement>(null);
+  const railRef = useRef<HTMLDivElement>(null);
+  const waveRef = useRef<SVGPathElement>(null);
+  const pinRef = useRef<HTMLSpanElement>(null);
+  const [edges, setEdges] = useState({ start: true, end: false });
+  const [entered, setEntered] = useState(false);
+
+  const { region, style, duration } = filters;
+  const trips = premadeTrips.filter(
+    (t) =>
+      (region === "all" || t.region === region) &&
+      (style === "all" || t.style === style) &&
+      (duration === "all" || durationBucket(t.days) === duration),
+  );
+
+  // Cards slide in the first time the shelf comes into view.
+  useEffect(() => {
+    const section = sectionRef.current;
+    if (!section) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) {
+        setEntered(true);
+        observer.disconnect();
+      }
+    }, { threshold: 0.2 });
+    observer.observe(section);
+    return () => observer.disconnect();
+  }, []);
+
+  // Progress along the row, the arrow states, and each photo's drift, kept in step with the scroll.
+  const sync = useCallback(() => {
+    const track = trackRef.current;
+    const section = sectionRef.current;
+    if (!track || !section) return;
+    const max = track.scrollWidth - track.clientWidth;
+    const p = max > 0 ? track.scrollLeft / max : 0;
+    section.style.setProperty("--lp-shelf-p", p.toFixed(4));
+
+    // Redraw the wave with its phase tied to the scroll, and set the pin on it at the row's progress.
+    const rail = railRef.current;
+    if (rail && waveRef.current && pinRef.current) {
+      const { width: w, height: h } = rail.getBoundingClientRect();
+      const phase = reduceMotion() ? 0 : track.scrollLeft * WAVE_SPEED;
+      const yAt = (x: number) => h / 2 + WAVE.amp * Math.sin((x / WAVE.length) * Math.PI * 2 - phase);
+      let d = `M0 ${yAt(0).toFixed(1)}`;
+      for (let x = WAVE.step; x < w + WAVE.step; x += WAVE.step) d += ` L${Math.min(x, w)} ${yAt(Math.min(x, w)).toFixed(1)}`;
+      waveRef.current.setAttribute("d", d);
+      const px = WAVE.pin / 2 + p * (w - WAVE.pin);
+      pinRef.current.style.transform = `translate(${(px - WAVE.pin / 2).toFixed(1)}px, ${(yAt(px) - WAVE.pin / 2).toFixed(1)}px)`;
+      pinRef.current.setAttribute("aria-valuenow", String(Math.round(p * 100)));
+    }
+    const next = { start: track.scrollLeft < 4, end: track.scrollLeft > max - 4 };
+    setEdges((e) => (e.start === next.start && e.end === next.end ? e : next));
+    const box = track.getBoundingClientRect();
+    track.querySelectorAll<HTMLElement>("[data-post]").forEach((card) => {
+      const r = card.getBoundingClientRect();
+      const offset = (r.left + r.width / 2 - (box.left + box.width / 2)) / box.width;
+      card.style.setProperty("--lp-drift", `${(offset * -8).toFixed(2)}%`);
+    });
+  }, []);
+
+  useEffect(() => {
+    const track = trackRef.current;
+    if (!track) return;
+    let frame = 0;
+    const schedule = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        sync();
+      });
+    };
+    sync();
+    track.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule, { passive: true });
+    return () => {
+      track.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+      cancelAnimationFrame(frame);
+    };
+  }, [sync]);
+
+  // A new filter starts the row from the beginning.
+  useEffect(() => {
+    trackRef.current?.scrollTo({ left: 0 });
+    sync();
+  }, [region, style, duration, sync]);
+
+  // Click and drag with a mouse; touch and trackpads scroll natively.
+  useEffect(() => {
+    const track = trackRef.current;
+    if (!track) return;
+    let startX = 0;
+    let startLeft = 0;
+    let moved = false;
+    let pointer: number | null = null;
+    const down = (e: PointerEvent) => {
+      if (e.pointerType !== "mouse" || e.button !== 0) return;
+      pointer = e.pointerId;
+      startX = e.clientX;
+      startLeft = track.scrollLeft;
+      moved = false;
+    };
+    const move = (e: PointerEvent) => {
+      if (pointer !== e.pointerId) return;
+      const dx = e.clientX - startX;
+      if (!moved && Math.abs(dx) < 6) return;
+      if (!moved) {
+        moved = true;
+        track.setPointerCapture(e.pointerId);
+        track.dataset.dragging = "";
+      }
+      track.scrollLeft = startLeft - dx;
+    };
+    const up = (e: PointerEvent) => {
+      if (pointer !== e.pointerId) return;
+      pointer = null;
+      delete track.dataset.dragging;
+    };
+    // A drag ends on a card; swallow the click it would otherwise send.
+    const click = (e: MouseEvent) => {
+      if (!moved) return;
+      e.preventDefault();
+      e.stopPropagation();
+      moved = false;
+    };
+    track.addEventListener("pointerdown", down);
+    track.addEventListener("pointermove", move);
+    track.addEventListener("pointerup", up);
+    track.addEventListener("pointercancel", up);
+    track.addEventListener("click", click, true);
+    return () => {
+      track.removeEventListener("pointerdown", down);
+      track.removeEventListener("pointermove", move);
+      track.removeEventListener("pointerup", up);
+      track.removeEventListener("pointercancel", up);
+      track.removeEventListener("click", click, true);
+    };
+  }, []);
+
+  // The pin is a slider: drag it, or press anywhere on the wave, and the row follows.
+  useEffect(() => {
+    const rail = railRef.current;
+    const track = trackRef.current;
+    if (!rail || !track) return;
+    let pointer: number | null = null;
+    const seek = (clientX: number) => {
+      const r = rail.getBoundingClientRect();
+      const p = Math.max(0, Math.min(1, (clientX - r.left - WAVE.pin / 2) / (r.width - WAVE.pin)));
+      track.scrollLeft = p * (track.scrollWidth - track.clientWidth);
+    };
+    const down = (e: PointerEvent) => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      pointer = e.pointerId;
+      rail.setPointerCapture(e.pointerId);
+      rail.dataset.dragging = "";
+      // Snapping would fight the pin while it is held.
+      track.dataset.dragging = "";
+      pinRef.current?.focus({ preventScroll: true });
+      seek(e.clientX);
+      e.preventDefault();
+    };
+    const move = (e: PointerEvent) => {
+      if (pointer === e.pointerId) seek(e.clientX);
+    };
+    const up = (e: PointerEvent) => {
+      if (pointer !== e.pointerId) return;
+      pointer = null;
+      delete rail.dataset.dragging;
+      delete track.dataset.dragging;
+    };
+    rail.addEventListener("pointerdown", down);
+    rail.addEventListener("pointermove", move);
+    rail.addEventListener("pointerup", up);
+    rail.addEventListener("pointercancel", up);
+    return () => {
+      rail.removeEventListener("pointerdown", down);
+      rail.removeEventListener("pointermove", move);
+      rail.removeEventListener("pointerup", up);
+      rail.removeEventListener("pointercancel", up);
+    };
+  }, []);
+
+  const onPinKey = (e: React.KeyboardEvent) => {
+    const track = trackRef.current;
+    if (!track) return;
+    const behavior = reduceMotion() ? "auto" : "smooth";
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") step(1);
+    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") step(-1);
+    else if (e.key === "Home") track.scrollTo({ left: 0, behavior });
+    else if (e.key === "End") track.scrollTo({ left: track.scrollWidth, behavior });
+    else return;
+    e.preventDefault();
+  };
+
+  const step = (dir: 1 | -1) => {
+    const track = trackRef.current;
+    const card = track?.querySelector<HTMLElement>("[data-post]");
+    if (!track || !card) return;
+    const gap = parseFloat(getComputedStyle(track).columnGap || "0");
+    const by = (card.getBoundingClientRect().width + gap) * Math.max(1, Math.floor(track.clientWidth / (card.offsetWidth + gap)) - 1);
+    track.scrollBy({ left: dir * by, behavior: reduceMotion() ? "auto" : "smooth" });
+  };
+
+  return (
+    <section className="lp-shelf" id="trips" ref={sectionRef} aria-labelledby="lp-trips-title" data-entered={entered || undefined}>
+      <div className="lp-shelf-head">
+        <div className="lp-head-stack">
+          <span className="wp-eyebrow">Premade trips</span>
+          <h2 className="lp-title" id="lp-trips-title">
+            Start from someone else&apos;s <span className="wp-emphasis">good idea</span>
+          </h2>
+        </div>
+        <div className="lp-shelf-controls">
+          <div className="lp-filters" role="group" aria-label="Filter trips by style">
+            {STYLES.map((s) => (
+              <button
+                key={s.value}
+                type="button"
+                className="wp-chip"
+                aria-pressed={style === s.value}
+                onClick={() => setStyle(s.value)}
+              >
+                {s.chip}
+              </button>
+            ))}
+          </div>
+          <div className="lp-shelf-arrows">
+            <button type="button" className="lp-shelf-arrow" aria-label="Previous trips" disabled={edges.start} onClick={() => step(-1)}>
+              {ARROW("M19 12H5M11 6l-6 6 6 6")}
+            </button>
+            <button type="button" className="lp-shelf-arrow" aria-label="More trips" disabled={edges.end} onClick={() => step(1)}>
+              {ARROW("M5 12h14M13 6l6 6-6 6")}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <ul className="lp-shelf-track" ref={trackRef} aria-label="Premade trips">
+        {trips.map((t, i) => (
+          <Postcard key={t.id} trip={t} index={i} />
+        ))}
+        {trips.length === 0 ? (
+          <li className="lp-post lp-post--end" data-post style={{ "--lp-i": 0 } as React.CSSProperties}>
+            <div className="lp-post-end">
+              <h3 className="lp-post-title">No trips match those filters</h3>
+              <p className="wp-body-sm lp-muted">Try a different destination, style, or length.</p>
+              <button type="button" className="wp-button wp-button--secondary" onClick={clearFilters}>
+                Clear filters
+              </button>
+            </div>
+          </li>
+        ) : (
+          <li className="lp-post lp-post--end" data-post style={{ "--lp-i": trips.length } as React.CSSProperties}>
+            <div className="lp-post-end">
+              <h3 className="lp-post-title">Somewhere else in mind?</h3>
+              <p className="wp-body-sm lp-muted">Tell us where, for how long, and how you like to travel.</p>
+              <Link className="wp-button wp-button--primary" href={createTripUrl(filters)} draggable={false}>
+                Plan your own
+              </Link>
+            </div>
+          </li>
+        )}
+      </ul>
+
+      <div className="lp-shelf-progress" ref={railRef}>
+        <svg className="lp-shelf-wave" aria-hidden="true" focusable="false">
+          <path ref={waveRef} />
+        </svg>
+        <span
+          className="wp-marker lp-shelf-pin"
+          ref={pinRef}
+          role="slider"
+          tabIndex={0}
+          aria-label="Scroll through the trips"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={0}
+          onKeyDown={onPinKey}
+        >
+          {ARROW("M5 12h14M13 6l6 6-6 6")}
+        </span>
+      </div>
+    </section>
+  );
+}
