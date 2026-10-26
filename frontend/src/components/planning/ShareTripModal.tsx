@@ -8,6 +8,7 @@ import {
   type TripMember,
   type UserSearchResult,
 } from "@/lib/api";
+import TripExportOptions, { type TripExportFormat } from "./TripExportOptions";
 
 // Stable default: an inline `= {}` is a new object each render and would retrigger the members effect forever.
 const NO_MEMBERS: Record<string, TripMember> = {};
@@ -20,6 +21,7 @@ interface ShareTripModalProps {
   currentUserId?: string;
   tripMembers?: Record<string, TripMember>;
   onMembersUpdated?: (updatedMembers: Record<string, TripMember>) => void;
+  onExport?: (format: TripExportFormat) => void | Promise<void>;
 }
 
 export default function ShareTripModal({
@@ -30,6 +32,7 @@ export default function ShareTripModal({
   currentUserId,
   tripMembers = NO_MEMBERS,
   onMembersUpdated,
+  onExport,
 }: ShareTripModalProps) {
   const [members, setMembers] = useState<Record<string, TripMember>>(tripMembers);
   const [copied, setCopied] = useState<boolean>(false);
@@ -253,6 +256,8 @@ export default function ShareTripModal({
               </button>
             </div>
           </div>
+
+          <TripExportOptions onExport={onExport} />
 
           {/* Search & Add People Section (Owners only or editors) */}
           <div className="space-y-2 pt-2 border-t border-border">
