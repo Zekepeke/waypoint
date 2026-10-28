@@ -76,6 +76,7 @@ import PlaceImage from "@/components/PlaceImage";
 import PlaceFacts from "@/components/PlaceFacts";
 import BudgetTracker, { CostBadge } from "@/components/itinerary/BudgetTracker";
 import { getNormalizedCoords } from "@/lib/mapCache";
+import { exportDataFromTrip, exportTrip } from "@/lib/tripExport";
 import { useLocationSharing } from "@/lib/useLocationSharing";
 import { useTripLocations } from "@/lib/useTripLocations";
 import {
@@ -3857,6 +3858,12 @@ function TripPlanningContent({
             setLoadedTrip({ ...loadedTrip, tripMembers: updatedMembers });
           }
         }}
+        onExport={
+          loadedTrip
+            ? (format) =>
+                exportTrip(format, exportDataFromTrip(loadedTrip, rawPlanDays, planBudget, currentTripTitle))
+            : undefined
+        }
       />
     </div>
   );

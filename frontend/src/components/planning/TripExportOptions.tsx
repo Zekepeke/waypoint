@@ -5,7 +5,7 @@ import { useState, type ReactNode } from "react";
 export type TripExportFormat = "ics" | "pdf";
 
 export interface TripExportOptionsProps {
-  /** Runs the export. Left out until the generators exist: the options then show as unavailable. */
+  /** Runs the export (see lib/tripExport.ts). Left out while the trip hasn't loaded: the options then show as unavailable. */
   onExport?: (format: TripExportFormat) => void | Promise<void>;
 }
 
