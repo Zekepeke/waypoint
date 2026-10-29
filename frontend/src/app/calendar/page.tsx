@@ -2502,7 +2502,7 @@ function CalendarPageContent() {
             setTrip({ ...trip, tripMembers: updatedMembers });
           }
         }}
-        onExport={trip ? (format) => exportTrip(format, exportDataFromTrip(trip, rawPlanDays)) : undefined}
+        onExport={trip ? (format) => exportTrip(format, exportDataFromTrip(trip, rawPlanDays, { tempUnit })) : undefined}
       />
     </div>
   );

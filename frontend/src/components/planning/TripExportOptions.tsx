@@ -64,7 +64,7 @@ export default function TripExportOptions({ onExport }: TripExportOptionsProps) 
   }
 
   return (
-    <div className="space-y-2 pt-2 border-t border-border">
+    <div className="space-y-2">
       <div className="flex items-center justify-between">
         <label className="text-xs font-semibold text-ink uppercase tracking-wider">
           Export Itinerary

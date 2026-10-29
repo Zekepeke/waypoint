@@ -3861,7 +3861,14 @@ function TripPlanningContent({
         onExport={
           loadedTrip
             ? (format) =>
-                exportTrip(format, exportDataFromTrip(loadedTrip, rawPlanDays, planBudget, currentTripTitle))
+                exportTrip(
+                  format,
+                  exportDataFromTrip(loadedTrip, rawPlanDays, {
+                    budget: planBudget,
+                    name: currentTripTitle,
+                    tempUnit: activeTempUnit,
+                  })
+                )
             : undefined
         }
       />

@@ -2,8 +2,9 @@
  * Export a trip's plan: an .ics calendar file (Apple Calendar, Google Calendar, Outlook) or a printable PDF.
  * Both are built in the browser from the plan the page already holds; nothing goes through the backend.
  */
-import type { BudgetSummary, PlanActivity, PlanDay, TripResponse } from "./api";
+import type { BudgetSummary, PlanActivity, PlanDay, PlanDayWeather, TripResponse } from "./api";
 import type { TripExportFormat } from "@/components/planning/TripExportOptions";
+import { formatPrecip, formatTemp, resolveActivityWeather } from "@/components/WeatherTile";
 import { formatPlanDate, formatTimeRange } from "./tripAdapter";
 
 export interface TripExportData {
@@ -16,14 +17,15 @@ export interface TripExportData {
   /** The plan's own estimate of what the trip costs one traveler. */
   estimatedCostUsd?: number | null;
   pace?: string | null;
+  /** The unit the traveler reads temperatures in on the calendar (forecasts are stored in °F). */
+  tempUnit?: "F" | "C";
   days: PlanDay[];
 }
 
 export function exportDataFromTrip(
   trip: TripResponse,
   days: PlanDay[],
-  budget?: BudgetSummary | null,
-  name: string = trip.name
+  { budget, name = trip.name, tempUnit }: { budget?: BudgetSummary | null; name?: string; tempUnit?: "F" | "C" } = {}
 ): TripExportData {
   return {
     tripId: trip.id,
@@ -34,6 +36,7 @@ export function exportDataFromTrip(
     budgetUsd: trip.preferences?.budget ?? budget?.budgetUsd ?? null,
     estimatedCostUsd: budget?.totalUsd ?? null,
     pace: trip.preferences?.pace ?? null,
+    tempUnit,
     days,
   };
 }
@@ -212,90 +215,356 @@ function capitalize(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+// The calendar page's own wording for durations, meal types and travel modes (app/calendar/page.tsx).
+function formatDuration(minutes: number): string {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  if (h > 0 && m > 0) return `${h} hr ${m} min`;
+  if (h > 0) return `${h} hr${h > 1 ? "s" : ""}`;
+  return `${m} mins`;
+}
+
+function mealTypeFromTime(startTime: string): "Breakfast" | "Lunch" | "Dinner" {
+  const minutes = parseMinutes(startTime) ?? 0;
+  if (minutes < 11 * 60) return "Breakfast";
+  if (minutes < 16 * 60) return "Lunch";
+  return "Dinner";
+}
+
+/** Walk when the stops are within 1.5 km (with a 1.3 detour factor), as the recommendation system plans it. */
+function travelMode(prev: PlanActivity, curr: PlanActivity, minutes: number): "walk" | "drive" {
+  if (prev.location && curr.location) {
+    const toRad = (deg: number) => (deg * Math.PI) / 180;
+    const dLat = toRad(curr.location.lat - prev.location.lat);
+    const dLng = toRad(curr.location.lng - prev.location.lng);
+    const a =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(toRad(prev.location.lat)) * Math.cos(toRad(curr.location.lat)) * Math.sin(dLng / 2) ** 2;
+    const km = 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)) * 1.3;
+    return km <= 1.5 ? "walk" : "drive";
+  }
+  return minutes <= 15 ? "walk" : "drive";
+}
+
+function weatherEmoji(condition?: string | null): string {
+  const norm = (condition || "").toLowerCase();
+  if (/thunder|storm|lightning/.test(norm)) return "⛈️";
+  if (/snow|sleet|ice|flurr/.test(norm)) return "❄️";
+  if (/rain|shower|drizzle|precip/.test(norm)) return "🌧️";
+  if (/fog|mist|haze/.test(norm)) return "🌫️";
+  if (/partly|partial|mostly sunny/.test(norm)) return "⛅";
+  if (/cloud|overcast/.test(norm)) return "☁️";
+  return "☀️";
+}
+
+/** "2026-06-15T07:12" (Open-Meteo, local to the place) -> "7:12 AM". */
+function formatSunTime(time?: string | null): string | null {
+  if (!time) return null;
+  return formatTimeRange(time.includes("T") ? time.split("T")[1] : time, null) || null;
+}
+
+function dayWeatherHtml(weather: PlanDayWeather | null | undefined, unit: "F" | "C"): string {
+  if (!weather || (weather.maxTemperature == null && !weather.condition)) {
+    return `<div class="day-weather muted">Weather not available yet</div>`;
+  }
+  const rain =
+    weather.precipitationLikelihood != null && weather.precipitationLikelihood > 0
+      ? `<span class="rain">${formatPrecip(weather.precipitationLikelihood)} rain</span>`
+      : "";
+  const sunrise = formatSunTime(weather.sunrise);
+  const sunset = formatSunTime(weather.sunset);
+  return `
+    <div class="day-weather">
+      <div class="wx-main">
+        <span class="wx-icon">${weatherEmoji(weather.condition)}</span>
+        <div>
+          <div class="wx-temps">
+            <strong>${formatTemp(weather.maxTemperature, unit)}</strong>
+            ${weather.minTemperature != null ? `<span>/ ${formatTemp(weather.minTemperature, unit)}</span>` : ""}
+          </div>
+          <div class="wx-cond">${escapeHtml(weather.condition ?? "")}</div>
+        </div>
+      </div>
+      <div class="wx-meta">
+        ${rain}
+        ${sunrise ? `<span>Sunrise ${sunrise}</span>` : ""}
+        ${sunset ? `<span>Sunset ${sunset}</span>` : ""}
+        ${weather.isHistoricalAverage ? `<span class="hist">Hist. Avg</span>` : ""}
+      </div>
+    </div>`;
+}
+
+function activityWeatherPill(activity: PlanActivity, day: PlanDay, unit: "F" | "C"): string {
+  const weather = resolveActivityWeather(activity.weather, day.weather, activity.startTime, activity.endTime);
+  if (!weather || (weather.temperature == null && !weather.condition)) return "";
+  const parts = [`${weatherEmoji(weather.condition)} ${formatTemp(weather.temperature, unit)}`];
+  if (weather.condition) parts.push(escapeHtml(weather.condition));
+  const rain =
+    weather.precipitationLikelihood != null && weather.precipitationLikelihood > 0
+      ? ` · <span class="rain">${formatPrecip(weather.precipitationLikelihood)} rain</span>`
+      : "";
+  return `<span class="wx-pill">${parts.join(" · ")}${rain}</span>`;
+}
+
+function entryDetails(activity: PlanActivity): string {
+  const lines: string[] = [];
+  if (activity.summary) lines.push(`<p class="summary-line">${escapeHtml(activity.summary)}</p>`);
+  const facts = [
+    activity.address,
+    activity.estimatedCostUsd != null
+      ? activity.estimatedCostUsd === 0
+        ? "Free"
+        : `~${formatUsd(activity.estimatedCostUsd)}`
+      : null,
+  ].filter((part): part is string => Boolean(part));
+  if (facts.length) lines.push(`<p class="facts">${escapeHtml(facts.join(" · "))}</p>`);
+  return lines.join("");
+}
+
+const PDF_FONTS =
+  "https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700" +
+  "&family=Figtree:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap";
+
+// Waypoint's design tokens (styles/theme.css); the calendar's "amber" classes are the pine accent.
 const PDF_STYLES = `
-  @page { margin: 16mm 14mm; }
-  * { box-sizing: border-box; }
-  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
-    color: #1c1917; font-size: 11pt; line-height: 1.4; }
-  h1 { font-size: 22pt; margin: 0 0 4pt; }
-  .summary { border: 1px solid #d6d3d1; border-radius: 8pt; padding: 12pt 14pt; margin-bottom: 18pt; }
-  .summary-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8pt 18pt; margin-top: 10pt; }
-  .label { font-size: 8pt; text-transform: uppercase; letter-spacing: 0.06em; color: #78716c; }
-  .value { font-weight: 600; }
+  :root {
+    --paper: #eeebdd; --panel: #f8f5ec; --surface-muted: #e1ddc8; --ink: #16291f; --muted: #55645a;
+    --border: #cdc9b3; --accent: #234a39; --accent-5: rgb(35 74 57 / 5%); --accent-10: rgb(35 74 57 / 10%);
+    --accent-15: rgb(35 74 57 / 15%); --accent-20: rgb(35 74 57 / 20%); --accent-30: rgb(35 74 57 / 30%);
+    --rain: #2563eb;
+  }
+  @page { margin: 14mm 12mm; }
+  * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { margin: 0; font-family: Figtree, system-ui, sans-serif; color: var(--ink); font-size: 10pt; line-height: 1.4; }
+  h1, h2 { font-family: "Bricolage Grotesque", system-ui, sans-serif; font-weight: 700; margin: 0; }
+  p { margin: 0; }
+  .mono { font-family: "Space Mono", ui-monospace, monospace; }
+
+  .overview { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px;
+    margin-bottom: 20px; }
+  .eyebrow { display: inline-block; font-size: 8pt; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em;
+    color: var(--accent); background: var(--accent-10); border: 1px solid var(--accent-20); border-radius: 6px;
+    padding: 3px 9px; }
+  .overview h1 { font-size: 22pt; margin-top: 8px; }
+  .overview .sub { color: var(--muted); margin-top: 2px; }
+  .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 14px; }
+  .tile { background: rgb(225 221 200 / 60%); border: 1px solid rgb(205 201 179 / 80%); border-radius: 12px;
+    padding: 8px 12px; text-align: center; }
+  .tile .num { font-size: 14pt; font-weight: 700; }
+  .tile .lbl { font-size: 7.5pt; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+  .facts-row { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 12px; }
+  .fact .lbl { font-size: 7.5pt; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+  .fact .val { font-weight: 600; }
+
   .day + .day { break-before: page; }
-  .day h2 { font-size: 15pt; margin: 0 0 2pt; }
-  .day .stop { color: #78716c; margin: 0 0 10pt; }
-  .item { display: grid; grid-template-columns: 34mm 1fr; gap: 10pt; padding: 7pt 0;
-    border-top: 1px solid #e7e5e4; break-inside: avoid; }
-  .time { font-weight: 600; white-space: nowrap; }
-  .name { font-weight: 600; }
-  .details { color: #57534e; font-size: 9.5pt; }
-  .travel { color: #a8a29e; font-size: 9pt; padding: 2pt 0 2pt 44mm; }
-  footer { margin-top: 18pt; color: #a8a29e; font-size: 8pt; }
+  .day-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px;
+    margin-bottom: 14px; break-inside: avoid; }
+  .day-title { display: flex; gap: 12px; align-items: flex-start; }
+  .badge { width: 40px; height: 40px; border-radius: 12px; background: var(--accent-15); border: 1px solid var(--accent-30);
+    color: var(--accent); font-family: "Bricolage Grotesque", system-ui, sans-serif; font-weight: 700; font-size: 13pt;
+    display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+  .title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .title-row h2 { font-size: 15pt; }
+  .date-pill { font-size: 8.5pt; padding: 2px 9px; border-radius: 999px; background: var(--surface-muted);
+    border: 1px solid var(--border); color: var(--muted); font-weight: 500; }
+  .day-stats { font-size: 8.5pt; color: var(--muted); margin-top: 4px; }
+
+  .day-weather { min-width: 190px; border: 1px solid var(--border); background: rgb(225 221 200 / 40%);
+    border-radius: 10px; padding: 8px 12px; }
+  .day-weather.muted { color: var(--muted); font-size: 8.5pt; min-width: 0; }
+  .wx-main { display: flex; align-items: center; gap: 8px; }
+  .wx-icon { font-size: 18pt; line-height: 1; }
+  .wx-temps strong { font-size: 13pt; }
+  .wx-temps span { color: var(--muted); }
+  .wx-cond { font-size: 8.5pt; color: var(--muted); }
+  .wx-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 8pt; color: var(--muted); margin-top: 4px; }
+  .rain { color: var(--rain); }
+  .hist { background: var(--accent-10); color: var(--accent); border-radius: 4px; padding: 0 5px; font-weight: 600; }
+
+  .timeline { position: relative; padding-left: 34px; }
+  .timeline::before { content: ""; position: absolute; left: 13px; top: 10px; bottom: 10px; width: 2px;
+    background: rgb(205 201 179 / 80%); }
+  .entry { position: relative; margin-bottom: 10px; break-inside: avoid; }
+  .dot { position: absolute; left: -31px; top: 12px; width: 20px; height: 20px; border-radius: 999px; font-size: 8pt;
+    display: flex; align-items: center; justify-content: center; }
+  .dot-activity { background: var(--panel); border: 2px solid var(--accent); color: var(--accent); font-weight: 700; }
+  .dot-meal { background: var(--accent); color: #fff; box-shadow: 0 0 0 3px #fff; }
+  .dot-transit { top: 2px; background: var(--surface-muted); border: 1px solid var(--border); }
+  .card { border-radius: 12px; padding: 10px 14px; }
+  .card-activity { background: var(--panel); border: 1px solid var(--border); }
+  .card-meal { background: var(--accent-5); border: 1px solid var(--accent-30); }
+  .card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding-bottom: 6px; margin-bottom: 6px; }
+  .card-meal .card-head { border-bottom: 1px solid var(--accent-20); }
+  .card-activity .card-head { border-bottom: 1px solid var(--border); }
+  .head-left { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .chip { font-size: 7.5pt; font-weight: 600; text-transform: uppercase; padding: 1px 6px; border-radius: 4px;
+    background: var(--surface-muted); color: var(--muted); }
+  .meal-badge { font-size: 7.5pt; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; padding: 2px 7px;
+    border-radius: 6px; background: var(--accent); color: #fff; }
+  .meal-label { font-size: 8.5pt; font-weight: 600; color: var(--accent); }
+  .must { font-size: 7.5pt; font-weight: 700; color: #b95a2b; }
+  .time-pill { font-family: "Space Mono", ui-monospace, monospace; font-size: 8pt; color: var(--muted);
+    background: #fff; border: 1px solid rgb(205 201 179 / 60%); border-radius: 6px; padding: 2px 8px; white-space: nowrap; }
+  .wx-pill { font-size: 8pt; color: var(--muted); background: #fff; border: 1px solid rgb(205 201 179 / 70%);
+    border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+  .name-row { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+  .name { font-weight: 700; font-size: 11pt; }
+  .rating { color: var(--accent); font-weight: 500; font-size: 9pt; white-space: nowrap; }
+  .summary-line { color: var(--ink); font-size: 9pt; margin-top: 2px; }
+  .facts { color: var(--muted); font-size: 8.5pt; margin-top: 2px; }
+  .wx-row { margin-top: 6px; }
+  .transit { position: relative; margin: 4px 0 10px; break-inside: avoid; }
+  .transit-pill { display: inline-flex; gap: 8px; align-items: center; font-size: 8.5pt; padding: 4px 10px;
+    border-radius: 8px; border: 1px dashed var(--border); background: rgb(225 221 200 / 50%); color: var(--muted); }
+  .transit-pill strong { color: var(--ink); }
+  footer { margin-top: 18px; color: var(--muted); font-size: 8pt; text-align: center; }
 `;
 
-/** The printable itinerary: a trip summary, then each day's schedule in order, one day per page. */
+/**
+ * The printable itinerary, styled like the calendar page: a trip overview, then each day on its own page
+ * with the day's weather and its activities, meals and travel in order, each with the weather at that time.
+ */
 export function buildTripPdfHtml(data: TripExportData): string {
-  const summaryFields: [string, string][] = [
-    ["Dates", formatDateRange(data.startDate, data.endDate) || "—"],
-    ["Destination", data.destination || "—"],
-    ["Budget", data.budgetUsd != null ? formatUsd(data.budgetUsd) : "No budget set"],
-    ["Pace", data.pace ? capitalize(data.pace) : "—"],
-  ];
-  if (data.estimatedCostUsd != null) {
-    summaryFields.push(["Estimated cost", `${formatUsd(data.estimatedCostUsd)} per traveler`]);
-  }
+  const unit = data.tempUnit ?? "F";
+  const plannedDays = data.days.filter((day) => day.activities.length > 0);
 
-  const days = data.days
-    .filter((day) => day.activities.length > 0)
-    .map((day, dayNumber) => {
+  let totalActivities = 0;
+  let totalMeals = 0;
+  let totalTravel = 0;
+
+  const days = plannedDays
+    .map((day, dayIndex) => {
       const activities = [...day.activities].sort(
         (a, b) => (parseMinutes(a.startTime) ?? 0) - (parseMinutes(b.startTime) ?? 0)
       );
-      const items = activities
+      const meals = activities.filter((a) => a.isMeal).length;
+      const travel = activities.slice(1).reduce((sum, a) => sum + (a.travelMinutesFromPrevious ?? 0), 0);
+      totalActivities += activities.length - meals;
+      totalMeals += meals;
+      totalTravel += travel;
+
+      const entries = activities
         .map((activity, index) => {
-          const details = [
-            activity.isMeal ? "Meal" : activity.category,
-            activity.address,
-            activity.estimatedCostUsd != null ? formatUsd(activity.estimatedCostUsd) : null,
-          ].filter((part): part is string => Boolean(part));
-          const travel =
-            index > 0 && activity.travelMinutesFromPrevious
-              ? `<div class="travel">${activity.travelMinutesFromPrevious} min travel</div>`
-              : "";
-          return `${travel}
-            <div class="item${activity.isMeal ? " meal" : ""}">
-              <div class="time">${escapeHtml(formatTimeRange(activity.startTime, activity.endTime))}</div>
-              <div>
-                <div class="name">${escapeHtml(activity.name)}</div>
-                ${details.length ? `<div class="details">${escapeHtml(details.join(" · "))}</div>` : ""}
-                ${activity.summary ? `<div class="details">${escapeHtml(activity.summary)}</div>` : ""}
+          const time = `🕒 ${escapeHtml(formatTimeRange(activity.startTime, activity.endTime))}`;
+          const weather = activityWeatherPill(activity, day, unit);
+          const minutes = activity.travelMinutesFromPrevious ?? 0;
+          let transit = "";
+          if (index > 0 && minutes > 0) {
+            const prev = activities[index - 1];
+            const mode = travelMode(prev, activity, minutes);
+            transit = `
+              <div class="transit">
+                <span class="dot dot-transit">${mode === "walk" ? "🚶" : "🚗"}</span>
+                <span class="transit-pill">
+                  <strong>${formatDuration(minutes)} ${mode}</strong>
+                  <span>between ${escapeHtml(prev.name)} and ${escapeHtml(activity.name)}</span>
+                </span>
+              </div>`;
+          }
+
+          if (activity.isMeal) {
+            const start = parseMinutes(activity.startTime);
+            const end = parseMinutes(activity.endTime);
+            const length = start !== null && end !== null && end > start ? ` • ${formatDuration(end - start)}` : "";
+            return `${transit}
+              <div class="entry">
+                <span class="dot dot-meal">🍽️</span>
+                <div class="card card-meal">
+                  <div class="card-head">
+                    <div class="head-left">
+                      <span class="meal-badge">${mealTypeFromTime(activity.startTime)}</span>
+                      <span class="meal-label">Meal Break${length}</span>
+                    </div>
+                    <span class="time-pill">${time}</span>
+                  </div>
+                  <div class="name-row">
+                    <span class="name">${escapeHtml(activity.name)}</span>
+                    ${activity.rating ? `<span class="rating">★ ${activity.rating.toFixed(1)}</span>` : ""}
+                  </div>
+                  ${entryDetails(activity)}
+                  ${weather ? `<div class="wx-row">${weather}</div>` : ""}
+                </div>
+              </div>`;
+          }
+
+          const stopNumber = activities.slice(0, index + 1).filter((a) => !a.isMeal).length;
+          return `${transit}
+            <div class="entry">
+              <span class="dot dot-activity">${stopNumber}</span>
+              <div class="card card-activity">
+                <div class="card-head">
+                  <div class="head-left">
+                    <span class="chip">${escapeHtml(activity.category || "Activity")}</span>
+                    ${activity.mustVisit ? `<span class="must">★ Must visit</span>` : ""}
+                  </div>
+                  <span class="time-pill">${time}</span>
+                </div>
+                <div class="name-row">
+                  <span class="name">${escapeHtml(activity.name)}</span>
+                  ${activity.rating ? `<span class="rating">★ ${activity.rating.toFixed(1)}</span>` : ""}
+                </div>
+                ${entryDetails(activity)}
+                ${weather ? `<div class="wx-row">${weather}</div>` : ""}
               </div>
             </div>`;
         })
         .join("");
+
       return `
         <section class="day">
-          <h2>Day ${dayNumber + 1} · ${escapeHtml(formatPlanDate(day.date) ?? day.date)}</h2>
-          ${day.stopName ? `<p class="stop">${escapeHtml(day.stopName)}</p>` : ""}
-          ${items}
+          <div class="day-head">
+            <div class="day-title">
+              <div class="badge">D${dayIndex + 1}</div>
+              <div>
+                <div class="title-row">
+                  <h2>${escapeHtml(day.stopName || `Day ${dayIndex + 1}`)}</h2>
+                  <span class="date-pill">${escapeHtml(formatPlanDate(day.date) ?? day.date)}</span>
+                </div>
+                <p class="day-stats">
+                  📍 ${activities.length - meals} Planned Stops &nbsp;•&nbsp; 🍽️ ${meals} Meal Breaks
+                  &nbsp;•&nbsp; 🚗 ${formatDuration(travel)} Travel Time
+                </p>
+              </div>
+            </div>
+            ${dayWeatherHtml(day.weather, unit)}
+          </div>
+          <div class="timeline">${entries}</div>
         </section>`;
     })
     .join("");
+
+  const facts: [string, string][] = [
+    ["Budget", data.budgetUsd != null ? formatUsd(data.budgetUsd) : "No budget set"],
+    ["Pace", data.pace ? capitalize(data.pace) : "—"],
+  ];
+  if (data.estimatedCostUsd != null) {
+    facts.push(["Estimated cost", `${formatUsd(data.estimatedCostUsd)} per traveler`]);
+  }
+  const subtitle = [formatDateRange(data.startDate, data.endDate), data.destination].filter(Boolean).join(" · ");
 
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <title>${escapeHtml(data.name)}</title>
+<link rel="stylesheet" href="${PDF_FONTS}">
 <style>${PDF_STYLES}</style>
 </head>
 <body>
-  <header class="summary">
+  <header class="overview">
+    <span class="eyebrow">Trip Itinerary · ${plannedDays.length} Day${plannedDays.length === 1 ? "" : "s"}</span>
     <h1>${escapeHtml(data.name)}</h1>
-    <div class="summary-grid">
-      ${summaryFields
-        .map(([label, value]) => `<div><div class="label">${label}</div><div class="value">${escapeHtml(value)}</div></div>`)
+    ${subtitle ? `<p class="sub">${escapeHtml(subtitle)}</p>` : ""}
+    <div class="tiles">
+      <div class="tile"><div class="num">${totalActivities}</div><div class="lbl">Activities</div></div>
+      <div class="tile"><div class="num">${totalMeals}</div><div class="lbl">Meal Breaks</div></div>
+      <div class="tile"><div class="num">${formatDuration(totalTravel)}</div><div class="lbl">Travel Time</div></div>
+    </div>
+    <div class="facts-row">
+      ${facts
+        .map(([label, value]) => `<div class="fact"><div class="lbl">${label}</div><div class="val">${escapeHtml(value)}</div></div>`)
         .join("")}
     </div>
   </header>
@@ -319,7 +588,7 @@ export function printTripPdf(data: TripExportData): Promise<void> {
     iframe.style.border = "0";
     iframe.style.visibility = "hidden";
 
-    iframe.onload = () => {
+    iframe.onload = async () => {
       const win = iframe.contentWindow;
       if (!win) {
         iframe.remove();
@@ -330,6 +599,8 @@ export function printTripPdf(data: TripExportData): Promise<void> {
       const cleanup = () => setTimeout(() => iframe.remove(), 0);
       win.addEventListener("afterprint", cleanup, { once: true });
       setTimeout(() => iframe.isConnected && iframe.remove(), 5 * 60 * 1000);
+      // Wait for Waypoint's fonts, but not for long: offline, the print falls back to system fonts.
+      await Promise.race([win.document.fonts.ready, new Promise((done) => setTimeout(done, 3000))]);
       win.focus();
       win.print();
       resolve();
