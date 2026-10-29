@@ -548,23 +548,6 @@ export default function TripsPage() {
                       <span className="wp-badge">{tag}</span>
                       {!isOwner && <span className="wp-badge">Can Edit</span>}
                     </div>
-
-                    {/* Delete button: ONLY visible to the owner who created the trip */}
-                    {isOwner && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          setTripToDelete({ id: trip.id, name: trip.name });
-                        }}
-                        aria-label={`Delete ${trip.name}`}
-                        title="Delete trip"
-                        className="wp-icon-button wp-card-action"
-                      >
-                        {trashIcon}
-                      </button>
-                    )}
                   </Card.Image>
 
                   <Card.Body className="flex flex-col flex-1">

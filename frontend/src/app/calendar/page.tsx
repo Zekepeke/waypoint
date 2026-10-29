@@ -21,6 +21,7 @@ import {
 import PlaceImage from "@/components/PlaceImage";
 import PlaceFacts from "@/components/PlaceFacts";
 import ShareTripModal from "@/components/planning/ShareTripModal";
+import { exportDataFromTrip, exportTrip } from "@/lib/tripExport";
 import { useAuth } from "@/context/AuthContext";
 import {
   TripDateRangePicker,
@@ -2460,6 +2461,7 @@ function CalendarPageContent() {
             setTrip({ ...trip, tripMembers: updatedMembers });
           }
         }}
+        onExport={trip ? (format) => exportTrip(format, exportDataFromTrip(trip, rawPlanDays, { tempUnit })) : undefined}
       />
     </div>
   );
