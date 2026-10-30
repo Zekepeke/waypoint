@@ -2,6 +2,8 @@
 
   trips/{tripId}/assistantChanges/{changeId}                 the ChangeSet (models.py), camelCase
   trips/{tripId}/assistantChanges/{changeId}/before/{date}   each day as it was before the change was applied (Undo)
+  trips/{tripId}/assistantChanges/{changeId}/beforeState/trip     a settings change's trip fields before it, as stored
+  trips/{tripId}/assistantChanges/{changeId}/beforeState/latest   generation/latest before it
 
 The days a change replaced are kept apart from it so a long trip's change stays far under Firestore's 1 MB document
 limit. Applying, discarding and undoing a change each happen in one transaction that reads the change and the
@@ -14,7 +16,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any, Optional, Protocol
 
 from google.cloud import firestore
@@ -36,6 +38,10 @@ from trip_assistant.changes.models import ChangeSet
 
 CHANGES = "assistantChanges"
 BEFORE = "before"
+BEFORE_STATE = "beforeState"
+BEFORE_TRIP = "trip"
+# Outcome.trip_updates value for a field to remove (the trip didn't have it before the change).
+DELETE = object()
 
 
 @dataclass(frozen=True)
@@ -47,6 +53,10 @@ class PlanState:
     latest: Optional[dict[str, Any]]  # generation/latest, only when complete (as load_latest reads it)
     recs: list[Recommendation]  # just the recommendations the change touches
     before: list[Day]  # the change's stored before-days (empty until it's applied)
+    trip_doc: dict[str, Any] = field(default_factory=dict)  # the trip document as stored (for the fields Undo restores)
+    before_latest: Optional[dict[str, Any]] = None  # generation/latest as a settings change found it
+    # The trip fields a settings change replaces, as stored: {"fields": {path: value}, "absent": [path, ...]}.
+    before_trip: Optional[dict[str, Any]] = None
 
 
 @dataclass
@@ -58,6 +68,11 @@ class Outcome:
     delete_days: list[date] = field(default_factory=list)
     write_recs: list[Recommendation] = field(default_factory=list)
     save_before: list[Day] = field(default_factory=list)
+    # Field path -> value (or DELETE). updatedAt is set to now unless it's one of them.
+    trip_updates: dict[str, Any] = field(default_factory=dict)
+    save_before_latest: Optional[dict[str, Any]] = None
+    save_before_trip: Optional[dict[str, Any]] = None
+    write_latest: Optional[dict[str, Any]] = None
 
 
 Decide = Callable[[ChangeSet, Optional[PlanState]], Outcome]
@@ -131,15 +146,19 @@ class FirestoreChangeStore:
                 days = sorted((Day.model_validate(d.to_dict()) for d in trip_ref.collection(DAYS).stream(transaction=tx)),
                               key=lambda d: d.date)
                 latest_snap = trip_ref.collection(GENERATION).document(LATEST).get(transaction=tx)
-                latest = latest_snap.to_dict() if latest_snap.exists else None
-                if latest is not None and latest.get("status") != "complete":
-                    latest = None
+                raw_latest = latest_snap.to_dict() if latest_snap.exists else None
+                latest = raw_latest if raw_latest is not None and raw_latest.get("status") == "complete" else None
+                before_latest_snap = change_ref.collection(BEFORE_STATE).document(LATEST).get(transaction=tx)
+                before_trip_snap = change_ref.collection(BEFORE_STATE).document(BEFORE_TRIP).get(transaction=tx)
                 before = sorted((Day.model_validate(d.to_dict())
                                  for d in change_ref.collection(BEFORE).stream(transaction=tx)), key=lambda d: d.date)
                 refs = [trip_ref.collection(RECOMMENDATIONS).document(pid) for pid in sorted(rec_ids(change, days, before))]
                 recs = [Recommendation.model_validate(s.to_dict())
                         for s in self._db.get_all(refs, transaction=tx) if s.exists] if refs else []
-                state = PlanState(trip=trip, days=days, latest=latest, recs=recs, before=before)
+                state = PlanState(trip=trip, days=days, latest=latest, recs=recs, before=before,
+                                  trip_doc=trip_snap.to_dict() or {},
+                                  before_latest=before_latest_snap.to_dict() if before_latest_snap.exists else None,
+                                  before_trip=before_trip_snap.to_dict() if before_trip_snap.exists else None)
             outcome = decide(change, state)
             for day in outcome.write_days:
                 tx.set(trip_ref.collection(DAYS).document(day.date.isoformat()), _day_doc(day))
@@ -149,6 +168,18 @@ class FirestoreChangeStore:
                 tx.set(trip_ref.collection(RECOMMENDATIONS).document(rec.place_id), recommendation_to_doc(rec))
             for day in outcome.save_before:
                 tx.set(change_ref.collection(BEFORE).document(day.date.isoformat()), _day_doc(day))
+            if outcome.save_before_latest is not None:
+                tx.set(change_ref.collection(BEFORE_STATE).document(LATEST), outcome.save_before_latest)
+            if outcome.save_before_trip is not None:
+                tx.set(change_ref.collection(BEFORE_STATE).document(BEFORE_TRIP), outcome.save_before_trip)
+            if outcome.write_latest is not None:
+                tx.set(trip_ref.collection(GENERATION).document(LATEST), outcome.write_latest)
+            if outcome.trip_updates:
+                tx.update(trip_ref, {
+                    "updatedAt": datetime.now(timezone.utc),
+                    **{path: firestore.DELETE_FIELD if value is DELETE else value
+                       for path, value in outcome.trip_updates.items()},
+                })
             tx.set(change_ref, _change_doc(outcome.change))
             return outcome.change
 
@@ -165,6 +196,8 @@ class InMemoryChangeStore:
         self.recs: dict[str, dict[str, Recommendation]] = {}
         self.changes: dict[tuple[str, str], ChangeSet] = {}
         self.before: dict[tuple[str, str], dict[date, Day]] = {}
+        self.before_latest: dict[tuple[str, str], dict[str, Any]] = {}
+        self.before_trip: dict[tuple[str, str], dict[str, Any]] = {}
         self._lock = threading.Lock()
 
     def seed(self, trip: TripOut, days: Sequence[Day], latest: Optional[dict[str, Any]],
@@ -203,7 +236,10 @@ class InMemoryChangeStore:
                 days = self.plan(trip_id)
                 stored = self.recs.get(trip_id, {})
                 recs = [stored[pid] for pid in sorted(rec_ids(change, days, before)) if pid in stored]
-                state = PlanState(trip=trip, days=days, latest=self.latest.get(trip_id), recs=recs, before=before)
+                state = PlanState(trip=trip, days=days, latest=self.latest.get(trip_id), recs=recs, before=before,
+                                  trip_doc=trip.model_dump(by_alias=True, mode="json"),
+                                  before_latest=self.before_latest.get((trip_id, change_id)),
+                                  before_trip=self.before_trip.get((trip_id, change_id)))
             outcome = decide(change, state)
             plan = self.days.setdefault(trip_id, {})
             for day in outcome.write_days:
@@ -214,5 +250,28 @@ class InMemoryChangeStore:
                 self.recs.setdefault(trip_id, {})[rec.place_id] = rec
             for day in outcome.save_before:
                 self.before.setdefault((trip_id, change_id), {})[day.date] = day
+            if outcome.save_before_latest is not None:
+                self.before_latest[(trip_id, change_id)] = outcome.save_before_latest
+            if outcome.save_before_trip is not None:
+                self.before_trip[(trip_id, change_id)] = outcome.save_before_trip
+            if outcome.write_latest is not None:
+                self.latest[trip_id] = outcome.write_latest
+            if outcome.trip_updates:
+                self.update_trip(trip_id, outcome.trip_updates)
             self.changes[(trip_id, change_id)] = outcome.change
             return outcome.change
+
+    def update_trip(self, trip_id: str, updates: dict[str, Any]) -> None:
+        """Write field paths ("preferences.budget") into the trip, as Firestore's update does."""
+        doc = self.trips[trip_id].model_dump(by_alias=True, mode="json")
+        doc["updatedAt"] = datetime.now(timezone.utc).isoformat()
+        for path, value in updates.items():
+            *parents, leaf = path.split(".")
+            node = doc
+            for key in parents:
+                node = node.setdefault(key, {})
+            if value is DELETE:
+                node.pop(leaf, None)
+            else:
+                node[leaf] = value
+        self.trips[trip_id] = TripOut.model_validate(doc)

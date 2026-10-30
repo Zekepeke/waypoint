@@ -6,6 +6,7 @@ import asyncio
 import os
 import uuid
 from collections.abc import Iterator
+from datetime import timedelta
 
 import pytest
 from google.auth.credentials import AnonymousCredentials
@@ -13,11 +14,15 @@ from google.cloud import firestore
 
 from app.errors import ChangeAlreadyDecided, ChangeStale
 from app.repositories import trips as trips_repo
+from app.schemas.trips import DatesUpdate
+from recommendation_system.api import router as plan_routes
 from recommendation_system.config import get_recommender_config
 from recommendation_system.storage import repository as plan_repo
 from trip_assistant.changes.repository import BEFORE, CHANGES, FirestoreChangeStore
+from trip_assistant.changes.models import TripFieldChanges
 from trip_assistant.changes.service import (
     apply_decision,
+    apply_trip_change,
     discard_decision,
     new_change_set,
     touched_places,
@@ -25,8 +30,10 @@ from trip_assistant.changes.service import (
 )
 from trip_assistant.context.snapshot import build_snapshot
 from trip_assistant.tests import trip_fixtures as fx
+from trip_assistant.tests.helpers import make_profile
 from trip_assistant.tools.registry import ToolContext
 from trip_assistant.tools.write.plan import PlanOp, propose
+from trip_assistant.tools.write.trip import ProposeTripChange, TripChangeArgs
 
 
 @pytest.fixture
@@ -107,3 +114,64 @@ def test_undo_restores_the_days_and_statuses(db: firestore.Client, trip_id: str)
     assert [d.model_dump() for d in plan_repo.load_days(db, trip_id)] == before
     statuses = {r.place_id: r.status for r in plan_repo.load_recommendations(db, trip_id)}
     assert statuses["p_sainte"] == "suggested"
+
+
+def _dates_change(db: firestore.Client, trip_id: str) -> str:
+    trip = trips_repo.get_trip(db, trip_id)
+    assert trip is not None
+    snapshot = build_snapshot(trip, plan_repo.load_days(db, trip_id), plan_repo.load_latest(db, trip_id))
+    ctx = ToolContext(trip_id=trip_id, trip=trip, user_id="owner-1", db=db, snapshot=snapshot,
+                      preloaded_places=fx.recommendations())
+    out = asyncio.run(ProposeTripChange().run(TripChangeArgs(shift_days=7), ctx))
+    assert out["ok"] is True, out
+    change = new_change_set(ctx.change_draft, snapshot, "conv-1", "owner-1")
+    FirestoreChangeStore(db).create(change)
+    return change.id
+
+
+def test_a_settings_change_is_written_by_its_route_and_undone_exactly(db: firestore.Client, trip_id: str) -> None:
+    store = FirestoreChangeStore(db)
+    trip_ref = db.collection("trips").document(trip_id)
+    before_doc = trip_ref.get().to_dict() or {}
+    before_days = [d.model_dump() for d in plan_repo.load_days(db, trip_id)]
+    change_id = _dates_change(db, trip_id)
+
+    async def write(tid: str, changes: TripFieldChanges) -> None:
+        assert changes.start_date is not None and changes.end_date is not None
+        await plan_routes.set_dates(tid, DatesUpdate(start_date=changes.start_date, end_date=changes.end_date),
+                                    make_profile("owner-1"), db)
+        # Planning again, as far as this test needs: the same days a week later.
+        for day in plan_repo.load_days(db, tid):
+            trip_ref.collection("days").document(day.date.isoformat()).delete()
+            moved = day.model_copy(update={"date": day.date + timedelta(days=7)})
+            trip_ref.collection("days").document(moved.date.isoformat()).set(moved.model_dump(by_alias=True, mode="json"))
+
+    applied = asyncio.run(apply_trip_change(store, trip_id, change_id, "owner-1", write))
+    assert applied.status == "applied"
+    assert (trip_ref.get().to_dict() or {})["startDate"] == "2026-11-09"
+    assert plan_repo.load_days(db, trip_id)[0].date.isoformat() == "2026-11-09"
+
+    store.transact(trip_id, change_id, undo_decision("owner-1"), rec_ids=touched_places)
+    after_doc = trip_ref.get().to_dict() or {}
+    assert (after_doc["startDate"], after_doc["endDate"]) == (before_doc["startDate"], before_doc["endDate"])
+    assert [d.model_dump() for d in plan_repo.load_days(db, trip_id)] == before_days
+
+
+def test_a_failed_settings_change_leaves_the_trip_as_it_was(db: firestore.Client, trip_id: str) -> None:
+    store = FirestoreChangeStore(db)
+    trip_ref = db.collection("trips").document(trip_id)
+    before_doc = trip_ref.get().to_dict() or {}
+    change_id = _dates_change(db, trip_id)
+
+    async def write(tid: str, changes: TripFieldChanges) -> None:
+        assert changes.start_date is not None and changes.end_date is not None
+        await plan_routes.set_dates(tid, DatesUpdate(start_date=changes.start_date, end_date=changes.end_date),
+                                    make_profile("owner-1"), db)
+        raise RuntimeError("planning failed")
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(apply_trip_change(store, trip_id, change_id, "owner-1", write))
+    after_doc = trip_ref.get().to_dict() or {}
+    assert after_doc["startDate"] == before_doc["startDate"]
+    assert after_doc.get("updatedAt") == before_doc.get("updatedAt")  # as if it never happened: it can be retried
+    assert store.get(trip_id, change_id).status == "pending"  # type: ignore[union-attr]

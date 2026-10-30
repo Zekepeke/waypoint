@@ -26,6 +26,7 @@ from recommendation_system.config import RecommenderConfig, get_recommender_conf
 from recommendation_system.places.tomtom import TomTomHours
 from recommendation_system.schemas import Recommendation
 from trip_assistant.changes.draft import ChangeDraft
+from trip_assistant.changes.models import PlaceRef
 from trip_assistant.context.snapshot import TripSnapshot, load_places, usable_places
 from trip_assistant.llm.types import ToolCall, ToolSpec
 
@@ -38,6 +39,8 @@ ArgsT = TypeVar("ArgsT", bound=BaseModel)
 
 # The trip page's flight lookup (app/services/duffel/flights.get_destination_flight_route).
 FlightLookup = Callable[..., Awaitable[Optional[FlightRouteResult]]]
+# A town or city by name, as a trip stop (the place search the trip form uses; one geocoding call).
+StopFinder = Callable[[str], Awaitable[Optional[PlaceRef]]]
 
 
 @dataclass
@@ -59,6 +62,7 @@ class ToolContext:
     preloaded_places: Optional[Sequence[Recommendation]] = None  # tests and evals: no Firestore
     config: Optional[RecommenderConfig] = None  # the planner's rules (pace, durations); defaults.yaml when unset
     change_draft: ChangeDraft = field(default_factory=ChangeDraft)
+    find_stop: Optional[StopFinder] = None
     _places: Optional[tuple[Recommendation, ...]] = field(default=None, repr=False)
 
     async def places(self) -> tuple[Recommendation, ...]:

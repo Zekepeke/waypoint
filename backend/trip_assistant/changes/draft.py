@@ -11,17 +11,38 @@ from typing import Optional
 
 from recommendation_system.schemas import Activity, Day
 from recommendation_system.schemas.plan_edit import DayEditIn, PlanEditRequest, PlannedVisitIn
-from trip_assistant.changes.models import ChangePreview, DayDiff, VisitChange, visit_key, visit_view
+from trip_assistant.changes.models import (
+    ChangePreview,
+    DayDiff,
+    FieldDiff,
+    TripFieldChanges,
+    VisitChange,
+    visit_key,
+    visit_view,
+)
+
+# Applying a settings change plans the trip again, which replaces the itinerary's edits; the two can't be one change.
+MIXED = ("A change to the trip's settings plans the itinerary again, so it can't be combined with itinerary edits in "
+         "one proposal. Propose one now and the other after it's applied.")
 
 
 @dataclass
 class ChangeDraft:
     days: Optional[tuple[Day, ...]] = None  # the plan with every edit so far (None: no plan edit yet)
     summary: list[str] = field(default_factory=list)  # the change log so far
+    trip_changes: Optional[TripFieldChanges] = None  # new trip settings so far
+    fields: list[FieldDiff] = field(default_factory=list)
 
     @property
     def is_empty(self) -> bool:
-        return self.days is None and not self.summary
+        return self.days is None and self.trip_changes is None and not self.summary
+
+    def propose_trip(self, changes: TripFieldChanges, fields: Sequence[FieldDiff], lines: Sequence[str]) -> None:
+        """Replace the settings proposed so far (`changes` already includes them) and their before/after."""
+        self.trip_changes = changes
+        kept = {f.field for f in fields}
+        self.fields = [f for f in self.fields if f.field not in kept] + list(fields)
+        self.summary.extend(lines)
 
     def current_days(self, planned: Sequence[Day]) -> tuple[Day, ...]:
         """The plan as the draft would leave it: `planned` (the stored plan) with the edits so far."""

@@ -20,7 +20,7 @@ from recommendation_system.domain import LatLng
 from recommendation_system.scheduling.edits import activity_from_recommendation, apply_plan_edits
 from recommendation_system.scheduling.timing import travel_minutes
 from recommendation_system.schemas import Activity, Day, Recommendation
-from trip_assistant.changes.draft import build_preview, plan_edit_from
+from trip_assistant.changes.draft import MIXED, build_preview, plan_edit_from
 from trip_assistant.changes.verify import counts_toward_pace, pace_limit, verify_plan
 from trip_assistant.context.hours import hours_on, is_open_at, minutes, periods_for
 from trip_assistant.tools.read.itinerary import _plain, _snapshot, no_plan
@@ -265,6 +265,8 @@ async def propose(ctx: ToolContext, ops: Sequence[PlanOp], relaxing: Optional[in
     places = await ctx.places()
     # Everything below is synchronous: two edit calls in one round can't interleave on the draft.
     draft = ctx.change_draft
+    if draft.trip_changes is not None:
+        return {"ok": False, "problems": [MIXED], "note": "Nothing was proposed."}
     plan = Plan(draft.current_days(snapshot.days), config)
     lines: list[str] = []
     try:

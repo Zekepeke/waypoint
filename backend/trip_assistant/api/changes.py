@@ -16,18 +16,27 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path
 from fastapi.concurrency import run_in_threadpool
 
+from app.config import Settings, get_settings
 from app.dependencies import require_profile
 from app.errors import ChangeNotFound
 from app.schemas.trips import TripOut
 from app.schemas.users import UserOut
 from recommendation_system.api import service as plan_service
 from recommendation_system.config import RecommenderConfig, get_recommender_config
-from trip_assistant.api.dependencies import get_change_store, require_trip_editor, require_trip_member
+from app.rate_limit import limit_generation
+from trip_assistant.api.dependencies import get_change_store, get_trip_writer, require_trip_editor, require_trip_member
 from trip_assistant.api.router import _ERRORS
 from trip_assistant.api.schemas import ChangeId, ChangeSetOut
 from trip_assistant.changes.models import ChangeSet
 from trip_assistant.changes.repository import ChangeStore
-from trip_assistant.changes.service import apply_decision, discard_decision, touched_places, undo_decision
+from trip_assistant.changes.service import (
+    TripWriter,
+    apply_decision,
+    apply_trip_change,
+    discard_decision,
+    touched_places,
+    undo_decision,
+)
 
 router = APIRouter(prefix="/trips", tags=["assistant"])
 
@@ -49,11 +58,17 @@ async def apply_change(
     caller: UserOut = Depends(require_profile),
     store: ChangeStore = Depends(get_change_store),
     config: RecommenderConfig = Depends(get_recommender_config),
+    write: TripWriter = Depends(get_trip_writer),
+    settings: Settings = Depends(get_settings),
 ) -> ChangeSetOut:
-    """Apply the change as proposed, in one transaction that checks the trip hasn't changed since. The days it
-    replaces are kept for Undo. The trip page then reloads the plan."""
-    await run_in_threadpool(_mine, store, trip.id, change_id, caller.uid)
+    """Apply the change as proposed, after checking the trip hasn't changed since. An itinerary edit is one
+    transaction; a settings change is written through the trip's own routes and the trip planned again (counted as
+    a generation), put back if that fails. What it replaces is kept for Undo. The trip page then reloads."""
+    proposed = await run_in_threadpool(_mine, store, trip.id, change_id, caller.uid)
     await plan_service.wait_for_pending_save(trip.id)  # a plan still being saved isn't the one it was made against
+    if proposed.replans:
+        limit_generation(caller, settings)
+        return ChangeSetOut.of(await apply_trip_change(store, trip.id, change_id, caller.uid, write))
     change = await run_in_threadpool(
         store.transact, trip.id, change_id, apply_decision(caller.uid, config), rec_ids=touched_places)
     return ChangeSetOut.of(change)

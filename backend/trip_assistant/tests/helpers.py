@@ -64,6 +64,9 @@ class Harness:
     llm: ScriptedLLMClient
     trips: dict[str, TripOut]
     changes: InMemoryChangeStore = field(default_factory=InMemoryChangeStore)
+    # The settings changes applied (as the trip writer got them), and an error the next one should raise instead.
+    trip_writes: list[object] = field(default_factory=list)
+    trip_write_error: Optional[Exception] = None
     _current: dict[str, str] = field(default_factory=lambda: {"uid": OWNER})
 
     def as_user(self, uid: str) -> None:

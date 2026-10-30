@@ -219,3 +219,26 @@ describe("Undo", () => {
     expect(screen.getByText("Applied")).toBeInTheDocument();
   });
 });
+
+
+describe("A settings change", () => {
+  const pushBack: AssistantChangeSet = {
+    ...relaxDay1,
+    id: "b".repeat(32),
+    summary: ["Change the dates to Mon Nov 9 - Wed Nov 11"],
+    preview: { days: [], fields: [{ field: "dates", label: "Dates", before: "Mon Nov 2 - Wed Nov 4", after: "Mon Nov 9 - Wed Nov 11" }] },
+    replans: true,
+  };
+
+  it("shows each setting before and after, says applying plans again, and has nothing to preview on the trip", () => {
+    render(
+      <ChangeSetCard change={pushBack} deciding={null} error={null} canDecide onApply={vi.fn()} onDiscard={vi.fn()}
+        onPreview={vi.fn()} />,
+    );
+    expect(screen.getByText("Dates")).toBeInTheDocument();
+    expect(screen.getByText("Mon Nov 2 - Wed Nov 4")).toHaveClass("line-through");
+    expect(screen.getByText("Mon Nov 9 - Wed Nov 11")).toBeInTheDocument();
+    expect(screen.getByText(/plans your itinerary again/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Preview on trip" })).not.toBeInTheDocument();
+  });
+});

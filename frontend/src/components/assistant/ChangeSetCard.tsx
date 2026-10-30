@@ -69,6 +69,7 @@ function DayTimeline({ day }: { day: AssistantDayDiff }) {
 
 const STATUS_LABEL: Record<AssistantChangeStatus, string> = {
   pending: "Waiting for you",
+  applying: "Applying…",
   applied: "Applied",
   discarded: "Discarded",
   undone: "Undone",
@@ -112,9 +113,29 @@ export default function ChangeSetCard({
           </li>
         ))}
       </ul>
+      {change.preview.fields.length > 0 && (
+        <dl className="mt-2.5 space-y-1.5">
+          {change.preview.fields.map((field) => (
+            <div key={field.field}>
+              <dt className="wp-meta font-semibold">{field.label}</dt>
+              <dd className="leading-snug">
+                <span className="text-muted line-through">{field.before}</span>
+                <span aria-hidden="true" className="mx-1.5 text-muted">→</span>
+                <span className="sr-only"> becomes </span>
+                <span className="font-semibold text-ink">{field.after}</span>
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
       {change.preview.days.map((day) => (
         <DayTimeline key={day.date} day={day} />
       ))}
+      {change.replans && pending && (
+        <p className="wp-alert wp-alert--info mt-2.5 text-xs">
+          Applying plans your itinerary again from these settings, replacing edits made to it by hand.
+        </p>
+      )}
       </div>
       {error && (
         <p className="wp-helper wp-helper--error mt-2" role="alert">

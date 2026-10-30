@@ -22,8 +22,11 @@ from trip_assistant.api.dependencies import (
     get_conversation_store,
     get_flight_lookup,
     get_llm_client,
+    get_stop_finder,
     get_tomtom,
+    get_trip_writer,
 )
+from trip_assistant.changes.models import PlaceRef, TripFieldChanges
 from trip_assistant.changes.repository import InMemoryChangeStore
 from trip_assistant.conversations.repository import InMemoryConversationStore
 from trip_assistant.llm.fake import ScriptedLLMClient
@@ -83,6 +86,35 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> Iterator[Harness]:
     app.dependency_overrides[dependencies.require_profile] = lambda: make_profile(h._current["uid"])
     app.dependency_overrides[get_conversation_store] = lambda: store
     app.dependency_overrides[get_change_store] = lambda: changes
+
+    async def write(trip_id: str, applied: TripFieldChanges) -> None:
+        """The trip's routes and planning again, in memory: settings are stored, and the plan is "made again" by
+        moving the same visits onto the new dates."""
+        h.trip_writes.append(applied)
+        updates: dict[str, object] = {}
+        if applied.start_date is not None and applied.end_date is not None:
+            updates.update(startDate=applied.start_date.isoformat(), endDate=applied.end_date.isoformat())
+        if applied.budget is not None:
+            updates["preferences.budget"] = applied.budget
+        if applied.pace is not None:
+            updates["preferences.pace"] = applied.pace
+        if applied.styles is not None:
+            updates["preferences.styles"] = updates["preferences.tripStyles"] = applied.styles
+        if applied.must_visit is not None:
+            updates["mustVisit"] = [{"placeId": m.place_id, "name": m.name} for m in applied.must_visit]
+        changes.update_trip(trip_id, updates)
+        if h.trip_write_error is not None:  # the settings are written, then planning again fails
+            raise h.trip_write_error
+        if applied.start_date is not None:
+            old = changes.plan(trip_id)
+            shift = applied.start_date - old[0].date
+            changes.days[trip_id] = {d.date + shift: d.model_copy(update={"date": d.date + shift}) for d in old}
+
+    async def find_stop(name: str) -> PlaceRef | None:
+        return PlaceRef(place_id=f"geo_{name.lower()}", name=name) if name.lower() in {"florence", "bologna"} else None
+
+    app.dependency_overrides[get_trip_writer] = lambda: write
+    app.dependency_overrides[get_stop_finder] = lambda: find_stop
     app.dependency_overrides[get_llm_client] = lambda: llm
     app.dependency_overrides[get_weather_service] = lambda: WeatherService(enabled=False)
     app.dependency_overrides[get_tomtom] = lambda: TomTomHours(None)

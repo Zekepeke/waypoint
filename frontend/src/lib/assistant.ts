@@ -45,7 +45,8 @@ export type AssistantDayDiff = {
 
 export type AssistantFieldDiff = { field: string; label: string; before: string; after: string };
 
-export type AssistantChangeStatus = "pending" | "applied" | "discarded" | "undone";
+/** "applying": a settings change is being written and the itinerary planned again. */
+export type AssistantChangeStatus = "pending" | "applying" | "applied" | "discarded" | "undone";
 
 /** A change the assistant proposed (Story 9): nothing about the trip changes until the traveler applies it. */
 export type AssistantChangeSet = {
@@ -54,6 +55,8 @@ export type AssistantChangeSet = {
   /** The change log, one line per change. */
   summary: string[];
   preview: { days: AssistantDayDiff[]; fields: AssistantFieldDiff[] };
+  /** Applying it plans the itinerary again from new trip settings (dates, budget, pace, styles, must-visits, stops). */
+  replans?: boolean;
   createdAt: string;
   appliedAt?: string | null;
   discardedAt?: string | null;

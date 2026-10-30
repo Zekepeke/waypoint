@@ -52,6 +52,7 @@ class ChangeSetOut(_CamelModel):
     status: ChangeStatus
     summary: list[str]
     preview: ChangePreview
+    replans: bool = False  # applying it plans the itinerary again from the new settings
     created_at: datetime
     applied_at: Optional[datetime] = None
     discarded_at: Optional[datetime] = None
@@ -60,8 +61,8 @@ class ChangeSetOut(_CamelModel):
     @classmethod
     def of(cls, change: ChangeSet) -> ChangeSetOut:
         return cls(id=change.id, status=change.status, summary=change.summary, preview=change.preview,
-                   created_at=change.created_at, applied_at=change.applied_at, discarded_at=change.discarded_at,
-                   undone_at=change.undone_at)
+                   replans=change.replans, created_at=change.created_at, applied_at=change.applied_at,
+                   discarded_at=change.discarded_at, undone_at=change.undone_at)
 
 
 class MessageOut(_CamelModel):

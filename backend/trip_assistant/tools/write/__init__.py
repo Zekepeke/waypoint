@@ -7,5 +7,6 @@ The order here is the order the model sees them in, after the read-only tools; k
 
 from trip_assistant.tools.registry import AnyTool
 from trip_assistant.tools.write.plan import ProposePlanChange, RelaxDay
+from trip_assistant.tools.write.trip import ProposeTripChange
 
-WRITE_TOOLS: list[AnyTool] = [ProposePlanChange(), RelaxDay()]
+WRITE_TOOLS: list[AnyTool] = [ProposePlanChange(), RelaxDay(), ProposeTripChange()]
