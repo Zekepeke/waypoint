@@ -5,7 +5,9 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { STYLES, createTripUrl, type StyleFilter, type TripFilters } from "@/components/landing/filters";
-import { STYLE_LABELS, durationBucket, premadeTrips, type PremadeTrip } from "@/lib/premadeTrips";
+import { listBrowseTrips, type BrowseTrip } from "@/lib/api";
+import { getDefaultTripPhoto } from "@/lib/defaultTripPhotos";
+import { STYLE_LABELS, durationBucket, premadeTrips, type PremadeTrip, type TripStyle } from "@/lib/premadeTrips";
 import { routes } from "@/lib/routes";
 import { tripPhotos } from "@/lib/tripPhotos";
 
@@ -58,6 +60,68 @@ function Postcard({ trip, index }: { trip: PremadeTrip; index: number }) {
   );
 }
 
+/** At most this many travelers' trips join the curated ones, newest first. */
+const COMMUNITY_LIMIT = 12;
+/** Route motif for travelers' trips, which have no hand-drawn one. */
+const COMMUNITY_ROUTE = "M20 140 C 80 80, 140 160, 200 100 S 270 70, 290 50";
+
+/** The shelf style a traveler's trip files under, from its type and trip styles. */
+function communityStyle(trip: BrowseTrip): TripStyle {
+  if (trip.tripType === "road_trip") return "road";
+  if (trip.styles.includes("food")) return "food";
+  if (trip.styles.some((s) => s === "nature" || s === "beaches" || s === "adventure")) return "outdoors";
+  return "city";
+}
+
+/** Whole days from start to end, both included. */
+function tripDays(trip: BrowseTrip): number {
+  const ms = Date.parse(trip.endDate) - Date.parse(trip.startDate);
+  return Number.isFinite(ms) ? Math.max(1, Math.round(ms / 86_400_000) + 1) : 1;
+}
+
+/** A trip a traveler made public and listed in Browse Trips, as a postcard that opens it read-only. */
+function CommunityPostcard({ trip, index }: { trip: BrowseTrip; index: number }) {
+  const days = tripDays(trip);
+  const [start, end] = routeEnds(COMMUNITY_ROUTE);
+  return (
+    <li className="lp-post" data-post style={{ "--lp-i": index } as React.CSSProperties}>
+      <Link className="lp-post-link" href={`/trip-planning?id=${encodeURIComponent(trip.id)}`} draggable={false}>
+        <div className="lp-post-photo">
+          {/* A trip's own photo can come from any host, so a plain img rather than next/image. */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={trip.imageUrl || getDefaultTripPhoto(trip.destinationSummary).url}
+            alt=""
+            loading="lazy"
+            className="lp-post-img"
+            draggable={false}
+            style={{ position: "absolute", inset: 0, width: "100%", height: "100%" }}
+          />
+          <span className="wp-badge lp-post-place">{trip.destinationSummary}</span>
+          <span className="wp-card-chip wp-card-chip--start">Shared by a traveler</span>
+          <span className="wp-card-chip wp-card-chip--end">{days} {days === 1 ? "day" : "days"}</span>
+        </div>
+        <div className="lp-post-body">
+          <div className="lp-post-text">
+            <h3 className="lp-post-title">{trip.name}</h3>
+            <p className="wp-body-sm lp-muted">
+              {trip.ownerUsername ? `Planned by @${trip.ownerUsername}` : "Planned on Waypoint"}, at a {trip.pace} pace.
+            </p>
+          </div>
+          <div className="lp-post-foot">
+            <svg className="lp-post-route" viewBox="0 0 300 200" aria-hidden="true" focusable="false">
+              <path d={COMMUNITY_ROUTE} />
+              <circle cx={start[0]} cy={start[1]} r="14" />
+              <circle cx={end[0]} cy={end[1]} r="14" />
+            </svg>
+            <span className="wp-meta">{STYLE_LABELS[communityStyle(trip)]} · Community trip</span>
+          </div>
+        </div>
+      </Link>
+    </li>
+  );
+}
+
 const ARROW = (d: string) => (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d={d} />
@@ -83,6 +147,20 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
   const pinRef = useRef<HTMLSpanElement>(null);
   const [edges, setEdges] = useState({ start: true, end: false });
   const [entered, setEntered] = useState(false);
+  const [communityTrips, setCommunityTrips] = useState<BrowseTrip[]>([]);
+
+  // Travelers' listed trips join the curated ones once they load; if they can't, the shelf is just the curated set.
+  useEffect(() => {
+    let cancelled = false;
+    listBrowseTrips()
+      .then((result) => {
+        if (!cancelled) setCommunityTrips(result.slice(0, COMMUNITY_LIMIT));
+      })
+      .catch((err: unknown) => console.warn("Couldn't load travelers' trips for the shelf:", err));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const { region, style, duration } = filters;
   const trips = premadeTrips.filter(
@@ -91,6 +169,14 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
       (style === "all" || t.style === style) &&
       (duration === "all" || durationBucket(t.days) === duration),
   );
+  // A traveler's trip has no region to filter by, so it only shows when every region is.
+  const shownCommunityTrips = communityTrips.filter(
+    (t) =>
+      region === "all" &&
+      (style === "all" || communityStyle(t) === style) &&
+      (duration === "all" || durationBucket(tripDays(t)) === duration),
+  );
+  const shelfCount = trips.length + shownCommunityTrips.length;
 
   // Cards slide in the first time the shelf comes into view.
   useEffect(() => {
@@ -164,6 +250,11 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
     trackRef.current?.scrollTo({ left: 0 });
     sync();
   }, [region, style, duration, sync]);
+
+  // Travelers' trips arriving lengthen the row: redraw the progress and arrows for it.
+  useEffect(() => {
+    sync();
+  }, [communityTrips, sync]);
 
   // Click and drag with a mouse; touch and trackpads scroll natively.
   useEffect(() => {
@@ -319,7 +410,10 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
         {trips.map((t, i) => (
           <Postcard key={t.id} trip={t} index={i} />
         ))}
-        {trips.length === 0 ? (
+        {shownCommunityTrips.map((t, i) => (
+          <CommunityPostcard key={`community-${t.id}`} trip={t} index={trips.length + i} />
+        ))}
+        {shelfCount === 0 ? (
           <li className="lp-post lp-post--end" data-post style={{ "--lp-i": 0 } as React.CSSProperties}>
             <div className="lp-post-end">
               <h3 className="lp-post-title">No trips match those filters</h3>
@@ -330,7 +424,7 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
             </div>
           </li>
         ) : (
-          <li className="lp-post lp-post--end" data-post style={{ "--lp-i": trips.length } as React.CSSProperties}>
+          <li className="lp-post lp-post--end" data-post style={{ "--lp-i": shelfCount } as React.CSSProperties}>
             <div className="lp-post-end">
               <h3 className="lp-post-title">Somewhere else in mind?</h3>
               <p className="wp-body-sm lp-muted">Tell us where, for how long, and how you like to travel.</p>
