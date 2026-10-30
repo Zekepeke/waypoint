@@ -32,7 +32,14 @@ interface ShareTripModalProps {
   onExport?: (format: TripExportFormat) => void | Promise<void>;
   /** Whether anyone with the link can view the trip (see PUT /trips/{id}/visibility). */
   tripIsPublic?: boolean;
-  onPublicUpdated?: (isPublic: boolean) => void;
+  /** Whether the trip is listed in Browse Trips (isSharedOnHomepage); only a public trip can be. */
+  tripIsListed?: boolean;
+  onPublicUpdated?: (visibility: Visibility) => void;
+}
+
+interface Visibility {
+  isPublic: boolean;
+  isListed: boolean;
 }
 
 export default function ShareTripModal({
@@ -45,6 +52,7 @@ export default function ShareTripModal({
   onMembersUpdated,
   onExport,
   tripIsPublic = false,
+  tripIsListed = false,
   onPublicUpdated,
 }: ShareTripModalProps) {
   const [members, setMembers] = useState<Record<string, TripMember>>(tripMembers);
@@ -58,9 +66,10 @@ export default function ShareTripModal({
   const [loadingActionUid, setLoadingActionUid] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<ShareTab>("share");
   // The switch's value while a change is saving (shown optimistically); otherwise the trip's own value.
-  const [pendingPublic, setPendingPublic] = useState<boolean | null>(null);
+  const [pendingPublic, setPendingPublic] = useState<Visibility | null>(null);
   const [publicError, setPublicError] = useState<string | null>(null);
-  const isPublic = pendingPublic ?? tripIsPublic;
+  const isPublic = pendingPublic?.isPublic ?? tripIsPublic;
+  const isListed = pendingPublic?.isListed ?? (tripIsPublic && tripIsListed);
   const isSavingPublic = pendingPublic !== null;
 
   const debounceTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -185,13 +194,15 @@ export default function ShareTripModal({
     }
   }
 
-  async function handleTogglePublic() {
-    const next = !isPublic;
+  async function saveVisibility(next: Visibility) {
     setPublicError(null);
     setPendingPublic(next);
     try {
-      const updatedTrip = await updateTripVisibility(tripId, next);
-      onPublicUpdated?.(Boolean(updatedTrip.isPublic));
+      const updatedTrip = await updateTripVisibility(tripId, next.isPublic, next.isListed);
+      onPublicUpdated?.({
+        isPublic: Boolean(updatedTrip.isPublic),
+        isListed: Boolean(updatedTrip.isSharedOnHomepage),
+      });
     } catch (err: unknown) {
       console.error("Failed to change trip visibility:", err);
       setPublicError(err instanceof Error ? err.message : "Couldn't change who can view this trip.");
@@ -342,7 +353,8 @@ export default function ShareTripModal({
                   aria-checked={isPublic}
                   aria-labelledby="public-link-label"
                   disabled={!isOwner || !tripId || isSavingPublic}
-                  onClick={handleTogglePublic}
+                  // Making it private also unlists it (the backend does the same).
+                  onClick={() => saveVisibility({ isPublic: !isPublic, isListed: isPublic ? false : isListed })}
                   className={`relative w-10 h-6 rounded-full transition-colors shrink-0 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${
                     isPublic ? "bg-amber" : "bg-stone-300"
                   }`}
@@ -350,6 +362,41 @@ export default function ShareTripModal({
                   <span
                     className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white shadow-2xs transition-transform ${
                       isPublic ? "translate-x-4" : ""
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Browse Trips listing: only for public trips */}
+              <div className="flex items-center justify-between gap-3 p-2.5 rounded-xl border border-border bg-surface-muted/30">
+                <div className="min-w-0">
+                  <p id="browse-listing-label" className="text-xs font-semibold text-ink">
+                    List in Browse Trips
+                  </p>
+                  <p className="text-[11px] text-muted">
+                    {!isOwner
+                      ? "Only the trip owner can change this"
+                      : !isPublic
+                        ? "Make the trip public first"
+                        : isListed
+                          ? "Anyone browsing Waypoint can find this trip"
+                          : "Only people you send the link to can find it"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={isListed}
+                  aria-labelledby="browse-listing-label"
+                  disabled={!isOwner || !tripId || !isPublic || isSavingPublic}
+                  onClick={() => saveVisibility({ isPublic: true, isListed: !isListed })}
+                  className={`relative w-10 h-6 rounded-full transition-colors shrink-0 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${
+                    isListed ? "bg-amber" : "bg-stone-300"
+                  }`}
+                >
+                  <span
+                    className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white shadow-2xs transition-transform ${
+                      isListed ? "translate-x-4" : ""
                     }`}
                   />
                 </button>

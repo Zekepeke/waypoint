@@ -29,6 +29,7 @@ describe("SiteHeader", () => {
     const links = within(primaryNav());
     expect(links.getByRole("link", { name: "My Trips" })).toHaveAttribute("href", "/trips");
     expect(links.getByRole("link", { name: "Create Trip" })).toHaveAttribute("href", "/trips/create");
+    expect(links.getByRole("link", { name: "Browse Trips" })).toHaveAttribute("href", "/browse");
     // Settings moved into the account menu.
     expect(links.queryByRole("link", { name: "Settings" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Account: traveler" })).toHaveAttribute("aria-expanded", "false");
@@ -85,6 +86,7 @@ describe("SiteHeader", () => {
   it.each([
     ["/trips", "My Trips"],
     ["/trips/create", "Create Trip"],
+    ["/browse", "Browse Trips"],
   ])("marks the active route with aria-current: %s -> %s", (path, label) => {
     signedIn();
     setPathname(path);

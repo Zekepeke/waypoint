@@ -13,6 +13,7 @@ from app.repositories import trip_membership as membership_repo, trips as trips_
 from app.schemas.places import TripRouteResult, TripRouteStop
 from app.schemas.trips import (
     AddTripMemberRequest,
+    BrowseTripOut,
     LocationUpdate,
     MemberLocation,
     PlaceItem,
@@ -569,18 +570,42 @@ def set_trip_public(
     caller: UserOut,
     trip_id: str,
     is_public: bool,
+    is_listed: Optional[bool] = None,
 ) -> TripOut:
-    """Turn link sharing on or off. Owners only: 404 if it's gone, 403 for anyone else."""
+    """Turn link sharing on or off, and listing in Browse Trips. Owners only: 404 if it's gone, 403 for anyone
+    else."""
     trip = trips_repo.get_trip(db, trip_id)
     if trip is None:
         raise TripNotFound()
     member = trip.trip_members.get(caller.uid)
     if member is None or member.role != "owner":
         raise TripAccessDenied()
-    updated = trips_repo.set_public(db, trip_id, is_public)
+    updated = trips_repo.set_public(db, trip_id, is_public, is_listed)
     if updated is None:
         raise TripNotFound()
     return updated
+
+
+def list_browse_trips(db: FirestoreClient, limit: int) -> list[BrowseTripOut]:
+    """The trips listed in Browse Trips, as strangers may see them (see BrowseTripOut)."""
+    browse: list[BrowseTripOut] = []
+    for trip in trips_repo.list_browse_trips(db, limit):
+        owner = next((m for m in trip.trip_members.values() if m.role == "owner"), None)
+        browse.append(BrowseTripOut(
+            id=trip.id,
+            name=trip.name,
+            trip_type=trip.trip_type,
+            start_date=trip.start_date,
+            end_date=trip.end_date,
+            destination_summary=trip.destination_summary,
+            owner_username=owner.username if owner else None,
+            pace=trip.preferences.pace,
+            styles=trip.preferences.trip_styles or trip.preferences.styles,
+            image_url=trip.image_url,
+            image_credit=trip.image_credit,
+            updated_at=trip.updated_at,
+        ))
+    return browse
 
 
 def list_user_trips(

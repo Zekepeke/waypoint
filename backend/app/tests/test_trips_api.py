@@ -1516,3 +1516,60 @@ def test_get_public_trip_as_guest_success():
         assert res.json()["isPublic"] is True
     finally:
         app.dependency_overrides.clear()
+
+
+def test_set_visibility_lists_and_private_unlists():
+    client = TestClient(app)
+    app.dependency_overrides[dependencies.require_profile] = lambda: make_profile(uid="owner-1")
+    mock_db = MagicMock()
+    doc_ref = mock_db.collection.return_value.document.return_value
+    doc_ref.get.return_value = _trip_doc("owner-1", is_public=True)
+    app.dependency_overrides[get_db] = lambda: mock_db
+    try:
+        res = client.put("/trips/trip-1/visibility", json={"isPublic": True, "isListed": True})
+        assert res.status_code == 200
+        assert doc_ref.update.call_args.args[0]["isSharedOnHomepage"] is True
+
+        res = client.put("/trips/trip-1/visibility", json={"isPublic": False})
+        assert res.status_code == 200
+        assert doc_ref.update.call_args.args[0]["isSharedOnHomepage"] is False
+
+        res = client.put("/trips/trip-1/visibility", json={"isPublic": True})  # listing left as it was
+        assert "isSharedOnHomepage" not in doc_ref.update.call_args.args[0]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_set_visibility_listed_but_private_is_422():
+    client = TestClient(app)
+    app.dependency_overrides[dependencies.require_profile] = lambda: make_profile(uid="owner-1")
+    app.dependency_overrides[get_db] = lambda: MagicMock()
+    try:
+        res = client.put("/trips/trip-1/visibility", json={"isPublic": False, "isListed": True})
+        assert res.status_code == 422
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_browse_trips_as_guest_hides_member_details():
+    client = TestClient(app)
+    older = _trip_doc("owner-1", is_public=True)
+    older.id = "trip-old"
+    older.to_dict.return_value["updatedAt"] = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    newer = _trip_doc("owner-2", is_public=True)
+    newer.id = "trip-new"
+    newer.to_dict.return_value["tripMembers"]["owner-2"].update({"username": "zeke", "email": "zeke@example.com"})
+    mock_db = MagicMock()
+    query = mock_db.collection.return_value.where.return_value.where.return_value
+    query.stream.return_value = [older, newer]
+    app.dependency_overrides[get_db] = lambda: mock_db
+    try:
+        res = client.get("/trips/browse")  # no token
+        assert res.status_code == 200
+        data = res.json()
+        assert [t["id"] for t in data] == ["trip-new", "trip-old"]
+        assert data[0]["ownerUsername"] == "zeke"
+        assert "zeke@example.com" not in res.text
+        assert "tripMembers" not in data[0] and "preferences" not in data[0]
+    finally:
+        app.dependency_overrides.clear()

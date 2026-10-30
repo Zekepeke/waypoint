@@ -23,6 +23,7 @@ from app.schemas.places import TripRouteResult
 from app.services.duffel import get_destination_flight_route
 from app.schemas.trips import (
     AddTripMemberRequest,
+    BrowseTripOut,
     LocationUpdate,
     MemberLocation,
     NameUpdate,
@@ -80,6 +81,23 @@ def list_trips(
 ) -> list[TripOut]:
     """List all trips that the caller owns or belongs to."""
     return trips_service.list_user_trips(db, caller)
+
+
+@router.get(
+    "/browse",
+    response_model=list[BrowseTripOut],
+    responses={
+        429: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+def browse_trips(
+    limit: Annotated[int, Query(ge=1, le=100)] = 60,
+    caller: UserOut = Depends(limit_places_optional),
+    db: FirestoreClient = Depends(get_db),
+) -> list[BrowseTripOut]:
+    """Public trips their owners listed in Browse Trips, newest first. Open to everyone, signed in or not."""
+    return trips_service.list_browse_trips(db, limit)
 
 
 @router.post(
@@ -242,8 +260,9 @@ def set_trip_visibility(
     caller: UserOut = Depends(require_profile),
     db: FirestoreClient = Depends(get_db),
 ) -> TripOut:
-    """Let anyone with the trip's link view it (read-only), or make it private again. Owners only."""
-    return trips_service.set_trip_public(db, caller, trip_id, payload.is_public)
+    """Let anyone with the trip's link view it (read-only), or make it private again; optionally list it in
+    Browse Trips. Owners only."""
+    return trips_service.set_trip_public(db, caller, trip_id, payload.is_public, payload.is_listed)
 
 
 @router.get(

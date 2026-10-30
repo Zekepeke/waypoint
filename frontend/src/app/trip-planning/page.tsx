@@ -3847,9 +3847,15 @@ function TripPlanningContent({
           }
         }}
         tripIsPublic={Boolean(loadedTrip?.isPublic)}
-        onPublicUpdated={(isPublic) => {
+        tripIsListed={Boolean(loadedTrip?.isSharedOnHomepage)}
+        onPublicUpdated={({ isPublic, isListed }) => {
           if (loadedTrip) {
-            setLoadedTrip({ ...loadedTrip, isPublic, visibility: isPublic ? "public" : "private" });
+            setLoadedTrip({
+              ...loadedTrip,
+              isPublic,
+              isSharedOnHomepage: isListed,
+              visibility: isPublic ? "public" : "private",
+            });
           }
         }}
         onExport={
