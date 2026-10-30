@@ -46,6 +46,8 @@ from trip_assistant.tools.registry import ToolContext, ToolRegistry, ToolResult,
 logger = logging.getLogger(__name__)
 
 MAX_TOOL_ROUNDS = 3
+# A turn that can propose an edit gets one more round: an edit tool may send its draft back to be revised.
+MAX_EDIT_TOOL_ROUNDS = 4
 ANSWER_MAX_TOKENS = 400
 # Past this, no new model call starts; each call is also bounded by the client's own timeout. Groq sometimes takes
 # 12-13 s to start answering (seen in evals, 2026-10-26), so a lookup turn needs room for one slow call.
@@ -95,6 +97,7 @@ async def run_turn(
     local_time: Optional[str] = None,
     known_place_ids: Optional[set[str]] = None,
     deadline_s: float = TURN_DEADLINE_S,
+    max_tool_rounds: int = MAX_TOOL_ROUNDS,
 ) -> AsyncIterator[AgentEvent]:
     """`prompt` already ends with the question (see prompts.builder); `question` is the text to save for it.
     `known_place_ids` are the ids a place link may use besides those this turn's tools return (the itinerary's,
@@ -154,14 +157,14 @@ async def run_turn(
                     raise
                 logger.info("Provider rejected a tool call (trip %s); asking again", ctx.trip_id)
                 continue
-            if not calls or rounds > MAX_TOOL_ROUNDS:  # an answer, or still asking after being told to stop
+            if not calls or rounds > max_tool_rounds:  # an answer, or still asking after being told to stop
                 break
 
             rounds += 1
             preamble = "".join(answer_parts) or None
             messages.append(ChatMessage(role="assistant", content=preamble, tool_calls=calls))
             saved.append(NewMessage(role="assistant", content=preamble, tool_calls=_stored_calls(calls)))
-            if rounds > MAX_TOOL_ROUNDS:
+            if rounds > max_tool_rounds:
                 results = [ToolResult(c.id, c.name, encode_result(LOOKUP_LIMIT_REACHED), ok=False) for c in calls]
             else:
                 for call in calls:
@@ -170,7 +173,7 @@ async def run_turn(
                 results = list(await asyncio.gather(*(registry.dispatch(call, ctx) for call in calls)))
             for result in results:
                 known |= ids_in_tool_result(result.content)
-                if rounds <= MAX_TOOL_ROUNDS:
+                if rounds <= max_tool_rounds:
                     yield ToolFinished(result.call_id, result.name, result.ok)
                 messages.append(
                     ChatMessage(role="tool", content=result.content, tool_call_id=result.call_id, name=result.name)

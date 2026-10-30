@@ -18,6 +18,48 @@ export type AssistantConversation = {
   questionCount: number;
 };
 
+export type AssistantVisitChange = "added" | "removed" | "moved" | "retimed";
+
+/** One visit in a proposed change's before/after view. */
+export type AssistantVisit = {
+  placeId?: string | null;
+  name: string;
+  category: string;
+  start: string;
+  end: string;
+  isMeal: boolean;
+  mustVisit: boolean;
+  imageUrl?: string | null;
+  location?: { lat: number; lng: number } | null;
+  /** How it differs from the plan as it is (none: unchanged). */
+  change?: AssistantVisitChange | null;
+};
+
+export type AssistantDayDiff = {
+  date: string;
+  dayNumber: number;
+  stopName: string;
+  before: AssistantVisit[];
+  after: AssistantVisit[];
+};
+
+export type AssistantFieldDiff = { field: string; label: string; before: string; after: string };
+
+export type AssistantChangeStatus = "pending" | "applied" | "discarded" | "undone";
+
+/** A change the assistant proposed (Story 9): nothing about the trip changes until the traveler applies it. */
+export type AssistantChangeSet = {
+  id: string;
+  status: AssistantChangeStatus;
+  /** The change log, one line per change. */
+  summary: string[];
+  preview: { days: AssistantDayDiff[]; fields: AssistantFieldDiff[] };
+  createdAt: string;
+  appliedAt?: string | null;
+  discardedAt?: string | null;
+  undoneAt?: string | null;
+};
+
 export type AssistantMessage = {
   id: string;
   seq: number;
@@ -25,6 +67,8 @@ export type AssistantMessage = {
   /** May contain place links: [[place:PLACE_ID|Name]] (see splitPlaceLinks). */
   content: string;
   createdAt: string;
+  /** The change this answer proposed, if it proposed one. */
+  change?: AssistantChangeSet | null;
 };
 
 export type AssistantUsage = {
@@ -50,6 +94,8 @@ export type AssistantStreamHandlers = {
   onToolEnd: (tool: AssistantToolEvent) => void;
   onDone: (message: AssistantMessage, usage: AssistantUsage) => void;
   onError: (error: AssistantStreamError) => void;
+  /** A change the answer proposed, just before onDone (which carries it too, on the message). */
+  onChangeSet?: (change: AssistantChangeSet) => void;
 };
 
 const base = (tripId: string) => `/trips/${encodeURIComponent(tripId)}/assistant/conversations`;
@@ -74,6 +120,28 @@ export function renameConversation(tripId: string, conversationId: string, title
     method: "PATCH",
     body: JSON.stringify({ title }),
   });
+}
+
+const changeUrl = (tripId: string, changeId: string, action: string) =>
+  `/trips/${encodeURIComponent(tripId)}/assistant/changes/${encodeURIComponent(changeId)}/${action}`;
+
+/** Apply a proposed change to the trip. Refused with 409 when the trip changed since it was proposed
+ * (CHANGE_STALE) or it was already decided (CHANGE_ALREADY_DECIDED). */
+export function applyAssistantChange(tripId: string, changeId: string): Promise<AssistantChangeSet> {
+  return apiRequest(changeUrl(tripId, changeId, "apply"), { method: "POST" });
+}
+
+/** Drop a proposed change; the trip is untouched. */
+export function discardAssistantChange(tripId: string, changeId: string): Promise<AssistantChangeSet> {
+  return apiRequest(changeUrl(tripId, changeId, "discard"), { method: "POST" });
+}
+
+/** The places a change adds, moves or retimes (what the trip page highlights once it's applied). */
+export function changedPlaceIds(change: AssistantChangeSet): string[] {
+  const ids = change.preview.days.flatMap((day) =>
+    day.after.filter((visit) => visit.change && visit.placeId).map((visit) => visit.placeId as string),
+  );
+  return [...new Set(ids)];
 }
 
 export function deleteConversation(tripId: string, conversationId: string): Promise<void> {
@@ -118,6 +186,9 @@ export async function streamAssistantMessage(
         break;
       case "tool_end":
         handlers.onToolEnd(data as AssistantToolEvent);
+        break;
+      case "change_set":
+        handlers.onChangeSet?.(data.change as AssistantChangeSet);
         break;
       case "done":
         finished = true;

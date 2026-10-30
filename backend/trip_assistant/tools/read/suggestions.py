@@ -1,7 +1,7 @@
 """What the trip could add or swap: the good places the planner found but didn't schedule, and the planned stops it
 scored lowest. Recommendations come from the planner's own scoring of real places (how well each fits the trip's
-styles and pace, how well known it is), so suggesting never needs outside knowledge. The traveler makes the change
-on the trip page (Additional Activities, or a stop's swap list); the assistant can't."""
+styles and pace, how well known it is), so suggesting never needs outside knowledge. A change is drafted with the edit
+tools (tools/write) for the traveler to approve, or made by hand on the trip page."""
 
 from __future__ import annotations
 
@@ -115,9 +115,9 @@ async def _slot_options(ctx: ToolContext, day: Day, args: SuggestionArgs, wanted
     options: list[dict[str, object]] = []
     candidates = sorted((
         r for r in await ctx.places()
-        if r.status in ("suggested", "below_threshold") and r.place_id not in planned_ids
+        if r.place_id not in planned_ids
         and r.category not in _NEVER and (r.category in wanted if wanted else r.category not in _MEALS)
-    ), key=lambda r: (r.status != "suggested", -r.score))
+    ), key=lambda r: (r.status == "below_threshold", -r.score))
     for rec in candidates:
         open_then = is_open_at(periods_for(rec.opening_hours), day.date, stop.start_time, stop.end_time)
         near = _nearest_day(rec, [day])
@@ -159,12 +159,14 @@ class GetSuggestions(Tool[SuggestionArgs]):
                 return {"found": False, "note": "Give the day of the stop to swap out."}
             return await _slot_options(ctx, days[0], args, wanted, planned_ids)
         candidates = [
+            # Whether a place is planned is the plan's to say: the scored places are cached per generation, so one
+            # an edit took out of the plan can still read "scheduled" there.
             r for r in await ctx.places()
-            if r.status in ("suggested", "below_threshold") and r.place_id not in planned_ids
+            if r.place_id not in planned_ids
             and r.category not in _NEVER
             and (r.category in wanted if wanted else r.category not in _MEALS)
         ]
-        candidates.sort(key=lambda r: (r.status != "suggested", -r.score))
+        candidates.sort(key=lambda r: (r.status == "below_threshold", -r.score))
         picked: list[tuple[Recommendation, Optional[tuple[int, float]]]] = []
         for rec in candidates:
             near = _nearest_day(rec, days)
@@ -201,8 +203,8 @@ class GetSuggestions(Tool[SuggestionArgs]):
             "swap_ideas": swaps,
             "also_worth_a_look": also,
             "lowest_fit_planned_stops": [planned_view(day, a) for day, a in planned[:WEAKEST_PLANNED]],
-            "how_to_change": "On the trip page: drag a place from Additional Activities onto a day to add it, or "
-                             "open a planned stop's card and use Swap or Remove.",
+            "how_to_change": "Offer to draft it (propose_plan_change), or on the trip page: drag a place from "
+                             "Additional Activities onto a day, or use Swap or Remove on a stop's card.",
         }
         if not picked:
             result["note"] = "The planner found no other places of that kind for this trip."

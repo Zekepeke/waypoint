@@ -73,11 +73,18 @@ class ChangePreview(CamelModel):
     fields: list[FieldDiff] = Field(default_factory=list)
 
 
+class RecStatus(CamelModel):
+    """A recommendation's status before a change moved it (scheduled <-> suggested), for Undo."""
+
+    place_id: str
+    status: str
+    scheduled_date: Optional[date] = None
+
+
 class ChangeSet(CamelModel):
     id: str
     trip_id: str
     conversation_id: str
-    message_id: Optional[str] = None  # the assistant answer it came with
     created_by: str
     created_at: datetime
     status: ChangeStatus = "pending"
@@ -86,6 +93,7 @@ class ChangeSet(CamelModel):
     summary: list[str] = Field(default_factory=list)  # the change log, one line per change
     plan_edit: Optional[PlanEditRequest] = None
     preview: ChangePreview = Field(default_factory=ChangePreview)
+    before_recs: list[RecStatus] = Field(default_factory=list)  # set on Apply; the days it replaced are stored apart
     applied_at: Optional[datetime] = None
     applied_by: Optional[str] = None
     discarded_at: Optional[datetime] = None

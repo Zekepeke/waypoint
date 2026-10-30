@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from pydantic.alias_generators import to_camel
 
+from trip_assistant.changes.models import ChangePreview, ChangeSet, ChangeStatus
 from trip_assistant.conversations.models import Conversation, StoredMessage
 
+ChangeId = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{32}$")]
 ConversationId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)]
 MAX_MESSAGE_CHARS = 2000
@@ -41,6 +44,26 @@ class ConversationOut(_CamelModel):
         )
 
 
+class ChangeSetOut(_CamelModel):
+    """A proposed change as the chat's preview card shows it: the change log, each changed day before and after,
+    and where it stands."""
+
+    id: str
+    status: ChangeStatus
+    summary: list[str]
+    preview: ChangePreview
+    created_at: datetime
+    applied_at: Optional[datetime] = None
+    discarded_at: Optional[datetime] = None
+    undone_at: Optional[datetime] = None
+
+    @classmethod
+    def of(cls, change: ChangeSet) -> ChangeSetOut:
+        return cls(id=change.id, status=change.status, summary=change.summary, preview=change.preview,
+                   created_at=change.created_at, applied_at=change.applied_at, discarded_at=change.discarded_at,
+                   undone_at=change.undone_at)
+
+
 class MessageOut(_CamelModel):
     """A message as the chat shows it. Tool calls and results are stored but not shown."""
 
@@ -49,19 +72,23 @@ class MessageOut(_CamelModel):
     role: Literal["user", "assistant"]
     content: str
     created_at: datetime
+    change: Optional[ChangeSetOut] = None  # the change this answer proposed
 
     @classmethod
-    def of(cls, message: StoredMessage) -> MessageOut:
+    def of(cls, message: StoredMessage, change: Optional[ChangeSet] = None) -> MessageOut:
         role: Literal["user", "assistant"] = "user" if message.role == "user" else "assistant"
         return cls(
-            id=message.id, seq=message.seq, role=role, content=message.content or "", created_at=message.created_at
+            id=message.id, seq=message.seq, role=role, content=message.content or "", created_at=message.created_at,
+            change=ChangeSetOut.of(change) if change is not None else None,
         )
 
 
-def visible_messages(messages: list[StoredMessage]) -> list[MessageOut]:
-    """Each turn's question and final answer, without tool results or assistant messages that only called tools."""
+def visible_messages(messages: list[StoredMessage], changes: Mapping[str, ChangeSet] | None = None) -> list[MessageOut]:
+    """Each turn's question and final answer, without tool results or assistant messages that only called tools.
+    `changes` (by id) are attached to the answers that proposed them."""
+    found = changes or {}
     return [
-        MessageOut.of(message)
+        MessageOut.of(message, found.get(message.change_id) if message.change_id else None)
         for message in messages
         if message.role == "user" or (message.role == "assistant" and not message.tool_calls)
     ]

@@ -128,9 +128,14 @@ def _model_facing(node: object, in_properties: bool = False) -> object:
 
 def _compact_schema(model: type[BaseModel]) -> dict[str, object]:
     """The JSON Schema the model sees: types, enums, defaults and descriptions, without pydantic's titles (they
-    repeat the field names) or the validation keywords above."""
+    repeat the field names) or the validation keywords above. Nested objects (an edit's list of operations) don't
+    mark fields required either: Groq rejected whole turns over one missing field (2026-10-30), where dispatch would
+    have told the model which field to add."""
     schema = _model_facing(model.model_json_schema())
     assert isinstance(schema, dict)
+    for nested in (schema.get("$defs") or {}).values():
+        if isinstance(nested, dict):
+            nested.pop("required", None)
     return schema
 
 
@@ -153,6 +158,10 @@ class ToolRegistry:
 
     def __len__(self) -> int:
         return len(self._tools)
+
+    @property
+    def has_writes(self) -> bool:
+        return any(not tool.read_only for tool in self._tools.values())
 
     def specs(self) -> list[ToolSpec]:
         """Stable order (registration order), so the prompt prefix stays identical turn to turn."""

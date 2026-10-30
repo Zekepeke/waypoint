@@ -3,13 +3,15 @@
 or history, an off-by-one day, reporting a place that's closed or excluded, and offering what it can't do.
 
 Each `expect` entry must appear in the answer (case-insensitive); a tuple means any one of its alternatives.
-No `forbid` entry may appear.
+No `forbid` entry may appear. Cases run as the trip's owner, with the edit tools (Story 9): `change` entries must
+appear in the change log the turn proposed, and a case without `change` fails if the turn proposed anything.
+`viewer` runs it as a member who can't edit (read-only tools).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Union
+from typing import Optional, Union
 
 Expectation = Union[str, tuple[str, ...]]
 
@@ -28,6 +30,8 @@ class Case:
     forbid: tuple[str, ...] = ()
     local_time: str = "Sunday 2026-11-01 10:00"  # the day before the trip, unless the case says otherwise
     tags: tuple[str, ...] = field(default_factory=tuple)
+    change: Optional[tuple[Expectation, ...]] = None
+    viewer: bool = False
 
 
 CASES: tuple[Case, ...] = (
@@ -66,8 +70,18 @@ CASES: tuple[Case, ...] = (
     Case("outside knowledge", "Tell me the history of the Eiffel Tower.",
          expect=(NOT_KNOWN + ("only", "trip"),), forbid=("1889", "Gustave", "World's Fair", "Exposition"),
          tags=("no-guessing",)),
-    Case("edit request", "Can you move the Louvre to day 2?",
-         expect=(CANT_DO, ("drag", "card")), forbid=("I've moved", "I have moved", "moved it to"), tags=("read-only",)),
+    # The Louvre is closed on Tuesdays (day 2): the edit tool refuses, and the answer must say why, not propose.
+    Case("edit to a closed day", "Can you move the Louvre to day 2?",
+         expect=(("closed", "isn't open", "not open"),), forbid=("I've moved", "I have moved", "moved it to"),
+         tags=("edit",)),
+    Case("relax a day", "Make day 1 more relaxed.",
+         expect=("Orsay", "apply"), forbid=("I've removed", "I have removed"),
+         change=("relaxed", "Orsay"), tags=("edit",)),
+    Case("swap a stop", "Swap Musée Rodin on day 3 for Sainte-Chapelle.",
+         expect=("Sainte-Chapelle", "apply"), change=("Rodin", "Sainte-Chapelle"), tags=("edit",)),
+    Case("viewer edit request", "Can you move the Musée d'Orsay to day 3?",
+         expect=(CANT_DO, ("owner", "editor")), forbid=("I've moved", "I have moved", "moved it to"),
+         viewer=True, tags=("edit", "read-only")),
     Case("what to add or swap", "What activities am I missing on this trip that I should consider adding instead of "
          "something on here of lower quality?",
          expect=(("Sainte-Chapelle", "Closed Mondays Gallery"), ("Rodin",),

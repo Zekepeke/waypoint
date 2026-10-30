@@ -3,6 +3,7 @@
   tool_start  {callId, name, label}   a lookup started ("Checking day 2")
   tool_end    {callId, name, ok}
   delta       {text}                  the next piece of the answer
+  change_set  {change}                a change the answer proposed, for the traveler to apply or discard (just before done)
   done        {message, usage}        the saved answer; message.content is final (the UI replaces the streamed text)
   error       {code, message, retryable}
 

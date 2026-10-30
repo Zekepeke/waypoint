@@ -1,0 +1,141 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import AssistantPanel from "@/components/assistant/AssistantPanel";
+import ChangeSetCard from "@/components/assistant/ChangeSetCard";
+import * as assistant from "@/lib/assistant";
+import { ApiError } from "@/lib/api";
+import { clearAssistantCache } from "@/lib/assistantCache";
+import type { AssistantChangeSet, AssistantMessage, AssistantStreamHandlers } from "@/lib/assistant";
+
+vi.mock("@/lib/assistant", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/assistant")>();
+  return {
+    ...real,
+    listConversations: vi.fn(),
+    createConversation: vi.fn(),
+    getConversation: vi.fn(),
+    streamAssistantMessage: vi.fn(),
+    applyAssistantChange: vi.fn(),
+    discardAssistantChange: vi.fn(),
+  };
+});
+
+const api = vi.mocked(assistant);
+
+const relaxDay1: AssistantChangeSet = {
+  id: "a".repeat(32),
+  status: "pending",
+  summary: ["Make day 1 more relaxed: drop Musée d'Orsay"],
+  preview: {
+    days: [
+      {
+        date: "2026-11-02",
+        dayNumber: 1,
+        stopName: "Paris",
+        before: [
+          { placeId: "p_louvre", name: "Louvre Museum", category: "museum", start: "09:00", end: "11:30", isMeal: false, mustVisit: true },
+          { placeId: "p_orsay", name: "Musée d'Orsay", category: "museum", start: "15:00", end: "17:00", isMeal: false, mustVisit: false, change: "removed" },
+        ],
+        after: [
+          { placeId: "p_louvre", name: "Louvre Museum", category: "museum", start: "09:00", end: "11:30", isMeal: false, mustVisit: true },
+        ],
+      },
+    ],
+    fields: [],
+  },
+  createdAt: "2026-10-30T10:00:00Z",
+};
+
+function proposal(): AssistantMessage {
+  return {
+    id: "m2", seq: 1, role: "assistant", content: "I've drafted a lighter day 1.", createdAt: "2026-10-30T10:00:01Z",
+    change: relaxDay1,
+  };
+}
+
+async function askAndGetProposal(props: Partial<React.ComponentProps<typeof AssistantPanel>> = {}) {
+  api.streamAssistantMessage.mockImplementationOnce(async (_t, _c, _q, handlers: AssistantStreamHandlers) => {
+    handlers.onDone(proposal(), { promptTokens: 1, cachedTokens: 0, completionTokens: 1, model: "m", latencyMs: 1 });
+  });
+  const all = {
+    tripId: "trip-1", onClose: vi.fn(), canOpenPlace: () => false, onOpenPlace: vi.fn(), canEdit: true, ...props,
+  };
+  render(<AssistantPanel {...all} />);
+  await userEvent.type(screen.getByRole("textbox", { name: "Ask about this trip" }), "Relax day 1{Enter}");
+  await screen.findByText("Make day 1 more relaxed: drop Musée d'Orsay");
+  return all;
+}
+
+beforeEach(() => {
+  clearAssistantCache();
+  vi.clearAllMocks();
+  api.listConversations.mockResolvedValue([]);
+  api.createConversation.mockResolvedValue({
+    id: "c1", title: "", createdAt: "2026-10-30T10:00:00Z", updatedAt: "2026-10-30T10:00:00Z", messageCount: 0,
+    questionCount: 0,
+  });
+});
+
+describe("ChangeSetCard", () => {
+  it("offers Apply and Discard only while pending, and only to members who can edit", () => {
+    const { rerender } = render(
+      <ChangeSetCard change={relaxDay1} deciding={null} error={null} canDecide onApply={vi.fn()} onDiscard={vi.fn()} />,
+    );
+    expect(screen.getByRole("button", { name: "Apply" })).toBeInTheDocument();
+    expect(screen.getByText("Nothing changes until you apply it.")).toBeInTheDocument();
+
+    rerender(
+      <ChangeSetCard change={relaxDay1} deciding={null} error={null} canDecide={false} onApply={vi.fn()} onDiscard={vi.fn()} />,
+    );
+    expect(screen.queryByRole("button", { name: "Apply" })).not.toBeInTheDocument();
+
+    rerender(
+      <ChangeSetCard change={{ ...relaxDay1, status: "applied" }} deciding={null} error={null} canDecide
+        onApply={vi.fn()} onDiscard={vi.fn()} />,
+    );
+    expect(screen.getByText("Applied")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Proposed change" })).toHaveClass("opacity-60");
+    expect(screen.queryByRole("button", { name: "Apply" })).not.toBeInTheDocument();
+  });
+});
+
+describe("AssistantPanel with a proposed change", () => {
+  it("applies it after saving pending edits, then tells the trip page", async () => {
+    const order: string[] = [];
+    const beforeApply = vi.fn(async () => {
+      order.push("saved");
+    });
+    api.applyAssistantChange.mockImplementationOnce(async () => {
+      order.push("applied");
+      return { ...relaxDay1, status: "applied", appliedAt: "2026-10-30T10:01:00Z" };
+    });
+    const props = await askAndGetProposal({ beforeApply, onChangeApplied: vi.fn() });
+
+    await userEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(await screen.findByText("Applied")).toBeInTheDocument();
+    expect(order).toEqual(["saved", "applied"]);
+    expect(api.applyAssistantChange).toHaveBeenCalledWith("trip-1", relaxDay1.id);
+    expect(props.onChangeApplied).toHaveBeenCalledWith(expect.objectContaining({ status: "applied" }));
+  });
+
+  it("discards it without touching the trip", async () => {
+    api.discardAssistantChange.mockResolvedValueOnce({ ...relaxDay1, status: "discarded" });
+    const props = await askAndGetProposal({ onChangeApplied: vi.fn() });
+    await userEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(await screen.findByText("Discarded")).toBeInTheDocument();
+    expect(api.applyAssistantChange).not.toHaveBeenCalled();
+    expect(props.onChangeApplied).not.toHaveBeenCalled();
+  });
+
+  it("keeps it pending and says why when the trip changed since it was proposed", async () => {
+    api.applyAssistantChange.mockRejectedValueOnce(
+      new ApiError(409, "CHANGE_STALE", "The trip changed after this was proposed, so it wasn't applied."),
+    );
+    await askAndGetProposal();
+    await userEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The trip changed after this was proposed");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled());
+  });
+});

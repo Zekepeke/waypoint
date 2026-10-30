@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from datetime import date
 from typing import Literal, Optional, Union
 
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 from app.errors import PlanEditInvalid
 from recommendation_system.config import RecommenderConfig
@@ -22,7 +22,7 @@ from recommendation_system.scheduling.timing import travel_minutes
 from recommendation_system.schemas import Activity, Day, Recommendation
 from trip_assistant.changes.draft import build_preview, plan_edit_from
 from trip_assistant.changes.verify import counts_toward_pace, pace_limit, verify_plan
-from trip_assistant.context.hours import is_open_at, minutes, periods_for
+from trip_assistant.context.hours import hours_on, is_open_at, minutes, periods_for
 from trip_assistant.tools.read.itinerary import _plain, _snapshot, no_plan
 from trip_assistant.tools.read.suggestions import fit_word
 from trip_assistant.tools.registry import Tool, ToolContext
@@ -125,7 +125,11 @@ class Plan:
         for start in sorted(s for s in starts if s >= FIRST_START):
             if self.fits(i, visit, start, start + length):
                 return start
-        raise Problem(f"{visit.name} doesn't fit anywhere on day {self.days[i].day_index + 1} while it's open "
+        day = self.days[i]
+        if hours_on(periods_for(visit.opening_hours), day.date) == []:
+            raise Problem(f"{visit.name} is closed on {day.date:%A}s, so it can't go on day {day.day_index + 1} "
+                          f"(hours: {visit.opening_hours}). Pick another day.")
+        raise Problem(f"{visit.name} doesn't fit anywhere on day {day.day_index + 1} while it's open "
                       f"(hours: {visit.opening_hours or 'unknown'}). Free up time first or pick another day.")
 
     def place(self, i: int, visit: Activity, start: Optional[str], length: int) -> Activity:
@@ -138,13 +142,20 @@ class Plan:
         return placed
 
 
+# One edit. The names models reach for when they don't read the schema closely ("type", "remove", "add") are accepted
+# too (seen in evals, 2026-10-30), so a call isn't refused over wording. (No docstring: it would be sent to the model.)
 class PlanOp(BaseModel):
-    op: Literal["remove", "add", "replace", "move", "retime"]
-    place: str = Field(min_length=1, max_length=512,
-                       description="Planned stop's name or place_id; for add, the place to add.")
-    day: Optional[int] = Field(default=None, ge=1, description="add/move: the day it goes on.")
+    model_config = ConfigDict(populate_by_name=True)
+
+    op: Literal["remove", "add", "replace", "move", "retime"] = Field(
+        validation_alias=AliasChoices("op", "type", "action"))
+    stop: Optional[str] = Field(default=None, max_length=512,
+                                validation_alias=AliasChoices("stop", "place", "remove", "target"),
+                                description="The planned stop to remove, replace, move or retime (name or place_id).")
     new_place: Optional[str] = Field(default=None, max_length=512,
-                                     description="replace: the place that takes its slot (name or place_id).")
+                                     validation_alias=AliasChoices("new_place", "add", "with", "replacement"),
+                                     description="add/replace: the place to put in (name or place_id).")
+    day: Optional[int] = Field(default=None, ge=1, description="add/move: the day it goes on.")
     start: Optional[str] = Field(default=None, pattern=HHMM,
                                  description="add/move/retime: HH:MM; else the first free slot.")
 
@@ -186,14 +197,19 @@ def _day(plan: Plan, i: int) -> int:
 async def _run_op(ctx: ToolContext, plan: Plan, op: PlanOp, places: Sequence[Recommendation]) -> str:
     config = plan.config
     if op.op == "add":
+        ref = op.new_place or op.stop
+        if not ref:
+            raise Problem("Say which place to add (new_place).")
         if op.day is None:
-            raise Problem(f"Say which day to add {op.place} to.")
+            raise Problem(f"Say which day to add {ref} to.")
         i = plan.day_at(op.day)
-        visit = await _new_visit(ctx, plan, op.place, places)
+        visit = await _new_visit(ctx, plan, ref, places)
         placed = plan.place(i, visit, op.start, _duration(visit, config))
         return f"Add {placed.name} to day {op.day}, {placed.start_time}-{placed.end_time}"
 
-    i, current = plan.find(op.place)
+    if not op.stop:
+        raise Problem(f"Say which planned stop to {op.op} (stop).")
+    i, current = plan.find(op.stop)
     if op.op == "remove":
         plan.remove(i, current)
         return f"Remove {current.name} from day {_day(plan, i)}"
@@ -227,6 +243,9 @@ async def _run_op(ctx: ToolContext, plan: Plan, op: PlanOp, places: Sequence[Rec
     except Problem:
         plan.put(i, current)
         raise
+    if target == i and (placed.start_time, placed.end_time) == (current.start_time, current.end_time):
+        raise Problem(f"That leaves {current.name} where it is (day {_day(plan, i)}, {current.start_time}). "
+                      "Give the day or time it should move to.")
     return (f"Move {current.name} from day {_day(plan, i)} to day {_day(plan, target)}, "
             f"{placed.start_time}-{placed.end_time}")
 
@@ -259,6 +278,9 @@ async def propose(ctx: ToolContext, ops: Sequence[PlanOp], relaxing: Optional[in
     except PlanEditInvalid as exc:
         return {"ok": False, "problems": [exc.message or "That edit can't be saved."],
                 "note": "Nothing was proposed. Fix this and call again."}
+    if not build_preview(snapshot.days, edited).days:
+        return {"ok": False, "problems": ["These edits leave the itinerary as it is."],
+                "note": "Nothing was proposed."}
     relaxing_date: Optional[date] = None
     if relaxing is not None:
         relaxing_date = plan.days[plan.day_at(relaxing)].date
@@ -341,7 +363,7 @@ class RelaxDay(Tool[RelaxDayArgs]):
             if not counts_toward_pace(activity):
                 return {"ok": False, "problems": [f"{activity.name} is a meal; keep it and drop an activity."]}
             names.append(activity.name)
-            ops.append(PlanOp(op="remove", place=activity.place_id or activity.name))
+            ops.append(PlanOp(op="remove", stop=activity.place_id or activity.name))
         left = count - len(ops)
         if left > keep_at_most:
             return {"ok": False, "problems": [f"That leaves {left} activities; drop {left - keep_at_most} more to "

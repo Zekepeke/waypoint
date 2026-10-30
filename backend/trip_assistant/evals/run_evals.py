@@ -25,7 +25,7 @@ from typing import Optional
 from app.config import get_settings
 from trip_assistant.agent.events import ToolStarted, TurnFailed
 from trip_assistant.agent.links import ids_in_tool_result
-from trip_assistant.agent.loop import TurnCompleted, run_turn
+from trip_assistant.agent.loop import MAX_EDIT_TOOL_ROUNDS, MAX_TOOL_ROUNDS, TurnCompleted, run_turn
 from trip_assistant.context.snapshot import build_snapshot
 from trip_assistant.evals.cases import CASES, Case
 from trip_assistant.evals.scoring import score
@@ -33,14 +33,18 @@ from trip_assistant.llm.client import GroqLLMClient, LLMClient
 from trip_assistant.llm.usage import TokenBudget
 from trip_assistant.prompts.builder import build_messages
 from trip_assistant.prompts.context_block import render_trip_section
-from trip_assistant.prompts.system import SYSTEM_RULES
+from trip_assistant.prompts.system import rules_for
 from trip_assistant.tests import trip_fixtures as fx
 from trip_assistant.tools.read import READ_TOOLS
 from trip_assistant.tools.registry import ToolContext, ToolRegistry
+from trip_assistant.tools.write import WRITE_TOOLS
 
 # Wait before a case until the last minute's spend is under this, so a turn (two or three calls, ~4-6K tokens
 # uncached) fits under the free tier's 8K a minute and the run measures the assistant, not the rate limit.
 PACE_TOKENS = 2000
+# As the app gives them: the trip's owner gets the edit tools, a viewer only the lookups.
+EDITOR_TOOLS = ToolRegistry([*READ_TOOLS, *WRITE_TOOLS], allow_writes=True)
+VIEWER_TOOLS = ToolRegistry(READ_TOOLS)
 
 
 @dataclass
@@ -49,6 +53,8 @@ class CaseResult:
     passed: bool
     answer: str
     tools: list[str] = field(default_factory=list)
+    change_log: list[str] = field(default_factory=list)
+    tool_results: list[str] = field(default_factory=list)  # each "name: result", shortened, for failed cases
     missing: list[str] = field(default_factory=list)
     forbidden: list[str] = field(default_factory=list)
     bad_links: list[str] = field(default_factory=list)
@@ -65,13 +71,15 @@ async def run_case(case: Case, llm: LLMClient, budget: TokenBudget) -> CaseResul
     snapshot = build_snapshot(fx.trip(), fx.days(), fx.latest())
     ctx = ToolContext(trip_id=snapshot.trip_id, trip=snapshot.trip, user_id="eval", snapshot=snapshot,
                       today=fx.MONDAY, preloaded_places=fx.recommendations())
+    registry = VIEWER_TOOLS if case.viewer else EDITOR_TOOLS
     known = {a.place_id for d in snapshot.days for a in d.activities if a.place_id}
-    prompt = build_messages(rules=SYSTEM_RULES, trip_section=render_trip_section(snapshot), summary=None,
+    prompt = build_messages(rules=rules_for(not case.viewer), trip_section=render_trip_section(snapshot), summary=None,
                             history=[], question=case.question, local_time=case.local_time)
     result = CaseResult(name=case.name, passed=False, answer="")
-    async for event in run_turn(llm=llm, registry=ToolRegistry(READ_TOOLS), ctx=ctx, prompt=prompt,
+    async for event in run_turn(llm=llm, registry=registry, ctx=ctx, prompt=prompt,
                                 question=case.question, conversation_id=f"eval-{case.name}", budget=budget,
-                                tokens_per_minute=1_000_000, local_time=case.local_time, known_place_ids=known):
+                                tokens_per_minute=1_000_000, local_time=case.local_time, known_place_ids=known,
+                                max_tool_rounds=MAX_EDIT_TOOL_ROUNDS if registry.has_writes else MAX_TOOL_ROUNDS):
         if isinstance(event, ToolStarted):
             result.tools.append(event.name)
         elif isinstance(event, TurnFailed):
@@ -85,8 +93,10 @@ async def run_case(case: Case, llm: LLMClient, budget: TokenBudget) -> CaseResul
             for message in turn.messages:  # links may also use ids this turn's tools returned
                 if message.role == "tool" and message.content:
                     known |= ids_in_tool_result(message.content)
+                    result.tool_results.append(f"{message.name}: {message.content[:240]}")
+    result.change_log = list(ctx.change_draft.summary)
     if result.error is None:
-        verdict = score(case, result.answer, known)
+        verdict = score(case, result.answer, known, result.change_log)
         result.passed, result.missing = verdict.passed, verdict.missing
         result.forbidden, result.bad_links = verdict.forbidden, verdict.bad_links
     return result
@@ -102,12 +112,16 @@ async def run(cases: list[Case], llm: LLMClient) -> list[CaseResult]:
         results.append(result)
         mark = "PASS" if result.passed else "FAIL"
         print(f"{mark}  {case.name:26s} {result.total_ms:5d} ms  tools={','.join(result.tools) or '-'}", flush=True)
+        if result.change_log:
+            print(f"      change: {result.change_log}")
         if not result.passed:
             for label, items in (("error", [result.error] if result.error else []), ("missing", result.missing),
                                  ("forbidden", result.forbidden), ("bad links", result.bad_links)):
                 if items:
                     print(f"      {label}: {items}")
             print(f"      answer: {result.answer[:300]!r}")
+            for line in result.tool_results:
+                print(f"      tool {line}")
         recent = results[-2:]
         if len(recent) == 2 and all(r.error and r.error.startswith("ASSISTANT_UNAVAILABLE") for r in recent):
             print("\nThe model can't be reached (twice in a row); stopping. Check GROQ_API_KEY and that this network "

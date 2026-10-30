@@ -103,6 +103,7 @@ import {
   type TripPlanningPageProps,
 } from "@/components/planning";
 import { AssistantPanel, AssistantPlaceCard } from "@/components/assistant";
+import { changedPlaceIds, type AssistantChangeSet } from "@/lib/assistant";
 import { prefetchConversations } from "@/lib/assistantCache";
 
 export type {
@@ -308,6 +309,12 @@ function TripPlanningContent({
   const [stopQuery, setStopQuery] = useState("");
   const [viewingStopId, setViewingStopId] = useState<string | null>(null);
   const [assistantOpen, setAssistantOpen] = useState(false);
+  // Places an applied assistant change added, moved or retimed: their cards are highlighted for a few seconds.
+  const [changedIds, setChangedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const changedTimer = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (changedTimer.current != null) window.clearTimeout(changedTimer.current);
+  }, []);
   // A place the assistant linked to, shown up close beside the chat.
   const [assistantPlaceId, setAssistantPlaceId] = useState<string | null>(null);
   const saveTimer = useRef<number | null>(null);
@@ -856,7 +863,8 @@ function TripPlanningContent({
 
   // A fresh copy of the trip from the backend (GET /trips/{id}/workspace: trip, plan and route in one request).
   // Kept in a ref so re-planning handlers can ask for one too.
-  const refreshWorkspaceRef = useRef<(() => Promise<void>) | null>(null);
+  // `force`: show it even over edits on screen (after an assistant change was applied, the backend's plan is newer).
+  const refreshWorkspaceRef = useRef<((force?: boolean) => Promise<void>) | null>(null);
 
   /**
    * After showing a plan generate just returned: if weather, photos or place details were still coming in, fetch
@@ -896,7 +904,7 @@ function TripPlanningContent({
       });
     }
 
-    async function fetchWorkspace() {
+    async function fetchWorkspace(force = false) {
       let token: string | undefined = undefined;
       try {
         if (auth.currentUser) token = await auth.currentUser.getIdToken();
@@ -920,7 +928,7 @@ function TripPlanningContent({
         }
       }
       if (!isMounted) return;
-      if (showingCache && !planUntouched()) return; // the traveler's edits win; they save on their own
+      if (!force && showingCache && !planUntouched()) return; // the traveler's edits win; they save on their own
 
       if (trip?.startDate && trip?.endDate) {
         persistTripDatesToStorage(tripId, trip.startDate, trip.endDate);
@@ -932,9 +940,9 @@ function TripPlanningContent({
       if (plan.status === "enriching") followUpWhileEnriching(plan);
     }
 
-    refreshWorkspaceRef.current = async () => {
+    refreshWorkspaceRef.current = async (force = false) => {
       try {
-        await fetchWorkspace();
+        await fetchWorkspace(force);
       } catch (err) {
         console.warn("Background refresh of the trip failed:", err);
       }
@@ -1463,6 +1471,18 @@ function TripPlanningContent({
     }
     const suggestion = additionalStops.find((s) => (s.placeId ?? s.place_id) === placeId);
     if (suggestion) setViewingStopId(suggestion.id);
+  };
+
+  /** An assistant change was applied: show the saved plan (itinerary, map and budget) and what changed in it. */
+  const handleAssistantChangeApplied = async (change: AssistantChangeSet) => {
+    await refreshWorkspaceRef.current?.(true);
+    setEditedByHand(false);
+    const ids = changedPlaceIds(change);
+    setChangedIds(new Set(ids));
+    if (changedTimer.current != null) window.clearTimeout(changedTimer.current);
+    changedTimer.current = window.setTimeout(() => setChangedIds(new Set()), 4000);
+    const first = locationsRef.current.find((loc) => loc.placeId && ids.includes(loc.placeId));
+    if (first) document.getElementById(`plan-visit-${first.id}`)?.scrollIntoView?.({ behavior: "smooth", block: "center" });
   };
 
   const closeAssistantPlace = () => {
@@ -2564,7 +2584,9 @@ function TripPlanningContent({
                                       ? "border-amber ring-2 ring-amber/40"
                                       : nearRank(location.id) > 0
                                         ? "border-amber/60"
-                                        : "border-border"
+                                        : location.placeId && changedIds.has(location.placeId)
+                                          ? "border-(--color-success) ring-2 ring-(--color-success)/40"
+                                          : "border-border"
                                   }`}
                                 >
                                   {placing && nearRank(location.id) >= 0 && (
@@ -3753,6 +3775,9 @@ function TripPlanningContent({
                       onClose={closeAssistant}
                       canOpenPlace={canOpenAssistantPlace}
                       onOpenPlace={openAssistantPlace}
+                      canEdit={canEditMustVisit}
+                      beforeApply={flushPlanSave}
+                      onChangeApplied={(change) => void handleAssistantChangeApplied(change)}
                     />
                   </div>
                 </div>

@@ -1,0 +1,218 @@
+"""Storage for the assistant's change sets:
+
+  trips/{tripId}/assistantChanges/{changeId}                 the ChangeSet (models.py), camelCase
+  trips/{tripId}/assistantChanges/{changeId}/before/{date}   each day as it was before the change was applied (Undo)
+
+The days a change replaced are kept apart from it so a long trip's change stays far under Firestore's 1 MB document
+limit. Applying, discarding and undoing a change each happen in one transaction that reads the change and the
+plan, checks nothing moved on, and writes the change's new status together with the plan, so two clicks (or a
+hand edit at the same moment) can't both win. Deleting the trip deletes these with it (recursive_delete).
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Any, Optional, Protocol
+
+from google.cloud import firestore
+from google.cloud.firestore import Client as FirestoreClient
+from google.cloud.firestore_v1.base_query import FieldFilter
+
+from app.errors import ChangeNotFound, TripNotFound
+from app.repositories.trips import TRIPS
+from app.schemas.trips import TripOut
+from recommendation_system.schemas import Day, Recommendation
+from recommendation_system.storage.repository import (
+    DAYS,
+    GENERATION,
+    LATEST,
+    RECOMMENDATIONS,
+    recommendation_to_doc,
+)
+from trip_assistant.changes.models import ChangeSet
+
+CHANGES = "assistantChanges"
+BEFORE = "before"
+
+
+@dataclass(frozen=True)
+class PlanState:
+    """The trip and its plan as one transaction read them."""
+
+    trip: TripOut
+    days: list[Day]  # sorted by date
+    latest: Optional[dict[str, Any]]  # generation/latest, only when complete (as load_latest reads it)
+    recs: list[Recommendation]  # just the recommendations the change touches
+    before: list[Day]  # the change's stored before-days (empty until it's applied)
+
+
+@dataclass
+class Outcome:
+    """What a decision writes: the change with its new status, and the plan documents it changes."""
+
+    change: ChangeSet
+    write_days: list[Day] = field(default_factory=list)
+    delete_days: list[date] = field(default_factory=list)
+    write_recs: list[Recommendation] = field(default_factory=list)
+    save_before: list[Day] = field(default_factory=list)
+
+
+Decide = Callable[[ChangeSet, Optional[PlanState]], Outcome]
+RecIds = Callable[[ChangeSet, Sequence[Day], Sequence[Day]], set[str]]
+
+
+class ChangeStore(Protocol):
+    def create(self, change: ChangeSet) -> None: ...
+
+    def get(self, trip_id: str, change_id: str) -> Optional[ChangeSet]: ...
+
+    def list_for_conversation(self, trip_id: str, conversation_id: str) -> list[ChangeSet]:
+        """The conversation's change sets, oldest first."""
+        ...
+
+    def transact(self, trip_id: str, change_id: str, decide: Decide, *, rec_ids: Optional[RecIds] = None) -> ChangeSet:
+        """In one transaction: read the change and, when `rec_ids` is given, the plan (the trip, its days, the
+        generation record, the recommendations `rec_ids(change, days, before)` names, the stored before-days); call
+        `decide` (which may run again if the transaction retries, so it must only compute); write its Outcome.
+        Raises ChangeNotFound, or whatever `decide` raises, with nothing written."""
+        ...
+
+
+def _day_doc(day: Day) -> dict[str, Any]:
+    return day.model_dump(by_alias=True, mode="json")
+
+
+def _change_doc(change: ChangeSet) -> dict[str, Any]:
+    return change.model_dump(by_alias=True, mode="json")
+
+
+class FirestoreChangeStore:
+    def __init__(self, db: FirestoreClient) -> None:
+        self._db = db
+
+    def _trip(self, trip_id: str) -> firestore.DocumentReference:
+        return self._db.collection(TRIPS).document(trip_id)  # type: ignore[return-value]
+
+    def _change(self, trip_id: str, change_id: str) -> firestore.DocumentReference:
+        return self._trip(trip_id).collection(CHANGES).document(change_id)
+
+    def create(self, change: ChangeSet) -> None:
+        self._change(change.trip_id, change.id).set(_change_doc(change))
+
+    def get(self, trip_id: str, change_id: str) -> Optional[ChangeSet]:
+        snap = self._change(trip_id, change_id).get()
+        return ChangeSet.model_validate(snap.to_dict()) if snap.exists else None
+
+    def list_for_conversation(self, trip_id: str, conversation_id: str) -> list[ChangeSet]:
+        query = self._trip(trip_id).collection(CHANGES).where(
+            filter=FieldFilter("conversationId", "==", conversation_id))
+        changes = [ChangeSet.model_validate(snap.to_dict()) for snap in query.stream()]
+        return sorted(changes, key=lambda c: c.created_at)
+
+    def transact(self, trip_id: str, change_id: str, decide: Decide, *, rec_ids: Optional[RecIds] = None) -> ChangeSet:
+        trip_ref = self._trip(trip_id)
+        change_ref = self._change(trip_id, change_id)
+
+        @firestore.transactional
+        def run(tx: firestore.Transaction) -> ChangeSet:
+            snap = change_ref.get(transaction=tx)
+            if not snap.exists:
+                raise ChangeNotFound()
+            change = ChangeSet.model_validate(snap.to_dict())
+            state: Optional[PlanState] = None
+            if rec_ids is not None:
+                trip_snap = trip_ref.get(transaction=tx)
+                if not trip_snap.exists:
+                    raise TripNotFound()
+                trip = TripOut.model_validate({**(trip_snap.to_dict() or {}), "id": trip_id})
+                days = sorted((Day.model_validate(d.to_dict()) for d in trip_ref.collection(DAYS).stream(transaction=tx)),
+                              key=lambda d: d.date)
+                latest_snap = trip_ref.collection(GENERATION).document(LATEST).get(transaction=tx)
+                latest = latest_snap.to_dict() if latest_snap.exists else None
+                if latest is not None and latest.get("status") != "complete":
+                    latest = None
+                before = sorted((Day.model_validate(d.to_dict())
+                                 for d in change_ref.collection(BEFORE).stream(transaction=tx)), key=lambda d: d.date)
+                refs = [trip_ref.collection(RECOMMENDATIONS).document(pid) for pid in sorted(rec_ids(change, days, before))]
+                recs = [Recommendation.model_validate(s.to_dict())
+                        for s in self._db.get_all(refs, transaction=tx) if s.exists] if refs else []
+                state = PlanState(trip=trip, days=days, latest=latest, recs=recs, before=before)
+            outcome = decide(change, state)
+            for day in outcome.write_days:
+                tx.set(trip_ref.collection(DAYS).document(day.date.isoformat()), _day_doc(day))
+            for gone in outcome.delete_days:
+                tx.delete(trip_ref.collection(DAYS).document(gone.isoformat()))
+            for rec in outcome.write_recs:
+                tx.set(trip_ref.collection(RECOMMENDATIONS).document(rec.place_id), recommendation_to_doc(rec))
+            for day in outcome.save_before:
+                tx.set(change_ref.collection(BEFORE).document(day.date.isoformat()), _day_doc(day))
+            tx.set(change_ref, _change_doc(outcome.change))
+            return outcome.change
+
+        return run(self._db.transaction())
+
+
+class InMemoryChangeStore:
+    """For tests: change sets and the trip's plan in memory, decided under one lock (the transaction)."""
+
+    def __init__(self, trips: Optional[dict[str, TripOut]] = None) -> None:
+        self.trips: dict[str, TripOut] = dict(trips or {})
+        self.days: dict[str, dict[date, Day]] = {}
+        self.latest: dict[str, dict[str, Any]] = {}
+        self.recs: dict[str, dict[str, Recommendation]] = {}
+        self.changes: dict[tuple[str, str], ChangeSet] = {}
+        self.before: dict[tuple[str, str], dict[date, Day]] = {}
+        self._lock = threading.Lock()
+
+    def seed(self, trip: TripOut, days: Sequence[Day], latest: Optional[dict[str, Any]],
+             recs: Sequence[Recommendation]) -> None:
+        self.trips[trip.id] = trip
+        self.days[trip.id] = {d.date: d for d in days}
+        if latest is not None:
+            self.latest[trip.id] = latest
+        self.recs[trip.id] = {r.place_id: r for r in recs}
+
+    def plan(self, trip_id: str) -> list[Day]:
+        return sorted(self.days.get(trip_id, {}).values(), key=lambda d: d.date)
+
+    def create(self, change: ChangeSet) -> None:
+        with self._lock:
+            self.changes[(change.trip_id, change.id)] = change
+
+    def get(self, trip_id: str, change_id: str) -> Optional[ChangeSet]:
+        return self.changes.get((trip_id, change_id))
+
+    def list_for_conversation(self, trip_id: str, conversation_id: str) -> list[ChangeSet]:
+        found = [c for (t, _), c in self.changes.items() if t == trip_id and c.conversation_id == conversation_id]
+        return sorted(found, key=lambda c: c.created_at)
+
+    def transact(self, trip_id: str, change_id: str, decide: Decide, *, rec_ids: Optional[RecIds] = None) -> ChangeSet:
+        with self._lock:
+            change = self.changes.get((trip_id, change_id))
+            if change is None:
+                raise ChangeNotFound()
+            state: Optional[PlanState] = None
+            before = sorted(self.before.get((trip_id, change_id), {}).values(), key=lambda d: d.date)
+            if rec_ids is not None:
+                trip = self.trips.get(trip_id)
+                if trip is None:
+                    raise TripNotFound()
+                days = self.plan(trip_id)
+                stored = self.recs.get(trip_id, {})
+                recs = [stored[pid] for pid in sorted(rec_ids(change, days, before)) if pid in stored]
+                state = PlanState(trip=trip, days=days, latest=self.latest.get(trip_id), recs=recs, before=before)
+            outcome = decide(change, state)
+            plan = self.days.setdefault(trip_id, {})
+            for day in outcome.write_days:
+                plan[day.date] = day
+            for gone in outcome.delete_days:
+                plan.pop(gone, None)
+            for rec in outcome.write_recs:
+                self.recs.setdefault(trip_id, {})[rec.place_id] = rec
+            for day in outcome.save_before:
+                self.before.setdefault((trip_id, change_id), {})[day.date] = day
+            self.changes[(trip_id, change_id)] = outcome.change
+            return outcome.change

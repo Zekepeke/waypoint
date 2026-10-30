@@ -59,7 +59,7 @@ def test_write_tools_need_a_writable_registry() -> None:
 
 def test_proposing_never_writes_to_the_trip() -> None:
     ctx = _ctx()
-    out = _call(ctx, "propose_plan_change", {"ops": [{"op": "remove", "place": "Musée d'Orsay"}]})
+    out = _call(ctx, "propose_plan_change", {"ops": [{"op": "remove", "stop": "Musée d'Orsay"}]})
     assert out["ok"] is True and out["change_log"] == ["Remove Musée d'Orsay from day 1"]
     assert ctx.db.method_calls == []  # type: ignore[union-attr]
     assert [a.name for a in ctx.snapshot.days[0].activities] == ["Louvre Museum", "Bistro Lunch", "Musée d'Orsay"]  # type: ignore[union-attr]
@@ -70,14 +70,14 @@ def test_proposing_never_writes_to_the_trip() -> None:
 
 def test_a_must_visit_cant_be_removed() -> None:
     ctx = _ctx()
-    out = _call(ctx, "propose_plan_change", {"ops": [{"op": "remove", "place": "louvre"}]})
+    out = _call(ctx, "propose_plan_change", {"ops": [{"op": "remove", "stop": "louvre"}]})
     assert out["ok"] is False and "must-visit" in out["problems"][0]
     assert ctx.change_draft.is_empty
 
 
 def test_add_takes_the_first_free_slot_that_leaves_time_to_get_there() -> None:
     ctx = _ctx()
-    out = _call(ctx, "propose_plan_change", {"ops": [{"op": "add", "place": "Sainte-Chapelle", "day": 2}]})
+    out = _call(ctx, "propose_plan_change", {"ops": [{"op": "add", "new_place": "Sainte-Chapelle", "day": 2}]})
     assert out["ok"] is True, out
     names = [name for name, _, _ in _day(ctx, 2)]
     assert names == ["Eiffel Tower", "Sainte-Chapelle", "Dinner Place"]
@@ -87,7 +87,7 @@ def test_add_takes_the_first_free_slot_that_leaves_time_to_get_there() -> None:
 
 def test_only_the_trips_own_places_can_be_added() -> None:
     ctx = _ctx()
-    out = _call(ctx, "propose_plan_change", {"ops": [{"op": "add", "place": "Notre-Dame", "day": 2}]})
+    out = _call(ctx, "propose_plan_change", {"ops": [{"op": "add", "new_place": "Notre-Dame", "day": 2}]})
     assert out["ok"] is False and "isn't one of this trip's places" in out["problems"][0]
 
 
@@ -95,20 +95,42 @@ def test_a_swapped_in_place_must_be_open_in_the_slot() -> None:
     ctx = _ctx()
     # Musée d'Orsay is on Monday; the gallery is closed Mondays.
     closed = _call(ctx, "propose_plan_change",
-                   {"ops": [{"op": "replace", "place": "Orsay", "new_place": "Closed Mondays Gallery"}]})
+                   {"ops": [{"op": "replace", "stop": "Orsay", "new_place": "Closed Mondays Gallery"}]})
     assert closed["ok"] is False and "isn't open" in closed["problems"][0]
     # Musée Rodin is on Wednesday, when it's open: it takes Rodin's slot exactly.
     swapped = _call(ctx, "propose_plan_change",
-                    {"ops": [{"op": "replace", "place": "p_rodin", "new_place": "p_monclosed"}]})
+                    {"ops": [{"op": "replace", "stop": "p_rodin", "new_place": "p_monclosed"}]})
     assert swapped["ok"] is True
     assert _day(ctx, 3) == [("Closed Mondays Gallery", "10:00", "11:30")]
+
+
+def test_the_names_models_reach_for_are_accepted() -> None:
+    ctx = _ctx()
+    # As gpt-oss wrote it in an eval run: "type", "remove", "add", and a field the tool doesn't have.
+    out = _call(ctx, "propose_plan_change", {"ops": [
+        {"type": "replace", "remove": "Musée Rodin", "add": "Sainte-Chapelle", "day": 3, "slot": "10:00-11:30"}]})
+    assert out["ok"] is True, out
+    assert _day(ctx, 3) == [("Sainte-Chapelle", "10:00", "11:30")]
+
+
+def test_an_edit_that_changes_nothing_is_refused() -> None:
+    ctx = _ctx()
+    out = _call(ctx, "propose_plan_change", {"ops": [{"op": "move", "stop": "Louvre"}]})
+    assert out["ok"] is False and "where it is" in out["problems"][0]
+    assert ctx.change_draft.is_empty
+
+
+def test_moving_to_a_day_its_closed_says_so() -> None:
+    ctx = _ctx()
+    out = _call(ctx, "propose_plan_change", {"ops": [{"op": "move", "stop": "Louvre", "day": 2}]})
+    assert out["ok"] is False and "closed on Tuesdays" in out["problems"][0]
 
 
 def test_move_and_retime() -> None:
     ctx = _ctx()
     out = _call(ctx, "propose_plan_change", {"ops": [
-        {"op": "move", "place": "Musée d'Orsay", "day": 3, "start": "14:00"},
-        {"op": "retime", "place": "Eiffel Tower", "start": "14:00"},
+        {"op": "move", "stop": "Musée d'Orsay", "day": 3, "start": "14:00"},
+        {"op": "retime", "stop": "Eiffel Tower", "start": "14:00"},
     ]})
     assert out["ok"] is True, out
     assert ("Musée d'Orsay", "14:00", "16:00") in _day(ctx, 3)
@@ -120,15 +142,15 @@ def test_move_and_retime() -> None:
 def test_a_visit_without_time_to_get_there_goes_back_to_the_model() -> None:
     ctx = _ctx()
     # Rodin ends 11:30 across town; Orsay can't start the same minute.
-    out = _call(ctx, "propose_plan_change", {"ops": [{"op": "move", "place": "Orsay", "day": 3, "start": "11:30"}]})
+    out = _call(ctx, "propose_plan_change", {"ops": [{"op": "move", "stop": "Orsay", "day": 3, "start": "11:30"}]})
     assert out["ok"] is False and "takes about" in out["problems"][0]
     assert ctx.change_draft.is_empty
 
 
 def test_edits_in_one_turn_add_up_to_one_change_set() -> None:
     ctx = _ctx()
-    _call(ctx, "propose_plan_change", {"ops": [{"op": "remove", "place": "Musée d'Orsay"}]})
-    out = _call(ctx, "propose_plan_change", {"ops": [{"op": "add", "place": "Musée d'Orsay", "day": 3}]})
+    _call(ctx, "propose_plan_change", {"ops": [{"op": "remove", "stop": "Musée d'Orsay"}]})
+    out = _call(ctx, "propose_plan_change", {"ops": [{"op": "add", "new_place": "Musée d'Orsay", "day": 3}]})
     assert out["ok"] is True, out
     assert len(ctx.change_draft.summary) == 2
     assert ctx.change_draft.days is not None

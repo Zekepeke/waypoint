@@ -17,7 +17,14 @@ from app.main import app
 from app.dependencies import get_weather_service
 from app.services.weather import WeatherService
 from recommendation_system.places.tomtom import TomTomHours
-from trip_assistant.api.dependencies import get_conversation_store, get_flight_lookup, get_llm_client, get_tomtom
+from trip_assistant.api.dependencies import (
+    get_change_store,
+    get_conversation_store,
+    get_flight_lookup,
+    get_llm_client,
+    get_tomtom,
+)
+from trip_assistant.changes.repository import InMemoryChangeStore
 from trip_assistant.conversations.repository import InMemoryConversationStore
 from trip_assistant.llm.fake import ScriptedLLMClient
 from trip_assistant.tests import trip_fixtures as fx
@@ -67,11 +74,15 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> Iterator[Harness]:
                         lambda db, trip_id, status=None: fx.recommendations())
     store = InMemoryConversationStore()
     llm = ScriptedLLMClient()
-    h = Harness(client=TestClient(app), store=store, llm=llm, trips=trips)
+    # The plan the change routes read and write (in one "transaction"): the same fixture trip.
+    changes = InMemoryChangeStore()
+    changes.seed(fx.trip(), fx.days(), fx.latest(), fx.recommendations())
+    h = Harness(client=TestClient(app), store=store, llm=llm, trips=trips, changes=changes)
 
     app.dependency_overrides[get_db] = lambda: MagicMock()
     app.dependency_overrides[dependencies.require_profile] = lambda: make_profile(h._current["uid"])
     app.dependency_overrides[get_conversation_store] = lambda: store
+    app.dependency_overrides[get_change_store] = lambda: changes
     app.dependency_overrides[get_llm_client] = lambda: llm
     app.dependency_overrides[get_weather_service] = lambda: WeatherService(enabled=False)
     app.dependency_overrides[get_tomtom] = lambda: TomTomHours(None)

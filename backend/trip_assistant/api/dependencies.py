@@ -18,10 +18,12 @@ from app.schemas.users import UserOut
 from recommendation_system.config import get_recommender_settings
 from recommendation_system.places.tomtom import TomTomHours
 from recommendation_system.schemas.common import TripId
+from trip_assistant.changes.repository import ChangeStore, FirestoreChangeStore
 from trip_assistant.conversations.repository import ConversationStore, FirestoreConversationStore
 from trip_assistant.llm.client import GroqLLMClient, LLMClient
 from trip_assistant.llm.usage import TokenBudget, token_budget
 from trip_assistant.tools.read import READ_TOOLS
+from trip_assistant.tools.write import WRITE_TOOLS
 from trip_assistant.tools.registry import FlightLookup, ToolRegistry
 
 
@@ -38,6 +40,28 @@ def require_trip_member(
     if caller.uid not in trip.trip_members:
         raise TripAccessDenied()
     return trip
+
+
+EDITOR_ROLES = ("owner", "editor")  # who may change a trip (recommendation_system/api/router.py)
+
+
+def can_edit(trip: TripOut, uid: str) -> bool:
+    member = trip.trip_members.get(uid)
+    return member is not None and member.role in EDITOR_ROLES
+
+
+def require_trip_editor(
+    trip: TripOut = Depends(require_trip_member),
+    caller: UserOut = Depends(require_profile),
+) -> TripOut:
+    """The trip, if the caller may change it (its owner or an editor)."""
+    if not can_edit(trip, caller.uid):
+        raise TripAccessDenied()
+    return trip
+
+
+def get_change_store(db: FirestoreClient = Depends(get_db)) -> ChangeStore:
+    return FirestoreChangeStore(db)
 
 
 def get_conversation_store(db: FirestoreClient = Depends(get_db)) -> ConversationStore:
@@ -73,8 +97,18 @@ async def close_llm_client() -> None:
 
 
 @lru_cache
-def get_tool_registry() -> ToolRegistry:
+def _registry(writable: bool) -> ToolRegistry:
+    if writable:
+        return ToolRegistry([*READ_TOOLS, *WRITE_TOOLS], allow_writes=True)
     return ToolRegistry(READ_TOOLS)
+
+
+def get_tool_registry(
+    trip: TripOut = Depends(require_trip_member),
+    caller: UserOut = Depends(require_profile),
+) -> ToolRegistry:
+    """The edit tools only for members who may change the trip; viewers get the read-only lookups."""
+    return _registry(can_edit(trip, caller.uid))
 
 
 def get_token_budget() -> TokenBudget:
