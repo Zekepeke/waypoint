@@ -206,6 +206,16 @@ def set_name(db: FirestoreClient, trip_id: str, name: str) -> Optional[TripOut]:
     return get_trip(db, trip_id)
 
 
+def set_public(db: FirestoreClient, trip_id: str, is_public: bool) -> Optional[TripOut]:
+    """Make the trip viewable by anyone with its link, or private again. None if the trip doesn't exist."""
+    db.collection(TRIPS).document(trip_id).update({
+        "isPublic": is_public,
+        "visibility": "public" if is_public else "private",
+        "updatedAt": datetime.now(timezone.utc),
+    })
+    return get_trip(db, trip_id)
+
+
 def set_budget(db: FirestoreClient, trip_id: str, budget: float) -> Optional[TripOut]:
     """Change the trip's budget (preferences.budget). None if the trip doesn't exist."""
     db.collection(TRIPS).document(trip_id).update({

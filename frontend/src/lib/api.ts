@@ -653,6 +653,15 @@ export function updateTripName(tripId: string, name: string, token?: string): Pr
   );
 }
 
+/** Let anyone with the trip's link view it (read-only), or make it private again. Owners only. */
+export function updateTripVisibility(tripId: string, isPublic: boolean, token?: string): Promise<TripResponse> {
+  return request<TripResponse>(
+    `/trips/${encodeURIComponent(tripId)}/visibility`,
+    { method: "PUT", body: JSON.stringify({ isPublic }) },
+    token,
+  );
+}
+
 export function updateTripBudget(tripId: string, budget: number, token?: string): Promise<TripResponse> {
   return request<TripResponse>(
     `/trips/${encodeURIComponent(tripId)}/budget`,

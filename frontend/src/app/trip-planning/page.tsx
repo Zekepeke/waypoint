@@ -950,6 +950,12 @@ function TripPlanningContent({
       } catch (err: unknown) {
         if (!isMounted) return;
         console.error("Error loading trip data:", err);
+        // A signed-out visitor on a trip that isn't public: sign in first, then come back to it.
+        if (!auth.currentUser && err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          const next = encodeURIComponent(window.location.pathname + window.location.search);
+          router.replace(`${routes.login}?next=${next}`);
+          return;
+        }
         const gone = err instanceof ApiError && (err.status === 404 || err.status === 403);
         if (!showingCache || gone) {
           setPageError(
@@ -3838,6 +3844,12 @@ function TripPlanningContent({
         onMembersUpdated={(updatedMembers) => {
           if (loadedTrip) {
             setLoadedTrip({ ...loadedTrip, tripMembers: updatedMembers });
+          }
+        }}
+        tripIsPublic={Boolean(loadedTrip?.isPublic)}
+        onPublicUpdated={(isPublic) => {
+          if (loadedTrip) {
+            setLoadedTrip({ ...loadedTrip, isPublic, visibility: isPublic ? "public" : "private" });
           }
         }}
         onExport={

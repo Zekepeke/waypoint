@@ -123,6 +123,12 @@ class NameUpdate(_CamelModel):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 
 
+class VisibilityUpdate(_CamelModel):
+    """Body of PUT /trips/{tripId}/visibility: whether anyone with the trip's link can view it."""
+
+    is_public: bool
+
+
 class BudgetUpdate(_CamelModel):
     """Body of PUT /trips/{tripId}/budget: one traveler's budget for the trip, USD."""
 

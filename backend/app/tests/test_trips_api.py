@@ -1438,3 +1438,81 @@ def test_set_excluded_locations_endpoint(monkeypatch):
     finally:
         app.dependency_overrides.clear()
 
+
+
+def _trip_doc(owner_uid: str, *, is_public: bool = False, extra_members: dict | None = None) -> MagicMock:
+    members = {
+        owner_uid: {"role": "owner", "joinedAt": datetime.now(timezone.utc).isoformat()},
+        **(extra_members or {}),
+    }
+    doc = MagicMock()
+    doc.exists = True
+    doc.to_dict.return_value = {
+        "id": "trip-1",
+        "name": "Shared Trip",
+        "tripType": "destination",
+        "startDate": "2026-06-01",
+        "endDate": "2026-06-10",
+        "isRoundTrip": False,
+        "visibility": "public" if is_public else "private",
+        "isPublic": is_public,
+        "destinationSummary": "Paris, France",
+        "preferences": {"budget": 1000},
+        "tripMembers": members,
+        "createdAt": datetime.now(timezone.utc),
+        "updatedAt": datetime.now(timezone.utc),
+    }
+    return doc
+
+
+def test_set_visibility_as_owner_makes_trip_public():
+    client = TestClient(app)
+    app.dependency_overrides[dependencies.require_profile] = lambda: make_profile(uid="owner-1")
+    mock_db = MagicMock()
+    doc_ref = mock_db.collection.return_value.document.return_value
+    doc_ref.get.side_effect = [_trip_doc("owner-1"), _trip_doc("owner-1", is_public=True)]
+    app.dependency_overrides[get_db] = lambda: mock_db
+    try:
+        res = client.put("/trips/trip-1/visibility", json={"isPublic": True})
+        assert res.status_code == 200
+        assert res.json()["isPublic"] is True
+        written = doc_ref.update.call_args.args[0]
+        assert written["isPublic"] is True
+        assert written["visibility"] == "public"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_set_visibility_as_editor_forbidden():
+    client = TestClient(app)
+    app.dependency_overrides[dependencies.require_profile] = lambda: make_profile(uid="editor-1")
+    mock_db = MagicMock()
+    doc_ref = mock_db.collection.return_value.document.return_value
+    doc_ref.get.return_value = _trip_doc(
+        "owner-1", extra_members={"editor-1": {"role": "editor", "joinedAt": datetime.now(timezone.utc).isoformat()}})
+    app.dependency_overrides[get_db] = lambda: mock_db
+    try:
+        res = client.put("/trips/trip-1/visibility", json={"isPublic": True})
+        assert res.status_code == 403
+        doc_ref.update.assert_not_called()
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_set_visibility_without_token_is_401():
+    client = TestClient(app)
+    res = client.put("/trips/trip-1/visibility", json={"isPublic": True})
+    assert res.status_code == 401
+
+
+def test_get_public_trip_as_guest_success():
+    client = TestClient(app)
+    mock_db = MagicMock()
+    mock_db.collection.return_value.document.return_value.get.return_value = _trip_doc("owner-1", is_public=True)
+    app.dependency_overrides[get_db] = lambda: mock_db
+    try:
+        res = client.get("/trips/trip-1")  # no token: optional_profile falls back to the guest profile
+        assert res.status_code == 200
+        assert res.json()["isPublic"] is True
+    finally:
+        app.dependency_overrides.clear()

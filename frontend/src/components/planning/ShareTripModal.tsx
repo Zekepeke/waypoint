@@ -5,6 +5,7 @@ import {
   addTripMember,
   removeTripMember,
   searchUsers,
+  updateTripVisibility,
   type TripMember,
   type UserSearchResult,
 } from "@/lib/api";
@@ -29,6 +30,9 @@ interface ShareTripModalProps {
   tripMembers?: Record<string, TripMember>;
   onMembersUpdated?: (updatedMembers: Record<string, TripMember>) => void;
   onExport?: (format: TripExportFormat) => void | Promise<void>;
+  /** Whether anyone with the link can view the trip (see PUT /trips/{id}/visibility). */
+  tripIsPublic?: boolean;
+  onPublicUpdated?: (isPublic: boolean) => void;
 }
 
 export default function ShareTripModal({
@@ -40,6 +44,8 @@ export default function ShareTripModal({
   tripMembers = NO_MEMBERS,
   onMembersUpdated,
   onExport,
+  tripIsPublic = false,
+  onPublicUpdated,
 }: ShareTripModalProps) {
   const [members, setMembers] = useState<Record<string, TripMember>>(tripMembers);
   const [copied, setCopied] = useState<boolean>(false);
@@ -51,6 +57,11 @@ export default function ShareTripModal({
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [loadingActionUid, setLoadingActionUid] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<ShareTab>("share");
+  // The switch's value while a change is saving (shown optimistically); otherwise the trip's own value.
+  const [pendingPublic, setPendingPublic] = useState<boolean | null>(null);
+  const [publicError, setPublicError] = useState<string | null>(null);
+  const isPublic = pendingPublic ?? tripIsPublic;
+  const isSavingPublic = pendingPublic !== null;
 
   const debounceTimerRef = useRef<NodeJS.Timeout | null>(null);
 
@@ -171,6 +182,21 @@ export default function ShareTripModal({
       setActionError(msg);
     } finally {
       setLoadingActionUid(null);
+    }
+  }
+
+  async function handleTogglePublic() {
+    const next = !isPublic;
+    setPublicError(null);
+    setPendingPublic(next);
+    try {
+      const updatedTrip = await updateTripVisibility(tripId, next);
+      onPublicUpdated?.(Boolean(updatedTrip.isPublic));
+    } catch (err: unknown) {
+      console.error("Failed to change trip visibility:", err);
+      setPublicError(err instanceof Error ? err.message : "Couldn't change who can view this trip.");
+    } finally {
+      setPendingPublic(null); // back to the trip's value: the saved one, or the old one if the save failed
     }
   }
 
@@ -295,6 +321,40 @@ export default function ShareTripModal({
                   )}
                 </button>
               </div>
+
+              {/* Public link: anyone with the link can view the trip, read-only */}
+              <div className="flex items-center justify-between gap-3 p-2.5 rounded-xl border border-border bg-surface-muted/30">
+                <div className="min-w-0">
+                  <p id="public-link-label" className="text-xs font-semibold text-ink">
+                    Anyone with the link can view
+                  </p>
+                  <p className="text-[11px] text-muted">
+                    {!isOwner
+                      ? "Only the trip owner can change this"
+                      : isPublic
+                        ? "Viewers can't edit, and don't need an account"
+                        : "Only trip members can open this trip"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={isPublic}
+                  aria-labelledby="public-link-label"
+                  disabled={!isOwner || !tripId || isSavingPublic}
+                  onClick={handleTogglePublic}
+                  className={`relative w-10 h-6 rounded-full transition-colors shrink-0 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${
+                    isPublic ? "bg-amber" : "bg-stone-300"
+                  }`}
+                >
+                  <span
+                    className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white shadow-2xs transition-transform ${
+                      isPublic ? "translate-x-4" : ""
+                    }`}
+                  />
+                </button>
+              </div>
+              {publicError && <p className="text-xs text-rose-600 py-1">{publicError}</p>}
             </div>
 
             {/* Search & Add People Section (Owners only or editors) */}

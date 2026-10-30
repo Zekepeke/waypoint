@@ -564,6 +564,25 @@ def rename_trip(
     return updated
 
 
+def set_trip_public(
+    db: FirestoreClient,
+    caller: UserOut,
+    trip_id: str,
+    is_public: bool,
+) -> TripOut:
+    """Turn link sharing on or off. Owners only: 404 if it's gone, 403 for anyone else."""
+    trip = trips_repo.get_trip(db, trip_id)
+    if trip is None:
+        raise TripNotFound()
+    member = trip.trip_members.get(caller.uid)
+    if member is None or member.role != "owner":
+        raise TripAccessDenied()
+    updated = trips_repo.set_public(db, trip_id, is_public)
+    if updated is None:
+        raise TripNotFound()
+    return updated
+
+
 def list_user_trips(
     db: FirestoreClient,
     caller: UserOut,
