@@ -1,17 +1,12 @@
 "use client";
 
-import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useSyncExternalStore, type ReactNode } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useEffect, type ReactNode } from "react";
 
 import PageSkeleton from "@/components/PageSkeleton";
 import { Button } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
 import { completeProfileDestination, routes } from "@/lib/routes";
-
-// The query string only changes on navigation, which re-renders the layout anyway.
-const subscribeToNothing = () => () => {};
-const readSearch = () => window.location.search;
-const readNoSearch = () => null;
 
 /**
  * Client-side route guard (Firebase auth lives in the browser, so there is no middleware).
@@ -27,25 +22,53 @@ export default function RequireAuth({
   children: ReactNode;
   guestQueryParam?: string;
 }) {
+  if (!guestQueryParam) return <AuthGate guestAllowed={false}>{children}</AuthGate>;
+  // useSearchParams needs a Suspense boundary in production builds; only routes that let guests in pay for it.
+  return (
+    <Suspense fallback={<PageSkeleton />}>
+      <GuestParamGate param={guestQueryParam}>{children}</GuestParamGate>
+    </Suspense>
+  );
+}
+
+/**
+ * Reads the query from the router, not window.location: on an in-app link (Browse Trips, the landing shelf) the new
+ * page renders before the address bar changes, so window.location still holds the previous page's query.
+ */
+function GuestParamGate({ param, children }: { param: string; children: ReactNode }) {
+  const searchParams = useSearchParams();
+  return (
+    <AuthGate guestAllowed={Boolean(searchParams.get(param))} search={searchParams.toString()}>
+      {children}
+    </AuthGate>
+  );
+}
+
+function AuthGate({
+  children,
+  guestAllowed,
+  search,
+}: {
+  children: ReactNode;
+  guestAllowed: boolean;
+  /** The page's query, when the router gave it; otherwise read from the address bar. */
+  search?: string;
+}) {
   const { firebaseUser, profile, loading, needsProfile, refreshProfile } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
-  // Read from window (not useSearchParams) so the layout needs no Suspense boundary; null on the server and
-  // during hydration, so the first client render matches the server's.
-  const search = useSyncExternalStore(subscribeToNothing, readSearch, readNoSearch);
-  const guestAllowed =
-    search === null ? null : Boolean(guestQueryParam && new URLSearchParams(search).get(guestQueryParam));
 
   useEffect(() => {
-    if (loading || guestAllowed === null) return;
+    if (loading) return;
     if (!firebaseUser && guestAllowed) return;
+    const query = search === undefined ? window.location.search : search ? `?${search}` : "";
     if (!firebaseUser) {
-      const next = encodeURIComponent(pathname + window.location.search);
+      const next = encodeURIComponent(pathname + query);
       router.replace(`${routes.login}?next=${next}`);
     } else if (needsProfile) {
-      router.replace(completeProfileDestination(pathname + window.location.search));
+      router.replace(completeProfileDestination(pathname + query));
     }
-  }, [loading, guestAllowed, firebaseUser, needsProfile, pathname, router]);
+  }, [loading, guestAllowed, search, firebaseUser, needsProfile, pathname, router]);
 
   if (!loading && !firebaseUser && guestAllowed) {
     return <>{children}</>;

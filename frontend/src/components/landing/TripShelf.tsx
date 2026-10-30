@@ -62,8 +62,30 @@ function Postcard({ trip, index }: { trip: PremadeTrip; index: number }) {
 
 /** At most this many travelers' trips join the curated ones, newest first. */
 const COMMUNITY_LIMIT = 12;
-/** Route motif for travelers' trips, which have no hand-drawn one. */
-const COMMUNITY_ROUTE = "M20 140 C 80 80, 140 160, 200 100 S 270 70, 290 50";
+/**
+ * A route motif for a traveler's trip, which has no hand-drawn one: a curve shaped like the curated trips' (same
+ * viewBox, same left-to-right sweep) with its bends picked from the trip's id, so each trip gets its own and keeps it.
+ */
+function communityRoute(tripId: string): string {
+  // FNV-1a hash of the id seeds a small PRNG (mulberry32).
+  let seed = 2166136261;
+  for (let i = 0; i < tripId.length; i++) seed = Math.imul(seed ^ tripId.charCodeAt(i), 16777619);
+  const rand = () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t ^= t + Math.imul(t ^ (t >>> 7), 61 | t);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const between = (lo: number, hi: number) => Math.round(lo + rand() * (hi - lo));
+  // Alternate high and low control points so the line bends the way the curated ones do.
+  const up = rand() < 0.5;
+  const y = (high: boolean) => (high ? between(40, 90) : between(110, 170));
+  return (
+    `M${between(10, 20)} ${y(!up)} ` +
+    `C ${between(70, 90)} ${y(up)}, ${between(110, 150)} ${y(!up)}, ${between(170, 210)} ${y(up)} ` +
+    `S ${between(250, 270)} ${y(!up)}, ${between(285, 296)} ${y(rand() < 0.5)}`
+  );
+}
 
 /** The shelf style a traveler's trip files under, from its type and trip styles. */
 function communityStyle(trip: BrowseTrip): TripStyle {
@@ -82,7 +104,8 @@ function tripDays(trip: BrowseTrip): number {
 /** A trip a traveler made public and listed in Browse Trips, as a postcard that opens it read-only. */
 function CommunityPostcard({ trip, index }: { trip: BrowseTrip; index: number }) {
   const days = tripDays(trip);
-  const [start, end] = routeEnds(COMMUNITY_ROUTE);
+  const route = communityRoute(trip.id);
+  const [start, end] = routeEnds(route);
   return (
     <li className="lp-post" data-post style={{ "--lp-i": index } as React.CSSProperties}>
       <Link className="lp-post-link" href={`/trip-planning?id=${encodeURIComponent(trip.id)}`} draggable={false}>
@@ -110,7 +133,7 @@ function CommunityPostcard({ trip, index }: { trip: BrowseTrip; index: number })
           </div>
           <div className="lp-post-foot">
             <svg className="lp-post-route" viewBox="0 0 300 200" aria-hidden="true" focusable="false">
-              <path d={COMMUNITY_ROUTE} />
+              <path d={route} />
               <circle cx={start[0]} cy={start[1]} r="14" />
               <circle cx={end[0]} cy={end[1]} r="14" />
             </svg>

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 
-import { Button, Card } from "@/components/ui";
+import { Button, Card, Input } from "@/components/ui";
 import { listBrowseTrips, type BrowseTrip } from "@/lib/api";
 import { getDefaultTripPhoto } from "@/lib/defaultTripPhotos";
 import { routes } from "@/lib/routes";
@@ -20,11 +20,30 @@ const pinIcon = (
   </svg>
 );
 
+/** Whether a trip matches every word of a search: in its name, destination, creator, pace, style or type. */
+function matchesSearch(trip: BrowseTrip, query: string): boolean {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  const haystack = [
+    trip.name,
+    trip.destinationSummary,
+    trip.ownerUsername ? `@${trip.ownerUsername}` : "",
+    trip.pace,
+    ...trip.styles,
+    trip.tripType === "road_trip" ? "road trip" : "destination",
+  ]
+    .join(" ")
+    .toLowerCase();
+  return words.every((word) => haystack.includes(word));
+}
+
 /** Browse Trips: trips other travelers made public and chose to list. Open to everyone, signed in or not. */
 export default function BrowseTripsPage() {
   const [trips, setTrips] = useState<BrowseTrip[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [query, setQuery] = useState("");
+  const shownTrips = trips?.filter((trip) => matchesSearch(trip, query)) ?? null;
 
   useEffect(() => {
     let cancelled = false;
@@ -54,6 +73,16 @@ export default function BrowseTripsPage() {
         <p className="wp-body-sm mt-2" style={{ color: "var(--color-text-secondary)" }}>
           Itineraries other travelers made public and shared. Open one to see the full plan.
         </p>
+        <div className="mt-6 max-w-xl">
+          <Input
+            type="search"
+            aria-label="Search trips"
+            placeholder="Search by destination, trip name, creator, or style"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            disabled={!trips || trips.length === 0}
+          />
+        </div>
       </div>
 
       {error ? (
@@ -63,7 +92,7 @@ export default function BrowseTripsPage() {
             <Button variant="secondary" onClick={retry}>Retry</Button>
           </div>
         </div>
-      ) : trips === null ? (
+      ) : trips === null || shownTrips === null ? (
         <div className="wp-card-grid" aria-busy="true">
           {[1, 2, 3].map((n) => (
             <Card key={n}>
@@ -86,9 +115,19 @@ export default function BrowseTripsPage() {
             <Button href={routes.createTrip}>Plan a trip →</Button>
           </div>
         </div>
+      ) : shownTrips.length === 0 ? (
+        <div className="wp-state">
+          <p className="wp-h4">No trips match &ldquo;{query.trim()}&rdquo;</p>
+          <p className="wp-body-sm mx-auto mt-1 max-w-sm" style={{ color: "var(--color-text-secondary)" }}>
+            Try a city, country, or trip style instead.
+          </p>
+          <div className="mt-6">
+            <Button variant="secondary" onClick={() => setQuery("")}>Clear search</Button>
+          </div>
+        </div>
       ) : (
         <div className="wp-card-grid">
-          {trips.map((trip) => {
+          {shownTrips.map((trip) => {
             const href = `/trip-planning?id=${encodeURIComponent(trip.id)}`;
             const days = tripDays(trip.startDate, trip.endDate);
             return (
