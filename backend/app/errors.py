@@ -165,7 +165,7 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     # An assistant change set is private to the member it was proposed to, like the conversation it's in.
     ChangeNotFound: (404, "CHANGE_NOT_FOUND", "That change was not found.", None),
     ChangeStale: (409, "CHANGE_STALE", "The trip changed after this was proposed, so it wasn't applied. Ask the assistant again for an up-to-date change.", None),
-    ChangeAlreadyDecided: (409, "CHANGE_ALREADY_DECIDED", "This change was already applied or discarded.", None),
+    ChangeAlreadyDecided: (409, "CHANGE_ALREADY_DECIDED", "This change was already applied, discarded or undone.", None),
 }
 
 # Transient Firestore failures are our fault, not the caller's.

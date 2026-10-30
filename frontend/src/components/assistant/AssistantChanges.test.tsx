@@ -20,6 +20,7 @@ vi.mock("@/lib/assistant", async (importOriginal) => {
     streamAssistantMessage: vi.fn(),
     applyAssistantChange: vi.fn(),
     discardAssistantChange: vi.fn(),
+    undoAssistantChange: vi.fn(),
   };
 });
 
@@ -97,7 +98,7 @@ describe("ChangeSetCard", () => {
         onApply={vi.fn()} onDiscard={vi.fn()} />,
     );
     expect(screen.getByText("Applied")).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Proposed change" })).toHaveClass("opacity-60");
+    expect(screen.getByTestId("change-record")).toHaveClass("opacity-60");
     expect(screen.queryByRole("button", { name: "Apply" })).not.toBeInTheDocument();
   });
 });
@@ -133,22 +134,22 @@ describe("AssistantPanel with a proposed change", () => {
       order.push("applied");
       return { ...relaxDay1, status: "applied", appliedAt: "2026-10-30T10:01:00Z" };
     });
-    const props = await askAndGetProposal({ beforeApply, onChangeApplied: vi.fn() });
+    const props = await askAndGetProposal({ beforeApply, onTripChanged: vi.fn() });
 
     await userEvent.click(screen.getByRole("button", { name: "Apply" }));
     expect(await screen.findByText("Applied")).toBeInTheDocument();
     expect(order).toEqual(["saved", "applied"]);
     expect(api.applyAssistantChange).toHaveBeenCalledWith("trip-1", relaxDay1.id);
-    expect(props.onChangeApplied).toHaveBeenCalledWith(expect.objectContaining({ status: "applied" }));
+    expect(props.onTripChanged).toHaveBeenCalledWith(expect.objectContaining({ status: "applied" }));
   });
 
   it("discards it without touching the trip", async () => {
     api.discardAssistantChange.mockResolvedValueOnce({ ...relaxDay1, status: "discarded" });
-    const props = await askAndGetProposal({ onChangeApplied: vi.fn() });
+    const props = await askAndGetProposal({ onTripChanged: vi.fn() });
     await userEvent.click(screen.getByRole("button", { name: "Discard" }));
     expect(await screen.findByText("Discarded")).toBeInTheDocument();
     expect(api.applyAssistantChange).not.toHaveBeenCalled();
-    expect(props.onChangeApplied).not.toHaveBeenCalled();
+    expect(props.onTripChanged).not.toHaveBeenCalled();
   });
 
   it("starts a trip-page preview, and ends it when the previewed change is applied from the page's banner", async () => {
@@ -178,5 +179,43 @@ describe("AssistantPanel with a proposed change", () => {
     await userEvent.click(screen.getByRole("button", { name: "Apply" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("The trip changed after this was proposed");
     await waitFor(() => expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled());
+  });
+});
+
+
+describe("Undo", () => {
+  it("shows Undo on an applied change, kept out of the greyed record", () => {
+    render(
+      <ChangeSetCard change={{ ...relaxDay1, status: "applied" }} deciding={null} error={null} canDecide
+        onApply={vi.fn()} onDiscard={vi.fn()} onUndo={vi.fn()} />,
+    );
+    const undo = screen.getByRole("button", { name: "Undo" });
+    expect(screen.getByTestId("change-record")).not.toContainElement(undo);
+  });
+
+  it("undoes an applied change and tells the trip page, which highlights the stops put back", async () => {
+    api.applyAssistantChange.mockResolvedValueOnce({ ...relaxDay1, status: "applied" });
+    api.undoAssistantChange.mockResolvedValueOnce({ ...relaxDay1, status: "undone", undoneAt: "2026-10-30T10:02:00Z" });
+    const props = await askAndGetProposal({ onTripChanged: vi.fn(), beforeApply: vi.fn(async () => undefined) });
+    await userEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    expect(await screen.findByText("Undone")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument();
+    expect(props.beforeApply).toHaveBeenCalledTimes(2);
+    expect(props.onTripChanged).toHaveBeenLastCalledWith(expect.objectContaining({ status: "undone" }));
+    expect(assistant.changedPlaceIds({ ...relaxDay1, status: "undone" })).toEqual(["p_orsay"]);
+    expect(assistant.changedPlaceIds({ ...relaxDay1, status: "applied" })).toEqual([]);
+  });
+
+  it("says why when the trip changed since it was applied", async () => {
+    api.applyAssistantChange.mockResolvedValueOnce({ ...relaxDay1, status: "applied" });
+    api.undoAssistantChange.mockRejectedValueOnce(
+      new ApiError(409, "CHANGE_STALE", "The trip changed after this was applied, so undoing it would also undo the newer changes."),
+    );
+    await askAndGetProposal();
+    await userEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("undoing it would also undo the newer changes");
+    expect(screen.getByText("Applied")).toBeInTheDocument();
   });
 });

@@ -1500,8 +1500,8 @@ function TripPlanningContent({
     if (suggestion) setViewingStopId(suggestion.id);
   };
 
-  /** An assistant change was applied: show the saved plan (itinerary, map and budget) and what changed in it. */
-  const handleAssistantChangeApplied = async (change: AssistantChangeSet) => {
+  /** An assistant change was applied or undone: show the saved plan (itinerary, map and budget) and what changed. */
+  const handleAssistantChange = async (change: AssistantChangeSet) => {
     await refreshWorkspaceRef.current?.(true);
     setEditedByHand(false);
     const ids = changedPlaceIds(change);
@@ -3841,7 +3841,7 @@ function TripPlanningContent({
                       onOpenPlace={openAssistantPlace}
                       canEdit={canEditMustVisit}
                       beforeApply={flushPlanSave}
-                      onChangeApplied={(change) => void handleAssistantChangeApplied(change)}
+                      onTripChanged={(change) => void handleAssistantChange(change)}
                       previewingId={previewChange?.id ?? null}
                       onPreviewChange={setPreviewChange}
                     />

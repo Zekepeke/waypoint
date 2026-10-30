@@ -1,8 +1,9 @@
-"""Turning a turn's draft into a pending change set, and the traveler's decisions on it: apply or discard.
+"""Turning a turn's draft into a pending change set, and the traveler's decisions on it: apply, discard or undo.
 
 Applying a plan edit does what saving a hand edit does (apply_plan_edits on the stored plan, the same function
 PUT /plan/days runs) inside one transaction that first checks the plan is still the one the change was made against.
-It keeps the days it replaces and the recommendation statuses it moves, so Undo can put them back exactly.
+It keeps the days it replaces and the recommendation statuses it moves, so Undo can put them back exactly. Undo
+refuses once the trip has changed again since (a later edit would be silently thrown away).
 """
 
 from __future__ import annotations
@@ -98,5 +99,26 @@ def discard_decision() -> Decide:
     def decide(change: ChangeSet, state: Optional[PlanState]) -> Outcome:
         _require(change, "pending")
         return Outcome(change=change.model_copy(update={"status": "discarded", "discarded_at": _now()}))
+
+    return decide
+
+
+def undo_decision(caller_uid: str) -> Decide:
+    def decide(change: ChangeSet, state: Optional[PlanState]) -> Outcome:
+        _require(change, "applied")
+        assert state is not None
+        if plan_version(state) != change.after_version:
+            raise ChangeStale("The trip changed after this was applied, so undoing it would also undo the newer "
+                              "changes. Undo those first, or change it back by hand.")
+        current = {r.place_id: r for r in state.recs}
+        restored = [
+            current[s.place_id].model_copy(update={"status": s.status, "scheduled_date": s.scheduled_date})
+            for s in change.before_recs if s.place_id in current
+        ]
+        return Outcome(
+            change=change.model_copy(update={"status": "undone", "undone_at": _now(), "undone_by": caller_uid}),
+            write_days=list(state.before),
+            write_recs=restored,
+        )
 
     return decide

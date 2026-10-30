@@ -9,6 +9,7 @@ import {
   deleteConversation,
   discardAssistantChange,
   renameConversation,
+  undoAssistantChange,
   streamAssistantMessage,
   type AssistantChangeSet,
   type AssistantConversation,
@@ -33,11 +34,11 @@ export type AssistantPanelProps = PlaceLinkHandlers & {
   onClose: () => void;
   /** Whether this member may apply the assistant's proposed changes (owners and editors). */
   canEdit?: boolean;
-  /** Runs before a change is applied, e.g. to save hand edits still waiting (a change made against an older plan is
-   * then refused rather than overwriting them). */
+  /** Runs before a change is applied or undone, e.g. to save hand edits still waiting (a change made against an
+   * older plan is then refused rather than overwriting them). */
   beforeApply?: () => Promise<void>;
-  /** A change was applied: the trip page reloads the plan and shows what changed. */
-  onChangeApplied?: (change: AssistantChangeSet) => void;
+  /** A change was applied or undone: the trip page reloads the plan and shows what changed. */
+  onTripChanged?: (change: AssistantChangeSet) => void;
   /** The change the trip page is previewing, and how to start or stop previewing one (null). */
   previewingId?: string | null;
   onPreviewChange?: (change: AssistantChangeSet | null) => void;
@@ -73,7 +74,7 @@ export default function AssistantPanel({
   onOpenPlace,
   canEdit = false,
   beforeApply,
-  onChangeApplied,
+  onTripChanged,
   previewingId = null,
   onPreviewChange,
   ref,
@@ -223,18 +224,18 @@ export default function AssistantPanel({
     }
   };
 
-  /** Apply or discard a proposed change, then show its new status on its card (and in the cache). */
+  /** Apply, discard or undo a proposed change, then show its new status on its card (and in the cache). */
   const decide = async (change: AssistantChangeSet, action: ChangeAction) => {
     setDeciding((now) => ({ ...now, [change.id]: action }));
     setChangeErrors((now) => without(now, change.id));
     try {
-      if (action === "apply") await beforeApply?.();
-      const updated =
-        action === "apply" ? await applyAssistantChange(tripId, change.id) : await discardAssistantChange(tripId, change.id);
+      if (action !== "discard") await beforeApply?.();
+      const send = { apply: applyAssistantChange, discard: discardAssistantChange, undo: undoAssistantChange }[action];
+      const updated = await send(tripId, change.id);
       setMessages((list) => list.map((m) => (m.change?.id === updated.id ? { ...m, change: updated } : m)));
       if (activeId) forgetConversation(tripId, activeId);
       if (previewingId === change.id) onPreviewChange?.(null);
-      if (action === "apply") onChangeApplied?.(updated);
+      if (action !== "discard") onTripChanged?.(updated);
     } catch (error) {
       setChangeErrors((now) => ({ ...now, [change.id]: messageOf(error) }));
     } finally {
@@ -320,6 +321,7 @@ export default function AssistantPanel({
               errors: changeErrors,
               onApply: (change) => void decide(change, "apply"),
               onDiscard: (change) => void decide(change, "discard"),
+              onUndo: (change) => void decide(change, "undo"),
               previewingId,
               onPreview: onPreviewChange && ((change) => onPreviewChange(previewingId === change.id ? null : change)),
             }}

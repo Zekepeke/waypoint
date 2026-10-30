@@ -5,7 +5,7 @@ import { Button } from "@/components/ui";
 import { cx } from "@/components/ui/cx";
 import type { AssistantChangeSet, AssistantChangeStatus, AssistantDayDiff, AssistantVisit } from "@/lib/assistant";
 
-export type ChangeAction = "apply" | "discard";
+export type ChangeAction = "apply" | "discard" | "undo";
 
 export type ChangeSetCardProps = {
   change: AssistantChangeSet;
@@ -16,6 +16,7 @@ export type ChangeSetCardProps = {
   canDecide: boolean;
   onApply: () => void;
   onDiscard: () => void;
+  onUndo?: () => void;
   /** Whether the trip page is showing this change on the itinerary and map now. */
   previewing?: boolean;
   /** Show (or stop showing) this change on the trip page. */
@@ -82,19 +83,19 @@ export default function ChangeSetCard({
   canDecide,
   onApply,
   onDiscard,
+  onUndo,
   previewing = false,
   onPreview,
 }: ChangeSetCardProps) {
   const pending = change.status === "pending";
   return (
     <section
-      className={cx(
-        "w-full rounded-xl border bg-panel p-3 text-sm transition-opacity",
-        pending ? "border-ink" : "border-border opacity-60",
-      )}
+      className={cx("w-full rounded-xl border bg-panel p-3 text-sm", pending ? "border-ink" : "border-border")}
       aria-label="Proposed change"
       data-status={change.status}
     >
+      {/* A decided change stays as a record, greyed; its Undo button doesn't. */}
+      <div className={cx("transition-opacity", !pending && "opacity-60")} data-testid="change-record">
       <div className="flex items-center justify-between gap-2">
         <span className="wp-eyebrow">Proposed change</span>
         <span className={cx("wp-meta font-semibold", change.status === "applied" && "text-(--color-success)")}>
@@ -114,6 +115,7 @@ export default function ChangeSetCard({
       {change.preview.days.map((day) => (
         <DayTimeline key={day.date} day={day} />
       ))}
+      </div>
       {error && (
         <p className="wp-helper wp-helper--error mt-2" role="alert">
           {error}
@@ -136,6 +138,14 @@ export default function ChangeSetCard({
           </div>
           <p className="wp-meta mt-2">Nothing changes until you apply it.</p>
         </>
+      )}
+      {change.status === "applied" && canDecide && onUndo && (
+        <div className="mt-3 flex items-center gap-2">
+          <Button size="sm" variant="secondary" onClick={onUndo} loading={deciding === "undo"} disabled={deciding !== null}>
+            Undo
+          </Button>
+          <span className="wp-meta">Puts your trip back as it was before this change.</span>
+        </div>
       )}
     </section>
   );

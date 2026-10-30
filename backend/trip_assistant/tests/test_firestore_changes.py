@@ -16,7 +16,13 @@ from app.repositories import trips as trips_repo
 from recommendation_system.config import get_recommender_config
 from recommendation_system.storage import repository as plan_repo
 from trip_assistant.changes.repository import BEFORE, CHANGES, FirestoreChangeStore
-from trip_assistant.changes.service import apply_decision, discard_decision, new_change_set, touched_places
+from trip_assistant.changes.service import (
+    apply_decision,
+    discard_decision,
+    new_change_set,
+    touched_places,
+    undo_decision,
+)
 from trip_assistant.context.snapshot import build_snapshot
 from trip_assistant.tests import trip_fixtures as fx
 from trip_assistant.tools.registry import ToolContext
@@ -89,3 +95,15 @@ def test_a_hand_edit_after_the_proposal_makes_it_stale(db: firestore.Client, tri
     assert len(plan_repo.load_days(db, trip_id)[0].activities) == 3
     discarded = store.transact(trip_id, change_id, discard_decision())
     assert discarded.status == "discarded"
+
+
+def test_undo_restores_the_days_and_statuses(db: firestore.Client, trip_id: str) -> None:
+    store = FirestoreChangeStore(db)
+    before = [d.model_dump() for d in plan_repo.load_days(db, trip_id)]
+    change_id = _proposal(db, trip_id, [PlanOp(op="replace", stop="Musée Rodin", new_place="Sainte-Chapelle")])
+    store.transact(trip_id, change_id, apply_decision("owner-1", get_recommender_config()), rec_ids=touched_places)
+    undone = store.transact(trip_id, change_id, undo_decision("owner-1"), rec_ids=touched_places)
+    assert undone.status == "undone"
+    assert [d.model_dump() for d in plan_repo.load_days(db, trip_id)] == before
+    statuses = {r.place_id: r.status for r in plan_repo.load_recommendations(db, trip_id)}
+    assert statuses["p_sainte"] == "suggested"

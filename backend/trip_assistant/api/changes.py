@@ -2,10 +2,11 @@
 
   POST /trips/{tripId}/assistant/changes/{id}/apply     write it to the trip (owners and editors)
   POST /trips/{tripId}/assistant/changes/{id}/discard   drop it; the trip is untouched
+  POST /trips/{tripId}/assistant/changes/{id}/undo      put back what applying it replaced (owners and editors)
 
 A change is private to the member it was proposed to, like its conversation: anyone else is told it doesn't exist.
-Applying refuses (409) when the trip changed after the proposal, or when the change was already decided. None of
-these call the model.
+Applying refuses (409) when the trip changed after the proposal, undoing when it changed after the change was
+applied, and both when the change isn't in the state they need. None of these call the model.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from trip_assistant.api.router import _ERRORS
 from trip_assistant.api.schemas import ChangeId, ChangeSetOut
 from trip_assistant.changes.models import ChangeSet
 from trip_assistant.changes.repository import ChangeStore
-from trip_assistant.changes.service import apply_decision, discard_decision, touched_places
+from trip_assistant.changes.service import apply_decision, discard_decision, touched_places, undo_decision
 
 router = APIRouter(prefix="/trips", tags=["assistant"])
 
@@ -69,4 +70,21 @@ async def discard_change(
     """Drop a proposed change. Nothing about the trip changes."""
     await run_in_threadpool(_mine, store, trip.id, change_id, caller.uid)
     change = await run_in_threadpool(store.transact, trip.id, change_id, discard_decision())
+    return ChangeSetOut.of(change)
+
+
+@router.post("/{trip_id}/assistant/changes/{change_id}/undo", response_model=ChangeSetOut,
+             responses=_DECISION_ERRORS)
+async def undo_change(
+    change_id: Annotated[ChangeId, Path()],
+    trip: TripOut = Depends(require_trip_editor),
+    caller: UserOut = Depends(require_profile),
+    store: ChangeStore = Depends(get_change_store),
+) -> ChangeSetOut:
+    """Put the trip back exactly as it was before the change was applied: the days it replaced and the places'
+    statuses. Refused if anything changed since, so a newer edit is never thrown away. The trip page then reloads."""
+    await run_in_threadpool(_mine, store, trip.id, change_id, caller.uid)
+    await plan_service.wait_for_pending_save(trip.id)
+    change = await run_in_threadpool(store.transact, trip.id, change_id, undo_decision(caller.uid),
+                                     rec_ids=touched_places)
     return ChangeSetOut.of(change)

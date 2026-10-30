@@ -129,3 +129,45 @@ def test_viewers_get_only_the_read_only_tools(harness: Harness) -> None:
     conversation_id = str(harness.client.post(harness.url(), json={}).json()["id"])
     harness.client.post(harness.url(f"/{conversation_id}/messages"), json={"content": "Hi"})
     assert "propose_plan_change" in {tool.name for tool in harness.llm.calls[-1].tools}
+
+
+def test_undo_puts_the_trip_back_exactly(harness: Harness) -> None:
+    _, events = _propose(harness, [
+        tool_calls(("propose_plan_change", '{"ops": [{"op": "replace", "stop": "Musée Rodin", '
+                                           '"new_place": "Sainte-Chapelle"}]}')),
+        reply("Drafted: Sainte-Chapelle instead of Musée Rodin on day 3."),
+    ])
+    change_id = _change(events)["id"]
+    before_days = [d.model_dump() for d in harness.changes.plan(TRIP_ID)]
+    before_statuses = {pid: (r.status, r.scheduled_date) for pid, r in harness.changes.recs[TRIP_ID].items()}
+
+    assert harness.client.post(harness.change_url(change_id, "apply")).status_code == 200
+    assert harness.changes.recs[TRIP_ID]["p_sainte"].status == "scheduled"
+
+    undone = harness.client.post(harness.change_url(change_id, "undo"))
+    assert undone.status_code == 200, undone.text
+    assert undone.json()["status"] == "undone" and undone.json()["undoneAt"]
+    assert [d.model_dump() for d in harness.changes.plan(TRIP_ID)] == before_days
+    assert {pid: (r.status, r.scheduled_date) for pid, r in harness.changes.recs[TRIP_ID].items()} == before_statuses
+    again = harness.client.post(harness.change_url(change_id, "undo"))
+    assert again.status_code == 409 and again.json()["error"]["code"] == "CHANGE_ALREADY_DECIDED"
+
+
+def test_undo_refuses_once_the_trip_changed_again(harness: Harness) -> None:
+    _, events = _propose(harness)
+    change_id = _change(events)["id"]
+    assert harness.client.post(harness.change_url(change_id, "apply")).status_code == 200
+    days = harness.changes.days[TRIP_ID]
+    day2 = days[fx.days()[1].date]
+    days[day2.date] = day2.model_copy(update={"activities": day2.activities[:1]})  # a hand edit after applying
+
+    refused = harness.client.post(harness.change_url(change_id, "undo"))
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "CHANGE_STALE"
+    assert "undo those first" in refused.json()["error"]["message"].lower()
+    assert _day1(harness) == ["Louvre Museum", "Bistro Lunch"]  # nothing was put back
+
+
+def test_only_an_applied_change_can_be_undone(harness: Harness) -> None:
+    _, events = _propose(harness)
+    change_id = _change(events)["id"]
+    assert harness.client.post(harness.change_url(change_id, "undo")).status_code == 409

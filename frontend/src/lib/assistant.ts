@@ -136,10 +136,18 @@ export function discardAssistantChange(tripId: string, changeId: string): Promis
   return apiRequest(changeUrl(tripId, changeId, "discard"), { method: "POST" });
 }
 
-/** The places a change adds, moves or retimes (what the trip page highlights once it's applied). */
+/** Put back what applying a change replaced. Refused with 409 when the trip changed since it was applied
+ * (CHANGE_STALE: a newer edit would be thrown away) or it isn't applied (CHANGE_ALREADY_DECIDED). */
+export function undoAssistantChange(tripId: string, changeId: string): Promise<AssistantChangeSet> {
+  return apiRequest(changeUrl(tripId, changeId, "undo"), { method: "POST" });
+}
+
+/** The stops a change moved on the itinerary, for the trip page to highlight: the ones it added, moved or retimed
+ * once applied, or the ones it had removed or moved once undone. */
 export function changedPlaceIds(change: AssistantChangeSet): string[] {
+  const side = change.status === "undone" ? "before" : "after";
   const ids = change.preview.days.flatMap((day) =>
-    day.after.filter((visit) => visit.change && visit.placeId).map((visit) => visit.placeId as string),
+    day[side].filter((visit) => visit.change && visit.placeId).map((visit) => visit.placeId as string),
   );
   return [...new Set(ids)];
 }

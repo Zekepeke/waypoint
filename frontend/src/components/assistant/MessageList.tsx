@@ -58,6 +58,7 @@ export type ChangeHandlers = {
   errors: Record<string, string>;
   onApply: (change: AssistantChangeSet) => void;
   onDiscard: (change: AssistantChangeSet) => void;
+  onUndo: (change: AssistantChangeSet) => void;
   /** The change shown on the trip page now, if any, and how to show or hide one there. */
   previewingId?: string | null;
   onPreview?: (change: AssistantChangeSet) => void;
@@ -133,6 +134,7 @@ export default function MessageList({
               canDecide={changes.canDecide}
               onApply={() => message.change && changes.onApply(message.change)}
               onDiscard={() => message.change && changes.onDiscard(message.change)}
+              onUndo={() => message.change && changes.onUndo(message.change)}
               previewing={changes.previewingId === message.change.id}
               onPreview={changes.onPreview && (() => message.change && changes.onPreview?.(message.change))}
             />
