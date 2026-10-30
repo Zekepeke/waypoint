@@ -6,6 +6,7 @@ on the trip page (Additional Activities, or a stop's swap list); the assistant c
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from typing import Optional
 
 from pydantic import BaseModel, Field
@@ -13,8 +14,9 @@ from pydantic import BaseModel, Field
 from recommendation_system.domain.place import LatLng
 from recommendation_system.geo.distance import haversine_km
 from recommendation_system.schemas import Activity, Day, Recommendation
+from trip_assistant.context.hours import is_open_at, periods_for
 from trip_assistant.context.views import compact, day_number
-from trip_assistant.tools.read.itinerary import _snapshot, no_plan
+from trip_assistant.tools.read.itinerary import _plain, _snapshot, no_plan
 from trip_assistant.tools.read.places import Category
 from trip_assistant.tools.registry import Tool, ToolContext
 
@@ -29,8 +31,13 @@ _MEALS = frozenset({"restaurant", "cafe"})
 
 class SuggestionArgs(BaseModel):
     day: Optional[int] = Field(default=None, ge=1, description="Only near this day's stops.")
-    categories: list[Category] = Field(default_factory=list, max_length=5, description="Empty: sights, no meals.")
+    categories: list[Category] = Field(default_factory=list, max_length=5,
+                                       description="Empty: sights, no meals. Outdoors: park, nature, viewpoint, "
+                                                   "beach, plaza.")
     limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
+    instead_of: Optional[str] = Field(default=None, max_length=512,
+                                      description="With day: a planned stop to swap out (name or place_id); only "
+                                                  "places open in its time slot.")
 
 
 def _points(day: Day) -> list[LatLng]:
@@ -94,6 +101,38 @@ def planned_view(day: Day, activity: Activity) -> dict[str, object]:
     })
 
 
+async def _slot_options(ctx: ToolContext, day: Day, args: SuggestionArgs, wanted: AbstractSet[str],
+                        planned_ids: AbstractSet[Optional[str]]) -> dict[str, object]:
+    """Places that could take one planned stop's time slot: open for all of it (or hours not listed, which the
+    planner treats as open), near that day, best fit first. Unlike swap_ideas, the traveler chose to swap this
+    stop, so a candidate needn't outscore it."""
+    ref = _plain(args.instead_of or "")
+    stop = next((a for a in day.activities if a.place_id == args.instead_of), None) or next(
+        (a for a in day.activities if _plain(a.name) == ref), None) or next(
+        (a for a in day.activities if ref and ref in _plain(a.name)), None)
+    if stop is None:
+        return {"found": False, "note": f"No stop called '{args.instead_of}' is on day {day_number(day)}."}
+    options: list[dict[str, object]] = []
+    candidates = sorted((
+        r for r in await ctx.places()
+        if r.status in ("suggested", "below_threshold") and r.place_id not in planned_ids
+        and r.category not in _NEVER and (r.category in wanted if wanted else r.category not in _MEALS)
+    ), key=lambda r: (r.status != "suggested", -r.score))
+    for rec in candidates:
+        open_then = is_open_at(periods_for(rec.opening_hours), day.date, stop.start_time, stop.end_time)
+        near = _nearest_day(rec, [day])
+        if open_then is False or near is None:
+            continue
+        options.append({**suggestion_view(rec, near), "open_for_slot": "yes" if open_then else "hours not listed"})
+        if len(options) >= args.limit:
+            break
+    result: dict[str, object] = {"found": bool(options), "swap_out": planned_view(day, stop),
+                                 "slot": f"{stop.start_time}-{stop.end_time}", "options": options}
+    if not options:
+        result["note"] = "No other place of that kind near this day is open then."
+    return result
+
+
 class GetSuggestions(Tool[SuggestionArgs]):
     name = "get_suggestions"
     description = ("Ideas to add or swap from places the planner found but didn't schedule: swap_ideas pair one "
@@ -115,6 +154,10 @@ class GetSuggestions(Tool[SuggestionArgs]):
             days = [chosen]
         wanted = set(args.categories)
         planned_ids = {a.place_id for d in snapshot.days for a in d.activities if a.place_id}
+        if args.instead_of:
+            if args.day is None:
+                return {"found": False, "note": "Give the day of the stop to swap out."}
+            return await _slot_options(ctx, days[0], args, wanted, planned_ids)
         candidates = [
             r for r in await ctx.places()
             if r.status in ("suggested", "below_threshold") and r.place_id not in planned_ids

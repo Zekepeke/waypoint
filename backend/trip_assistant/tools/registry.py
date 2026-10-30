@@ -22,8 +22,10 @@ from pydantic import BaseModel, ValidationError
 from app.schemas.flights import FlightRouteResult
 from app.schemas.trips import TripOut
 from app.services.weather import WeatherService
+from recommendation_system.config import RecommenderConfig, get_recommender_config
 from recommendation_system.places.tomtom import TomTomHours
 from recommendation_system.schemas import Recommendation
+from trip_assistant.changes.draft import ChangeDraft
 from trip_assistant.context.snapshot import TripSnapshot, load_places, usable_places
 from trip_assistant.llm.types import ToolCall, ToolSpec
 
@@ -41,7 +43,8 @@ FlightLookup = Callable[..., Awaitable[Optional[FlightRouteResult]]]
 @dataclass
 class ToolContext:
     """What a tool may look at during one turn: the trip as loaded for it, and the read-only services behind the
-    lookups. `places` are the trip's scored places, read on first use (most questions don't need them)."""
+    lookups. `places` are the trip's scored places, read on first use (most questions don't need them). Edit tools
+    add to `change_draft`, the turn's proposed change set; nothing a tool does writes to the trip."""
 
     trip_id: str
     trip: TripOut
@@ -54,6 +57,8 @@ class ToolContext:
     flights: Optional[FlightLookup] = None
     flights_test_mode: bool = False  # Duffel sandbox key: its flights are samples, not real ones
     preloaded_places: Optional[Sequence[Recommendation]] = None  # tests and evals: no Firestore
+    config: Optional[RecommenderConfig] = None  # the planner's rules (pace, durations); defaults.yaml when unset
+    change_draft: ChangeDraft = field(default_factory=ChangeDraft)
     _places: Optional[tuple[Recommendation, ...]] = field(default=None, repr=False)
 
     async def places(self) -> tuple[Recommendation, ...]:
@@ -65,6 +70,9 @@ class ToolContext:
             else:
                 self._places = ()
         return self._places
+
+    def recommender_config(self) -> RecommenderConfig:
+        return self.config or get_recommender_config()
 
 
 @dataclass(frozen=True)
