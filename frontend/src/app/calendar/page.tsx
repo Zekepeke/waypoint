@@ -443,6 +443,8 @@ function buildCalendarDaysFromLocations(
   });
 }
 
+const VIEW_ONLY_MESSAGE = "You can view this trip, but only its owner and editors can change it.";
+
 function CalendarPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -459,6 +461,10 @@ function CalendarPageContent() {
   const [trip, setTrip] = useState<TripResponse | null>(
     () => initialCachedWorkspace?.trip ?? null
   );
+  // Owners and editors can change a saved trip (as on the planning page); anyone else only views it, since the
+  // backend refuses their edits and a change shown here would last only until the page reloads.
+  const myRole = firebaseUser ? trip?.tripMembers?.[firebaseUser.uid]?.role : undefined;
+  const canEditTrip = !tripId || myRole === "owner" || myRole === "editor";
   const [loading, setLoading] = useState<boolean>(() =>
     Boolean(
       tripId &&
@@ -568,6 +574,10 @@ function CalendarPageContent() {
     statusMessage?: string,
     daysOverride?: PlanDaySummary[]
   ): Promise<boolean> {
+    if (!canEditTrip) {
+      setEditError(VIEW_ONLY_MESSAGE);
+      return false;
+    }
     const editDays = planDays(daysOverride ?? planDaysState, nextLocations);
     const startDateRef = customDates?.startDate || trip?.startDate || editDays[0]?.planDate;
     const issues = validateModifiedLocations(
@@ -773,6 +783,10 @@ function CalendarPageContent() {
   }
 
   async function handleCalendarDatesChange(nextStartDate: string, nextEndDate: string) {
+    if (!canEditTrip) {
+      setError(VIEW_ONLY_MESSAGE);
+      return;
+    }
     const check = validateTripDateRange(nextStartDate, nextEndDate);
     if (!check.valid) {
       setError(check.error || "Please select a valid date range.");
