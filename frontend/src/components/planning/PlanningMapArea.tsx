@@ -4,6 +4,7 @@ import React, { useEffect, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import type { TripLocation, TripMapRenderProps, SwapSuggestion } from "./types";
 import type { MemberLocation, TripRouteResult } from "@/lib/api";
+import type { MapDiff } from "@/components/TripMap";
 
 // The map (and mapbox-gl, the page's largest library) loads in its own bundle: the itinerary shows without waiting
 // for it, and its download starts as soon as this area mounts, alongside the trip's data.
@@ -35,6 +36,8 @@ export interface PlanningMapAreaProps {
   children?: ReactNode;
   previewLocation?: (TripLocation | SwapSuggestion) | null;
   onDismissPreview?: () => void;
+  /** Previewing an assistant change: how each stop differs, by location id (see TripMap). */
+  diffs?: Record<string, MapDiff> | null;
 }
 
 export default function PlanningMapArea({
@@ -57,6 +60,7 @@ export default function PlanningMapArea({
   children,
   previewLocation,
   onDismissPreview,
+  diffs,
 }: PlanningMapAreaProps) {
   useEffect(() => {
     void loadTripMap();
@@ -121,6 +125,7 @@ export default function PlanningMapArea({
           endDate={endDate ?? undefined}
           selfPosition={selfPosition}
           memberLocations={memberLocations}
+          diffs={diffs}
         />
       )}
 

@@ -3,7 +3,7 @@
 import React from "react";
 import { Button } from "@/components/ui";
 import { cx } from "@/components/ui/cx";
-import type { AssistantChangeSet, AssistantChangeStatus } from "@/lib/assistant";
+import type { AssistantChangeSet, AssistantChangeStatus, AssistantDayDiff, AssistantVisit } from "@/lib/assistant";
 
 export type ChangeAction = "apply" | "discard";
 
@@ -16,7 +16,55 @@ export type ChangeSetCardProps = {
   canDecide: boolean;
   onApply: () => void;
   onDiscard: () => void;
+  /** Whether the trip page is showing this change on the itinerary and map now. */
+  previewing?: boolean;
+  /** Show (or stop showing) this change on the trip page. */
+  onPreview?: () => void;
 };
+
+type Row = { visit: AssistantVisit; note: string | null; tone: "new" | "moved" | "gone" | null };
+
+/** A changed day as one timeline: the stops it will have, plus the ones leaving it, each marked. */
+function rows(day: AssistantDayDiff): Row[] {
+  const staying: Row[] = day.after.map((visit) => ({
+    visit,
+    note: visit.change === "added" ? "new" : visit.change === "moved" ? "moved here" : visit.change === "retimed" ? "new time" : null,
+    tone: visit.change === "added" ? "new" : visit.change ? "moved" : null,
+  }));
+  const leaving: Row[] = day.before
+    .filter((visit) => visit.change === "removed" || visit.change === "moved")
+    .map((visit) => ({ visit, note: visit.change === "removed" ? "removed" : "to another day", tone: "gone" }));
+  return [...staying, ...leaving].sort((a, b) => a.visit.start.localeCompare(b.visit.start));
+}
+
+const TONE: Record<NonNullable<Row["tone"]>, string> = {
+  new: "text-(--color-success) font-semibold",
+  moved: "text-(--color-warning) font-semibold",
+  gone: "text-muted line-through",
+};
+
+function DayTimeline({ day }: { day: AssistantDayDiff }) {
+  return (
+    <div className="mt-2.5">
+      <p className="wp-meta font-semibold">
+        Day {day.dayNumber} · {day.stopName}
+      </p>
+      <ol className="mt-1 space-y-0.5">
+        {rows(day).map(({ visit, note, tone }) => (
+          <li key={`${visit.placeId ?? visit.name}-${note ?? "kept"}`} className="flex items-baseline gap-2 leading-snug">
+            <span className={cx("w-10 shrink-0 font-mono text-[11px] text-muted", tone === "gone" && "line-through")}>
+              {visit.start}
+            </span>
+            <span className={cx("min-w-0 flex-1 truncate", tone ? TONE[tone] : "text-ink")} title={visit.name}>
+              {visit.name}
+            </span>
+            {note && <span className={cx("shrink-0 text-[11px]", tone === "gone" ? "text-muted" : TONE[tone ?? "moved"])}>{note}</span>}
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
 
 const STATUS_LABEL: Record<AssistantChangeStatus, string> = {
   pending: "Waiting for you",
@@ -27,7 +75,16 @@ const STATUS_LABEL: Record<AssistantChangeStatus, string> = {
 
 /** A change the assistant proposed, under the answer that proposed it: the change log, then Apply or Discard. Once
  * decided it stays in the conversation, greyed out, as a record of what happened. */
-export default function ChangeSetCard({ change, deciding, error, canDecide, onApply, onDiscard }: ChangeSetCardProps) {
+export default function ChangeSetCard({
+  change,
+  deciding,
+  error,
+  canDecide,
+  onApply,
+  onDiscard,
+  previewing = false,
+  onPreview,
+}: ChangeSetCardProps) {
   const pending = change.status === "pending";
   return (
     <section
@@ -54,6 +111,9 @@ export default function ChangeSetCard({ change, deciding, error, canDecide, onAp
           </li>
         ))}
       </ul>
+      {change.preview.days.map((day) => (
+        <DayTimeline key={day.date} day={day} />
+      ))}
       {error && (
         <p className="wp-helper wp-helper--error mt-2" role="alert">
           {error}
@@ -68,6 +128,11 @@ export default function ChangeSetCard({ change, deciding, error, canDecide, onAp
             <Button size="sm" variant="ghost" onClick={onDiscard} loading={deciding === "discard"} disabled={deciding !== null}>
               Discard
             </Button>
+            {onPreview && change.preview.days.length > 0 && (
+              <Button size="sm" variant="secondary" onClick={onPreview} aria-pressed={previewing}>
+                {previewing ? "Hide preview" : "Preview on trip"}
+              </Button>
+            )}
           </div>
           <p className="wp-meta mt-2">Nothing changes until you apply it.</p>
         </>

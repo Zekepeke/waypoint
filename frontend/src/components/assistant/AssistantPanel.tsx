@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { Button } from "@/components/ui";
 import { ApiError } from "@/lib/api";
 import {
@@ -38,6 +38,15 @@ export type AssistantPanelProps = PlaceLinkHandlers & {
   beforeApply?: () => Promise<void>;
   /** A change was applied: the trip page reloads the plan and shows what changed. */
   onChangeApplied?: (change: AssistantChangeSet) => void;
+  /** The change the trip page is previewing, and how to start or stop previewing one (null). */
+  previewingId?: string | null;
+  onPreviewChange?: (change: AssistantChangeSet | null) => void;
+  /** Lets the trip page's preview banner apply or discard the change it shows, the same way the card does. */
+  ref?: React.Ref<AssistantPanelHandle>;
+};
+
+export type AssistantPanelHandle = {
+  decide: (change: AssistantChangeSet, action: ChangeAction) => Promise<void>;
 };
 
 type Failure = { message: string; retryable: boolean; question: string };
@@ -65,6 +74,9 @@ export default function AssistantPanel({
   canEdit = false,
   beforeApply,
   onChangeApplied,
+  previewingId = null,
+  onPreviewChange,
+  ref,
 }: AssistantPanelProps) {
   // Usually already loaded: the trip page prefetches them (lib/assistantCache).
   const [conversations, setConversations] = useState<AssistantConversation[]>(() => cachedConversations(tripId) ?? []);
@@ -221,6 +233,7 @@ export default function AssistantPanel({
         action === "apply" ? await applyAssistantChange(tripId, change.id) : await discardAssistantChange(tripId, change.id);
       setMessages((list) => list.map((m) => (m.change?.id === updated.id ? { ...m, change: updated } : m)));
       if (activeId) forgetConversation(tripId, activeId);
+      if (previewingId === change.id) onPreviewChange?.(null);
       if (action === "apply") onChangeApplied?.(updated);
     } catch (error) {
       setChangeErrors((now) => ({ ...now, [change.id]: messageOf(error) }));
@@ -228,6 +241,8 @@ export default function AssistantPanel({
       setDeciding((now) => without(now, change.id));
     }
   };
+
+  useImperativeHandle(ref, () => ({ decide }));
 
   const rename = async (id: string, title: string) => {
     try {
@@ -305,6 +320,8 @@ export default function AssistantPanel({
               errors: changeErrors,
               onApply: (change) => void decide(change, "apply"),
               onDiscard: (change) => void decide(change, "discard"),
+              previewingId,
+              onPreview: onPreviewChange && ((change) => onPreviewChange(previewingId === change.id ? null : change)),
             }}
           />
         )}

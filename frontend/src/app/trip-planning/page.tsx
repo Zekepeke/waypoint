@@ -102,8 +102,10 @@ import {
   type TripMapRenderProps,
   type TripPlanningPageProps,
 } from "@/components/planning";
-import { AssistantPanel, AssistantPlaceCard } from "@/components/assistant";
-import { changedPlaceIds, type AssistantChangeSet } from "@/lib/assistant";
+import { AssistantPanel, AssistantPlaceCard, type AssistantPanelHandle } from "@/components/assistant";
+import { Button } from "@/components/ui";
+import { changedPlaceIds, type AssistantChangeSet, type AssistantVisitChange } from "@/lib/assistant";
+import { previewLocations } from "@/lib/changePreview";
 import { prefetchConversations } from "@/lib/assistantCache";
 
 export type {
@@ -186,6 +188,20 @@ function adjustLocalPlanForDates(
 
   return { days: nextDays, locations: nextLocations };
 }
+
+// Previewing an assistant change: how each stop's card is marked.
+const PREVIEW_CARD: Record<AssistantVisitChange, string> = {
+  added: "border-(--color-success) ring-2 ring-(--color-success)/40",
+  moved: "border-(--color-warning) ring-2 ring-(--color-warning)/30",
+  retimed: "border-(--color-warning) ring-2 ring-(--color-warning)/30",
+  removed: "border-dashed border-border opacity-50",
+};
+const PREVIEW_TAG: Record<AssistantVisitChange, { label: string; className: string }> = {
+  added: { label: "New in this change", className: "text-(--color-success)" },
+  moved: { label: "Moved here in this change", className: "text-(--color-warning)" },
+  retimed: { label: "New time in this change", className: "text-(--color-warning)" },
+  removed: { label: "Removed in this change", className: "text-muted line-through" },
+};
 
 function TripPlanningContent({
   locations: incomingLocations,
@@ -309,6 +325,10 @@ function TripPlanningContent({
   const [stopQuery, setStopQuery] = useState("");
   const [viewingStopId, setViewingStopId] = useState<string | null>(null);
   const [assistantOpen, setAssistantOpen] = useState(false);
+  // An assistant change shown on the itinerary and map before it's applied ("Preview on trip"); editing is off
+  // meanwhile, so what's previewed is what Apply writes.
+  const [previewChange, setPreviewChange] = useState<AssistantChangeSet | null>(null);
+  const assistantRef = useRef<AssistantPanelHandle>(null);
   // Places an applied assistant change added, moved or retimed: their cards are highlighted for a few seconds.
   const [changedIds, setChangedIds] = useState<ReadonlySet<string>>(() => new Set());
   const changedTimer = useRef<number | null>(null);
@@ -1051,13 +1071,19 @@ function TripPlanningContent({
     });
 
   // Owners and editors can rearrange the plan (and a preview without a saved trip is the viewer's own).
-  const canEditPlan = !tripId || canEditMustVisit;
+  const canEditPlan = (!tripId || canEditMustVisit) && previewChange === null;
+  const preview = React.useMemo(
+    () => (previewChange ? previewLocations(locations, previewChange) : null),
+    [locations, previewChange]
+  );
+  // What the itinerary and map show: the trip's stops, or the previewed change's.
+  const shownLocations = preview?.locations ?? locations;
   const editDays = React.useMemo(() => planDays(planDaysState, locations), [planDaysState, locations]);
 
   const dayGroups = React.useMemo<DayGroupedLocations[]>(() => {
-    if (planDaysState.length === 0) return groupLocationsByDayAndTime(locations);
+    if (planDaysState.length === 0) return groupLocationsByDayAndTime(shownLocations);
     return planDaysState.map((day) => {
-      const visits = visitsOn(locations, day.dayNumber);
+      const visits = visitsOn(shownLocations, day.dayNumber);
       return {
         dayNumber: day.dayNumber,
         dayTitle: day.dayTitle,
@@ -1067,7 +1093,7 @@ function TripPlanningContent({
         totalStops: visits.length,
       };
     });
-  }, [locations, planDaysState]);
+  }, [shownLocations, planDaysState]);
 
   const [selectedDayFilter, setSelectedDayFilter] = useState<number | null>(null);
   const defaultPreviewStart = React.useMemo(() => getTodayDateString(), []);
@@ -1151,9 +1177,9 @@ function TripPlanningContent({
   }, [dayGroups, activeDayFilter]);
 
   const visibleLocations = React.useMemo(() => {
-    if (activeDayFilter === null) return locations;
-    return locations.filter((loc) => loc.dayNumber === activeDayFilter);
-  }, [locations, activeDayFilter]);
+    if (activeDayFilter === null) return shownLocations;
+    return shownLocations.filter((loc) => loc.dayNumber === activeDayFilter);
+  }, [shownLocations, activeDayFilter]);
 
   // Keep the route strip's ends in step with its size, and the selected stop scrolled into view on it.
   useEffect(() => {
@@ -1454,6 +1480,7 @@ function TripPlanningContent({
   const closeAssistant = React.useCallback(() => {
     setAssistantOpen(false);
     setAssistantPlaceId(null);
+    setPreviewChange(null);
   }, []);
 
   // Place links in the assistant's answers ([[place:id|Name]]) open the place's card beside the chat, and show it
@@ -2445,6 +2472,34 @@ function TripPlanningContent({
                   />
                 )}
 
+                {previewChange && (
+                  <div className="sticky top-0 z-10 rounded-xl border border-ink bg-panel p-3 shadow-md" role="status">
+                    <span className="wp-eyebrow">Previewing the assistant&apos;s change</span>
+                    <ul className="mt-1.5 space-y-0.5 text-sm leading-snug text-ink">
+                      {previewChange.summary.map((line) => (
+                        <li key={line}>{line}</li>
+                      ))}
+                    </ul>
+                    <p className="wp-meta mt-1.5">
+                      Nothing has changed yet.{" "}
+                      <span className="text-(--color-success) font-semibold">New</span>,{" "}
+                      <span className="text-(--color-warning) font-semibold">moved</span> and{" "}
+                      <span className="font-semibold line-through">removed</span> stops are marked.
+                    </p>
+                    <div className="mt-2.5 flex flex-wrap gap-2">
+                      <Button size="sm" onClick={() => void assistantRef.current?.decide(previewChange, "apply")}>
+                        Apply
+                      </Button>
+                      <Button size="sm" variant="secondary" onClick={() => void assistantRef.current?.decide(previewChange, "discard")}>
+                        Discard
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => setPreviewChange(null)}>
+                        Exit preview
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
                 {visibleDayGroups.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-border p-8 text-center bg-surface/30 my-4">
                     <p className="text-sm font-semibold text-ink">
@@ -2584,11 +2639,18 @@ function TripPlanningContent({
                                       ? "border-amber ring-2 ring-amber/40"
                                       : nearRank(location.id) > 0
                                         ? "border-amber/60"
-                                        : location.placeId && changedIds.has(location.placeId)
-                                          ? "border-(--color-success) ring-2 ring-(--color-success)/40"
-                                          : "border-border"
+                                        : preview?.diffs[location.id]
+                                          ? PREVIEW_CARD[preview.diffs[location.id]]
+                                          : location.placeId && changedIds.has(location.placeId)
+                                            ? "border-(--color-success) ring-2 ring-(--color-success)/40"
+                                            : "border-border"
                                   }`}
                                 >
+                                  {preview?.diffs[location.id] && (
+                                    <p className={`-mt-1 text-[11px] font-semibold ${PREVIEW_TAG[preview.diffs[location.id]].className}`}>
+                                      {PREVIEW_TAG[preview.diffs[location.id]].label}
+                                    </p>
+                                  )}
                                   {placing && nearRank(location.id) >= 0 && (
                                     <p className="-mt-1 text-[11px] font-semibold text-amber">
                                       {nearRank(location.id) === 0 ? "Closest" : "Also nearby"} ·{" "}
@@ -3283,7 +3345,8 @@ function TripPlanningContent({
 
         {/* Right Map Canvas Area with Overlays */}
         <PlanningMapArea
-          locations={locations}
+          locations={shownLocations}
+          diffs={preview?.diffs}
           selectedLocation={selectedLocation}
           previewLocation={viewingStop}
           onDismissPreview={() => setViewingStopId(null)}
@@ -3771,6 +3834,7 @@ function TripPlanningContent({
                     }`}
                   >
                     <AssistantPanel
+                      ref={assistantRef}
                       tripId={tripId}
                       onClose={closeAssistant}
                       canOpenPlace={canOpenAssistantPlace}
@@ -3778,6 +3842,8 @@ function TripPlanningContent({
                       canEdit={canEditMustVisit}
                       beforeApply={flushPlanSave}
                       onChangeApplied={(change) => void handleAssistantChangeApplied(change)}
+                      previewingId={previewChange?.id ?? null}
+                      onPreviewChange={setPreviewChange}
                     />
                   </div>
                 </div>

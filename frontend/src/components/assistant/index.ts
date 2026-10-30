@@ -1,5 +1,5 @@
 export { default as AssistantPanel } from "./AssistantPanel";
-export type { AssistantPanelProps } from "./AssistantPanel";
+export type { AssistantPanelHandle, AssistantPanelProps } from "./AssistantPanel";
 export { default as MessageList } from "./MessageList";
 export type { ChangeHandlers, MessageListProps, PlaceLinkHandlers } from "./MessageList";
 export { default as ChangeSetCard } from "./ChangeSetCard";

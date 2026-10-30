@@ -1,8 +1,9 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import React from "react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import AssistantPanel from "@/components/assistant/AssistantPanel";
+import AssistantPanel, { type AssistantPanelHandle } from "@/components/assistant/AssistantPanel";
 import ChangeSetCard from "@/components/assistant/ChangeSetCard";
 import * as assistant from "@/lib/assistant";
 import { ApiError } from "@/lib/api";
@@ -101,6 +102,27 @@ describe("ChangeSetCard", () => {
   });
 });
 
+describe("ChangeSetCard's day timeline", () => {
+  it("shows each changed day with what's new and what leaves, and toggles the trip-page preview", async () => {
+    const onPreview = vi.fn();
+    const { rerender } = render(
+      <ChangeSetCard change={relaxDay1} deciding={null} error={null} canDecide onApply={vi.fn()} onDiscard={vi.fn()}
+        onPreview={onPreview} />,
+    );
+    expect(screen.getByText("Day 1 · Paris")).toBeInTheDocument();
+    expect(screen.getByText("Musée d'Orsay")).toHaveClass("line-through");
+    expect(screen.getByText("removed")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Preview on trip" }));
+    expect(onPreview).toHaveBeenCalled();
+
+    rerender(
+      <ChangeSetCard change={relaxDay1} deciding={null} error={null} canDecide onApply={vi.fn()} onDiscard={vi.fn()}
+        onPreview={onPreview} previewing />,
+    );
+    expect(screen.getByRole("button", { name: "Hide preview" })).toHaveAttribute("aria-pressed", "true");
+  });
+});
+
 describe("AssistantPanel with a proposed change", () => {
   it("applies it after saving pending edits, then tells the trip page", async () => {
     const order: string[] = [];
@@ -127,6 +149,25 @@ describe("AssistantPanel with a proposed change", () => {
     expect(await screen.findByText("Discarded")).toBeInTheDocument();
     expect(api.applyAssistantChange).not.toHaveBeenCalled();
     expect(props.onChangeApplied).not.toHaveBeenCalled();
+  });
+
+  it("starts a trip-page preview, and ends it when the previewed change is applied from the page's banner", async () => {
+    api.applyAssistantChange.mockResolvedValueOnce({ ...relaxDay1, status: "applied" });
+    const ref = React.createRef<AssistantPanelHandle>();
+    const onPreviewChange = vi.fn();
+    await askAndGetProposal({ onPreviewChange, previewingId: null, ref });
+    await userEvent.click(screen.getByRole("button", { name: "Preview on trip" }));
+    expect(onPreviewChange).toHaveBeenLastCalledWith(relaxDay1);
+
+    cleanup();
+    clearAssistantCache();
+    onPreviewChange.mockClear();
+    await askAndGetProposal({ onPreviewChange, previewingId: relaxDay1.id, ref });
+    await act(async () => {
+      await ref.current?.decide(relaxDay1, "apply");
+    });
+    expect(await screen.findByText("Applied")).toBeInTheDocument();
+    expect(onPreviewChange).toHaveBeenCalledWith(null);
   });
 
   it("keeps it pending and says why when the trip changed since it was proposed", async () => {
