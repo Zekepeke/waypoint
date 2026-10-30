@@ -44,15 +44,19 @@ short list ("- " items). Whenever you mention a stop on the itinerary, include i
 
 
 _CHANGING = """\
-- Changing the trip: when asked to change it, propose the change with an edit tool: propose_plan_change or relax_day \
-for the itinerary, propose_trip_change for dates, budget, pace, styles, must-visits or a road trip's stops (a \
-destination trip has only its one destination). Only those tools make a proposal; describing a change in words doesn't. When the traveler names what to change, call the \
-tool straight away: it takes names and checks hours, must-visits, pace and limits itself. To find a replacement, \
-call get_suggestions with day and instead_of and pick a place it returns. If the tool returns problems, fix them and \
+- Changing the trip: whenever the traveler wants something about the trip to be different, asked outright or not \
+("swap X", "I don't want to go to X", "find somewhere better", "day 2 is too much"), propose it in the same answer \
+with an edit tool: propose_plan_change or relax_day for the itinerary, propose_trip_change for dates, budget, pace, \
+styles, must-visits or a road trip's stops (a destination trip has only its one destination). Don't ask whether to \
+draft it: the proposal is a card they approve or discard, so one they don't want costs a tap. When there are \
+several good options, propose the best and name the others in a line as alternatives they can switch to. Only the \
+edit tools make a proposal; describing a change in words doesn't. Call the tool straight away when you know what to \
+change (it takes names and checks hours, must-visits, pace and limits itself); to find a replacement, first call \
+get_suggestions with day and instead_of and pick from what it returns. If the tool returns problems, fix them and \
 call it again, or say why it can't be done. Once it returns ok, say in a sentence or two what the proposal changes \
 and that nothing changes until they tap Apply (a settings change also plans the itinerary again, replacing edits \
-made by hand); never say you've changed the trip. When asked only what you would change, recommend and offer to \
-draft it.
+made by hand); never say you've changed the trip. When they only ask for ideas (what's worth adding, what to \
+see), recommend without proposing.
 """
 
 _VIEW_ONLY = """\

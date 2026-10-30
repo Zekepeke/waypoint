@@ -242,3 +242,23 @@ describe("A settings change", () => {
     expect(screen.queryByRole("button", { name: "Preview on trip" })).not.toBeInTheDocument();
   });
 });
+
+describe("An answer written again", () => {
+  it("drops the text streamed before a reset, so only the rewritten answer shows", async () => {
+    let finish: (() => void) | undefined;
+    api.streamAssistantMessage.mockImplementationOnce(async (_t, _c, _q, handlers: AssistantStreamHandlers) => {
+      handlers.onDelta("Here's the draft change: Escribà.");
+      handlers.onReset?.();
+      handlers.onDelta("Proposed: Escribà instead.");
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      handlers.onDone(proposal(), { promptTokens: 1, cachedTokens: 0, completionTokens: 1, model: "m", latencyMs: 1 });
+    });
+    render(<AssistantPanel tripId="trip-1" onClose={vi.fn()} canOpenPlace={() => false} onOpenPlace={vi.fn()} canEdit />);
+    await userEvent.type(screen.getByRole("textbox", { name: "Ask about this trip" }), "yes, draft it{Enter}");
+    expect(await screen.findByText("Proposed: Escribà instead.")).toBeInTheDocument();
+    expect(screen.queryByText(/Here's the draft change/)).not.toBeInTheDocument();
+    await act(async () => finish?.());
+  });
+});

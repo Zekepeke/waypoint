@@ -6,6 +6,7 @@
   PATCH  /trips/{tripId}/assistant/conversations/{id}                  rename
   DELETE /trips/{tripId}/assistant/conversations/{id}
   POST   /trips/{tripId}/assistant/conversations/{id}/messages         ask; the answer streams back (agent/events.py)
+  GET    /trips/{tripId}/assistant/places/{placeId}                    a place an answer links to, for its card
 
 Trip members only. Anything that fails before the answer starts (auth, membership, validation, rate limit) is an
 ordinary JSON error; once streaming, failures arrive as an `error` event. An answer that proposed a change to the
@@ -27,16 +28,26 @@ from google.cloud.firestore import Client as FirestoreClient
 
 from app.config import Settings, get_settings
 from app.dependencies import get_weather_service, require_profile
-from app.errors import ConversationNotFound, ErrorResponse
+from app.errors import ConversationNotFound, ErrorResponse, PlaceNotFound
 from app.firebase import get_db
 from app.rate_limit import limit_chat_messages
 from app.schemas.trips import TripOut
 from app.schemas.users import UserOut
 from app.services.weather import WeatherService
 from recommendation_system.places.tomtom import TomTomHours
+from recommendation_system.schemas import Recommendation
+from recommendation_system.schemas.common import PlaceId
+from recommendation_system.storage import repository as plan_repo
 from trip_assistant.agent.events import ASSISTANT_ERROR, TurnFailed, encode_event, encode_sse
 from trip_assistant.agent.links import ids_in_links
-from trip_assistant.agent.loop import MAX_EDIT_TOOL_ROUNDS, MAX_TOOL_ROUNDS, TurnCompleted, run_turn
+from trip_assistant.agent.loop import (
+    EDIT_TURN_DEADLINE_S,
+    MAX_EDIT_TOOL_ROUNDS,
+    MAX_TOOL_ROUNDS,
+    TURN_DEADLINE_S,
+    TurnCompleted,
+    run_turn,
+)
 from trip_assistant.agent.summary import summarize
 from trip_assistant.api.dependencies import (
     get_change_store,
@@ -87,6 +98,10 @@ _ERRORS: dict[int | str, dict[str, Any]] = {
 
 def _itinerary_ids(snapshot: TripSnapshot) -> set[str]:
     return {a.place_id for d in snapshot.days for a in d.activities if a.place_id}
+
+
+def _itinerary_names(snapshot: TripSnapshot) -> dict[str, str]:
+    return {a.name: a.place_id for d in snapshot.days for a in d.activities if a.place_id}
 
 
 def _owned(store: ConversationStore, trip_id: str, conversation_id: str, uid: str) -> Conversation:
@@ -178,6 +193,20 @@ def delete_conversation(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+@router.get("/{trip_id}/assistant/places/{place_id}", response_model=Recommendation, responses=_ERRORS)
+def get_linked_place(
+    place_id: Annotated[PlaceId, Path()],
+    trip: TripOut = Depends(require_trip_member),
+    db: FirestoreClient = Depends(get_db),
+) -> Recommendation:
+    """One of the trip's scored places, for the card a place link in an answer opens when the trip page doesn't
+    show that place (a suggestion below Additional Activities' cut, say). One document read."""
+    place = plan_repo.load_recommendation(db, trip.id, place_id)
+    if place is None:
+        raise PlaceNotFound()
+    return place
+
+
 @router.post(
     "/{trip_id}/assistant/conversations/{conversation_id}/messages",
     response_class=StreamingResponse,
@@ -243,7 +272,9 @@ async def send_message(
             tokens_per_minute=settings.assistant_tokens_per_minute,
             local_time=local_time,
             known_place_ids=known_ids,
+            known_place_names=_itinerary_names(snapshot),
             max_tool_rounds=MAX_EDIT_TOOL_ROUNDS if registry.has_writes else MAX_TOOL_ROUNDS,
+            deadline_s=EDIT_TURN_DEADLINE_S if registry.has_writes else TURN_DEADLINE_S,
         ):
             if not isinstance(event, TurnCompleted):
                 yield encode_event(event)

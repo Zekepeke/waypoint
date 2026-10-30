@@ -111,6 +111,14 @@ def test_the_names_models_reach_for_are_accepted() -> None:
         {"type": "replace", "remove": "Musée Rodin", "add": "Sainte-Chapelle", "day": 3, "slot": "10:00-11:30"}]})
     assert out["ok"] is True, out
     assert _day(ctx, 3) == [("Sainte-Chapelle", "10:00", "11:30")]
+    # And as it wrote it in another: "from_place" / "to_place".
+    ctx = _ctx()
+    out = _call(ctx, "propose_plan_change", {"ops": [
+        {"type": "replace", "from_place": "p_rodin", "to_place": "p_sainte", "time": "10:00-11:30"}]})
+    assert out["ok"] is True, out
+    # A call missing what it needs is answered with the shape to use.
+    out = _call(_ctx(), "propose_plan_change", {"ops": [{"op": "replace", "new_place": "Sainte-Chapelle"}]})
+    assert out["ok"] is False and '"op":"replace","stop"' in out["problems"][0]
 
 
 def test_an_edit_that_changes_nothing_is_refused() -> None:
@@ -222,3 +230,79 @@ def test_a_turn_with_the_fake_model_builds_the_draft() -> None:
     assert all(e.ok for e in events if isinstance(e, ToolFinished))
     assert ctx.change_draft.summary == ["Make day 1 more relaxed: drop Musée d'Orsay"]
     assert ctx.db.method_calls == []  # type: ignore[union-attr]
+
+
+def _turn(llm: ScriptedLLMClient, ctx: ToolContext, question: str) -> list[object]:
+    async def collect() -> list[object]:
+        return [event async for event in run_turn(
+            llm=llm, registry=REGISTRY, ctx=ctx,
+            prompt=[ChatMessage(role="system", content="rules"), ChatMessage(role="user", content=question)],
+            question=question, conversation_id="c1", budget=TokenBudget(), tokens_per_minute=7000,
+            max_tool_rounds=4)]
+
+    return asyncio.run(collect())
+
+
+def test_an_answer_that_only_describes_a_draft_is_sent_back_for_a_real_proposal() -> None:
+    from trip_assistant.agent.events import AnswerReset
+    from trip_assistant.agent.loop import NO_PROPOSAL_MADE, TurnCompleted
+
+    llm = ScriptedLLMClient([
+        reply("Here's the draft change: replace Musée Rodin with Sainte-Chapelle on day 3."),
+        tool_calls(("propose_plan_change", '{"ops":[{"op":"replace","stop":"Musée Rodin","new_place":"Sainte-Chapelle"}]}')),
+        reply("Proposed: Sainte-Chapelle instead of Musée Rodin on day 3. Tap Apply to make it so."),
+    ])
+    ctx = _ctx()
+    events = _turn(llm, ctx, "yes, draft it")
+    assert any(isinstance(e, AnswerReset) for e in events)
+    assert ctx.change_draft.summary == ["Swap Musée Rodin for Sainte-Chapelle on day 3, 10:00-11:30"]
+    assert llm.calls[1].messages[-1].content == NO_PROPOSAL_MADE
+    done = next(e for e in events if isinstance(e, TurnCompleted))
+    assert done.result.answer.startswith("Proposed:")
+    assert all(m.content != NO_PROPOSAL_MADE for m in done.result.messages)  # the nudge isn't saved
+
+
+def test_ordinary_answers_and_explained_failures_are_left_alone() -> None:
+    from trip_assistant.agent.events import AnswerReset
+
+    llm = ScriptedLLMClient([reply("Day 3 starts at Musée Rodin at 10:00.")])
+    assert not any(isinstance(e, AnswerReset) for e in _turn(llm, _ctx(), "what's first on day 3?"))
+    # The edit tool ran and refused; explaining why isn't a missing proposal.
+    llm = ScriptedLLMClient([
+        tool_calls(("propose_plan_change", '{"ops":[{"op":"move","stop":"Louvre","day":2}]}')),
+        reply("I couldn't draft that: the Louvre is closed on Tuesdays."),
+    ])
+    assert not any(isinstance(e, AnswerReset) for e in _turn(llm, _ctx(), "move the Louvre to day 2"))
+    assert len(llm.calls) == 2
+
+
+def test_a_turn_that_ends_without_text_is_asked_for_its_answer_once() -> None:
+    from trip_assistant.agent.loop import NO_ANSWER_GIVEN, TurnCompleted
+
+    llm = ScriptedLLMClient([
+        tool_calls(("propose_plan_change", '{"ops":[{"op":"move","stop":"Louvre","day":2}]}')),
+        reply(""),
+        reply("The Louvre is closed on Tuesdays, so it can't move to day 2."),
+    ])
+    events = _turn(llm, _ctx(), "move the Louvre to day 2")
+    assert llm.calls[2].messages[-1].content == NO_ANSWER_GIVEN
+    done = next(e for e in events if isinstance(e, TurnCompleted))
+    assert "closed on Tuesdays" in done.result.answer
+
+
+def test_when_the_model_gives_no_answer_the_tools_results_answer() -> None:
+    from trip_assistant.agent.loop import TurnCompleted
+    from trip_assistant.llm.types import LLMUnavailable
+
+    # The edit was refused, then the model fails to answer at all: the refusal is the answer.
+    llm = ScriptedLLMClient([
+        tool_calls(("propose_plan_change", '{"ops":[{"op":"move","stop":"Louvre","day":2}]}')),
+        LLMUnavailable("Tool choice is none, but model called a tool"),
+    ])
+    done = next(e for e in _turn(llm, _ctx(), "move the Louvre to day 2") if isinstance(e, TurnCompleted))
+    assert done.result.answer.startswith("I couldn't make that change: Louvre Museum is closed on Tuesdays")
+    # A change was drafted, then nothing came back twice: the draft is described.
+    ctx = _ctx()
+    llm = ScriptedLLMClient([tool_calls(("relax_day", '{"day":1,"drop":["Musée d\'Orsay"]}')), reply(""), reply("")])
+    done = next(e for e in _turn(llm, ctx, "relax day 1") if isinstance(e, TurnCompleted))
+    assert done.result.answer.startswith("I've drafted this change: Make day 1 more relaxed")

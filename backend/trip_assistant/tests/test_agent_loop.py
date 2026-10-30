@@ -97,9 +97,10 @@ def test_after_max_rounds_extra_lookups_are_refused_not_run() -> None:
     llm = ScriptedLLMClient([*scripts, reply("Final.")])
     events = _run(llm, ToolRegistry([_DayTool()]))
 
-    # tool_choice and the tool list never change between calls: either would invalidate the provider's cache.
+    # tool_choice and the tool list never change while tools are offered (either would invalidate the provider's
+    # cache); once the rounds are spent, the calls go without tools so the model answers.
     assert [call.tool_choice for call in llm.calls] == ["auto"] * (MAX_TOOL_ROUNDS + 2)
-    assert all(len(call.tools) == 1 for call in llm.calls)
+    assert [len(call.tools) for call in llm.calls] == [1] * MAX_TOOL_ROUNDS + [0, 0]
     assert len(_tool_results(events)) == MAX_TOOL_ROUNDS  # the refused round isn't shown as a lookup
     assert "Lookup limit reached" in (llm.calls[-1].messages[-1].content or "")
     completed = events[-1]
@@ -207,3 +208,27 @@ def test_place_ids_written_out_are_dropped_from_the_answer() -> None:
         "The last stop is the Musée d'Orsay.")
     assert clean_links("See [[place:p_orsay|Orsay]] (Place ID: p_orsay) at 15:00.", {"p_orsay"}) == (
         "See [[place:p_orsay|Orsay]] at 15:00.")
+
+
+def test_places_the_answer_names_are_linked_even_when_the_model_doesnt_link_them() -> None:
+    from trip_assistant.agent.links import link_names, merge_names, names_in_tool_result
+
+    result = ('{"options":[{"place_id":"osm_1","name":"Escribà","fit":"good"},'
+              '{"place_id":"osm_2","name":"La Tertulia"},{"place_id":"osm_3","name":"Bar"}]}')
+    names: dict[str, str | None] = {}
+    merge_names(names, names_in_tool_result(result))
+    merge_names(names, {"Taberna del Bierzo": "osm_9"})
+    answer = ("Swap **Taberna Del Bierzo** for Escribà or la tertulia; [[place:osm_1|Escribà]] is best. "
+              "The Bar nearby closes early. Escribàs aren't a thing.")
+    assert link_names(answer, names) == (
+        "Swap [[place:osm_9|Taberna Del Bierzo]] for [[place:osm_1|Escribà]] or [[place:osm_2|la tertulia]]; "
+        "[[place:osm_1|Escribà]] is best. The Bar nearby closes early. Escribàs aren't a thing.")
+
+    merge_names(names, {"La Tertulia": "osm_other"})  # two places with one name: which is meant? Neither.
+    assert link_names("La Tertulia", names) == "La Tertulia"
+
+
+def test_the_call_after_the_last_tool_round_can_only_answer() -> None:
+    llm = ScriptedLLMClient([tool_calls(("get_day", '{"day": 1}'))] * MAX_TOOL_ROUNDS + [reply("Day 1 is set.")])
+    _run(llm, ToolRegistry([_DayTool()]))
+    assert [len(call.tools) for call in llm.calls] == [1] * MAX_TOOL_ROUNDS + [0]

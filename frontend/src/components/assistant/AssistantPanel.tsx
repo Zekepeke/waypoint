@@ -197,6 +197,7 @@ export default function AssistantPanel({
         question,
         {
           onDelta: (text) => setStreamedText((so_far) => so_far + text),
+          onReset: () => setStreamedText(""),
           onToolStart: (tool) => setToolStatus(tool.label ?? "Looking that up"),
           onToolEnd: () => setToolStatus(null),
           onDone: (answer) => {

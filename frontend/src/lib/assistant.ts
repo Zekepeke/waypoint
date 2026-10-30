@@ -1,4 +1,4 @@
-import { ApiError, apiRequest, apiUrl, authHeaders, errorFromResponse } from "@/lib/api";
+import { ApiError, apiRequest, apiUrl, authHeaders, errorFromResponse, type PlanSuggestion } from "@/lib/api";
 import { localNowIso, parseFrames, type Frame } from "@/lib/assistantFormat";
 
 export { splitPlaceLinks, type AnswerPart } from "@/lib/assistantFormat";
@@ -99,6 +99,8 @@ export type AssistantStreamHandlers = {
   onError: (error: AssistantStreamError) => void;
   /** A change the answer proposed, just before onDone (which carries it too, on the message). */
   onChangeSet?: (change: AssistantChangeSet) => void;
+  /** Drop the answer streamed so far: it's being written again. */
+  onReset?: () => void;
 };
 
 const base = (tripId: string) => `/trips/${encodeURIComponent(tripId)}/assistant/conversations`;
@@ -143,6 +145,11 @@ export function discardAssistantChange(tripId: string, changeId: string): Promis
  * (CHANGE_STALE: a newer edit would be thrown away) or it isn't applied (CHANGE_ALREADY_DECIDED). */
 export function undoAssistantChange(tripId: string, changeId: string): Promise<AssistantChangeSet> {
   return apiRequest(changeUrl(tripId, changeId, "undo"), { method: "POST" });
+}
+
+/** One of the trip's places, for the card a place link opens when the trip page doesn't show that place. */
+export function getAssistantPlace(tripId: string, placeId: string): Promise<PlanSuggestion> {
+  return apiRequest(`/trips/${encodeURIComponent(tripId)}/assistant/places/${encodeURIComponent(placeId)}`);
 }
 
 /** The stops a change moved on the itinerary, for the trip page to highlight: the ones it added, moved or retimed
@@ -197,6 +204,9 @@ export async function streamAssistantMessage(
         break;
       case "tool_end":
         handlers.onToolEnd(data as AssistantToolEvent);
+        break;
+      case "reset":
+        handlers.onReset?.();
         break;
       case "change_set":
         handlers.onChangeSet?.(data.change as AssistantChangeSet);

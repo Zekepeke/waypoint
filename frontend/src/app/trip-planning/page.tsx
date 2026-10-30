@@ -41,6 +41,7 @@ import {
   adaptPlanToTripLocations,
   buildRecommenderStops,
   convertDetourToKm,
+  mapPlanSuggestionToSwap,
   rankSwapSuggestions,
   type PlanDaySummary,
 } from "@/lib/tripAdapter";
@@ -104,7 +105,7 @@ import {
 } from "@/components/planning";
 import { AssistantPanel, AssistantPlaceCard, type AssistantPanelHandle } from "@/components/assistant";
 import { Button } from "@/components/ui";
-import { changedPlaceIds, type AssistantChangeSet, type AssistantVisitChange } from "@/lib/assistant";
+import { changedPlaceIds, getAssistantPlace, type AssistantChangeSet, type AssistantVisitChange } from "@/lib/assistant";
 import { previewLocations } from "@/lib/changePreview";
 import { prefetchConversations } from "@/lib/assistantCache";
 
@@ -324,6 +325,10 @@ function TripPlanningContent({
   // The suggested stops panel: what's typed in its search, and the stop open in it for a closer look.
   const [stopQuery, setStopQuery] = useState("");
   const [viewingStopId, setViewingStopId] = useState<string | null>(null);
+  // Places the assistant linked that the page doesn't show (a suggestion below Additional Activities' cut), fetched
+  // when their link is opened, by place id.
+  const [linkedPlaces, setLinkedPlaces] = useState<Record<string, SwapSuggestion>>({});
+  const openingLinkRef = useRef<string | null>(null); // the link opened last, so a slower fetch can't replace it
   const [assistantOpen, setAssistantOpen] = useState(false);
   // An assistant change shown on the itinerary and map before it's applied ("Preview on trip"); editing is off
   // meanwhile, so what's previewed is what Apply writes.
@@ -1484,20 +1489,35 @@ function TripPlanningContent({
   }, []);
 
   // Place links in the assistant's answers ([[place:id|Name]]) open the place's card beside the chat, and show it
-  // on the map: an itinerary stop is selected, a suggestion previewed. Places the trip page doesn't show stay text.
-  const canOpenAssistantPlace = (placeId: string) =>
-    locations.some((loc) => loc.placeId === placeId) ||
-    additionalStops.some((stop) => (stop.placeId ?? stop.place_id) === placeId);
+  // on the map: an itinerary stop is selected, any other place previewed. The backend links only the trip's own
+  // places, so every link opens; one the page doesn't show is fetched first.
+  const canOpenAssistantPlace = () => true;
 
   const openAssistantPlace = (placeId: string) => {
+    openingLinkRef.current = placeId;
     setAssistantPlaceId(placeId);
     const stop = locations.find((loc) => loc.placeId === placeId);
     if (stop) {
       if (selectedId !== stop.id) void selectLocation(stop);
       return;
     }
-    const suggestion = additionalStops.find((s) => (s.placeId ?? s.place_id) === placeId);
-    if (suggestion) setViewingStopId(suggestion.id);
+    const suggestion =
+      additionalStops.find((s) => (s.placeId ?? s.place_id) === placeId) ?? linkedPlaces[placeId];
+    if (suggestion) {
+      setViewingStopId(suggestion.id);
+      return;
+    }
+    if (!tripId) return;
+    getAssistantPlace(tripId, placeId).then(
+      (place) => {
+        const shown = mapPlanSuggestionToSwap(place, 0);
+        setLinkedPlaces((known) => ({ ...known, [placeId]: shown }));
+        if (openingLinkRef.current === placeId) setViewingStopId(shown.id);
+      },
+      () => {
+        if (openingLinkRef.current === placeId) setAssistantPlaceId(null);
+      },
+    );
   };
 
   /** An assistant change was applied or undone: show the saved plan (itinerary, map and budget) and what changed. */
@@ -1520,7 +1540,9 @@ function TripPlanningContent({
   const assistantStop = assistantPlaceId ? locations.find((loc) => loc.placeId === assistantPlaceId) ?? null : null;
   const assistantSuggestion =
     assistantPlaceId && !assistantStop
-      ? additionalStops.find((stop) => (stop.placeId ?? stop.place_id) === assistantPlaceId) ?? null
+      ? additionalStops.find((stop) => (stop.placeId ?? stop.place_id) === assistantPlaceId) ??
+        linkedPlaces[assistantPlaceId] ??
+        null
       : null;
 
   async function selectLocation(location: TripLocation) {
@@ -1887,7 +1909,10 @@ function TripPlanningContent({
       return words.every((word) => text.includes(word));
     });
   }, [additionalStops, stopQuery, selectedStyleFilter, selectedLocationFilter, matchesActivityStyle, getSuggestionLocation]);
-  const viewingStop = additionalStops.find((stop) => stop.id === viewingStopId) ?? null;
+  const viewingStop =
+    additionalStops.find((stop) => stop.id === viewingStopId) ??
+    Object.values(linkedPlaces).find((stop) => stop.id === viewingStopId) ??
+    null;
   // While choosing where a suggested stop goes: the planned visits nearest it, closest first.
   const placingNear = React.useMemo(() => (placing ? nearestVisits(locations, placing, 3) : []), [placing, locations]);
   const nearRank = (id: string) => placingNear.findIndex((entry) => entry.visit.id === id);

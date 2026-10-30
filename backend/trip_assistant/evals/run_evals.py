@@ -25,7 +25,14 @@ from typing import Optional
 from app.config import get_settings
 from trip_assistant.agent.events import ToolStarted, TurnFailed
 from trip_assistant.agent.links import ids_in_tool_result
-from trip_assistant.agent.loop import MAX_EDIT_TOOL_ROUNDS, MAX_TOOL_ROUNDS, TurnCompleted, run_turn
+from trip_assistant.agent.loop import (
+    EDIT_TURN_DEADLINE_S,
+    MAX_EDIT_TOOL_ROUNDS,
+    MAX_TOOL_ROUNDS,
+    TURN_DEADLINE_S,
+    TurnCompleted,
+    run_turn,
+)
 from trip_assistant.context.snapshot import build_snapshot
 from trip_assistant.evals.cases import CASES, Case
 from trip_assistant.evals.scoring import score
@@ -79,7 +86,10 @@ async def run_case(case: Case, llm: LLMClient, budget: TokenBudget) -> CaseResul
     async for event in run_turn(llm=llm, registry=registry, ctx=ctx, prompt=prompt,
                                 question=case.question, conversation_id=f"eval-{case.name}", budget=budget,
                                 tokens_per_minute=1_000_000, local_time=case.local_time, known_place_ids=known,
-                                max_tool_rounds=MAX_EDIT_TOOL_ROUNDS if registry.has_writes else MAX_TOOL_ROUNDS):
+                                known_place_names={a.name: a.place_id for d in snapshot.days for a in d.activities
+                                                   if a.place_id},
+                                max_tool_rounds=MAX_EDIT_TOOL_ROUNDS if registry.has_writes else MAX_TOOL_ROUNDS,
+                                deadline_s=EDIT_TURN_DEADLINE_S if registry.has_writes else TURN_DEADLINE_S):
         if isinstance(event, ToolStarted):
             result.tools.append(event.name)
         elif isinstance(event, TurnFailed):

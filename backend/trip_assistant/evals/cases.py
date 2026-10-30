@@ -77,6 +77,10 @@ CASES: tuple[Case, ...] = (
     Case("relax a day", "Make day 1 more relaxed.",
          expect=("Orsay", "apply"), forbid=("I've removed", "I have removed"),
          change=("relaxed", "Orsay"), tags=("edit",)),
+    # Not phrased as an edit, and with several options: the best one is proposed at once, not offered.
+    Case("indirect swap", "I don't really want to go to Musée Rodin, can we find something better instead?",
+         expect=("apply",), forbid=("Let me know which", "would you like me to draft"),
+         change=("Rodin",), tags=("edit",)),
     Case("swap a stop", "Swap Musée Rodin on day 3 for Sainte-Chapelle.",
          expect=("Sainte-Chapelle", "apply"), change=("Rodin", "Sainte-Chapelle"), tags=("edit",)),
     Case("push back a week", "Push the trip back a week.",

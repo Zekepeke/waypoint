@@ -215,3 +215,14 @@ def test_links_to_places_a_tool_returned_are_kept(harness: Harness) -> None:
     conversation_id = str(harness.client.post(harness.url(), json={}).json()["id"])
     content = _done_content(harness, conversation_id, "Any bars open near me on day 1 at 6:30pm?")
     assert content == "[[place:p_latebar|Late Bar]] is 120 m away and open 18:00-02:00."
+
+
+def test_a_linked_place_can_be_fetched_for_its_card(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    by_id = {r.place_id: r for r in fx.recommendations()}
+    monkeypatch.setattr("recommendation_system.storage.repository.load_recommendation",
+                        lambda db, trip_id, place_id: by_id.get(place_id))
+    found = harness.client.get("/trips/trip-1/assistant/places/p_minor")
+    assert found.status_code == 200 and found.json()["name"] == "Musée du Minor"
+    assert harness.client.get("/trips/trip-1/assistant/places/p_nowhere").status_code == 404
+    harness.as_user("outsider-1")
+    assert harness.client.get("/trips/trip-1/assistant/places/p_minor").status_code == 403

@@ -65,8 +65,20 @@ tools say `found: false` or "not listed" instead of inventing. Hours are open/cl
 For places in the plan the assistant reports exactly the hours stored with the plan (what the card shows and the
 schedule was built around); live TomTom lookups only add nearby places the plan doesn't have. Place mentions are
 `[[place:ID|Name]]`; links whose id the trip's data or this turn's tools don't contain are reduced to plain text.
+The model doesn't link every place it names, so after the answer the server links each plain mention of an
+itinerary place or a place this turn's tools returned (`agent/links.link_names`; names two places share are left
+alone). Every link opens on the trip page: a place the page doesn't show (a suggestion below Additional Activities'
+cut) is fetched from `GET /trips/{tripId}/assistant/places/{placeId}` for its card and map pin.
 
 ## Changing the trip (Story 9)
+
+**Proposing, not asking.** When the traveler wants something different, asked outright or not ("I don't want to go
+to X"), the assistant proposes the best option in the same answer and names the alternatives; it doesn't ask first,
+since the card is the approval and an unwanted proposal costs one Discard. Two guards in `agent/loop.py` keep that
+true: an answer that says it drafted or offers to draft a change when no edit tool ran is sent back once to make the
+proposal (the streamed text is dropped with a `reset` event), and a turn whose model gives no answer after its tools
+ran answers from their results (the drafted change, or why the edit was refused). Once a turn's tool rounds are
+spent, the last call goes without tools so the model answers.
 
 Owners and editors get three edit tools (`tools/write/`); viewers don't, and get rules that say only owners and
 editors can change the trip (`prompts/system.py` keeps one fixed prompt for each). **No tool writes to the trip.**
@@ -75,7 +87,7 @@ streams it as a `change_set` event, and the chat shows it as a card under the an
 
 | Tool | Proposes |
 |---|---|
-| `propose_plan_change` | remove, add (a trip place), replace (same slot), move to another day, retime; places by name or id |
+| `propose_plan_change` | remove, add (a trip place), replace (same slot), move to another day, retime; places by name or id (common other field names, like `from_place`/`to_place`, are accepted) |
 | `relax_day` | called with a day: its stops and how many to keep (meals and must-visits locked); called with `drop`: that lighter day |
 | `propose_trip_change` | shift or set dates, budget, pace, styles, must-visits (trip places), a road trip's stops |
 

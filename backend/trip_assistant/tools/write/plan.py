@@ -32,6 +32,10 @@ MAX_OPS = 8
 FIRST_START = 9 * 60  # an added visit is placed no earlier than 09:00 unless a start is given
 LAST_END = 23 * 60 + 59
 STEP_MIN = 30
+# Shown when an op is missing what it needs, so the model's next call has the right shape.
+OP_SHAPES = ('Each op looks like {"op":"replace","stop":"Musée Rodin","new_place":"Sainte-Chapelle"}, '
+             '{"op":"remove","stop":"..."}, {"op":"add","new_place":"...","day":2}, '
+             '{"op":"move","stop":"...","day":3,"start":"14:00"} or {"op":"retime","stop":"...","start":"15:00"}.')
 NEXT = ("The traveler now sees this as a preview card with Apply and Discard; nothing has changed yet. Say in a "
         "sentence or two what you proposed, and that it applies when they approve it.")
 
@@ -150,10 +154,12 @@ class PlanOp(BaseModel):
     op: Literal["remove", "add", "replace", "move", "retime"] = Field(
         validation_alias=AliasChoices("op", "type", "action"))
     stop: Optional[str] = Field(default=None, max_length=512,
-                                validation_alias=AliasChoices("stop", "place", "remove", "target"),
+                                validation_alias=AliasChoices("stop", "place", "remove", "target", "from_place",
+                                                              "from", "old_place", "current_place"),
                                 description="The planned stop to remove, replace, move or retime (name or place_id).")
     new_place: Optional[str] = Field(default=None, max_length=512,
-                                     validation_alias=AliasChoices("new_place", "add", "with", "replacement"),
+                                     validation_alias=AliasChoices("new_place", "add", "with", "replacement",
+                                                                   "to_place", "to", "replace_with"),
                                      description="add/replace: the place to put in (name or place_id).")
     day: Optional[int] = Field(default=None, ge=1, description="add/move: the day it goes on.")
     start: Optional[str] = Field(default=None, pattern=HHMM,
@@ -199,23 +205,23 @@ async def _run_op(ctx: ToolContext, plan: Plan, op: PlanOp, places: Sequence[Rec
     if op.op == "add":
         ref = op.new_place or op.stop
         if not ref:
-            raise Problem("Say which place to add (new_place).")
+            raise Problem(f"Say which place to add (new_place). {OP_SHAPES}")
         if op.day is None:
-            raise Problem(f"Say which day to add {ref} to.")
+            raise Problem(f"Say which day to add {ref} to. {OP_SHAPES}")
         i = plan.day_at(op.day)
         visit = await _new_visit(ctx, plan, ref, places)
         placed = plan.place(i, visit, op.start, _duration(visit, config))
         return f"Add {placed.name} to day {op.day}, {placed.start_time}-{placed.end_time}"
 
     if not op.stop:
-        raise Problem(f"Say which planned stop to {op.op} (stop).")
+        raise Problem(f"Say which planned stop to {op.op} (stop). {OP_SHAPES}")
     i, current = plan.find(op.stop)
     if op.op == "remove":
         plan.remove(i, current)
         return f"Remove {current.name} from day {_day(plan, i)}"
     if op.op == "replace":
         if not op.new_place:
-            raise Problem(f"Say which place should replace {current.name} (new_place).")
+            raise Problem(f"Say which place should replace {current.name} (new_place). {OP_SHAPES}")
         visit = await _new_visit(ctx, plan, op.new_place, places)
         plan.remove(i, current)
         start, end = minutes(current.start_time), minutes(current.end_time)
@@ -231,7 +237,7 @@ async def _run_op(ctx: ToolContext, plan: Plan, op: PlanOp, places: Sequence[Rec
     length = minutes(current.end_time) - minutes(current.start_time)
     if op.op == "retime":
         if op.start is None:
-            raise Problem(f"Say what time {current.name} should start (start, HH:MM).")
+            raise Problem(f"Say what time {current.name} should start (start, HH:MM). {OP_SHAPES}")
         plan.remove(i, current)
         placed = plan.place(i, current, op.start, length)
         return f"Move {current.name} on day {_day(plan, i)} to {placed.start_time}-{placed.end_time}"
@@ -298,7 +304,8 @@ class ProposePlanChange(Tool[PlanChangeArgs]):
     name = "propose_plan_change"
     description = ("Propose itinerary edits for the traveler to approve: remove, add (a trip place from "
                    "get_suggestions/places_near), replace (swap into the same slot), move to another day, retime. "
-                   "Checked against hours, must-visits and pace; problems come back to fix.")
+                   "Checked against hours, must-visits and pace; problems come back to fix. "
+                   'E.g. {"ops":[{"op":"replace","stop":"Musée Rodin","new_place":"Sainte-Chapelle"}]}')
     args_model = PlanChangeArgs
     read_only = False
 

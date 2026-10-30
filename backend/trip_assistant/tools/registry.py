@@ -167,6 +167,9 @@ class ToolRegistry:
     def has_writes(self) -> bool:
         return any(not tool.read_only for tool in self._tools.values())
 
+    def read_only_names(self) -> set[str]:
+        return {name for name, tool in self._tools.items() if tool.read_only}
+
     def specs(self) -> list[ToolSpec]:
         """Stable order (registration order), so the prompt prefix stays identical turn to turn."""
         return [tool.spec() for tool in self._tools.values()]
