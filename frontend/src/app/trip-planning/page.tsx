@@ -30,7 +30,10 @@ import {
   type TripType,
 } from "@/lib/api";
 import { auth } from "@/lib/firebase";
+import { Button, Modal } from "@/components/ui";
+import TripMembersPanel from "@/components/planning/TripMembersPanel";
 import {
+  forgetSharedTripWorkspace,
   readSharedTripWorkspace,
   readSharedTripWorkspaceAsync,
   saveSharedTripWorkspace,
@@ -184,6 +187,13 @@ function adjustLocalPlanForDates(
   });
 
   return { days: nextDays, locations: nextLocations };
+}
+
+/** The trip is gone, or the signed-in user isn't on it (and it isn't public): show "no access", not the raw error. */
+function isAccessDenied(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return false;
+  if (err.status === 404) return err.code === "TRIP_NOT_FOUND";
+  return err.status === 403 && (err.code === "not_a_member" || err.code === "TRIP_ACCESS_DENIED");
 }
 
 function TripPlanningContent({
@@ -475,6 +485,8 @@ function TripPlanningContent({
 
   // Must-visit places (story 19): editable by the trip's owner and editors, replanned on every change.
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+  const [isMembersOpen, setIsMembersOpen] = useState(false);
+  const [accessDenied, setAccessDenied] = useState(false);
   const [isMustVisitOpen, setIsMustVisitOpen] = useState(false);
   // A search handed over from the suggestions panel when it had no match (story 15).
   const [mustVisitQuery, setMustVisitQuery] = useState<string | null>(null);
@@ -936,6 +948,11 @@ function TripPlanningContent({
       try {
         await fetchWorkspace();
       } catch (err) {
+        if (isAccessDenied(err)) {
+          forgetSharedTripWorkspace(tripId!);
+          if (isMounted) setAccessDenied(true);
+          return;
+        }
         console.warn("Background refresh of the trip failed:", err);
       }
     };
@@ -949,6 +966,11 @@ function TripPlanningContent({
         await fetchWorkspace();
       } catch (err: unknown) {
         if (!isMounted) return;
+        if (isAccessDenied(err)) {
+          forgetSharedTripWorkspace(tripId!);
+          setAccessDenied(true);
+          return;
+        }
         console.error("Error loading trip data:", err);
         const gone = err instanceof ApiError && (err.status === 404 || err.status === 403);
         if (!showingCache || gone) {
@@ -2080,10 +2102,24 @@ function TripPlanningContent({
   return (
     <div
       // Fills the window under the app nav (SiteHeader).
-      className={`h-[calc(100dvh-var(--nav-height))] bg-ground font-body text-ink flex flex-col overflow-hidden ${
+      className={`relative h-[calc(100dvh-var(--nav-height))] bg-ground font-body text-ink flex flex-col overflow-hidden ${
         isResizingSidebar ? "select-none cursor-col-resize" : ""
       }`}
     >
+      {accessDenied && (
+        <div className="absolute inset-0 z-50 flex items-center justify-center bg-ground p-6">
+          <div className="wp-state" role="alert" style={{ maxWidth: "26rem" }}>
+            <h1 className="wp-h3" style={{ marginBottom: "var(--space-2)" }}>
+              You don&apos;t have access to this trip
+            </h1>
+            <p className="wp-body-sm" style={{ color: "var(--color-text-secondary)", marginBottom: "var(--space-5)" }}>
+              It may have been deleted, or you may no longer be on it. Ask the owner to invite you again.
+            </p>
+            <Button onClick={handleBack}>Back to My Trips</Button>
+          </div>
+        </div>
+      )}
+
       {/* Top Navigation Header */}
       <PlanningHeader
         tripTitle={currentTripTitle}
@@ -2097,6 +2133,7 @@ function TripPlanningContent({
         onTempUnitChange={handleTempUnitChange}
         onBack={handleBack}
         onShare={handleShare}
+        onMembers={myRole ? () => setIsMembersOpen(true) : undefined}
         regenerateHref={tripId && canEditMustVisit ? `/trips/create?edit=${encodeURIComponent(tripId)}` : null}
         locationSharing={
           tripId && myRole
@@ -3833,13 +3870,14 @@ function TripPlanningContent({
         onClose={() => setIsShareModalOpen(false)}
         tripId={tripId || ""}
         tripName={currentTripTitle}
-        currentUserId={firebaseUser?.uid}
-        tripMembers={loadedTrip?.tripMembers}
-        onMembersUpdated={(updatedMembers) => {
-          if (loadedTrip) {
-            setLoadedTrip({ ...loadedTrip, tripMembers: updatedMembers });
-          }
-        }}
+        onManageMembers={
+          myRole
+            ? () => {
+                setIsShareModalOpen(false);
+                setIsMembersOpen(true);
+              }
+            : undefined
+        }
         onExport={
           loadedTrip
             ? (format) =>
@@ -3854,6 +3892,19 @@ function TripPlanningContent({
             : undefined
         }
       />
+
+      <Modal open={isMembersOpen} onClose={() => setIsMembersOpen(false)} title="Members" size="wide">
+        <TripMembersPanel
+          tripId={tripId || ""}
+          currentUserId={firebaseUser?.uid}
+          onChanged={() => void refreshWorkspaceRef.current?.()}
+          onLeft={() => {
+            setIsMembersOpen(false);
+            if (tripId) forgetSharedTripWorkspace(tripId);
+            handleBack();
+          }}
+        />
+      </Modal>
     </div>
   );
 }

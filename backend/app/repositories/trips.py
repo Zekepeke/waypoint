@@ -8,7 +8,7 @@ from google.cloud.firestore import Client as FirestoreClient
 from google.cloud.firestore_v1.base_query import FieldFilter
 from google.cloud.firestore_v1.field_path import FieldPath
 
-from app.repositories.member_records import MEMBERS, write_member_added, write_member_removed
+from app.repositories.member_records import MEMBERS, write_member_removed
 from app.schemas.trips import MustVisitPlace, PlaceItem, TripCreate, TripOut
 from app.schemas.users import UserOut
 
@@ -246,30 +246,6 @@ def delete_trip(db: FirestoreClient, trip_id: str) -> None:
     Firestore does not cascade, and recursive_delete batches the writes itself. Deleting a missing
     trip is a no-op, so this is safe to retry."""
     db.recursive_delete(db.collection(TRIPS).document(trip_id))
-
-
-def add_trip_member(
-    db: FirestoreClient,
-    trip_id: str,
-    user: UserOut,
-    role: str = "editor",
-) -> Optional[TripOut]:
-    now = datetime.now(timezone.utc)
-    member_data = {
-        "userId": user.uid,
-        "username": user.username,
-        "email": user.email,
-        "photoUrl": user.photo_url,
-        "role": role,
-        "joinedAt": now,
-        "sharingLocation": False,
-        "lastLatitude": None,
-        "lastLongitude": None,
-    }
-    batch = db.batch()
-    write_member_added(batch, db.collection(TRIPS).document(trip_id), user.uid, member_data, now)
-    batch.commit()
-    return get_trip(db, trip_id)
 
 
 def remove_trip_member(

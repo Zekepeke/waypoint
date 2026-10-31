@@ -10,6 +10,7 @@ import pytest
 from google.cloud.firestore import DELETE_FIELD
 
 from app.repositories import trip_membership, trips as trips_repo
+from app.repositories.member_records import write_member_added
 from app.schemas.trips import TripCreate
 from app.schemas.users import UserOut
 
@@ -25,6 +26,15 @@ def user(uid: str) -> UserOut:
     return UserOut(uid=uid, username=uid.lower(), email=f"{uid}@example.com", auth_provider="password", created_at=T0)
 
 
+def add_editor(db, trip_id: str, uid: str) -> None:
+    now = datetime.now(timezone.utc)
+    member = {"userId": uid, "username": uid.lower(), "role": "editor", "joinedAt": now, "sharingLocation": False,
+              "lastLatitude": None, "lastLongitude": None}
+    batch = db.batch()
+    write_member_added(batch, db.collection("trips").document(trip_id), uid, member, now)
+    batch.commit()
+
+
 def new_trip(db, owner: str, editors: list[str] | None = None, shared_user_ids: list[str] | None = None):
     payload = TripCreate(
         name="Trip", trip_type="destination", start_date=date(2026, 8, 1), end_date=date(2026, 8, 7),
@@ -32,7 +42,7 @@ def new_trip(db, owner: str, editors: list[str] | None = None, shared_user_ids: 
     )
     trip = trips_repo.create_trip(db, caller=user(owner), payload=payload)
     for uid in editors or []:
-        trips_repo.add_trip_member(db, trip.id, user(uid), role="editor")
+        add_editor(db, trip.id, uid)
     return trip
 
 
@@ -103,7 +113,7 @@ def test_create_trip_never_adds_shared_user_ids_as_members(emulator_db, ids):
 def test_add_then_remove_member_keeps_every_copy_in_step(emulator_db, ids):
     trip = new_trip(emulator_db, ids.owner)
 
-    trips_repo.add_trip_member(emulator_db, trip.id, user(ids.a), role="editor")
+    add_editor(emulator_db, trip.id, ids.a)
     assert_in_step(emulator_db, trip.id, {ids.owner: "owner", ids.a: "editor"})
     assert ids.a in raw(emulator_db, trip.id)["sharedUserIds"]
 

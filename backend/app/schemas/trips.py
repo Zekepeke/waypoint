@@ -325,7 +325,8 @@ class TripCreate(_CamelModel):
 class TripMember(_CamelModel):
     user_id: Optional[str] = None
     username: Optional[str] = None
-    email: Optional[str] = None
+    # No email: a trip's members are shown to everyone who can view it (public trips included). Old trips still
+    # store one on the member record; it is simply never returned.
     photo_url: Optional[str] = None
     role: str = "owner"
     joined_at: datetime
@@ -349,13 +350,6 @@ class MemberLocation(_CamelModel):
     longitude: float
     accuracy: Optional[float] = None
     updated_at: datetime
-
-
-class AddTripMemberRequest(_CamelModel):
-    user_id: Optional[str] = None
-    username: Optional[str] = None
-    email: Optional[str] = None
-    role: Literal["editor", "viewer"] = "editor"
 
 
 class TripOut(_CamelModel):

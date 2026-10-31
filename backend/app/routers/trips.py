@@ -23,7 +23,6 @@ from app.schemas.members import InviteCreate, InviteOut, TripMembersOut
 from app.schemas.places import TripRouteResult
 from app.services.duffel import get_destination_flight_route
 from app.schemas.trips import (
-    AddTripMemberRequest,
     LocationUpdate,
     MemberLocation,
     NameUpdate,
@@ -317,21 +316,6 @@ def list_trip_members(
 ) -> TripMembersOut:
     """The trip's members (owner first) and its pending invites. Members only."""
     return members_service.list_members(db, caller, trip_id)
-
-
-@router.post(
-    "/{trip_id}/members",
-    response_model=TripOut,
-    responses=_MEMBER_ERRORS,
-)
-def add_trip_member(
-    trip_id: Annotated[str, Path()],
-    payload: AddTripMemberRequest,
-    caller: UserOut = Depends(require_profile),
-    db: FirestoreClient = Depends(get_db),
-) -> TripOut:
-    """Add a collaborator to the trip at once, without an invite. Owners only. Replaced by invites in Story 11."""
-    return trips_service.add_trip_member(db, caller, trip_id, payload)
 
 
 @router.delete("/{trip_id}/members/{user_id}", response_model=TripOut, responses=_MEMBER_ERRORS)

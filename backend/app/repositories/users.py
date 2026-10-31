@@ -178,35 +178,6 @@ def delete_username_reservations(db: FirestoreClient, uid: str) -> list[str]:
     return released
 
 
-def get_user_by_username(db: FirestoreClient, username: str) -> Optional[UserOut]:
-    snap = db.collection(USERNAMES).document(username.strip().lower()).get()
-    if not snap.exists:
-        return None
-    uid = (snap.to_dict() or {}).get("uid")
-    if not uid:
-        return None
-    return get_user(db, uid)
-
-
-def get_user_by_email(db: FirestoreClient, email: str) -> Optional[UserOut]:
-    target_email = email.strip().lower()
-    try:
-        query = db.collection(USERS).where(filter=FieldFilter("email", "==", target_email)).limit(1)
-        for snap in query.stream():
-            return _to_user_out(snap.id, snap.to_dict() or {})
-    except Exception:
-        pass
-
-    try:
-        for snap in db.collection(USERS).limit(100).stream():
-            data = snap.to_dict() or {}
-            if (data.get("email") or "").lower() == target_email:
-                return _to_user_out(snap.id, data)
-    except Exception:
-        pass
-    return None
-
-
 def search_usernames(db: FirestoreClient, prefix: str, limit: int) -> list[UserSearchResult]:
     """Users whose username starts with prefix (already lowercased, as usernames are stored), in username order.
     A range query on one field: Firestore's automatic single-field index serves it."""

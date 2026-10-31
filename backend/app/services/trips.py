@@ -11,7 +11,6 @@ from google.cloud.firestore import Client as FirestoreClient
 from app.errors import (
     NotAMember,
     OwnerOnly,
-    ProfileNotFound,
     RouteNotComputable,
     RouteNotDrivable,
     TripAccessDenied,
@@ -20,7 +19,6 @@ from app.errors import (
 from app.repositories import invites as invites_repo, trip_membership as membership_repo, trips as trips_repo, users as users_repo
 from app.schemas.places import TripRouteResult, TripRouteStop
 from app.schemas.trips import (
-    AddTripMemberRequest,
     LocationUpdate,
     MemberLocation,
     PlaceItem,
@@ -607,41 +605,6 @@ def delete_trip(
         raise TripAccessDenied()
 
     trips_repo.delete_trip(db, trip_id)
-
-
-def add_trip_member(
-    db: FirestoreClient,
-    caller: UserOut,
-    trip_id: str,
-    payload: AddTripMemberRequest,
-) -> TripOut:
-    """Add a collaborator (editor or viewer) to the trip. Owners only."""
-    trip = trips_repo.get_trip(db, trip_id)
-    if trip is None:
-        raise TripNotFound()
-
-    member = trip.trip_members.get(caller.uid)
-    if member is None:
-        raise NotAMember()
-    if member.role != "owner":
-        raise OwnerOnly()
-
-    # Find the target user
-    target_user: Optional[UserOut] = None
-    if payload.user_id:
-        target_user = users_repo.get_user(db, payload.user_id)
-    elif payload.username:
-        target_user = users_repo.get_user_by_username(db, payload.username)
-    elif payload.email:
-        target_user = users_repo.get_user_by_email(db, payload.email)
-
-    if target_user is None:
-        raise ProfileNotFound()
-
-    updated = trips_repo.add_trip_member(db, trip_id, target_user, role=payload.role)
-    if updated is None:
-        raise TripNotFound()
-    return updated
 
 
 def remove_trip_member(
