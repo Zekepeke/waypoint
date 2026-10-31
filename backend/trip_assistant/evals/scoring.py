@@ -39,7 +39,7 @@ def _missing(expectations: Sequence[Expectation], text: str) -> list[str]:
 def score(case: Case, answer: str, known_place_ids: set[str], change_log: Sequence[str] = ()) -> Score:
     text = normalize(LINK.sub(lambda m: m.group(2), answer))  # links read as their names
     missing = _missing(case.expect, text)
-    if case.change is None and change_log:
+    if case.change is None and change_log and not case.may_propose:
         missing.append(f"no change proposed (proposed: {list(change_log)})")
     elif case.change is not None:
         if not change_log:

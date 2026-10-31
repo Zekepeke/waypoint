@@ -150,14 +150,17 @@ a trip yet (Story 2), so "near my hotel" gets an honest "no hotel saved". Distan
 
 ```
 cd backend && source .venv/bin/activate
-python -m trip_assistant.evals.run_evals                 # 29 cases, several minutes (paced under the token limit)
-python -m trip_assistant.evals.run_evals --only edit     # the 8 edit cases (Story 9)
+python -m trip_assistant.evals.run_evals                 # 43 cases, several minutes (paced under the token limit)
+python -m trip_assistant.evals.run_evals --only edit     # edit requests (Story 9)
+python -m trip_assistant.evals.run_evals --only implied  # 11 questions whose intent is only implied
 ```
 
 `evals/cases.py` asks about the fixed Paris trip (`tests/trip_fixtures.py`): the acceptance-criteria questions and
 traps (excluded and closed places, unknown hours, a day the trip doesn't have, a hotel, outside history, "today"),
 and edit requests (relax a day, swap a stop, move a stop to a day it's closed, push the trip back, pace,
-must-visits, a stop on a destination trip, a viewer asking). Cases run as the owner with the edit tools. An answer
+must-visits, a stop on a destination trip, a viewer asking), questions that look for something new ("is there a
+club?", answered from Additional Activities), and questions whose intent is only implied ("we'll be wiped out by the
+afternoon", "day 3 feels empty", "is anything closed when I get there?"). Cases run as the owner with the edit tools. An answer
 passes when every expected fact is in it, nothing forbidden is, no unknown place link survives, and the turn proposed
 the change the case expects (or none, for every question that isn't an edit request). Run it after changing the prompt, the tools or the model, and put the summary line in the PR.
 Latest full run (2026-10-26, gpt-oss-120b, 12 tools): 21/22, median answer 1.1 s (first token ~1.0 s), slowest

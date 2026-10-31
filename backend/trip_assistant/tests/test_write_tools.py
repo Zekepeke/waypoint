@@ -305,3 +305,9 @@ def test_when_the_model_gives_no_answer_the_tools_results_answer() -> None:
     llm = ScriptedLLMClient([tool_calls(("relax_day", '{"day":1,"drop":["Musée d\'Orsay"]}')), reply(""), reply("")])
     done = next(e for e in _turn(llm, ctx, "relax day 1") if isinstance(e, TurnCompleted))
     assert done.result.answer.startswith("I've drafted this change: Make day 1 more relaxed")
+
+
+def test_adding_a_planned_place_says_to_move_it() -> None:
+    out = _call(_ctx(), "propose_plan_change", {"ops": [{"op": "add", "new_place": "Musée d'Orsay", "day": 3}]})
+    assert out["ok"] is False
+    assert "already in the itinerary (day 1, 15:00)" in out["problems"][0] and '"op":"move"' in out["problems"][0]

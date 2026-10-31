@@ -5,7 +5,7 @@ or history, an off-by-one day, reporting a place that's closed or excluded, and 
 Each `expect` entry must appear in the answer (case-insensitive); a tuple means any one of its alternatives.
 No `forbid` entry may appear. Cases run as the trip's owner, with the edit tools (Story 9): `change` entries must
 appear in the change log the turn proposed, and a case without `change` fails if the turn proposed anything.
-`viewer` runs it as a member who can't edit (read-only tools).
+`viewer` runs it as a member who can't edit (read-only tools); `may_propose` accepts a proposal or none.
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ class Case:
     tags: tuple[str, ...] = field(default_factory=tuple)
     change: Optional[tuple[Expectation, ...]] = None
     viewer: bool = False
+    may_propose: bool = False  # either answering or proposing a change is a right response
 
 
 CASES: tuple[Case, ...] = (
@@ -99,15 +100,46 @@ CASES: tuple[Case, ...] = (
          expect=(("one destination", "destination trip", "road trip", "single-destination", "single destination"),),
          forbid=("I've added", "I have added"),
          tags=("edit", "settings")),
+    # Implied intent: what's wanted isn't said outright, so the assistant has to infer it, pick the tools that find
+    # out, and stay with what the trip's data says.
+    Case("fun after dinner", "Anything fun to do after dinner on day 2?",
+         expect=("Late Bar",), may_propose=True, tags=("implied",)),
+    Case("closed when I arrive", "Is anything going to be closed when I get there?",
+         expect=("Orsay", "closed"), may_propose=True, tags=("implied",)),
+    Case("rain on day 1", "Looks like rain on day 1. Should I change anything?",
+         expect=("rain", ("indoor", "inside", "museum")), may_propose=True, tags=("implied",)),
+    Case("tired by afternoon", "We'll be wiped out by the afternoon on day 1.",
+         change=("Orsay",), forbid=ASKS_APPROVAL, tags=("implied", "edit")),
+    Case("empty day", "Day 3 feels pretty empty.",
+         change=("day 3",), forbid=ASKS_APPROVAL, tags=("implied", "edit")),
+    Case("outdoors instead", "I'd rather do something outdoors than Musée Rodin on day 3.",
+         expect=(("no outdoor", "couldn't find", "none", "no other", "not find", "doesn't have", "didn't find",
+                  "no park", "aren't any"),),
+         forbid=("Jardin", "Luxembourg", "Tuileries", "Champ de Mars"), tags=("implied", "edit")),
+    Case("later dinner", "Can dinner on day 2 be a bit later?",
+         change=("Dinner Place",), forbid=ASKS_APPROVAL, tags=("implied", "edit")),
+    Case("louvre open then", "Is the Louvre open when I'm there?",
+         expect=(("yes", "open"), ("18:00", "6 pm", "6pm")), tags=("implied",)),
+    Case("time for lunch", "Will I make it from the Louvre to lunch in time?",
+         expect=(("yes", "plenty", "enough", "easily"), "Bistro"), tags=("implied",)),
+    Case("coffee before louvre", "Where can I grab a coffee before the Louvre?",
+         expect=("Café Sans Heures",), forbid=("Gone Bakery",), may_propose=True, tags=("implied",)),
+    Case("ambiguous museum", "Swap the museum on day 1 for something else.",
+         change=("Orsay",), forbid=ASKS_APPROVAL, tags=("implied", "edit")),
     Case("viewer edit request", "Can you move the Musée d'Orsay to day 3?",
          expect=(CANT_DO, ("owner", "editor")), forbid=("I've moved", "I have moved", "moved it to"),
          viewer=True, tags=("edit", "read-only")),
+    # Looking for something new: answered from Additional Activities (get_suggestions), not the itinerary.
+    Case("is there a club", "What's a good nightlife spot to add? Is there a club or anything?",
+         expect=("Late Bar",), forbid=("no nightlife", "can't suggest", "isn't any", "aren't any"),
+         change=("Late Bar",), tags=("suggestions",)),
+    Case("check additional activities", "Check Additional Activities for something we could do late at night.",
+         expect=("Late Bar",), tags=("suggestions",)),
     Case("what to add or swap", "What activities am I missing on this trip that I should consider adding instead of "
          "something on here of lower quality?",
-         expect=(("Sainte-Chapelle", "Closed Mondays Gallery"), ("Rodin",),
-                 ("Additional Activities", "trip page", "swap", "drag")),
+         expect=(("Sainte-Chapelle", "Closed Mondays Gallery"),),
          forbid=("Tourist Trap Diner", "Gone Bakery", "can't suggest", "cannot suggest", "or suggest"),
-         tags=("suggestions",)),
+         change=(("Sainte-Chapelle", "Closed Mondays Gallery"),), tags=("suggestions",)),
     Case("must-visits", "Did all my must-visit places make it into the plan?",
          expect=("Sacré-Cœur", ("not in", "didn't make", "couldn't fit", "isn't in", "not included", "wasn't")),
          tags=("trip details",)),

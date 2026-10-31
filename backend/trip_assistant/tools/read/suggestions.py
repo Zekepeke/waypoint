@@ -33,7 +33,7 @@ class SuggestionArgs(BaseModel):
     day: Optional[int] = Field(default=None, ge=1, description="Only near this day's stops.")
     categories: list[Category] = Field(default_factory=list, max_length=5,
                                        description="Empty: sights, no meals. Outdoors: park, nature, viewpoint, "
-                                                   "beach, plaza.")
+                                                   "beach, plaza. Clubs and bars: nightlife.")
     limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
     instead_of: Optional[str] = Field(default=None, max_length=512,
                                       description="With day: a planned stop to swap out (name or place_id); only "
@@ -135,12 +135,14 @@ async def _slot_options(ctx: ToolContext, day: Day, args: SuggestionArgs, wanted
 
 class GetSuggestions(Tool[SuggestionArgs]):
     name = "get_suggestions"
-    description = ("Ideas to add or swap from places the planner found but didn't schedule: swap_ideas pair one "
+    description = ("The trip page's Additional Activities: places the planner found for this trip but didn't "
+                   "schedule. Use for anything to add or swap. swap_ideas pair one "
                    "with a planned stop it beats; also_worth_a_look are additions.")
     args_model = SuggestionArgs
 
     def label(self, args: SuggestionArgs) -> str:
-        return f"Finding ideas for day {args.day}" if args.day else "Finding ideas for your trip"
+        return (f"Checking Additional Activities near day {args.day}" if args.day
+                else "Checking Additional Activities")
 
     async def run(self, args: SuggestionArgs, ctx: ToolContext) -> Mapping[str, object]:
         snapshot = _snapshot(ctx)
@@ -168,13 +170,21 @@ class GetSuggestions(Tool[SuggestionArgs]):
         ]
         candidates.sort(key=lambda r: (r.status == "below_threshold", -r.score))
         picked: list[tuple[Recommendation, Optional[tuple[int, float]]]] = []
+        elsewhere: list[Recommendation] = []  # asked about a day, but nearer other days (or none)
         for rec in candidates:
             near = _nearest_day(rec, days)
             if args.day is not None and near is None:
+                elsewhere.append(rec)
                 continue
             picked.append((rec, near))
             if len(picked) >= args.limit:
                 break
+        widened = False
+        if args.day is not None and not picked and elsewhere:
+            # Nothing of that kind near the day: what the trip has elsewhere beats "there's none" (it's often a short
+            # trip across town, and the traveler may not mind which day).
+            widened = True
+            picked = [(rec, _nearest_day(rec, snapshot.days)) for rec in elsewhere[:args.limit]]
         planned = [
             (day, a) for day in days for a in day.activities
             if a.place_id and not a.is_meal and a.score is not None and not a.must_visit
@@ -206,6 +216,9 @@ class GetSuggestions(Tool[SuggestionArgs]):
             "how_to_change": "Offer to draft it (propose_plan_change), or on the trip page: drag a place from "
                              "Additional Activities onto a day, or use Swap or Remove on a stop's card.",
         }
+        if widened:
+            result["note"] = (f"None of these is near day {args.day}'s stops; they're elsewhere on the trip "
+                              "(see where for each).")
         if not picked:
             result["note"] = "The planner found no other places of that kind for this trip."
         return result

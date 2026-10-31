@@ -189,7 +189,9 @@ async def _new_visit(ctx: ToolContext, plan: Plan, ref: str, places: Sequence[Re
         raise Problem(f"Several places match '{ref}': {names}. Use the place_id.")
     found = unique[0]
     if plan.is_planned(found.place_id):
-        raise Problem(f"{found.name} is already in the itinerary.")
+        day, planned = plan.find(found.place_id or found.name)
+        raise Problem(f"{found.name} is already in the itinerary (day {_day(plan, day)}, {planned.start_time}). To "
+                      f'put it on another day or time, move it: {{"op":"move","stop":"{found.name}","day":N}}.')
     if isinstance(found, Recommendation):
         if found.category == "lodging":
             raise Problem(f"{found.name} is lodging, not a stop to schedule.")

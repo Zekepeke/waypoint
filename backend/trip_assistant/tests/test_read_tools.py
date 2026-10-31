@@ -226,3 +226,14 @@ def test_a_linked_place_can_be_fetched_for_its_card(harness: Harness, monkeypatc
     assert harness.client.get("/trips/trip-1/assistant/places/p_nowhere").status_code == 404
     harness.as_user("outsider-1")
     assert harness.client.get("/trips/trip-1/assistant/places/p_minor").status_code == 403
+
+
+def test_suggestions_for_a_day_widen_to_the_whole_trip_rather_than_say_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    from trip_assistant.tools.read import suggestions
+
+    monkeypatch.setattr(suggestions, "NEAR_DAY_KM", {"explore": 0.05, "transit": 0.05})  # nothing is "near" day 2
+    out = _call("get_suggestions", {"day": 2, "categories": ["nightlife"]})
+    assert out["found"] is True
+    assert [s["add"]["name"] if "add" in s else s["name"] for s in [*out["swap_ideas"], *out["also_worth_a_look"]]] == [
+        "Late Bar"]
+    assert "None of these is near day 2" in out["note"]
