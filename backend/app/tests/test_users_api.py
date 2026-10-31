@@ -381,7 +381,7 @@ def test_search_users_success(monkeypatch):
     from app.firebase import get_db
     from app.main import app
     from app.schemas.users import UserOut, UserSearchResult
-    from app.services import users as users_service
+    from app.services import members as members_service
 
     caller = UserOut(
         uid="caller-uid",
@@ -395,10 +395,10 @@ def test_search_users_success(monkeypatch):
     app.dependency_overrides[get_db] = lambda: None
 
     mock_results = [
-        UserSearchResult(uid="target-1", username="alex_traveler", email="alex@example.com", photo_url=None),
-        UserSearchResult(uid="target-2", username="alex_smith", email="asmith@example.com", photo_url=None),
+        UserSearchResult(uid="target-1", username="alex_traveler"),
+        UserSearchResult(uid="target-2", username="alex_smith", invited=True),
     ]
-    monkeypatch.setattr(users_service, "search_users", lambda db, caller, q: mock_results)
+    monkeypatch.setattr(members_service, "search_users", lambda db, caller, q, trip_id: mock_results)
 
     try:
         res = TestClient(app).get("/users/search?q=alex")
@@ -406,6 +406,7 @@ def test_search_users_success(monkeypatch):
         data = res.json()
         assert len(data) == 2
         assert data[0]["username"] == "alex_traveler"
-        assert data[0]["email"] == "alex@example.com"
+        assert data[0] == {"uid": "target-1", "username": "alex_traveler", "invited": False}  # no email
+        assert data[1]["invited"] is True
     finally:
         app.dependency_overrides.clear()

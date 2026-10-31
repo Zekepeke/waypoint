@@ -8,8 +8,16 @@ from typing import TYPE_CHECKING, Optional
 
 from google.cloud.firestore import Client as FirestoreClient
 
-from app.errors import ProfileNotFound, RouteNotComputable, RouteNotDrivable, TripAccessDenied, TripNotFound
-from app.repositories import trip_membership as membership_repo, trips as trips_repo, users as users_repo
+from app.errors import (
+    NotAMember,
+    OwnerOnly,
+    ProfileNotFound,
+    RouteNotComputable,
+    RouteNotDrivable,
+    TripAccessDenied,
+    TripNotFound,
+)
+from app.repositories import invites as invites_repo, trip_membership as membership_repo, trips as trips_repo, users as users_repo
 from app.schemas.places import TripRouteResult, TripRouteStop
 from app.schemas.trips import (
     AddTripMemberRequest,
@@ -22,6 +30,7 @@ from app.schemas.trips import (
     TripOut,
 )
 from app.schemas.users import UserOut
+from app.services import members as members_service
 
 if TYPE_CHECKING:
     from app.services.places import PlacesService
@@ -525,7 +534,13 @@ async def create_trip(
             except Exception as exc:
                 logger.warning("Could not resolve scenic destination photo for %r: %r", dest_query, exc)
 
-    return await asyncio.to_thread(trips_repo.create_trip, db, caller=caller, payload=payload)
+    trip = await asyncio.to_thread(trips_repo.create_trip, db, caller=caller, payload=payload)
+    if payload.shared_user_ids:
+        # The creator is the only member at creation; anyone named here is invited and joins by accepting.
+        await asyncio.to_thread(
+            members_service.invite_many, db, caller, trip.id, trip.name, payload.shared_user_ids
+        )
+    return trip
 
 
 def get_trip(
@@ -606,8 +621,10 @@ def add_trip_member(
         raise TripNotFound()
 
     member = trip.trip_members.get(caller.uid)
-    if member is None or member.role != "owner":
-        raise TripAccessDenied()
+    if member is None:
+        raise NotAMember()
+    if member.role != "owner":
+        raise OwnerOnly()
 
     # Find the target user
     target_user: Optional[UserOut] = None
@@ -633,25 +650,34 @@ def remove_trip_member(
     trip_id: str,
     target_user_id: str,
 ) -> TripOut:
-    """Remove a collaborator from the trip. Owners can remove anyone; members can remove themselves."""
+    """Remove a collaborator from the trip. Owners can remove anyone but an owner; members can remove themselves.
+    Removing someone who isn't a member is not an error (it cancels their pending invite), and the invite for
+    this user and trip is deleted either way."""
     trip = trips_repo.get_trip(db, trip_id)
     if trip is None:
         raise TripNotFound()
 
     caller_member = trip.trip_members.get(caller.uid)
     if caller_member is None:
-        raise TripAccessDenied()
+        raise NotAMember()
 
     if caller.uid != target_user_id and caller_member.role != "owner":
-        raise TripAccessDenied()
+        raise OwnerOnly()
 
     target_member = trip.trip_members.get(target_user_id)
     if target_member and target_member.role == "owner":
-        raise TripAccessDenied()
+        raise TripAccessDenied("A trip's owner can't be removed.")
+
+    if target_member is None:
+        invites_repo.delete_invite(db, trip_id, target_user_id)
+        logger.info("member remove trip=%s by=%s target=%s (not a member; invite cleared)", trip_id, caller.uid, target_user_id)
+        return trip
 
     updated = trips_repo.remove_trip_member(db, trip_id, target_user_id)
     if updated is None:
         raise TripNotFound()
+    invites_repo.delete_invite(db, trip_id, target_user_id)
+    logger.info("member remove trip=%s by=%s target=%s", trip_id, caller.uid, target_user_id)
     return updated
 
 

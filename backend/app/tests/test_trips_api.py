@@ -498,7 +498,7 @@ def test_add_trip_member_as_owner_success(monkeypatch):
 
     client = TestClient(app)
     owner = make_profile(uid="owner-1")
-    app.dependency_overrides[dependencies.optional_profile] = lambda: owner
+    app.dependency_overrides[dependencies.require_profile] = lambda: owner
     app.dependency_overrides[get_db] = lambda: MagicMock()
 
     dummy_trip = TripOut(
@@ -535,7 +535,7 @@ def test_remove_trip_member_success(monkeypatch):
 
     client = TestClient(app)
     owner = make_profile(uid="owner-1")
-    app.dependency_overrides[dependencies.optional_profile] = lambda: owner
+    app.dependency_overrides[dependencies.require_profile] = lambda: owner
     app.dependency_overrides[get_db] = lambda: MagicMock()
 
     dummy_trip = TripOut(
@@ -661,10 +661,10 @@ def test_create_trip_with_public_and_sharing_fields():
         data = res.json()
         assert data["isPublic"] is True
         assert data["visibility"] == "public"
-        assert data["sharedUserIds"] == ["user-friend-1", "user-friend-2"]
+        # Named users are invited, not added: the creator is the only member until they accept.
+        assert data["sharedUserIds"] == []
         assert data["isSharedOnHomepage"] is True
-        assert "user-friend-1" in data["tripMembers"]
-        assert "user-friend-2" in data["tripMembers"]
+        assert len(data["tripMembers"]) == 1
     finally:
         app.dependency_overrides.clear()
 

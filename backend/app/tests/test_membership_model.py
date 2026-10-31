@@ -25,12 +25,15 @@ def user(uid: str) -> UserOut:
     return UserOut(uid=uid, username=uid.lower(), email=f"{uid}@example.com", auth_provider="password", created_at=T0)
 
 
-def new_trip(db, owner: str, shared: list[str] | None = None):
+def new_trip(db, owner: str, editors: list[str] | None = None, shared_user_ids: list[str] | None = None):
     payload = TripCreate(
         name="Trip", trip_type="destination", start_date=date(2026, 8, 1), end_date=date(2026, 8, 7),
-        primary_destination="Rome", shared_user_ids=shared or [], preferences={"budget": 1000},
+        primary_destination="Rome", shared_user_ids=shared_user_ids or [], preferences={"budget": 1000},
     )
-    return trips_repo.create_trip(db, caller=user(owner), payload=payload)
+    trip = trips_repo.create_trip(db, caller=user(owner), payload=payload)
+    for uid in editors or []:
+        trips_repo.add_trip_member(db, trip.id, user(uid), role="editor")
+    return trip
 
 
 def raw(db, trip_id: str) -> dict:
@@ -92,9 +95,9 @@ def test_create_trip_puts_the_creator_in_member_ids(emulator_db, ids):
     assert_in_step(emulator_db, trip.id, {ids.owner: "owner"})
 
 
-def test_create_trip_with_shared_users_makes_them_editors(emulator_db, ids):
-    trip = new_trip(emulator_db, ids.owner, [ids.a, ids.owner])
-    assert_in_step(emulator_db, trip.id, {ids.owner: "owner", ids.a: "editor"})
+def test_create_trip_never_adds_shared_user_ids_as_members(emulator_db, ids):
+    trip = new_trip(emulator_db, ids.owner, shared_user_ids=[ids.a])  # they become invites in the service
+    assert_in_step(emulator_db, trip.id, {ids.owner: "owner"})
 
 
 def test_add_then_remove_member_keeps_every_copy_in_step(emulator_db, ids):

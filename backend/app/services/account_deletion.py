@@ -9,7 +9,7 @@ from google.cloud.firestore import Client as FirestoreClient
 from app.dependencies import AuthenticatedUser
 from app.errors import RequiresRecentLogin
 from app.firebase import auth, init_app
-from app.repositories import trip_membership, trips as trips_repo, users as users_repo
+from app.repositories import invites as invites_repo, trip_membership, trips as trips_repo, users as users_repo
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +49,7 @@ def _delete_trips(db: FirestoreClient, uid: str) -> dict[str, int]:
 
 def delete_account(db: FirestoreClient, caller: AuthenticatedUser, now: Optional[float] = None) -> None:
     """Delete everything the caller owns, in an order that leaves a retryable account on failure:
-    trips, user doc, username reservation, and the Firebase Auth user last.
+    trips, invites, user doc, username reservation, and the Firebase Auth user last.
 
     Every step treats "already gone" as success, so calling again after a failure finishes the job."""
     now = time.time() if now is None else now
@@ -59,6 +59,7 @@ def delete_account(db: FirestoreClient, caller: AuthenticatedUser, now: Optional
     uid = caller.uid
     logger.info("account deletion uid=%s started", uid)
     _step(uid, "trips", lambda: _delete_trips(db, uid))
+    _step(uid, "invites", lambda: invites_repo.delete_invites_for_user(db, uid))
     _step(uid, "user_doc", lambda: users_repo.delete_user_doc(db, uid))
     _step(uid, "username", lambda: users_repo.delete_username_reservations(db, uid))
     _step(uid, "auth_user", lambda: _delete_auth_user(uid))

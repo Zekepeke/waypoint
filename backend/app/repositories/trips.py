@@ -51,8 +51,9 @@ def create_trip(
         "roundTrip": payload.round_trip if payload.round_trip is not None else payload.is_round_trip,
         "visibility": payload.visibility,
         "isPublic": payload.is_public,
-        "sharedUserIds": payload.shared_user_ids,
-        "memberIds": [caller.uid, *dict.fromkeys(uid for uid in payload.shared_user_ids if uid != caller.uid)],
+        # Only the creator is a member; payload.shared_user_ids become invites (services/trips.py create_trip).
+        "sharedUserIds": [],
+        "memberIds": [caller.uid],
         "isSharedOnHomepage": payload.is_shared_on_homepage,
         "tripMembers": {
             caller.uid: {
@@ -65,17 +66,6 @@ def create_trip(
                 "sharingLocation": False,
                 "lastLatitude": None,
                 "lastLongitude": None,
-            },
-            **{
-                uid: {
-                    "role": "editor",
-                    "joinedAt": now,
-                    "sharingLocation": False,
-                    "lastLatitude": None,
-                    "lastLongitude": None,
-                }
-                for uid in payload.shared_user_ids
-                if uid != caller.uid
             },
         },
         "destinationSummary": destination_summary,
@@ -118,20 +108,6 @@ def create_trip(
     batch = db.batch()
     batch.set(trip_ref, trip_data)
     batch.set(trip_ref.collection(MEMBERS).document(caller.uid), member_data)
-    for uid in payload.shared_user_ids:
-        if uid != caller.uid:
-            batch.set(
-                trip_ref.collection(MEMBERS).document(uid),
-                {
-                    "userId": uid,
-                    "username": uid,
-                    "role": "editor",
-                    "joinedAt": now,
-                    "sharingLocation": False,
-                    "lastLatitude": None,
-                    "lastLongitude": None,
-                },
-            )
     batch.commit()
 
     return TripOut.model_validate(trip_data)
@@ -154,9 +130,14 @@ def list_user_trips(db: FirestoreClient, user_uid: str) -> list[TripOut]:
 
     def collect(label: str, build_query: Callable[[], Any], legacy_owner: bool = False) -> None:
         try:
-            for snap in build_query().stream():
-                if snap.id in seen_ids:
-                    continue
+            snaps = list(build_query().stream())
+        except Exception as exc:
+            logger.warning("My Trips: the %s query failed for uid=%s: %r", label, user_uid, exc)
+            return
+        for snap in snaps:
+            if snap.id in seen_ids:
+                continue
+            try:
                 data = snap.to_dict() or {}
                 if legacy_owner and "tripMembers" not in data:
                     data["tripMembers"] = {
@@ -170,8 +151,8 @@ def list_user_trips(db: FirestoreClient, user_uid: str) -> list[TripOut]:
                     }
                 trips.append(TripOut.model_validate({**data, "id": snap.id}))
                 seen_ids.add(snap.id)
-        except Exception as exc:
-            logger.warning("My Trips: the %s query failed for uid=%s: %r", label, user_uid, exc)
+            except Exception as exc:  # one malformed trip must not hide the rest
+                logger.warning("My Trips: skipped trip %s (%s query, uid=%s): %r", snap.id, label, user_uid, exc)
 
     trips_col = db.collection(TRIPS)
     collect("memberIds", lambda: trips_col.where(filter=FieldFilter("memberIds", "array_contains", user_uid)))

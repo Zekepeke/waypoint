@@ -19,6 +19,7 @@ from app.errors import ErrorResponse
 from app.firebase import get_db
 from app.rate_limit import limit_location_reads, limit_location_updates, limit_places_optional
 from app.schemas.flights import FlightRouteResponse
+from app.schemas.members import InviteCreate, InviteOut, TripMembersOut
 from app.schemas.places import TripRouteResult
 from app.services.duffel import get_destination_flight_route
 from app.schemas.trips import (
@@ -32,7 +33,7 @@ from app.schemas.trips import (
     TripOut,
 )
 from app.schemas.users import UserOut
-from app.services import trips as trips_service
+from app.services import members as members_service, trips as trips_service
 from app.schemas.workspace import TripWorkspace
 from app.services.places import PlacesService
 from app.services.weather import WeatherService
@@ -300,44 +301,65 @@ def delete_trip(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+_MEMBER_ERRORS = {
+    401: {"model": ErrorResponse},
+    403: {"model": ErrorResponse, "description": "not_a_member, or owner_only on owner-only routes."},
+    404: {"model": ErrorResponse},
+    503: {"model": ErrorResponse},
+}
+
+
+@router.get("/{trip_id}/members", response_model=TripMembersOut, responses=_MEMBER_ERRORS)
+def list_trip_members(
+    trip_id: Annotated[str, Path()],
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> TripMembersOut:
+    """The trip's members (owner first) and its pending invites. Members only."""
+    return members_service.list_members(db, caller, trip_id)
+
+
 @router.post(
     "/{trip_id}/members",
     response_model=TripOut,
-    responses={
-        401: {"model": ErrorResponse},
-        403: {"model": ErrorResponse},
-        404: {"model": ErrorResponse},
-        503: {"model": ErrorResponse},
-    },
+    responses=_MEMBER_ERRORS,
 )
 def add_trip_member(
     trip_id: Annotated[str, Path()],
     payload: AddTripMemberRequest,
-    caller: UserOut = Depends(optional_profile),
+    caller: UserOut = Depends(require_profile),
     db: FirestoreClient = Depends(get_db),
 ) -> TripOut:
-    """Add a collaborator (editor or viewer) to the trip. Owners only."""
+    """Add a collaborator to the trip at once, without an invite. Owners only. Replaced by invites in Story 11."""
     return trips_service.add_trip_member(db, caller, trip_id, payload)
 
 
-@router.delete(
-    "/{trip_id}/members/{user_id}",
-    response_model=TripOut,
-    responses={
-        401: {"model": ErrorResponse},
-        403: {"model": ErrorResponse},
-        404: {"model": ErrorResponse},
-        503: {"model": ErrorResponse},
-    },
-)
+@router.delete("/{trip_id}/members/{user_id}", response_model=TripOut, responses=_MEMBER_ERRORS)
 def remove_trip_member(
     trip_id: Annotated[str, Path()],
     user_id: Annotated[str, Path()],
-    caller: UserOut = Depends(optional_profile),
+    caller: UserOut = Depends(require_profile),
     db: FirestoreClient = Depends(get_db),
 ) -> TripOut:
-    """Remove a collaborator from the trip. Owners can remove anyone; members can remove themselves."""
+    """Remove a collaborator, or leave the trip yourself. Owners can remove anyone but an owner. Removing someone
+    who isn't a member is not an error: it just cancels their pending invite."""
     return trips_service.remove_trip_member(db, caller, trip_id, user_id)
+
+
+@router.post(
+    "/{trip_id}/invites",
+    response_model=InviteOut,
+    status_code=201,
+    responses={**_MEMBER_ERRORS, 400: {"model": ErrorResponse}, 422: {"model": ErrorResponse}},
+)
+def invite_to_trip(
+    trip_id: Annotated[str, Path()],
+    payload: InviteCreate,
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> InviteOut:
+    """Invite a user to join the trip as an editor. Owners only. Inviting again replaces the earlier invite."""
+    return members_service.invite_user(db, caller, trip_id, payload.uid)
 
 
 @router.put(

@@ -13,6 +13,7 @@ Uses the Firebase credentials in the repo's .env, so this talks to the project t
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -101,12 +102,20 @@ def run(db: FirestoreClient, *, dry_run: bool) -> dict[str, int]:
     return counts
 
 
+def project_id() -> str:
+    """FIREBASE_PROJECT_ID, or the project_id inside the credentials file when that variable is empty."""
+    settings = get_settings()
+    if settings.firebase_project_id:
+        return settings.firebase_project_id
+    return json.loads(settings.credentials_path.read_text()).get("project_id") or "(unknown)"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dry-run", action="store_true", help="print the changes without writing them")
     args = parser.parse_args()
 
-    print(f"Project: {get_settings().firebase_project_id}" + ("  (dry run)" if args.dry_run else ""))
+    print(f"Project: {project_id()}" + ("  (dry run)" if args.dry_run else ""))
     counts = run(get_db(), dry_run=args.dry_run)
     print(", ".join(f"{k}={v}" for k, v in counts.items()))
 
