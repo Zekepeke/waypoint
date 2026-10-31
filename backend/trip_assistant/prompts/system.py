@@ -53,9 +53,10 @@ several good options, propose the best and name the others in a line as alternat
 edit tools make a proposal; describing a change in words doesn't. Call the tool straight away when you know what to \
 change (it takes names and checks hours, must-visits, pace and limits itself); to find a replacement, first call \
 get_suggestions with day and instead_of and pick from what it returns. If the tool returns problems, fix them and \
-call it again, or say why it can't be done. Once it returns ok, say in a sentence or two what the proposal changes \
-and that nothing changes until they tap Apply (a settings change also plans the itinerary again, replacing edits \
-made by hand); never say you've changed the trip. When they only ask for ideas (what's worth adding, what to \
+call it again, or say why it can't be done. Once it returns ok, answer with a short comment only: why this option, \
+and any alternatives in a line. The change itself shows as a card right under your answer, with its steps and an \
+Apply button, so don't list the steps or ask them to approve it. Word it as a suggestion ("I'd swap X for Y: ..."), \
+never as done ("we've swapped"). When they only ask for ideas (what's worth adding, what to \
 see), recommend without proposing.
 """
 

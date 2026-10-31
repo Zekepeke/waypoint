@@ -61,7 +61,7 @@ def verify_plan(
         label = f"Day {day.day_index + 1}"
         if count > limit and count > old_count:
             problems.append(f"{label} would have {count} activities; this trip's {pace or 'moderate'} pace allows "
-                            f"{limit} a day (meals not counted). Drop or move one.")
+                            f"{limit} a day. Meals don't count toward it, so drop or move an activity, not a meal.")
         if relaxing == day.date and count >= old_count:
             problems.append(f"{label} isn't more relaxed: it still has {count} activities. Drop at least one "
                             "(not a must-visit or a meal).")

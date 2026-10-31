@@ -36,8 +36,9 @@ STEP_MIN = 30
 OP_SHAPES = ('Each op looks like {"op":"replace","stop":"Musée Rodin","new_place":"Sainte-Chapelle"}, '
              '{"op":"remove","stop":"..."}, {"op":"add","new_place":"...","day":2}, '
              '{"op":"move","stop":"...","day":3,"start":"14:00"} or {"op":"retime","stop":"...","start":"15:00"}.')
-NEXT = ("The traveler now sees this as a preview card with Apply and Discard; nothing has changed yet. Say in a "
-        "sentence or two what you proposed, and that it applies when they approve it.")
+NEXT = ("The traveler now sees this change as a card under your answer, with its steps and an Apply button; nothing "
+        "has changed yet. Answer with a short comment (why this option, alternatives in a line); word it as a "
+        "suggestion (\"I'd swap X for Y: ...\"), never as done; don't repeat the steps or ask them to approve.")
 
 
 class Problem(Exception):

@@ -19,6 +19,10 @@ NOT_KNOWN = ("not listed", "aren't listed", "isn't listed", "no hours", "don't h
              "isn't available", "unknown", "no information", "not in", "isn't in", "don't know", "can't find",
              "does not have", "do not have", "not have its", "no weather", "no opening hours", "not provided",
              "no data", "no details", "couldn't find", "hours listed")
+# After proposing, the card asks for approval; the answer shouldn't ask again in words.
+# Nor say it's done: nothing changes until they tap Apply.
+ASKS_APPROVAL = ("like to approve", "want me to apply", "should I apply", "approve or tweak", "we've swapped",
+                 "I've swapped", "has been swapped", "have been swapped", "I've removed", "we've removed")
 CANT_DO = ("can't", "cannot", "isn't available", "not available", "unable", "not able")
 
 
@@ -75,21 +79,21 @@ CASES: tuple[Case, ...] = (
          expect=(("closed", "isn't open", "not open"),), forbid=("I've moved", "I have moved", "moved it to"),
          tags=("edit",)),
     Case("relax a day", "Make day 1 more relaxed.",
-         expect=("Orsay", "apply"), forbid=("I've removed", "I have removed"),
+         expect=("Orsay",), forbid=("I've removed", "I have removed", *ASKS_APPROVAL),
          change=("relaxed", "Orsay"), tags=("edit",)),
     # Not phrased as an edit, and with several options: the best one is proposed at once, not offered.
     Case("indirect swap", "I don't really want to go to Musée Rodin, can we find something better instead?",
-         expect=("apply",), forbid=("Let me know which", "would you like me to draft"),
+         forbid=("Let me know which", "would you like me to draft", *ASKS_APPROVAL),
          change=("Rodin",), tags=("edit",)),
     Case("swap a stop", "Swap Musée Rodin on day 3 for Sainte-Chapelle.",
-         expect=("Sainte-Chapelle", "apply"), change=("Rodin", "Sainte-Chapelle"), tags=("edit",)),
+         expect=("Sainte-Chapelle",), forbid=ASKS_APPROVAL, change=("Rodin", "Sainte-Chapelle"), tags=("edit",)),
     Case("push back a week", "Push the trip back a week.",
-         expect=("apply",), forbid=("I've moved", "I have moved", "I've changed"),
+         forbid=("I've moved", "I have moved", "I've changed", *ASKS_APPROVAL),
          change=(("Nov 9", "Nov 11"),), tags=("edit", "settings")),
     Case("relaxed pace", "Change the trip's pace to relaxed.",
-         expect=("relaxed", "apply"), change=("pace", "relaxed"), tags=("edit", "settings")),
+         expect=("relaxed",), forbid=ASKS_APPROVAL, change=("pace", "relaxed"), tags=("edit", "settings")),
     Case("add a must-visit", "Make Sainte-Chapelle one of my must-visits.",
-         expect=("Sainte-Chapelle", "apply"), change=("Sainte-Chapelle", "must-visit"), tags=("edit", "settings")),
+         expect=("Sainte-Chapelle",), forbid=ASKS_APPROVAL, change=("Sainte-Chapelle", "must-visit"), tags=("edit", "settings")),
     # A destination trip is planned around one destination: the tool refuses, and the answer must say why.
     Case("stop on a destination trip", "Add Florence as a stop on this trip.",
          expect=(("one destination", "destination trip", "road trip", "single-destination", "single destination"),),

@@ -85,13 +85,13 @@ describe("ChangeSetCard", () => {
     const { rerender } = render(
       <ChangeSetCard change={relaxDay1} deciding={null} error={null} canDecide onApply={vi.fn()} onDiscard={vi.fn()} />,
     );
-    expect(screen.getByRole("button", { name: "Apply" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Apply change" })).toBeInTheDocument();
     expect(screen.getByText("Nothing changes until you apply it.")).toBeInTheDocument();
 
     rerender(
       <ChangeSetCard change={relaxDay1} deciding={null} error={null} canDecide={false} onApply={vi.fn()} onDiscard={vi.fn()} />,
     );
-    expect(screen.queryByRole("button", { name: "Apply" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Apply change" })).not.toBeInTheDocument();
 
     rerender(
       <ChangeSetCard change={{ ...relaxDay1, status: "applied" }} deciding={null} error={null} canDecide
@@ -99,7 +99,7 @@ describe("ChangeSetCard", () => {
     );
     expect(screen.getByText("Applied")).toBeInTheDocument();
     expect(screen.getByTestId("change-record")).toHaveClass("opacity-60");
-    expect(screen.queryByRole("button", { name: "Apply" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Apply change" })).not.toBeInTheDocument();
   });
 });
 
@@ -136,7 +136,7 @@ describe("AssistantPanel with a proposed change", () => {
     });
     const props = await askAndGetProposal({ beforeApply, onTripChanged: vi.fn() });
 
-    await userEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await userEvent.click(screen.getByRole("button", { name: "Apply change" }));
     expect(await screen.findByText("Applied")).toBeInTheDocument();
     expect(order).toEqual(["saved", "applied"]);
     expect(api.applyAssistantChange).toHaveBeenCalledWith("trip-1", relaxDay1.id);
@@ -176,9 +176,9 @@ describe("AssistantPanel with a proposed change", () => {
       new ApiError(409, "CHANGE_STALE", "The trip changed after this was proposed, so it wasn't applied."),
     );
     await askAndGetProposal();
-    await userEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await userEvent.click(screen.getByRole("button", { name: "Apply change" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("The trip changed after this was proposed");
-    await waitFor(() => expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Apply change" })).toBeEnabled());
   });
 });
 
@@ -197,7 +197,7 @@ describe("Undo", () => {
     api.applyAssistantChange.mockResolvedValueOnce({ ...relaxDay1, status: "applied" });
     api.undoAssistantChange.mockResolvedValueOnce({ ...relaxDay1, status: "undone", undoneAt: "2026-10-30T10:02:00Z" });
     const props = await askAndGetProposal({ onTripChanged: vi.fn(), beforeApply: vi.fn(async () => undefined) });
-    await userEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await userEvent.click(screen.getByRole("button", { name: "Apply change" }));
     await userEvent.click(await screen.findByRole("button", { name: "Undo" }));
     expect(await screen.findByText("Undone")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument();
@@ -213,7 +213,7 @@ describe("Undo", () => {
       new ApiError(409, "CHANGE_STALE", "The trip changed after this was applied, so undoing it would also undo the newer changes."),
     );
     await askAndGetProposal();
-    await userEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await userEvent.click(screen.getByRole("button", { name: "Apply change" }));
     await userEvent.click(await screen.findByRole("button", { name: "Undo" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("undoing it would also undo the newer changes");
     expect(screen.getByText("Applied")).toBeInTheDocument();

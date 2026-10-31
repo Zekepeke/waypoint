@@ -224,6 +224,11 @@ def test_places_the_answer_names_are_linked_even_when_the_model_doesnt_link_them
         "Swap [[place:osm_9|Taberna Del Bierzo]] for [[place:osm_1|Escribà]] or [[place:osm_2|la tertulia]]; "
         "[[place:osm_1|Escribà]] is best. The Bar nearby closes early. Escribàs aren't a thing.")
 
+    # As gpt-oss writes them: a no-break hyphen, a narrow no-break space.
+    merge_names(names, {"Sainte-Chapelle": "p_sainte", "Closed Mondays Gallery": "p_mon"})
+    assert link_names("Sainte\u2011Chapelle or Closed\u202fMondays Gallery", names) == (
+        "[[place:p_sainte|Sainte\u2011Chapelle]] or [[place:p_mon|Closed\u202fMondays Gallery]]")
+
     merge_names(names, {"La Tertulia": "osm_other"})  # two places with one name: which is meant? Neither.
     assert link_names("La Tertulia", names) == "La Tertulia"
 

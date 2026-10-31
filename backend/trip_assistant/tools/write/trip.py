@@ -22,9 +22,10 @@ from trip_assistant.changes.models import FieldDiff, PlaceRef, TripFieldChanges
 from trip_assistant.tools.read.itinerary import _plain, _snapshot
 from trip_assistant.tools.registry import Tool, ToolContext
 
-NEXT = ("The traveler now sees this as a preview card with Apply and Discard; nothing has changed yet. Say in a "
-        "sentence or two what you proposed, that applying it plans the itinerary again from these settings "
-        "(replacing edits made to it by hand), and that it applies when they approve it.")
+NEXT = ("The traveler now sees this change as a card under your answer, with each setting before and after and an "
+        "Apply button; nothing has changed yet. Answer with a short comment, saying applying it plans the itinerary "
+        "again from these settings (replacing edits made to it by hand); word it as a suggestion, "
+        "never as done; don't repeat the settings or ask them to approve.")
 
 
 class TripChangeArgs(BaseModel):

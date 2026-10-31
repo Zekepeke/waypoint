@@ -75,8 +75,9 @@ const STATUS_LABEL: Record<AssistantChangeStatus, string> = {
   undone: "Undone",
 };
 
-/** A change the assistant proposed, under the answer that proposed it: the change log, then Apply or Discard. Once
- * decided it stays in the conversation, greyed out, as a record of what happened. */
+/** A change the assistant proposed, in a green box right under the answer that proposed it: what it changes, then
+ * Apply or Discard. Once applied it greys out and Apply becomes Undo; decided either way, it stays in the conversation
+ * as a record of what happened. */
 export default function ChangeSetCard({
   change,
   deciding,
@@ -91,16 +92,28 @@ export default function ChangeSetCard({
   const pending = change.status === "pending";
   return (
     <section
-      className={cx("w-full rounded-xl border bg-panel p-3 text-sm", pending ? "border-ink" : "border-border")}
+      className={cx(
+        "w-full rounded-xl border-[1.5px] p-3 text-sm",
+        // Green while it's a live proposal or applied; a discarded or undone one is just a record.
+        change.status === "discarded" || change.status === "undone"
+          ? "border-border bg-panel"
+          : "border-(--color-success) bg-(--color-success-subtle)",
+      )}
       aria-label="Proposed change"
       data-status={change.status}
     >
       {/* A decided change stays as a record, greyed; its Undo button doesn't. */}
       <div className={cx("transition-opacity", !pending && "opacity-60")} data-testid="change-record">
       <div className="flex items-center justify-between gap-2">
-        <span className="wp-eyebrow">Proposed change</span>
-        <span className={cx("wp-meta font-semibold", change.status === "applied" && "text-(--color-success)")}>
-          {STATUS_LABEL[change.status]}
+        <span className="wp-eyebrow inline-flex items-center gap-1.5 text-(--color-success)">
+          <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8">
+            <path d="m10.5 2.5 3 3L6 13H3v-3l7.5-7.5Z" />
+          </svg>
+          Proposed change
+        </span>
+        <span className={cx("wp-meta inline-flex gap-1 font-semibold", change.status === "applied" && "text-(--color-success)")}>
+          {change.status === "applied" && <span aria-hidden="true">✓</span>}
+          <span>{STATUS_LABEL[change.status]}</span>
         </span>
       </div>
       <ul className="mt-2 space-y-1 leading-snug text-ink">
@@ -146,7 +159,7 @@ export default function ChangeSetCard({
         <>
           <div className="mt-3 flex flex-wrap gap-2">
             <Button size="sm" onClick={onApply} loading={deciding === "apply"} disabled={deciding !== null}>
-              Apply
+              Apply change
             </Button>
             <Button size="sm" variant="ghost" onClick={onDiscard} loading={deciding === "discard"} disabled={deciding !== null}>
               Discard
