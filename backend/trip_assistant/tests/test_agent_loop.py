@@ -10,7 +10,6 @@ from trip_assistant.agent.events import AnswerDelta, ToolFinished, ToolStarted, 
 from trip_assistant.agent.loop import MAX_TOOL_ROUNDS, AgentEvent, TurnCompleted, run_turn
 from trip_assistant.llm.fake import Script, ScriptedLLMClient, reply, tool_calls
 from trip_assistant.llm.types import ChatMessage, LLMBusy, LLMToolCallRejected
-from trip_assistant.llm.usage import TokenBudget
 from trip_assistant.tests.helpers import make_trip
 from trip_assistant.tools.registry import MAX_RESULT_CHARS, Tool, ToolContext, ToolRegistry
 
@@ -56,7 +55,7 @@ class _WriteTool(Tool[_Args]):
         return {}
 
 
-def _run(llm: ScriptedLLMClient, registry: ToolRegistry, budget: TokenBudget | None = None) -> list[AgentEvent]:
+def _run(llm: ScriptedLLMClient, registry: ToolRegistry) -> list[AgentEvent]:
     async def collect() -> list[AgentEvent]:
         events: list[AgentEvent] = []
         async for event in run_turn(
@@ -66,8 +65,6 @@ def _run(llm: ScriptedLLMClient, registry: ToolRegistry, budget: TokenBudget | N
             prompt=[ChatMessage(role="system", content="rules"), ChatMessage(role="user", content="q")],
             question="q",
             conversation_id="c1",
-            budget=budget or TokenBudget(),
-            tokens_per_minute=7000,
         ):
             events.append(event)
         return events

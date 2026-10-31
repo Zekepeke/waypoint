@@ -37,6 +37,7 @@ from trip_assistant.context.snapshot import build_snapshot
 from trip_assistant.evals.cases import CASES, Case
 from trip_assistant.evals.scoring import score
 from trip_assistant.llm.client import GroqLLMClient, LLMClient
+from trip_assistant.llm.types import Usage
 from trip_assistant.llm.usage import TokenBudget
 from trip_assistant.prompts.builder import build_messages
 from trip_assistant.prompts.context_block import render_trip_section
@@ -74,7 +75,7 @@ class CaseResult:
     model: str = ""
 
 
-async def run_case(case: Case, llm: LLMClient, budget: TokenBudget) -> CaseResult:
+async def run_case(case: Case, llm: LLMClient) -> CaseResult:
     snapshot = build_snapshot(fx.trip(), fx.days(), fx.latest())
     ctx = ToolContext(trip_id=snapshot.trip_id, trip=snapshot.trip, user_id="eval", snapshot=snapshot,
                       today=fx.MONDAY, preloaded_places=fx.recommendations())
@@ -84,8 +85,8 @@ async def run_case(case: Case, llm: LLMClient, budget: TokenBudget) -> CaseResul
                             history=[], question=case.question, local_time=case.local_time)
     result = CaseResult(name=case.name, passed=False, answer="")
     async for event in run_turn(llm=llm, registry=registry, ctx=ctx, prompt=prompt,
-                                question=case.question, conversation_id=f"eval-{case.name}", budget=budget,
-                                tokens_per_minute=1_000_000, local_time=case.local_time, known_place_ids=known,
+                                question=case.question, conversation_id=f"eval-{case.name}",
+                                local_time=case.local_time, known_place_ids=known,
                                 known_place_names={a.name: a.place_id for d in snapshot.days for a in d.activities
                                                    if a.place_id},
                                 max_tool_rounds=MAX_EDIT_TOOL_ROUNDS if registry.has_writes else MAX_TOOL_ROUNDS,
@@ -118,7 +119,9 @@ async def run(cases: list[Case], llm: LLMClient) -> list[CaseResult]:
     for case in cases:
         while budget.spent() > PACE_TOKENS:
             await asyncio.sleep(2)
-        result = await run_case(case, llm, budget)
+        result = await run_case(case, llm)
+        budget.record(Usage(prompt_tokens=result.prompt_tokens, cached_tokens=result.cached_tokens,
+                            completion_tokens=result.completion_tokens))
         results.append(result)
         mark = "PASS" if result.passed else "FAIL"
         print(f"{mark}  {case.name:26s} {result.total_ms:5d} ms  tools={','.join(result.tools) or '-'}", flush=True)

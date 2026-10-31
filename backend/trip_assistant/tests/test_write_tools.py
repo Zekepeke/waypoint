@@ -20,7 +20,6 @@ from trip_assistant.changes.verify import verify_plan
 from trip_assistant.context.snapshot import build_snapshot
 from trip_assistant.llm.fake import ScriptedLLMClient, reply, tool_calls
 from trip_assistant.llm.types import ChatMessage, ToolCall
-from trip_assistant.llm.usage import TokenBudget
 from trip_assistant.tests import trip_fixtures as fx
 from trip_assistant.tools.read import READ_TOOLS
 from trip_assistant.tools.registry import ToolContext, ToolRegistry
@@ -224,7 +223,7 @@ def test_a_turn_with_the_fake_model_builds_the_draft() -> None:
         return [event async for event in run_turn(
             llm=llm, registry=REGISTRY, ctx=ctx,
             prompt=[ChatMessage(role="system", content="rules"), ChatMessage(role="user", content="relax day 1")],
-            question="relax day 1", conversation_id="c1", budget=TokenBudget(), tokens_per_minute=7000)]
+            question="relax day 1", conversation_id="c1")]
 
     events = asyncio.run(collect())
     assert all(e.ok for e in events if isinstance(e, ToolFinished))
@@ -237,7 +236,7 @@ def _turn(llm: ScriptedLLMClient, ctx: ToolContext, question: str) -> list[objec
         return [event async for event in run_turn(
             llm=llm, registry=REGISTRY, ctx=ctx,
             prompt=[ChatMessage(role="system", content="rules"), ChatMessage(role="user", content=question)],
-            question=question, conversation_id="c1", budget=TokenBudget(), tokens_per_minute=7000,
+            question=question, conversation_id="c1",
             max_tool_rounds=4)]
 
     return asyncio.run(collect())

@@ -47,10 +47,8 @@ def _no_live_http(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def _fresh_limits() -> None:
     from app import rate_limit
-    from trip_assistant.llm.usage import token_budget
 
     rate_limit.chat_window.reset()
-    token_budget.reset()
     from trip_assistant.context.snapshot import clear_places_cache
     from trip_assistant.prompts.context_block import clear_rendered
     clear_places_cache()

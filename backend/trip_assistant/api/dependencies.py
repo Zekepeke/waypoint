@@ -29,7 +29,6 @@ from trip_assistant.changes.service import TripWriter
 from trip_assistant.changes.writer import write_trip_changes
 from trip_assistant.conversations.repository import ConversationStore, FirestoreConversationStore
 from trip_assistant.llm.client import GroqLLMClient, LLMClient
-from trip_assistant.llm.usage import TokenBudget, token_budget
 from trip_assistant.tools.read import READ_TOOLS
 from trip_assistant.tools.write import WRITE_TOOLS
 from trip_assistant.tools.registry import FlightLookup, StopFinder, ToolRegistry
@@ -117,10 +116,6 @@ def get_tool_registry(
 ) -> ToolRegistry:
     """The edit tools only for members who may change the trip; viewers get the read-only lookups."""
     return _registry(can_edit(trip, caller.uid))
-
-
-def get_token_budget() -> TokenBudget:
-    return token_budget
 
 
 def get_flight_lookup() -> tuple[Optional[FlightLookup], bool]:

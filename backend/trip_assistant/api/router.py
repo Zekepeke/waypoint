@@ -55,7 +55,6 @@ from trip_assistant.api.dependencies import (
     get_llm_client,
     get_flight_lookup,
     get_stop_finder,
-    get_token_budget,
     get_tomtom,
     get_tool_registry,
     require_trip_member,
@@ -77,7 +76,6 @@ from trip_assistant.changes.service import new_change_set
 from trip_assistant.conversations.models import Conversation
 from trip_assistant.conversations.repository import ConversationStore
 from trip_assistant.llm.client import LLMClient
-from trip_assistant.llm.usage import TokenBudget
 from trip_assistant.prompts.builder import build_messages, format_local_time, history_window_start
 from trip_assistant.context.snapshot import TripSnapshot, load_trip_snapshot
 from trip_assistant.prompts.context_block import render_trip_section
@@ -221,7 +219,6 @@ async def send_message(
     changes: ChangeStore = Depends(get_change_store),
     llm: LLMClient = Depends(get_llm_client),
     registry: ToolRegistry = Depends(get_tool_registry),
-    budget: TokenBudget = Depends(get_token_budget),
     settings: Settings = Depends(get_settings),
     db: FirestoreClient = Depends(get_db),
     weather: WeatherService = Depends(get_weather_service),
@@ -248,7 +245,7 @@ async def send_message(
             # The window just moved past some turns: fold them into the summary (one small call, every few turns).
             dropped = await run_in_threadpool(
                 store.list_messages, trip.id, conversation_id, from_seq=turn_starts[conversation.summary_through_turn])
-            refreshed = await summarize(llm, summary, [m for m in dropped if m.seq < from_seq], budget,
+            refreshed = await summarize(llm, summary, [m for m in dropped if m.seq < from_seq],
                                         model=settings.groq_fallback_model)
             if refreshed is not None:
                 summary = refreshed
@@ -268,8 +265,6 @@ async def send_message(
             prompt=prompt,
             question=payload.content,
             conversation_id=conversation_id,
-            budget=budget,
-            tokens_per_minute=settings.assistant_tokens_per_minute,
             local_time=local_time,
             known_place_ids=known_ids,
             known_place_names=_itinerary_names(snapshot),

@@ -43,7 +43,7 @@ from trip_assistant.llm.types import (
     ToolCallsReady,
     Usage,
 )
-from trip_assistant.llm.usage import TokenBudget, log_turn
+from trip_assistant.llm.usage import log_turn
 from trip_assistant.tools.registry import ToolContext, ToolRegistry, ToolResult, encode_result
 
 logger = logging.getLogger(__name__)
@@ -134,8 +134,6 @@ async def run_turn(
     prompt: Sequence[ChatMessage],
     question: str,
     conversation_id: str,
-    budget: TokenBudget,
-    tokens_per_minute: int,
     local_time: Optional[str] = None,
     known_place_ids: Optional[set[str]] = None,
     known_place_names: Optional[Mapping[str, str]] = None,
@@ -179,7 +177,6 @@ async def run_turn(
     asked_to_answer = False
     edit_problems: list[str] = []  # what the last refused edit tool call said, for the fallback answer
     try:
-        budget.ensure_available(tokens_per_minute)
         while True:
             if time.monotonic() - started > deadline_s:
                 raise LLMUnavailable("turn deadline passed")
@@ -201,7 +198,6 @@ async def run_turn(
                         calls = event.calls
                     elif isinstance(event, Completed):
                         usage.add(event.usage)
-                        budget.record(event.usage)
                         model = event.model
             except LLMToolCallRejected:
                 # The provider refused a malformed tool call before we saw it; the model usually writes a valid

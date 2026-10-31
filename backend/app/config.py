@@ -50,9 +50,6 @@ class Settings(BaseSettings):
     groq_fallback_model: str = "openai/gpt-oss-20b"
     groq_timeout_s: float = 20.0
     chat_messages_per_minute: int = 6
-    # Groq's free tier allows 8,000 tokens a minute for the whole account; stay under it ourselves so users
-    # get a clear "busy" message instead of a provider error. Cached prompt tokens don't count.
-    assistant_tokens_per_minute: int = 7000
 
     model_config = SettingsConfigDict(
         env_file=ENV_FILE,

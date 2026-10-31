@@ -16,7 +16,7 @@ stays out of plan generation.
 
 | Package | Role |
 |---|---|
-| `llm/` | Provider-neutral chat types, `GroqLLMClient`, `ScriptedLLMClient` (tests), the shared token budget, `cache_check` |
+| `llm/` | Provider-neutral chat types, `GroqLLMClient`, `ScriptedLLMClient` (tests), turn cost logging, `cache_check` |
 | `conversations/` | `trips/{tripId}/conversations/{id}` and its `messages` subcollection (Firestore + in-memory store) |
 | `context/` | The trip's stored data as compact facts: snapshot (trip + days + plan run, `plan_version`), open/closed/unknown hours, nearby places, anchors, weather, budget, views |
 | `prompts/` | Standing rules, the trip section (rendered once per `plan_version`), fixed-order prompt assembly |
@@ -124,10 +124,11 @@ The free tier allows about 8,000 tokens a minute per model for the whole account
 tokens (rules ~750, tool definitions ~1,250, trip section ~100-150; owners and editors also get the edit rules and
 tools, ~1K more), so an answer needing one lookup (two calls) costs roughly 4-5K prompt tokens (an edit, usually
 two or three calls, about 9-12K), much of which Groq serves from its prompt cache when it engages (cached tokens
-don't count toward the limit). Without the cache that's about two answers a minute on the main model; when it's
-rate limited the client moves to the fallback model at once instead of letting the SDK wait out the limit.
-`ASSISTANT_TOKENS_PER_MINUTE` keeps the server from starting turns once the minute is spent ("busy, try again in N
-seconds"), and a provider 429 becomes the same message with its `retry-after`.
+don't count toward the limit). The server never holds a question back to stay under that limit: Groq's own limit
+applies. When the main model is rate limited the client moves to the fallback model at once (Groq counts limits
+per model), and waits out a short limit there; only when both are limited does the traveler see "busy, try again
+in N seconds" (from Groq's `retry-after`). Usage is logged per turn. The eval runner paces itself (`PACE_TOKENS`)
+so a test run doesn't hit the limit; the app doesn't.
 
 Groq's prompt caching is automatic but not guaranteed: on 2026-10-23 it returned no cached tokens at any size, and
 on 2026-10-26 (another network) eval runs had 11-24K tokens served from cache across 16 questions. The prompt
