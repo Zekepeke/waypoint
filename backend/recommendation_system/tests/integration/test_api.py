@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from app import dependencies
 from app.firebase import get_db
 from app.main import app
+from app.schemas.trips import TripOut
 from app.schemas.users import UserOut
 from recommendation_system.api import service
 from recommendation_system.api.dependencies import get_places_client
@@ -23,6 +24,17 @@ BODY: dict[str, Any] = {
     "stops": [stop("Barcelona")],
     "preferences": {"styles": ["museums", "food"], "pace": "relaxed"},
 }
+
+
+def owned_trip(trip_id: str = "trip-1", uid: str = "uid-1") -> TripOut:
+    """A trip `uid` owns: what the access check reads before generate and the plan edits."""
+    now = datetime(2026, 10, 1, tzinfo=timezone.utc)
+    return TripOut.model_validate({
+        "id": trip_id, "name": "BCN", "tripType": "destination", "startDate": "2026-11-02", "endDate": "2026-11-03",
+        "isRoundTrip": False, "visibility": "private", "destinationSummary": "Barcelona",
+        "preferences": {"budget": 1000}, "tripMembers": {uid: {"role": "owner", "joinedAt": now}},
+        "createdAt": now, "updatedAt": now,
+    })
 
 
 class FakeStore:
@@ -48,6 +60,7 @@ def client(monkeypatch) -> Iterator[tuple[TestClient, FakeStore, list[FakePlaces
     for name in ("save_generation", "load_latest", "load_recommendations"):
         monkeypatch.setattr(service.repo, name, getattr(store, name))
     clients: list[FakePlacesClient] = []
+    monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, trip_id: owned_trip(trip_id))
 
     async def fake_places():
         c = FakePlacesClient()

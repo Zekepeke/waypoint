@@ -16,7 +16,7 @@ from recommendation_system.api import service
 from recommendation_system.api.dependencies import get_places_client
 from recommendation_system.tests.fakes.places import KNOWN_POIS, FakePlacesClient, place_id_for, poi_id
 from recommendation_system.tests.helpers import stop
-from recommendation_system.tests.integration.test_api import FakeStore
+from recommendation_system.tests.integration.test_api import FakeStore, owned_trip
 
 PROFILE = UserOut(uid="uid-1", username="ryan_s", email="uid-1@example.com", auth_provider="password",
                   created_at=datetime(2026, 1, 1, tzinfo=timezone.utc))
@@ -31,6 +31,7 @@ def api(monkeypatch) -> Iterator[TestClient]:
     store = FakeStore()
     for name in ("save_generation", "load_latest", "load_recommendations"):
         monkeypatch.setattr(service.repo, name, getattr(store, name))
+    monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, trip_id: owned_trip(trip_id))
 
     async def fake_places():
         yield FakePlacesClient()

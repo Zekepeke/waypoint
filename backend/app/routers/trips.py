@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import logging
 from datetime import date
 from typing import Annotated, Optional
@@ -14,6 +13,7 @@ from app.dependencies import (
     get_wikipedia_service,
     optional_profile,
     require_profile,
+    require_trip_role,
 )
 from app.errors import ErrorResponse
 from app.firebase import get_db
@@ -127,13 +127,13 @@ async def validate_road_trip_route(
     },
 )
 async def get_trip_route_query(
-    trip_id: Annotated[str, Query(description="The user's trip ID to calculate route for")],
+    trip: TripOut = Depends(require_trip_role("viewer", trip_id_in="query")),
     caller: UserOut = Depends(limit_places_optional),
     db: FirestoreClient = Depends(get_db),
     places_service: PlacesService = Depends(get_places_service),
 ) -> TripRouteResult:
     """Fetch driving route between stops for a trip (Mapbox Directions, Geoapify fallback) using trip_id query parameter."""
-    return await trips_service.get_trip_route(db, caller, trip_id, places_service)
+    return await trips_service.get_trip_route(db, caller, trip.id, places_service, trip=trip)
 
 
 @router.get(
@@ -213,13 +213,9 @@ async def get_trip_flight_route(
         503: {"model": ErrorResponse},
     },
 )
-def get_trip(
-    trip_id: Annotated[str, Path()],
-    caller: UserOut = Depends(optional_profile),
-    db: FirestoreClient = Depends(get_db),
-) -> TripOut:
-    """Fetch details of a specific trip."""
-    return trips_service.get_trip(db, caller, trip_id)
+def get_trip(trip: TripOut = Depends(require_trip_role("viewer"))) -> TripOut:
+    """Fetch details of a specific trip. Members, and anyone at all if the trip is public or link-shared."""
+    return trip
 
 
 @router.put(
@@ -234,13 +230,12 @@ def get_trip(
     },
 )
 def rename_trip(
-    trip_id: Annotated[str, Path()],
     payload: NameUpdate,
-    caller: UserOut = Depends(require_profile),
+    trip: TripOut = Depends(require_trip_role("editor")),
     db: FirestoreClient = Depends(get_db),
 ) -> TripOut:
     """Rename the trip (1-100 characters). Owners and editors only."""
-    return trips_service.rename_trip(db, caller, trip_id, payload.name)
+    return trips_service.rename_trip(db, trip.id, payload.name)
 
 
 @router.put(
@@ -276,7 +271,7 @@ def set_trip_visibility(
     },
 )
 async def get_trip_workspace(
-    trip_id: Annotated[str, Path()],
+    trip: TripOut = Depends(require_trip_role("viewer")),
     caller: UserOut = Depends(limit_places_optional),
     db: FirestoreClient = Depends(get_db),
     places_service: PlacesService = Depends(get_places_service),
@@ -285,12 +280,11 @@ async def get_trip_workspace(
 ) -> TripWorkspace:
     """The trip, its plan (as GET /trips/{id}/plan) and, for road trips, its route (as GET /trips/{id}/route) in one
     round trip: what the planning page needs to show a trip. The trip and plan are read side by side."""
-    # A 404/403 from the trip read fails the whole request, so no plan data goes to someone who can't see it.
-    trip, plan = await asyncio.gather(
-        asyncio.to_thread(trips_service.get_trip, db, caller, trip_id),
-        recommender_service.get_plan_for_trip(
-            db, trip_id, weather_service=weather_service, wikipedia_service=wikipedia_service),
-    )
+    # require_trip_role has already failed the request with a 404/403, so no plan data goes to someone who can't
+    # see it.
+    trip_id = trip.id
+    plan = await recommender_service.get_plan_for_trip(
+        db, trip_id, weather_service=weather_service, wikipedia_service=wikipedia_service)
     route: Optional[TripRouteResult] = None
     if trip.trip_type != "destination" and len(plan.stops or trip.stops) >= 2:
         try:
@@ -311,13 +305,13 @@ async def get_trip_workspace(
     },
 )
 async def get_trip_route_path(
-    trip_id: Annotated[str, Path(description="The user's trip ID to calculate route for")],
+    trip: TripOut = Depends(require_trip_role("viewer")),
     caller: UserOut = Depends(limit_places_optional),
     db: FirestoreClient = Depends(get_db),
     places_service: PlacesService = Depends(get_places_service),
 ) -> TripRouteResult:
     """Fetch driving route between stops for a trip (Mapbox Directions, Geoapify fallback) using trip_id path parameter."""
-    return await trips_service.get_trip_route(db, caller, trip_id, places_service)
+    return await trips_service.get_trip_route(db, caller, trip.id, places_service, trip=trip)
 
 
 
@@ -332,12 +326,11 @@ async def get_trip_route_path(
     },
 )
 def delete_trip(
-    trip_id: Annotated[str, Path()],
-    caller: UserOut = Depends(optional_profile),
+    trip: TripOut = Depends(require_trip_role("owner")),
     db: FirestoreClient = Depends(get_db),
 ) -> Response:
-    """Delete a trip by ID."""
-    trips_service.delete_trip(db, caller, trip_id)
+    """Delete a trip by ID. Owners only."""
+    trips_service.delete_trip(db, trip.id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -351,24 +344,23 @@ _MEMBER_ERRORS = {
 
 @router.get("/{trip_id}/members", response_model=TripMembersOut, responses=_MEMBER_ERRORS)
 def list_trip_members(
-    trip_id: Annotated[str, Path()],
-    caller: UserOut = Depends(require_profile),
+    trip: TripOut = Depends(require_trip_role("member")),
     db: FirestoreClient = Depends(get_db),
 ) -> TripMembersOut:
     """The trip's members (owner first) and its pending invites. Members only."""
-    return members_service.list_members(db, caller, trip_id)
+    return members_service.list_members(db, trip)
 
 
 @router.delete("/{trip_id}/members/{user_id}", response_model=TripOut, responses=_MEMBER_ERRORS)
 def remove_trip_member(
-    trip_id: Annotated[str, Path()],
     user_id: Annotated[str, Path()],
+    trip: TripOut = Depends(require_trip_role("member")),
     caller: UserOut = Depends(require_profile),
     db: FirestoreClient = Depends(get_db),
 ) -> TripOut:
     """Remove a collaborator, or leave the trip yourself. Owners can remove anyone but an owner. Removing someone
     who isn't a member is not an error: it just cancels their pending invite."""
-    return trips_service.remove_trip_member(db, caller, trip_id, user_id)
+    return trips_service.remove_trip_member(db, caller, trip, user_id)
 
 
 @router.post(
@@ -378,13 +370,13 @@ def remove_trip_member(
     responses={**_MEMBER_ERRORS, 400: {"model": ErrorResponse}, 422: {"model": ErrorResponse}},
 )
 def invite_to_trip(
-    trip_id: Annotated[str, Path()],
     payload: InviteCreate,
+    trip: TripOut = Depends(require_trip_role("owner")),
     caller: UserOut = Depends(require_profile),
     db: FirestoreClient = Depends(get_db),
 ) -> InviteOut:
     """Invite a user to join the trip as an editor. Owners only. Inviting again replaces the earlier invite."""
-    return members_service.invite_user(db, caller, trip_id, payload.uid)
+    return members_service.invite_user(db, caller, trip, payload.uid)
 
 
 @router.put(

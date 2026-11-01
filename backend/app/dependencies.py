@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Annotated, Callable, Optional
 
-from fastapi import Depends
+from fastapi import Depends, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from google.cloud.firestore import Client as FirestoreClient
 
@@ -12,7 +12,11 @@ from app.config import Settings, get_settings
 from app.errors import InvalidToken, MissingToken, ProfileIncomplete, ServiceUnavailable
 from app.firebase import auth, get_db, init_app
 from app.repositories import users as users_repo
+from app.schemas.trips import TripOut
 from app.schemas.users import UserOut
+from app.services import access
+from app.services.access import TripRole
+from recommendation_system.schemas.common import TripId
 
 # auto_error=False so a missing header goes through our error envelope.
 _bearer = HTTPBearer(auto_error=False)
@@ -116,6 +120,40 @@ def optional_profile(
         return profile if profile is not None else GUEST_PROFILE
     except Exception:
         return GUEST_PROFILE
+
+
+def require_trip_role(
+    min_role: TripRole, *, trip_id_in: str = "path"
+) -> Callable[..., TripOut]:
+    """Dependency factory: loads the trip once and checks the caller has at least `min_role` on it, then hands the
+    trip to the route (404 trip_not_found, 403 not_a_member, 403 owner_only). See services/access.py for the roles.
+
+    "viewer" accepts guests (optional_profile); the others need a signed-in profile. trip_id_in="query" is for
+    the few routes that take ?trip_id= instead of a path parameter."""
+    caller_dependency = optional_profile if min_role == "viewer" else require_profile
+
+    def _check(db: FirestoreClient, caller: UserOut, trip_id: str) -> TripOut:
+        return access.load_trip_for_role(db, caller, trip_id, min_role)
+
+    if trip_id_in == "query":
+
+        def from_query(
+            trip_id: Annotated[TripId, Query()],
+            caller: UserOut = Depends(caller_dependency),
+            db: FirestoreClient = Depends(get_db),
+        ) -> TripOut:
+            return _check(db, caller, trip_id)
+
+        return from_query
+
+    def from_path(
+        trip_id: Annotated[TripId, Path()],
+        caller: UserOut = Depends(caller_dependency),
+        db: FirestoreClient = Depends(get_db),
+    ) -> TripOut:
+        return _check(db, caller, trip_id)
+
+    return from_path
 
 
 def get_wikipedia_service(

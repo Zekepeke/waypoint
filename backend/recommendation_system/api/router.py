@@ -3,17 +3,16 @@ from __future__ import annotations
 import inspect
 from typing import Annotated, Optional
 
-from fastapi import APIRouter, Depends, Path, Query, Response
+from fastapi import APIRouter, Depends, Query, Response
 from google.cloud.firestore import Client as FirestoreClient
 from starlette.concurrency import run_in_threadpool
 
-from app.dependencies import get_weather_service, get_wikipedia_service, optional_profile, require_profile
+from app.dependencies import get_weather_service, get_wikipedia_service, require_trip_role
 from app.errors import (
     BudgetTooLow,
     ErrorResponse,
     MustVisitTooMany,
     PreferencesInvalid,
-    TripAccessDenied,
     TripNotFound,
 )
 from app.firebase import get_db
@@ -46,7 +45,6 @@ from recommendation_system.schemas import (
     MustVisitInput,
     RecommendationList,
     RecommendationStatus,
-    TripId,
     TripPlanResponse,
 )
 from recommendation_system.schemas.plan_edit import PlanEditRequest
@@ -70,10 +68,10 @@ router = APIRouter(prefix="/trips", tags=["recommendations"])
     },
 )
 async def generate(
-    trip_id: Annotated[TripId, Path()],
     response: Response,
     payload: Optional[GenerateRequest] = None,
     include_plan: Annotated[bool, Query(alias="includePlan")] = False,
+    trip: TripOut = Depends(require_trip_role("editor")),
     caller: UserOut = Depends(limit_generation),
     db: FirestoreClient = Depends(get_db),
     client: PlacesClient = Depends(get_places_client),
@@ -84,16 +82,14 @@ async def generate(
 ) -> GenerateResponse:
     """Search, score and schedule the trip, replacing any earlier generation for it.
 
-    If payload is omitted, the stored trip data in Firestore is used to construct the request.
+    Owners and editors only. If payload is omitted, the stored trip data in Firestore is used to construct the request.
     With refreshSearch false (the default), a stored search for the same stops/styles is
     reused and only scoring + scheduling re-run. Photos for the plan's cards are found and stored with it.
     With includePlan=true the response also carries `plan`, exactly what GET /plan would return next.
     It answers before the plan is saved; reads and edits of the plan wait for the save.
     """
+    trip_id = trip.id
     if payload is None:
-        trip = await run_in_threadpool(trips_repo.get_trip, db, trip_id)
-        if trip is None:
-            raise TripNotFound()
         payload = trip_json_to_generate_request(trip.model_dump(by_alias=True))
 
     timings: dict[str, float] = {}
@@ -124,25 +120,14 @@ async def generate(
     },
 )
 async def get_plan(
-    trip_id: Annotated[TripId, Path()],
-    caller: UserOut = Depends(optional_profile),
+    trip: TripOut = Depends(require_trip_role("viewer")),
     db: FirestoreClient = Depends(get_db),
     weather_service: WeatherService = Depends(get_weather_service),
     wikipedia_service: WikipediaService = Depends(get_wikipedia_service),
 ) -> TripPlanResponse:
-    """Fetch the scheduled daily itinerary, driving legs, and suggestions for the planning page."""
-    trip = await run_in_threadpool(trips_repo.get_trip, db, trip_id)
-    if trip is None:
-        raise TripNotFound()
-
-    if (
-        not trip.is_public
-        and trip.visibility == "private"
-        and caller.uid not in trip.trip_members
-        and caller.uid not in trip.shared_user_ids
-    ):
-        raise TripAccessDenied()
-
+    """Fetch the scheduled daily itinerary, driving legs, and suggestions for the planning page. Members, and
+    anyone at all if the trip is public or link-shared."""
+    trip_id = trip.id
     try:
         plan_res = service.get_plan_for_trip(
             db,
@@ -164,18 +149,15 @@ async def get_plan(
     responses={401: {"model": ErrorResponse}, 403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
 )
 def list_recommendations(
-    trip_id: Annotated[TripId, Path()],
     status: Optional[RecommendationStatus] = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
-    _: UserOut = Depends(require_profile),
+    trip: TripOut = Depends(require_trip_role("member")),
     db: FirestoreClient = Depends(get_db),
 ) -> RecommendationList:
-    """Every scored place for the trip in rank order; filter by status (e.g. "suggested" for the panel)."""
-    service.wait_for_pending_save_sync(trip_id)
-    return service.list_recommendations(db, trip_id, status, limit)
-
-
-EDITOR_ROLES = ("owner", "editor")
+    """Every scored place for the trip in rank order; filter by status (e.g. "suggested" for the panel). Members
+    only."""
+    service.wait_for_pending_save_sync(trip.id)
+    return service.list_recommendations(db, trip.id, status, limit)
 
 
 @router.put(
@@ -190,23 +172,16 @@ EDITOR_ROLES = ("owner", "editor")
     },
 )
 async def edit_plan_days(
-    trip_id: Annotated[TripId, Path()],
     payload: PlanEditRequest,
-    caller: UserOut = Depends(require_profile),
+    trip: TripOut = Depends(require_trip_role("editor")),
     db: FirestoreClient = Depends(get_db),
     config: RecommenderConfig = Depends(get_recommender_config),
 ) -> list[Day]:
     """Save the traveler's own changes to the plan: visits reordered (within or across days), added from the
     trip's scored places, removed, or retimed. Every day is sent, in order; places are named by id only and
     rebuilt from the trip's stored data. Owners and editors only. Generating again replaces these edits."""
-    await service.wait_for_pending_save(trip_id)
-    trip = await run_in_threadpool(trips_repo.get_trip, db, trip_id)
-    if trip is None:
-        raise TripNotFound()
-    member = trip.trip_members.get(caller.uid)
-    if member is None or member.role not in EDITOR_ROLES:
-        raise TripAccessDenied()
-    return await run_in_threadpool(service.save_plan_edits, db, trip_id, payload, config)
+    await service.wait_for_pending_save(trip.id)
+    return await run_in_threadpool(service.save_plan_edits, db, trip.id, payload, config)
 
 
 @router.put(
@@ -222,8 +197,8 @@ async def edit_plan_days(
     },
 )
 async def set_must_visit(
-    trip_id: Annotated[TripId, Path()],
     payload: MustVisitUpdate,
+    trip: TripOut = Depends(require_trip_role("editor")),
     caller: UserOut = Depends(limit_places),
     db: FirestoreClient = Depends(get_db),
     client: PlacesClient = Depends(get_places_client),
@@ -232,12 +207,7 @@ async def set_must_visit(
     """Replace the trip's must-visit places. Places new to the list are loaded and checked against the trip's
     stops (422 naming the place if it isn't on the trip) and stored with OpenStreetMap's name, address and
     location, not the client's; places already on it are kept as stored. Generate again afterwards."""
-    trip = await run_in_threadpool(trips_repo.get_trip, db, trip_id)
-    if trip is None:
-        raise TripNotFound()
-    member = trip.trip_members.get(caller.uid)
-    if member is None or member.role not in EDITOR_ROLES:
-        raise TripAccessDenied()
+    trip_id = trip.id
     wanted = list({m.place_id: m for m in payload.must_visit}.values())
     if len(wanted) > config.must_visit.max_places:
         raise MustVisitTooMany(f"A trip can have at most {config.must_visit.max_places} must-visit places.")
@@ -277,24 +247,17 @@ async def set_must_visit(
     },
 )
 async def set_budget(
-    trip_id: Annotated[TripId, Path()],
     payload: BudgetUpdate,
-    caller: UserOut = Depends(require_profile),
+    trip: TripOut = Depends(require_trip_role("editor")),
     db: FirestoreClient = Depends(get_db),
 ) -> TripOut:
     """Change the trip's budget (one traveler, USD). Owners and editors only. Generate again afterwards: a budget
     isn't part of the search, so that only re-plans (no new place lookups)."""
-    trip = await run_in_threadpool(trips_repo.get_trip, db, trip_id)
-    if trip is None:
-        raise TripNotFound()
-    member = trip.trip_members.get(caller.uid)
-    if member is None or member.role not in EDITOR_ROLES:
-        raise TripAccessDenied()
     try:
         check_budget(payload.budget, trip.start_date, trip.end_date)
     except ValueError as exc:
         raise BudgetTooLow(str(exc)) from exc
-    updated = await run_in_threadpool(trips_repo.set_budget, db, trip_id, payload.budget)
+    updated = await run_in_threadpool(trips_repo.set_budget, db, trip.id, payload.budget)
     if updated is None:
         raise TripNotFound()
     return updated
@@ -312,21 +275,14 @@ async def set_budget(
     },
 )
 async def set_dates(
-    trip_id: Annotated[TripId, Path()],
     payload: DatesUpdate,
-    caller: UserOut = Depends(require_profile),
+    trip: TripOut = Depends(require_trip_role("editor")),
     db: FirestoreClient = Depends(get_db),
 ) -> TripOut:
     """Change the trip's start and end dates. Owners and editors only. Generate again afterwards: dates
     aren't part of the search fingerprint, so that only re-plans from the stored search pool."""
-    trip = await run_in_threadpool(trips_repo.get_trip, db, trip_id)
-    if trip is None:
-        raise TripNotFound()
-    member = trip.trip_members.get(caller.uid)
-    if member is None or member.role not in EDITOR_ROLES:
-        raise TripAccessDenied()
     check_dates(payload.start_date, payload.end_date)
-    updated = await run_in_threadpool(trips_repo.set_dates, db, trip_id, payload.start_date, payload.end_date)
+    updated = await run_in_threadpool(trips_repo.set_dates, db, trip.id, payload.start_date, payload.end_date)
     if updated is None:
         raise TripNotFound()
     return updated
@@ -345,9 +301,8 @@ async def set_dates(
     },
 )
 async def set_preferences(
-    trip_id: Annotated[TripId, Path()],
     payload: PreferencesUpdate,
-    caller: UserOut = Depends(require_profile),
+    trip: TripOut = Depends(require_trip_role("editor")),
     db: FirestoreClient = Depends(get_db),
     config: RecommenderConfig = Depends(get_recommender_config),
 ) -> TripOut:
@@ -356,13 +311,6 @@ async def set_preferences(
     afterwards: a new pace, or styles the stored search already covers, re-plan from it; a new distance, or a style
     needing place types it never asked for, searches again. Narrowing the distance keeps the trip's must-visits:
     the range they were picked under is kept as preferences.mustVisitDetourKm."""
-    trip = await run_in_threadpool(trips_repo.get_trip, db, trip_id)
-    if trip is None:
-        raise TripNotFound()
-    member = trip.trip_members.get(caller.uid)
-    if member is None or member.role not in EDITOR_ROLES:
-        raise TripAccessDenied()
-
     changes: dict[str, object] = {}
     if payload.pace is not None:
         changes["pace"] = payload.pace
@@ -401,7 +349,7 @@ async def set_preferences(
         elif current.must_visit_detour_km is not None:
             changes["mustVisitDetourKm"] = None  # the new distance covers them again (or there are none)
 
-    updated = await run_in_threadpool(trips_repo.set_preferences, db, trip_id, changes)
+    updated = await run_in_threadpool(trips_repo.set_preferences, db, trip.id, changes)
     if updated is None:
         raise TripNotFound()
     return updated
@@ -419,19 +367,12 @@ async def set_preferences(
     },
 )
 async def set_excluded_locations(
-    trip_id: Annotated[TripId, Path()],
     payload: ExcludedLocationsUpdate,
-    caller: UserOut = Depends(require_profile),
+    trip: TripOut = Depends(require_trip_role("editor")),
     db: FirestoreClient = Depends(get_db),
 ) -> TripOut:
     """Replace the trip's excluded locations. Owners and editors only. Regenerate afterwards."""
-    trip = await run_in_threadpool(trips_repo.get_trip, db, trip_id)
-    if trip is None:
-        raise TripNotFound()
-    member = trip.trip_members.get(caller.uid)
-    if member is None or member.role not in EDITOR_ROLES:
-        raise TripAccessDenied()
-    updated = await run_in_threadpool(trips_repo.set_excluded_locations, db, trip_id, payload.excluded_locations)
+    updated = await run_in_threadpool(trips_repo.set_excluded_locations, db, trip.id, payload.excluded_locations)
     if updated is None:
         raise TripNotFound()
     return updated

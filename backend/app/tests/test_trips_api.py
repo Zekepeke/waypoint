@@ -360,7 +360,7 @@ def test_get_private_trip_as_non_member_forbidden():
 def test_delete_trip_as_owner_success():
     client = TestClient(app)
     user = make_profile(uid="user-1")
-    app.dependency_overrides[dependencies.optional_profile] = lambda: user
+    app.dependency_overrides[dependencies.require_profile] = lambda: user
 
     mock_db = MagicMock()
     mock_doc = MagicMock()
@@ -400,7 +400,7 @@ def test_delete_trip_as_owner_success():
 def test_delete_trip_as_non_member_forbidden():
     client = TestClient(app)
     user = make_profile(uid="intruder")
-    app.dependency_overrides[dependencies.optional_profile] = lambda: user
+    app.dependency_overrides[dependencies.require_profile] = lambda: user
 
     mock_db = MagicMock()
     mock_doc = MagicMock()
@@ -432,6 +432,7 @@ def test_delete_trip_as_non_member_forbidden():
     try:
         res = client.delete("/trips/trip-del-2")
         assert res.status_code == 403
+        assert res.json()["error"]["code"] == "not_a_member"
     finally:
         app.dependency_overrides.clear()
 
@@ -439,7 +440,7 @@ def test_delete_trip_as_non_member_forbidden():
 def test_delete_trip_not_found():
     client = TestClient(app)
     user = make_profile(uid="user-1")
-    app.dependency_overrides[dependencies.optional_profile] = lambda: user
+    app.dependency_overrides[dependencies.require_profile] = lambda: user
 
     mock_db = MagicMock()
     mock_doc = MagicMock()
@@ -456,7 +457,7 @@ def test_delete_trip_not_found():
 def test_delete_trip_as_editor_forbidden():
     client = TestClient(app)
     user = make_profile(uid="editor-1")
-    app.dependency_overrides[dependencies.optional_profile] = lambda: user
+    app.dependency_overrides[dependencies.require_profile] = lambda: user
 
     mock_db = MagicMock()
     mock_doc = MagicMock()
@@ -489,6 +490,7 @@ def test_delete_trip_as_editor_forbidden():
     try:
         res = client.delete("/trips/trip-del-editor")
         assert res.status_code == 403
+        assert res.json()["error"]["code"] == "owner_only"
     finally:
         app.dependency_overrides.clear()
 
@@ -517,7 +519,8 @@ def test_remove_trip_member_success(monkeypatch):
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
     )
-    monkeypatch.setattr(trips_service, "remove_trip_member", lambda db, caller, trip_id, target: dummy_trip)
+    monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, tid: dummy_trip)
+    monkeypatch.setattr(trips_service, "remove_trip_member", lambda db, caller, trip, target: dummy_trip)
 
     try:
         res = client.delete("/trips/trip-share-1/members/new-user")
@@ -759,7 +762,7 @@ def test_get_trip_route_endpoints_and_access(monkeypatch):
         app.dependency_overrides[dependencies.optional_profile] = lambda: stranger
         res_denied = client.get("/trips/trip-route-001/route")
         assert res_denied.status_code == 403
-        assert res_denied.json()["error"]["code"] == "TRIP_ACCESS_DENIED"
+        assert res_denied.json()["error"]["code"] == "not_a_member"
 
         # 5. Test 404 for nonexistent trip
         res_404 = client.get("/trips/nonexistent-trip-id/route")
@@ -767,6 +770,18 @@ def test_get_trip_route_endpoints_and_access(monkeypatch):
         assert res_404.json()["error"]["code"] == "TRIP_NOT_FOUND"
     finally:
         app.dependency_overrides.clear()
+
+
+def _offline_places_service():
+    """A PlacesService whose every request fails at once, so a test never reaches the real Geoapify or Mapbox."""
+    import httpx
+    from app.services.places import PlacesService
+
+    async def refuse(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, json={"message": "offline in tests"})
+
+    return PlacesService(geoapify_key="fake-geo", mapbox_token="fake-mapbox",
+                         client=httpx.AsyncClient(transport=httpx.MockTransport(refuse)))
 
 
 def test_get_trip_route_requires_at_least_two_stops(monkeypatch):
@@ -789,6 +804,7 @@ def test_get_trip_route_requires_at_least_two_stops(monkeypatch):
 
     monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, tid: mock_trip)
     monkeypatch.setattr("recommendation_system.storage.repository.load_latest", lambda db, tid: None)
+    app.dependency_overrides[dependencies.get_places_service] = lambda: _offline_places_service()
 
     try:
         res = client.get("/trips/single-stop-trip/route")
@@ -1085,6 +1101,7 @@ def test_validate_road_trip_route():
     from app.services.places import PlacesService
 
     client = TestClient(app)
+    app.dependency_overrides[dependencies.get_places_service] = lambda: _offline_places_service()
 
     # 1. Single stop or empty stops is valid
     res_single = client.post(
@@ -1176,6 +1193,7 @@ def test_validate_road_trip_route():
     # 6. Additional stop checked against one of start or end destination when both available
     # Start: LA, End: SF (both in _KNOWN_PLACE_COORDS)
     # Stop: Chicago (in _KNOWN_PLACE_COORDS, routable to start)
+    app.dependency_overrides[dependencies.get_places_service] = lambda: _offline_places_service()
     res_with_wp = client.post(
         "/trips/validate-route",
         json={
@@ -1201,6 +1219,7 @@ def test_validate_road_trip_route():
     )
     assert res_sydney.status_code == 422
     assert res_sydney.json()["error"]["code"] == "ROUTE_NOT_DRIVABLE"
+    app.dependency_overrides.clear()
 
 
 def test_create_road_trip_unroutable_stop_fails():
@@ -1358,7 +1377,12 @@ def test_only_owners_and_editors_rename_and_names_cant_be_blank(monkeypatch):
     monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, tid: _workspace_trip("destination", "ws-owner"))
     try:
         client = TestClient(app)
-        assert client.put("/trips/trip-ws-1/name", json={"name": "Mine now"}).status_code == 403
+        res = client.put("/trips/trip-ws-1/name", json={"name": "Mine now"})
+        assert res.status_code == 403 and res.json()["error"]["code"] == "not_a_member"
+        # Access is checked before the body, so a stranger learns nothing about what would be accepted.
+        assert client.put("/trips/trip-ws-1/name", json={"name": "   "}).status_code == 403
+
+        app.dependency_overrides[dependencies.require_profile] = lambda: make_profile(uid="ws-owner")
         assert client.put("/trips/trip-ws-1/name", json={"name": "   "}).status_code == 422
     finally:
         app.dependency_overrides.clear()

@@ -12,9 +12,10 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Query
 from app.dependencies import get_wikipedia_service
 from app.firebase import get_db
 from app.repositories import trips as trips_repo
-from app.errors import ErrorResponse, LocationNotFound, PlacesUnavailable
+from app.errors import DomainError, ErrorResponse, LocationNotFound, PlacesUnavailable
 from app.rate_limit import limit_photos_optional, limit_places
 from app.schemas.users import UserOut
+from app.services import access
 from app.services.wikipedia import WikipediaService
 from recommendation_system.api import service
 from recommendation_system.api.dependencies import get_photo_finder, get_places_client
@@ -267,8 +268,9 @@ def _store_trip_photos(trip_id: str, photos: dict[str, PlacePhotoOut], caller: U
         trip = trips_repo.get_trip(db, trip_id)
         if trip is None:
             return
-        if (not trip.is_public and trip.visibility == "private" and caller.uid not in trip.trip_members
-                and caller.uid not in trip.shared_user_ids):
+        try:
+            access.check_trip_role(trip, caller, "viewer")
+        except DomainError:
             return
         repo.save_place_photos(db, trip_id, {
             pid: repo.photo_fields(p.image_url, p.credit, p.credit_url) for pid, p in photos.items()})

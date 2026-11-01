@@ -146,6 +146,10 @@ class _Member:
 
 
 class _Trip:
+    id = "trip-1"
+    is_public = False
+    visibility = "private"
+
     def __init__(self, members: dict[str, str]) -> None:
         self.trip_members = {uid: _Member(role) for uid, role in members.items()}
 
