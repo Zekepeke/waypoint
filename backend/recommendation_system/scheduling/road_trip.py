@@ -104,6 +104,10 @@ def allocate_days(
         stays[spot] = cfg.min_days_per_stop
         if needed(stays) > total:
             stays[spot] = 0
+    if destination is not None:
+        stays[destination] = cfg.min_days_per_stop
+        if needed(stays) > total:
+            stays[destination] = 0
 
     stretches = _stretches(stays, order, legs, km)
     for s in stretches:
@@ -541,8 +545,14 @@ def plan_road_trip(
     def pool_name(stop: int) -> str:
         return "start" if stop == 0 else "end" if stop == destination else f"stop:{stop}"
 
-    attractiveness = {s: round(sum(sc.score for sc in pools.activities(pool_name(s))[:rt.attractiveness_top_k]), 3)
-                      for s in spots + ([destination] if destination is not None else [])}
+    attractiveness: dict[int, float] = {}
+    for s in spots:
+        attractiveness[s] = round(sum(sc.score for sc in pools.activities(pool_name(s))[:rt.attractiveness_top_k]), 3)
+    if destination is not None:
+        dest_score = sum(sc.score for sc in pools.activities("end")[:rt.attractiveness_top_k])
+        max_spot_attr = max((attractiveness[s] for s in spots), default=10.0)
+        attractiveness[destination] = round(max(dest_score, max_spot_attr * 1.5, 10.0), 3)
+
     stays, stretches = allocate_days(len(dates), order, legs, spots, destination, attractiveness, ctx)
     every = rt.stop_every_min[ctx.stop_frequency]
     lodging = [ScoredCandidate(c, 0.0, {}, []) for c in pool.candidates  # hotels along the road, for overnights
@@ -626,13 +636,27 @@ def plan_road_trip(
                               pools.meals(pool_name(to_stop)), ctx, len(days))
 
     if destination is not None and stays.get(destination, 0) > 0:
-        days += plan_stay(take(stays[destination]), stops[destination], [], pools.activities("end"),
+        dest_bubbles = [b for b in pool.bubbles if b.stop_index == destination]
+        days += plan_stay(take(stays[destination]), stops[destination], dest_bubbles, pools.activities("end"),
                           pools.meals("end"), ctx, len(days))
 
     for spot in spots:
         if stays.get(spot, 0) == 0:
             warnings.append(f"No days left to spend at {stops[spot].name}, so it's a quick stop on the way. "
                             "Add days to stay there.")
+
+    if order and len(order) > 2 and order[0] == order[-1]:
+        total_drive_hours = sum(leg.duration_min for leg in legs) / 60.0
+        total_days = len(dates)
+        avg_drive_daily = total_drive_hours / max(1, total_days)
+        unvisited_spots = [s for s in spots if stays.get(s, 0) == 0]
+        if avg_drive_daily >= 4.0 or (unvisited_spots and avg_drive_daily >= 2.5):
+            warnings.append(
+                f"Round-trip timing notice: The round trip covers approximately {round(sum(l.distance_km for l in legs), 1):,.0f} km "
+                f"and {round(total_drive_hours, 1)} hours of driving across {total_days} days "
+                f"(averaging {round(avg_drive_daily, 1)} hours/day). "
+                f"Time for activities and sightseeing at your stops is limited; consider adding more days for a more relaxed itinerary."
+            )
 
     legs_out = []
     for i, leg in enumerate(legs):

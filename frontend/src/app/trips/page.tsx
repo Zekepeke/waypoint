@@ -184,6 +184,24 @@ export default function TripsPage() {
   }
 
   const router = useRouter();
+  const prefetchTimer = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  function handleMouseEnterTrip(tripId: string) {
+    if (prefetchTimer.current.has(tripId)) return;
+    const timer = setTimeout(() => {
+      prefetchTimer.current.delete(tripId);
+      void prefetchTripWorkspace(tripId);
+    }, 200);
+    prefetchTimer.current.set(tripId, timer);
+  }
+
+  function handleMouseLeaveTrip(tripId: string) {
+    const timer = prefetchTimer.current.get(tripId);
+    if (timer) {
+      clearTimeout(timer);
+      prefetchTimer.current.delete(tripId);
+    }
+  }
 
   function openTrip(tripId: string) {
     router.push(`/trip-planning?id=${encodeURIComponent(tripId)}`);
@@ -521,7 +539,8 @@ export default function TripsPage() {
                       openTrip(trip.id);
                     }
                   }}
-                  onMouseEnter={() => void prefetchTripWorkspace(trip.id)}
+                  onMouseEnter={() => handleMouseEnterTrip(trip.id)}
+                  onMouseLeave={() => handleMouseLeaveTrip(trip.id)}
                   onTouchStart={() => void prefetchTripWorkspace(trip.id)}
                   className="flex flex-col cursor-pointer"
                 >
@@ -596,7 +615,8 @@ export default function TripsPage() {
                         variant="secondary"
                         size="sm"
                         className="flex-1"
-                        onMouseEnter={() => void prefetchTripWorkspace(trip.id)}
+                        onMouseEnter={() => handleMouseEnterTrip(trip.id)}
+                        onMouseLeave={() => handleMouseLeaveTrip(trip.id)}
                         onFocus={() => void prefetchTripWorkspace(trip.id)}
                         onTouchStart={() => void prefetchTripWorkspace(trip.id)}
                         onClick={(e) => e.stopPropagation()}

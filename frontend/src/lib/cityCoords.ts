@@ -80,6 +80,42 @@ export function lookupKnownAirportOrCityCoords(query?: string | null): LatLng | 
   return null;
 }
 
+/** Resolves the airport location (runways/terminals) for a given city or airport query */
+export function lookupAirportCoords(query?: string | null): LatLng | null {
+  if (!query) return null;
+  const qLower = query.toLowerCase().trim();
+  const cached = geocodeCache.get(`airport:${qLower}`);
+  if (cached) return cached;
+
+  // 1. Direct airport code match
+  if (KNOWN_AIRPORT_OR_CITY_COORDS[qLower]?.code) {
+    const code = KNOWN_AIRPORT_OR_CITY_COORDS[qLower].code!.toLowerCase();
+    if (KNOWN_AIRPORT_OR_CITY_COORDS[code]) {
+      const pt = { lat: KNOWN_AIRPORT_OR_CITY_COORDS[code].lat, lng: KNOWN_AIRPORT_OR_CITY_COORDS[code].lng };
+      geocodeCache.set(`airport:${qLower}`, pt);
+      return pt;
+    }
+  }
+
+  // 2. Search by city name for matching entry with airport code
+  for (const [key, val] of Object.entries(KNOWN_AIRPORT_OR_CITY_COORDS)) {
+    if (qLower === key || qLower.includes(key) || key.includes(qLower)) {
+      if (val.code) {
+        const codeKey = val.code.toLowerCase();
+        if (KNOWN_AIRPORT_OR_CITY_COORDS[codeKey]) {
+          const pt = { lat: KNOWN_AIRPORT_OR_CITY_COORDS[codeKey].lat, lng: KNOWN_AIRPORT_OR_CITY_COORDS[codeKey].lng };
+          geocodeCache.set(`airport:${qLower}`, pt);
+          return pt;
+        }
+      }
+      const pt = { lat: val.lat, lng: val.lng };
+      geocodeCache.set(`airport:${qLower}`, pt);
+      return pt;
+    }
+  }
+  return null;
+}
+
 /** Geocode a city or destination through the backend (OpenStreetMap via Geoapify); results are cached. */
 export async function geocodeViaBackend(query: string): Promise<LatLng | null> {
   if (!query || !query.trim()) return null;

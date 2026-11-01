@@ -68,7 +68,7 @@ def test_search_along_a_road_trip(api):
 
 @pytest.mark.parametrize("body", [
     {**BARCELONA, "q": "x"},  # too short
-    {"tripType": "destination", "stops": [stop("Barcelona"), stop("Paris")], "q": "Sagrada"},
+    {"tripType": "destination", "stops": [], "q": "Sagrada"},
     {"tripType": "road_trip", "stops": [stop("Dallas")], "q": "Cadillac"},
 ])
 def test_search_rejects_a_bad_trip_or_query(api, body):

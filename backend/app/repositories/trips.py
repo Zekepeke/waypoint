@@ -84,6 +84,7 @@ def create_trip(
         "mustVisit": [_must_visit_doc(m, caller.uid) for m in payload.must_visit],
         "excludedLocations": [s.model_dump(by_alias=True) for s in (payload.excluded_locations or payload.preferences.excluded_locations)],
         "excludedStyles": payload.excluded_styles or payload.preferences.excluded_styles,
+        "excludedAccommodations": payload.excluded_accommodations or payload.preferences.excluded_accommodations,
         "preferences": payload.preferences.model_dump(by_alias=True, exclude_none=True),
         "imageUrl": payload.image_url,
         "imageCredit": payload.image_credit,
@@ -93,6 +94,11 @@ def create_trip(
         "shareLink": None,
         "packingList": [],
     }
+
+    if payload.flight_route:
+        trip_data["flightRoute"] = payload.flight_route.model_dump(by_alias=True, mode="json")
+    if payload.hotel_options:
+        trip_data["hotelOptions"] = payload.hotel_options.model_dump(by_alias=True, mode="json")
 
     member_data: dict[str, Any] = {
         "userId": caller.uid,
@@ -171,23 +177,36 @@ def list_user_trips(db: FirestoreClient, user_uid: str) -> list[TripOut]:
 
 
 def set_must_visit(
-    db: FirestoreClient, trip_id: str, places: list[MustVisitPlace], caller_uid: str
+    db: FirestoreClient, trip_id: str, places: list[MustVisitPlace], caller_uid: str, trip: Optional[TripOut] = None
 ) -> Optional[TripOut]:
     """Replace the trip's must-visit list. None if the trip doesn't exist."""
+    now = datetime.now(timezone.utc)
     trip_ref = db.collection(TRIPS).document(trip_id)
-    trip_ref.update({
-        "mustVisit": [_must_visit_doc(m, caller_uid) for m in places],
-        "updatedAt": datetime.now(timezone.utc),
-    })
+    doc_places = [_must_visit_doc(m, caller_uid) for m in places]
+    try:
+        trip_ref.update({
+            "mustVisit": doc_places,
+            "updatedAt": now,
+        })
+    except Exception:
+        return None
+    if trip is not None and trip.id == trip_id:
+        return trip.model_copy(update={"must_visit": places, "updated_at": now})
     return get_trip(db, trip_id)
 
 
-def set_name(db: FirestoreClient, trip_id: str, name: str) -> Optional[TripOut]:
+def set_name(db: FirestoreClient, trip_id: str, name: str, trip: Optional[TripOut] = None) -> Optional[TripOut]:
     """Rename the trip. None if the trip doesn't exist."""
-    db.collection(TRIPS).document(trip_id).update({
-        "name": name,
-        "updatedAt": datetime.now(timezone.utc),
-    })
+    now = datetime.now(timezone.utc)
+    try:
+        db.collection(TRIPS).document(trip_id).update({
+            "name": name,
+            "updatedAt": now,
+        })
+    except Exception:
+        return None
+    if trip is not None and trip.id == trip_id:
+        return trip.model_copy(update={"name": name, "updated_at": now})
     return get_trip(db, trip_id)
 
 
@@ -222,52 +241,92 @@ def list_browse_trips(db: FirestoreClient, limit: int) -> list[TripOut]:
     return trips[:limit]
 
 
-def set_budget(db: FirestoreClient, trip_id: str, budget: float) -> Optional[TripOut]:
+def set_budget(db: FirestoreClient, trip_id: str, budget: float, trip: Optional[TripOut] = None) -> Optional[TripOut]:
     """Change the trip's budget (preferences.budget). None if the trip doesn't exist."""
-    db.collection(TRIPS).document(trip_id).update({
-        "preferences.budget": budget,
-        "updatedAt": datetime.now(timezone.utc),
-    })
+    now = datetime.now(timezone.utc)
+    try:
+        db.collection(TRIPS).document(trip_id).update({
+            "preferences.budget": budget,
+            "updatedAt": now,
+        })
+    except Exception:
+        return None
+    if trip is not None and trip.id == trip_id:
+        new_prefs = trip.preferences.model_copy(update={"budget": budget})
+        return trip.model_copy(update={"preferences": new_prefs, "updated_at": now})
     return get_trip(db, trip_id)
 
 
-def set_preferences(db: FirestoreClient, trip_id: str, changes: dict[str, Any]) -> Optional[TripOut]:
+def set_preferences(
+    db: FirestoreClient, trip_id: str, changes: dict[str, Any], trip: Optional[TripOut] = None
+) -> Optional[TripOut]:
     """Change some of the trip's preferences, keyed by their stored names ("pace", "detourKm"...). None if the
     trip doesn't exist."""
+    now = datetime.now(timezone.utc)
     update_data: dict[str, Any] = {
         **{f"preferences.{key}": value for key, value in changes.items()},
-        "updatedAt": datetime.now(timezone.utc),
+        "updatedAt": now,
     }
     if "excludedLocations" in changes:
         update_data["excludedLocations"] = changes["excludedLocations"]
     if "excludedStyles" in changes:
         update_data["excludedStyles"] = changes["excludedStyles"]
-    db.collection(TRIPS).document(trip_id).update(update_data)
+    try:
+        db.collection(TRIPS).document(trip_id).update(update_data)
+    except Exception:
+        return None
+    if trip is not None and trip.id == trip_id:
+        prefs_data = trip.preferences.model_dump(by_alias=True)
+        prefs_data.update(changes)
+        new_prefs = TripPreferencesOut.model_validate(prefs_data)
+        trip_updates: dict[str, Any] = {"preferences": new_prefs, "updated_at": now}
+        if "excludedLocations" in changes:
+            trip_updates["excluded_locations"] = [PlaceItem.model_validate(p) for p in changes["excludedLocations"]]
+        if "excludedStyles" in changes:
+            trip_updates["excluded_styles"] = changes["excludedStyles"]
+        return trip.model_copy(update=trip_updates)
     return get_trip(db, trip_id)
 
 
 def set_excluded_locations(
-    db: FirestoreClient, trip_id: str, places: list[PlaceItem]
+    db: FirestoreClient, trip_id: str, places: list[PlaceItem], trip: Optional[TripOut] = None
 ) -> Optional[TripOut]:
     """Replace the trip's excluded locations list. None if the trip doesn't exist."""
+    now = datetime.now(timezone.utc)
     docs = [p.model_dump(by_alias=True) for p in places]
-    db.collection(TRIPS).document(trip_id).update({
-        "excludedLocations": docs,
-        "preferences.excludedLocations": docs,
-        "updatedAt": datetime.now(timezone.utc),
-    })
+    try:
+        db.collection(TRIPS).document(trip_id).update({
+            "excludedLocations": docs,
+            "preferences.excludedLocations": docs,
+            "updatedAt": now,
+        })
+    except Exception:
+        return None
+    if trip is not None and trip.id == trip_id:
+        new_prefs = trip.preferences.model_copy(update={"excluded_locations": places})
+        return trip.model_copy(update={"excluded_locations": places, "preferences": new_prefs, "updated_at": now})
     return get_trip(db, trip_id)
 
 
-def set_dates(db: FirestoreClient, trip_id: str, start_date: Any, end_date: Any) -> Optional[TripOut]:
+def set_dates(
+    db: FirestoreClient, trip_id: str, start_date: Any, end_date: Any, trip: Optional[TripOut] = None
+) -> Optional[TripOut]:
     """Change the trip's start and end dates (startDate, endDate). None if the trip doesn't exist."""
+    now = datetime.now(timezone.utc)
     start_iso = start_date.isoformat() if hasattr(start_date, "isoformat") else str(start_date)
     end_iso = end_date.isoformat() if hasattr(end_date, "isoformat") else str(end_date)
-    db.collection(TRIPS).document(trip_id).update({
-        "startDate": start_iso,
-        "endDate": end_iso,
-        "updatedAt": datetime.now(timezone.utc),
-    })
+    try:
+        db.collection(TRIPS).document(trip_id).update({
+            "startDate": start_iso,
+            "endDate": end_iso,
+            "updatedAt": now,
+        })
+    except Exception:
+        return None
+    if trip is not None and trip.id == trip_id:
+        parsed_start = date.fromisoformat(start_iso) if isinstance(start_date, str) else start_date
+        parsed_end = date.fromisoformat(end_iso) if isinstance(end_date, str) else end_date
+        return trip.model_copy(update={"start_date": parsed_start, "end_date": parsed_end, "updated_at": now})
     return get_trip(db, trip_id)
 
 

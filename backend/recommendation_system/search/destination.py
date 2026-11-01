@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import asyncio
 
+from recommendation_system import geo
 from recommendation_system.config import RecommenderConfig
-from recommendation_system.domain import SearchPool
+from recommendation_system.domain import Bubble, Candidate, Place, RouteLeg, SearchArea, SearchPool
 from recommendation_system.places import PlacesClient
 from recommendation_system.schemas import GenerateRequest
 from recommendation_system.search.common import (
@@ -30,22 +31,70 @@ from recommendation_system.search.must_visit import (
 
 async def destination_pool(request: GenerateRequest, client: PlacesClient, config: RecommenderConfig) -> SearchPool:
     warnings: list[str] = []
-    stop, must_visit = await asyncio.gather(resolve_stop(client, request.stops[0], 0, config),
-                                            load_must_visits(request.must_visit, client, config, warnings))
+    resolved_stops, must_visit = await asyncio.gather(
+        asyncio.gather(*(resolve_stop(client, s, i, config) for i, s in enumerate(request.stops))),
+        load_must_visits(request.must_visit, client, config, warnings),
+    )
+    stops = list(resolved_stops)
     surroundings = off_path_km("destination", request.preferences.detour_km, config)
     excluded = list(set(request.excluded_styles) | set(request.preferences.excluded_styles))
-    bubbles, areas = cover_stop(stop, 0, effective_styles(request, config), config, buffer_km=surroundings, excluded_styles=excluded)
-    area = trip_area_from("destination", [stop], False, None, request.preferences.detour_km, config)
+    styles = effective_styles(request, config)
+
+    bubbles: list[Bubble] = []
+    areas: list[SearchArea] = []
+    for i, stop in enumerate(stops):
+        stop_bubbles, stop_areas = cover_stop(
+            stop, len(bubbles), styles, config, buffer_km=surroundings, excluded_styles=excluded
+        )
+        bubbles += stop_bubbles
+        areas += landmark_areas(stop, config) + stop_areas
+
+    area = trip_area_from("destination", stops, False, None, request.preferences.detour_km, config)
     # Must-visits picked when the traveler would go further out stay on the trip after they narrow it.
     area.buffer_km += must_visit_range_km(request, config) - surroundings
     check_on_trip(must_visit, area, config)  # before the searches, so a place outside the trip fails fast
     # Landmark searches first: they find the sights (and famous restaurants) a city is known for.
-    results = await run_searches(client, landmark_areas(stop, config) + areas, config.search.deadline_s,
-                                  config.search.landmark_grace_s)
+    results = await run_searches(client, areas, config.search.deadline_s, config.search.landmark_grace_s)
 
-    collector = CandidateCollector(stop_locator(stop, bubbles, config), config, stop.country_code)
+    # Locators for candidates
+    stop_locators = [
+        stop_locator(stop, [b for b in bubbles if b.stop_index == i], config)
+        for i, stop in enumerate(stops)
+    ]
+
+    def locate(place: Place) -> Optional[Candidate]:
+        for at_stop in stop_locators:
+            found = at_stop(place)
+            if found is not None:
+                return found
+        return None
+
+    collector = CandidateCollector(locate, config, stops[0].country_code)
     collector.add_all(results)
+
+    mv_locators = [
+        stop_locator(stop, [b for b in bubbles if b.stop_index == i], config, area.must_visit_bounds(stop))
+        for i, stop in enumerate(stops)
+    ]
+
+    def locate_mv(place: Place) -> Optional[Candidate]:
+        for at_stop in mv_locators:
+            found = at_stop(place)
+            if found is not None:
+                return found
+        return None
+
     # Must-visits may sit a little past the destination's bounds (must_visit.destination_buffer).
-    add_must_visits(collector, must_visit, area, stop_locator(stop, bubbles, config, area.must_visit_bounds(stop)), config)
-    return SearchPool(stops=[stop], legs=[], candidates=collector.candidates, bubbles=bubbles,
-                      places_requests=client.request_count, warnings=warnings)
+    add_must_visits(collector, must_visit, area, locate_mv, config)
+
+    # Inter-location flight legs
+    legs: list[RouteLeg] = []
+    for i in range(len(stops) - 1):
+        dist_km = round(geo.haversine_km(stops[i].location, stops[i + 1].location), 1)
+        dur_min = round(dist_km / 800.0 * 60.0, 1)  # flight estimate (~800 km/h)
+        legs.append(RouteLeg(distance_km=dist_km, duration_min=dur_min))
+
+    return SearchPool(
+        stops=stops, legs=legs, candidates=collector.candidates, bubbles=bubbles,
+        places_requests=client.request_count, warnings=warnings
+    )

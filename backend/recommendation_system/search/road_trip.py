@@ -27,7 +27,9 @@ from typing import Callable, Optional
 from app.errors import PlacesUnavailable
 from recommendation_system import geo
 from recommendation_system.config import RecommenderConfig
-from recommendation_system.domain import Bubble, Candidate, LatLng, Place, ResolvedStop, Route, SearchArea, SearchPool
+from recommendation_system.domain import (
+    Bubble, Candidate, LatLng, Place, ResolvedStop, Route, RouteLeg, SearchArea, SearchPool
+)
 from recommendation_system.places import PlacesClient
 from recommendation_system.schemas import GenerateRequest
 from recommendation_system.search.common import (
@@ -147,11 +149,152 @@ async def _scenic_leg(
     return allowed[best], [(a, by_area[id(a)]) for a in probes[best] if id(a) in by_area]
 
 
+async def find_return_anchor_stop(
+    origin: ResolvedStop,
+    destination: ResolvedStop,
+    client: PlacesClient,
+    config: RecommenderConfig,
+    index: int,
+    max_multiplier: float = 1.5,
+) -> Optional[ResolvedStop]:
+    """Find a distinct anchor location for the return journey of a round trip.
+
+    Ensures:
+    1. It sits off the direct route between origin and destination to form an alternate path.
+    2. Total return distance (destination -> anchor -> origin) does not exceed
+       max_multiplier (150%) of direct distance.
+    3. Searches for notable places/settlements to anchor activities and dining.
+    """
+    direct_dist = geo.haversine_km(destination.location, origin.location)
+    if direct_dist < 10.0:
+        return None
+
+    # Midpoint between destination and origin
+    mid_lat = (destination.location.lat + origin.location.lat) / 2.0
+    mid_lng = (destination.location.lng + origin.location.lng) / 2.0
+
+    target_offset_km = min(100.0, max(35.0, 0.22 * direct_dist))
+    target_offset_km = min(target_offset_km, 0.50 * direct_dist)
+
+    alt_anchor_loc: Optional[LatLng] = None
+    try:
+        alt_routes = await client.compute_leg_routes(destination.location, origin.location, alternatives=True)
+        if len(alt_routes) > 1 and len(alt_routes[1].polyline) > 2:
+            alt_poly = alt_routes[1].polyline
+            mid_pt = alt_poly[len(alt_poly) // 2]
+            test_dist = geo.haversine_km(destination.location, mid_pt) + geo.haversine_km(mid_pt, origin.location)
+            if test_dist <= max_multiplier * direct_dist:
+                alt_anchor_loc = mid_pt
+    except Exception as exc:
+        logger.debug("Alternate leg route lookup for anchor: %r", exc)
+
+    if alt_anchor_loc is None:
+        alt_anchor_loc = geo.offset_km(LatLng(mid_lat, mid_lng), target_offset_km, target_offset_km)
+
+    anchor_name = f"Scenic Anchor near {origin.name}"
+    anchor_place_id = f"anchor_{index}"
+    anchor_coords = alt_anchor_loc
+
+    try:
+        nearby_sights = await client.search_landmarks(alt_anchor_loc, radius_km=min(50.0, target_offset_km * 1.2))
+        if nearby_sights:
+            best_sight = nearby_sights[0]
+            anchor_name = best_sight.town or best_sight.name
+            anchor_coords = best_sight.location
+            anchor_place_id = best_sight.id
+    except Exception as exc:
+        logger.debug("Landmark search for anchor: %r", exc)
+
+    final_return_dist = geo.haversine_km(destination.location, anchor_coords) + geo.haversine_km(anchor_coords, origin.location)
+    if final_return_dist > max_multiplier * direct_dist:
+        anchor_coords = LatLng(
+            (alt_anchor_loc.lat + mid_lat) / 2.0,
+            (alt_anchor_loc.lng + mid_lng) / 2.0,
+        )
+
+    anchor_stop = ResolvedStop(
+        index=index,
+        query=anchor_name,
+        name=anchor_name,
+        location=anchor_coords,
+        radius_km=config.search.default_span_km / 2.0,
+        place_id=anchor_place_id,
+        country_code=origin.country_code,
+    )
+    mark_area(anchor_stop, config)
+    return anchor_stop
+
+
+def build_round_trip_loop_order(stops: list[ResolvedStop]) -> tuple[list[int], list[int], Optional[int]]:
+    """Builds a round-trip loop using user-specified additional stops for outbound and return legs.
+
+    If stops >= 4 (start, >= 2 intermediate stops, destination), partitions the intermediate
+    stops into outbound and return journeys to create a loop rather than retracing the same path.
+    """
+    n = len(stops)
+    if n < 4:
+        order = list(range(n)) + [0]
+        spots = list(range(1, n))
+        return order, spots, None
+
+    origin_loc = stops[0].location
+    dest_idx = max(range(1, n), key=lambda i: geo.haversine_km(origin_loc, stops[i].location))
+
+    intermediate_indices = [i for i in range(1, n) if i != dest_idx]
+    if len(intermediate_indices) < 2:
+        order = list(range(n)) + [0]
+        spots = list(range(1, n))
+        return order, spots, None
+
+    half = len(intermediate_indices) // 2
+    outbound_intermediates = intermediate_indices[:half]
+    return_intermediates = intermediate_indices[half:]
+
+    loop_order = [0] + outbound_intermediates + [dest_idx] + return_intermediates + [0]
+
+    direct_order = list(range(n)) + [0]
+    direct_dist = sum(
+        geo.haversine_km(stops[direct_order[i]].location, stops[direct_order[i + 1]].location)
+        for i in range(len(direct_order) - 1)
+    )
+    loop_dist = sum(
+        geo.haversine_km(stops[loop_order[i]].location, stops[loop_order[i + 1]].location)
+        for i in range(len(loop_order) - 1)
+    )
+
+    if direct_dist > 0 and loop_dist <= 1.5 * direct_dist:
+        spots_list = outbound_intermediates + [dest_idx] + return_intermediates
+        return loop_order, spots_list, None
+
+    order = list(range(n)) + [0]
+    spots = list(range(1, n))
+    return order, spots, None
+
+
 async def choose_route(
     request: GenerateRequest, client: PlacesClient, points: list[LatLng], half_width: float, config: RecommenderConfig,
 ) -> tuple[Route, list[tuple[SearchArea, list[Place]]]]:
     """The fastest route, or the scenic one leg by leg (with the landmark searches it already ran)."""
     if request.preferences.route_style != "scenic":
+        if request.round_trip and len(points) >= 3:
+            try:
+                outbound_points = points[:-1]
+                return_origin = points[-2]
+                return_dest = points[-1]
+                alt_return_routes = await client.compute_leg_routes(return_origin, return_dest, alternatives=True)
+                direct_outbound = await client.compute_route(outbound_points) if len(outbound_points) >= 2 else None
+                if direct_outbound is not None and len(alt_return_routes) > 1:
+                    chosen_return = alt_return_routes[1]
+                    primary_return = alt_return_routes[0]
+                    p_dist = sum(l.distance_km for l in primary_return.legs)
+                    c_dist = sum(l.distance_km for l in chosen_return.legs)
+                    if p_dist > 0 and c_dist <= 1.5 * p_dist:
+                        comb_poly = list(direct_outbound.polyline) + list(chosen_return.polyline[1:])
+                        comb_legs = list(direct_outbound.legs) + list(chosen_return.legs)
+                        return Route(polyline=comb_poly, legs=comb_legs), []
+            except Exception as exc:
+                logger.debug("Alternate return route fallback: %r", exc)
+
         return await client.compute_route(points), []
     legs = await asyncio.gather(*(_scenic_leg(client, a, b, half_width, config) for a, b in zip(points, points[1:])))
     polyline: list[LatLng] = []
@@ -162,16 +305,21 @@ async def choose_route(
 
 
 def _endpoint_locator(
-    stop: ResolvedStop, segment: str, along_km: float, config: RecommenderConfig
+    stop: ResolvedStop, segment: str, along_km: float, config: RecommenderConfig,
+    bubbles: Optional[list[Bubble]] = None,
 ) -> Callable[[Place], Optional[Candidate]]:
     """Places inside the starting city or the destination, tagged "start" / "end"."""
+    from recommendation_system.search.common import nearest_bubble
+
     def locate(place: Place) -> Optional[Candidate]:
         if stop.area_bounds is None or not geo.within(stop.area_bounds, place.location):
             return None
         distance = geo.haversine_km(stop.location, place.location)
+        b_idx = nearest_bubble(place, bubbles) if bubbles else None
         return Candidate(place=place, category=config.category_of(place.primary_type, place.types), segment=segment,
                          stop_index=stop.index, distance_from_center_km=round(distance, 3),
-                         area_radius_km=round(stop.radius_km, 3), along_route_km=round(along_km, 2))
+                         area_radius_km=round(stop.radius_km, 3), along_route_km=round(along_km, 2),
+                         bubble_index=b_idx)
     return locate
 
 
@@ -188,7 +336,27 @@ async def road_trip_pool(request: GenerateRequest, client: PlacesClient, config:
     stops = list(resolved)
     for stop in stops:
         mark_area(stop, config)  # bounds first, to check must-visits (cover_stop sets the same ones again)
-    order, spots, destination = road_trip_roles(len(stops), request.round_trip)
+
+    if request.round_trip:
+        if len(stops) == 2:
+            anchor_stop = await find_return_anchor_stop(
+                origin=stops[0],
+                destination=stops[1],
+                client=client,
+                config=config,
+                index=len(stops),
+                max_multiplier=1.5,
+            )
+            if anchor_stop is not None:
+                stops.append(anchor_stop)
+
+        if len(stops) >= 4:
+            order, spots, destination = build_round_trip_loop_order(stops)
+        else:
+            order, spots, destination = road_trip_roles(len(stops), request.round_trip)
+    else:
+        order, spots, destination = road_trip_roles(len(stops), request.round_trip)
+
     points = [stops[i].location for i in order]
     route, sampled = await choose_route(request, client, points, half_width, config)
     frame = RouteFrame.build(route, rt.route_resolution_km)
@@ -213,7 +381,9 @@ async def road_trip_pool(request: GenerateRequest, client: PlacesClient, config:
         areas += landmark_areas(stops[i], config) + stop_areas
     areas += landmark_areas(stops[0], config, center_only=True)  # one thing to do before leaving; meals come from the corridor
     if destination is not None:
-        areas += landmark_areas(stops[destination], config)
+        dest_bubbles, dest_areas = cover_stop(stops[destination], len(bubbles), styles, config, excluded_styles=excluded)
+        bubbles += dest_bubbles
+        areas += landmark_areas(stops[destination], config) + dest_areas
     areas += corridor_areas(frame, half_width, config.meal_types(), [stops[i] for i in spots], config)
     areas += (route_landmark_areas(frame, config) if not sampled else []) + lodging_areas(frame, config)
     results = sampled + await run_searches(client, areas, config.search.deadline_s, config.search.landmark_grace_s)
@@ -222,7 +392,8 @@ async def road_trip_pool(request: GenerateRequest, client: PlacesClient, config:
     spot_locators = [stop_locator(stops[i], [b for b in bubbles if b.stop_index == i], config) for i in spots]
     endpoint_locators = [_endpoint_locator(stops[0], "start", 0.0, config)]
     if destination is not None:
-        endpoint_locators.append(_endpoint_locator(stops[destination], "end", total_km, config))
+        dest_bubbles_list = [b for b in bubbles if b.stop_index == destination]
+        endpoint_locators.append(_endpoint_locator(stops[destination], "end", total_km, config, bubbles=dest_bubbles_list))
 
     def locate_within(width_km: float) -> Callable[[Place], Optional[Candidate]]:
         """Where a place sits on the trip, if it's in a stop or at most width_km off the route."""
@@ -243,5 +414,8 @@ async def road_trip_pool(request: GenerateRequest, client: PlacesClient, config:
     collector.add_all(results)
     # Must-visits may sit further off the road than suggestions (must_visit.road_trip_off_route).
     add_must_visits(collector, must_visit, area, locate_within(area.allowance_km), config)
-    return SearchPool(stops=stops, legs=route.legs, candidates=collector.candidates, bubbles=bubbles,
-                      places_requests=client.request_count, warnings=warnings)
+    return SearchPool(
+        stops=stops, legs=route.legs, candidates=collector.candidates, bubbles=bubbles,
+        places_requests=client.request_count, warnings=warnings,
+        order=order, spots=spots, destination=destination,
+    )

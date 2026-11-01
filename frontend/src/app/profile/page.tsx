@@ -331,9 +331,8 @@ function ProfileEditor({
     }
   }
 
-  // --- Handlers: Style Preferences ---
+  // --- Handlers: Style Preferences (Merged Include & Exclude) ---
   function toggleStyle(styleValue: string) {
-    if (selectedExcludedStyles.includes(styleValue)) return;
     setSelectedStyles((prev) =>
       prev.includes(styleValue) ? prev.filter((s) => s !== styleValue) : [...prev, styleValue],
     );
@@ -343,26 +342,46 @@ function ProfileEditor({
   }
 
   function toggleExcludedStyle(styleValue: string) {
-    if (selectedStyles.includes(styleValue)) return;
     setSelectedExcludedStyles((prev) =>
       prev.includes(styleValue) ? prev.filter((s) => s !== styleValue) : [...prev, styleValue],
     );
+    setSelectedStyles((prev) => prev.filter((s) => s !== styleValue));
+    setPrefsSuccess(null);
+    setPrefsError(null);
+  }
+
+  function cycleStyleState(styleValue: string) {
+    if (selectedStyles.includes(styleValue)) {
+      // Yes (Include) -> No (Exclude)
+      setSelectedStyles((prev) => prev.filter((s) => s !== styleValue));
+      setSelectedExcludedStyles((prev) => (prev.includes(styleValue) ? prev : [...prev, styleValue]));
+    } else if (selectedExcludedStyles.includes(styleValue)) {
+      // No (Exclude) -> Off (Neutral)
+      setSelectedExcludedStyles((prev) => prev.filter((s) => s !== styleValue));
+    } else {
+      // Off (Neutral) -> Yes (Include)
+      setSelectedStyles((prev) => [...prev, styleValue]);
+      setSelectedExcludedStyles((prev) => prev.filter((s) => s !== styleValue));
+    }
     setPrefsSuccess(null);
     setPrefsError(null);
   }
 
   function selectAllStyles() {
-    setSelectedStyles(AVAILABLE_STYLES.map((s) => s.value).filter((s) => !selectedExcludedStyles.includes(s)));
+    setSelectedStyles(AVAILABLE_STYLES.map((s) => s.value));
+    setSelectedExcludedStyles([]);
     setPrefsSuccess(null);
   }
 
   function clearStyles() {
     setSelectedStyles([]);
+    setSelectedExcludedStyles([]);
     setPrefsSuccess(null);
   }
 
   function resetToDefaultStyles() {
-    setSelectedStyles(DEFAULT_STYLES.filter((s) => !selectedExcludedStyles.includes(s)));
+    setSelectedStyles(DEFAULT_STYLES);
+    setSelectedExcludedStyles([]);
     setPrefsSuccess(null);
   }
 
@@ -907,7 +926,7 @@ function ProfileEditor({
                 </div>
               </div>
 
-              {/* 4. Trip Style Preferences */}
+              {/* 4. Trip Style Preferences (Merged Include & Exclude) */}
               <div className="mb-8 pt-6 border-t border-(color:--color-border)">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
                   <div>
@@ -915,15 +934,31 @@ function ProfileEditor({
                       Trip Style Preferences
                     </label>
                     <p className="mt-0.5 text-xs text-(color:--color-text-secondary)">
-                      Select your default travel styles. Waypoint customizes recommendations, landmark ranking, and meal spots around these preferences.
+                      Choose travel styles to include or exclude. Waypoint tailors recommendations around included vibes and avoids excluded styles.
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2 text-xs">
-                    <Button variant="secondary" size="sm" onClick={selectAllStyles}>Select All</Button>
+                  <div className="flex items-center gap-2 text-xs shrink-0">
+                    <Button variant="secondary" size="sm" onClick={selectAllStyles}>Include All</Button>
                     <Button variant="secondary" size="sm" onClick={clearStyles}>Clear All</Button>
                     <Button variant="secondary" size="sm" onClick={resetToDefaultStyles}>Defaults</Button>
                   </div>
+                </div>
+
+                {/* Status indicator row */}
+                <div className="flex items-center gap-3 mb-3 text-xs text-(color:--color-text-secondary)">
+                  <span className="flex items-center gap-1.5 font-medium">
+                    <span className="w-2 h-2 rounded-full bg-(color:--color-accent)" />
+                    <span>{selectedStyles.length} included</span>
+                  </span>
+                  <span>•</span>
+                  <span className="flex items-center gap-1.5 font-medium">
+                    <span className="w-2 h-2 rounded-full bg-(color:--color-error)" />
+                    <span>{selectedExcludedStyles.length} excluded</span>
+                  </span>
+                  <span className="text-[11px] text-(color:--color-text-secondary)/70 ml-auto hidden sm:inline">
+                    Click card to cycle (Include → Exclude → Off), or use ✓ / ✕ buttons
+                  </span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3.5">
@@ -931,109 +966,73 @@ function ProfileEditor({
                     const isChecked = selectedStyles.includes(opt.value);
                     const isExcluded = selectedExcludedStyles.includes(opt.value);
                     return (
-                      <button
-                        type="button"
+                      <div
                         key={opt.value}
-                        disabled={isExcluded}
-                        onClick={() => toggleStyle(opt.value)}
-                        aria-pressed={isChecked}
-                        className="wp-option"
+                        onClick={() => cycleStyleState(opt.value)}
+                        aria-pressed={isChecked || isExcluded}
+                        className={`wp-option select-none transition-all cursor-pointer ${
+                          isExcluded
+                            ? "wp-option--exclude border-rose-300 dark:border-rose-900/60 bg-rose-50/20 dark:bg-rose-950/10"
+                            : isChecked
+                            ? "border-(color:--color-accent) ring-1 ring-(color:--color-accent)/30 bg-(color:--color-accent)/5"
+                            : ""
+                        }`}
                       >
                         <div className="flex items-start justify-between gap-2 mb-2">
                           <span className="text-xs font-semibold uppercase tracking-wider text-(color:--color-text-secondary)">
                             {opt.category}
                           </span>
-                          <div
-                            className={`w-5 h-5 rounded-md flex items-center justify-center transition-colors ${
-                              isExcluded
-                                ? "border border-(color:--color-border) bg-(color:--color-surface-muted) text-(color:--color-text-secondary) text-xs font-bold"
-                                : isChecked
-                                ? "bg-(color:--color-accent) text-(color:--color-on-accent)"
-                                : "border border-(color:--color-border) bg-(color:--color-surface)"
-                            }`}
-                          >
-                            {isExcluded ? (
-                              "—"
-                            ) : isChecked ? (
-                              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
-                                <path d="M20 6L9 17l-5-5"/>
+                          <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                            {/* Include button */}
+                            <button
+                              type="button"
+                              onClick={() => toggleStyle(opt.value)}
+                              aria-label={`Include ${opt.label}`}
+                              title={isChecked ? `Remove ${opt.label} from included` : `Include ${opt.label}`}
+                              className={`w-5 h-5 rounded flex items-center justify-center transition-colors cursor-pointer text-[10px] font-bold ${
+                                isChecked
+                                  ? "bg-(color:--color-accent) text-(color:--color-on-accent) shadow-xs ring-1 ring-(color:--color-accent)"
+                                  : "border border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-secondary) hover:text-(color:--color-accent) hover:border-(color:--color-accent)/70"
+                              }`}
+                            >
+                              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
+                                <path d="M20 6L9 17l-5-5" />
                               </svg>
-                            ) : null}
+                            </button>
+
+                            {/* Exclude button */}
+                            <button
+                              type="button"
+                              onClick={() => toggleExcludedStyle(opt.value)}
+                              aria-label={`Exclude ${opt.label}`}
+                              title={isExcluded ? `Remove ${opt.label} from excluded` : `Exclude ${opt.label}`}
+                              className={`w-5 h-5 rounded flex items-center justify-center transition-colors cursor-pointer text-[10px] font-bold ${
+                                isExcluded
+                                  ? "bg-(color:--color-error) text-(color:--color-on-accent) shadow-xs ring-1 ring-(color:--color-error)"
+                                  : "border border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-secondary) hover:text-(color:--color-error) hover:border-(color:--color-error)/70"
+                              }`}
+                            >
+                              ✕
+                            </button>
                           </div>
                         </div>
                         <div>
-                          <h3 className={`text-sm font-semibold mb-1 ${isExcluded ? "text-(color:--color-text-secondary)" : isChecked ? "text-(color:--color-accent)" : "text-(color:--color-text-primary)"}`}>
-                            {opt.label}
-                          </h3>
-                          <p className="text-xs text-(color:--color-text-secondary) line-clamp-2 leading-relaxed">
-                            {opt.description}
-                          </p>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Trip Styles to Not Recommend */}
-              <div className="mb-8 pt-6 border-t border-(color:--color-border)">
-                <div className="flex items-center justify-between mb-4">
-                  <div>
-                    <div className="flex items-center gap-1.5">
-                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" className="text-(color:--color-text-secondary) shrink-0">
-                        <path d="M4 4l8 8M12 4l-8 8" />
-                      </svg>
-                      <h3 className="text-xs sm:text-sm font-semibold text-(color:--color-text-primary)">
-                        Trip Styles & Activities to Not Recommend
-                      </h3>
-                    </div>
-                    <p className="mt-0.5 text-xs text-(color:--color-text-secondary)">
-                      Styles and activities you want Waypoint to avoid suggesting on your trips.
-                    </p>
-                  </div>
-                  {selectedExcludedStyles.length > 0 && (
-                    <Button variant="ghost" size="sm" onClick={() => setSelectedExcludedStyles([])}>Clear all</Button>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3.5">
-                  {AVAILABLE_STYLES.map((opt) => {
-                    const isExcluded = selectedExcludedStyles.includes(opt.value);
-                    const isSelected = selectedStyles.includes(opt.value);
-                    return (
-                      <button
-                        type="button"
-                        key={opt.value}
-                        disabled={isSelected}
-                        onClick={() => toggleExcludedStyle(opt.value)}
-                        aria-pressed={isExcluded}
-                        className="wp-option wp-option--exclude"
-                      >
-                        <div className="flex items-start justify-between gap-2 mb-2">
-                          <span className="text-xs font-semibold uppercase tracking-wider text-(color:--color-text-secondary)">
-                            {opt.category}
-                          </span>
-                          <div
-                            className={`w-5 h-5 rounded-md flex items-center justify-center transition-colors text-xs font-bold ${
-                              isSelected
-                                ? "border border-(color:--color-border) bg-(color:--color-surface-muted) text-(color:--color-text-secondary)"
-                                : isExcluded
-                                ? "bg-(color:--color-error) text-(color:--color-on-accent)"
-                                : "border border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-secondary)"
+                          <h3
+                            className={`text-sm font-semibold mb-1 ${
+                              isExcluded
+                                ? "text-(color:--color-error)"
+                                : isChecked
+                                ? "text-(color:--color-accent)"
+                                : "text-(color:--color-text-primary)"
                             }`}
                           >
-                            {isSelected ? "—" : isExcluded ? "✕" : ""}
-                          </div>
-                        </div>
-                        <div>
-                          <h3 className={`text-sm font-semibold mb-1 ${isSelected ? "text-(color:--color-text-secondary)" : isExcluded ? "text-(color:--color-error)" : "text-(color:--color-text-primary)"}`}>
                             {opt.label}
                           </h3>
                           <p className="text-xs text-(color:--color-text-secondary) line-clamp-2 leading-relaxed">
                             {opt.description}
                           </p>
                         </div>
-                      </button>
+                      </div>
                     );
                   })}
                 </div>

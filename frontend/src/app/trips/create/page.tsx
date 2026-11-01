@@ -706,7 +706,6 @@ function getRegionBucket(text: string): string | null {
   const autoFilledProfileRef = useRef<boolean>(isEditing);
 
   function toggleSelectedStyle(styleValue: string) {
-    if (excludedStyles.includes(styleValue)) return;
     userEditedStyle.current = true;
     setTripStyleAutoFilled(false);
     setSelectedStyles((prev) => {
@@ -716,10 +715,10 @@ function getRegionBucket(text: string): string | null {
       setTripStyle(next[0] || "");
       return next;
     });
+    setExcludedStyles((prev) => prev.filter((s) => s !== styleValue));
   }
 
   function toggleExcludedStyle(styleValue: string) {
-    if (selectedStyles.includes(styleValue)) return;
     userEditedExcludedStyles.current = true;
     setExcludedStylesAutoFilled(false);
     setExcludedStyles((prev) =>
@@ -727,6 +726,34 @@ function getRegionBucket(text: string): string | null {
         ? prev.filter((s) => s !== styleValue)
         : [...prev, styleValue]
     );
+    setSelectedStyles((prev) => {
+      const next = prev.filter((s) => s !== styleValue);
+      setTripStyle(next[0] || "");
+      return next;
+    });
+  }
+
+  function cycleSelectedStyle(styleValue: string) {
+    userEditedStyle.current = true;
+    userEditedExcludedStyles.current = true;
+    setTripStyleAutoFilled(false);
+    setExcludedStylesAutoFilled(false);
+    if (selectedStyles.includes(styleValue)) {
+      // Yes (Include) -> No (Exclude)
+      const nextSelected = selectedStyles.filter((s) => s !== styleValue);
+      setSelectedStyles(nextSelected);
+      setTripStyle(nextSelected[0] || "");
+      setExcludedStyles((prev) => (prev.includes(styleValue) ? prev : [...prev, styleValue]));
+    } else if (excludedStyles.includes(styleValue)) {
+      // No (Exclude) -> Off (Neutral)
+      setExcludedStyles((prev) => prev.filter((s) => s !== styleValue));
+    } else {
+      // Off (Neutral) -> Yes (Include)
+      const nextSelected = [...selectedStyles, styleValue];
+      setSelectedStyles(nextSelected);
+      setTripStyle(nextSelected[0] || "");
+      setExcludedStyles((prev) => prev.filter((s) => s !== styleValue));
+    }
   }
 
   const [isValidatingRoute, setIsValidatingRoute] = useState(false);
@@ -2845,7 +2872,7 @@ function getRegionBucket(text: string): string | null {
                 )}
               </div>
 
-              {/* Trip Styles (What you want recommended) */}
+              {/* Trip Styles & Vibes (Merged Include & Exclude) */}
               <div className="space-y-3 pt-2">
                 <div className="flex items-center justify-between">
                   <div>
@@ -2853,139 +2880,128 @@ function getRegionBucket(text: string): string | null {
                       Trip Styles & Vibes
                     </label>
                     <p className="text-xs text-(color:--color-text-secondary) mt-0.5">
-                      Select the vibes and styles you want Waypoint to recommend for this trip.
+                      Select styles to include or exclude. Waypoint customizes recommendations around included vibes and avoids excluded styles.
                     </p>
                   </div>
-                  {selectedStyles.length > 0 && (
-                    <Button variant="ghost" size="sm" onClick={() => {
+                  {(selectedStyles.length > 0 || excludedStyles.length > 0) && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
                         userEditedStyle.current = true;
-                        setTripStyleAutoFilled(false);
-                        setSelectedStyles([]);
-                        setTripStyle("");
-                      }}>Clear</Button>
-                  )}
-                </div>
-
-                {tripStyleAutoFilled && (
-                  <p className="text-[11px] text-(color:--color-accent) flex items-center gap-1 font-medium">
-                    <span>✨</span>
-                    <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">trip preferences</Link></span>
-                  </p>
-                )}
-
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
-                  {AVAILABLE_STYLES.map((opt) => {
-                    const isSelected = selectedStyles.includes(opt.value);
-                    const isExcluded = excludedStyles.includes(opt.value);
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        disabled={isExcluded}
-                        onClick={() => toggleSelectedStyle(opt.value)}
-                        aria-pressed={isSelected}
-                        className="wp-option"
-                      >
-                        <div className="flex items-start justify-between gap-1 mb-1.5">
-                          <span className="text-[10px] font-semibold uppercase tracking-wider text-(color:--color-text-secondary)">
-                            {opt.category}
-                          </span>
-                          <div
-                            className={`w-4 h-4 rounded flex items-center justify-center transition-colors text-[10px] ${
-                              isExcluded
-                                ? "border border-(color:--color-border) bg-(color:--color-surface-muted) text-(color:--color-text-secondary)"
-                                : isSelected
-                                ? "bg-(color:--color-accent) text-(color:--color-on-accent)"
-                                : "border border-(color:--color-border) bg-(color:--color-surface)"
-                            }`}
-                          >
-                            {isExcluded ? "—" : isSelected && "✓"}
-                          </div>
-                        </div>
-                        <div>
-                          <div className={`text-xs sm:text-sm font-semibold ${isExcluded ? "text-(color:--color-text-secondary)" : isSelected ? "text-(color:--color-accent)" : "text-(color:--color-text-primary)"}`}>
-                            {opt.label}
-                          </div>
-                          <div className="text-[11px] text-(color:--color-text-secondary) line-clamp-2 mt-0.5 leading-snug">
-                            {opt.description}
-                          </div>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Trip Styles to Not Recommend */}
-              <div className="space-y-3 pt-4 border-t border-(color:--color-border)">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <div className="flex items-center gap-1.5">
-                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" className="text-(color:--color-text-secondary) shrink-0">
-                        <path d="M4 4l8 8M12 4l-8 8" />
-                      </svg>
-                      <label className="block text-xs sm:text-sm font-semibold text-(color:--color-text-primary)">
-                        Styles & Activities to Not Recommend
-                      </label>
-                    </div>
-                    <p className="text-xs text-(color:--color-text-secondary) mt-0.5">
-                      Choose styles or activity types Waypoint should avoid suggesting on this trip.
-                    </p>
-                  </div>
-                  {excludedStyles.length > 0 && (
-                    <Button variant="ghost" size="sm" onClick={() => {
                         userEditedExcludedStyles.current = true;
+                        setTripStyleAutoFilled(false);
                         setExcludedStylesAutoFilled(false);
+                        setSelectedStyles([]);
                         setExcludedStyles([]);
-                      }}>Clear</Button>
+                        setTripStyle("");
+                      }}
+                    >
+                      Clear All
+                    </Button>
                   )}
                 </div>
 
-                {excludedStylesAutoFilled && (
+                {(tripStyleAutoFilled || excludedStylesAutoFilled) && (
                   <p className="text-[11px] text-(color:--color-accent) flex items-center gap-1 font-medium">
                     <span>✨</span>
-                    <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">trip preferences</Link></span>
+                    <span>
+                      Auto-filled from your{" "}
+                      <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">
+                        trip preferences
+                      </Link>
+                    </span>
                   </p>
                 )}
 
+                {/* Status indicator row */}
+                <div className="flex items-center gap-2.5 text-xs text-(color:--color-text-secondary)">
+                  <span className="flex items-center gap-1 font-medium">
+                    <span className="w-2 h-2 rounded-full bg-(color:--color-accent)" />
+                    <span>{selectedStyles.length} included</span>
+                  </span>
+                  <span>•</span>
+                  <span className="flex items-center gap-1 font-medium">
+                    <span className="w-2 h-2 rounded-full bg-(color:--color-error)" />
+                    <span>{excludedStyles.length} excluded</span>
+                  </span>
+                  <span className="text-[10px] text-(color:--color-text-secondary)/70 ml-auto hidden sm:inline">
+                    Click card to cycle (Include → Exclude → Off), or use ✓ / ✕ buttons
+                  </span>
+                </div>
+
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
                   {AVAILABLE_STYLES.map((opt) => {
-                    const isExcluded = excludedStyles.includes(opt.value);
                     const isSelected = selectedStyles.includes(opt.value);
+                    const isExcluded = excludedStyles.includes(opt.value);
                     return (
-                      <button
+                      <div
                         key={opt.value}
-                        type="button"
-                        disabled={isSelected}
-                        onClick={() => toggleExcludedStyle(opt.value)}
-                        aria-pressed={isExcluded}
-                        className="wp-option wp-option--exclude"
+                        onClick={() => cycleSelectedStyle(opt.value)}
+                        aria-pressed={isSelected || isExcluded}
+                        className={`wp-option select-none transition-all cursor-pointer ${
+                          isExcluded
+                            ? "wp-option--exclude border-rose-300 dark:border-rose-900/60 bg-rose-50/20 dark:bg-rose-950/10"
+                            : isSelected
+                            ? "border-(color:--color-accent) ring-1 ring-(color:--color-accent)/30 bg-(color:--color-accent)/5"
+                            : ""
+                        }`}
                       >
                         <div className="flex items-start justify-between gap-1 mb-1.5">
                           <span className="text-[10px] font-semibold uppercase tracking-wider text-(color:--color-text-secondary)">
                             {opt.category}
                           </span>
-                          <div
-                            className={`w-4 h-4 rounded flex items-center justify-center transition-colors text-[10px] font-bold ${
-                              isSelected
-                                ? "border border-(color:--color-border) bg-(color:--color-surface-muted) text-(color:--color-text-secondary)"
-                                : isExcluded
-                                ? "bg-(color:--color-error) text-(color:--color-on-accent)"
-                                : "border border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-secondary)"
-                            }`}
-                          >
-                            {isSelected ? "—" : isExcluded ? "✕" : ""}
+                          <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                            {/* Include button */}
+                            <button
+                              type="button"
+                              onClick={() => toggleSelectedStyle(opt.value)}
+                              aria-label={`Include ${opt.label}`}
+                              title={isSelected ? `Remove ${opt.label} from included` : `Include ${opt.label}`}
+                              className={`w-5 h-5 rounded flex items-center justify-center transition-colors cursor-pointer text-[10px] font-bold ${
+                                isSelected
+                                  ? "bg-(color:--color-accent) text-(color:--color-on-accent) shadow-xs ring-1 ring-(color:--color-accent)"
+                                  : "border border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-secondary) hover:text-(color:--color-accent) hover:border-(color:--color-accent)/70"
+                              }`}
+                            >
+                              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
+                                <path d="M20 6L9 17l-5-5" />
+                              </svg>
+                            </button>
+
+                            {/* Exclude button */}
+                            <button
+                              type="button"
+                              onClick={() => toggleExcludedStyle(opt.value)}
+                              aria-label={`Exclude ${opt.label}`}
+                              title={isExcluded ? `Remove ${opt.label} from excluded` : `Exclude ${opt.label}`}
+                              className={`w-5 h-5 rounded flex items-center justify-center transition-colors cursor-pointer text-[10px] font-bold ${
+                                isExcluded
+                                  ? "bg-(color:--color-error) text-(color:--color-on-accent) shadow-xs ring-1 ring-(color:--color-error)"
+                                  : "border border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-secondary) hover:text-(color:--color-error) hover:border-(color:--color-error)/70"
+                              }`}
+                            >
+                              ✕
+                            </button>
                           </div>
                         </div>
                         <div>
-                          <div className={`text-xs sm:text-sm font-semibold ${isSelected ? "text-(color:--color-text-secondary)" : isExcluded ? "text-(color:--color-error)" : "text-(color:--color-text-primary)"}`}>
+                          <div
+                            className={`text-xs sm:text-sm font-semibold ${
+                              isExcluded
+                                ? "text-(color:--color-error)"
+                                : isSelected
+                                ? "text-(color:--color-accent)"
+                                : "text-(color:--color-text-primary)"
+                            }`}
+                          >
                             {opt.label}
                           </div>
                           <div className="text-[11px] text-(color:--color-text-secondary) line-clamp-2 mt-0.5 leading-snug">
                             {opt.description}
                           </div>
                         </div>
-                      </button>
+                      </div>
                     );
                   })}
                 </div>

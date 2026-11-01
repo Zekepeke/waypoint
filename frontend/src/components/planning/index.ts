@@ -17,6 +17,8 @@ export { default as PlanningHeader } from "./PlanningHeader";
 export type { PlanningHeaderProps } from "./PlanningHeader";
 export { default as DayNavigationRow } from "./DayNavigationRow";
 export type { DayNavigationRowProps, DayNavItem } from "./DayNavigationRow";
+export { default as DayAccommodationBar } from "./DayAccommodationBar";
+export type { DayAccommodationBarProps } from "./DayAccommodationBar";
 export {
   default as TripDateRangePicker,
   getTodayDateString,
