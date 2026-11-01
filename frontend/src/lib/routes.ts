@@ -7,6 +7,7 @@ export const routes = {
   resetPassword: "/reset-password",
   myTrips: "/trips",
   createTrip: "/trips/create",
+  browseTrips: "/browse",
   profile: "/profile",
   preferences: "/profile?tab=preferences",
   completeProfile: "/complete-profile",

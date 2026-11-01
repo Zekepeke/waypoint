@@ -529,6 +529,15 @@ function TripPlanningContent({
     if (tripId && signedInUid) prefetchConversations(tripId);
   }, [tripId, signedInUid]);
   const canEditMustVisit = Boolean(tripId && (myRole === "owner" || myRole === "editor"));
+  /**
+   * Viewers of a saved trip (and visitors to a public one) can't change it: the backend refuses, so an edit shown
+   * here would only last until the page reloads. Every edit that updates the page before saving checks this first.
+   */
+  function refuseViewOnlyEdit(): boolean {
+    if (!tripId || canEditMustVisit) return false;
+    showEditError("You can view this trip, but only its owner and editors can change it.");
+    return true;
+  }
   // Live location sharing (story 38), for any member of a saved trip. Only turning the toggle off deletes the
   // stored position; otherwise members keep seeing the last one sent, with when it was sent.
   const locationSharing = useLocationSharing({
@@ -618,6 +627,7 @@ function TripPlanningContent({
   }
 
   async function handleExcludedLocationsChange(next: VerifiedPlace[]) {
+    if (refuseViewOnlyEdit()) return;
     setExcludedLocations(next);
     const excludedIds = new Set(next.map((p) => p.placeId));
     const excludedNames = new Set(next.map((p) => p.name.trim().toLowerCase()));
@@ -663,6 +673,7 @@ function TripPlanningContent({
   }
 
   async function excludeFromTrip(target: TripLocation | SwapSuggestion) {
+    if (refuseViewOnlyEdit()) return;
     if (isPlanned(locations, target)) {
       const loc = target as TripLocation;
       if (loc.mustVisit) {
@@ -687,6 +698,7 @@ function TripPlanningContent({
 
   /** Rename the trip: shown at once, saved to the trip (put back if saving fails, with the reason). */
   async function handleRenameTrip(name: string) {
+    if (refuseViewOnlyEdit()) return;
     const previous = currentTripTitle;
     setCurrentTripTitle(name);
     if (!tripId) return; // a preview with no saved trip: the name is just shown
@@ -733,6 +745,7 @@ function TripPlanningContent({
 
   /** Update the trip's start and end dates, persist to storage/backend, and adjust the trip plan dates. */
   async function handleDatesChange(nextStartDate: string, nextEndDate: string) {
+    if (refuseViewOnlyEdit()) return;
     const check = validateTripDateRange(nextStartDate, nextEndDate);
     if (!check.valid) {
       showEditError(check.error || "Please select a valid date range.");
@@ -761,7 +774,7 @@ function TripPlanningContent({
     setLocations(adjustedLocal.locations);
     onLocationsChange?.(adjustedLocal.locations);
 
-    if (!tripId || !canEditMustVisit) {
+    if (!tripId) {
       setIsUpdatingDates(false);
       setCurrentSaveStatus("Saved to cloud");
       flash("Updated trip dates and adjusted your itinerary.", 4000);
@@ -972,6 +985,12 @@ function TripPlanningContent({
           return;
         }
         console.error("Error loading trip data:", err);
+        // A signed-out visitor on a trip that isn't public: sign in first, then come back to it.
+        if (!auth.currentUser && err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          const next = encodeURIComponent(window.location.pathname + window.location.search);
+          router.replace(`${routes.login}?next=${next}`);
+          return;
+        }
         const gone = err instanceof ApiError && (err.status === 404 || err.status === 403);
         if (!showingCache || gone) {
           setPageError(
@@ -1263,6 +1282,7 @@ function TripPlanningContent({
 
   /** Apply an edit to the itinerary, say what happened, and save it. */
   function commitEdit(next: TripLocation[], message: string, overran = false, warning: string | null = null) {
+    if (refuseViewOnlyEdit()) return;
     setLocations(next);
     onLocationsChange?.(next);
     const fullWarning = overran
@@ -1287,6 +1307,7 @@ function TripPlanningContent({
   }
 
   function addAt(dayNumber: number, index: number, suggestion: SwapSuggestion) {
+    if (refuseViewOnlyEdit()) return;
     if (isPlanned(locations, suggestion)) {
       showEditError(`${suggestion.name} is already in your itinerary.`);
       return;
@@ -1312,6 +1333,7 @@ function TripPlanningContent({
   }
 
   function moveTo(id: string, dayNumber: number, index: number) {
+    if (refuseViewOnlyEdit()) return;
     const visit = locations.find((loc) => loc.id === id);
     if (!visit) return;
     const result = insertVisit(locations, editDays, dayNumber, index, visit);
@@ -1343,6 +1365,7 @@ function TripPlanningContent({
   }
 
   function removeFromPlan(location: TripLocation) {
+    if (refuseViewOnlyEdit()) return;
     if (location.mustVisit) {
       showEditError(`${location.name} is a must-visit place. Remove it from your must-visit places to take it out.`);
       return;
@@ -1362,6 +1385,10 @@ function TripPlanningContent({
     targetDayNumber?: number,
     targetDate?: string
   ) {
+    if (refuseViewOnlyEdit()) {
+      setEditingTimeId(null);
+      return;
+    }
     const visit = locations.find((loc) => loc.id === id);
     if (!visit) {
       setEditingTimeId(null);
@@ -1532,6 +1559,7 @@ function TripPlanningContent({
 
   async function replaceLocation(suggestion: SwapSuggestion) {
     if (!selectedLocation || swappingId) return;
+    if (refuseViewOnlyEdit()) return;
     setSwappingId(suggestion.id);
     try {
       const apiLocation = await onSwapLocation?.(selectedLocation, suggestion);
@@ -3878,6 +3906,19 @@ function TripPlanningContent({
               }
             : undefined
         }
+        isOwner={myRole === "owner"}
+        tripIsPublic={Boolean(loadedTrip?.isPublic)}
+        tripIsListed={Boolean(loadedTrip?.isSharedOnHomepage)}
+        onPublicUpdated={({ isPublic, isListed }) => {
+          if (loadedTrip) {
+            setLoadedTrip({
+              ...loadedTrip,
+              isPublic,
+              isSharedOnHomepage: isListed,
+              visibility: isPublic ? "public" : "private",
+            });
+          }
+        }}
         onExport={
           loadedTrip
             ? (format) =>

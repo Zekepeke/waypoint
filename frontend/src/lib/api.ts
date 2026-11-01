@@ -656,6 +656,44 @@ export function updateTripName(tripId: string, name: string, token?: string): Pr
   );
 }
 
+/**
+ * Let anyone with the trip's link view it (read-only), or make it private again (which also unlists it).
+ * `isListed` lists or unlists it in Browse Trips; left out, the listing stays as it is. Owners only.
+ */
+export function updateTripVisibility(
+  tripId: string,
+  isPublic: boolean,
+  isListed?: boolean,
+  token?: string,
+): Promise<TripResponse> {
+  return request<TripResponse>(
+    `/trips/${encodeURIComponent(tripId)}/visibility`,
+    { method: "PUT", body: JSON.stringify({ isPublic, isListed }) },
+    token,
+  );
+}
+
+/** A trip listed in Browse Trips: only what anyone may see (no members, no budget). */
+export interface BrowseTrip {
+  id: string;
+  name: string;
+  tripType: TripType;
+  startDate: string;
+  endDate: string;
+  destinationSummary: string;
+  ownerUsername?: string | null;
+  pace: Pace;
+  styles: string[];
+  imageUrl?: string | null;
+  imageCredit?: string | null;
+  updatedAt: string;
+}
+
+/** Public trips their owners listed in Browse Trips, newest first. Works signed out. */
+export function listBrowseTrips(): Promise<BrowseTrip[]> {
+  return request<BrowseTrip[]>("/trips/browse");
+}
+
 export function updateTripBudget(tripId: string, budget: number, token?: string): Promise<TripResponse> {
   return request<TripResponse>(
     `/trips/${encodeURIComponent(tripId)}/budget`,

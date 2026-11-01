@@ -191,6 +191,37 @@ def set_name(db: FirestoreClient, trip_id: str, name: str) -> Optional[TripOut]:
     return get_trip(db, trip_id)
 
 
+def set_public(
+    db: FirestoreClient, trip_id: str, is_public: bool, is_listed: Optional[bool] = None,
+) -> Optional[TripOut]:
+    """Make the trip viewable by anyone with its link, or private again (which also unlists it), and list or unlist
+    it in Browse Trips when `is_listed` is given. None if the trip doesn't exist."""
+    update_data: dict[str, Any] = {
+        "isPublic": is_public,
+        "visibility": "public" if is_public else "private",
+        "updatedAt": datetime.now(timezone.utc),
+    }
+    if not is_public:
+        update_data["isSharedOnHomepage"] = False
+    elif is_listed is not None:
+        update_data["isSharedOnHomepage"] = is_listed
+    db.collection(TRIPS).document(trip_id).update(update_data)
+    return get_trip(db, trip_id)
+
+
+def list_browse_trips(db: FirestoreClient, limit: int) -> list[TripOut]:
+    """Public trips their owners listed in Browse Trips, most recently updated first."""
+    # Sorted here rather than with order_by, which would need a composite index alongside the two filters.
+    query = (
+        db.collection(TRIPS)
+        .where(filter=FieldFilter("isPublic", "==", True))
+        .where(filter=FieldFilter("isSharedOnHomepage", "==", True))
+    )
+    trips = [TripOut.model_validate({**(snap.to_dict() or {}), "id": snap.id}) for snap in query.stream()]
+    trips.sort(key=lambda trip: trip.updated_at, reverse=True)
+    return trips[:limit]
+
+
 def set_budget(db: FirestoreClient, trip_id: str, budget: float) -> Optional[TripOut]:
     """Change the trip's budget (preferences.budget). None if the trip doesn't exist."""
     db.collection(TRIPS).document(trip_id).update({

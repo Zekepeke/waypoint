@@ -23,6 +23,7 @@ from app.schemas.members import InviteCreate, InviteOut, TripMembersOut
 from app.schemas.places import TripRouteResult
 from app.services.duffel import get_destination_flight_route
 from app.schemas.trips import (
+    BrowseTripOut,
     LocationUpdate,
     MemberLocation,
     NameUpdate,
@@ -30,6 +31,7 @@ from app.schemas.trips import (
     RoadTripRouteValidationResponse,
     TripCreate,
     TripOut,
+    VisibilityUpdate,
 )
 from app.schemas.users import UserOut
 from app.services import members as members_service, trips as trips_service
@@ -79,6 +81,23 @@ def list_trips(
 ) -> list[TripOut]:
     """List all trips that the caller owns or belongs to."""
     return trips_service.list_user_trips(db, caller)
+
+
+@router.get(
+    "/browse",
+    response_model=list[BrowseTripOut],
+    responses={
+        429: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+def browse_trips(
+    limit: Annotated[int, Query(ge=1, le=100)] = 60,
+    caller: UserOut = Depends(limit_places_optional),
+    db: FirestoreClient = Depends(get_db),
+) -> list[BrowseTripOut]:
+    """Public trips their owners listed in Browse Trips, newest first. Open to everyone, signed in or not."""
+    return trips_service.list_browse_trips(db, limit)
 
 
 @router.post(
@@ -222,6 +241,28 @@ def rename_trip(
 ) -> TripOut:
     """Rename the trip (1-100 characters). Owners and editors only."""
     return trips_service.rename_trip(db, caller, trip_id, payload.name)
+
+
+@router.put(
+    "/{trip_id}/visibility",
+    response_model=TripOut,
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+def set_trip_visibility(
+    trip_id: Annotated[str, Path()],
+    payload: VisibilityUpdate,
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> TripOut:
+    """Let anyone with the trip's link view it (read-only), or make it private again; optionally list it in
+    Browse Trips. Owners only."""
+    return trips_service.set_trip_public(db, caller, trip_id, payload.is_public, payload.is_listed)
 
 
 @router.get(
