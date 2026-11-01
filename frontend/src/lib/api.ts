@@ -171,16 +171,24 @@ async function request<T>(path: string, init: RequestInit = {}, explicitToken?: 
   const token = explicitToken ?? (await currentToken());
   if (token) headers.set("Authorization", `Bearer ${token}`);
 
-  const res = await fetch(`${API_BASE_URL}${path}`, { ...init, headers });
-  if (res.ok) {
-    if (res.status === 204 || res.headers.get("content-length") === "0") {
-      return undefined as T;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 10000);
+  const signal = init.signal || controller.signal;
+
+  try {
+    const res = await fetch(`${API_BASE_URL}${path}`, { ...init, headers, signal });
+    if (res.ok) {
+      if (res.status === 204 || res.headers.get("content-length") === "0") {
+        return undefined as T;
+      }
+      return (await res.json()) as T;
     }
-    return (await res.json()) as T;
+    const err = await errorFromResponse(res);
+    if (isTripConflict(err)) reportTripConflict(path, err);
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
   }
-  const err = await errorFromResponse(res);
-  if (isTripConflict(err)) reportTripConflict(path, err);
-  throw err;
 }
 
 /** The ApiError (or subclass) a failed response's error envelope describes. */
@@ -855,6 +863,8 @@ export interface TripCreatePayload {
   imageUrl?: string | null;
   imageCredit?: string | null;
   imageCreditUrl?: string | null;
+  flightRoute?: FlightRouteResponse | null;
+  hotelOptions?: HotelSearchResponse | null;
 }
 
 export interface TripMember {
@@ -908,6 +918,8 @@ export interface TripResponse {
   updatedAt: string;
   shareLink: string | null;
   packingList: string[];
+  flightRoute?: FlightRouteResponse | null;
+  hotelOptions?: HotelSearchResponse | null;
 }
 export interface PlanHourlyForecastPoint {
   time: string;
@@ -1466,21 +1478,56 @@ export interface FlightRouteResult {
   waypoints: Array<{ lat: number; lng: number }>;
   bookingUrl?: string | null;
   isLive: boolean;
+  provider?: "ignav" | "duffel" | "scheduled" | null;
+  nearbyOriginUsed?: string | null;
+  nearbyDestinationUsed?: string | null;
 }
 
 export interface FlightRouteResponse {
   hasFlight: boolean;
   flight?: FlightRouteResult | null;
+  options?: FlightRouteResult[];
+  additionalSuggestions?: FlightRouteResult[];
+  provider?: "ignav" | "duffel" | "scheduled" | null;
   fallbackReason?: string | null;
+  nearbyOriginUsed?: string | null;
+  nearbyDestinationUsed?: string | null;
+  /** Set when the call changed the trip (select, refresh): its new version. */
+  tripVersion?: number | null;
 }
 
 /** Get live flight route, airport locations and waypoints for a saved destination trip */
-export function getTripFlightRoute(tripId: string, token?: string): Promise<FlightRouteResponse> {
-  return request<FlightRouteResponse>(
-    `/trips/${encodeURIComponent(tripId)}/flight-route`,
+export async function getTripFlightRoute(
+  tripId: string,
+  refresh: boolean = false,
+  token?: string,
+): Promise<FlightRouteResponse> {
+  const qs = refresh ? "?refresh=true" : "";
+  const route = await request<FlightRouteResponse>(
+    `/trips/${encodeURIComponent(tripId)}/flight-route${qs}`,
     { method: "GET" },
     token,
   );
+  rememberTripVersion(tripId, route.tripVersion);
+  return route;
+}
+
+/** Select and persist an active flight option on the trip plan */
+export async function selectTripFlightOption(
+  tripId: string,
+  optionIndex: number,
+  token?: string,
+): Promise<FlightRouteResponse> {
+  const route = await request<FlightRouteResponse>(
+    `/trips/${encodeURIComponent(tripId)}/flight-route/select?${expectedVersion(tripId)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ optionIndex }),
+    },
+    token,
+  );
+  rememberTripVersion(tripId, route.tripVersion);
+  return route;
 }
 
 /** Preview live flight route between departure city and destination using Duffel Air */
@@ -1500,4 +1547,106 @@ export function getFlightRoutePreview(
   if (returnDate) params.set("return_date", returnDate);
   if (airline) params.set("airline", airline);
   return request<FlightRouteResponse>(`/trips/flight-route?${params.toString()}`, { method: "GET" }, token);
+}
+
+export interface HotelLocation {
+  latitude: number;
+  longitude: number;
+  address?: string | null;
+  city?: string | null;
+  country?: string | null;
+  distanceToCenterKm?: number | null;
+}
+
+export interface HotelOption {
+  id: string;
+  name: string;
+  propertyType?: string;
+  starRating?: number | null;
+  reviewScore?: number | null;
+  reviewCount?: number | null;
+  pricePerNightUsd: number;
+  totalPriceUsd: number;
+  currency?: string;
+  priceFormatted?: string | null;
+  isBenchmarkPrice?: boolean;
+  photoUrl?: string | null;
+  bookingUrl?: string | null;
+  tier: "budget" | "recommended" | "luxury" | string;
+  provider: "booking.com" | "osm_benchmark" | string;
+  amenities?: string[];
+  location?: HotelLocation | null;
+  description?: string | null;
+}
+
+export interface HotelSearchResponse {
+  hasHotels: boolean;
+  destination: string;
+  checkInDate?: string | null;
+  checkOutDate?: string | null;
+  nights: number;
+  adults?: number;
+  hotel?: HotelOption | null;
+  options: HotelOption[];
+  budgetOptions: HotelOption[];
+  recommendedOptions: HotelOption[];
+  luxuryOptions: HotelOption[];
+  provider: "booking.com" | "osm_benchmark" | string;
+  isFallback: boolean;
+  fallbackReason?: string | null;
+  /** Set when the call changed the trip (select, refresh): its new version. */
+  tripVersion?: number | null;
+}
+
+/** Preview hotel options for a destination */
+export function getHotelsPreview(
+  destination: string,
+  checkInDate?: string | null,
+  checkOutDate?: string | null,
+  adults: number = 1,
+  lat?: number | null,
+  lng?: number | null,
+  token?: string,
+): Promise<HotelSearchResponse> {
+  const params = new URLSearchParams({ destination });
+  if (checkInDate) params.set("check_in_date", checkInDate);
+  if (checkOutDate) params.set("check_out_date", checkOutDate);
+  if (adults > 1) params.set("adults", String(adults));
+  if (lat != null) params.set("lat", String(lat));
+  if (lng != null) params.set("lng", String(lng));
+  return request<HotelSearchResponse>(`/trips/hotels?${params.toString()}`, { method: "GET" }, token);
+}
+
+/** Get hotel options for a saved trip */
+export async function getTripHotels(
+  tripId: string,
+  refresh: boolean = false,
+  token?: string,
+): Promise<HotelSearchResponse> {
+  const query = refresh ? "?refresh=true" : "";
+  const hotels = await request<HotelSearchResponse>(
+    `/trips/${encodeURIComponent(tripId)}/hotels${query}`,
+    { method: "GET" },
+    token,
+  );
+  rememberTripVersion(tripId, hotels.tripVersion);
+  return hotels;
+}
+
+/** Select active hotel option for a saved trip */
+export async function selectTripHotel(
+  tripId: string,
+  payload: { optionIndex?: number; hotelId?: string },
+  token?: string,
+): Promise<HotelSearchResponse> {
+  const hotels = await request<HotelSearchResponse>(
+    `/trips/${encodeURIComponent(tripId)}/hotels/select?${expectedVersion(tripId)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+    token,
+  );
+  rememberTripVersion(tripId, hotels.tripVersion);
+  return hotels;
 }

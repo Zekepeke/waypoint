@@ -6,6 +6,8 @@ from typing import Annotated, Any, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from pydantic.alias_generators import to_camel
 
+from app.schemas.flights import FlightRouteResponse
+from app.schemas.hotels import HotelSearchResponse
 from recommendation_system.config import get_recommender_config
 from recommendation_system.schemas.request import check_off_path
 
@@ -33,6 +35,7 @@ class TripPreferencesInput(_CamelModel):
     styles: list[str] = Field(default_factory=list)
     trip_styles: list[str] = Field(default_factory=list)
     accommodations: list[str] = Field(default_factory=list)
+    excluded_accommodations: list[str] = Field(default_factory=list)
     max_off_path_miles: Optional[float] = Field(default=None, ge=0)  # legacy; detourKm wins
     # What the creation form also asks for, kept so editing the trip shows them (not used by planning yet).
     activities: list[str] = Field(default_factory=list)
@@ -76,6 +79,7 @@ class TripPreferencesOut(_CamelModel):
     styles: list[str] = Field(default_factory=list)
     trip_styles: list[str] = Field(default_factory=list)
     accommodations: list[str] = Field(default_factory=list)
+    excluded_accommodations: list[str] = Field(default_factory=list)
     max_off_path_miles: Optional[float] = None
     activities: list[str] = Field(default_factory=list)
     activity_requests: Optional[str] = None
@@ -177,6 +181,7 @@ class PreferencesUpdate(_CamelModel):
     daily_driving_distance: Optional[float] = Field(default=None, gt=0, le=1500)
     excluded_locations: Optional[list[PlaceItem]] = None
     excluded_styles: Optional[list[str]] = None
+    excluded_accommodations: Optional[list[str]] = None
     suggest_hotels: Optional[bool] = None
     suggest_transport: Optional[bool] = None
 
@@ -269,10 +274,13 @@ class TripCreate(_CamelModel):
 
     excluded_locations: list[PlaceItem] = Field(default_factory=list)
     excluded_styles: list[str] = Field(default_factory=list)
+    excluded_accommodations: list[str] = Field(default_factory=list)
 
     image_url: Optional[str] = None
     image_credit: Optional[str] = None
     image_credit_url: Optional[str] = None
+    flight_route: Optional[FlightRouteResponse] = None
+    hotel_options: Optional[HotelSearchResponse] = None
 
     preferences: TripPreferencesInput = Field(default_factory=TripPreferencesInput)
 
@@ -286,6 +294,10 @@ class TripCreate(_CamelModel):
             self.preferences.excluded_styles = self.excluded_styles
         elif self.preferences.excluded_styles and not self.excluded_styles:
             self.excluded_styles = self.preferences.excluded_styles
+        if self.excluded_accommodations and not self.preferences.excluded_accommodations:
+            self.preferences.excluded_accommodations = self.excluded_accommodations
+        elif self.preferences.excluded_accommodations and not self.excluded_accommodations:
+            self.excluded_accommodations = self.preferences.excluded_accommodations
         if not self.name or not self.name.strip():
             raise ValueError("Trip name is required")
         if self.end_date < self.start_date:
@@ -429,6 +441,8 @@ class TripOut(_CamelModel):
     image_url: Optional[str] = None
     image_credit: Optional[str] = None
     image_credit_url: Optional[str] = None
+    flight_route: Optional[FlightRouteResponse] = None
+    hotel_options: Optional[HotelSearchResponse] = None
 
     @model_validator(mode="before")
     @classmethod

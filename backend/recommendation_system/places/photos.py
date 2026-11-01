@@ -60,7 +60,7 @@ EXCLUDED_PHOTO_REGEX = re.compile(
     r"\b("
     r"person|people|portrait|portraits|selfie|selfies|woman|women|man|men|girl|girls|"
     r"boy|boys|child|children|kid|kids|baby|babies|model|models|face|faces|crowd|crowds|"
-    r"tourist|tourists|pedestrian|pedestrians|bystander|bystanders|"
+    r"tourists?(?!\s+attractions?)|pedestrian|pedestrians|bystander|bystanders|"
     r"bikini|swimwear|swimsuit|posing|swimming|eating|drinking|self-portrait|"
     r"food|meal|coffee|cup|dish|plate|croissant|snack|dessert|lunch|dinner|breakfast|"
     r"drink|drinks|beverage|cocktail|beer|wine|"
@@ -81,10 +81,11 @@ EXCLUDED_TOPICS = {
     "interiors",
 }
 
-# Terms that identify destination cities, cityscapes, landscapes, nature, and scenic vistas
+# Terms that identify destination cities, cityscapes, landscapes, nature, outdoors, tourist attractions, and scenic vistas
 SCENIC_PHOTO_REGEX = re.compile(
     r"\b("
-    r"city|cityscape|skyline|landscape|nature|scenic|landmark|architecture|"
+    r"tourist\s+attractions?|attractions?|outdoors?|nature|natural|"
+    r"city|cityscape|skyline|landscape|scenic|landmark|architecture|"
     r"building|buildings|aerial|panorama|panoramic|view|vista|overlook|"
     r"mountain|mountains|coast|coastline|beach|ocean|sea|shore|shoreline|"
     r"lake|river|bay|harbor|island|valley|canyon|forest|woods|park|hills|"
@@ -96,6 +97,7 @@ SCENIC_PHOTO_REGEX = re.compile(
 
 SCENIC_TOPICS = {
     "nature",
+    "outdoors",
     "travel",
     "wallpapers",
     "architecture-interior",
@@ -109,7 +111,7 @@ def evaluate_scenic_photo(
     topics: Optional[list[str]] = None,
     style: Optional[str] = None,
 ) -> tuple[bool, int]:
-    """Evaluate whether a photo candidate matches destination cityscape, landscape, or nature scenic criteria.
+    """Evaluate whether a photo candidate matches destination cityscape, landscape, nature, outdoors, or tourist attraction criteria.
 
     Returns (is_allowed, score).
     Returns (False, 0) if the photo depicts people, portraits, food, animals, or non-scenic objects.
@@ -123,11 +125,11 @@ def evaluate_scenic_photo(
 
     combined = f"{title_or_desc} {' '.join(tag_list)} {' '.join(topic_list)}"
 
-    # 2. Reject if any excluded keyword is present
+    # 2. Reject if any excluded keyword is present (excluding "tourist attraction(s)")
     if EXCLUDED_PHOTO_REGEX.search(combined):
         return False, 0
 
-    # 3. Calculate scenic score
+    # 3. Calculate scenic score based on matching scenic requirements
     scenic_matches = SCENIC_PHOTO_REGEX.findall(combined)
     score = len(scenic_matches)
 
@@ -140,14 +142,14 @@ def evaluate_scenic_photo(
         style_lower = style.lower()
         if style_lower in ("nature", "outdoors", "adventure", "hiking", "national_park"):
             nature_matches = re.findall(
-                r"\b(nature|mountain|mountains|forest|lake|river|valley|canyon|park|landscape)\b",
+                r"\b(nature|natural|outdoors?|mountain|mountains|forest|lake|river|valley|canyon|park|landscape)\b",
                 combined,
                 re.IGNORECASE,
             )
             score += len(nature_matches) * 2
-        elif style_lower in ("city", "nightlife", "architecture", "culture", "shopping"):
+        elif style_lower in ("city", "nightlife", "architecture", "culture", "shopping", "sightseeing", "attractions"):
             city_matches = re.findall(
-                r"\b(city|cityscape|skyline|architecture|buildings|landmark|tower|bridge|square)\b",
+                r"\b(city|cityscape|skyline|architecture|buildings|landmark|tourist\s+attractions?|attractions?|tower|bridge|square)\b",
                 combined,
                 re.IGNORECASE,
             )
@@ -161,6 +163,144 @@ def evaluate_scenic_photo(
             score += len(beach_matches) * 2
 
     return True, score
+
+
+DEFAULT_DESTINATION_PHOTO_MAX_RANGE_KM = 50.0
+
+KNOWN_CITY_COORDINATES: dict[str, tuple[float, float]] = {
+    "paris": (48.8566, 2.3522),
+    "barcelona": (41.3874, 2.1686),
+    "girona": (41.9794, 2.8214),
+    "montserrat": (41.5933, 1.8377),
+    "sydney": (-33.8688, 151.2093),
+    "tokyo": (35.6762, 139.6503),
+    "washington": (38.9072, -77.0369),
+    "philadelphia": (39.9526, -75.1652),
+    "memphis": (35.1495, -90.0490),
+    "jackson": (32.2988, -90.1848),
+    "new york": (40.7128, -74.0060),
+    "chicago": (41.8781, -87.6298),
+    "nashville": (36.1627, -86.7816),
+    "new orleans": (29.9511, -90.0715),
+    "dallas": (32.7767, -96.7970),
+    "houston": (29.7604, -95.3698),
+    "austin": (30.2672, -97.7431),
+    "west lafayette": (40.4259, -86.9081),
+    "los angeles": (34.0522, -118.2437),
+    "san francisco": (37.7749, -122.4194),
+    "seattle": (47.6062, -122.3321),
+    "miami": (25.7617, -80.1918),
+    "las vegas": (36.1699, -115.1398),
+    "london": (51.5072, -0.1276),
+    "rome": (41.9028, 12.4964),
+    "milan": (45.4642, 9.1900),
+    "florence": (43.7696, 11.2558),
+    "venice": (45.4408, 12.3155),
+    "amsterdam": (52.3676, 4.9041),
+    "berlin": (52.5200, 13.4050),
+    "munich": (48.1351, 11.5820),
+    "vienna": (48.2082, 16.3738),
+    "prague": (50.0755, 14.4378),
+    "dubai": (25.2048, 55.2708),
+    "singapore": (1.3521, 103.8198),
+    "bangkok": (13.7563, 100.5018),
+    "toronto": (43.6532, -79.3832),
+    "vancouver": (49.2827, -123.1207),
+    "montreal": (45.5017, -73.5673),
+}
+
+
+def lookup_city_coordinates(text: Optional[str]) -> Optional[LatLng]:
+    """Resolve coordinates for common destination cities when not explicitly provided."""
+    if not text:
+        return None
+    lower = text.strip().lower()
+    for city, (lat, lng) in KNOWN_CITY_COORDINATES.items():
+        if lower == city or lower.startswith(f"{city},") or f" {city}" in lower or f"{city} " in lower:
+            return LatLng(lat, lng)
+    return None
+
+
+def extract_photo_location(item: dict[str, Any]) -> Optional[LatLng]:
+    """Extract geographic coordinates from photo candidate metadata if available."""
+    # 1. Check Unsplash position dict under location
+    loc = item.get("location")
+    if isinstance(loc, dict):
+        pos = loc.get("position")
+        if isinstance(pos, dict):
+            lat = pos.get("latitude")
+            lng = pos.get("longitude")
+            if lat is not None and lng is not None:
+                try:
+                    lat_f, lng_f = float(lat), float(lng)
+                    if abs(lat_f) > 0.001 or abs(lng_f) > 0.001:
+                        return LatLng(lat_f, lng_f)
+                except (ValueError, TypeError):
+                    pass
+        lat = loc.get("latitude") or loc.get("lat")
+        lng = loc.get("longitude") or loc.get("lng") or loc.get("lon")
+        if lat is not None and lng is not None:
+            try:
+                lat_f, lng_f = float(lat), float(lng)
+                if abs(lat_f) > 0.001 or abs(lng_f) > 0.001:
+                    return LatLng(lat_f, lng_f)
+            except (ValueError, TypeError):
+                pass
+        loc_name = loc.get("name") or loc.get("city")
+        if loc_name:
+            c = lookup_city_coordinates(str(loc_name))
+            if c is not None:
+                return c
+
+    # 2. Check top-level coordinates or geometry
+    coords = item.get("coordinates")
+    if isinstance(coords, (list, tuple)) and len(coords) >= 2:
+        try:
+            return LatLng(float(coords[1]), float(coords[0]))
+        except (ValueError, TypeError):
+            pass
+    geom = item.get("geometry")
+    if isinstance(geom, dict):
+        g_coords = geom.get("coordinates")
+        if isinstance(g_coords, (list, tuple)) and len(g_coords) >= 2:
+            try:
+                return LatLng(float(g_coords[1]), float(g_coords[0]))
+            except (ValueError, TypeError):
+                pass
+
+    return None
+
+
+def is_photo_outside_range(
+    item: dict[str, Any],
+    location: LatLng,
+    max_range_km: float = DEFAULT_DESTINATION_PHOTO_MAX_RANGE_KM,
+) -> bool:
+    """Check if a photo candidate has location data indicating it is outside max_range_km from location."""
+    # 1. Direct coordinates
+    photo_loc = extract_photo_location(item)
+    if photo_loc is not None:
+        dist_km = geo.haversine_km(location, photo_loc)
+        if dist_km > max_range_km:
+            return True
+
+    # 2. Location name, alt text, or URL slug mentioning another known city outside range
+    loc = item.get("location")
+    loc_name = ""
+    if isinstance(loc, dict):
+        loc_name = str(loc.get("name") or loc.get("city") or "")
+    alt = str(item.get("alt") or item.get("alt_description") or item.get("description") or "")
+    url = str(item.get("url") or "")
+    combined_text = f"{loc_name} {alt} {url}".lower()
+
+    for city, (c_lat, c_lng) in KNOWN_CITY_COORDINATES.items():
+        city_pt = LatLng(c_lat, c_lng)
+        if geo.haversine_km(location, city_pt) > max_range_km:
+            if re.search(rf"\b{re.escape(city)}\b", combined_text) or city.replace(" ", "-") in combined_text:
+                return True
+
+    return False
+
 
 # A few hours: Mapillary's image links are signed and expire, and photos are rarely added to a place.
 # Values are 1-tuples so "looked, no photo" (None inside) is remembered too.
@@ -324,18 +464,27 @@ class PlacePhotoFinder:
             _cache.put(key, (photo,))
         return photo, photo is not None or not failed
 
-    async def find_destination_photo(self, destination: str, style: Optional[str] = None) -> PlacePhoto:
-        """Find a scenic photo for a trip destination.
+    async def find_destination_photo(
+        self,
+        destination: str,
+        style: Optional[str] = None,
+        location: Optional[LatLng] = None,
+        max_range_km: float = DEFAULT_DESTINATION_PHOTO_MAX_RANGE_KM,
+    ) -> PlacePhoto:
+        """Find a scenic photo for a trip destination within a geographical range.
 
-        Restricts retrieved photos to destination city, cityscape, landscape, nature, and scenic vistas,
-        rejecting photos of people, portraits, selfies, food, pets, and non-scenic objects.
+        Restricts retrieved photos to destination city, cityscape, landscape, nature, outdoors,
+        and tourist attractions, rejecting photos of people, portraits, selfies, food, pets,
+        and non-scenic objects, as well as photos located outside max_range_km of the destination location.
         Tries Unsplash first, then Pexels. If Unsplash/Pexels is rate-limited, unavailable,
-        or yields no matching scenic results, strictly falls back to curated default scenic photos instead of
-        street-level or Commons geosearch sources.
+        or yields no matching scenic results within range, strictly falls back to curated default scenic photos.
         """
+        target_loc = location or lookup_city_coordinates(destination)
         cache_key = " ".join(_words(destination))
         if style:
             cache_key = f"{cache_key}:{style.lower()}"
+        if target_loc:
+            cache_key = f"{cache_key}:{round(target_loc.lat, 2)},{round(target_loc.lng, 2)}:{round(max_range_km)}"
 
         if cache_key:
             cached = _unsplash_query_cache.get(cache_key) or _pexels_query_cache.get(cache_key)
@@ -344,7 +493,7 @@ class PlacePhotoFinder:
 
         if self._unsplash_key:
             try:
-                photo = await self._unsplash(destination, style=style)
+                photo = await self._unsplash(destination, style=style, location=target_loc, max_range_km=max_range_km)
                 if photo:
                     if cache_key:
                         _unsplash_query_cache.put(cache_key, (photo,))
@@ -354,7 +503,7 @@ class PlacePhotoFinder:
 
         if self._pexels_key:
             try:
-                photo = await self._pexels(destination, style=style)
+                photo = await self._pexels(destination, style=style, location=target_loc, max_range_km=max_range_km)
                 if photo:
                     if cache_key:
                         _pexels_query_cache.put(cache_key, (photo,))
@@ -382,13 +531,13 @@ class PlacePhotoFinder:
             return cached[0]
 
         if self._unsplash_key:
-            unsplash_photo = await self._unsplash(query, style=style)
+            unsplash_photo = await self._unsplash(query, style=style, location=location)
             if unsplash_photo:
                 _unsplash_query_cache.put(cache_key, (unsplash_photo,))
                 return unsplash_photo
 
         if self._pexels_key:
-            pexels_photo = await self._pexels(query, style=style)
+            pexels_photo = await self._pexels(query, style=style, location=location)
             if pexels_photo:
                 _pexels_query_cache.put(cache_key, (pexels_photo,))
                 return pexels_photo
@@ -402,7 +551,13 @@ class PlacePhotoFinder:
         _unsplash_query_cache.put(cache_key, (None,))
         return None
 
-    async def _unsplash(self, query: str, style: Optional[str] = None) -> Optional[PlacePhoto]:
+    async def _unsplash(
+        self,
+        query: str,
+        style: Optional[str] = None,
+        location: Optional[LatLng] = None,
+        max_range_km: float = DEFAULT_DESTINATION_PHOTO_MAX_RANGE_KM,
+    ) -> Optional[PlacePhoto]:
         if not self._unsplash_key:
             return None
         clean = query.split(",")[0].strip() or query
@@ -440,8 +595,14 @@ class PlacePhotoFinder:
                     topics=topics,
                     style=style,
                 )
-                if is_allowed:
-                    candidates.append((score, idx, item))
+                if not is_allowed:
+                    continue
+
+                if location is not None and is_photo_outside_range(item, location, max_range_km):
+                    logger.info("Skipping Unsplash photo %r: outside %0.1f km range of %s", item.get("id"), max_range_km, location)
+                    continue
+
+                candidates.append((score, idx, item))
 
             if not candidates:
                 logger.info("No Unsplash photos for %r passed the scenic restriction filter", query)
@@ -467,7 +628,13 @@ class PlacePhotoFinder:
             logger.warning("Unsplash photo lookup failed for %r: %r", query, exc)
             return None
 
-    async def _pexels(self, query: str, style: Optional[str] = None) -> Optional[PlacePhoto]:
+    async def _pexels(
+        self,
+        query: str,
+        style: Optional[str] = None,
+        location: Optional[LatLng] = None,
+        max_range_km: float = DEFAULT_DESTINATION_PHOTO_MAX_RANGE_KM,
+    ) -> Optional[PlacePhoto]:
         if not self._pexels_key:
             return None
         clean = query.split(",")[0].strip() or query
@@ -500,8 +667,14 @@ class PlacePhotoFinder:
                     topics=[],
                     style=style,
                 )
-                if is_allowed:
-                    candidates.append((score, idx, item))
+                if not is_allowed:
+                    continue
+
+                if location is not None and is_photo_outside_range(item, location, max_range_km):
+                    logger.info("Skipping Pexels photo %r: outside %0.1f km range of %s", item.get("id"), max_range_km, location)
+                    continue
+
+                candidates.append((score, idx, item))
 
             if not candidates:
                 logger.info("No Pexels photos for %r passed the scenic restriction filter", query)

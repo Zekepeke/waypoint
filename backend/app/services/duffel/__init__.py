@@ -11,6 +11,7 @@ from app.services.duffel.client import (
 
 from app.services.duffel.flights import (
     get_destination_flight_route,
+    get_multi_destination_flight_route,
     resolve_city_iata,
 )
 
@@ -22,6 +23,7 @@ __all__ = [
     "DuffelRateLimitError",
     "get_duffel_client",
     "get_destination_flight_route",
+    "get_multi_destination_flight_route",
     "resolve_city_iata",
 ]
 

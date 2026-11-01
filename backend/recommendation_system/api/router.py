@@ -373,6 +373,8 @@ async def set_preferences(
         changes["excludedLocations"] = [p.model_dump(by_alias=True) for p in payload.excluded_locations]
     if payload.excluded_styles is not None:
         changes["excludedStyles"] = payload.excluded_styles
+    if payload.excluded_accommodations is not None:
+        changes["excludedAccommodations"] = payload.excluded_accommodations
     if payload.detour_km is not None:
         try:
             check_off_path(trip.trip_type, payload.detour_km)

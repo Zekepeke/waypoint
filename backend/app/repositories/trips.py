@@ -85,6 +85,7 @@ def create_trip(
         "mustVisit": [_must_visit_doc(m, caller.uid) for m in payload.must_visit],
         "excludedLocations": [s.model_dump(by_alias=True) for s in (payload.excluded_locations or payload.preferences.excluded_locations)],
         "excludedStyles": payload.excluded_styles or payload.preferences.excluded_styles,
+        "excludedAccommodations": payload.excluded_accommodations or payload.preferences.excluded_accommodations,
         "preferences": payload.preferences.model_dump(by_alias=True, exclude_none=True),
         "imageUrl": payload.image_url,
         "imageCredit": payload.image_credit,
@@ -96,6 +97,11 @@ def create_trip(
         "shareLink": None,
         "packingList": [],
     }
+
+    if payload.flight_route:
+        trip_data["flightRoute"] = payload.flight_route.model_dump(by_alias=True, mode="json")
+    if payload.hotel_options:
+        trip_data["hotelOptions"] = payload.hotel_options.model_dump(by_alias=True, mode="json")
 
     member_data: dict[str, Any] = {
         "userId": caller.uid,
