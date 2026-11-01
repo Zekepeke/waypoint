@@ -29,6 +29,8 @@ export interface PlanningHeaderProps {
   onTempUnitChange?: (unit: "F" | "C") => void;
   onBack?: () => void;
   onShare: () => void;
+  /** Opens the members panel. Omitted for anyone who isn't a member of the trip. */
+  onMembers?: () => void;
   onSettings?: () => void;
   /** Where Regenerate goes: the trip's creation form, filled in, to change its preferences and plan it again.
    * Omitted for travelers who can't edit the trip. */
@@ -78,6 +80,7 @@ export default function PlanningHeader({
   onConfirmDates,
   onDateValidationError,
   onShare,
+  onMembers,
   onSettings,
   regenerateHref,
   locationSharing,
@@ -96,7 +99,7 @@ export default function PlanningHeader({
   // Avatar list for top right matching user image
   const memberList = members && members.length > 0
     ? members.map((m) => {
-        const name = m.username || m.email || "Traveler";
+        const name = m.username || "Traveler";
         const parts = name.trim().split(/\s+/);
         const initials = parts.length > 1
           ? (parts[0][0] + parts[1][0]).toUpperCase()
@@ -224,6 +227,16 @@ export default function PlanningHeader({
             >
               <span>Regenerate</span>
             </Link>
+          )}
+
+          {onMembers && (
+            <button
+              type="button"
+              onClick={onMembers}
+              className="rounded-full border border-stone-800 bg-transparent px-4 py-1.5 text-xs sm:text-sm font-semibold text-stone-900 hover:border-amber hover:text-amber transition-colors cursor-pointer shadow-2xs"
+            >
+              Members
+            </button>
           )}
 
           {/* Share Button */}

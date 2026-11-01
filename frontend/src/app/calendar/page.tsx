@@ -21,6 +21,7 @@ import {
 import PlaceImage from "@/components/PlaceImage";
 import PlaceFacts from "@/components/PlaceFacts";
 import ShareTripModal from "@/components/planning/ShareTripModal";
+import { exportDataFromTrip, exportTrip } from "@/lib/tripExport";
 import { useAuth } from "@/context/AuthContext";
 import {
   TripDateRangePicker,
@@ -442,6 +443,8 @@ function buildCalendarDaysFromLocations(
   });
 }
 
+const VIEW_ONLY_MESSAGE = "You can view this trip, but only its owner and editors can change it.";
+
 function CalendarPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -458,6 +461,10 @@ function CalendarPageContent() {
   const [trip, setTrip] = useState<TripResponse | null>(
     () => initialCachedWorkspace?.trip ?? null
   );
+  // Owners and editors can change a saved trip (as on the planning page); anyone else only views it, since the
+  // backend refuses their edits and a change shown here would last only until the page reloads.
+  const myRole = firebaseUser ? trip?.tripMembers?.[firebaseUser.uid]?.role : undefined;
+  const canEditTrip = !tripId || myRole === "owner" || myRole === "editor";
   const [loading, setLoading] = useState<boolean>(() =>
     Boolean(
       tripId &&
@@ -567,6 +574,10 @@ function CalendarPageContent() {
     statusMessage?: string,
     daysOverride?: PlanDaySummary[]
   ): Promise<boolean> {
+    if (!canEditTrip) {
+      setEditError(VIEW_ONLY_MESSAGE);
+      return false;
+    }
     const editDays = planDays(daysOverride ?? planDaysState, nextLocations);
     const startDateRef = customDates?.startDate || trip?.startDate || editDays[0]?.planDate;
     const issues = validateModifiedLocations(
@@ -772,6 +783,10 @@ function CalendarPageContent() {
   }
 
   async function handleCalendarDatesChange(nextStartDate: string, nextEndDate: string) {
+    if (!canEditTrip) {
+      setError(VIEW_ONLY_MESSAGE);
+      return;
+    }
     const check = validateTripDateRange(nextStartDate, nextEndDate);
     if (!check.valid) {
       setError(check.error || "Please select a valid date range.");
@@ -2453,13 +2468,15 @@ function CalendarPageContent() {
         onClose={() => setIsShareModalOpen(false)}
         tripId={tripId || ""}
         tripName={trip?.name || "Trip Calendar"}
-        currentUserId={firebaseUser?.uid}
-        tripMembers={trip?.tripMembers}
-        onMembersUpdated={(updatedMembers) => {
+        isOwner={Boolean(firebaseUser && trip?.tripMembers?.[firebaseUser.uid]?.role === "owner")}
+        tripIsPublic={Boolean(trip?.isPublic)}
+        tripIsListed={Boolean(trip?.isSharedOnHomepage)}
+        onPublicUpdated={({ isPublic, isListed }) => {
           if (trip) {
-            setTrip({ ...trip, tripMembers: updatedMembers });
+            setTrip({ ...trip, isPublic, isSharedOnHomepage: isListed, visibility: isPublic ? "public" : "private" });
           }
         }}
+        onExport={trip ? (format) => exportTrip(format, exportDataFromTrip(trip, rawPlanDays, { tempUnit })) : undefined}
       />
     </div>
   );

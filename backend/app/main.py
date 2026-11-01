@@ -8,7 +8,7 @@ from google.cloud.firestore import Client as FirestoreClient
 from app.config import get_settings
 from app.errors import register_error_handlers
 from app.firebase import get_db, init_app
-from app.routers import places, trips, usernames, users
+from app.routers import invites, places, trips, usernames, users
 from recommendation_system.api import locations
 from recommendation_system.api import router as recommendations
 from recommendation_system.api import service as recommendation_service
@@ -43,6 +43,7 @@ register_error_handlers(app)
 app.include_router(users.router)
 app.include_router(usernames.router)
 app.include_router(trips.router)
+app.include_router(invites.router)
 app.include_router(places.router)
 app.include_router(recommendations.router)
 app.include_router(locations.router)

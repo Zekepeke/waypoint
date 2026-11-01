@@ -34,5 +34,7 @@ export type {
   StoredTripDatesRecord,
 } from "./TripDateRangePicker";
 export { default as ShareTripModal } from "./ShareTripModal";
+export { default as TripExportOptions } from "./TripExportOptions";
+export type { TripExportFormat, TripExportOptionsProps } from "./TripExportOptions";
 export { default as LocationSharingToggle } from "./LocationSharingToggle";
 export type { LocationSharingToggleProps } from "./LocationSharingToggle";

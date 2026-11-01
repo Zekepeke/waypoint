@@ -1,16 +1,20 @@
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
-from google.cloud import firestore
 from google.cloud.firestore import Client as FirestoreClient
+from google.cloud.firestore_v1.base_query import FieldFilter
+from google.cloud.firestore_v1.field_path import FieldPath
 
+from app.repositories.member_records import MEMBERS, write_member_removed
 from app.schemas.trips import MustVisitPlace, PlaceItem, TripCreate, TripOut
 from app.schemas.users import UserOut
 
+logger = logging.getLogger(__name__)
+
 TRIPS = "trips"
-MEMBERS = "members"
 
 
 def _build_destination_summary(payload: TripCreate) -> str:
@@ -47,7 +51,9 @@ def create_trip(
         "roundTrip": payload.round_trip if payload.round_trip is not None else payload.is_round_trip,
         "visibility": payload.visibility,
         "isPublic": payload.is_public,
-        "sharedUserIds": payload.shared_user_ids,
+        # Only the creator is a member; payload.shared_user_ids become invites (services/trips.py create_trip).
+        "sharedUserIds": [],
+        "memberIds": [caller.uid],
         "isSharedOnHomepage": payload.is_shared_on_homepage,
         "tripMembers": {
             caller.uid: {
@@ -60,17 +66,6 @@ def create_trip(
                 "sharingLocation": False,
                 "lastLatitude": None,
                 "lastLongitude": None,
-            },
-            **{
-                uid: {
-                    "role": "viewer",
-                    "joinedAt": now,
-                    "sharingLocation": False,
-                    "lastLatitude": None,
-                    "lastLongitude": None,
-                }
-                for uid in payload.shared_user_ids
-                if uid != caller.uid
             },
         },
         "destinationSummary": destination_summary,
@@ -119,20 +114,6 @@ def create_trip(
     batch = db.batch()
     batch.set(trip_ref, trip_data)
     batch.set(trip_ref.collection(MEMBERS).document(caller.uid), member_data)
-    for uid in payload.shared_user_ids:
-        if uid != caller.uid:
-            batch.set(
-                trip_ref.collection(MEMBERS).document(uid),
-                {
-                    "userId": uid,
-                    "username": uid,
-                    "role": "viewer",
-                    "joinedAt": now,
-                    "sharingLocation": False,
-                    "lastLatitude": None,
-                    "lastLongitude": None,
-                },
-            )
     batch.commit()
 
     return TripOut.model_validate(trip_data)
@@ -147,50 +128,51 @@ def get_trip(db: FirestoreClient, trip_id: str) -> Optional[TripOut]:
 
 
 def list_user_trips(db: FirestoreClient, user_uid: str) -> list[TripOut]:
+    """Every trip the user belongs to: the memberIds query, then the legacy ways a trip recorded its members, for
+    trips the backfill hasn't reached. A failing query is logged and skipped, so one broken source doesn't hide the
+    trips the others found. Drop the legacy queries once every trip has memberIds."""
     trips: list[TripOut] = []
     seen_ids: set[str] = set()
 
-    try:
-        query_shared = db.collection(TRIPS).where("sharedUserIds", "array_contains", user_uid)
-        for snap in query_shared.stream():
-            if snap.id not in seen_ids:
+    def collect(label: str, build_query: Callable[[], Any], legacy_owner: bool = False) -> None:
+        try:
+            snaps = list(build_query().stream())
+        except Exception as exc:
+            logger.warning("My Trips: the %s query failed for uid=%s: %r", label, user_uid, exc)
+            return
+        for snap in snaps:
+            if snap.id in seen_ids:
+                continue
+            try:
                 data = snap.to_dict() or {}
-                seen_ids.add(snap.id)
-                trips.append(TripOut.model_validate({**data, "id": snap.id}))
-    except Exception:
-        pass
-
-    # Only fall back to legacy queries if no trips were found with sharedUserIds
-    if not trips:
-        try:
-            query = db.collection(TRIPS).where(f"tripMembers.{user_uid}.role", ">=", "")
-            for snap in query.stream():
-                if snap.id not in seen_ids:
-                    data = snap.to_dict() or {}
-                    seen_ids.add(snap.id)
-                    trips.append(TripOut.model_validate({**data, "id": snap.id}))
-        except Exception:
-            pass
-
-        try:
-            query_legacy = db.collection(TRIPS).where("memberUids", "array_contains", user_uid)
-            for snap in query_legacy.stream():
-                if snap.id not in seen_ids:
-                    data = snap.to_dict() or {}
-                    if "tripMembers" not in data:
-                        data["tripMembers"] = {
-                            user_uid: {
-                                "role": "owner",
-                                "joinedAt": data.get("createdAt", datetime.now(timezone.utc)),
-                                "sharingLocation": False,
-                                "lastLatitude": None,
-                                "lastLongitude": None,
-                            }
+                if legacy_owner and "tripMembers" not in data:
+                    data["tripMembers"] = {
+                        user_uid: {
+                            "role": "owner",
+                            "joinedAt": data.get("createdAt", datetime.now(timezone.utc)),
+                            "sharingLocation": False,
+                            "lastLatitude": None,
+                            "lastLongitude": None,
                         }
-                    trips.append(TripOut.model_validate({**data, "id": snap.id}))
-        except Exception:
-            pass
+                    }
+                trips.append(TripOut.model_validate({**data, "id": snap.id}))
+                seen_ids.add(snap.id)
+            except Exception as exc:  # one malformed trip must not hide the rest
+                logger.warning("My Trips: skipped trip %s (%s query, uid=%s): %r", snap.id, label, user_uid, exc)
 
+    trips_col = db.collection(TRIPS)
+    collect("memberIds", lambda: trips_col.where(filter=FieldFilter("memberIds", "array_contains", user_uid)))
+    collect(
+        "tripMembers",
+        lambda: trips_col.where(
+            filter=FieldFilter(FieldPath("tripMembers", user_uid, "role").to_api_repr(), ">=", "")),
+    )
+    collect("sharedUserIds", lambda: trips_col.where(filter=FieldFilter("sharedUserIds", "array_contains", user_uid)))
+    collect(
+        "memberUids",
+        lambda: trips_col.where(filter=FieldFilter("memberUids", "array_contains", user_uid)),
+        legacy_owner=True,
+    )
     return trips
 
 
@@ -226,6 +208,37 @@ def set_name(db: FirestoreClient, trip_id: str, name: str, trip: Optional[TripOu
     if trip is not None and trip.id == trip_id:
         return trip.model_copy(update={"name": name, "updated_at": now})
     return get_trip(db, trip_id)
+
+
+def set_public(
+    db: FirestoreClient, trip_id: str, is_public: bool, is_listed: Optional[bool] = None,
+) -> Optional[TripOut]:
+    """Make the trip viewable by anyone with its link, or private again (which also unlists it), and list or unlist
+    it in Browse Trips when `is_listed` is given. None if the trip doesn't exist."""
+    update_data: dict[str, Any] = {
+        "isPublic": is_public,
+        "visibility": "public" if is_public else "private",
+        "updatedAt": datetime.now(timezone.utc),
+    }
+    if not is_public:
+        update_data["isSharedOnHomepage"] = False
+    elif is_listed is not None:
+        update_data["isSharedOnHomepage"] = is_listed
+    db.collection(TRIPS).document(trip_id).update(update_data)
+    return get_trip(db, trip_id)
+
+
+def list_browse_trips(db: FirestoreClient, limit: int) -> list[TripOut]:
+    """Public trips their owners listed in Browse Trips, most recently updated first."""
+    # Sorted here rather than with order_by, which would need a composite index alongside the two filters.
+    query = (
+        db.collection(TRIPS)
+        .where(filter=FieldFilter("isPublic", "==", True))
+        .where(filter=FieldFilter("isSharedOnHomepage", "==", True))
+    )
+    trips = [TripOut.model_validate({**(snap.to_dict() or {}), "id": snap.id}) for snap in query.stream()]
+    trips.sort(key=lambda trip: trip.updated_at, reverse=True)
+    return trips[:limit]
 
 
 def set_budget(db: FirestoreClient, trip_id: str, budget: float, trip: Optional[TripOut] = None) -> Optional[TripOut]:
@@ -325,56 +338,13 @@ def delete_trip(db: FirestoreClient, trip_id: str) -> None:
     db.recursive_delete(db.collection(TRIPS).document(trip_id))
 
 
-def add_trip_member(
-    db: FirestoreClient,
-    trip_id: str,
-    user: UserOut,
-    role: str = "editor",
-) -> Optional[TripOut]:
-    now = datetime.now(timezone.utc)
-    trip_ref = db.collection(TRIPS).document(trip_id)
-    member_data = {
-        "userId": user.uid,
-        "username": user.username,
-        "email": user.email,
-        "photoUrl": user.photo_url,
-        "role": role,
-        "joinedAt": now,
-        "sharingLocation": False,
-        "lastLatitude": None,
-        "lastLongitude": None,
-    }
-    batch = db.batch()
-    batch.update(
-        trip_ref,
-        {
-            f"tripMembers.{user.uid}": member_data,
-            "sharedUserIds": firestore.ArrayUnion([user.uid]),
-            "updatedAt": now,
-        },
-    )
-    batch.set(trip_ref.collection(MEMBERS).document(user.uid), member_data)
-    batch.commit()
-    return get_trip(db, trip_id)
-
-
 def remove_trip_member(
     db: FirestoreClient,
     trip_id: str,
     user_uid: str,
 ) -> Optional[TripOut]:
-    now = datetime.now(timezone.utc)
-    trip_ref = db.collection(TRIPS).document(trip_id)
     batch = db.batch()
-    batch.update(
-        trip_ref,
-        {
-            f"tripMembers.{user_uid}": firestore.DELETE_FIELD,
-            "sharedUserIds": firestore.ArrayRemove([user_uid]),
-            "updatedAt": now,
-        },
-    )
-    batch.delete(trip_ref.collection(MEMBERS).document(user_uid))
+    write_member_removed(batch, db.collection(TRIPS).document(trip_id), user_uid, datetime.now(timezone.utc))
     batch.commit()
     return get_trip(db, trip_id)
 

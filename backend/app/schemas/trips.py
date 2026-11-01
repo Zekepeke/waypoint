@@ -127,6 +127,38 @@ class NameUpdate(_CamelModel):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 
 
+class VisibilityUpdate(_CamelModel):
+    """Body of PUT /trips/{tripId}/visibility: whether anyone with the trip's link can view it, and whether it's
+    listed in Browse Trips (left out: unchanged). A listed trip must be public; making it private unlists it."""
+
+    is_public: bool
+    is_listed: Optional[bool] = None
+
+    @model_validator(mode="after")
+    def _listed_needs_public(self) -> "VisibilityUpdate":
+        if self.is_listed and not self.is_public:
+            raise ValueError("Only a public trip can be listed in Browse Trips")
+        return self
+
+
+class BrowseTripOut(_CamelModel):
+    """A trip listed in Browse Trips (GET /trips/browse). Only what a stranger may see: no members' emails or ids,
+    no budget."""
+
+    id: str
+    name: str
+    trip_type: TripType
+    start_date: date
+    end_date: date
+    destination_summary: str
+    owner_username: Optional[str] = None
+    pace: Pace = "moderate"
+    styles: list[str] = Field(default_factory=list)
+    image_url: Optional[str] = None
+    image_credit: Optional[str] = None
+    updated_at: datetime
+
+
 class BudgetUpdate(_CamelModel):
     """Body of PUT /trips/{tripId}/budget: one traveler's budget for the trip, USD."""
 
@@ -337,7 +369,8 @@ class TripCreate(_CamelModel):
 class TripMember(_CamelModel):
     user_id: Optional[str] = None
     username: Optional[str] = None
-    email: Optional[str] = None
+    # No email: a trip's members are shown to everyone who can view it (public trips included). Old trips still
+    # store one on the member record; it is simply never returned.
     photo_url: Optional[str] = None
     role: str = "owner"
     joined_at: datetime
@@ -361,13 +394,6 @@ class MemberLocation(_CamelModel):
     longitude: float
     accuracy: Optional[float] = None
     updated_at: datetime
-
-
-class AddTripMemberRequest(_CamelModel):
-    user_id: Optional[str] = None
-    username: Optional[str] = None
-    email: Optional[str] = None
-    role: Literal["editor", "viewer"] = "editor"
 
 
 class TripOut(_CamelModel):

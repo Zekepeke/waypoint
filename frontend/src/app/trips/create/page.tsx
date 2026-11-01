@@ -270,14 +270,21 @@ function tripDayCount(start: string, end: string): number | null {
   return Number.isFinite(days) && days >= 1 ? days : null;
 }
 
-/** Today's date in local YYYY-MM-DD format, used as the minimum selectable date on trip calendars. */
-function getTodayDateString(): string {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  const day = String(now.getDate()).padStart(2, "0");
+/** A date as local YYYY-MM-DD (toISOString would give the UTC date, a day off in the evening west of UTC). */
+function toLocalDateString(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
 }
+
+/** Today's date in local YYYY-MM-DD format, used as the minimum selectable date on trip calendars. */
+function getTodayDateString(): string {
+  return toLocalDateString(new Date());
+}
+
+/** A new trip starts today and returns this many days later, unless the link asks for a length. */
+const DEFAULT_RETURN_AFTER_DAYS = 3;
 
 function computeDefaultDates(
   durationParam?: string | null,
@@ -289,10 +296,9 @@ function computeDefaultDates(
   }
 
   const start = new Date();
-  start.setDate(start.getDate() + 14);
   const end = new Date(start);
 
-  let days = 7;
+  let days = DEFAULT_RETURN_AFTER_DAYS;
   if (durationParam === "weekend") days = 3;
   else if (durationParam === "short") days = 5;
   else if (durationParam === "week") days = 7;
@@ -302,8 +308,8 @@ function computeDefaultDates(
   end.setDate(start.getDate() + days);
 
   return {
-    start: startDateParam || (durationParam ? start.toISOString().split("T")[0] : ""),
-    end: endDateParam || (durationParam ? end.toISOString().split("T")[0] : ""),
+    start: startDateParam || toLocalDateString(start),
+    end: endDateParam || toLocalDateString(end),
   };
 }
 
@@ -584,18 +590,19 @@ function getRegionBucket(text: string): string | null {
   const [dailyDrivingDistance, setDailyDrivingDistance] = useState<string>("300");
 
   const paramTripId = searchParams.get("id");
+  // Dates kept for a specific trip win; a new trip starts from the defaults (never another trip's stored dates).
   const [departureDate, setDepartureDate] = useState<string>(() => {
-    if (initialDates.start) return initialDates.start;
-    return readPersistedTripDates(paramTripId)?.startDate || "";
+    const persisted = paramTripId && !(paramStartDate && paramEndDate) ? readPersistedTripDates(paramTripId) : null;
+    return persisted?.startDate || initialDates.start;
   });
   const [returnDate, setReturnDate] = useState<string>(() => {
-    if (initialDates.end) return initialDates.end;
-    return readPersistedTripDates(paramTripId)?.endDate || "";
+    const persisted = paramTripId && !(paramStartDate && paramEndDate) ? readPersistedTripDates(paramTripId) : null;
+    return persisted?.endDate || initialDates.end;
   });
 
   // Sync updated dates when returning from the Trip Planning or Calendar page
   useEffect(() => {
-    if (isEditing || (paramStartDate && paramEndDate)) return;
+    if (isEditing || !paramTripId || (paramStartDate && paramEndDate)) return;
     const syncDates = () => {
       const persisted = readPersistedTripDates(paramTripId);
       if (persisted?.startDate && persisted?.endDate) {

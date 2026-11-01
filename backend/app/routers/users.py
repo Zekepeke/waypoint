@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, Query, Response
 from google.cloud.firestore import Client as FirestoreClient
@@ -8,6 +8,7 @@ from app.errors import ErrorResponse
 from app.firebase import get_db
 from app.schemas.users import UserCreate, UserOut, UserSearchResult, UserUpdate
 from app.services import account_deletion
+from app.services import members as members_service
 from app.services import users as users_service
 
 router = APIRouter(tags=["user"])
@@ -97,15 +98,19 @@ def delete_me(
     "/users/search",
     response_model=list[UserSearchResult],
     responses={
+        400: {"model": ErrorResponse, "description": "query_too_short: fewer than 2 characters."},
         401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse, "description": "not_a_member: tripId names a trip the caller isn't on."},
+        404: {"model": ErrorResponse},
         503: {"model": ErrorResponse},
     },
 )
 def search_users(
-    q: Annotated[str, Query(min_length=1, max_length=100)],
+    q: Annotated[str, Query(max_length=100)],
+    trip_id: Annotated[Optional[str], Query(alias="tripId")] = None,
     caller: UserOut = Depends(require_profile),
     db: FirestoreClient = Depends(get_db),
 ) -> list[UserSearchResult]:
-    """Search registered users by username or email."""
-    return users_service.search_users(db, caller, q)
-
+    """Usernames starting with q, at most 10, as uid and username only. With tripId, leaves out the trip's members
+    and marks people who already have a pending invite."""
+    return members_service.search_users(db, caller, q, trip_id)
