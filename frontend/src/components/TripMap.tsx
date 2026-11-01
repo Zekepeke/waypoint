@@ -1512,12 +1512,7 @@ export default function TripMap({
 
       const rawActivityCoords = dayRouteStops.map((s) => ({ latitude: s.coords.lat, longitude: s.coords.lng }));
 
-      // If hotel is enabled, day route starts from hotel, visits activities, and returns to hotel
-      const rawCoords = hotelCoords && rawActivityCoords.length > 0
-        ? [hotelCoords, ...rawActivityCoords, hotelCoords]
-        : rawActivityCoords;
-
-      if (rawActivityCoords.length === 0 || rawCoords.length < 2) {
+      if (rawActivityCoords.length === 0 && !hotelCoords) {
         if (map.getSource("route-day")) setLine(map, "route-day", null, ROUTE_PAINT_DAY_HIGHLIGHT);
         currentDayRoutePointsRef.current = null;
         queueMicrotask(() => {
@@ -1544,49 +1539,52 @@ export default function TripMap({
         };
       }
 
-      // Deduplicate consecutive identical coordinates to keep routing requests clean
-      const distinctCoords = rawCoords.filter((c, idx, arr) => {
-        if (idx === 0) return true;
-        const prev = arr[idx - 1];
-        return Math.abs(c.latitude - prev.latitude) > 0.00001 || Math.abs(c.longitude - prev.longitude) > 0.00001;
-      });
-
-      const fallbackPoints = distinctCoords.map((c) => ({ lat: c.latitude, lng: c.longitude }));
-
-      if (distinctCoords.length < 2) {
-        renderDayPolyline(fallbackPoints, true);
-        queueMicrotask(() => {
-          setIsFromCache(false);
-          setRouteInfo(null);
+      const cleanCoords = (coords: { latitude: number; longitude: number }[]) =>
+        coords.filter((c, idx, arr) => {
+          if (idx === 0) return true;
+          const prev = arr[idx - 1];
+          return Math.abs(c.latitude - prev.latitude) > 0.00001 || Math.abs(c.longitude - prev.longitude) > 0.00001;
         });
-        return;
+
+      // Candidates: Maintain hotel as part of routing, falling back cleanly to activities
+      const candidates: { latitude: number; longitude: number }[][] = [];
+      if (hotelCoords && rawActivityCoords.length > 0) {
+        candidates.push([hotelCoords, ...rawActivityCoords, hotelCoords]);
+        candidates.push([hotelCoords, ...rawActivityCoords]);
+      }
+      if (rawActivityCoords.length >= 2) {
+        candidates.push(rawActivityCoords);
+      } else if (rawActivityCoords.length === 1 && hotelCoords) {
+        candidates.push([hotelCoords, ...rawActivityCoords]);
       }
 
       queueMicrotask(() => setIsFromCache(false));
-      computeDrivingRoute(distinctCoords)
-        .then((dayData) => {
-          if (isCancelled) return;
-          if (dayData && dayData.points && dayData.points.length > 0) {
-            setCachedRouteData(dayCacheKey, {
-              points: dayData.points,
-              overviewPolyline: dayData.overviewPolyline,
-              totalDistance: dayData.distanceText,
-              totalDuration: dayData.durationText,
-            });
-            renderDayPolyline(dayData.points, false);
-            setRouteInfo({
-              distance: dayData.distanceText,
-              duration: dayData.durationText,
-            });
-          } else {
-            // Direct straight fallback connecting stops if backend returned no points (dotted line)
-            renderDayPolyline(fallbackPoints, true);
+      (async () => {
+        for (const cand of candidates) {
+          const distinct = cleanCoords(cand);
+          if (distinct.length < 2) continue;
+          try {
+            const dayData = await computeDrivingRoute(distinct);
+            if (isCancelled) return;
+            if (dayData && dayData.points && dayData.points.length > 0) {
+              setCachedRouteData(dayCacheKey, {
+                points: dayData.points,
+                overviewPolyline: dayData.overviewPolyline,
+                totalDistance: dayData.distanceText,
+                totalDuration: dayData.durationText,
+              });
+              renderDayPolyline(dayData.points, false);
+              setRouteInfo({
+                distance: dayData.distanceText,
+                duration: dayData.durationText,
+              });
+              return;
+            }
+          } catch {
+            // try next candidate
           }
-        })
-        .catch(() => {
-          if (isCancelled) return;
-          renderDayPolyline(fallbackPoints, true);
-        });
+        }
+      })();
 
       return () => {
         isCancelled = true;
@@ -1612,12 +1610,12 @@ export default function TripMap({
       ? { latitude: hotel.location.latitude, longitude: hotel.location.longitude }
       : null;
 
-    // Determine stops belonging to the selected day
+    // Determine stops belonging to the selected day (pairing single-stop days with adjacent stop exactly as before)
     const rawDayStops = isDayFiltered
       ? validStops.filter((s) => (s.loc.dayNumber ?? 1) === selectedDay)
       : [];
     let dayRouteStops = rawDayStops;
-    if (isDayFiltered && !hotelCoords && rawDayStops.length === 1 && validStops.length >= 2) {
+    if (isDayFiltered && rawDayStops.length === 1 && validStops.length >= 2) {
       const idx = validStops.findIndex((s) => s.loc.id === rawDayStops[0].loc.id);
       if (idx > 0) {
         dayRouteStops = [validStops[idx - 1], rawDayStops[0]];
@@ -1629,32 +1627,19 @@ export default function TripMap({
     // 1. Resolve & draw the full trip route first (so other days are always visible in gray when a day is selected)
     const applyDayHighlight = (fullPoints: LatLng[]) => {
       if (!isDayFiltered) return;
-      if (rawDayStops.length === 0 && !hotelCoords) {
+      if (dayRouteStops.length < 2) {
         if (map.getSource("route-day")) setLine(map, "route-day", null, ROUTE_PAINT_DAY_HIGHLIGHT);
         currentDayRoutePointsRef.current = null;
         return;
       }
 
-      // If hotel is enabled, day route loop starts from hotel, visits day stops, and ends at hotel
-      const dayWaypoints = hotelCoords && rawDayStops.length > 0
-        ? [hotelCoords, ...rawDayStops.map((s) => ({ latitude: s.coords.lat, longitude: s.coords.lng })), hotelCoords]
-        : dayRouteStops.map((s) => ({ latitude: s.coords.lat, longitude: s.coords.lng }));
-
-      if (dayWaypoints.length < 2) {
-        if (map.getSource("route-day")) setLine(map, "route-day", null, ROUTE_PAINT_DAY_HIGHLIGHT);
-        currentDayRoutePointsRef.current = null;
-        return;
-      }
-
-      // Immediately draw the sliced segment from the full polyline when not using hotel loop
-      const initialDaySlice = (!hotelCoords && dayRouteStops.length >= 2)
-        ? sliceRoutePolylineForStops(fullPoints, dayRouteStops)
-        : [];
+      // Immediately draw the sliced segment from the full polyline so the day route highlights without delay on actual driving roads
+      const initialDaySlice = sliceRoutePolylineForStops(fullPoints, dayRouteStops);
       if (initialDaySlice.length >= 2) {
         renderDayPolyline(initialDaySlice, false);
       }
 
-      const dayCacheKey = `day-${selectedDay}::${hotel ? `hotel-${hotel.id || hotel.name}::` : ""}${generateRouteCacheKey(rawDayStops.map((s) => s.loc))}`;
+      const dayCacheKey = `day-${selectedDay}::${hotel ? `hotel-${hotel.id || hotel.name}::` : ""}${generateRouteCacheKey(dayRouteStops.map((s) => s.loc))}`;
       const cachedDayRoute = getCachedRoute(dayCacheKey);
       if (cachedDayRoute && cachedDayRoute.points.length > 0) {
         renderDayPolyline(cachedDayRoute.points, false);
@@ -1668,42 +1653,51 @@ export default function TripMap({
         return;
       }
 
-      // Deduplicate consecutive identical coordinates
-      const distinctDayWaypoints = dayWaypoints.filter((c, idx, arr) => {
-        if (idx === 0) return true;
-        const prev = arr[idx - 1];
-        return Math.abs(c.latitude - prev.latitude) > 0.00001 || Math.abs(c.longitude - prev.longitude) > 0.00001;
-      });
+      const cleanCoords = (coords: { latitude: number; longitude: number }[]) =>
+        coords.filter((c, idx, arr) => {
+          if (idx === 0) return true;
+          const prev = arr[idx - 1];
+          return Math.abs(c.latitude - prev.latitude) > 0.00001 || Math.abs(c.longitude - prev.longitude) > 0.00001;
+        });
 
-      if (distinctDayWaypoints.length < 2) {
-        return;
+      // Maintain hotel as part of the routing on actual roads while keeping original road-trip stops
+      const candidates: { latitude: number; longitude: number }[][] = [];
+      if (hotelCoords && dayRouteStops.length > 0) {
+        candidates.push([
+          ...dayRouteStops.map((s) => ({ latitude: s.coords.lat, longitude: s.coords.lng })),
+          hotelCoords,
+        ]);
+      }
+      if (dayRouteStops.length >= 2) {
+        candidates.push(dayRouteStops.map((s) => ({ latitude: s.coords.lat, longitude: s.coords.lng })));
       }
 
-      computeDrivingRoute(distinctDayWaypoints)
-        .then((dayData) => {
-          if (isCancelled) return;
-          if (dayData && dayData.points && dayData.points.length > 0) {
-            setCachedRouteData(dayCacheKey, {
-              points: dayData.points,
-              overviewPolyline: dayData.overviewPolyline,
-              totalDistance: dayData.distanceText,
-              totalDuration: dayData.durationText,
-            });
-            renderDayPolyline(dayData.points, false);
-            setRouteInfo({
-              distance: dayData.distanceText,
-              duration: dayData.durationText,
-            });
-          } else if (initialDaySlice.length < 2) {
-            renderDayPolyline(distinctDayWaypoints.map((c) => ({ lat: c.latitude, lng: c.longitude })), true);
+      (async () => {
+        for (const cand of candidates) {
+          const distinct = cleanCoords(cand);
+          if (distinct.length < 2) continue;
+          try {
+            const dayData = await computeDrivingRoute(distinct);
+            if (isCancelled) return;
+            if (dayData && dayData.points && dayData.points.length > 0) {
+              setCachedRouteData(dayCacheKey, {
+                points: dayData.points,
+                overviewPolyline: dayData.overviewPolyline,
+                totalDistance: dayData.distanceText,
+                totalDuration: dayData.durationText,
+              });
+              renderDayPolyline(dayData.points, false);
+              setRouteInfo({
+                distance: dayData.distanceText,
+                duration: dayData.durationText,
+              });
+              return;
+            }
+          } catch {
+            // try next candidate
           }
-        })
-        .catch(() => {
-          if (isCancelled) return;
-          if (initialDaySlice.length < 2) {
-            renderDayPolyline(distinctDayWaypoints.map((c) => ({ lat: c.latitude, lng: c.longitude })), true);
-          }
-        });
+        }
+      })();
     };
 
     // Step A: Explicit route points provided via props (e.g. from backend two-tier response)
