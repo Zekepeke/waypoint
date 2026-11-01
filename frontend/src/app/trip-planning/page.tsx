@@ -1433,26 +1433,27 @@ function TripPlanningContent({
     });
   }, [loadedTrip?.hotelOptions?.hotel, hotelsEnabled, dayGroups, loadedTrip?.primaryDestination, selectedHotel]);
 
-  // If hotels are enabled but not yet fetched for this saved trip, pre-fetch them so they are pre-selected
+  // If hotels are enabled but not yet fetched for this saved trip, pre-fetch them so they are pre-selected. Once
+  // per trip per visit: a trip with no hotels answers with an empty list, which mustn't ask again (each ask costs a
+  // provider search and Firestore reads).
+  const hotelsAskedFor = useRef<string | null>(null);
   useEffect(() => {
     if (!hotelsEnabled || !tripId) return;
     if (loadedTrip?.hotelOptions?.options && loadedTrip.hotelOptions.options.length > 0) return;
-    let cancelled = false;
+    if (hotelsAskedFor.current === tripId) return;
+    hotelsAskedFor.current = tripId;
+    const askedFor = tripId;
     getTripHotels(tripId)
       .then((res) => {
-        if (cancelled || !res) return;
-        if (res.hotel && !selectedHotel) {
-          setSelectedHotel(res.hotel);
-        }
+        // Still this trip (the page may have moved to another meanwhile); other re-renders don't drop the answer.
+        if (!res || hotelsAskedFor.current !== askedFor) return;
+        if (res.hotel) setSelectedHotel((current) => current ?? res.hotel ?? null);
         setLoadedTrip((prev) => (prev ? { ...prev, hotelOptions: res } : prev));
       })
       .catch(() => {
         // Non-blocking
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [hotelsEnabled, tripId, loadedTrip?.hotelOptions, selectedHotel]);
+  }, [hotelsEnabled, tripId, loadedTrip?.hotelOptions]);
 
   const [selectedDayFilter, setSelectedDayFilter] = useState<number | null>(null);
   const defaultPreviewStart = React.useMemo(() => getTodayDateString(), []);

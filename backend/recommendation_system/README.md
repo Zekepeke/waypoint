@@ -35,13 +35,21 @@ Repeat searches are served from a process-wide cache for a day (`places/opendata
 End to end, `POST /generate` also adds weather (one batched Open-Meteo request per kind), place details, photos
 for the cards (`places/photos.py`) and direct links for Wikipedia images, side by side. It answers once those
 are in or `ENRICH_BUDGET_S` has passed (`api/service.py`); with `?includePlan=true` the answer carries the plan
-exactly as `GET /plan` returns it. The rest of the enrichment and the Firestore write (~1,000 places in parallel
-batches of 25, about 3 s) carry on after the response, and every read or edit of the plan waits for them
-(`wait_for_pending_save`). Opening a trip is one request, `GET /trips/{id}/workspace` (trip, plan and route; the
+exactly as `GET /plan` returns it. The rest of the enrichment and the Firestore write carry on after the response,
+and every read or edit of the plan waits for them (`wait_for_pending_save`). Opening a trip is one request, `GET /trips/{id}/workspace` (trip, plan and route; the
 route is stored with the trip). Measured with `scripts/bench_trip.py` (Oct 15 2026, through the API, warm
 process): create + generate 5.0–5.6 s (search 2.8–3.5 s); opening a trip again 0.3–0.9 s; re-planning from a
 stored search ~0.6 s. Before these changes the same trips took 15–27 s to generate (the Firestore write alone
 5–8 s, and an uncapped details lookup up to 10 s) and opening one took 1–3.6 s over three requests in a row.
+
+**Storage.** A plan's ~1,000 scored places are stored in 8 chunk documents (`trips/{id}/pool/{0..7}`, compressed
+JSON, a place in chunk `crc32(id) % 8`), not one document per place: Firestore bills per document, so reading a
+plan's places is 8 reads instead of ~1,000 and a generation writes 8 documents instead of ~1,000 (measured on the
+emulator, a plan read went from 409 reads and 0.14 s to 12 reads and 0.02 s). Updates to places are
+read-modify-writes of their chunks in a transaction. Trips planned before this are read from their per-place
+documents until the first full read copies them into the pool; `scripts/drop_legacy_recommendations.py` deletes
+the old documents afterwards. A plan read also saves the descriptions and weather it fills in, so it doesn't look
+them up again, and a hand edit rewrites only the days whose visits moved.
 
 **Free-tier ceilings.** Geoapify's 3,000 credits/day is the binding one: a city trip costs roughly
 60–100 credits (a category search costs 1 credit per 20 results), a long road trip ~200, so about 25–40

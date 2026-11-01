@@ -32,8 +32,8 @@ from recommendation_system.storage.repository import (
     DAYS,
     GENERATION,
     LATEST,
-    RECOMMENDATIONS,
-    recommendation_to_doc,
+    load_recommendations_by_id,
+    queue_recommendations,
 )
 from trip_assistant.changes.models import ChangeSet
 
@@ -169,9 +169,8 @@ class FirestoreChangeStore:
                 before_trip_snap = change_ref.collection(BEFORE_STATE).document(BEFORE_TRIP).get(transaction=tx)
                 before = sorted((Day.model_validate(d.to_dict())
                                  for d in change_ref.collection(BEFORE).stream(transaction=tx)), key=lambda d: d.date)
-                refs = [trip_ref.collection(RECOMMENDATIONS).document(pid) for pid in sorted(rec_ids(change, days, before))]
-                recs = [Recommendation.model_validate(s.to_dict())
-                        for s in self._db.get_all(refs, transaction=tx) if s.exists] if refs else []
+                # Only the pool chunks those places are in (at most 8 reads), as part of this transaction.
+                recs = load_recommendations_by_id(self._db, trip_id, rec_ids(change, days, before), tx)
                 state = PlanState(trip=trip, days=days, latest=latest, recs=recs, before=before,
                                   trip_doc=trip_snap.to_dict() or {},
                                   before_latest=before_latest_snap.to_dict() if before_latest_snap.exists else None,
@@ -181,8 +180,7 @@ class FirestoreChangeStore:
                 tx.set(trip_ref.collection(DAYS).document(day.date.isoformat()), _day_doc(day))
             for gone in outcome.delete_days:
                 tx.delete(trip_ref.collection(DAYS).document(gone.isoformat()))
-            for rec in outcome.write_recs:
-                tx.set(trip_ref.collection(RECOMMENDATIONS).document(rec.place_id), recommendation_to_doc(rec))
+            queue_recommendations(self._db, tx, trip_id, outcome.write_recs)
             for day in outcome.save_before:
                 tx.set(change_ref.collection(BEFORE).document(day.date.isoformat()), _day_doc(day))
             if outcome.save_before_latest is not None:

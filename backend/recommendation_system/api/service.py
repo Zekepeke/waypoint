@@ -8,7 +8,7 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Optional, Union
+from typing import Any, Awaitable, Iterable, Optional, Union
 
 from google.cloud.firestore import Client as FirestoreClient
 from starlette.concurrency import run_in_threadpool
@@ -459,21 +459,33 @@ async def _gather_quietly(steps: list[Awaitable[None]]) -> None:
     await asyncio.gather(*steps, return_exceptions=True)
 
 
+def _details_found(days: list[Day], places: Iterable[Recommendation]) -> dict[str, dict[str, Any]]:
+    """The details (about, website, article, summary) the places and the plan's visits now have, by place id, for
+    repo.save_place_details (which stores only what's still missing)."""
+    found: dict[str, dict[str, Any]] = {}
+    for place in [*places, *(a for d in days for a in d.activities if a.place_id)]:
+        fields = {"about": place.about, "website": place.website, "wikipediaUrl": place.wikipedia_url,
+                  "summary": place.summary}
+        entry = found.setdefault(place.place_id or "", {})
+        for k, v in fields.items():
+            if v is not None:
+                entry.setdefault(k, v)
+    found.pop("", None)
+    return {pid: fields for pid, fields in found.items() if fields}
+
+
+def _weather_filled(days: list[Day]) -> int:
+    """How much weather the days carry (days, hourly forecasts, visits): it grows when a read fills some in."""
+    return sum((d.weather is not None) + bool(d.weather and d.weather.hourly_forecast)
+               + (d.transit_weather is not None) + sum(a.weather is not None for a in d.activities) for d in days)
+
+
 async def _store_late_details(db: FirestoreClient, trip_id: str, details: "asyncio.Future[None]",
                               days: list[Day], recommendations: list[Recommendation]) -> None:
     """Place details that came in after the plan was saved, stored onto it (only where still missing)."""
     try:
         await details
-        found: dict[str, dict[str, Any]] = {}
-        shown = [r for r in recommendations if r.status in ("scheduled", "suggested")]
-        for place in [*shown, *(a for d in days for a in d.activities if a.place_id)]:
-            fields = {"about": place.about, "website": place.website, "wikipediaUrl": place.wikipedia_url,
-                      "summary": place.summary}
-            entry = found.setdefault(place.place_id or "", {})
-            for k, v in fields.items():
-                if v is not None:
-                    entry.setdefault(k, v)
-        found.pop("", None)
+        found = _details_found(days, (r for r in recommendations if r.status in ("scheduled", "suggested")))
         if found:
             await run_in_threadpool(repo.save_place_details, db, trip_id, found)
     except Exception as exc:  # the plan page fills in what's missing when it reads the plan
@@ -643,6 +655,15 @@ def current_budget(latest: Optional[dict[str, Any]], days: list[Day]) -> Optiona
                      cheapest_plan_usd=generated.cheapest_plan_usd, fitted=generated.fitted)
 
 
+def _changed_days(stored: list[Day], edited: list[Day]) -> list[Day]:
+    """The edited days whose visits differ from the stored ones (which place, in what order, at what times)."""
+    def visits(day: Day) -> list[tuple[Optional[str], str, str, str]]:
+        return [(a.place_id, a.name, a.start_time, a.end_time) for a in day.activities]
+
+    before = {d.date: visits(d) for d in stored}
+    return [d for d in edited if before.get(d.date) != visits(d)]
+
+
 def save_plan_edits(
     db: FirestoreClient, trip_id: str, edit: PlanEditRequest, config: RecommenderConfig,
     *, expected_version: int, updated_by: str,
@@ -655,10 +676,11 @@ def save_plan_edits(
     saved: list[Day] = []
 
     def apply(transaction, trip_ref, data):  # type: ignore[no-untyped-def]
-        days, changed = apply_plan_edits(
-            repo.load_days(db, trip_id, transaction), repo.load_recommendations(db, trip_id, None, transaction),
-            edit, config)
-        repo.queue_plan_edits(db, transaction, trip_id, days, changed)
+        stored = repo.load_days(db, trip_id, transaction)
+        days, changed = apply_plan_edits(stored, repo.load_recommendations(db, trip_id, None, transaction),
+                                         edit, config)
+        # Only the days whose visits moved are written; the rest are already stored as they are.
+        repo.queue_plan_edits(db, transaction, trip_id, _changed_days(stored, days), changed)
         saved[:] = days
         return {}
 
@@ -706,6 +728,7 @@ async def get_plan_for_trip(
         )
         if needs_weather:
             filled.append("weather")
+            had = _weather_filled(days)
             try:
                 is_road = bool(latest and latest.get("request", {}).get("tripType") == "road_trip")
                 await asyncio.wait_for(weather_service.enrich_days(
@@ -716,9 +739,11 @@ async def get_plan_for_trip(
                 ), WEATHER_BUDGET_S)
             except Exception as w_exc:
                 logger.warning("Weather enrichment on get_plan failed or ran long: %r", w_exc)
-            # Keep what came back with the trip, so the next read doesn't ask Open-Meteo again.
-            _store_in_background(trip_id, repo.save_day_weather, db, trip_id,
-                                 [d.model_copy(deep=True) for d in days])
+            # Keep what came back with the trip, so the next read doesn't ask Open-Meteo again. Only when something
+            # came back: storing reads every day document again.
+            if _weather_filled(days) > had:
+                _store_in_background(trip_id, repo.save_day_weather, db, trip_id,
+                                     [d.model_copy(deep=True) for d in days])
 
     if days and wikipedia_service is not None and getattr(wikipedia_service, "enabled", False):
         missing_photos = any(
@@ -744,6 +769,10 @@ async def get_plan_for_trip(
         except asyncio.TimeoutError:
             logger.warning("Place details for trip %s ran long; showing what came back", trip_id)
         suggestions = [by_id.get(s.place_id, s) for s in suggestions]
+        # Stored with the plan, so the next read doesn't look them up (and read every place) again.
+        found = _details_found(days, (r for r in recs if r.status in ("scheduled", "suggested")))
+        if found:
+            _store_in_background(trip_id, repo.save_place_details, db, trip_id, found)
 
     logger.info("Read trip %s's plan in %.2fs%s", trip_id, time.perf_counter() - started,
                 f" (filled in {', '.join(filled)})" if filled else "")
