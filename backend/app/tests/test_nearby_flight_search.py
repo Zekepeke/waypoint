@@ -274,3 +274,77 @@ async def test_search_flight_banff_expands_to_calgary():
     assert res.flight is not None
     assert res.flight.destination_airport.iata == "YYC"
     assert "Calgary" in res.nearby_destination_used or "YYC" in res.nearby_destination_used
+
+
+@pytest.mark.anyio
+async def test_find_nearby_airport_cities_prioritizes_closer_then_larger():
+    # From Sedona, AZ:
+    # Closer cities: Flagstaff (FLG, ~31km), Prescott (PRC, ~66km)
+    # Larger cities: Phoenix (PHX, ~160km, is_hub=True)
+    candidates = await find_nearby_airport_cities("Sedona", max_radius_km=165.0)
+    iatas = [c.iata for c in candidates]
+
+    # FLG is closest (<75km) -> must come before PRC (<75km)
+    assert "FLG" in iatas
+    assert "PHX" in iatas
+    assert iatas.index("FLG") < iatas.index("PRC")
+    # PHX is within 165km
+    phx_cand = next(c for c in candidates if c.iata == "PHX")
+    assert phx_cand.is_hub is True
+    assert phx_cand.distance_km <= 165.0
+
+
+@pytest.mark.anyio
+async def test_connecting_flights_accepted():
+    # Verify connecting flights (with layovers / stops > 0) are accepted and returned
+    seg1 = FlightSegment(
+        origin=AirportLocation(iata="ORD", name="O'Hare", latitude=41.97, longitude=-87.90, city_name="Chicago"),
+        destination=AirportLocation(iata="DEN", name="Denver", latitude=39.85, longitude=-104.67, city_name="Denver"),
+        airline="United Airlines",
+        airline_code="UA",
+        flight_number="UA 101",
+        departing_at="2026-06-15T08:00:00",
+        arriving_at="2026-06-15T09:30:00",
+        duration="2h 30m",
+    )
+    seg2 = FlightSegment(
+        origin=AirportLocation(iata="DEN", name="Denver", latitude=39.85, longitude=-104.67, city_name="Denver"),
+        destination=AirportLocation(iata="FLG", name="Flagstaff", latitude=35.14, longitude=-111.67, city_name="Flagstaff"),
+        airline="United Airlines",
+        airline_code="UA",
+        flight_number="UA 202",
+        departing_at="2026-06-15T11:00:00",
+        arriving_at="2026-06-15T12:45:00",
+        duration="1h 45m",
+    )
+    connecting_flight = FlightRouteResult(
+        origin_airport=seg1.origin,
+        destination_airport=seg2.destination,
+        airline="United Airlines",
+        flight_number="UA 101 / UA 202",
+        duration_text="4h 45m · 1 stop",
+        stops=1,
+        segments=[seg1, seg2],
+        price_usd=320.0,
+        price_formatted="$320",
+    )
+
+    async def mock_connecting_search(departure_city: str, destination_city: str, **kwargs):
+        return FlightRouteResponse(
+            has_flight=True,
+            flight=connecting_flight,
+            options=[connecting_flight],
+            provider="ignav",
+        )
+
+    res = await search_flight_with_nearby_expansion(
+        departure_city="Chicago",
+        destination_city="Flagstaff",
+        search_single_pair_fn=mock_connecting_search,
+    )
+
+    assert res.has_flight is True
+    assert res.flight is not None
+    assert res.flight.stops == 1
+    assert len(res.flight.segments) == 2
+

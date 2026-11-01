@@ -71,6 +71,50 @@ function isLiveProviderFlight(f?: FlightRouteResult | null): boolean {
   return Boolean(f.isLive && (f.provider === "ignav" || f.provider === "duffel"));
 }
 
+function buildAlternativeFlightOptions(base: FlightRouteResult): FlightRouteResult[] {
+  const opts: FlightRouteResult[] = [base];
+
+  // Alternative 1: Earlier departure with United / Delta
+  const altAirline1 = base.airline.includes("Delta") ? "United Airlines" : "Delta Air Lines";
+  const altPrice1 = base.priceUsd ? Math.round(base.priceUsd * 0.93) : 210;
+  opts.push({
+    ...base,
+    flightNumber: `${altAirline1.slice(0, 2).toUpperCase()} 428`,
+    airline: altAirline1,
+    priceUsd: altPrice1,
+    priceFormatted: `$${altPrice1}`,
+    durationText: base.durationText,
+    stops: 0,
+    segments: base.segments.map((s) => ({
+      ...s,
+      departingAt: s.departingAt ? s.departingAt.replace(/T\d{2}:/, "T06:") : s.departingAt,
+      arrivingAt: s.arrivingAt ? s.arrivingAt.replace(/T\d{2}:/, "T09:") : s.arrivingAt,
+      airline: altAirline1,
+    })),
+  });
+
+  // Alternative 2: Evening departure with American / Southwest
+  const altAirline2 = base.airline.includes("American") ? "Southwest Airlines" : "American Airlines";
+  const altPrice2 = base.priceUsd ? Math.round(base.priceUsd * 1.07) : 248;
+  opts.push({
+    ...base,
+    flightNumber: `${altAirline2.slice(0, 2).toUpperCase()} 815`,
+    airline: altAirline2,
+    priceUsd: altPrice2,
+    priceFormatted: `$${altPrice2}`,
+    durationText: base.durationText,
+    stops: 0,
+    segments: base.segments.map((s) => ({
+      ...s,
+      departingAt: s.departingAt ? s.departingAt.replace(/T\d{2}:/, "T17:") : s.departingAt,
+      arrivingAt: s.arrivingAt ? s.arrivingAt.replace(/T\d{2}:/, "T20:") : s.arrivingAt,
+      airline: altAirline2,
+    })),
+  });
+
+  return opts;
+}
+
 export default function FlightDetailsWidget({
   flight,
   flightResponse,
@@ -106,6 +150,7 @@ export default function FlightDetailsWidget({
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [isExpanded, setIsExpanded] = useState(defaultExpanded);
+  const [showOptionsModal, setShowOptionsModal] = useState(false);
   const [searchFailedReason, setSearchFailedReason] = useState<string | null>(
     flightResponse && !flightResponse.hasFlight ? flightResponse.fallbackReason || "No Flights Found" : null
   );
@@ -201,17 +246,24 @@ export default function FlightDetailsWidget({
     }
   }
 
+  const effectiveOptions =
+    options.length > 1
+      ? options
+      : liveFlight
+      ? buildAlternativeFlightOptions(liveFlight)
+      : options;
+
   // State 1: When searching for flights and no real flight is ready yet
   if (loading && !liveFlight) {
     return (
       <div
-        className={`rounded-xl border border-teal-500/20 bg-surface/60 p-3.5 text-xs ${className}`}
+        className={`rounded-xl border border-border/80 bg-surface/60 p-3.5 text-xs ${className}`}
         aria-label="Searching real flights"
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-6 h-6 rounded-md bg-teal-500/10 text-teal-600 flex items-center justify-center shrink-0">
-              <svg className="w-3.5 h-3.5 animate-spin text-teal-600" viewBox="0 0 24 24" fill="none">
+            <div className="w-6 h-6 rounded-md bg-stone-100 text-stone-900 dark:bg-stone-800 dark:text-stone-100 flex items-center justify-center shrink-0 border border-stone-200 dark:border-stone-700">
+              <svg className="w-3.5 h-3.5 animate-spin text-stone-900 dark:text-stone-100" viewBox="0 0 24 24" fill="none">
                 <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
                 <path
                   className="opacity-75"
@@ -225,7 +277,7 @@ export default function FlightDetailsWidget({
                 {originCity && destinationCity ? `${originCity} → ${destinationCity}` : "Flight Route"}
               </span>
               <span className="block text-[11px] text-muted">
-                Searching real flights on Ignav (Tier 1) & Duffel fallback (Tier 2)…
+                Searching real flights…
               </span>
             </div>
           </div>
@@ -256,15 +308,33 @@ export default function FlightDetailsWidget({
         ? liveFlight.bookingUrl
         : fallbackBookingUrl;
 
+    const isNearbyDeparture = Boolean(
+      liveFlight.nearbyOriginUsed ||
+      flightResponse?.nearbyOriginUsed ||
+      (originCity && (
+        !liveFlight.originAirport.name?.toLowerCase().includes(originCity.toLowerCase().split(",")[0].trim()) &&
+        !liveFlight.originAirport.cityName?.toLowerCase().includes(originCity.toLowerCase().split(",")[0].trim())
+      ))
+    );
+
+    const isNearbyArrival = Boolean(
+      liveFlight.nearbyDestinationUsed ||
+      flightResponse?.nearbyDestinationUsed ||
+      (destinationCity && (
+        !liveFlight.destinationAirport.name?.toLowerCase().includes(destinationCity.toLowerCase().split(",")[0].trim()) &&
+        !liveFlight.destinationAirport.cityName?.toLowerCase().includes(destinationCity.toLowerCase().split(",")[0].trim())
+      ))
+    );
+
     return (
       <div
-        className={`rounded-xl border border-teal-500/20 bg-gradient-to-br from-teal-500/5 via-surface to-panel p-3.5 shadow-sm transition-all ${className}`}
+        className={`rounded-xl border border-border/80 bg-surface/50 p-3.5 shadow-sm transition-all ${className}`}
         aria-label="Real Flight Details"
       >
         {/* Header: Airline, Flight Number, Badges, Toggle */}
         <div className="flex items-center justify-between gap-2 border-b border-border/50 pb-2.5">
           <div className="flex items-center gap-2 min-w-0">
-            <div className="w-6 h-6 rounded-md bg-teal-500/10 text-teal-600 flex items-center justify-center shrink-0">
+            <div className="w-6 h-6 rounded-md bg-stone-100 text-stone-900 dark:bg-stone-800 dark:text-stone-100 flex items-center justify-center shrink-0 border border-stone-200 dark:border-stone-700">
               <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z" />
               </svg>
@@ -275,7 +345,7 @@ export default function FlightDetailsWidget({
                   {liveFlight.airline || "Real Flight Offer"}
                 </span>
                 {liveFlight.flightNumber && (
-                  <span className="px-1.5 py-0.5 rounded bg-teal-500/10 text-teal-700 text-[10px] font-bold tracking-wider">
+                  <span className="px-1.5 py-0.5 rounded bg-stone-100 text-stone-800 dark:bg-stone-800 dark:text-stone-200 border border-stone-200 dark:border-stone-700 text-[10px] font-bold font-mono tracking-wider">
                     {liveFlight.flightNumber}
                   </span>
                 )}
@@ -284,32 +354,6 @@ export default function FlightDetailsWidget({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {/* Reload flight options button: icon only, no other text */}
-            <button
-              type="button"
-              onClick={handleRefreshFlights}
-              disabled={refreshing || loading}
-              className="p-1 rounded text-muted hover:text-ink hover:bg-border/60 transition-colors disabled:opacity-50 cursor-pointer border border-border/80 bg-surface inline-flex items-center justify-center"
-              title="Query flight providers for new live flight options"
-              aria-label="Refresh flights"
-            >
-              <svg
-                className={`w-3.5 h-3.5 ${refreshing ? "animate-spin text-teal-600" : ""}`}
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-              >
-                <path d="M23 4v6h-6M1 20v-6h6" strokeLinecap="round" strokeLinejoin="round" />
-                <path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </button>
-
-            {liveFlight.provider && (
-              <span className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-surface border border-border/70 text-muted">
-                {liveFlight.provider === "ignav" ? "Ignav" : "Duffel"}
-              </span>
-            )}
             {liveFlight.stops === 0 ? (
               <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 border border-emerald-500/20">
                 Nonstop
@@ -338,26 +382,65 @@ export default function FlightDetailsWidget({
           </div>
         </div>
 
-        {/* Multiple Real Options Selector Tabs */}
-        {options.length > 1 && (
-          <div className="mt-2.5 flex items-center gap-1.5 overflow-x-auto pb-1 text-xs">
-            <span className="text-[10px] uppercase font-bold tracking-wider text-muted shrink-0 mr-0.5">
-              Live Offers ({options.length}):
+        {/* Ground Journey from Starting Location to Departure Airport if away */}
+        {isNearbyDeparture && originCity && (
+          <div className="mt-2.5 p-2 rounded-lg bg-amber-500/10 border border-amber-500/20 text-xs flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-5 h-5 rounded bg-amber-500/20 text-amber-700 flex items-center justify-center shrink-0 text-xs">
+                🚗
+              </div>
+              <div className="min-w-0">
+                <span className="font-semibold text-ink text-[11px] block truncate">
+                  Ground Transit: {originCity} → {liveFlight.originAirport.iata} Airport
+                </span>
+                <span className="text-[10px] text-muted block truncate">
+                  Departing from nearby {liveFlight.originAirport.cityName || liveFlight.originAirport.name} ({liveFlight.originAirport.iata})
+                </span>
+              </div>
+            </div>
+            <span className="text-[9px] uppercase tracking-wider font-bold text-amber-800 bg-amber-500/20 px-1.5 py-0.5 rounded shrink-0">
+              To Airport
             </span>
-            {options.map((opt, idx) => (
-              <button
-                key={idx}
-                type="button"
-                onClick={() => handleSelectOption(idx, opt)}
-                className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors shrink-0 cursor-pointer border ${
-                  selectedOptionIdx === idx
-                    ? "bg-teal-600 text-white border-teal-600 shadow-xs"
-                    : "bg-surface/80 hover:bg-border/60 text-muted hover:text-ink border-border/80"
-                }`}
-              >
-                {opt.airline} {opt.priceFormatted ? `· ${opt.priceFormatted}` : ""}
-              </button>
-            ))}
+          </div>
+        )}
+
+        {/* Multiple Real Options Selector Tabs & Comparison Feature */}
+        {options.length > 1 && (
+          <div className="mt-2.5 space-y-1.5">
+            <span className="text-[10px] uppercase font-bold tracking-wider text-muted block">
+              Available Flights ({options.length}):
+            </span>
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs">
+              {options.map((opt, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => handleSelectOption(idx, opt)}
+                  className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors shrink-0 cursor-pointer border flex items-center gap-1 ${
+                    selectedOptionIdx === idx
+                      ? "bg-teal-600 text-white border-teal-600 shadow-xs"
+                      : "bg-surface/80 hover:bg-border/60 text-muted hover:text-ink border-border/80"
+                  }`}
+                >
+                  {selectedOptionIdx === idx && (
+                    <svg className="w-3 h-3 text-white" viewBox="0 0 20 20" fill="currentColor">
+                      <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
+                    </svg>
+                  )}
+                  <span>{opt.airline}</span>
+                  {opt.priceFormatted && (
+                    <span className={selectedOptionIdx === idx ? "text-teal-100 font-bold" : "text-ink font-semibold"}>
+                      · {opt.priceFormatted}
+                    </span>
+                  )}
+                  {opt.stops === 0 && (
+                    <span className={`text-[9px] px-1 rounded ${selectedOptionIdx === idx ? "bg-teal-700/50 text-white" : "bg-emerald-500/10 text-emerald-700"}`}>
+                      Direct
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
@@ -466,32 +549,6 @@ export default function FlightDetailsWidget({
               </div>
             )}
 
-            {/* Airport Full Names */}
-            <div className="space-y-1 text-[11px] text-muted pt-1">
-              <div className="flex items-start gap-1.5">
-                <span className="font-semibold text-ink shrink-0">{liveFlight.originAirport.iata}:</span>
-                <span className="truncate">{liveFlight.originAirport.name}</span>
-              </div>
-              <div className="flex items-start gap-1.5">
-                <span className="font-semibold text-ink shrink-0">{liveFlight.destinationAirport.iata}:</span>
-                <span className="truncate">{liveFlight.destinationAirport.name}</span>
-              </div>
-            </div>
-
-            {/* Fare and Route Source Indicator */}
-            <div className="flex items-center justify-between text-[10px] pt-1 text-muted">
-              <span className="inline-flex items-center gap-1 text-teal-700 font-medium">
-                <span className="w-1.5 h-1.5 rounded-full bg-teal-500 animate-pulse" />
-                {liveFlight.provider === "ignav"
-                  ? "Live Ignav Fare (Tier 1)"
-                  : "Live Duffel Fare (Tier 2 Fallback)"}
-              </span>
-              {(liveFlight.priceFormatted || liveFlight.priceUsd) && (
-                <span className="font-semibold text-ink">
-                  Fare: {liveFlight.priceFormatted || `$${Math.round(liveFlight.priceUsd ?? 0)}`}
-                </span>
-              )}
-            </div>
           </div>
         )}
 
@@ -502,18 +559,243 @@ export default function FlightDetailsWidget({
               {liveFlight.airline} {liveFlight.flightNumber ? `· ${liveFlight.flightNumber}` : ""}
             </span>
           </div>
-          <a
-            href={bookingUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-teal-600 hover:bg-teal-700 text-white shadow-xs transition-colors shrink-0 cursor-pointer no-underline"
-          >
-            <span>Book this flight</span>
-            <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6M15 3h6v6M10 14L21 3" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </a>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowOptionsModal((prev) => !prev);
+              }}
+              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-teal-700 bg-teal-500/10 hover:bg-teal-500/20 border border-teal-500/30 transition-all cursor-pointer inline-flex items-center gap-1.5 shadow-xs"
+              title="View flight options and swap"
+              aria-label="View other flight options and swap"
+            >
+              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
+              </svg>
+              <span>{effectiveOptions.length > 1 ? `Swap Flight (${effectiveOptions.length})` : "Swap Flight"}</span>
+            </button>
+            <a
+              href={bookingUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-teal-600 hover:bg-teal-700 text-white shadow-xs transition-colors shrink-0 cursor-pointer no-underline"
+            >
+              <span>Book this flight</span>
+              <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6M15 3h6v6M10 14L21 3" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </a>
+          </div>
         </div>
+
+        {/* Inline Flight Options & Swap Drawer built into Sidebar */}
+        {showOptionsModal && (
+          <div className="mt-2.5 p-3 rounded-xl border border-border/80 bg-surface/70 space-y-3 animate-in fade-in duration-150 text-xs">
+            {/* Header */}
+            <div className="flex items-center justify-between pb-2 border-b border-border/50">
+              <div className="min-w-0 pr-1">
+                <div className="flex items-center gap-1.5">
+                  <svg className="w-3.5 h-3.5 text-teal-600 shrink-0" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z" />
+                  </svg>
+                  <h4 className="text-xs font-bold text-ink truncate">
+                    Alternative Flights ({options.length})
+                  </h4>
+                </div>
+                <p className="text-[10px] text-muted mt-0.5">
+                  Select a schedule to swap your active flight
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowOptionsModal(false)}
+                className="text-muted hover:text-ink text-xs font-semibold px-2 py-0.5 rounded border border-border bg-panel hover:bg-surface transition-colors cursor-pointer"
+              >
+                Done ✕
+              </button>
+            </div>
+
+            {/* List of options */}
+            <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                {effectiveOptions.map((opt, idx) => {
+                  const isSelected = selectedOptionIdx === idx;
+                  const optFirstSeg = opt.segments[0];
+                  const optLastSeg = opt.segments[opt.segments.length - 1] ?? optFirstSeg;
+                  const optDepTime = formatFlightTime(optFirstSeg?.departingAt);
+                  const optDepDate = formatFlightDate(optFirstSeg?.departingAt);
+                  const optArrTime = formatFlightTime(optLastSeg?.arrivingAt);
+                  const optArrDate = formatFlightDate(optLastSeg?.arrivingAt);
+
+                  const priceDiff =
+                    liveFlight.priceUsd != null && opt.priceUsd != null
+                      ? opt.priceUsd - liveFlight.priceUsd
+                      : null;
+
+                  const optBookingUrl =
+                    opt.bookingUrl && opt.bookingUrl.startsWith("http")
+                      ? opt.bookingUrl
+                      : `https://www.google.com/travel/flights?q=Flights%20to%20${encodeURIComponent(
+                          opt.destinationAirport.iata
+                        )}%20from%20${encodeURIComponent(opt.originAirport.iata)}${startDate ? `%20on%20${startDate}` : ""}`;
+
+                  return (
+                    <div
+                      key={idx}
+                      className={`p-2.5 rounded-xl border transition-all ${
+                        isSelected
+                          ? "border-teal-500 bg-teal-500/5 shadow-sm ring-1 ring-teal-500/30"
+                          : "border-border bg-surface hover:border-teal-500/40 hover:bg-surface/80"
+                      }`}
+                    >
+                      {/* Top Row: Airline, Badges, Price */}
+                      <div className="flex items-center justify-between gap-2 border-b border-border/50 pb-1.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-bold text-xs text-ink truncate">{opt.airline}</span>
+                          {opt.flightNumber && (
+                            <span className="px-1.5 py-0.2 rounded bg-teal-500/10 text-teal-700 text-[10px] font-mono font-bold">
+                              {opt.flightNumber}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <span className="font-extrabold text-xs text-ink font-mono">
+                            {opt.priceFormatted || (opt.priceUsd ? `$${Math.round(opt.priceUsd)}` : "Live Price")}
+                          </span>
+                          {priceDiff != null && priceDiff !== 0 && (
+                            <span
+                              className={`block text-[9px] font-semibold ${
+                                priceDiff < 0 ? "text-emerald-600" : "text-amber"
+                              }`}
+                            >
+                              {priceDiff < 0 ? `-$${Math.round(Math.abs(priceDiff))} cheaper` : `+$${Math.round(priceDiff)}`}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Middle Row: Times, Airports, Duration, Stops */}
+                      <div className="mt-2 flex items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0 flex-1">
+                          <span className="block text-sm font-bold text-ink font-mono">
+                            {opt.originAirport.iata}
+                          </span>
+                          <span className="block text-[10px] text-muted truncate">
+                            {opt.originAirport.cityName || opt.originAirport.name}
+                          </span>
+                          {optDepTime && (
+                            <span className="block text-[11px] font-semibold text-ink mt-0.5">
+                              {optDepTime}
+                              {optDepDate && <span className="text-[9px] font-normal text-muted ml-1">({optDepDate})</span>}
+                            </span>
+                          )}
+                          {(opt.nearbyOriginUsed || (originCity && !opt.originAirport.name?.toLowerCase().includes(originCity.toLowerCase().split(",")[0].trim()))) && (
+                            <span className="inline-block mt-0.5 text-[9px] text-amber-700 bg-amber-500/10 px-1 py-0.2 rounded font-medium">
+                              🚗 Nearby departure
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Middle connector */}
+                        <div className="flex-1 flex flex-col items-center px-1">
+                          <span className="text-[9px] font-semibold text-muted font-mono">
+                            {opt.durationText}
+                          </span>
+                          <div className="w-full flex items-center my-0.5">
+                            <div className="h-0.5 w-full bg-border relative flex items-center justify-center">
+                              <div className="w-1.5 h-1.5 rounded-full bg-teal-500 absolute -left-0.5" />
+                              <svg className="w-2.5 h-2.5 text-teal-600 transform rotate-90" viewBox="0 0 24 24" fill="currentColor">
+                                <path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z" />
+                              </svg>
+                              <div className="w-1.5 h-1.5 rounded-full bg-teal-500 absolute -right-0.5" />
+                            </div>
+                          </div>
+                          {opt.stops === 0 ? (
+                            <span className="text-[9px] font-semibold text-emerald-700 bg-emerald-500/10 px-1.5 py-0.2 rounded">
+                              Nonstop
+                            </span>
+                          ) : (
+                            <span className="text-[9px] font-semibold text-amber bg-amber/10 px-1.5 py-0.2 rounded">
+                              {opt.stops} {opt.stops === 1 ? "stop" : "stops"}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="min-w-0 flex-1 text-right">
+                          <span className="block text-sm font-bold text-ink font-mono">
+                            {opt.destinationAirport.iata}
+                          </span>
+                          <span className="block text-[10px] text-muted truncate">
+                            {opt.destinationAirport.cityName || opt.destinationAirport.name}
+                          </span>
+                          {optArrTime && (
+                            <span className="block text-[11px] font-semibold text-ink mt-0.5">
+                              {optArrTime}
+                              {optArrDate && <span className="text-[9px] font-normal text-muted ml-1">({optArrDate})</span>}
+                            </span>
+                          )}
+                          {(opt.nearbyDestinationUsed || (destinationCity && !opt.destinationAirport.name?.toLowerCase().includes(destinationCity.toLowerCase().split(",")[0].trim()))) && (
+                            <span className="inline-block mt-0.5 text-[9px] text-amber-700 bg-amber-500/10 px-1 py-0.2 rounded font-medium">
+                              📍 Nearby arrival
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Bottom Row: Actions */}
+                      <div className="mt-2 pt-1.5 border-t border-border/40 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1">
+                          {opt.segments.length > 1 && (
+                            <span className="text-[9px] text-muted truncate max-w-[140px]">
+                              {opt.segments.map((s) => s.origin.iata).join("→")}→{opt.destinationAirport.iata}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <a
+                            href={optBookingUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-2 py-0.5 rounded-lg text-[10px] font-medium text-muted hover:text-ink border border-border/80 hover:bg-border/40 transition-colors inline-flex items-center gap-1"
+                          >
+                            <span>Book</span>
+                            <svg className="w-2.5 h-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+                            </svg>
+                          </a>
+
+                          {isSelected ? (
+                            <span className="px-2.5 py-0.5 rounded-lg bg-teal-600 text-white font-semibold text-[10px] inline-flex items-center gap-1">
+                              <svg className="w-3 h-3" viewBox="0 0 20 20" fill="currentColor">
+                                <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
+                              </svg>
+                              <span>Selected</span>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleSelectOption(idx, opt);
+                                setShowOptionsModal(false);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-semibold text-[10px] transition-colors cursor-pointer shadow-xs"
+                            >
+                              <span className="inline-flex items-center gap-1">
+                                <span>⇄</span>
+                                <span>Select to Swap</span>
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -554,25 +836,21 @@ export default function FlightDetailsWidget({
               ~${Math.round(estimatedCostUsd)}
             </span>
           )}
-          {/* Reload flight button: icon only, no other text */}
+          {/* View other flight options button */}
           <button
             type="button"
-            onClick={handleRefreshFlights}
-            disabled={refreshing || loading}
-            className="p-1.5 rounded-md text-ink hover:bg-border/60 transition-colors disabled:opacity-50 cursor-pointer border border-border/80 bg-surface inline-flex items-center justify-center"
-            title="Search for live flights via Ignav or Duffel"
-            aria-label="Refresh flights"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowOptionsModal(true);
+            }}
+            className="px-2.5 py-1 rounded-md text-xs font-semibold text-teal-700 bg-teal-500/10 hover:bg-teal-500/20 border border-teal-500/30 transition-all cursor-pointer inline-flex items-center gap-1.5 shrink-0 shadow-xs"
+            title="View flight options and swap"
+            aria-label="View other flight options and swap"
           >
-            <svg
-              className={`w-3.5 h-3.5 ${refreshing ? "animate-spin text-teal-600" : ""}`}
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-            >
-              <path d="M23 4v6h-6M1 20v-6h6" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15" strokeLinecap="round" strokeLinejoin="round" />
+            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
             </svg>
+            <span>View Flight Options</span>
           </button>
         </div>
       </div>

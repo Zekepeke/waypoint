@@ -132,8 +132,8 @@ class GenerateRequest(CamelModel):
             raise ValueError("endDate must be on or after startDate")
         if self.day_count > limits.max_trip_days:
             raise ValueError(f"trips are limited to {limits.max_trip_days} days")
-        if self.trip_type == "destination" and len(self.stops) != 1:
-            raise ValueError("a destination trip has exactly one stop")
+        if self.trip_type == "destination" and len(self.stops) < 1:
+            raise ValueError("a destination trip needs at least one stop")
         if self.trip_type == "road_trip" and len(self.stops) < 2:
             raise ValueError("a road trip needs at least two stops")
         if len(self.stops) > limits.max_stops:

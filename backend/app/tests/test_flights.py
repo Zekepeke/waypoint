@@ -412,6 +412,85 @@ async def test_create_trip_presearches_flight_and_stores_in_trip():
             assert called_payload.flight_route.has_flight is True
 
 
+@pytest.mark.anyio
+async def test_create_trip_repository_serialization_with_flight_options():
+    """Verify trips_repo.create_trip serializes flightRoute without circular reference errors."""
+    from app.repositories import trips as trips_repo
+    from app.schemas.flights import AirportLocation, FlightRouteResponse, FlightRouteResult
+    from app.schemas.trips import TripCreate
+
+    payload = TripCreate(
+        name="Paris Summer Vacation",
+        trip_type="destination",
+        starting_city="Chicago",
+        primary_destination="Paris",
+        start_date=date(2026, 7, 1),
+        end_date=date(2026, 7, 10),
+        preferences={"budget": 3000, "suggest_transport": True},
+    )
+    user = make_profile(uid="u123", username="testuser")
+
+    f1 = FlightRouteResult(
+        origin_airport=AirportLocation(iata="ORD", name="O'Hare", latitude=41.97, longitude=-87.91),
+        destination_airport=AirportLocation(iata="CDG", name="Charles de Gaulle", latitude=49.01, longitude=2.55),
+        airline="Air France",
+        flight_number="AF123",
+        duration_text="8h 20m",
+        stops=0,
+        price_usd=850.0,
+        price_formatted="$850",
+        provider="ignav",
+        is_live=True,
+    )
+    f2 = FlightRouteResult(
+        origin_airport=AirportLocation(iata="MDW", name="Midway", latitude=41.78, longitude=-87.75),
+        destination_airport=AirportLocation(iata="ORY", name="Orly", latitude=48.72, longitude=2.36),
+        airline="Delta Air Lines",
+        flight_number="DL456",
+        duration_text="9h 10m",
+        stops=1,
+        price_usd=780.0,
+        price_formatted="$780",
+        provider="duffel",
+        is_live=True,
+    )
+
+    payload.flight_route = FlightRouteResponse(
+        has_flight=True,
+        flight=f1,
+        options=[f1, f2],
+        additional_suggestions=[f2],
+        provider="ignav",
+    )
+
+    mock_db = MagicMock()
+    mock_batch = MagicMock()
+    mock_db.batch.return_value = mock_batch
+    mock_trip_ref = MagicMock()
+    mock_trip_ref.id = "trip-test-123"
+    mock_db.collection.return_value.document.return_value = mock_trip_ref
+
+    trip = trips_repo.create_trip(mock_db, caller=user, payload=payload)
+    assert trip is not None
+    mock_batch.commit.assert_called_once()
+
+    # Find the set call on trip_ref
+    saved_trip_data = None
+    for call in mock_batch.set.call_args_list:
+        args = call[0]
+        if isinstance(args[1], dict) and "flightRoute" in args[1]:
+            saved_trip_data = args[1]
+            break
+
+    assert saved_trip_data is not None
+    fr = saved_trip_data["flightRoute"]
+    assert fr["hasFlight"] is True
+    assert fr["flight"]["airline"] == "Air France"
+    assert len(fr["options"]) == 2
+    assert fr["options"][1]["airline"] == "Delta Air Lines"
+    assert len(fr["additionalSuggestions"]) == 1
+
+
 def test_budget_uses_real_flight_cost():
     from recommendation_system.budget.transport import transport_cost
     from recommendation_system.config import get_recommender_config
@@ -438,3 +517,84 @@ def test_budget_uses_real_flight_cost():
     assert cost.kind == "flight"
     assert cost.usd == 850.0  # Uses real flight fare ($850) instead of distance formula ($1,000+)
     assert "Real flight price" in cost.note
+
+
+@pytest.mark.anyio
+async def test_resolve_city_iata_skips_seaplanes():
+    from app.services.flights.airports import is_public_commercial_airport
+
+    assert is_public_commercial_airport("O'Hare International Airport", "ORD") is True
+    assert is_public_commercial_airport("Vancouver Harbour Water Airport", "CXH") is False
+    assert is_public_commercial_airport("Seattle Lake Union SPB", "LKE") is False
+    assert is_public_commercial_airport("Manhattan Downtown Heliport", "JRB") is False
+
+    mock_suggestions = {
+        "data": [
+            {
+                "type": "airport",
+                "iata_code": "CXH",
+                "name": "Vancouver Coal Harbour Seaplane Base",
+            },
+            {
+                "type": "airport",
+                "iata_code": "YVR",
+                "name": "Vancouver International Airport",
+            },
+        ]
+    }
+
+    async def mock_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=mock_suggestions)
+
+    transport = httpx.MockTransport(mock_handler)
+    http_client = httpx.AsyncClient(transport=transport, base_url="https://api.duffel.com")
+    client = DuffelClient(api_token="duffel_test_key", http_client=http_client)
+
+    res = await resolve_city_iata("Vancouver Island New City Test", client=client)
+    assert res == "YVR"  # Skipped CXH seaplane base, picked public YVR
+
+
+@pytest.mark.anyio
+async def test_seaplane_is_not_used_as_default_flight():
+    from app.services.flights.duffel_provider import is_seaplane_flight, parse_duffel_offers
+
+    seaplane_offer = {
+        "slices": [
+            {
+                "segments": [
+                    {
+                        "origin": {"iata_code": "CXH", "name": "Vancouver Harbour Seaplane Base"},
+                        "destination": {"iata_code": "YWH", "name": "Victoria Inner Harbour"},
+                        "operating_carrier": {"name": "Harbour Air", "iata_code": "HA"},
+                        "operating_carrier_flight_number": "101",
+                    }
+                ]
+            }
+        ],
+        "total_amount": "120.00",
+        "total_currency": "USD",
+    }
+    public_offer = {
+        "slices": [
+            {
+                "segments": [
+                    {
+                        "origin": {"iata_code": "YVR", "name": "Vancouver International Airport"},
+                        "destination": {"iata_code": "YYJ", "name": "Victoria International Airport"},
+                        "operating_carrier": {"name": "Air Canada", "iata_code": "AC"},
+                        "operating_carrier_flight_number": "202",
+                    }
+                ]
+            }
+        ],
+        "total_amount": "150.00",
+        "total_currency": "USD",
+    }
+
+    results = parse_duffel_offers([seaplane_offer, public_offer], "Vancouver", "Victoria")
+    assert len(results) == 2
+    # Even though seaplane offer was cheaper ($120 vs $150), public airport flight is default (first)
+    assert is_seaplane_flight(results[1]) is True
+    assert is_seaplane_flight(results[0]) is False
+    assert results[0].origin_airport.iata == "YVR"
+    assert results[0].airline == "Air Canada"

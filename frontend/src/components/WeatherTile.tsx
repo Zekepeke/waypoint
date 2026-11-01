@@ -713,13 +713,7 @@ export function ActivityWeatherTile({
 
   if (!hasWeather) {
     if (variant === "pill") {
-      return (
-        <span
-          className={`inline-flex items-center gap-1 rounded-md bg-surface px-2 py-0.5 text-[11px] text-muted italic border border-border/50 ${className}`}
-        >
-          The weather forecast is not available
-        </span>
-      );
+      return null;
     }
     return (
       <div
@@ -746,17 +740,11 @@ export function ActivityWeatherTile({
   if (variant === "pill") {
     return (
       <span
-        className={`inline-flex items-center gap-1.5 rounded-md bg-amber/10 px-2 py-0.5 text-[11px] font-semibold text-ink border border-amber/20 ${className}`}
+        className={`inline-flex items-center gap-1.5 rounded-full bg-surface/40 px-2.5 py-0.5 text-xs text-muted border border-border/80 ${className}`}
         title={`${condition} at ${displayTime}${isHistorical ? " (Historical Monthly Average)" : ""}`}
       >
         <WeatherConditionIcon condition={condition} size={13} className="text-amber shrink-0" />
-        <span>{formatTemp(temp, unit)}</span>
-        {precip != null && precip > 15 && (
-          <span className="text-blue-600 font-normal">({formatPrecip(precip)})</span>
-        )}
-        {isHistorical && (
-          <span className="text-[9px] text-amber font-semibold uppercase">Avg</span>
-        )}
+        <span className="font-medium text-ink">{formatTemp(temp, unit)}</span>
       </span>
     );
   }

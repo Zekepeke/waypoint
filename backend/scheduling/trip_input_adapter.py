@@ -131,25 +131,34 @@ def extract_stops_from_trip_json(trip_data: Union[dict[str, Any], str, Path]) ->
                 if pid:
                     parsed_stops.append(StopInput(place_id=str(pid), name=str(name).split(",")[0].strip()))
         if parsed_stops:
-            if trip_type == "destination":
-                return [parsed_stops[0]]
             return parsed_stops
 
-    # 2. Destination trip: exactly one stop
+    # 2. Destination trip: primary destination and any additional stops
     if trip_type == "destination":
-        pid = (
+        dest_pid = (
             data.get("primaryDestinationPlaceId")
             or data.get("primary_destination_place_id")
             or "dest_place_id"
         )
-        name = (
+        dest_name = (
             data.get("primaryDestination")
             or data.get("primary_destination")
             or data.get("destinationSummary")
             or "Destination"
         )
-        clean_name = str(name).split(",")[0].strip()
-        return [StopInput(place_id=str(pid), name=clean_name)]
+        clean_name = str(dest_name).split(",")[0].strip()
+
+        add_names = data.get("additionalStops") or data.get("additional_stops") or []
+        add_pids = data.get("additionalStopPlaceIds") or data.get("additional_stop_place_ids") or []
+        if isinstance(add_names, list) and len(add_names) > 0:
+            dest_stops: list[StopInput] = []
+            for idx, a_name in enumerate(add_names):
+                a_pid = add_pids[idx] if idx < len(add_pids) else f"additional_{idx + 1}"
+                dest_stops.append(StopInput(place_id=str(a_pid), name=str(a_name).split(",")[0].strip()))
+            dest_stops.append(StopInput(place_id=str(dest_pid), name=clean_name))
+            return dest_stops
+
+        return [StopInput(place_id=str(dest_pid), name=clean_name)]
 
     # 3. Road trip: starting city -> waypoints -> ending city
     stops: list[StopInput] = []

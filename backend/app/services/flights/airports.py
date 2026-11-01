@@ -11,11 +11,12 @@ from app.schemas.flights import AirportLocation
 
 logger = logging.getLogger(__name__)
 
-# File path for persistent airport code storage
-DATA_DIR = Path(__file__).resolve().parents[2] / "data"
-AIRPORT_CODES_FILE = DATA_DIR / "airport_codes.json"
+# Firebase Firestore collection and document for persistent airport code storage
+AIRPORT_CODES_COLLECTION = "system"
+AIRPORT_CODES_DOCUMENT = "airport_codes"
 
-_file_lock = asyncio.Lock()
+_firestore_db: Optional[Any] = None
+_sync_lock = asyncio.Lock()
 _initialized = False
 
 # Default starter set of verified city-to-IATA mappings
@@ -382,6 +383,26 @@ _city_iata_cache: dict[str, str] = {}
 _airport_details_cache: dict[str, dict[str, Any]] = {}
 
 
+def set_db_client(db: Optional[Any]) -> None:
+    """Explicitly set or mock the Firestore client (useful for testing or dependency injection)."""
+    global _firestore_db
+    _firestore_db = db
+
+
+def get_db_client() -> Optional[Any]:
+    """Retrieve the Firestore client, initializing if needed."""
+    global _firestore_db
+    if _firestore_db is not None:
+        return _firestore_db
+    try:
+        from app.firebase import get_db
+        _firestore_db = get_db()
+        return _firestore_db
+    except Exception as exc:
+        logger.debug("Firestore client unavailable for airport codes: %r", exc)
+        return None
+
+
 def _clean_city_query(name: str) -> str:
     """Normalize city query string (e.g. 'Paris, France' -> 'paris')."""
     if not name:
@@ -390,7 +411,7 @@ def _clean_city_query(name: str) -> str:
 
 
 def _ensure_loaded() -> None:
-    """Synchronously initialize in-memory caches from defaults and disk."""
+    """Initialize in-memory caches from defaults and load stored mappings from Firebase Firestore."""
     global _initialized, _city_iata_cache, _airport_details_cache
     if _initialized:
         return
@@ -398,10 +419,12 @@ def _ensure_loaded() -> None:
     _city_iata_cache = dict(_DEFAULT_CITY_IATA)
     _airport_details_cache = dict(_DEFAULT_AIRPORT_DETAILS)
 
-    if AIRPORT_CODES_FILE.exists():
+    db = get_db_client()
+    if db is not None:
         try:
-            with open(AIRPORT_CODES_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
+            doc = db.collection(AIRPORT_CODES_COLLECTION).document(AIRPORT_CODES_DOCUMENT).get()
+            if doc.exists:
+                data = doc.to_dict() or {}
                 mappings = data.get("cities", {})
                 airports = data.get("airports", {})
                 if isinstance(mappings, dict):
@@ -412,40 +435,39 @@ def _ensure_loaded() -> None:
                     for k, v in airports.items():
                         if isinstance(k, str) and isinstance(v, dict):
                             _airport_details_cache[k.upper()] = v
+                logger.info(
+                    "Loaded airport codes from Firebase Firestore (%s/%s): %d cities, %d airports",
+                    AIRPORT_CODES_COLLECTION,
+                    AIRPORT_CODES_DOCUMENT,
+                    len(_city_iata_cache),
+                    len(_airport_details_cache),
+                )
         except Exception as exc:
-            logger.warning("Failed to load airport codes file %s: %r", AIRPORT_CODES_FILE, exc)
-    else:
-        # Create initial file if not present
-        _save_sync()
+            logger.warning("Failed to load airport codes from Firebase Firestore: %r", exc)
 
     _initialized = True
 
 
-def _save_sync() -> None:
-    """Synchronously write current cache to disk atomically."""
+def _save_to_firebase_sync(updates: dict[str, Any]) -> None:
+    """Save city and airport mapping updates to Firebase Firestore."""
+    db = get_db_client()
+    if db is None:
+        return
     try:
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        tmp_file = AIRPORT_CODES_FILE.with_suffix(".tmp")
-        payload = {
-            "cities": _city_iata_cache,
-            "airports": _airport_details_cache,
-        }
-        with open(tmp_file, "w", encoding="utf-8") as f:
-            json.dump(payload, f, indent=2, sort_keys=True)
-        os.replace(tmp_file, AIRPORT_CODES_FILE)
-        logger.info("Persisted %d city mappings and %d airports to %s", len(_city_iata_cache), len(_airport_details_cache), AIRPORT_CODES_FILE)
+        db.collection(AIRPORT_CODES_COLLECTION).document(AIRPORT_CODES_DOCUMENT).set(updates, merge=True)
+        logger.info("Persisted airport code updates to Firebase Firestore (%s/%s)", AIRPORT_CODES_COLLECTION, AIRPORT_CODES_DOCUMENT)
     except Exception as exc:
-        logger.warning("Failed to save airport codes to %s: %r", AIRPORT_CODES_FILE, exc)
+        logger.warning("Failed to save airport codes to Firebase Firestore: %r", exc)
 
 
-async def _save_async() -> None:
-    """Persist current cache to disk under an async lock."""
-    async with _file_lock:
-        await asyncio.to_thread(_save_sync)
+async def _save_async(updates: dict[str, Any]) -> None:
+    """Persist updates to Firebase Firestore under an async lock."""
+    async with _sync_lock:
+        await asyncio.to_thread(_save_to_firebase_sync, updates)
 
 
 def get_stored_city_iata(city_name: str) -> Optional[str]:
-    """Retrieve stored 3-letter IATA code for a city name from memory/file without external requests."""
+    """Retrieve stored 3-letter IATA code for a city name from memory/Firestore cache without external requests."""
     _ensure_loaded()
     clean = _clean_city_query(city_name)
     if not clean:
@@ -472,7 +494,7 @@ def get_stored_city_iata(city_name: str) -> Optional[str]:
 
 
 def save_city_iata(city_name: str, iata: str, airport_info: Optional[dict[str, Any]] = None) -> None:
-    """Store a newly discovered city -> IATA mapping and persist to disk."""
+    """Store a newly discovered city -> IATA mapping in-memory and persist to Firebase Firestore."""
     _ensure_loaded()
     clean = _clean_city_query(city_name)
     iata_code = iata.strip().upper()
@@ -480,6 +502,7 @@ def save_city_iata(city_name: str, iata: str, airport_info: Optional[dict[str, A
         return
 
     changed = False
+    updates: dict[str, Any] = {"cities": {clean: iata_code}}
     if _city_iata_cache.get(clean) != iata_code:
         _city_iata_cache[clean] = iata_code
         changed = True
@@ -487,14 +510,15 @@ def save_city_iata(city_name: str, iata: str, airport_info: Optional[dict[str, A
     if airport_info and isinstance(airport_info, dict):
         if _airport_details_cache.get(iata_code) != airport_info:
             _airport_details_cache[iata_code] = airport_info
+            updates["airports"] = {iata_code: airport_info}
             changed = True
 
     if changed:
         try:
             loop = asyncio.get_running_loop()
-            loop.create_task(_save_async())
+            loop.create_task(_save_async(updates))
         except RuntimeError:
-            _save_sync()
+            _save_to_firebase_sync(updates)
 
 
 def get_airport_details(iata: str) -> Optional[dict[str, Any]]:
@@ -540,6 +564,29 @@ def get_airport_location(iata: str, fallback_city: Optional[str] = None) -> Airp
     )
 
 
+def is_public_commercial_airport(name: str, iata: str = "") -> bool:
+    """Return False if the place is a seaplane base, water aerodrome, heliport, or non-public/military facility."""
+    text = f"{name} {iata}".lower()
+    # Reject seaplane / water bases
+    seaplane_keywords = (
+        "seaplane", "sea plane", "spb", "water aerodrome", "water airport",
+        "floatplane", "float plane", "harbour water", "harbor water"
+    )
+    if any(k in text for k in seaplane_keywords):
+        return False
+    # Reject heliports
+    if "heliport" in text or "helipad" in text:
+        return False
+    # Reject military / private airfields
+    military_private = (
+        "air force base", " afb", "army airfield", " aaf",
+        "naval air station", " nas ", "private", "airstrip"
+    )
+    if any(k in text for k in military_private):
+        return False
+    return True
+
+
 async def resolve_city_iata(
     city_name: str,
     duffel_client: Optional[Any] = None,
@@ -565,29 +612,33 @@ async def resolve_city_iata(
             res = await duffel_client.get("/places/suggestions", params={"query": cleaned})
             data = res.get("data", [])
             if isinstance(data, list) and data:
-                # 1. Prefer city / metro code
+                # 1. Prefer city / metro code (public commercial airports only)
                 for place in data:
                     if isinstance(place, dict) and place.get("type") == "city" and place.get("iata_code"):
+                        p_name = place.get("name") or ""
                         iata = str(place["iata_code"]).upper()
-                        save_city_iata(cleaned, iata, {
-                            "name": place.get("name") or f"{iata} Airport",
-                            "city": place.get("name") or cleaned.title(),
-                            "lat": float(place.get("latitude") or 0.0),
-                            "lng": float(place.get("longitude") or 0.0),
-                        })
-                        return iata
+                        if is_public_commercial_airport(p_name, iata):
+                            save_city_iata(cleaned, iata, {
+                                "name": place.get("name") or f"{iata} Airport",
+                                "city": place.get("name") or cleaned.title(),
+                                "lat": float(place.get("latitude") or 0.0),
+                                "lng": float(place.get("longitude") or 0.0),
+                            })
+                            return iata
 
-                # 2. Or first airport code
+                # 2. Or first public airport code (exclude seaplanes, heliports, military bases)
                 for place in data:
                     if isinstance(place, dict) and place.get("iata_code"):
+                        p_name = place.get("name") or ""
                         iata = str(place["iata_code"]).upper()
-                        save_city_iata(cleaned, iata, {
-                            "name": place.get("name") or f"{iata} Airport",
-                            "city": place.get("city_name") or cleaned.title(),
-                            "lat": float(place.get("latitude") or 0.0),
-                            "lng": float(place.get("longitude") or 0.0),
-                        })
-                        return iata
+                        if is_public_commercial_airport(p_name, iata):
+                            save_city_iata(cleaned, iata, {
+                                "name": place.get("name") or f"{iata} Airport",
+                                "city": place.get("city_name") or cleaned.title(),
+                                "lat": float(place.get("latitude") or 0.0),
+                                "lng": float(place.get("longitude") or 0.0),
+                            })
+                            return iata
         except Exception as exc:
             logger.warning("Duffel city IATA lookup failed for %r: %r", city_name, exc)
 

@@ -94,6 +94,8 @@ class IgnavClient:
             "departure_date": departure_date,
             "return_date": return_date,
             "cabin_class": cabin_class,
+            "direct_only": False,
+            "max_connections": 2,
         }
         res = await self._request("POST", "/fares/round-trip", json_body=body)
         itineraries = list(res.get("itineraries") or [])
@@ -113,6 +115,8 @@ class IgnavClient:
             "destination": destination.upper(),
             "departure_date": departure_date,
             "cabin_class": cabin_class,
+            "direct_only": False,
+            "max_connections": 2,
         }
         res = await self._request("POST", "/fares/one-way", json_body=body)
         itineraries = list(res.get("itineraries") or [])

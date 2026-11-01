@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { BudgetSummary, FlightRouteResponse, FlightRouteResult } from "@/lib/api";
-import FlightDetailsWidget from "./FlightDetailsWidget";
+import type { BudgetSummary, FlightRouteResponse, FlightRouteResult, HotelOption, HotelSearchResponse } from "@/lib/api";
+import HotelDetailsWidget from "./HotelDetailsWidget";
 
 /** A visit as far as cost goes. */
 export interface CostedVisit {
@@ -55,6 +55,7 @@ export interface LiveBudget {
   mealsUsd: number;
   localTransitUsd: number;
   transportUsd: number;
+  lodgingUsd: number;
   budgetUsd: number | null;
   remainingUsd: number | null;
   status: BudgetSummary["status"];
@@ -69,17 +70,20 @@ function isLiveFlight(f?: FlightRouteResult | null): boolean {
  * The trip's cost as the plan stands now: the visits' own estimates, plus getting there and getting around from
  * the generated summary (those don't change with edits). Mirrors the backend's budget.summarize.
  * Uses the real flight cost when a real flight exists instead of the estimated distance cost.
+ * Includes real/benchmark hotel accommodation cost when present.
  */
 export function liveBudget(
   summary: BudgetSummary,
   visits: CostedVisit[],
-  realFlightCostUsd?: number | null
+  realFlightCostUsd?: number | null,
+  realHotelCostUsd?: number | null
 ): LiveBudget {
   const activitiesUsd = visits.reduce((sum, v) => sum + (!v.isMeal ? v.estimatedCostUsd ?? 0 : 0), 0);
   const mealsUsd = visits.reduce((sum, v) => sum + (v.isMeal ? v.estimatedCostUsd ?? 0 : 0), 0);
   const transportUsd =
     realFlightCostUsd != null && realFlightCostUsd > 0 ? realFlightCostUsd : summary.transport.usd;
-  const totalUsd = transportUsd + activitiesUsd + mealsUsd + summary.localTransitUsd;
+  const lodgingUsd = realHotelCostUsd != null && realHotelCostUsd > 0 ? realHotelCostUsd : 0;
+  const totalUsd = transportUsd + activitiesUsd + mealsUsd + summary.localTransitUsd + lodgingUsd;
   const budgetUsd = summary.budgetUsd ?? null;
   return {
     totalUsd,
@@ -87,6 +91,7 @@ export function liveBudget(
     mealsUsd,
     localTransitUsd: summary.localTransitUsd,
     transportUsd,
+    lodgingUsd,
     budgetUsd,
     remainingUsd: budgetUsd == null ? null : budgetUsd - totalUsd,
     status: budgetUsd == null ? "no_budget" : totalUsd <= budgetUsd ? "within" : "over",
@@ -104,12 +109,16 @@ function transportLabel(summary: BudgetSummary): string {
 
 /** What to tell the traveler about the plan as it stands. The server's message holds until they edit the plan. */
 function statusMessage(summary: BudgetSummary, live: LiveBudget): string {
-  if (Math.abs(live.totalUsd - summary.totalUsd) < 1) return summary.message;
-  if (live.budgetUsd == null) return `This plan comes to about ${formatUsd(live.totalUsd)} for one traveler, not counting hotels.`;
+  if (Math.abs(live.totalUsd - summary.totalUsd) < 1 && live.lodgingUsd === 0) return summary.message;
+  if (live.budgetUsd == null) {
+    return live.lodgingUsd > 0
+      ? `This plan comes to about ${formatUsd(live.totalUsd)} for one traveler, including lodging.`
+      : `This plan comes to about ${formatUsd(live.totalUsd)} for one traveler, not counting hotels.`;
+  }
   if (live.status === "within") {
     return `About ${formatUsd(live.totalUsd)} of your ${formatUsd(live.budgetUsd)} budget, ${formatUsd(
       live.budgetUsd - live.totalUsd
-    )} to spare. Hotels aren't in this estimate yet.`;
+    )} to spare.${live.lodgingUsd > 0 ? " Includes lodging." : " Hotels aren't in this estimate yet."}`;
   }
   return `Your changes bring the plan to about ${formatUsd(live.totalUsd)}, ${formatUsd(
     live.totalUsd - live.budgetUsd
@@ -139,6 +148,14 @@ export interface BudgetTrackerProps {
   endDate?: string | null;
   /** Preferred airline. */
   preferredAirline?: string | null;
+  /** Callback when user selects another flight option. */
+  onFlightSelect?: (selected: FlightRouteResult) => void;
+  /** Directly provided hotel option if already fetched. */
+  hotel?: HotelOption | null;
+  /** Full hotel search response from trip document if already stored. */
+  hotelResponse?: HotelSearchResponse | null;
+  /** Callback when user selects another hotel option. */
+  onHotelSelect?: (selected: HotelOption) => void;
 }
 
 export default function BudgetTracker({
@@ -154,6 +171,10 @@ export default function BudgetTracker({
   startDate,
   endDate,
   preferredAirline,
+  onFlightSelect,
+  hotel,
+  hotelResponse,
+  onHotelSelect,
 }: BudgetTrackerProps) {
   const [open, setOpen] = useState(true);
   const [draft, setDraft] = useState<string | null>(null);
@@ -198,12 +219,27 @@ export default function BudgetTracker({
     }
   }, [flight, flightResponse]);
 
+  const [activeHotel, setActiveHotel] = useState<HotelOption | null>(hotel ?? hotelResponse?.hotel ?? null);
+
+  useEffect(() => {
+    if (hotel) {
+      setActiveHotel(hotel);
+    } else if (hotelResponse?.hotel) {
+      setActiveHotel(hotelResponse.hotel);
+    }
+  }, [hotel, hotelResponse]);
+
   const realFlightPrice =
     activeFlight && activeFlight.priceUsd != null && activeFlight.priceUsd > 0
       ? activeFlight.priceUsd
       : null;
 
-  const live = liveBudget(summary, visits, realFlightPrice);
+  const realHotelPrice =
+    activeHotel && activeHotel.totalPriceUsd != null && activeHotel.totalPriceUsd > 0
+      ? activeHotel.totalPriceUsd
+      : null;
+
+  const live = liveBudget(summary, visits, realFlightPrice, realHotelPrice);
   const over = live.status === "over";
   const share = live.budgetUsd ? Math.min(1, live.totalUsd / live.budgetUsd) : 0;
 
@@ -216,9 +252,20 @@ export default function BudgetTracker({
           ? `${activeFlight?.airline ? `${activeFlight.airline} ` : ""}real flight fare`
           : summary.transport.note,
     },
-    { label: "Food", usd: live.mealsUsd },
-    { label: "Tickets & activities", usd: live.activitiesUsd },
   ];
+
+  if (live.lodgingUsd > 0 || activeHotel || hotelResponse?.hasHotels || destinationCity) {
+    rows.push({
+      label: "Lodging",
+      usd: live.lodgingUsd,
+      note: activeHotel ? `${activeHotel.name} (${activeHotel.tier})` : "Hotel accommodations",
+    });
+  }
+
+  rows.push(
+    { label: "Food", usd: live.mealsUsd },
+    { label: "Tickets & activities", usd: live.activitiesUsd }
+  );
   if (live.localTransitUsd > 0) rows.push({ label: "Getting around", usd: live.localTransitUsd });
 
   return (
@@ -271,20 +318,20 @@ export default function BudgetTracker({
                   <dd className="font-semibold text-ink tabular-nums shrink-0">{formatUsd(row.usd)}</dd>
                 </div>
 
-                {row.label.startsWith("Flight") && (
+                {row.label === "Lodging" && (
                   <div className="pt-1 pb-1">
-                    <FlightDetailsWidget
-                      flight={activeFlight ?? flight ?? flightResponse?.flight}
-                      flightResponse={flightResponse}
+                    <HotelDetailsWidget
                       tripId={tripId}
-                      originCity={originCity ?? summary.transport.origin}
+                      hotel={activeHotel ?? hotel ?? hotelResponse?.hotel}
+                      hotelResponse={hotelResponse}
                       destinationCity={destinationCity ?? summary.transport.destination}
-                      startDate={startDate}
-                      endDate={endDate}
-                      preferredAirline={preferredAirline}
-                      estimatedCostUsd={live.transportUsd}
+                      checkInDate={startDate}
+                      checkOutDate={endDate}
                       defaultExpanded={true}
-                      onFlightSelect={(selected) => setActiveFlight(selected)}
+                      onHotelSelect={(selected) => {
+                        setActiveHotel(selected);
+                        onHotelSelect?.(selected);
+                      }}
                     />
                   </div>
                 )}
@@ -299,8 +346,9 @@ export default function BudgetTracker({
             {statusMessage(summary, live)}
           </p>
           <p className="text-[10px] text-muted leading-snug">
-            Estimates for one traveler from typical local prices. Hotels aren&apos;t included yet. The budget is a
-            limit: when the plan fits under it, nothing changes.
+            Estimates for one traveler from typical local prices.{" "}
+            {live.lodgingUsd === 0 && "Hotels aren't in this estimate yet. "}
+            The budget is a limit: when the plan fits under it, nothing changes.
           </p>
           {onChangeBudget &&
             (draft == null ? (

@@ -16,14 +16,32 @@ from app.services.flights.airports import (
     _DEFAULT_CITY_IATA,
     _clean_city_query,
     get_airport_details,
+    is_public_commercial_airport,
     resolve_city_iata,
 )
 
 logger = logging.getLogger(__name__)
 
 EARTH_RADIUS_KM = 6371.0088
-MAX_SEARCH_RADIUS_KM = 150.0
-RADIUS_EXPANSION_STEPS = [50.0, 100.0, 150.0]
+MAX_SEARCH_RADIUS_KM = 165.0
+
+
+def is_seaplane_flight(flight: FlightRouteResult) -> bool:
+    """Return True if flight departs from or arrives at a seaplane base or water airport."""
+    seaplane_keywords = (
+        "seaplane", "sea plane", "spb", "water aerodrome", "water airport",
+        "floatplane", "float plane", "harbour water", "harbor water"
+    )
+    for seg in flight.segments or []:
+        orig_name = (seg.origin.name or "").lower()
+        dest_name = (seg.destination.name or "").lower()
+        airline_name = (seg.airline or "").lower()
+        if any(k in orig_name or k in dest_name or k in airline_name for k in seaplane_keywords):
+            return True
+    orig_top = (flight.origin_airport.name or "").lower()
+    dest_top = (flight.destination_airport.name or "").lower()
+    airline_top = (flight.airline or "").lower()
+    return any(k in orig_top or k in dest_top or k in airline_top for k in seaplane_keywords)
 
 # Known city coordinates used for instantaneous open-data location resolution
 _KNOWN_CITY_COORDS: dict[str, tuple[float, float]] = {
@@ -281,13 +299,14 @@ async def find_nearby_airport_cities(
         dist = compute_distance_km(city_lat, city_lng, apt_lat, apt_lng)
 
         hub = bool(details.get("is_hub", False))
-        cand_limit = (max_radius_km + 15.0) if (hub and max_radius_km >= 140.0) else max_radius_km
-
-        if 0.5 < dist <= cand_limit:
+        if 0.5 < dist <= max_radius_km:
+            apt_name = details.get("name") or f"{iata} Airport"
+            if not is_public_commercial_airport(apt_name, iata):
+                continue
             cand = NearbyCandidate(
                 city_name=details.get("city") or iata,
                 iata=iata,
-                airport_name=details.get("name") or f"{iata} Airport",
+                airport_name=apt_name,
                 distance_km=round(dist, 1),
                 latitude=apt_lat,
                 longitude=apt_lng,
@@ -302,7 +321,7 @@ async def find_nearby_airport_cities(
             client = http_client or httpx.AsyncClient(timeout=6.0)
             close_client = http_client is None
             try:
-                radius_meters = int(min(max_radius_km, MAX_SEARCH_RADIUS_KM) * 1000)
+                radius_meters = int(max_radius_km * 1000)
                 resp = await client.get(
                     "https://api.geoapify.com/v2/places",
                     params={
@@ -327,6 +346,8 @@ async def find_nearby_airport_cities(
                             name = props.get("name") or props.get("formatted") or "Airport"
                             c_name = props.get("city") or props.get("name") or city_name
                             hub_prop = "international" in (props.get("categories") or [])
+                            if not is_public_commercial_airport(name, iata_code):
+                                continue
                             if not iata_code:
                                 for code, dt in _DEFAULT_AIRPORT_DETAILS.items():
                                     if dt["name"].lower() in name.lower() or name.lower() in dt["name"].lower():
@@ -349,8 +370,14 @@ async def find_nearby_airport_cities(
         except Exception as exc:
             logger.debug("Geoapify nearby airport search for %s failed: %r", city_name, exc)
 
+    # Prioritize closer cities first (distance <= 75km), then larger cities/hubs, then remaining cities
     result = list(candidates.values())
-    result.sort(key=lambda c: c.distance_km)
+    result.sort(
+        key=lambda c: (
+            0 if c.distance_km <= 75.0 else (1 if c.is_hub else 2),
+            c.distance_km,
+        )
+    )
     return result
 
 
@@ -406,67 +433,59 @@ async def search_flight_with_nearby_expansion(
         dest_code,
     )
 
-    # Step 2 (Phase 1): Search nearby cities on the START first to END
+    # Step 2 (Phase 1): Search nearby cities on the START first to END within max_radius_km (default 165 km)
     # Only applicable if destination itself has a valid airport code!
     if dest_code is not None:
         tested_origins: set[str] = set()
         found_origin_options: list[FlightRouteResult] = []
         first_origin_label: Optional[str] = None
 
-        for radius in RADIUS_EXPANSION_STEPS:
-            if radius > max_radius_km:
-                break
-            logger.info("Phase 1: Expanding origin search radius to %.0f km around %s", radius, departure_city)
-            nearby_origins = await find_nearby_airport_cities(
+        logger.info("Phase 1: Searching nearby origin cities within %.0f km around %s", max_radius_km, departure_city)
+        nearby_origins = await find_nearby_airport_cities(
+            departure_city,
+            max_radius_km=max_radius_km,
+            geoapify_key=geo_key,
+            http_client=http_client,
+        )
+
+        for candidate in nearby_origins:
+            cand_key = candidate.city_name.lower().strip()
+            if cand_key in tested_origins:
+                continue
+            tested_origins.add(cand_key)
+
+            logger.info(
+                "Phase 1: Testing flight from nearby start city %s (%s, %.1f km from %s) -> %s (%s)",
+                candidate.city_name,
+                candidate.iata,
+                candidate.distance_km,
                 departure_city,
-                max_radius_km=radius,
-                geoapify_key=geo_key,
-                http_client=http_client,
+                destination_city,
+                dest_code,
             )
-
-            for candidate in nearby_origins:
-                cand_key = candidate.city_name.lower().strip()
-                if cand_key in tested_origins:
-                    continue
-                tested_origins.add(cand_key)
-
-                logger.info(
-                    "Phase 1: Testing flight from nearby start city %s (%s, %.1f km from %s) -> %s (%s)",
-                    candidate.city_name,
-                    candidate.iata,
-                    candidate.distance_km,
-                    departure_city,
-                    destination_city,
-                    dest_code,
-                )
-                alt_res = await search_single_pair_fn(
-                    departure_city=candidate.city_name,
-                    destination_city=destination_city,
-                    departure_date=departure_date,
-                    return_date=return_date,
-                    preferred_airline=preferred_airline,
-                    origin_iata=candidate.iata,
-                    dest_iata=dest_code,
-                )
-                if alt_res.has_flight and alt_res.flight:
-                    label = f"{candidate.city_name} ({candidate.iata}, {candidate.distance_km:.0f}km away)"
-                    if not first_origin_label:
-                        first_origin_label = label
-                    alt_res.flight.nearby_origin_used = label
-                    for opt in alt_res.options or [alt_res.flight]:
-                        opt.nearby_origin_used = label
-                        found_origin_options.append(opt)
-                    if len(found_origin_options) >= 3:
-                        break
-
-            # Continue to next radius step only if we still haven't found 3 options yet
-            if len(found_origin_options) >= 3:
-                break
+            alt_res = await search_single_pair_fn(
+                departure_city=candidate.city_name,
+                destination_city=destination_city,
+                departure_date=departure_date,
+                return_date=return_date,
+                preferred_airline=preferred_airline,
+                origin_iata=candidate.iata,
+                dest_iata=dest_code,
+            )
+            if alt_res.has_flight and alt_res.flight:
+                label = f"{candidate.city_name} ({candidate.iata}, {candidate.distance_km:.0f}km away)"
+                if not first_origin_label:
+                    first_origin_label = label
+                alt_res.flight.nearby_origin_used = label
+                for opt in alt_res.options or [alt_res.flight]:
+                    opt.nearby_origin_used = label
+                    found_origin_options.append(opt)
+                if len(found_origin_options) >= 3:
+                    break
 
         if found_origin_options:
+            found_origin_options.sort(key=lambda f: (1 if is_seaplane_flight(f) else 0, f.price_usd or 999999.0))
             primary = found_origin_options[0]
-            primary.options = found_origin_options
-            primary.additional_suggestions = found_origin_options[1:] if len(found_origin_options) > 1 else []
             return FlightRouteResponse(
                 has_flight=True,
                 flight=primary,
@@ -477,66 +496,58 @@ async def search_flight_with_nearby_expansion(
                 fallback_reason=f"Direct flight unavailable from {departure_city}. Found alternative departure via {primary.nearby_origin_used or first_origin_label}.",
             )
 
-    # Step 3 (Phase 2): Expand the END destination search for flights as well
-    # Tests different larger surrounding cities to find flights for destination
+    # Step 3 (Phase 2): Search surrounding destination cities within max_radius_km (default 165 km)
+    # Tests closer and larger surrounding cities to find flights for destination
     if orig_code is not None:
         tested_dests: set[str] = set()
         found_dest_options: list[FlightRouteResult] = []
         first_dest_label: Optional[str] = None
 
-        for radius in RADIUS_EXPANSION_STEPS:
-            if radius > max_radius_km:
-                break
-            logger.info("Phase 2: Expanding destination search radius to %.0f km around %s", radius, destination_city)
-            nearby_dests = await find_nearby_airport_cities(
+        logger.info("Phase 2: Searching surrounding destination cities within %.0f km around %s", max_radius_km, destination_city)
+        nearby_dests = await find_nearby_airport_cities(
+            destination_city,
+            max_radius_km=max_radius_km,
+            geoapify_key=geo_key,
+            http_client=http_client,
+        )
+
+        for candidate in nearby_dests:
+            cand_key = candidate.city_name.lower().strip()
+            if cand_key in tested_dests:
+                continue
+            tested_dests.add(cand_key)
+
+            logger.info(
+                "Phase 2: Testing surrounding destination %s (%s, %.1f km from %s, hub=%s)",
+                candidate.city_name,
+                candidate.iata,
+                candidate.distance_km,
                 destination_city,
-                max_radius_km=radius,
-                geoapify_key=geo_key,
-                http_client=http_client,
+                candidate.is_hub,
             )
-
-            for candidate in nearby_dests:
-                cand_key = candidate.city_name.lower().strip()
-                if cand_key in tested_dests:
-                    continue
-                tested_dests.add(cand_key)
-
-                logger.info(
-                    "Phase 2: Testing surrounding destination %s (%s, %.1f km from %s, hub=%s)",
-                    candidate.city_name,
-                    candidate.iata,
-                    candidate.distance_km,
-                    destination_city,
-                    candidate.is_hub,
-                )
-                alt_res = await search_single_pair_fn(
-                    departure_city=departure_city,
-                    destination_city=candidate.city_name,
-                    departure_date=departure_date,
-                    return_date=return_date,
-                    preferred_airline=preferred_airline,
-                    origin_iata=orig_code,
-                    dest_iata=candidate.iata,
-                )
-                if alt_res.has_flight and alt_res.flight:
-                    label = f"{candidate.city_name} ({candidate.iata}, {candidate.distance_km:.0f}km away)"
-                    if not first_dest_label:
-                        first_dest_label = label
-                    alt_res.flight.nearby_destination_used = label
-                    for opt in alt_res.options or [alt_res.flight]:
-                        opt.nearby_destination_used = label
-                        found_dest_options.append(opt)
-                    if len(found_dest_options) >= 3:
-                        break
-
-            # Continue to next radius step only if we still haven't found 3 options yet
-            if len(found_dest_options) >= 3:
-                break
+            alt_res = await search_single_pair_fn(
+                departure_city=departure_city,
+                destination_city=candidate.city_name,
+                departure_date=departure_date,
+                return_date=return_date,
+                preferred_airline=preferred_airline,
+                origin_iata=orig_code,
+                dest_iata=candidate.iata,
+            )
+            if alt_res.has_flight and alt_res.flight:
+                label = f"{candidate.city_name} ({candidate.iata}, {candidate.distance_km:.0f}km away)"
+                if not first_dest_label:
+                    first_dest_label = label
+                alt_res.flight.nearby_destination_used = label
+                for opt in alt_res.options or [alt_res.flight]:
+                    opt.nearby_destination_used = label
+                    found_dest_options.append(opt)
+                if len(found_dest_options) >= 3:
+                    break
 
         if found_dest_options:
+            found_dest_options.sort(key=lambda f: (1 if is_seaplane_flight(f) else 0, f.price_usd or 999999.0))
             primary = found_dest_options[0]
-            primary.options = found_dest_options
-            primary.additional_suggestions = found_dest_options[1:] if len(found_dest_options) > 1 else []
             return FlightRouteResponse(
                 has_flight=True,
                 flight=primary,
@@ -547,7 +558,7 @@ async def search_flight_with_nearby_expansion(
                 fallback_reason=f"Direct flight unavailable to {destination_city}. Found alternative destination via {primary.nearby_destination_used or first_dest_label}.",
             )
 
-    # Step 4 (Phase 3 combo): Test nearby start to nearby destination within 150 km
+    # Step 4 (Phase 3 combo): Test nearby start to nearby destination within 165 km
     all_starts = await find_nearby_airport_cities(
         departure_city,
         max_radius_km=max_radius_km,
@@ -608,9 +619,8 @@ async def search_flight_with_nearby_expansion(
             break
 
     if found_combo_options:
+        found_combo_options.sort(key=lambda f: (1 if is_seaplane_flight(f) else 0, f.price_usd or 999999.0))
         primary = found_combo_options[0]
-        primary.options = found_combo_options
-        primary.additional_suggestions = found_combo_options[1:] if len(found_combo_options) > 1 else []
         return FlightRouteResponse(
             has_flight=True,
             flight=primary,

@@ -1,14 +1,61 @@
 from __future__ import annotations
 
-import json
-from pathlib import Path
-import tempfile
+from __future__ import annotations
+
+from typing import Any
 import pytest
 
 import httpx
 
 from app.services.duffel.client import DuffelClient
 from app.services.flights import airports
+
+
+class MockDocSnapshot:
+    def __init__(self, data: dict[str, Any]):
+        self._data = data
+        self.exists = bool(data)
+
+    def to_dict(self) -> dict[str, Any]:
+        return dict(self._data)
+
+
+class MockDocRef:
+    def __init__(self, store: dict[str, Any], doc_id: str):
+        self.store = store
+        self.doc_id = doc_id
+
+    def get(self) -> MockDocSnapshot:
+        return MockDocSnapshot(self.store.get(self.doc_id, {}))
+
+    def set(self, data: dict[str, Any], merge: bool = False) -> None:
+        if merge and self.doc_id in self.store:
+            existing = self.store[self.doc_id]
+            for k, v in data.items():
+                if isinstance(v, dict) and isinstance(existing.get(k), dict):
+                    existing[k].update(v)
+                else:
+                    existing[k] = v
+        else:
+            self.store[self.doc_id] = dict(data)
+
+
+class MockCollection:
+    def __init__(self, store: dict[str, Any]):
+        self.store = store
+
+    def document(self, doc_id: str) -> MockDocRef:
+        return MockDocRef(self.store, doc_id)
+
+
+class MockFirestore:
+    def __init__(self) -> None:
+        self.collections: dict[str, dict[str, Any]] = {}
+
+    def collection(self, name: str) -> MockCollection:
+        if name not in self.collections:
+            self.collections[name] = {}
+        return MockCollection(self.collections[name])
 
 
 def test_stored_city_iata_lookup():
@@ -36,10 +83,9 @@ def test_airport_location_retrieval():
     assert abs(lhr_loc.latitude - 51.4700) < 0.01
 
 
-def test_save_new_city_and_persist(monkeypatch, tmp_path):
-    test_file = tmp_path / "airport_codes_test.json"
-    monkeypatch.setattr(airports, "AIRPORT_CODES_FILE", test_file)
-    monkeypatch.setattr(airports, "DATA_DIR", tmp_path)
+def test_save_new_city_and_persist(monkeypatch):
+    mock_db = MockFirestore()
+    airports.set_db_client(mock_db)
     monkeypatch.setattr(airports, "_initialized", False)
 
     # Initial save of a new city
@@ -50,50 +96,54 @@ def test_save_new_city_and_persist(monkeypatch, tmp_path):
         "lng": -22.6056,
     })
 
+    # Available in memory cache
     assert airports.get_stored_city_iata("Reykjavik") == "KEF"
-    assert test_file.exists()
 
-    with open(test_file, "r", encoding="utf-8") as f:
-        data = json.load(f)
-        assert data["cities"]["reykjavik"] == "KEF"
-        assert data["airports"]["KEF"]["city"] == "Reykjavik"
+    # Persisted to Firebase Firestore
+    saved_doc = mock_db.collections["system"]["airport_codes"]
+    assert saved_doc["cities"]["reykjavik"] == "KEF"
+    assert saved_doc["airports"]["KEF"]["city"] == "Reykjavik"
 
-    # Reset cache and verify it reloads from disk
+    # Reset in-memory cache and verify it reloads from Firebase Firestore
     monkeypatch.setattr(airports, "_initialized", False)
     assert airports.get_stored_city_iata("Reykjavik") == "KEF"
 
 
 @pytest.mark.anyio
-async def test_resolve_city_iata_with_duffel_fallback(monkeypatch, tmp_path):
-    test_file = tmp_path / "airport_codes_places.json"
-    monkeypatch.setattr(airports, "AIRPORT_CODES_FILE", test_file)
-    monkeypatch.setattr(airports, "DATA_DIR", tmp_path)
+async def test_resolve_city_iata_with_duffel_fallback(monkeypatch):
+    mock_db = MockFirestore()
+    airports.set_db_client(mock_db)
     monkeypatch.setattr(airports, "_initialized", False)
 
     mock_places_res = {
         "data": [
             {
                 "type": "city",
-                "iata_code": "PRG",
-                "name": "Prague",
-                "latitude": 50.1008,
-                "longitude": 14.2600,
+                "iata_code": "ZAG",
+                "name": "Zagreb",
+                "latitude": 45.8150,
+                "longitude": 15.9819,
             }
         ]
     }
 
     async def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/places/suggestions"
-        assert "prague" in request.url.params.get("query", "").lower()
+        assert "zagreb" in request.url.params.get("query", "").lower()
         return httpx.Response(200, json=mock_places_res)
 
     transport = httpx.MockTransport(handler)
     async with httpx.AsyncClient(transport=transport) as http_client:
         duffel = DuffelClient(api_token="duffel_test_key", http_client=http_client)
-        code = await airports.resolve_city_iata("Prague, Czech Republic", duffel_client=duffel)
-        assert code == "PRG"
+        code = await airports.resolve_city_iata("Zagreb, Croatia", duffel_client=duffel)
+        assert code == "ZAG"
 
-        # Verify it was saved to the persistent file
-        assert test_file.exists()
-        assert airports.get_stored_city_iata("Prague") == "PRG"
+        # Allow background save task to complete
+        import asyncio
+        await asyncio.sleep(0.05)
+
+        # Verify it was saved to Firebase Firestore
+        saved_doc = mock_db.collections["system"]["airport_codes"]
+        assert saved_doc["cities"]["zagreb"] == "ZAG"
+        assert airports.get_stored_city_iata("Zagreb") == "ZAG"
 

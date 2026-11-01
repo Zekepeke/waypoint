@@ -18,6 +18,7 @@ interface NavItem {
 
 // Settings live in the account menu (AccountMenu), alongside the rest of the profile.
 const APP_LINKS: NavItem[] = [
+  { label: "Home", href: routes.landing, isActive: (p) => p === routes.landing },
   { label: "My Trips", href: routes.myTrips, isActive: (p) => p === routes.myTrips },
   { label: "Create Trip", href: routes.createTrip, isActive: (p) => p === routes.createTrip },
 ];
@@ -70,7 +71,7 @@ export default function SiteHeader() {
 
   return (
     <header className={onLanding ? "wp-navbar wp-navbar--landing" : "wp-navbar"} ref={headerRef}>
-      <div className="wp-container wp-navbar-inner">
+      <div className="w-full px-3 sm:px-6 lg:px-8 wp-navbar-inner">
         <Logo />
 
         {showAppLinks && (

@@ -28,6 +28,24 @@ def parse_duration_text(iso_duration: str) -> str:
     return " ".join(parts) or iso_duration
 
 
+def is_seaplane_flight(flight: FlightRouteResult) -> bool:
+    """Return True if flight departs from or arrives at a seaplane base, water airport, or seaplane carrier."""
+    seaplane_keywords = (
+        "seaplane", "sea plane", "spb", "water aerodrome", "water airport",
+        "floatplane", "float plane", "harbour water", "harbor water"
+    )
+    for seg in flight.segments or []:
+        orig_name = (seg.origin.name or "").lower()
+        dest_name = (seg.destination.name or "").lower()
+        airline_name = (seg.airline or "").lower()
+        if any(k in orig_name or k in dest_name or k in airline_name for k in seaplane_keywords):
+            return True
+    orig_top = (flight.origin_airport.name or "").lower()
+    dest_top = (flight.destination_airport.name or "").lower()
+    airline_top = (flight.airline or "").lower()
+    return any(k in orig_top or k in dest_top or k in airline_top for k in seaplane_keywords)
+
+
 def parse_duffel_offers(
     offers: list[dict[str, Any]],
     departure_city: str,
@@ -158,12 +176,18 @@ def parse_duffel_offers(
         target = preferred_airline.strip().lower()
         results.sort(
             key=lambda r: (
+                1 if is_seaplane_flight(r) else 0,
                 0 if target in r.airline.lower() else 1,
                 r.price_usd or 999999.0,
             )
         )
     else:
-        results.sort(key=lambda r: r.price_usd or 999999.0)
+        results.sort(
+            key=lambda r: (
+                1 if is_seaplane_flight(r) else 0,
+                r.price_usd or 999999.0,
+            )
+        )
 
     return results
 
@@ -231,6 +255,7 @@ async def search_duffel_flights(
             "slices": slices,
             "passengers": [{"type": "adult"}],
             "cabin_class": "economy",
+            "max_connections": 2,
         }
     }
 

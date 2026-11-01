@@ -8,7 +8,7 @@ from typing import Optional, Union
 from app.schemas.flights import FlightRouteResponse, FlightRouteResult
 from app.services.duffel.client import DuffelClient, get_duffel_client
 from app.services.flights.airports import resolve_city_iata
-from app.services.flights.duffel_provider import search_duffel_flights
+from app.services.flights.duffel_provider import is_seaplane_flight, search_duffel_flights
 from app.services.flights.ignav import IgnavClient, get_ignav_client
 from app.services.flights.nearby_search import search_flight_with_nearby_expansion
 
@@ -74,11 +74,12 @@ async def _search_single_pair(
 
             if ignav_options:
                 logger.info("Tier 1 (Ignav) returned %d flight options", len(ignav_options))
-                ignav_options[0].options = ignav_options
-                ignav_options[0].additional_suggestions = ignav_options[1:] if len(ignav_options) > 1 else []
+                # Ensure public land airport flights are prioritized and seaplanes are not default
+                ignav_options.sort(key=lambda f: (1 if is_seaplane_flight(f) else 0, f.price_usd or 999999.0))
+                default_flight = ignav_options[0]
                 return FlightRouteResponse(
                     has_flight=True,
-                    flight=ignav_options[0],
+                    flight=default_flight,
                     options=ignav_options,
                     additional_suggestions=ignav_options[1:] if len(ignav_options) > 1 else [],
                     provider="ignav",
@@ -103,11 +104,12 @@ async def _search_single_pair(
             )
             if duffel_options:
                 logger.info("Tier 2 (Duffel) returned %d flight options", len(duffel_options))
-                duffel_options[0].options = duffel_options
-                duffel_options[0].additional_suggestions = duffel_options[1:] if len(duffel_options) > 1 else []
+                # Ensure public land airport flights are prioritized and seaplanes are not default
+                duffel_options.sort(key=lambda f: (1 if is_seaplane_flight(f) else 0, f.price_usd or 999999.0))
+                default_flight = duffel_options[0]
                 return FlightRouteResponse(
                     has_flight=True,
-                    flight=duffel_options[0],
+                    flight=default_flight,
                     options=duffel_options,
                     additional_suggestions=duffel_options[1:] if len(duffel_options) > 1 else [],
                     provider="duffel",

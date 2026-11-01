@@ -593,6 +593,7 @@ export interface LocationMultiPickerProps {
   isLoading?: boolean;
   onCandidateChange?: (place: VerifiedPlace | null) => void;
   candidateError?: string | null;
+  hideAddButton?: boolean;
 }
 
 export function LocationMultiPicker({
@@ -606,16 +607,18 @@ export function LocationMultiPicker({
   isLoading = false,
   onCandidateChange,
   candidateError,
+  hideAddButton = false,
 }: LocationMultiPickerProps) {
   const [selectedCandidate, setSelectedCandidate] = useState<VerifiedPlace | null>(null);
   const [isAdding, setIsAdding] = useState(false);
 
-  async function handleAdd() {
-    if (!selectedCandidate || candidateError || isAdding) return;
-    if (!places.some((p) => p.placeId === selectedCandidate.placeId)) {
+  async function handleAdd(candidate?: VerifiedPlace | null) {
+    const target = candidate ?? selectedCandidate;
+    if (!target || candidateError || isAdding) return;
+    if (!places.some((p) => p.placeId === target.placeId)) {
       setIsAdding(true);
       try {
-        await onAddPlace(selectedCandidate);
+        await onAddPlace(target);
       } finally {
         setIsAdding(false);
       }
@@ -633,28 +636,34 @@ export function LocationMultiPicker({
             placeholder={placeholder}
             value={selectedCandidate}
             onChange={(place) => {
-              setSelectedCandidate(place);
-              onCandidateChange?.(place);
+              if (hideAddButton && place) {
+                void handleAdd(place);
+              } else {
+                setSelectedCandidate(place);
+                onCandidateChange?.(place);
+              }
             }}
             disabled={disabled || isLoading || isAdding}
             error={candidateError ?? undefined}
           />
         </div>
-        <div className="pt-7">
-          <button
-            type="button"
-            disabled={!selectedCandidate || !!candidateError || disabled || isLoading || isAdding}
-            onClick={handleAdd}
-            aria-label="Add stop"
-            className="w-10 h-10 rounded-lg bg-(color:--color-accent) hover:bg-(color:--color-accent-hover) disabled:opacity-40 disabled:pointer-events-none text-(color:--color-on-accent) flex items-center justify-center font-bold text-lg transition-colors shrink-0 shadow-xs cursor-pointer"
-          >
-            {isLoading || isAdding ? (
-              <span className="w-4 h-4 border-2 border-(color:--color-surface) border-t-transparent rounded-full animate-spin" />
-            ) : (
-              "+"
-            )}
-          </button>
-        </div>
+        {!hideAddButton && (
+          <div className="pt-7">
+            <button
+              type="button"
+              disabled={!selectedCandidate || !!candidateError || disabled || isLoading || isAdding}
+              onClick={() => handleAdd()}
+              aria-label="Add stop"
+              className="w-10 h-10 rounded-lg bg-(color:--color-accent) hover:bg-(color:--color-accent-hover) disabled:opacity-40 disabled:pointer-events-none text-(color:--color-on-accent) flex items-center justify-center font-bold text-lg transition-colors shrink-0 shadow-xs cursor-pointer"
+            >
+              {isLoading || isAdding ? (
+                <span className="w-4 h-4 border-2 border-(color:--color-surface) border-t-transparent rounded-full animate-spin" />
+              ) : (
+                "+"
+              )}
+            </button>
+          </div>
+        )}
       </div>
 
       {error && (

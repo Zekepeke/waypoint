@@ -43,8 +43,6 @@ class FlightRouteResult(_CamelModel):
     booking_url: Optional[str] = None
     is_live: bool = True
     provider: Optional[str] = None  # "ignav" or "duffel"
-    options: list[FlightRouteResult] = Field(default_factory=list)
-    additional_suggestions: list[FlightRouteResult] = Field(default_factory=list)
     nearby_origin_used: Optional[str] = None
     nearby_destination_used: Optional[str] = None
 

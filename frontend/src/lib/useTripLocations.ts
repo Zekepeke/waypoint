@@ -6,7 +6,7 @@ import { ApiError, getTripLocations, type MemberLocation } from "@/lib/api";
 // Where the trip's other members are (story 39): their last shared positions, polled while the planner is
 // open and visible. A member who turns sharing off disappears on the next poll.
 
-const POLL_MS = 10_000;
+const POLL_MS = 30_000;
 const NONE: MemberLocation[] = [];
 
 export function useTripLocations(tripId: string | null, enabled: boolean): MemberLocation[] {

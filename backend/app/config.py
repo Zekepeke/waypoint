@@ -34,6 +34,17 @@ class Settings(BaseSettings):
     duffel_api_token: str = Field(default="", validation_alias=AliasChoices("DUFFEL_API_TOKEN", "DUFFEL_TOKEN"))
     # Ignav Flight Prices & Booking Links API (ignav.com). Optional primary flight provider; falls back to Duffel.
     ignav_api_key: str = Field(default="", validation_alias=AliasChoices("IGNAV_API_KEY", "IGNAV_KEY"))
+    # Booking.com API via RapidAPI: Optional live hotel accommodation provider.
+    # When disabled or omitted, Waypoint uses OpenStreetMap lodging + market benchmark pricing.
+    enable_booking_api: bool = Field(default=False, validation_alias=AliasChoices("ENABLE_BOOKING_API", "ENABLE_BOOKING_COM"))
+    rapidapi_booking_key: str = Field(
+        default="",
+        validation_alias=AliasChoices("RAPIDAPI_BOOKING_KEY", "BOOKING_COM_API_KEY", "RAPIDAPI_KEY"),
+    )
+    rapidapi_booking_host: str = Field(
+        default="booking-com15.p.rapidapi.com",
+        validation_alias=AliasChoices("RAPIDAPI_BOOKING_HOST", "BOOKING_COM_HOST"),
+    )
     enable_weather: bool = True
     enable_wikipedia_photos: bool = False
     # Per-user limits on endpoints that spend shared third-party quota (app/rate_limit.py).
