@@ -1,10 +1,11 @@
 """Trip membership changes: removing one user from the trips they belong to (account deletion), and
 members' live location sharing.
 
-A trip records its members in four places that must stay in step:
+A trip records its members in five places that must stay in step (member_records.py writes them together):
   trips/{id}.tripMembers          map uid -> {role, joinedAt, ...}   (the source of truth for roles)
+  trips/{id}.memberIds            list of every member's uid, owner included
   trips/{id}/members/{uid}        one doc per member
-  trips/{id}.sharedUserIds        list of uids
+  trips/{id}.sharedUserIds        legacy list of uids, still written
   trips/{id}.memberUids           legacy list, only on old trips
 """
 
@@ -18,7 +19,8 @@ from google.cloud.firestore import Client as FirestoreClient
 from google.cloud.firestore_v1.field_path import FieldPath
 from google.cloud.firestore_v1.base_query import FieldFilter
 
-from app.repositories.trips import MEMBERS, TRIPS
+from app.repositories.member_records import MEMBERS, write_member_added, write_member_removed, write_role_changed
+from app.repositories.trips import TRIPS
 
 Outcome = Literal["not_a_member", "sole_member", "member_removed", "ownership_transferred"]
 
@@ -34,6 +36,7 @@ def trip_ids_for_user(db: FirestoreClient, uid: str) -> list[str]:
     """Ids of every trip the user belongs to, by any of the ways a trip can record membership.
     Errors propagate: a skipped query would silently leave the user's data behind."""
     queries = (
+        db.collection(TRIPS).where(filter=FieldFilter("memberIds", "array_contains", uid)),
         db.collection(TRIPS).where(filter=FieldFilter(FieldPath("tripMembers", uid, "role").to_api_repr(), ">=", "")),
         db.collection(TRIPS).where(filter=FieldFilter("sharedUserIds", "array_contains", uid)),
         db.collection(TRIPS).where(filter=FieldFilter("memberUids", "array_contains", uid)),
@@ -101,31 +104,33 @@ def _leave_in_transaction(
     if role == "owner" and not other_owner and not ENABLE_OWNERSHIP_TRANSFER:
         return "sole_member", None  # Temporary stop: delete trip outright instead of transferring ownership
 
+    now = datetime.now(timezone.utc)
+    if isinstance(data.get("tripMembers"), list):  # old list form: store it as the map before editing one entry
+        transaction.update(trip_ref, {"tripMembers": members})
+
     new_owner: Optional[str] = None
     if role == "owner" and not other_owner:
         new_owner = _pick_new_owner(others, extras)
-        promoted = others.get(new_owner) or {
-            "joinedAt": datetime.now(timezone.utc),
-            "sharingLocation": False,
-            "lastLatitude": None,
-            "lastLongitude": None,
-        }
-        others[new_owner] = {**promoted, "role": "owner"}
-        member_doc = trip_ref.collection(MEMBERS).document(new_owner)
         if new_owner in members:
-            transaction.set(member_doc, {"role": "owner"}, merge=True)
-        else:
-            transaction.set(
-                member_doc,
-                {"userId": new_owner, "username": new_owner, "role": "owner", "joinedAt": others[new_owner]["joinedAt"]},
-                merge=True,
+            write_role_changed(transaction, trip_ref, new_owner, "owner", now)
+        else:  # known only from a legacy list: give them a record
+            write_member_added(
+                transaction,
+                trip_ref,
+                new_owner,
+                {
+                    "userId": new_owner,
+                    "username": new_owner,
+                    "role": "owner",
+                    "joinedAt": now,
+                    "sharingLocation": False,
+                    "lastLatitude": None,
+                    "lastLongitude": None,
+                },
+                now,
             )
 
-    updates: dict[str, Any] = {"tripMembers": others, "sharedUserIds": firestore.ArrayRemove([uid])}
-    if "memberUids" in data:
-        updates["memberUids"] = firestore.ArrayRemove([uid])
-    transaction.update(trip_ref, updates)
-    transaction.delete(trip_ref.collection(MEMBERS).document(uid))
+    write_member_removed(transaction, trip_ref, uid, now, legacy_member_uids="memberUids" in data)
     return ("ownership_transferred" if new_owner else "member_removed"), new_owner
 
 

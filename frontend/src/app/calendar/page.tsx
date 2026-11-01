@@ -2468,11 +2468,12 @@ function CalendarPageContent() {
         onClose={() => setIsShareModalOpen(false)}
         tripId={tripId || ""}
         tripName={trip?.name || "Trip Calendar"}
-        currentUserId={firebaseUser?.uid}
-        tripMembers={trip?.tripMembers}
-        onMembersUpdated={(updatedMembers) => {
+        isOwner={Boolean(firebaseUser && trip?.tripMembers?.[firebaseUser.uid]?.role === "owner")}
+        tripIsPublic={Boolean(trip?.isPublic)}
+        tripIsListed={Boolean(trip?.isSharedOnHomepage)}
+        onPublicUpdated={({ isPublic, isListed }) => {
           if (trip) {
-            setTrip({ ...trip, tripMembers: updatedMembers });
+            setTrip({ ...trip, isPublic, isSharedOnHomepage: isListed, visibility: isPublic ? "public" : "private" });
           }
         }}
         onExport={trip ? (format) => exportTrip(format, exportDataFromTrip(trip, rawPlanDays, { tempUnit })) : undefined}

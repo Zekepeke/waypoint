@@ -493,49 +493,12 @@ def test_delete_trip_as_editor_forbidden():
         app.dependency_overrides.clear()
 
 
-def test_add_trip_member_as_owner_success(monkeypatch):
-    from app.services import trips as trips_service
-
-    client = TestClient(app)
-    owner = make_profile(uid="owner-1")
-    app.dependency_overrides[dependencies.optional_profile] = lambda: owner
-    app.dependency_overrides[get_db] = lambda: MagicMock()
-
-    dummy_trip = TripOut(
-        id="trip-share-1",
-        name="Shared Trip",
-        trip_type="destination",
-        start_date=date(2026, 6, 1),
-        end_date=date(2026, 6, 10),
-        is_round_trip=False,
-        visibility="private",
-        destination_summary="Paris, France",
-        preferences=TripPreferencesOut(budget=1500),
-        trip_members={
-            "owner-1": TripMember(role="owner", joined_at=datetime.now(timezone.utc)),
-            "new-user": TripMember(role="editor", joined_at=datetime.now(timezone.utc), username="collab"),
-        },
-        created_at=datetime.now(timezone.utc),
-        updated_at=datetime.now(timezone.utc),
-    )
-    monkeypatch.setattr(trips_service, "add_trip_member", lambda db, caller, trip_id, payload: dummy_trip)
-
-    try:
-        res = client.post("/trips/trip-share-1/members", json={"userId": "new-user", "role": "editor"})
-        assert res.status_code == 200
-        data = res.json()
-        assert "new-user" in data["tripMembers"]
-        assert data["tripMembers"]["new-user"]["role"] == "editor"
-    finally:
-        app.dependency_overrides.clear()
-
-
 def test_remove_trip_member_success(monkeypatch):
     from app.services import trips as trips_service
 
     client = TestClient(app)
     owner = make_profile(uid="owner-1")
-    app.dependency_overrides[dependencies.optional_profile] = lambda: owner
+    app.dependency_overrides[dependencies.require_profile] = lambda: owner
     app.dependency_overrides[get_db] = lambda: MagicMock()
 
     dummy_trip = TripOut(
@@ -661,10 +624,10 @@ def test_create_trip_with_public_and_sharing_fields():
         data = res.json()
         assert data["isPublic"] is True
         assert data["visibility"] == "public"
-        assert data["sharedUserIds"] == ["user-friend-1", "user-friend-2"]
+        # Named users are invited, not added: the creator is the only member until they accept.
+        assert data["sharedUserIds"] == []
         assert data["isSharedOnHomepage"] is True
-        assert "user-friend-1" in data["tripMembers"]
-        assert "user-friend-2" in data["tripMembers"]
+        assert len(data["tripMembers"]) == 1
     finally:
         app.dependency_overrides.clear()
 

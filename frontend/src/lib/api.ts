@@ -190,15 +190,18 @@ export async function updateProfile(payload: UserUpdatePayload): Promise<User> {
   return toUser(res);
 }
 
+/** A username-prefix match. `invited` is true when the user already has a pending invite to the searched trip. */
 export interface UserSearchResult {
   uid: string;
   username: string;
-  email: string;
-  photoUrl?: string | null;
+  invited: boolean;
 }
 
-export function searchUsers(query: string, token?: string): Promise<UserSearchResult[]> {
-  return request<UserSearchResult[]>(`/users/search?q=${encodeURIComponent(query)}`, { method: "GET" }, token);
+/** Usernames starting with `query` (at least 2 characters). With `tripId`, leaves out its members and marks invited users. */
+export function searchUsers(query: string, tripId?: string, token?: string): Promise<UserSearchResult[]> {
+  const params = new URLSearchParams({ q: query });
+  if (tripId) params.set("tripId", tripId);
+  return request<UserSearchResult[]>(`/users/search?${params.toString()}`, { method: "GET" }, token);
 }
 
 
@@ -791,9 +794,8 @@ export interface TripCreatePayload {
 export interface TripMember {
   userId?: string;
   username?: string;
-  email?: string;
   photoUrl?: string | null;
-  role: "owner" | "editor" | "viewer" | string;
+  role: "owner" | "editor" | string;
   joinedAt: string;
   sharingLocation: boolean;
   lastLatitude?: number | null;
@@ -1083,33 +1085,73 @@ export function deleteTrip(id: string, token?: string): Promise<void> {
   return request<void>(`/trips/${encodeURIComponent(id)}`, { method: "DELETE" }, token);
 }
 
-export function addTripMember(
-  tripId: string,
-  payload: { userId?: string; username?: string; email?: string; role?: "editor" | "viewer" },
-  token?: string,
-): Promise<TripResponse> {
-  return request<TripResponse>(
-    `/trips/${encodeURIComponent(tripId)}/members`,
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    },
+export type InviteStatus = "pending" | "accepted" | "declined" | "stale";
+
+export interface Invite {
+  id: string;
+  tripId: string;
+  tripName: string;
+  fromUid: string;
+  fromUsername: string;
+  toUid: string;
+  toUsername: string;
+  status: InviteStatus;
+  createdAt: string;
+  respondedAt: string | null;
+}
+
+export interface TripMemberListing {
+  uid: string;
+  /** Null when the member's profile no longer exists. */
+  username: string | null;
+  role: "owner" | "editor" | string;
+  joinedAt: string;
+}
+
+export interface PendingInvite {
+  uid: string;
+  username: string | null;
+}
+
+export interface TripMembersResponse {
+  members: TripMemberListing[];
+  pendingInvites: PendingInvite[];
+}
+
+/** Members (owner first) and pending invites of a trip. Members only. */
+export function getTripMembers(tripId: string, token?: string): Promise<TripMembersResponse> {
+  return request<TripMembersResponse>(`/trips/${encodeURIComponent(tripId)}/members`, { method: "GET" }, token);
+}
+
+/** Invite a user to join as an editor. Owner only. */
+export function inviteUser(tripId: string, uid: string, token?: string): Promise<Invite> {
+  return request<Invite>(
+    `/trips/${encodeURIComponent(tripId)}/invites`,
+    { method: "POST", body: JSON.stringify({ uid }) },
     token,
   );
 }
 
-export function removeTripMember(
-  tripId: string,
-  memberUserId: string,
-  token?: string,
-): Promise<TripResponse> {
+/** Remove a member (owner), leave the trip (yourself), or cancel a pending invite (a user who isn't a member). */
+export function removeMember(tripId: string, uid: string, token?: string): Promise<TripResponse> {
   return request<TripResponse>(
-    `/trips/${encodeURIComponent(tripId)}/members/${encodeURIComponent(memberUserId)}`,
-    {
-      method: "DELETE",
-    },
+    `/trips/${encodeURIComponent(tripId)}/members/${encodeURIComponent(uid)}`,
+    { method: "DELETE" },
     token,
   );
+}
+
+/** The caller's pending invites, newest first. */
+export function getMyInvites(token?: string): Promise<Invite[]> {
+  return request<Invite[]>("/invites/me", { method: "GET" }, token);
+}
+
+export function acceptInvite(inviteId: string, token?: string): Promise<Invite> {
+  return request<Invite>(`/invites/${encodeURIComponent(inviteId)}/accept`, { method: "POST" }, token);
+}
+
+export function declineInvite(inviteId: string, token?: string): Promise<Invite> {
+  return request<Invite>(`/invites/${encodeURIComponent(inviteId)}/decline`, { method: "POST" }, token);
 }
 
 export interface MemberLocation {

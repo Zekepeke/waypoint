@@ -7,6 +7,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import AccountMenu from "@/components/auth/AccountMenu";
 import Logo from "@/components/Logo";
 import { useAuth } from "@/context/AuthContext";
+import { clearInvites, refreshInvites, useInvites } from "@/lib/invites";
 import { routes } from "@/lib/routes";
 
 interface NavItem {
@@ -37,6 +38,7 @@ const LANDING_PATHS: string[] = [routes.landing, routes.login, routes.createAcco
 export default function SiteHeader() {
   const pathname = usePathname();
   const { firebaseUser, loading, needsProfile } = useAuth();
+  const { invites } = useInvites();
   // Remember which path the menu was opened on, so navigating closes it without an effect.
   const [menuPath, setMenuPath] = useState<string | null>(null);
   const menuOpen = menuPath === pathname;
@@ -69,6 +71,29 @@ export default function SiteHeader() {
   const showAppLinks = signedIn && !needsProfile;
   const toggleMenu = () => setMenuPath(menuOpen ? null : pathname);
 
+  // Pending invites for the My Trips badge: asked once per signed-in user, and again when one is answered (no polling).
+  const uid = showAppLinks ? firebaseUser?.uid : undefined;
+  useEffect(() => {
+    if (uid) void refreshInvites();
+    else if (!loading) clearInvites();
+  }, [uid, loading]);
+  const pendingCount = invites.length;
+
+  const renderLink = (item: NavItem) => (
+    <Link key={item.href} className="wp-nav-link" href={item.href} aria-current={item.isActive(pathname) ? "page" : undefined}>
+      {item.label}
+      {item.href === routes.myTrips && pendingCount > 0 && (
+        <span
+          className="wp-tag wp-tag--solid"
+          style={{ marginLeft: "var(--space-2)", padding: "0 var(--space-2)" }}
+          aria-label={`${pendingCount} pending ${pendingCount === 1 ? "invite" : "invites"}`}
+        >
+          {pendingCount}
+        </span>
+      )}
+    </Link>
+  );
+
   return (
     <header className={onLanding ? "wp-navbar wp-navbar--landing" : "wp-navbar"} ref={headerRef}>
       <div className="wp-container wp-navbar-inner">
@@ -76,11 +101,7 @@ export default function SiteHeader() {
 
         {showAppLinks && (
           <nav className="wp-nav-links" aria-label="Primary">
-            {APP_LINKS.map((item) => (
-              <Link key={item.href} className="wp-nav-link" href={item.href} aria-current={item.isActive(pathname) ? "page" : undefined}>
-                {item.label}
-              </Link>
-            ))}
+            {APP_LINKS.map(renderLink)}
           </nav>
         )}
         {signedOut && onLanding && (
@@ -123,11 +144,7 @@ export default function SiteHeader() {
       {showAppLinks && (
         <div id={menuId} className="wp-nav-menu" hidden={!menuOpen}>
           <nav aria-label="Mobile" style={{ display: "flex", flexDirection: "column" }}>
-            {APP_LINKS.map((item) => (
-              <Link key={item.href} className="wp-nav-link" href={item.href} aria-current={item.isActive(pathname) ? "page" : undefined}>
-                {item.label}
-              </Link>
-            ))}
+            {APP_LINKS.map(renderLink)}
           </nav>
           <div className="wp-nav-menu-account">
             <AccountMenu variant="inline" />

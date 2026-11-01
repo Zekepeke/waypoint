@@ -107,6 +107,36 @@ class TripAccessDenied(DomainError): ...
 class RouteNotComputable(DomainError): ...
 
 
+# ---- members and invites (Story 11) ----
+
+
+class NotAMember(DomainError): ...
+
+
+class OwnerOnly(DomainError): ...
+
+
+class QueryTooShort(DomainError): ...
+
+
+class CannotInviteSelf(DomainError): ...
+
+
+class AlreadyAMember(DomainError): ...
+
+
+class UserNotFound(DomainError): ...
+
+
+class InviteNotFound(DomainError): ...
+
+
+class InviteNotYours(DomainError): ...
+
+
+class InviteNotPending(DomainError): ...
+
+
 class RouteNotDrivable(DomainError): ...
 
 
@@ -147,6 +177,15 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     RecommendationsNotGenerated: (404, "NOT_GENERATED", "This trip has no recommendations yet. Generate a plan first.", None),
     TripNotFound: (404, "TRIP_NOT_FOUND", "The requested trip was not found.", None),
     TripAccessDenied: (403, "TRIP_ACCESS_DENIED", "You do not have access to this trip.", None),
+    NotAMember: (403, "not_a_member", "You are not a member of this trip.", None),
+    OwnerOnly: (403, "owner_only", "Only the trip's owner can do that.", None),
+    QueryTooShort: (400, "query_too_short", "Type at least 2 characters to search.", "q"),
+    CannotInviteSelf: (400, "cannot_invite_self", "You can't invite yourself.", "uid"),
+    AlreadyAMember: (400, "already_a_member", "That person is already on this trip.", "uid"),
+    UserNotFound: (404, "user_not_found", "We couldn't find that user.", "uid"),
+    InviteNotFound: (404, "invite_not_found", "That invite was not found.", None),
+    InviteNotYours: (403, "invite_not_yours", "That invite was sent to someone else.", None),
+    InviteNotPending: (409, "invite_not_pending", "That invite was already answered.", None),
     RouteNotComputable: (422, "ROUTE_NOT_COMPUTABLE", "At least two stops with valid locations are required to compute a driving route.", "stops"),
     RateLimited: (429, "RATE_LIMITED", "Too many requests. Please wait a minute and try again.", None),
     RouteNotDrivable: (422, "ROUTE_NOT_DRIVABLE", "This trip has no available routes between the selected destinations.", "stops"),
