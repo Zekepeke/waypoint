@@ -260,6 +260,18 @@ def set_excluded_locations(
                  {"excludedLocations": docs, "preferences.excludedLocations": docs})
 
 
+def set_stops(
+    db: FirestoreClient, trip_id: str, stops: list[PlaceItem], expected_version: Optional[int], updated_by: str
+) -> Optional[TripOut]:
+    """Replace a road trip's stops (start to end), keeping the along-the-way fields the trip form reads in step."""
+    middle = stops[1:-1]
+    return _edit(db, trip_id, expected_version, updated_by, {
+        "stops": [s.model_dump(by_alias=True) for s in stops],
+        "stopsAlongWay": [s.name for s in middle],
+        "stopsAlongWayPlaceIds": [s.place_id for s in middle],
+    })
+
+
 def set_dates(
     db: FirestoreClient, trip_id: str, start_date: Any, end_date: Any, expected_version: Optional[int], updated_by: str
 ) -> Optional[TripOut]:

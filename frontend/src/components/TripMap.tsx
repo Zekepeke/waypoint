@@ -54,6 +54,18 @@ export type TripMapProps = {
   selectedFlight?: FlightRouteResult | null;
   hotel?: HotelOption | null;
   onSelectHotel?: (hotel: HotelOption) => void;
+  /** Previewing an assistant change (Story 9): how each stop differs from the plan, by location id. Changed stops
+   * are drawn individually: added in green, moved or retimed in sun yellow, removed faded. */
+  diffs?: Record<string, MapDiff> | null;
+};
+
+export type MapDiff = "added" | "removed" | "moved" | "retimed";
+
+const DIFF_PIN: Record<MapDiff, { fill: string; opacity: number; zIndex: number }> = {
+  added: { fill: "#4d7a52", opacity: 1, zIndex: 60 },
+  moved: { fill: "#c58a12", opacity: 1, zIndex: 55 },
+  retimed: { fill: "#c58a12", opacity: 1, zIndex: 55 },
+  removed: { fill: "#94a3b8", opacity: 0.55, zIndex: 5 },
 };
 
 type LatLng = { lat: number; lng: number };
@@ -643,6 +655,7 @@ export default function TripMap({
   memberLocations,
   startDate,
   endDate,
+  diffs,
   selectedFlight,
   hotel,
   onSelectHotel,
@@ -1005,6 +1018,7 @@ export default function TripMap({
     const isDestination = tripType === "destination";
     const isDayFiltered = selectedDay != null;
     const hasPreview = Boolean(previewLocation);
+    const hasDiffs = Boolean(diffs && Object.keys(diffs).length > 0);
     const circleFeatures: Feature<Polygon>[] = [];
     const activeMarkerKeys = new Set<string>();
 
@@ -1073,6 +1087,15 @@ export default function TripMap({
           }
         }
 
+        const diff = diffs?.[loc.id];
+        if (diff) {
+          pinFillColor = DIFF_PIN[diff].fill;
+          pinFillOpacity = DIFF_PIN[diff].opacity;
+          pinZIndex = DIFF_PIN[diff].zIndex;
+          pinScale = diff === "removed" ? 1.1 : 1.45;
+          labelColor = "#ffffff";
+        }
+
         const pinStyle: PinStyle = {
           fill: pinFillColor,
           fillOpacity: pinFillOpacity,
@@ -1109,7 +1132,7 @@ export default function TripMap({
 
     clusters.forEach((cluster) => {
       // When previewing an activity, viewing a specific day, or viewing a selected activity, show individual pins directly
-      if (hasPreview || isDayFiltered || Boolean(selectedLocation)) {
+      if (hasPreview || isDayFiltered || Boolean(selectedLocation) || hasDiffs) {
         renderIndividualStops(cluster.stops);
         return;
       }
@@ -1203,7 +1226,7 @@ export default function TripMap({
     markersRef.current = Array.from(markerMapRef.current.values()).map((v) => v.marker);
 
     setDensityCircles(map, hasPreview ? [] : circleFeatures);
-  }, [mapInstance, clusters, isRoadTrip, isOverview, selectedLocation, previewLocation, onSelectLocation, tripType, selectedDay]);
+  }, [mapInstance, clusters, isRoadTrip, isOverview, selectedLocation, previewLocation, onSelectLocation, tripType, selectedDay, diffs]);
 
   // 2b. Frame the trip when the map is ready and whenever the stops or selected day change.
   // Deliberately not on zoom or selection changes: re-framing then is what undid the traveler's zooming.

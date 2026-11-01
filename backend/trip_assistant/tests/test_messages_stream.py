@@ -10,7 +10,6 @@ from trip_assistant.api.dependencies import get_llm_client, get_tool_registry
 from trip_assistant.agent.summary import SUMMARY_RULES
 from trip_assistant.llm.fake import Script, reply, tool_calls
 from trip_assistant.llm.types import LLMUnavailable, Usage
-from trip_assistant.llm.usage import token_budget
 from trip_assistant.tests.helpers import Harness, event_names, parse_sse
 from trip_assistant.tools.registry import Tool, ToolContext, ToolRegistry
 
@@ -111,15 +110,14 @@ def test_model_failure_streams_an_error_and_saves_nothing(harness: Harness) -> N
     assert harness.store.get("trip-1", conversation_id).title == ""  # type: ignore[union-attr]
 
 
-def test_spent_token_budget_says_busy_without_calling_the_model(harness: Harness) -> None:
-    token_budget.record(Usage(prompt_tokens=7000, completion_tokens=500))
+def test_questions_are_never_held_back_by_tokens_spent_earlier(harness: Harness) -> None:
+    # Two big turns back to back: the second is asked at once (only the provider's own limit can say busy).
+    harness.llm.scripts = [reply("First.", prompt_tokens=12_000), reply("Second.", prompt_tokens=12_000)]
     conversation_id = _new_conversation(harness)
-
-    events = _send(harness, conversation_id, "When is my trip?")
-
-    assert event_names(events) == ["error"]
-    assert events[0][1]["code"] == "ASSISTANT_BUSY"
-    assert harness.llm.calls == []
+    _send(harness, conversation_id, "One")
+    events = _send(harness, conversation_id, "Two")
+    assert event_names(events)[-1] == "done"
+    assert len(harness.llm.calls) == 2
 
 
 def test_per_user_message_limit(harness: Harness) -> None:

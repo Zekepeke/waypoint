@@ -127,6 +127,13 @@ class NameUpdate(_CamelModel):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 
 
+class StopsUpdate(_CamelModel):
+    """Body of PUT /trips/{tripId}/stops: a road trip's whole list of stops, start to end, each from the location
+    search (place id and name)."""
+
+    stops: list[PlaceItem] = Field(min_length=2, max_length=20)
+
+
 class VisibilityUpdate(_CamelModel):
     """Body of PUT /trips/{tripId}/visibility: whether anyone with the trip's link can view it, and whether it's
     listed in Browse Trips (left out: unchanged). A listed trip must be public; making it private unlists it."""

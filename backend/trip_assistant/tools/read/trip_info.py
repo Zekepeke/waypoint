@@ -246,7 +246,8 @@ class CheckSchedule(Tool[ScheduleArgs]):
             "all_clear": not issues,
             "issues": issues,
             "hours_not_listed": unknown[:8],
-            "how_to_fix": "On the trip page: drag a stop to another time or day, or use Swap/Remove on its card."
+            "how_to_fix": "Offer to draft a fix (propose_plan_change), or on the trip page: drag a stop to another "
+                          "time or day, or use Swap/Remove on its card."
             if issues else None,
         })
 

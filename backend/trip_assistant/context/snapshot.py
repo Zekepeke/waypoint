@@ -119,7 +119,7 @@ def _plan_version(trip: TripOut, latest: Optional[dict[str, Any]], days: Sequenc
         for day in days
     ]
     material = json.dumps(
-        [trip.updated_at.isoformat(), str((latest or {}).get("generatedAt")), schedule],
+        [trip.version, str((latest or {}).get("generatedAt")), schedule],
         separators=(",", ":"),
         default=str,
     )

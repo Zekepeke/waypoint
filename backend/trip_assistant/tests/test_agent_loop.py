@@ -10,7 +10,6 @@ from trip_assistant.agent.events import AnswerDelta, ToolFinished, ToolStarted, 
 from trip_assistant.agent.loop import MAX_TOOL_ROUNDS, AgentEvent, TurnCompleted, run_turn
 from trip_assistant.llm.fake import Script, ScriptedLLMClient, reply, tool_calls
 from trip_assistant.llm.types import ChatMessage, LLMBusy, LLMToolCallRejected
-from trip_assistant.llm.usage import TokenBudget
 from trip_assistant.tests.helpers import make_trip
 from trip_assistant.tools.registry import MAX_RESULT_CHARS, Tool, ToolContext, ToolRegistry
 
@@ -56,7 +55,7 @@ class _WriteTool(Tool[_Args]):
         return {}
 
 
-def _run(llm: ScriptedLLMClient, registry: ToolRegistry, budget: TokenBudget | None = None) -> list[AgentEvent]:
+def _run(llm: ScriptedLLMClient, registry: ToolRegistry) -> list[AgentEvent]:
     async def collect() -> list[AgentEvent]:
         events: list[AgentEvent] = []
         async for event in run_turn(
@@ -66,8 +65,6 @@ def _run(llm: ScriptedLLMClient, registry: ToolRegistry, budget: TokenBudget | N
             prompt=[ChatMessage(role="system", content="rules"), ChatMessage(role="user", content="q")],
             question="q",
             conversation_id="c1",
-            budget=budget or TokenBudget(),
-            tokens_per_minute=7000,
         ):
             events.append(event)
         return events
@@ -97,9 +94,10 @@ def test_after_max_rounds_extra_lookups_are_refused_not_run() -> None:
     llm = ScriptedLLMClient([*scripts, reply("Final.")])
     events = _run(llm, ToolRegistry([_DayTool()]))
 
-    # tool_choice and the tool list never change between calls: either would invalidate the provider's cache.
+    # tool_choice and the tool list never change while tools are offered (either would invalidate the provider's
+    # cache); once the rounds are spent, the calls go without tools so the model answers.
     assert [call.tool_choice for call in llm.calls] == ["auto"] * (MAX_TOOL_ROUNDS + 2)
-    assert all(len(call.tools) == 1 for call in llm.calls)
+    assert [len(call.tools) for call in llm.calls] == [1] * MAX_TOOL_ROUNDS + [0, 0]
     assert len(_tool_results(events)) == MAX_TOOL_ROUNDS  # the refused round isn't shown as a lookup
     assert "Lookup limit reached" in (llm.calls[-1].messages[-1].content or "")
     completed = events[-1]
@@ -207,3 +205,32 @@ def test_place_ids_written_out_are_dropped_from_the_answer() -> None:
         "The last stop is the Musée d'Orsay.")
     assert clean_links("See [[place:p_orsay|Orsay]] (Place ID: p_orsay) at 15:00.", {"p_orsay"}) == (
         "See [[place:p_orsay|Orsay]] at 15:00.")
+
+
+def test_places_the_answer_names_are_linked_even_when_the_model_doesnt_link_them() -> None:
+    from trip_assistant.agent.links import link_names, merge_names, names_in_tool_result
+
+    result = ('{"options":[{"place_id":"osm_1","name":"Escribà","fit":"good"},'
+              '{"place_id":"osm_2","name":"La Tertulia"},{"place_id":"osm_3","name":"Bar"}]}')
+    names: dict[str, str | None] = {}
+    merge_names(names, names_in_tool_result(result))
+    merge_names(names, {"Taberna del Bierzo": "osm_9"})
+    answer = ("Swap **Taberna Del Bierzo** for Escribà or la tertulia; [[place:osm_1|Escribà]] is best. "
+              "The Bar nearby closes early. Escribàs aren't a thing.")
+    assert link_names(answer, names) == (
+        "Swap [[place:osm_9|Taberna Del Bierzo]] for [[place:osm_1|Escribà]] or [[place:osm_2|la tertulia]]; "
+        "[[place:osm_1|Escribà]] is best. The Bar nearby closes early. Escribàs aren't a thing.")
+
+    # As gpt-oss writes them: a no-break hyphen, a narrow no-break space.
+    merge_names(names, {"Sainte-Chapelle": "p_sainte", "Closed Mondays Gallery": "p_mon"})
+    assert link_names("Sainte\u2011Chapelle or Closed\u202fMondays Gallery", names) == (
+        "[[place:p_sainte|Sainte\u2011Chapelle]] or [[place:p_mon|Closed\u202fMondays Gallery]]")
+
+    merge_names(names, {"La Tertulia": "osm_other"})  # two places with one name: which is meant? Neither.
+    assert link_names("La Tertulia", names) == "La Tertulia"
+
+
+def test_the_call_after_the_last_tool_round_can_only_answer() -> None:
+    llm = ScriptedLLMClient([tool_calls(("get_day", '{"day": 1}'))] * MAX_TOOL_ROUNDS + [reply("Day 1 is set.")])
+    _run(llm, ToolRegistry([_DayTool()]))
+    assert [len(call.tools) for call in llm.calls] == [1] * MAX_TOOL_ROUNDS + [0]

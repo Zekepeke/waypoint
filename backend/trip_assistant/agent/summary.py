@@ -10,8 +10,7 @@ from typing import Optional
 
 from trip_assistant.conversations.models import StoredMessage
 from trip_assistant.llm.client import LLMClient
-from trip_assistant.llm.types import ChatMessage, Completed, LLMError, TextDelta
-from trip_assistant.llm.usage import TokenBudget
+from trip_assistant.llm.types import ChatMessage, LLMError, TextDelta
 from trip_assistant.prompts.builder import history_messages
 
 logger = logging.getLogger(__name__)
@@ -28,7 +27,6 @@ async def summarize(
     llm: LLMClient,
     previous: Optional[str],
     messages: Sequence[StoredMessage],
-    budget: TokenBudget,
     model: Optional[str] = None,
 ) -> Optional[str]:
     """The previous summary extended with `messages` (whole turns). None if the model couldn't be asked."""
@@ -44,8 +42,6 @@ async def summarize(
         async for event in llm.stream_chat(prompt, (), max_tokens=SUMMARY_MAX_TOKENS, model=model):
             if isinstance(event, TextDelta):
                 parts.append(event.text)
-            elif isinstance(event, Completed):
-                budget.record(event.usage)
     except LLMError as exc:
         logger.warning("Couldn't refresh the conversation summary: %s", exc)
         return None

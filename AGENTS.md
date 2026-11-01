@@ -15,7 +15,7 @@ For full detail, read the docs in `docs/` rather than relying on this summary:
 - Backend: Python + FastAPI
 - Auth & DB: Firebase Authentication + Cloud Firestore
 - Place & route data (open data, no Google Maps Platform): OpenStreetMap via Geoapify (geocoding, places, fallback routing), Wikipedia/Wikidata (landmarks, fame, photos), place photos for plan cards from Wikimedia Commons and Mapillary street-level imagery (`MAPILLARY_ACCESS_TOKEN`, optional) with a Mapbox Static map of the spot when neither has one (`backend/recommendation_system/places/photos.py`, `frontend/src/components/PlaceImage.tsx`; both photo sources are CC BY-SA, so photos show their credit), Mapbox Directions (routing), Open-Meteo (weather), TomTom Search for opening hours of restaurants/cafes/bars/shops that OSM lacks (`TOMTOM_API_KEY`, optional; filled into plans before scheduling and credited on cards, `backend/recommendation_system/places/tomtom.py`); Mapbox GL JS (Mapbox Standard style) for the trip map, with its own URL-restricted public token `NEXT_PUBLIC_MAPBOX_TOKEN` (the one key the browser holds; place and routing keys stay on the backend). Firebase is the only Google service in use.
-- LLM: Groq (`GROQ_API_KEY`; `openai/gpt-oss-120b`, falling back to `openai/gpt-oss-20b`) for the trip assistant in `backend/trip_assistant/` (the Design Document named Gemini, dropped with the move off Google APIs)
+- LLM: Groq (`GROQ_API_KEY`; `openai/gpt-oss-120b`, falling back to `openai/gpt-oss-20b`) for the trip assistant in `backend/trip_assistant/` (the Design Document named Gemini, dropped with the move off Google APIs); it answers from the trip's data and proposes edits (change sets the traveler previews, applies and can undo; code checks every edit, nothing is written without approval)
 - Other external APIs (planned per the Design Document): Duffel (flights/hotels)
 - Hosting: Vercel (frontend), same FastAPI backend deployed alongside it
 
@@ -30,7 +30,7 @@ waypoint/
 ├── backend/           FastAPI app
 │   ├── app/           application code (app/main.py is the entrypoint)
 │   ├── recommendation_system/  itinerary generation (deterministic, from real place data)
-│   ├── trip_assistant/         the trip's chat assistant (Groq; read-only tools over the stored plan)
+│   ├── trip_assistant/         the trip's chat assistant (Groq; lookups over the stored plan, and edits it proposes)
 │   └── tests/         pytest suite
 ├── docs/              Project Charter, Backlog, Design Document (PDFs)
 ├── ai-log/prompts/    per-person, per-day logs of prompts used with AI tools (class requirement)
@@ -85,8 +85,11 @@ real APIs and spends the shared Geoapify quota (3,000 credits/day, roughly 60-10
 
 After changing anything in `backend/trip_assistant/` that shapes answers (the rules in `prompts/`, the tools in
 `tools/read/`, the views in `context/`, the model), run its grounding evals:
-`cd backend && python -m trip_assistant.evals.run_evals` (22 questions with known answers about a fixed trip, real
-Groq calls paced under the free tier's tokens-per-minute limit). See `backend/trip_assistant/README.md`.
+`cd backend && python -m trip_assistant.evals.run_evals` (43 questions with known answers about a fixed trip, including
+edit requests and questions whose intent is only implied; real Groq calls paced under the free tier's tokens-per-minute limit; `--only edit` runs just the
+edits; an edit case costs about 10K tokens, so run a subset when that's what changed). Changes to
+`changes/` (apply, undo) are covered by `pytest`, including Firestore emulator tests. See
+`backend/trip_assistant/README.md`.
 
 ## Team and story ownership
 

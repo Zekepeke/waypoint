@@ -60,7 +60,7 @@ def test_non_member_is_forbidden(harness: Harness) -> None:
     harness.as_user(OUTSIDER)
     for response in (harness.client.get(harness.url()), harness.client.post(harness.url(), json={})):
         assert response.status_code == 403
-        assert response.json()["error"]["code"] == "TRIP_ACCESS_DENIED"
+        assert response.json()["error"]["code"] == "not_a_member"
 
 
 def test_public_trip_visitor_is_still_forbidden(harness: Harness) -> None:

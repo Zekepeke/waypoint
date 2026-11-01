@@ -97,6 +97,9 @@ class BudgetTooLow(DomainError): ...
 class PreferencesInvalid(DomainError): ...
 
 
+class StopsInvalid(DomainError): ...
+
+
 # ---- trips ----
 
 
@@ -168,6 +171,18 @@ class ConversationNotFound(DomainError): ...
 class AssistantUnavailable(DomainError): ...
 
 
+class ChangeNotFound(DomainError): ...
+
+
+class PlaceNotFound(DomainError): ...
+
+
+class ChangeStale(DomainError): ...
+
+
+class ChangeAlreadyDecided(DomainError): ...
+
+
 # (HTTP status, code, message, field)
 _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     MissingToken: (401, "MISSING_TOKEN", "Authentication is required.", None),
@@ -189,6 +204,7 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     MustVisitTooMany: (422, "MUST_VISIT_TOO_MANY", "That's more must-visit places than a trip can hold.", "mustVisit"),
     BudgetTooLow: (422, "BUDGET_TOO_LOW", "That budget is too low to plan this trip around.", "budget"),
     PreferencesInvalid: (422, "PREFERENCES_INVALID", "Those trip preferences can't be used for this trip.", "preferences"),
+    StopsInvalid: (422, "STOPS_INVALID", "Those stops can't be used for this trip.", "stops"),
     PlanEditInvalid: (422, "PLAN_EDIT_INVALID", "That change doesn't fit this trip's plan. Reload the page and try again.", "days"),
     RecommendationsNotGenerated: (404, "NOT_GENERATED", "This trip has no recommendations yet. Generate a plan first.", None),
     TripNotFound: (404, "TRIP_NOT_FOUND", "The requested trip was not found.", None),
@@ -210,6 +226,11 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     # Another member's conversation is reported as missing too: conversations are private.
     ConversationNotFound: (404, "CONVERSATION_NOT_FOUND", "That conversation was not found.", None),
     AssistantUnavailable: (503, "ASSISTANT_UNAVAILABLE", "The trip assistant isn't available right now. Please try again.", None),
+    # An assistant change set is private to the member it was proposed to, like the conversation it's in.
+    ChangeNotFound: (404, "CHANGE_NOT_FOUND", "That change was not found.", None),
+    PlaceNotFound: (404, "PLACE_NOT_FOUND", "That place isn't one of this trip's places.", None),
+    ChangeStale: (409, "CHANGE_STALE", "The trip changed after this was proposed, so it wasn't applied. Ask the assistant again for an up-to-date change.", None),
+    ChangeAlreadyDecided: (409, "CHANGE_ALREADY_DECIDED", "This change was already applied, discarded or undone.", None),
 }
 
 # Transient Firestore failures are our fault, not the caller's.

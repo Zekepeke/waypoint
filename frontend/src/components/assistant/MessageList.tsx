@@ -1,8 +1,9 @@
 "use client";
 
 import React, { useEffect, useRef } from "react";
-import { splitPlaceLinks, type AssistantMessage } from "@/lib/assistant";
+import { splitPlaceLinks, type AssistantChangeSet, type AssistantMessage } from "@/lib/assistant";
 import { splitBold } from "@/lib/assistantFormat";
+import ChangeSetCard, { type ChangeAction } from "./ChangeSetCard";
 
 export type PlaceLinkHandlers = {
   /** Whether a place id is on the trip page (an itinerary card or a suggestion) and can be opened. */
@@ -48,6 +49,21 @@ function AnswerText({ text, links }: { text: string; links: PlaceLinkHandlers })
   );
 }
 
+/** What the chat does with a change an answer proposed (Story 9). */
+export type ChangeHandlers = {
+  canDecide: boolean;
+  /** The action in flight, per change id. */
+  deciding: Record<string, ChangeAction>;
+  /** The last error, per change id (e.g. the trip changed since it was proposed). */
+  errors: Record<string, string>;
+  onApply: (change: AssistantChangeSet) => void;
+  onDiscard: (change: AssistantChangeSet) => void;
+  onUndo: (change: AssistantChangeSet) => void;
+  /** The change shown on the trip page now, if any, and how to show or hide one there. */
+  previewingId?: string | null;
+  onPreview?: (change: AssistantChangeSet) => void;
+};
+
 export type MessageListProps = PlaceLinkHandlers & {
   messages: AssistantMessage[];
   /** The question being answered right now, and the answer so far. */
@@ -56,6 +72,7 @@ export type MessageListProps = PlaceLinkHandlers & {
   /** What the assistant is looking up ("Checking day 2"), while a lookup runs. */
   toolStatus: string | null;
   onPickSuggestion: (question: string) => void;
+  changes?: ChangeHandlers;
 };
 
 function Status({ text }: { text: string }) {
@@ -75,6 +92,7 @@ export default function MessageList({
   canOpenPlace,
   onOpenPlace,
   onPickSuggestion,
+  changes,
 }: MessageListProps) {
   const endRef = useRef<HTMLDivElement>(null);
   const links = { canOpenPlace, onOpenPlace };
@@ -104,12 +122,24 @@ export default function MessageList({
   return (
     <div className="wp-chat" aria-live="polite">
       {messages.map((message) => (
-        <div
-          key={message.id}
-          className={`wp-bubble whitespace-pre-wrap leading-relaxed ${message.role === "user" ? "wp-bubble--user" : ""}`}
-        >
-          {message.role === "assistant" ? <AnswerText text={message.content} links={links} /> : message.content}
-        </div>
+        <React.Fragment key={message.id}>
+          <div className={`wp-bubble whitespace-pre-wrap leading-relaxed ${message.role === "user" ? "wp-bubble--user" : ""}`}>
+            {message.role === "assistant" ? <AnswerText text={message.content} links={links} /> : message.content}
+          </div>
+          {message.change && changes && (
+            <ChangeSetCard
+              change={message.change}
+              deciding={changes.deciding[message.change.id] ?? null}
+              error={changes.errors[message.change.id] ?? null}
+              canDecide={changes.canDecide}
+              onApply={() => message.change && changes.onApply(message.change)}
+              onDiscard={() => message.change && changes.onDiscard(message.change)}
+              onUndo={() => message.change && changes.onUndo(message.change)}
+              previewing={changes.previewingId === message.change.id}
+              onPreview={changes.onPreview && (() => message.change && changes.onPreview?.(message.change))}
+            />
+          )}
+        </React.Fragment>
       ))}
       {pendingQuestion !== null && (
         <>

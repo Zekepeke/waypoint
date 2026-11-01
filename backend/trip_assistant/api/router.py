@@ -6,9 +6,11 @@
   PATCH  /trips/{tripId}/assistant/conversations/{id}                  rename
   DELETE /trips/{tripId}/assistant/conversations/{id}
   POST   /trips/{tripId}/assistant/conversations/{id}/messages         ask; the answer streams back (agent/events.py)
+  GET    /trips/{tripId}/assistant/places/{placeId}                    a place an answer links to, for its card
 
 Trip members only. Anything that fails before the answer starts (auth, membership, validation, rate limit) is an
-ordinary JSON error; once streaming, failures arrive as an `error` event.
+ordinary JSON error; once streaming, failures arrive as an `error` event. An answer that proposed a change to the
+trip comes with a `change_set` event just before `done`; applying it is api/changes.py.
 """
 
 from __future__ import annotations
@@ -26,27 +28,39 @@ from google.cloud.firestore import Client as FirestoreClient
 
 from app.config import Settings, get_settings
 from app.dependencies import get_weather_service, require_profile
-from app.errors import ConversationNotFound, ErrorResponse
+from app.errors import ConversationNotFound, ErrorResponse, PlaceNotFound
 from app.firebase import get_db
 from app.rate_limit import limit_chat_messages
 from app.schemas.trips import TripOut
 from app.schemas.users import UserOut
 from app.services.weather import WeatherService
 from recommendation_system.places.tomtom import TomTomHours
+from recommendation_system.schemas import Recommendation
+from recommendation_system.schemas.common import PlaceId
+from recommendation_system.storage import repository as plan_repo
 from trip_assistant.agent.events import ASSISTANT_ERROR, TurnFailed, encode_event, encode_sse
 from trip_assistant.agent.links import ids_in_links
-from trip_assistant.agent.loop import TurnCompleted, run_turn
+from trip_assistant.agent.loop import (
+    EDIT_TURN_DEADLINE_S,
+    MAX_EDIT_TOOL_ROUNDS,
+    MAX_TOOL_ROUNDS,
+    TURN_DEADLINE_S,
+    TurnCompleted,
+    run_turn,
+)
 from trip_assistant.agent.summary import summarize
 from trip_assistant.api.dependencies import (
+    get_change_store,
     get_conversation_store,
     get_llm_client,
     get_flight_lookup,
-    get_token_budget,
+    get_stop_finder,
     get_tomtom,
     get_tool_registry,
     require_trip_member,
 )
 from trip_assistant.api.schemas import (
+    ChangeSetOut,
     ConversationDetailOut,
     ConversationId,
     ConversationOut,
@@ -57,15 +71,16 @@ from trip_assistant.api.schemas import (
     title_from_message,
     visible_messages,
 )
+from trip_assistant.changes.repository import ChangeStore
+from trip_assistant.changes.service import new_change_set
 from trip_assistant.conversations.models import Conversation
 from trip_assistant.conversations.repository import ConversationStore
 from trip_assistant.llm.client import LLMClient
-from trip_assistant.llm.usage import TokenBudget
 from trip_assistant.prompts.builder import build_messages, format_local_time, history_window_start
 from trip_assistant.context.snapshot import TripSnapshot, load_trip_snapshot
 from trip_assistant.prompts.context_block import render_trip_section
-from trip_assistant.prompts.system import SYSTEM_RULES
-from trip_assistant.tools.registry import FlightLookup, ToolContext, ToolRegistry
+from trip_assistant.prompts.system import rules_for
+from trip_assistant.tools.registry import FlightLookup, StopFinder, ToolContext, ToolRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +96,10 @@ _ERRORS: dict[int | str, dict[str, Any]] = {
 
 def _itinerary_ids(snapshot: TripSnapshot) -> set[str]:
     return {a.place_id for d in snapshot.days for a in d.activities if a.place_id}
+
+
+def _itinerary_names(snapshot: TripSnapshot) -> dict[str, str]:
+    return {a.name: a.place_id for d in snapshot.days for a in d.activities if a.place_id}
 
 
 def _owned(store: ConversationStore, trip_id: str, conversation_id: str, uid: str) -> Conversation:
@@ -125,15 +144,19 @@ async def get_conversation(
     trip: TripOut = Depends(require_trip_member),
     caller: UserOut = Depends(require_profile),
     store: ConversationStore = Depends(get_conversation_store),
+    changes: ChangeStore = Depends(get_change_store),
 ) -> ConversationDetailOut:
-    # The conversation and its messages are read together; the messages go out only if the caller owns it.
-    conversation, messages = await asyncio.gather(
+    # The conversation, its messages and its proposed changes are read together; they go out only if the caller
+    # owns it.
+    conversation, messages, proposed = await asyncio.gather(
         run_in_threadpool(store.get, trip.id, conversation_id),
         run_in_threadpool(store.list_messages, trip.id, conversation_id),
+        run_in_threadpool(changes.list_for_conversation, trip.id, conversation_id),
     )
     if conversation is None or conversation.owner_uid != caller.uid:
         raise ConversationNotFound()
-    return ConversationDetailOut(conversation=ConversationOut.of(conversation), messages=visible_messages(messages))
+    return ConversationDetailOut(conversation=ConversationOut.of(conversation),
+                                 messages=visible_messages(messages, {c.id: c for c in proposed}))
 
 
 @router.patch(
@@ -168,6 +191,20 @@ def delete_conversation(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+@router.get("/{trip_id}/assistant/places/{place_id}", response_model=Recommendation, responses=_ERRORS)
+def get_linked_place(
+    place_id: Annotated[PlaceId, Path()],
+    trip: TripOut = Depends(require_trip_member),
+    db: FirestoreClient = Depends(get_db),
+) -> Recommendation:
+    """One of the trip's scored places, for the card a place link in an answer opens when the trip page doesn't
+    show that place (a suggestion below Additional Activities' cut, say). One document read."""
+    place = plan_repo.load_recommendation(db, trip.id, place_id)
+    if place is None:
+        raise PlaceNotFound()
+    return place
+
+
 @router.post(
     "/{trip_id}/assistant/conversations/{conversation_id}/messages",
     response_class=StreamingResponse,
@@ -179,14 +216,15 @@ async def send_message(
     trip: TripOut = Depends(require_trip_member),
     caller: UserOut = Depends(limit_chat_messages),
     store: ConversationStore = Depends(get_conversation_store),
+    changes: ChangeStore = Depends(get_change_store),
     llm: LLMClient = Depends(get_llm_client),
     registry: ToolRegistry = Depends(get_tool_registry),
-    budget: TokenBudget = Depends(get_token_budget),
     settings: Settings = Depends(get_settings),
     db: FirestoreClient = Depends(get_db),
     weather: WeatherService = Depends(get_weather_service),
     tomtom: TomTomHours = Depends(get_tomtom),
     flight_lookup: tuple[Optional[FlightLookup], bool] = Depends(get_flight_lookup),
+    find_stop: Optional[StopFinder] = Depends(get_stop_finder),
 ) -> StreamingResponse:
     conversation = await run_in_threadpool(_owned, store, trip.id, conversation_id, caller.uid)
     snapshot = await load_trip_snapshot(db, trip)
@@ -197,7 +235,8 @@ async def send_message(
     local_time = format_local_time(payload.client_now)
     today = payload.client_now.date() if payload.client_now else datetime.now(timezone.utc).date()
     ctx = ToolContext(trip_id=trip.id, trip=trip, user_id=caller.uid, db=db, snapshot=snapshot, today=today,
-                      weather=weather, tomtom=tomtom, flights=flight_lookup[0], flights_test_mode=flight_lookup[1])
+                      weather=weather, tomtom=tomtom, flights=flight_lookup[0], flights_test_mode=flight_lookup[1],
+                      find_stop=find_stop)
     known_ids = _itinerary_ids(snapshot) | ids_in_links(m.content or "" for m in history)
 
     async def events() -> AsyncIterator[bytes]:
@@ -206,13 +245,13 @@ async def send_message(
             # The window just moved past some turns: fold them into the summary (one small call, every few turns).
             dropped = await run_in_threadpool(
                 store.list_messages, trip.id, conversation_id, from_seq=turn_starts[conversation.summary_through_turn])
-            refreshed = await summarize(llm, summary, [m for m in dropped if m.seq < from_seq], budget,
+            refreshed = await summarize(llm, summary, [m for m in dropped if m.seq < from_seq],
                                         model=settings.groq_fallback_model)
             if refreshed is not None:
                 summary = refreshed
                 await run_in_threadpool(store.update_summary, trip.id, conversation_id, refreshed, window_start)
         prompt = build_messages(
-            rules=SYSTEM_RULES,
+            rules=rules_for(registry.has_writes),
             trip_section=render_trip_section(snapshot),
             summary=summary,
             history=history,
@@ -226,15 +265,28 @@ async def send_message(
             prompt=prompt,
             question=payload.content,
             conversation_id=conversation_id,
-            budget=budget,
-            tokens_per_minute=settings.assistant_tokens_per_minute,
             local_time=local_time,
             known_place_ids=known_ids,
+            known_place_names=_itinerary_names(snapshot),
+            max_tool_rounds=MAX_EDIT_TOOL_ROUNDS if registry.has_writes else MAX_TOOL_ROUNDS,
+            deadline_s=EDIT_TURN_DEADLINE_S if registry.has_writes else TURN_DEADLINE_S,
         ):
             if not isinstance(event, TurnCompleted):
                 yield encode_event(event)
                 continue
             result = event.result
+            change = None
+            if not ctx.change_draft.is_empty:
+                # Saved before the answer that refers to it, so a saved answer never points at a missing change.
+                change = new_change_set(ctx.change_draft, snapshot, conversation_id, caller.uid)
+                result.messages[-1].change_id = change.id
+                try:
+                    await run_in_threadpool(changes.create, change)
+                except Exception:
+                    logger.exception("Couldn't save proposed change (trip %s, conversation %s)", trip.id,
+                                     conversation_id)
+                    yield encode_event(TurnFailed(ASSISTANT_ERROR, "Couldn't save the proposed change. Please try again."))
+                    return
             try:
                 saved = await run_in_threadpool(
                     store.append_turn,
@@ -250,10 +302,12 @@ async def send_message(
                 logger.exception("Couldn't save assistant turn (trip %s, conversation %s)", trip.id, conversation_id)
                 yield encode_event(TurnFailed(ASSISTANT_ERROR, "Couldn't save this answer. Please try again."))
                 return
+            if change is not None:
+                yield encode_sse("change_set", {"change": ChangeSetOut.of(change).model_dump(by_alias=True, mode="json")})
             yield encode_sse(
                 "done",
                 {
-                    "message": MessageOut.of(saved[-1]).model_dump(by_alias=True, mode="json"),
+                    "message": MessageOut.of(saved[-1], change).model_dump(by_alias=True, mode="json"),
                     "usage": {
                         "promptTokens": result.usage.prompt_tokens,
                         "cachedTokens": result.usage.cached_tokens,

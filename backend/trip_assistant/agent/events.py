@@ -3,6 +3,8 @@
   tool_start  {callId, name, label}   a lookup started ("Checking day 2")
   tool_end    {callId, name, ok}
   delta       {text}                  the next piece of the answer
+  reset       {}                      drop the text streamed so far: the answer is being written again
+  change_set  {change}                a change the answer proposed, for the traveler to apply or discard (just before done)
   done        {message, usage}        the saved answer; message.content is final (the UI replaces the streamed text)
   error       {code, message, retryable}
 
@@ -53,6 +55,14 @@ class AnswerDelta:
         return {"text": self.text}
 
 
+@dataclass(frozen=True)
+class AnswerReset:
+    event: ClassVar[str] = "reset"
+
+    def data(self) -> dict[str, object]:
+        return {}
+
+
 # Error codes the browser can switch on.
 ASSISTANT_BUSY = "ASSISTANT_BUSY"
 ASSISTANT_UNAVAILABLE = "ASSISTANT_UNAVAILABLE"
@@ -70,7 +80,7 @@ class TurnFailed:
         return {"code": self.code, "message": self.message, "retryable": self.retryable}
 
 
-StreamEvent = Union[ToolStarted, ToolFinished, AnswerDelta, TurnFailed]
+StreamEvent = Union[ToolStarted, ToolFinished, AnswerDelta, AnswerReset, TurnFailed]
 
 
 def encode_event(event: StreamEvent) -> bytes:
