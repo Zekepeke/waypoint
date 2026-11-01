@@ -151,6 +151,19 @@ def test_leaving_removes_the_member_everywhere(emulator_db, ids):
     assert_in_step(emulator_db, trip.id, {ids.owner: "owner"})
 
 
+def test_leaving_bumps_the_version_and_live_state_without_a_check(emulator_db, ids):
+    trip = new_trip(emulator_db, ids.owner, [ids.a])
+    trip_ref = emulator_db.collection("trips").document(trip.id)
+    version_before = raw(emulator_db, trip.id).get("version", 0)
+
+    trip_membership.leave_trip(emulator_db, trip.id, ids.a)
+
+    data = raw(emulator_db, trip.id)
+    live = trip_ref.collection("live").document("state").get().to_dict()
+    assert data["version"] == version_before + 1 and data["updatedBy"] == ids.a
+    assert live["version"] == data["version"]
+
+
 def test_owner_leaving_hands_ownership_on_and_updates_member_ids(emulator_db, ids):
     trip = new_trip(emulator_db, ids.owner, [ids.a])
 

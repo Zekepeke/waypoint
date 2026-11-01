@@ -49,6 +49,23 @@ def check_version(current: int, expected: Optional[int]) -> None:
         raise TripConflict(current)
 
 
+def queue_bump(
+    transaction: firestore.Transaction,
+    trip_ref: firestore.DocumentReference,
+    data: dict[str, Any],
+    updated_by: Optional[str],
+    fields: Optional[dict[str, Any]] = None,
+) -> int:
+    """Queue, on a transaction that has already read the trip (`data`), the version bump on the trip and its
+    live/state, along with any other `fields` for the trip doc. For transactions that do their own reads, like
+    accepting an invite or leaving a trip; mutate_trip is this plus the version check. Returns the new version."""
+    now = datetime.now(timezone.utc)
+    version = stored_version(data) + 1
+    transaction.update(trip_ref, {**(fields or {}), "version": version, "updatedAt": now, "updatedBy": updated_by})
+    transaction.set(live_state_ref(trip_ref), live_state(version, now, updated_by))
+    return version
+
+
 @firestore.transactional
 def _mutate(
     transaction: firestore.Transaction,
@@ -66,11 +83,7 @@ def _mutate(
 
     fields = apply(transaction, trip_ref, data)
 
-    now = datetime.now(timezone.utc)
-    version = current + 1
-    transaction.update(trip_ref, {**fields, "version": version, "updatedAt": now, "updatedBy": updated_by})
-    transaction.set(live_state_ref(trip_ref), live_state(version, now, updated_by))
-    return version
+    return queue_bump(transaction, trip_ref, data, updated_by, fields)
 
 
 def mutate_trip(
