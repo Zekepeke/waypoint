@@ -551,9 +551,10 @@ def get_trip(
     return access.load_trip_for_role(db, caller, trip_id, "viewer")
 
 
-def rename_trip(db: FirestoreClient, trip_id: str, name: str) -> TripOut:
-    """Rename a trip (the route has already checked the caller may: editors and owners)."""
-    updated = trips_repo.set_name(db, trip_id, name)
+def rename_trip(db: FirestoreClient, caller: UserOut, trip_id: str, name: str, expected_version: int) -> TripOut:
+    """Rename a trip (the route has already checked the caller may: editors and owners). TripConflict if the trip
+    is no longer at expected_version."""
+    updated = trips_repo.set_name(db, trip_id, name, expected_version, caller.uid)
     if updated is None:
         raise TripNotFound()
     return updated
@@ -640,7 +641,7 @@ def remove_trip_member(
         logger.info("member remove trip=%s by=%s target=%s (not a member; invite cleared)", trip_id, caller.uid, target_user_id)
         return trip
 
-    updated = trips_repo.remove_trip_member(db, trip_id, target_user_id)
+    updated = trips_repo.remove_trip_member(db, trip_id, target_user_id, caller.uid)
     if updated is None:
         raise TripNotFound()
     invites_repo.delete_invite(db, trip_id, target_user_id)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import date
 from typing import Annotated, Optional
@@ -12,6 +13,7 @@ from app.dependencies import (
     get_weather_service,
     get_wikipedia_service,
     optional_profile,
+    require_expected_version,
     require_profile,
     require_trip_role,
 )
@@ -232,10 +234,14 @@ def get_trip(trip: TripOut = Depends(require_trip_role("viewer"))) -> TripOut:
 def rename_trip(
     payload: NameUpdate,
     trip: TripOut = Depends(require_trip_role("editor")),
+    expected_version: int = Depends(require_expected_version),
+    caller: UserOut = Depends(require_profile),
     db: FirestoreClient = Depends(get_db),
 ) -> TripOut:
-    """Rename the trip (1-100 characters). Owners and editors only."""
-    return trips_service.rename_trip(db, trip.id, payload.name)
+    """Rename the trip (1-100 characters). Owners and editors only. 409 trip_conflict if the trip is no longer at
+    expectedVersion."""
+    recommender_service.wait_for_pending_save_sync(trip.id)  # a generation still saving bumps the version first
+    return trips_service.rename_trip(db, caller, trip.id, payload.name, expected_version)
 
 
 @router.put(
@@ -283,8 +289,11 @@ async def get_trip_workspace(
     # require_trip_role has already failed the request with a 404/403, so no plan data goes to someone who can't
     # see it.
     trip_id = trip.id
+    if await recommender_service.wait_for_pending_save(trip_id):  # a generation just saved: the version moved with it
+        trip = await asyncio.to_thread(trips_service.get_trip, db, caller, trip_id)
     plan = await recommender_service.get_plan_for_trip(
         db, trip_id, weather_service=weather_service, wikipedia_service=wikipedia_service)
+    plan = plan.model_copy(update={"version": trip.version})
     route: Optional[TripRouteResult] = None
     if trip.trip_type != "destination" and len(plan.stops or trip.stops) >= 2:
         try:

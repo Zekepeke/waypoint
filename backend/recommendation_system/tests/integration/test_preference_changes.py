@@ -155,7 +155,7 @@ def api(monkeypatch):
     saved: dict[str, object] = {}
     trip = {"value": _trip()}
 
-    def set_preferences(db, trip_id, changes):
+    def set_preferences(db, trip_id, changes, expected_version, updated_by):
         saved.update(changes)
         return trip["value"]
 
@@ -171,43 +171,43 @@ def api(monkeypatch):
 
 def test_only_owners_and_editors_change_preferences(api):
     api.trip["value"] = _trip("viewer")
-    assert api.put("/trips/trip-1/preferences", json={"pace": "relaxed"}).status_code == 403
+    assert api.put("/trips/trip-1/preferences?expectedVersion=0", json={"pace": "relaxed"}).status_code == 403
     assert api.saved == {}
     api.trip["value"] = _trip("editor")
-    res = api.put("/trips/trip-1/preferences", json={"pace": "relaxed", "styles": ["museums", "food"]})
+    res = api.put("/trips/trip-1/preferences?expectedVersion=0", json={"pace": "relaxed", "styles": ["museums", "food"]})
     assert res.status_code == 200, res.text
     assert api.saved == {"pace": "relaxed", "styles": ["museums", "food"], "tripStyles": ["museums", "food"]}
 
 
 @pytest.mark.parametrize("body", [{}, {"styles": []}, {"styles": ["skydiving"]}, {"pace": "frantic"}])
 def test_bad_preferences_are_rejected(api, body):
-    assert api.put("/trips/trip-1/preferences", json=body).status_code == 422
+    assert api.put("/trips/trip-1/preferences?expectedVersion=0", json=body).status_code == 422
     assert api.saved == {}
 
 
 def test_a_distance_outside_the_trip_types_range_is_rejected(api):
-    res = api.put("/trips/trip-1/preferences", json={"detourKm": 45})  # destination trips: 0 - 30 km
+    res = api.put("/trips/trip-1/preferences?expectedVersion=0", json={"detourKm": 45})  # destination trips: 0 - 30 km
     assert res.status_code == 422 and res.json()["error"]["code"] == "PREFERENCES_INVALID"
     assert api.saved == {}
 
 
 def test_narrowing_the_distance_records_the_range_must_visits_were_picked_under(api):
     api.trip["value"] = _trip(detourKm=20)
-    assert api.put("/trips/trip-1/preferences", json={"detourKm": 5}).status_code == 200
+    assert api.put("/trips/trip-1/preferences?expectedVersion=0", json={"detourKm": 5}).status_code == 200
     assert api.saved["detourKm"] == 5 and api.saved["mustVisitDetourKm"] == 20
 
     api.saved.clear()
     api.trip["value"] = _trip(detourKm=5, mustVisitDetourKm=20)
-    assert api.put("/trips/trip-1/preferences", json={"detourKm": 2}).status_code == 200
+    assert api.put("/trips/trip-1/preferences?expectedVersion=0", json={"detourKm": 2}).status_code == 200
     assert api.saved["mustVisitDetourKm"] == 20  # still the widest they were picked under
 
     api.saved.clear()
-    assert api.put("/trips/trip-1/preferences", json={"detourKm": 25}).status_code == 200
+    assert api.put("/trips/trip-1/preferences?expectedVersion=0", json={"detourKm": 25}).status_code == 200
     assert api.saved["mustVisitDetourKm"] is None  # the new distance covers them again
 
 
 def test_accommodations_and_airline_are_saved_and_the_airline_can_be_cleared(api):
-    res = api.put("/trips/trip-1/preferences", json={"accommodations": ["Hostel"], "preferredAirline": None})
+    res = api.put("/trips/trip-1/preferences?expectedVersion=0", json={"accommodations": ["Hostel"], "preferredAirline": None})
     assert res.status_code == 200, res.text
     assert api.saved == {"accommodations": ["Hostel"], "preferredAirline": None}
 
@@ -225,11 +225,11 @@ def test_the_recorded_range_reaches_generation():
 def test_the_forms_other_answers_are_saved_so_editing_shows_them(api):
     body = {"activities": ["Hiking", "Museums"], "activityRequests": "A cooking class", "accommodationRequests": None,
             "dailyDrivingDistance": 250}
-    res = api.put("/trips/trip-1/preferences", json=body)
+    res = api.put("/trips/trip-1/preferences?expectedVersion=0", json=body)
     assert res.status_code == 200, res.text
     assert api.saved == {"activities": ["Hiking", "Museums"], "activityRequests": "A cooking class",
                          "accommodationRequests": None, "dailyDrivingDistance": 250}
-    assert api.put("/trips/trip-1/preferences", json={"dailyDrivingDistance": 5000}).status_code == 422
+    assert api.put("/trips/trip-1/preferences?expectedVersion=0", json={"dailyDrivingDistance": 5000}).status_code == 422
 
 
 def test_trip_creation_keeps_the_forms_other_answers():
@@ -245,7 +245,7 @@ def test_trip_creation_keeps_the_forms_other_answers():
 
 
 def test_suggest_hotels_and_suggest_transport_can_be_toggled(api):
-    res = api.put("/trips/trip-1/preferences", json={"suggestHotels": False, "suggestTransport": False})
+    res = api.put("/trips/trip-1/preferences?expectedVersion=0", json={"suggestHotels": False, "suggestTransport": False})
     assert res.status_code == 200, res.text
     assert api.saved == {"suggestHotels": False, "suggestTransport": False}
 

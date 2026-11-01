@@ -169,21 +169,21 @@ def test_budget_can_be_changed_by_owners_and_editors_only(monkeypatch):
 
     saved: dict[str, float] = {}
     monkeypatch.setattr(plan_router.trips_repo, "set_budget",
-                        lambda db, trip_id, budget: saved.update(budget=budget) or stored("owner", budget))
+                        lambda db, trip_id, budget, expected_version, updated_by: saved.update(budget=budget) or stored("owner", budget))
     app.dependency_overrides[dependencies.require_profile] = lambda: user
     app.dependency_overrides[get_db] = lambda: None
     api = TestClient(app)
     try:
         monkeypatch.setattr(plan_router.trips_repo, "get_trip", lambda db, trip_id: stored("viewer"))
-        assert api.put("/trips/trip-1/budget", json={"budget": 2000}).status_code == 403
+        assert api.put("/trips/trip-1/budget?expectedVersion=0", json={"budget": 2000}).status_code == 403
         assert saved == {}
 
         monkeypatch.setattr(plan_router.trips_repo, "get_trip", lambda db, trip_id: stored("owner"))
-        res = api.put("/trips/trip-1/budget", json={"budget": 30})  # 3 days needs at least $75
+        res = api.put("/trips/trip-1/budget?expectedVersion=0", json={"budget": 30})  # 3 days needs at least $75
         assert res.status_code == 422 and res.json()["error"]["code"] == "BUDGET_TOO_LOW"
         assert "at least $75" in res.json()["error"]["message"] and saved == {}
 
-        res = api.put("/trips/trip-1/budget", json={"budget": 2000})
+        res = api.put("/trips/trip-1/budget?expectedVersion=0", json={"budget": 2000})
         assert res.status_code == 200, res.text
         assert saved == {"budget": 2000} and res.json()["preferences"]["budget"] == 2000
     finally:

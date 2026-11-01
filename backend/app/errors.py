@@ -16,6 +16,8 @@ class ErrorBody(BaseModel):
     code: str
     message: str
     field: Optional[str] = None
+    # Only on trip_conflict (409): the version the trip is at now. Left out of every other error.
+    currentVersion: Optional[int] = None
 
 
 class ErrorResponse(BaseModel):
@@ -116,6 +118,20 @@ class NotAMember(DomainError): ...
 class OwnerOnly(DomainError): ...
 
 
+# ---- concurrent edits (Story 12) ----
+
+
+class TripConflict(DomainError):
+    """The trip changed since the caller last saw it (its version is not the expectedVersion they sent)."""
+
+    def __init__(self, current_version: int, message: Optional[str] = None) -> None:
+        super().__init__(message)
+        self.current_version = current_version
+
+
+class ExpectedVersionRequired(DomainError): ...
+
+
 class QueryTooShort(DomainError): ...
 
 
@@ -179,6 +195,8 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     TripAccessDenied: (403, "TRIP_ACCESS_DENIED", "You do not have access to this trip.", None),
     NotAMember: (403, "not_a_member", "You are not a member of this trip.", None),
     OwnerOnly: (403, "owner_only", "Only the trip's owner can do that.", None),
+    TripConflict: (409, "trip_conflict", "This trip was just updated by someone else.", None),
+    ExpectedVersionRequired: (400, "expected_version_required", "Send the trip version you are editing as expectedVersion.", "expectedVersion"),
     QueryTooShort: (400, "query_too_short", "Type at least 2 characters to search.", "q"),
     CannotInviteSelf: (400, "cannot_invite_self", "You can't invite yourself.", "uid"),
     AlreadyAMember: (400, "already_a_member", "That person is already on this trip.", "uid"),
@@ -202,15 +220,20 @@ _TRANSIENT = (
 )
 
 
-def _respond(status: int, code: str, message: str, field: Optional[str] = None) -> JSONResponse:
-    body = ErrorResponse(error=ErrorBody(code=code, message=message, field=field))
+def _respond(
+    status: int, code: str, message: str, field: Optional[str] = None, current_version: Optional[int] = None
+) -> JSONResponse:
+    body = ErrorResponse(error=ErrorBody(code=code, message=message, field=field, currentVersion=current_version))
+    content = body.model_dump()
+    if current_version is None:
+        del content["error"]["currentVersion"]
     headers = {"WWW-Authenticate": "Bearer"} if status == 401 else None
-    return JSONResponse(status_code=status, content=body.model_dump(), headers=headers)
+    return JSONResponse(status_code=status, content=content, headers=headers)
 
 
 def _domain_error_handler(_: Request, exc: Exception) -> JSONResponse:
     status, code, message, field = _ERRORS[type(exc)]  # type: ignore[index]
-    return _respond(status, code, getattr(exc, "message", None) or message, field)
+    return _respond(status, code, getattr(exc, "message", None) or message, field, getattr(exc, "current_version", None))
 
 
 def _validation_error_handler(_: Request, exc: Exception) -> JSONResponse:

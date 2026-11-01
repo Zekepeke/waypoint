@@ -14,6 +14,7 @@ from google.cloud.firestore import Client as FirestoreClient
 from starlette.concurrency import run_in_threadpool
 
 from app.errors import RecommendationsNotGenerated
+from app.repositories import trip_versions as versions
 from app.services.weather import WeatherService
 from app.services.wikipedia import WikipediaService
 from recommendation_system import engine
@@ -93,16 +94,17 @@ def _track_save(trip_id: str, task: "asyncio.Task[None]") -> None:
     task.add_done_callback(finished)
 
 
-async def wait_for_pending_save(trip_id: str) -> None:
+async def wait_for_pending_save(trip_id: str) -> bool:
     """Wait until the trip's latest generation is saved (immediate when nothing is pending). Never raises: a
-    failed save was logged where it failed."""
+    failed save was logged where it failed. True if there was a save to wait for (the trip's version moved with it)."""
     pending = _pending_saves.get(trip_id)
     if pending is None:
-        return
+        return False
     if pending.task.get_loop() is asyncio.get_running_loop():
         await asyncio.wait({pending.task}, timeout=SAVE_WAIT_S)
     else:
         await asyncio.to_thread(pending.done.wait, SAVE_WAIT_S)
+    return True
 
 
 def wait_for_pending_save_sync(trip_id: str) -> None:
@@ -298,6 +300,7 @@ async def generate_for_trip(
     wikipedia_service: Optional[WikipediaService] = None,
     now: Optional[datetime] = None,
     timings: Optional[dict[str, float]] = None,
+    updated_by: Optional[str] = None,
     photo_finder: Optional[PlacePhotoFinder] = None,
     defer_save: bool = False,
     include_plan: bool = False,
@@ -385,10 +388,17 @@ async def generate_for_trip(
         # Copied on this thread, so enrichment still running can't change the plan while it's written out.
         days = [d.model_copy(deep=True) for d in result.days]
         recs = [r.model_copy(deep=True) for r in result.recommendations]
-        return asyncio.ensure_future(run_in_threadpool(
-            repo.save_generation, db, trip_id,
-            request=request, recommendations=recs, days=days, metadata=metadata, generated_at=now,
-        ))
+
+        def save_and_bump() -> None:
+            repo.save_generation(db, trip_id, request=request, recommendations=recs, days=days,
+                                 metadata=metadata, generated_at=now)
+            # Only now is the plan complete for anyone reading it, so this is when other members' pages are told.
+            try:
+                versions.bump_version(db, trip_id, updated_by)
+            except Exception:
+                logger.exception("Couldn't bump trip %s's version after saving its plan", trip_id)
+
+        return asyncio.ensure_future(run_in_threadpool(save_and_bump))
 
     async def save_later() -> None:
         await asyncio.wait(enrichment, timeout=SAVE_ENRICH_WAIT_S)
@@ -633,13 +643,27 @@ def current_budget(latest: Optional[dict[str, Any]], days: list[Day]) -> Optiona
                      cheapest_plan_usd=generated.cheapest_plan_usd, fitted=generated.fitted)
 
 
-def save_plan_edits(db: FirestoreClient, trip_id: str, edit: PlanEditRequest, config: RecommenderConfig) -> list[Day]:
-    """Apply the traveler's edits (scheduling/edits.py) to the stored plan and save them."""
+def save_plan_edits(
+    db: FirestoreClient, trip_id: str, edit: PlanEditRequest, config: RecommenderConfig,
+    *, expected_version: int, updated_by: str,
+) -> tuple[list[Day], int]:
+    """Apply the traveler's edits (scheduling/edits.py) to the stored plan and save them, with the new version of
+    the trip. The plan is read, edited and written in one transaction with the version check and bump, so an edit
+    made on an older version (TripConflict) never overwrites a newer plan."""
     if repo.load_latest(db, trip_id) is None:
         raise RecommendationsNotGenerated()
-    days, changed = apply_plan_edits(repo.load_days(db, trip_id), repo.load_recommendations(db, trip_id), edit, config)
-    repo.save_plan_edits(db, trip_id, days, changed)
-    return days
+    saved: list[Day] = []
+
+    def apply(transaction, trip_ref, data):  # type: ignore[no-untyped-def]
+        days, changed = apply_plan_edits(
+            repo.load_days(db, trip_id, transaction), repo.load_recommendations(db, trip_id, None, transaction),
+            edit, config)
+        repo.queue_plan_edits(db, transaction, trip_id, days, changed)
+        saved[:] = days
+        return {}
+
+    version = versions.mutate_trip(db, trip_id, expected_version, updated_by, apply)
+    return saved, version
 
 
 async def get_plan_for_trip(

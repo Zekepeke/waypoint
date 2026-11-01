@@ -292,6 +292,11 @@ Use them in new code instead of hand-rolling buttons, inputs, cards, and modals.
   `adornment` places a control inside the right edge (see `PasswordInput`).
 - `Card`: `as`, `interactive`, `padded`, `href`, with `Card.Image` and `Card.Body`.
   Flat unless `interactive` or `href`.
+- `Toast`: `message`, `onClose`, `duration`.
+  A `.wp-toast` pinned bottom right (full width on phones) with `role="status"`, shown while `message` is set.
+  With `onClose` it calls it after `duration` (6 seconds by default), and you clear `message` there.
+  One at a time.
+  The trip pages use it for "This trip was just updated by someone else. Showing the latest version."
 - `Modal`: `open`, `onClose`, `title`, `description`, `footer`, `busy`, `size`, `closeOnBackdrop`, `initialFocusRef`.
   It portals to the body, traps focus, returns focus to the opener, locks body scroll, and closes on Escape or backdrop unless `busy`.
   Omit `title` and pass `ariaLabel` for a bare header (the auth tabs).

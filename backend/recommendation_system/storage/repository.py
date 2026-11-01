@@ -18,7 +18,7 @@ from typing import Any, Iterable, Optional
 
 from google.cloud import firestore
 from google.cloud.firestore import Client as FirestoreClient
-from google.cloud.firestore import CollectionReference, DocumentReference
+from google.cloud.firestore import CollectionReference, DocumentReference, Transaction
 from google.cloud.firestore_v1.base_query import FieldFilter
 
 from recommendation_system.schemas import Day, GenerateRequest, Recommendation
@@ -134,32 +134,34 @@ def load_latest(db: FirestoreClient, trip_id: str) -> Optional[dict[str, Any]]:
     return data if data.get("status") == "complete" else None
 
 
-def load_recommendations(db: FirestoreClient, trip_id: str, status: Optional[str] = None) -> list[Recommendation]:
-    """The trip's scored places in rank order; with a status, only those (one query, not all ~1,000 places)."""
+def load_recommendations(
+    db: FirestoreClient, trip_id: str, status: Optional[str] = None, transaction: Optional[Transaction] = None
+) -> list[Recommendation]:
+    """The trip's scored places in rank order; with a status, only those (one query, not all ~1,000 places).
+    Given a transaction, the read is part of it."""
     collection = _trip(db, trip_id).collection(RECOMMENDATIONS)
     query = collection.where(filter=FieldFilter("status", "==", status)) if status else collection
-    docs = query.stream()
+    docs = query.stream(transaction=transaction)
     recs = [Recommendation.model_validate(doc.to_dict()) for doc in docs]
     return sorted(recs, key=lambda r: r.rank)
 
 
-def load_days(db: FirestoreClient, trip_id: str) -> list[Day]:
-    docs = _trip(db, trip_id).collection(DAYS).stream()
+def load_days(db: FirestoreClient, trip_id: str, transaction: Optional[Transaction] = None) -> list[Day]:
+    docs = _trip(db, trip_id).collection(DAYS).stream(transaction=transaction)
     return sorted((Day.model_validate(doc.to_dict()) for doc in docs), key=lambda d: d.date)
 
 
-def save_plan_edits(db: FirestoreClient, trip_id: str, days: list[Day], recommendations: list[Recommendation]) -> None:
-    """Write the traveler's edited days and the recommendations whose status changed with them. The day
-    documents already exist (edits never add or remove days), so generation/latest is left alone."""
+def queue_plan_edits(
+    db: FirestoreClient, transaction: Transaction, trip_id: str, days: list[Day], recommendations: list[Recommendation]
+) -> None:
+    """Queue, on the transaction, the traveler's edited days and the recommendations whose status changed with
+    them. The day documents already exist (edits never add or remove days), so generation/latest is left alone.
+    The trip version is bumped by the same transaction (repositories/trip_versions.py)."""
     trip = _trip(db, trip_id)
-
-    def ops() -> Iterable[tuple[str, DocumentReference, Optional[dict[str, Any]]]]:
-        for day in days:
-            yield ("set", trip.collection(DAYS).document(day.date.isoformat()), day.model_dump(by_alias=True, mode="json"))
-        for rec in recommendations:
-            yield ("set", trip.collection(RECOMMENDATIONS).document(rec.place_id), recommendation_to_doc(rec))
-
-    _write_all(db, ops())
+    for day in days:
+        transaction.set(trip.collection(DAYS).document(day.date.isoformat()), day.model_dump(by_alias=True, mode="json"))
+    for rec in recommendations:
+        transaction.set(trip.collection(RECOMMENDATIONS).document(rec.place_id), recommendation_to_doc(rec))
 
 
 def photo_fields(image_url: Optional[str], credit: Optional[str], credit_url: Optional[str]) -> dict[str, Any]:

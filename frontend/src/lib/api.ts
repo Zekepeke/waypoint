@@ -58,13 +58,15 @@ function toUser(res: UserResponse): User {
   };
 }
 
-/** The backend's error envelope: {"error": {"code", "message", "field"?}}. */
+/** The backend's error envelope: {"error": {"code", "message", "field"?, "currentVersion"?}}. */
 export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
     message: string,
     readonly field: string | null = null,
+    /** On trip_conflict (409): the version the trip is at now. */
+    readonly currentVersion: number | null = null,
   ) {
     super(message);
     this.name = "ApiError";
@@ -92,6 +94,68 @@ export class RecentLoginRequiredError extends ApiError {
 
 const RECENT_LOGIN_CODE = "REQUIRES_RECENT_LOGIN";
 
+// ---- Trip versions (Story 12) ----
+// Every edit to a trip sends the version the page last saw (?expectedVersion=); the backend refuses it with 409
+// trip_conflict if someone else changed the trip since. The version is remembered here, per trip, from every
+// response that carries it, so saves one after another (the plan-save chain) each send what the last one returned.
+
+const tripVersions = new Map<string, number>();
+
+/** The version of the trip this tab last saw, if it has seen it. */
+export function currentTripVersion(tripId: string): number | undefined {
+  return tripVersions.get(tripId);
+}
+
+/** Remember a version from the backend. Versions only grow, so an older one (a slow response) is ignored. */
+export function rememberTripVersion(tripId: string, version: number | null | undefined): void {
+  if (typeof version !== "number") return;
+  const known = tripVersions.get(tripId);
+  if (known === undefined || version > known) tripVersions.set(tripId, version);
+}
+
+function trackTrip(trip: TripResponse): TripResponse {
+  rememberTripVersion(trip.id, trip.version);
+  return trip;
+}
+
+/** "expectedVersion=n" for an edit to this trip. */
+function expectedVersion(tripId: string): string {
+  const version = tripVersions.get(tripId);
+  if (version === undefined) {
+    // Every page loads the trip before it edits it, so this means a bug, not a stale tab.
+    throw new ApiError(400, "expected_version_required", "Reload this trip before changing it.", "expectedVersion");
+  }
+  return `expectedVersion=${version}`;
+}
+
+export const TRIP_CONFLICT_CODE = "trip_conflict";
+export const TRIP_CONFLICT_MESSAGE = "This trip was just updated by someone else. Showing the latest version.";
+
+/** True for the 409 the backend sends when the trip changed since the edit's expectedVersion. */
+export function isTripConflict(err: unknown): err is ApiError {
+  return err instanceof ApiError && err.status === 409 && err.code === TRIP_CONFLICT_CODE;
+}
+
+type TripConflictListener = (tripId: string) => void;
+const conflictListeners = new Set<TripConflictListener>();
+
+/**
+ * Be told when an edit to a trip was refused because the trip had changed (after its version was updated to the
+ * current one). Pages use it to show the toast and load the latest trip. Returns the unsubscribe function.
+ */
+export function onTripConflict(listener: TripConflictListener): () => void {
+  conflictListeners.add(listener);
+  return () => conflictListeners.delete(listener);
+}
+
+function reportTripConflict(path: string, err: ApiError): void {
+  const tripId = /^\/trips\/([^/?]+)/.exec(path)?.[1];
+  if (!tripId) return;
+  const id = decodeURIComponent(tripId);
+  rememberTripVersion(id, err.currentVersion);
+  conflictListeners.forEach((listener) => listener(id));
+}
+
 /** The signed-in user's fresh ID token, read at request time. Null when signed out or the refresh fails. */
 async function currentToken(): Promise<string | null> {
   try {
@@ -114,12 +178,14 @@ async function request<T>(path: string, init: RequestInit = {}, explicitToken?: 
     }
     return (await res.json()) as T;
   }
-  throw await errorFromResponse(res);
+  const err = await errorFromResponse(res);
+  if (isTripConflict(err)) reportTripConflict(path, err);
+  throw err;
 }
 
 /** The ApiError (or subclass) a failed response's error envelope describes. */
 export async function errorFromResponse(res: Response): Promise<ApiError> {
-  let body: { error?: { code?: string; message?: string; field?: string | null } } = {};
+  let body: { error?: { code?: string; message?: string; field?: string | null; currentVersion?: number } } = {};
   try {
     body = await res.json();
   } catch {
@@ -130,7 +196,7 @@ export async function errorFromResponse(res: Response): Promise<ApiError> {
   // Before the generic 401: a stale login is not a bad session.
   if (res.status === 401 && code === RECENT_LOGIN_CODE) return new RecentLoginRequiredError(message);
   if (res.status === 401) return new UnauthorizedError(code, message);
-  return new ApiError(res.status, code, message, body.error?.field ?? null);
+  return new ApiError(res.status, code, message, body.error?.field ?? null, body.error?.currentVersion ?? null);
 }
 
 /** For callers that need the raw response (streams): the backend URL for a path, and the auth header to send. */
@@ -621,39 +687,39 @@ export async function validateMustVisitPlaces(
 }
 
 /** Replace a saved trip's must-visit places (each is re-checked by the backend). Regenerate afterwards. */
-export function updateTripMustVisit(
+export async function updateTripMustVisit(
   tripId: string,
   mustVisit: MustVisitPlace[],
   token?: string,
 ): Promise<TripResponse> {
   return request<TripResponse>(
-    `/trips/${encodeURIComponent(tripId)}/must-visit`,
+    `/trips/${encodeURIComponent(tripId)}/must-visit?${expectedVersion(tripId)}`,
     { method: "PUT", body: JSON.stringify({ mustVisit }) },
     token,
-  );
+  ).then(trackTrip);
 }
 
 /** Replace a saved trip's excluded locations (places to not suggest). Regenerate afterwards. */
-export function updateTripExcludedLocations(
+export async function updateTripExcludedLocations(
   tripId: string,
   excludedLocations: LocationOptionItem[],
   token?: string,
 ): Promise<TripResponse> {
   return request<TripResponse>(
-    `/trips/${encodeURIComponent(tripId)}/excluded-locations`,
+    `/trips/${encodeURIComponent(tripId)}/excluded-locations?${expectedVersion(tripId)}`,
     { method: "PUT", body: JSON.stringify({ excludedLocations }) },
     token,
-  );
+  ).then(trackTrip);
 }
 
 /** Change a saved trip's budget (one traveler, USD). Owners and editors only. Regenerate afterwards. */
 /** Rename a saved trip (1-100 characters). Owners and editors only. */
-export function updateTripName(tripId: string, name: string, token?: string): Promise<TripResponse> {
+export async function updateTripName(tripId: string, name: string, token?: string): Promise<TripResponse> {
   return request<TripResponse>(
-    `/trips/${encodeURIComponent(tripId)}/name`,
+    `/trips/${encodeURIComponent(tripId)}/name?${expectedVersion(tripId)}`,
     { method: "PUT", body: JSON.stringify({ name }) },
     token,
-  );
+  ).then(trackTrip);
 }
 
 /**
@@ -694,12 +760,12 @@ export function listBrowseTrips(): Promise<BrowseTrip[]> {
   return request<BrowseTrip[]>("/trips/browse");
 }
 
-export function updateTripBudget(tripId: string, budget: number, token?: string): Promise<TripResponse> {
+export async function updateTripBudget(tripId: string, budget: number, token?: string): Promise<TripResponse> {
   return request<TripResponse>(
-    `/trips/${encodeURIComponent(tripId)}/budget`,
+    `/trips/${encodeURIComponent(tripId)}/budget?${expectedVersion(tripId)}`,
     { method: "PUT", body: JSON.stringify({ budget }) },
     token,
-  );
+  ).then(trackTrip);
 }
 
 export interface TripPreferencesUpdate {
@@ -728,30 +794,30 @@ export interface TripPreferencesUpdate {
  * pace or narrower styles re-plan from the stored search; a new distance or a new kind of place searches again.
  * Must-visits stay on the trip when the distance shrinks.
  */
-export function updateTripPreferences(
+export async function updateTripPreferences(
   tripId: string,
   changes: TripPreferencesUpdate,
   token?: string,
 ): Promise<TripResponse> {
   return request<TripResponse>(
-    `/trips/${encodeURIComponent(tripId)}/preferences`,
+    `/trips/${encodeURIComponent(tripId)}/preferences?${expectedVersion(tripId)}`,
     { method: "PUT", body: JSON.stringify(changes) },
     token,
-  );
+  ).then(trackTrip);
 }
 
 /** Change a saved trip's start and end dates (YYYY-MM-DD). Owners and editors only. Regenerate afterwards. */
-export function updateTripDates(
+export async function updateTripDates(
   tripId: string,
   startDate: string,
   endDate: string,
   token?: string,
 ): Promise<TripResponse> {
   return request<TripResponse>(
-    `/trips/${encodeURIComponent(tripId)}/dates`,
+    `/trips/${encodeURIComponent(tripId)}/dates?${expectedVersion(tripId)}`,
     { method: "PUT", body: JSON.stringify({ startDate, endDate }) },
     token,
-  );
+  ).then(trackTrip);
 }
 
 export interface TripCreatePayload {
@@ -804,6 +870,9 @@ export interface TripMember {
 
 export interface TripResponse {
   id: string;
+  /** Bumped by every edit to the trip or its plan; edits send the one the page has (see rememberTripVersion). */
+  version?: number;
+  updatedBy?: string | null;
   name: string;
   tripType: TripType;
   startDate: string;
@@ -1043,6 +1112,8 @@ export interface TripPlanResponse {
   suggestions: PlanSuggestion[];
   warnings?: string[];
   budget?: BudgetSummary | null;
+  /** The trip's version when this was read (after a generate: the version it will have once saved). */
+  version?: number;
 }
 
 export interface GenerateResponse {
@@ -1070,15 +1141,15 @@ export function createTrip(payload: TripCreatePayload, token?: string): Promise<
       body: JSON.stringify(payload),
     },
     token,
-  );
+  ).then(trackTrip);
 }
 
 export function listTrips(token?: string): Promise<TripResponse[]> {
-  return request<TripResponse[]>("/trips", { method: "GET" }, token);
+  return request<TripResponse[]>("/trips", { method: "GET" }, token).then((trips) => trips.map(trackTrip));
 }
 
 export function getTrip(id: string, token?: string): Promise<TripResponse> {
-  return request<TripResponse>(`/trips/${encodeURIComponent(id)}`, { method: "GET" }, token);
+  return request<TripResponse>(`/trips/${encodeURIComponent(id)}`, { method: "GET" }, token).then(trackTrip);
 }
 
 export function deleteTrip(id: string, token?: string): Promise<void> {
@@ -1138,7 +1209,7 @@ export function removeMember(tripId: string, uid: string, token?: string): Promi
     `/trips/${encodeURIComponent(tripId)}/members/${encodeURIComponent(uid)}`,
     { method: "DELETE" },
     token,
-  );
+  ).then(trackTrip);
 }
 
 /** The caller's pending invites, newest first. */
@@ -1184,13 +1255,13 @@ export function stopSharingTripLocation(tripId: string): Promise<void> {
   return request<void>(`/trips/${encodeURIComponent(tripId)}/location`, { method: "DELETE" });
 }
 
-export function generateTripPlan(
+export async function generateTripPlan(
   tripId: string,
   payload?: Record<string, unknown>,
   token?: string,
   options: { includePlan?: boolean } = {}
 ): Promise<GenerateResponse> {
-  const query = options.includePlan ? "?includePlan=true" : "";
+  const query = `?${expectedVersion(tripId)}${options.includePlan ? "&includePlan=true" : ""}`;
   return request<GenerateResponse>(
     `/trips/${encodeURIComponent(tripId)}/generate${query}`,
     {
@@ -1198,7 +1269,10 @@ export function generateTripPlan(
       body: payload ? JSON.stringify(payload) : undefined,
     },
     token,
-  );
+  ).then((generated) => {
+    rememberTripVersion(tripId, generated.plan?.version);
+    return generated;
+  });
 }
 
 /**
@@ -1212,6 +1286,7 @@ export async function generateAndGetPlan(
 ): Promise<{ plan: TripPlanResponse; generated: GenerateResponse }> {
   const generated = await generateTripPlan(tripId, undefined, token, { includePlan: true });
   const plan = generated.plan ?? (await getTripPlan(tripId, token));
+  rememberTripVersion(tripId, plan.version);
   return { plan, generated };
 }
 
@@ -1233,12 +1308,14 @@ export interface PlanDayEdit {
  * Saves the traveler's edits to the plan (visits added, removed, reordered or retimed). Every day is sent, in
  * order. Owners and editors only; regenerating the plan replaces these edits.
  */
-export function savePlanDays(tripId: string, days: PlanDayEdit[], token?: string): Promise<PlanDay[]> {
-  return request<PlanDay[]>(
-    `/trips/${encodeURIComponent(tripId)}/plan/days`,
+export async function savePlanDays(tripId: string, days: PlanDayEdit[], token?: string): Promise<PlanDay[]> {
+  const saved = await request<{ days: PlanDay[]; version: number }>(
+    `/trips/${encodeURIComponent(tripId)}/plan/days?${expectedVersion(tripId)}`,
     { method: "PUT", body: JSON.stringify({ days }) },
     token
   );
+  rememberTripVersion(tripId, saved.version);
+  return saved.days;
 }
 
 export function getTripPlan(tripId: string, token?: string): Promise<TripPlanResponse> {
@@ -1246,7 +1323,10 @@ export function getTripPlan(tripId: string, token?: string): Promise<TripPlanRes
     `/trips/${encodeURIComponent(tripId)}/plan`,
     { method: "GET" },
     token,
-  );
+  ).then((plan) => {
+    rememberTripVersion(tripId, plan.version);
+    return plan;
+  });
 }
 
 export interface TripRouteStop {
@@ -1280,7 +1360,10 @@ export function getTripWorkspace(tripId: string, token?: string): Promise<TripWo
     `/trips/${encodeURIComponent(tripId)}/workspace`,
     { method: "GET" },
     token,
-  );
+  ).then((workspace) => {
+    trackTrip(workspace.trip);
+    return workspace;
+  });
 }
 
 export function getTripRoute(tripId: string, token?: string): Promise<TripRouteResult> {

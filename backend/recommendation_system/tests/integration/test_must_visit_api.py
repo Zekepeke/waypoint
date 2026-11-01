@@ -32,6 +32,7 @@ def api(monkeypatch) -> Iterator[TestClient]:
     for name in ("save_generation", "load_latest", "load_recommendations"):
         monkeypatch.setattr(service.repo, name, getattr(store, name))
     monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, trip_id: owned_trip(trip_id))
+    monkeypatch.setattr(service.versions, "bump_version", lambda db, trip_id, updated_by: 1)
 
     async def fake_places():
         yield FakePlacesClient()
@@ -92,7 +93,7 @@ GENERATE = {"tripType": "destination", "startDate": "2026-11-02", "endDate": "20
 
 
 def test_generate_plans_must_visits(api):
-    res = api.post("/trips/trip-1/generate",
+    res = api.post("/trips/trip-1/generate?expectedVersion=0",
                    json={**GENERATE, "mustVisit": [{"placeId": poi_id("Llibreria Petita"), "name": "Llibreria Petita"}]})
     assert res.status_code == 200, res.text
     acts = [a for d in res.json()["days"] for a in d["activities"]]
@@ -100,7 +101,7 @@ def test_generate_plans_must_visits(api):
 
 
 def test_generate_with_an_outside_must_visit_is_422_not_a_fallback_plan(api):
-    res = api.post("/trips/trip-1/generate",
+    res = api.post("/trips/trip-1/generate?expectedVersion=0",
                    json={**GENERATE, "mustVisit": [{"placeId": poi_id("Eiffel Tower"), "name": "Eiffel Tower"}]})
     assert res.status_code == 422
     error = res.json()["error"]
@@ -127,7 +128,7 @@ def saved(monkeypatch) -> dict[str, Any]:
     state: dict[str, Any] = {"trip": trip()}
     monkeypatch.setattr(rec_router.trips_repo, "get_trip", lambda db, trip_id: state["trip"])
 
-    def set_must_visit(db, trip_id: str, places: list[MustVisitPlace], caller_uid: str) -> TripOut:
+    def set_must_visit(db, trip_id: str, places: list[MustVisitPlace], caller_uid: str, expected_version: int) -> TripOut:
         state["places"] = places
         state["trip"] = state["trip"].model_copy(update={"must_visit": places})
         return state["trip"]
@@ -137,7 +138,7 @@ def saved(monkeypatch) -> dict[str, Any]:
 
 
 def test_put_stores_must_visits_with_the_looked_up_details(api, saved):
-    res = api.put("/trips/trip-1/must-visit", json={"mustVisit": [
+    res = api.put("/trips/trip-1/must-visit?expectedVersion=0", json={"mustVisit": [
         {"placeId": poi_id("Sagrada Família"), "name": "typed by the client", "addedBy": "spoofed"},
     ]})
     assert res.status_code == 200, res.text
@@ -149,7 +150,7 @@ def test_put_stores_must_visits_with_the_looked_up_details(api, saved):
 
 def test_put_keeps_who_added_each_place(api, saved):
     saved["trip"] = trip(must_visit=[{"placeId": poi_id("Sagrada Família"), "name": "Sagrada Família", "addedBy": "uid-9"}])
-    res = api.put("/trips/trip-1/must-visit", json={"mustVisit": [
+    res = api.put("/trips/trip-1/must-visit?expectedVersion=0", json={"mustVisit": [
         {"placeId": poi_id("Sagrada Família"), "name": "Sagrada Família"},
         {"placeId": poi_id("Quimet & Quimet"), "name": "Quimet & Quimet"},
     ]})
@@ -157,7 +158,7 @@ def test_put_keeps_who_added_each_place(api, saved):
 
 
 def test_put_rejects_a_place_off_the_trip(api, saved):
-    res = api.put("/trips/trip-1/must-visit", json={"mustVisit": [{"placeId": poi_id("Eiffel Tower"), "name": "Eiffel"}]})
+    res = api.put("/trips/trip-1/must-visit?expectedVersion=0", json={"mustVisit": [{"placeId": poi_id("Eiffel Tower"), "name": "Eiffel"}]})
     assert res.status_code == 422 and res.json()["error"]["code"] == "MUST_VISIT_OUTSIDE_TRIP"
     assert "places" not in saved
 
@@ -165,11 +166,11 @@ def test_put_rejects_a_place_off_the_trip(api, saved):
 @pytest.mark.parametrize("role", [None, "viewer"])
 def test_put_needs_an_owner_or_editor(api, saved, role):
     saved["trip"] = trip(role=role)
-    res = api.put("/trips/trip-1/must-visit", json={"mustVisit": []})
+    res = api.put("/trips/trip-1/must-visit?expectedVersion=0", json={"mustVisit": []})
     assert res.status_code == 403
 
 
 def test_put_caps_the_list(api, saved):
     too_many = [{"placeId": f"fake_{i}", "name": f"P{i}"} for i in range(100)]
-    res = api.put("/trips/trip-1/must-visit", json={"mustVisit": too_many})
+    res = api.put("/trips/trip-1/must-visit?expectedVersion=0", json={"mustVisit": too_many})
     assert res.status_code == 422 and res.json()["error"]["code"] == "MUST_VISIT_TOO_MANY"

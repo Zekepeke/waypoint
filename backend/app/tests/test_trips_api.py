@@ -1358,13 +1358,13 @@ def test_owner_renames_the_trip(monkeypatch):
     app.dependency_overrides[get_db] = lambda: MagicMock()
     monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, tid: _workspace_trip("destination", owner.uid))
 
-    def set_name(db, trip_id, name):
+    def set_name(db, trip_id, name, expected_version, updated_by):
         renamed[trip_id] = name
         return _workspace_trip("destination", owner.uid).model_copy(update={"name": name})
 
     monkeypatch.setattr("app.repositories.trips.set_name", set_name)
     try:
-        res = TestClient(app).put("/trips/trip-ws-1/name", json={"name": "  Summer in Barcelona  "})
+        res = TestClient(app).put("/trips/trip-ws-1/name?expectedVersion=0", json={"name": "  Summer in Barcelona  "})
         assert res.status_code == 200, res.text
         assert res.json()["name"] == "Summer in Barcelona" and renamed == {"trip-ws-1": "Summer in Barcelona"}
     finally:
@@ -1377,13 +1377,13 @@ def test_only_owners_and_editors_rename_and_names_cant_be_blank(monkeypatch):
     monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, tid: _workspace_trip("destination", "ws-owner"))
     try:
         client = TestClient(app)
-        res = client.put("/trips/trip-ws-1/name", json={"name": "Mine now"})
+        res = client.put("/trips/trip-ws-1/name?expectedVersion=0", json={"name": "Mine now"})
         assert res.status_code == 403 and res.json()["error"]["code"] == "not_a_member"
         # Access is checked before the body, so a stranger learns nothing about what would be accepted.
-        assert client.put("/trips/trip-ws-1/name", json={"name": "   "}).status_code == 403
+        assert client.put("/trips/trip-ws-1/name?expectedVersion=0", json={"name": "   "}).status_code == 403
 
         app.dependency_overrides[dependencies.require_profile] = lambda: make_profile(uid="ws-owner")
-        assert client.put("/trips/trip-ws-1/name", json={"name": "   "}).status_code == 422
+        assert client.put("/trips/trip-ws-1/name?expectedVersion=0", json={"name": "   "}).status_code == 422
     finally:
         app.dependency_overrides.clear()
 
@@ -1399,7 +1399,7 @@ def test_set_excluded_locations_endpoint(monkeypatch):
             update={"excluded_locations": saved}
         )
 
-    def fake_set_excluded(db, trip_id, places):
+    def fake_set_excluded(db, trip_id, places, expected_version, updated_by):
         nonlocal saved
         saved = places
         return _workspace_trip("destination", owner.uid).model_copy(
@@ -1416,7 +1416,7 @@ def test_set_excluded_locations_endpoint(monkeypatch):
                 {"placeId": "osm_R12345", "name": "Versailles", "description": "Versailles, France"}
             ]
         }
-        res = client.put("/trips/trip-ws-1/excluded-locations", json=payload)
+        res = client.put("/trips/trip-ws-1/excluded-locations?expectedVersion=0", json=payload)
         assert res.status_code == 200, res.text
         data = res.json()
         assert len(data["excludedLocations"]) == 1

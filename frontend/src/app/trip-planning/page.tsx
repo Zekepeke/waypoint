@@ -4,6 +4,9 @@ import React, { useState, useEffect, useRef, Suspense, type DragEvent, type Reac
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   ApiError,
+  TRIP_CONFLICT_MESSAGE,
+  isTripConflict,
+  onTripConflict,
   generateAndGetPlan,
   getTripRoute,
   getTripWorkspace,
@@ -30,7 +33,7 @@ import {
   type TripType,
 } from "@/lib/api";
 import { auth } from "@/lib/firebase";
-import { Button, Modal } from "@/components/ui";
+import { Button, Modal, Toast } from "@/components/ui";
 import TripMembersPanel from "@/components/planning/TripMembersPanel";
 import {
   forgetSharedTripWorkspace,
@@ -608,7 +611,9 @@ function TripPlanningContent({
       window.setTimeout(() => setNotice(""), 4500);
       setCurrentSaveStatus("Saved to cloud");
     } catch (err) {
-      setMustVisitError(err instanceof ApiError ? err.message : "Couldn't update your must-visit places. Please try again.");
+      if (!isTripConflict(err)) {
+        setMustVisitError(err instanceof ApiError ? err.message : "Couldn't update your must-visit places. Please try again.");
+      }
       setCurrentSaveStatus("Not saved");
     } finally {
       setMustVisitSaving(false);
@@ -663,9 +668,11 @@ function TripPlanningContent({
       flash("Itinerary and suggestions updated to exclude those locations.", 4000);
       setCurrentSaveStatus("Saved to cloud");
     } catch (err) {
-      setExcludedError(
-        err instanceof ApiError ? err.message : "Couldn't update excluded locations. Please try again."
-      );
+      if (!isTripConflict(err)) {
+        setExcludedError(
+          err instanceof ApiError ? err.message : "Couldn't update excluded locations. Please try again."
+        );
+      }
       setCurrentSaveStatus("Not saved");
     } finally {
       setExcludedSaving(false);
@@ -712,6 +719,7 @@ function TripPlanningContent({
     } catch (err) {
       setCurrentTripTitle(previous);
       setCurrentSaveStatus("Not saved");
+      if (isTripConflict(err)) return; // the trip-conflict effect shows the toast and the latest trip
       throw err instanceof ApiError ? new Error(err.message) : err;
     }
   }
@@ -739,6 +747,7 @@ function TripPlanningContent({
       flash(plan.budget?.message ?? "Itinerary replanned for your new budget.", 4500);
     } catch (err) {
       setCurrentSaveStatus("Not saved");
+      if (isTripConflict(err)) return; // the trip-conflict effect shows the toast and the latest trip
       throw err instanceof ApiError ? new Error(err.message) : err;
     }
   }
@@ -811,7 +820,9 @@ function TripPlanningContent({
       flash("Updated trip dates and replanned your itinerary.", 4000);
     } catch (err) {
       setCurrentSaveStatus("Saved locally");
-      if (err instanceof ApiError && err.status === 422) {
+      if (isTripConflict(err)) {
+        // the trip-conflict effect shows the toast and the latest trip, with its own dates
+      } else if (err instanceof ApiError && err.status === 422) {
         showEditError(err.message);
       } else {
         flash("Updated trip dates and adjusted your itinerary.", 4000);
@@ -881,7 +892,8 @@ function TripPlanningContent({
 
   // A fresh copy of the trip from the backend (GET /trips/{id}/workspace: trip, plan and route in one request).
   // Kept in a ref so re-planning handlers can ask for one too.
-  const refreshWorkspaceRef = useRef<(() => Promise<void>) | null>(null);
+  // `force` shows the backend's copy even over edits made here (a refused edit, see the trip-conflict effect).
+  const refreshWorkspaceRef = useRef<((options?: { force?: boolean }) => Promise<void>) | null>(null);
 
   /**
    * After showing a plan generate just returned: if weather, photos or place details were still coming in, fetch
@@ -921,7 +933,7 @@ function TripPlanningContent({
       });
     }
 
-    async function fetchWorkspace() {
+    async function fetchWorkspace(force = false) {
       let token: string | undefined = undefined;
       try {
         if (auth.currentUser) token = await auth.currentUser.getIdToken();
@@ -945,7 +957,7 @@ function TripPlanningContent({
         }
       }
       if (!isMounted) return;
-      if (showingCache && !planUntouched()) return; // the traveler's edits win; they save on their own
+      if (!force && showingCache && !planUntouched()) return; // the traveler's edits win; they save on their own
 
       if (trip?.startDate && trip?.endDate) {
         persistTripDatesToStorage(tripId, trip.startDate, trip.endDate);
@@ -957,9 +969,9 @@ function TripPlanningContent({
       if (plan.status === "enriching") followUpWhileEnriching(plan);
     }
 
-    refreshWorkspaceRef.current = async () => {
+    refreshWorkspaceRef.current = async (options) => {
       try {
-        await fetchWorkspace();
+        await fetchWorkspace(options?.force);
       } catch (err) {
         if (isAccessDenied(err)) {
           forgetSharedTripWorkspace(tripId!);
@@ -1221,6 +1233,30 @@ function TripPlanningContent({
     editWarningTimer.current = window.setTimeout(() => setEditWarning(null), ms);
   }
 
+  // An edit the backend refused because someone else changed the trip first (409 trip_conflict, Story 12). Never
+  // retried on its own: say so, drop what was waiting to be saved (it was made on the old trip), and show the
+  // latest trip, even over edits made here, which is what the toast is for.
+  const [conflictToast, setConflictToast] = useState<string | null>(null);
+  const planSaveEpoch = useRef(0);
+  useEffect(() => {
+    if (!tripId) return;
+    return onTripConflict((conflictTripId) => {
+      if (conflictTripId !== tripId) return;
+      setConflictToast(TRIP_CONFLICT_MESSAGE);
+      planSaveEpoch.current += 1; // saves already queued behind the refused one are not sent
+      if (saveTimer.current != null) window.clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+      pendingSave.current = null;
+      void (refreshWorkspaceRef.current?.({ force: true }) ?? Promise.resolve()).then(() => {
+        setEditError(null);
+        setMustVisitError(null);
+        setExcludedError(null);
+        setEditedByHand(false);
+        setCurrentSaveStatus("Saved to cloud");
+      });
+    });
+  }, [tripId]);
+
   function flash(message: string, ms = 2800) {
     setEditError(null);
     setTimeEditorError(null);
@@ -1231,7 +1267,9 @@ function TripPlanningContent({
   /** Save one version of the plan, one save at a time so they land in order. */
   function runPlanSave(days: PlanDayEdit[]): Promise<void> {
     if (!tripId) return saveChain.current;
+    const epoch = planSaveEpoch.current;
     saveChain.current = saveChain.current.then(async () => {
+      if (epoch !== planSaveEpoch.current) return; // a conflict came up while this waited: the latest trip replaced it
       setCurrentSaveStatus("Saving…");
       try {
         const token = (await firebaseUser?.getIdToken()) ?? undefined;
@@ -1253,6 +1291,7 @@ function TripPlanningContent({
         setCurrentSaveStatus(saveTimer.current == null ? "Saved to cloud" : "Unsaved changes");
       } catch (err) {
         setCurrentSaveStatus("Not saved");
+        if (isTripConflict(err)) return; // the trip-conflict effect shows the toast and the latest trip
         showEditError(
           err instanceof ApiError ? err.message : "Couldn't save your changes. Check your connection and try again."
         );
@@ -3933,6 +3972,8 @@ function TripPlanningContent({
             : undefined
         }
       />
+
+      <Toast message={conflictToast} onClose={() => setConflictToast(null)} />
 
       <Modal open={isMembersOpen} onClose={() => setIsMembersOpen(false)} title="Members" size="wide">
         <TripMembersPanel

@@ -9,7 +9,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from google.cloud.firestore import Client as FirestoreClient
 
 from app.config import Settings, get_settings
-from app.errors import InvalidToken, MissingToken, ProfileIncomplete, ServiceUnavailable
+from app.errors import ExpectedVersionRequired, InvalidToken, MissingToken, ProfileIncomplete, ServiceUnavailable
 from app.firebase import auth, get_db, init_app
 from app.repositories import users as users_repo
 from app.schemas.trips import TripOut
@@ -154,6 +154,16 @@ def require_trip_role(
         return _check(db, caller, trip_id)
 
     return from_path
+
+
+def require_expected_version(
+    expected_version: Annotated[Optional[int], Query(alias="expectedVersion", ge=0)] = None,
+) -> int:
+    """The trip version the editor saw, from ?expectedVersion=. Edits send it so a stale edit is refused (409
+    trip_conflict) instead of overwriting someone else's; leaving it out is a 400."""
+    if expected_version is None:
+        raise ExpectedVersionRequired()
+    return expected_version
 
 
 def get_wikipedia_service(
