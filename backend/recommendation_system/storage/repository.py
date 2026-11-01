@@ -1,9 +1,20 @@
 """Firestore persistence for recommendations. Only this module touches the database.
 
 Layout (the trip doc itself is owned elsewhere and never written here):
-  trips/{tripId}/recommendations/{placeId}  every scored place, same shape scheduled or not
+  trips/{tripId}/pool/{0..7}                every scored place (~1,000 a plan), in 8 chunk documents
   trips/{tripId}/days/{YYYY-MM-DD}          the generated day plans
   trips/{tripId}/generation/latest          run metadata; status "complete" marks a usable pool
+
+The pool is kept in a few documents rather than one per place because Firestore bills per document: reading a
+plan's places is 8 reads, not ~1,000, and a generation writes 8 documents, not ~1,000. A place lives in chunk
+crc32(place id) % 8, so a lookup by id reads only its chunk. Each chunk holds its places as zlib-compressed JSON in
+one bytes field (~60 KB for a typical plan; a bytes field is one index entry, so the 40,000-entries-a-document
+limit and slow indexing of every place's fields don't apply). Every change to a chunk is a read-modify-write
+inside a transaction, so two updates at once (a photo batch and an itinerary edit) can't undo each other.
+
+Trips planned before this kept one document per place (trips/{tripId}/recommendations/{placeId}). They're still
+read from there until their first full read copies them into the pool; those old documents are then no longer read
+(scripts/drop_legacy_recommendations.py removes them).
 
 Place data comes from OpenStreetMap (ODbL) and Wikidata (CC0), both of which may be stored
 indefinitely (OSM requires attribution where it is shown). Every recommendation stores fetchedAt
@@ -12,19 +23,32 @@ so stale data (closed places, changed hours) can be refreshed later.
 
 from __future__ import annotations
 
+import json
+import logging
+import weakref
+import zlib
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Optional, Union
+
+from google.api_core import exceptions as gcp_exceptions
 
 from google.cloud import firestore
 from google.cloud.firestore import Client as FirestoreClient
-from google.cloud.firestore import CollectionReference, DocumentReference, Transaction
-from google.cloud.firestore_v1.base_query import FieldFilter
+from google.cloud.firestore import CollectionReference, DocumentReference, Transaction, WriteBatch
 
 from recommendation_system.schemas import Day, GenerateRequest, Recommendation
 
+logger = logging.getLogger(__name__)
+
 TRIPS = "trips"
-RECOMMENDATIONS = "recommendations"
+RECOMMENDATIONS = "recommendations"  # the per-place layout of trips planned before the pool (read until copied)
+POOL = "pool"
+POOL_CHUNKS = 8
+# Firestore's limit is 1 MiB a document; a chunk this big means a plan far bigger than any seen (logged, not fatal).
+_CHUNK_WARN_BYTES = 900_000
 DAYS = "days"
 GENERATION = "generation"
 LATEST = "latest"
@@ -81,6 +105,144 @@ def recommendation_to_doc(rec: Recommendation) -> dict[str, Any]:
     return data
 
 
+# ---- the place pool --------------------------------------------------------------------------------------------
+
+def chunk_of(place_id: str) -> int:
+    return zlib.crc32(place_id.encode()) % POOL_CHUNKS
+
+
+def _pool_ref(db: FirestoreClient, trip_id: str, chunk: int) -> DocumentReference:
+    return _trip(db, trip_id).collection(POOL).document(str(chunk))
+
+
+def _pack(recs: Iterable[Recommendation]) -> dict[str, Any]:
+    places = [r.model_dump(by_alias=True, mode="json") for r in recs]
+    data = zlib.compress(json.dumps(places, separators=(",", ":"), ensure_ascii=False).encode(), 6)
+    if len(data) > _CHUNK_WARN_BYTES:
+        logger.error("A pool chunk is %d bytes compressed (%d places); Firestore's limit is 1 MiB", len(data),
+                     len(places))
+    return {"places": data, "count": len(places)}
+
+
+def _unpack(doc: Optional[dict[str, Any]]) -> list[Recommendation]:
+    raw = (doc or {}).get("places")
+    if not raw:
+        return []
+    return [Recommendation.model_validate(p) for p in json.loads(zlib.decompress(bytes(raw)))]
+
+
+def _chunks(recs: Iterable[Recommendation]) -> dict[int, list[Recommendation]]:
+    chunks: dict[int, list[Recommendation]] = {n: [] for n in range(POOL_CHUNKS)}
+    for rec in recs:
+        chunks[chunk_of(rec.place_id)].append(rec)
+    return chunks
+
+
+Writer = Union[Transaction, WriteBatch]
+
+
+@dataclass
+class Pool:
+    """A trip's places as read: the chunks read (all, or those some ids hash to), or for a trip still in the per-place
+    layout, those places. Changes are written back with queue()."""
+
+    trip_id: str
+    chunks: Optional[dict[int, list[Recommendation]]]  # None: the per-place layout
+    legacy: list[Recommendation] = field(default_factory=list)
+
+    @property
+    def is_legacy(self) -> bool:
+        return self.chunks is None
+
+    def places(self, status: Optional[str] = None) -> list[Recommendation]:
+        found = self.legacy if self.chunks is None else [r for chunk in self.chunks.values() for r in chunk]
+        return sorted((r for r in found if status is None or r.status == status), key=lambda r: r.rank)
+
+    def get(self, place_id: str) -> Optional[Recommendation]:
+        return next((r for r in self.places() if r.place_id == place_id), None)
+
+    def queue(self, db: FirestoreClient, writer: Writer, recs: Sequence[Recommendation]) -> None:
+        """Write `recs` (new versions of places in this pool) with the transaction or batch: the chunks they're in,
+        rewritten with them, or one document each in the per-place layout. No reads, so it can follow writes."""
+        if not recs:
+            return
+        if self.chunks is None:
+            for rec in recs:
+                writer.set(_trip(db, self.trip_id).collection(RECOMMENDATIONS).document(rec.place_id),
+                           recommendation_to_doc(rec))
+            return
+        touched: set[int] = set()
+        for rec in recs:
+            n = chunk_of(rec.place_id)
+            if n not in self.chunks:
+                raise RuntimeError(f"chunk {n} of trip {self.trip_id}'s pool wasn't read before writing to it")
+            self.chunks[n] = [rec if r.place_id == rec.place_id else r for r in self.chunks[n]]
+            if not any(r.place_id == rec.place_id for r in self.chunks[n]):
+                self.chunks[n].append(rec)
+            touched.add(n)
+        for n in sorted(touched):
+            writer.set(_pool_ref(db, self.trip_id, n), _pack(self.chunks[n]))
+
+
+# The pool each transaction read, so writes later in the same transaction (which can't read any more) can use it.
+# Read again on every attempt of a retried transaction, so a stale copy is never written.
+_read_in: "weakref.WeakKeyDictionary[Transaction, dict[str, Pool]]" = weakref.WeakKeyDictionary()
+_migrations = ThreadPoolExecutor(max_workers=2, thread_name_prefix="pool-migration")
+
+
+def read_pool(db: FirestoreClient, trip_id: str, transaction: Optional[Transaction] = None,
+              place_ids: Optional[Iterable[str]] = None) -> Pool:
+    """The trip's places: every chunk (at most 8 reads), or only the chunks `place_ids` hash to. A trip still in the
+    per-place layout is read from there (all its places, or those ids)."""
+    trip = _trip(db, trip_id)
+    if place_ids is None:
+        snaps = [s for s in trip.collection(POOL).stream(transaction=transaction)]
+        pool: Pool
+        if snaps:
+            pool = Pool(trip_id, {n: [] for n in range(POOL_CHUNKS)})
+            for snap in snaps:
+                pool.chunks[int(snap.id)] = _unpack(snap.to_dict())  # type: ignore[index]
+        else:
+            legacy = [Recommendation.model_validate(d.to_dict())
+                      for d in trip.collection(RECOMMENDATIONS).stream(transaction=transaction)]
+            pool = Pool(trip_id, None, legacy)
+            if legacy and transaction is None:
+                _migrations.submit(_migrate, db, trip_id, legacy)
+    else:
+        ids = sorted(set(place_ids))
+        wanted = sorted({chunk_of(pid) for pid in ids})
+        snaps = list(db.get_all([_pool_ref(db, trip_id, n) for n in wanted], transaction=transaction)) if wanted else []
+        if not wanted or any(s.exists for s in snaps):
+            pool = Pool(trip_id, {int(s.reference.id): _unpack(s.to_dict() if s.exists else None) for s in snaps})
+        else:
+            refs = [trip.collection(RECOMMENDATIONS).document(pid) for pid in ids]
+            pool = Pool(trip_id, None, [Recommendation.model_validate(s.to_dict())
+                                        for s in db.get_all(refs, transaction=transaction) if s.exists])
+    if transaction is not None:
+        _read_in.setdefault(transaction, {})[trip_id] = pool
+    return pool
+
+
+def pool_read_in(transaction: Transaction, trip_id: str) -> Optional[Pool]:
+    """The pool this transaction already read for the trip, if any."""
+    return _read_in.get(transaction, {}).get(trip_id)
+
+
+def _migrate(db: FirestoreClient, trip_id: str, recs: list[Recommendation]) -> None:
+    """Copy a per-place trip into the pool, once: created only if the pool still doesn't exist (a generation or a
+    second copy that got there first wins), all chunks together in one batch."""
+    batch = db.batch()
+    for n, chunk in _chunks(recs).items():
+        batch.create(_pool_ref(db, trip_id, n), _pack(chunk))
+    try:
+        batch.commit()
+        logger.info("Copied trip %s's %d places into the pool", trip_id, len(recs))
+    except gcp_exceptions.AlreadyExists:
+        pass
+    except Exception as exc:  # the next full read tries again
+        logger.warning("Copying trip %s's places into the pool failed: %r", trip_id, exc)
+
+
 def save_generation(
     db: FirestoreClient,
     trip_id: str,
@@ -91,28 +253,25 @@ def save_generation(
     metadata: dict[str, Any],
     generated_at: datetime,
 ) -> None:
-    """Replace the trip's recommendations and days. Not atomic past 500 writes, so generation/latest
-    is flipped to "writing" first and to "complete" last; readers only trust "complete"."""
+    """Replace the trip's places (the 8 pool chunks) and days. Written in parallel batches rather than atomically,
+    so generation/latest is flipped to "writing" first and to "complete" last; readers only trust "complete"."""
     trip = _trip(db, trip_id)
     latest = _latest_ref(db, trip_id)
-    recs = trip.collection(RECOMMENDATIONS)
     day_col = trip.collection(DAYS)
-    new_rec_ids = {r.place_id for r in recommendations}
     new_day_ids = {d.date.isoformat() for d in days}
 
-    # The "writing" marker and listing what's there now are independent round trips: done side by side.
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    # The "writing" marker and listing the days there now are independent round trips: done side by side.
+    with ThreadPoolExecutor(max_workers=2) as pool:
         marked = pool.submit(latest.set, {"status": "writing", "updatedAt": generated_at}, merge=True)
-        old_recs = pool.submit(lambda: list(_deletes(recs)))
         old_days = pool.submit(lambda: list(_deletes(day_col)))
         marked.result()
-        stale = [op for op in old_recs.result() if op[1].id not in new_rec_ids]
-        stale += [op for op in old_days.result() if op[1].id not in new_day_ids]
+        stale = [op for op in old_days.result() if op[1].id not in new_day_ids]
 
     def ops() -> Iterable[tuple[str, DocumentReference, Optional[dict[str, Any]]]]:
         yield from stale
-        for rec in recommendations:
-            yield ("set", recs.document(rec.place_id), recommendation_to_doc(rec))
+        # Every chunk, empty ones too: the pool is replaced whole, and a chunk that's missing reads as empty.
+        for n, chunk in _chunks(recommendations).items():
+            yield ("set", _pool_ref(db, trip_id, n), _pack(chunk))
         for day in days:
             yield ("set", day_col.document(day.date.isoformat()), day.model_dump(by_alias=True, mode="json"))
 
@@ -137,19 +296,35 @@ def load_latest(db: FirestoreClient, trip_id: str) -> Optional[dict[str, Any]]:
 def load_recommendations(
     db: FirestoreClient, trip_id: str, status: Optional[str] = None, transaction: Optional[Transaction] = None
 ) -> list[Recommendation]:
-    """The trip's scored places in rank order; with a status, only those (one query, not all ~1,000 places).
-    Given a transaction, the read is part of it."""
-    collection = _trip(db, trip_id).collection(RECOMMENDATIONS)
-    query = collection.where(filter=FieldFilter("status", "==", status)) if status else collection
-    docs = query.stream(transaction=transaction)
-    recs = [Recommendation.model_validate(doc.to_dict()) for doc in docs]
-    return sorted(recs, key=lambda r: r.rank)
+    """The trip's scored places in rank order (the whole pool: at most 8 reads); with a status, only those. Given a
+    transaction, the read is part of it."""
+    return read_pool(db, trip_id, transaction).places(status)
+
+
+def load_recommendations_by_id(
+    db: FirestoreClient, trip_id: str, place_ids: Iterable[str], transaction: Optional[Transaction] = None
+) -> list[Recommendation]:
+    """The trip's places with these ids (only the chunks they're in are read)."""
+    ids = set(place_ids)
+    return [r for r in read_pool(db, trip_id, transaction, ids).places() if r.place_id in ids]
 
 
 def load_recommendation(db: FirestoreClient, trip_id: str, place_id: str) -> Optional[Recommendation]:
-    """One of the trip's scored places (one document read), or None."""
-    snap = _trip(db, trip_id).collection(RECOMMENDATIONS).document(place_id).get()
-    return Recommendation.model_validate(snap.to_dict()) if snap.exists else None
+    """One of the trip's scored places (one chunk read), or None."""
+    return read_pool(db, trip_id, place_ids=[place_id]).get(place_id)
+
+
+def queue_recommendations(
+    db: FirestoreClient, transaction: Transaction, trip_id: str, recommendations: Sequence[Recommendation]
+) -> None:
+    """Queue new versions of the trip's places on a transaction that already read them (load_recommendations or
+    load_recommendations_by_id with it)."""
+    if not recommendations:
+        return
+    pool = pool_read_in(transaction, trip_id)
+    if pool is None:
+        raise RuntimeError("queue_recommendations needs the transaction to have read the places first")
+    pool.queue(db, transaction, recommendations)
 
 
 def load_days(db: FirestoreClient, trip_id: str, transaction: Optional[Transaction] = None) -> list[Day]:
@@ -164,10 +339,13 @@ def queue_plan_edits(
     them. The day documents already exist (edits never add or remove days), so generation/latest is left alone.
     The trip version is bumped by the same transaction (repositories/trip_versions.py)."""
     trip = _trip(db, trip_id)
+    pool = pool_read_in(transaction, trip_id) if recommendations else None
+    if recommendations and pool is None:  # nothing written yet in this transaction, so it can still read
+        pool = read_pool(db, trip_id, transaction, [r.place_id for r in recommendations])
     for day in days:
         transaction.set(trip.collection(DAYS).document(day.date.isoformat()), day.model_dump(by_alias=True, mode="json"))
-    for rec in recommendations:
-        transaction.set(trip.collection(RECOMMENDATIONS).document(rec.place_id), recommendation_to_doc(rec))
+    if pool is not None:
+        pool.queue(db, transaction, recommendations)
 
 
 def photo_fields(image_url: Optional[str], credit: Optional[str], credit_url: Optional[str]) -> dict[str, Any]:
@@ -175,16 +353,55 @@ def photo_fields(image_url: Optional[str], credit: Optional[str], credit_url: Op
     return {"imageUrl": image_url, "imageCredit": credit, "imageCreditUrl": credit_url, "photoChecked": True}
 
 
+def _update_places(db: FirestoreClient, trip_id: str, place_ids: Iterable[str],
+                   change: Any) -> int:
+    """In one transaction: read the places `place_ids` (their chunks) and every day; `change(current: dict, pid)`
+    gives the camelCase fields to set on a place or a visit (or nothing); write what changed. Returns how many
+    places and days changed. The days are rewritten whole, so an itinerary edit saved at the same moment is never
+    overwritten, and so are the chunks."""
+    ids = set(place_ids)
+    trip = _trip(db, trip_id)
+
+    @firestore.transactional
+    def run(transaction: firestore.Transaction) -> int:
+        pool = read_pool(db, trip_id, transaction, ids)
+        day_snaps = list(trip.collection(DAYS).stream(transaction=transaction))
+        # Places: only ones that exist (the plan may have been generated again since the page loaded).
+        changed: list[Recommendation] = []
+        for rec in pool.places():
+            if rec.place_id not in ids:
+                continue
+            current = rec.model_dump(by_alias=True, mode="json")
+            fields = change(current, rec.place_id)
+            if fields:
+                changed.append(Recommendation.model_validate({**current, **fields}))
+        days: list[tuple[DocumentReference, dict[str, Any]]] = []
+        for snap in day_snaps:
+            day = snap.to_dict() or {}
+            touched = False
+            for activity in day.get("activities") or []:
+                pid = activity.get("placeId") or ""
+                fields = change(activity, pid) if pid in ids else None
+                if fields:
+                    activity.update(fields)
+                    touched = True
+            if touched:
+                days.append((snap.reference, day))
+        pool.queue(db, transaction, changed)
+        for ref, day in days:
+            transaction.set(ref, day)
+        return len(changed) + len(days)
+
+    return run(db.transaction())
+
+
 def save_place_photos(db: FirestoreClient, trip_id: str, photos: dict[str, dict[str, Any]]) -> int:
-    """Store photos found for the trip's places (place id -> photo_fields), on its recommendations and on the plan's
-    visits, so the trip opens with them next time instead of looking them up again. A place that already has its
-    own image keeps it, unless that's a Mapillary link (they're signed and expire) and a fresh one came in. Day
-    documents are updated in a transaction, so an itinerary edit saved at the same moment is never overwritten.
-    Returns how many visits and recommendations were updated."""
+    """Store photos found for the trip's places (place id -> photo_fields), on its places and on the plan's visits,
+    so the trip opens with them next time instead of looking them up again. A place that already has its own image
+    keeps it, unless that's a Mapillary link (they're signed and expire) and a fresh one came in. Returns how many
+    places and days were updated."""
     if not photos:
         return 0
-    trip = _trip(db, trip_id)
-    updated = 0
 
     def keep(current: dict[str, Any], new: dict[str, Any]) -> bool:
         """Whether a place's stored photo stays: any it has, except an expired Mapillary link with a fresh one."""
@@ -194,84 +411,28 @@ def save_place_photos(db: FirestoreClient, trip_id: str, photos: dict[str, dict[
         expired = "Mapillary" in str(current.get("imageCredit") or "") and fresh and fresh != current.get("imageUrl")
         return not expired
 
-    # Recommendations: only ones that exist (the plan may have been generated again since the page loaded).
-    refs = [trip.collection(RECOMMENDATIONS).document(pid) for pid in photos]
-    batch = db.batch()
-    for snap in db.get_all(refs):
-        data = snap.to_dict() if snap.exists else None
-        if data is None or keep(data, photos[snap.id]):
-            continue
-        batch.update(snap.reference, photos[snap.id])
-        updated += 1
-    if updated:
-        batch.commit()
+    def change(current: dict[str, Any], place_id: str) -> Optional[dict[str, Any]]:
+        found = photos.get(place_id)
+        return None if found is None or keep(current, found) else found
 
-    @firestore.transactional
-    def update_days(transaction: firestore.Transaction) -> int:
-        changed: list[tuple[DocumentReference, dict[str, Any]]] = []
-        for snap in trip.collection(DAYS).stream(transaction=transaction):
-            day = snap.to_dict() or {}
-            touched = False
-            for activity in day.get("activities") or []:
-                found = photos.get(activity.get("placeId") or "")
-                if found is None or keep(activity, found):
-                    continue
-                activity.update(found)
-                touched = True
-            if touched:
-                changed.append((snap.reference, day))
-        for ref, day in changed:
-            transaction.set(ref, day)
-        return sum(1 for _ in changed)
-
-    return updated + update_days(db.transaction())
+    return _update_places(db, trip_id, photos, change)
 
 
 DETAIL_FIELDS = ("about", "website", "wikipediaUrl", "summary")
 
 
 def save_place_details(db: FirestoreClient, trip_id: str, found: dict[str, dict[str, Any]]) -> int:
-    """Store what each place is (details.py's about/website/wikipediaUrl/summary, by place id) on the trip's
-    recommendations and the plan's visits, filling only what's still missing, so nothing the plan already shows
-    changes. Day documents are updated in a transaction, as in save_place_photos. Returns how many documents
-    changed."""
+    """Store what each place is (details.py's about/website/wikipediaUrl/summary, by place id) on the trip's places
+    and the plan's visits, filling only what's still missing, so nothing the plan already shows changes. Returns how
+    many places and days changed."""
     if not found:
         return 0
-    trip = _trip(db, trip_id)
 
-    def missing(current: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:
+    def change(current: dict[str, Any], place_id: str) -> dict[str, Any]:
+        values = found.get(place_id) or {}
         return {k: v for k, v in values.items() if k in DETAIL_FIELDS and v is not None and not current.get(k)}
 
-    refs = [trip.collection(RECOMMENDATIONS).document(pid) for pid in found]
-    batch = db.batch()
-    updated = 0
-    for snap in db.get_all(refs):
-        data = snap.to_dict() if snap.exists else None
-        fields = missing(data, found[snap.id]) if data is not None else {}
-        if fields:
-            batch.update(snap.reference, fields)
-            updated += 1
-    if updated:
-        batch.commit()
-
-    @firestore.transactional
-    def update_days(transaction: firestore.Transaction) -> int:
-        changed: list[tuple[DocumentReference, dict[str, Any]]] = []
-        for snap in trip.collection(DAYS).stream(transaction=transaction):
-            day = snap.to_dict() or {}
-            touched = False
-            for activity in day.get("activities") or []:
-                fields = missing(activity, found.get(activity.get("placeId") or "") or {})
-                if fields:
-                    activity.update(fields)
-                    touched = True
-            if touched:
-                changed.append((snap.reference, day))
-        for ref, day in changed:
-            transaction.set(ref, day)
-        return len(changed)
-
-    return updated + update_days(db.transaction())
+    return _update_places(db, trip_id, found, change)
 
 
 def save_day_weather(db: FirestoreClient, trip_id: str, days: list[Day]) -> int:
