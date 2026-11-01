@@ -6,6 +6,7 @@ import Link from "next/link";
 import { routes } from "@/lib/routes";
 import TripDateRangePicker from "./TripDateRangePicker";
 import LocationSharingToggle from "./LocationSharingToggle";
+import ViewingNow, { type Viewer } from "./ViewingNow";
 import type { LocationSharingStatus } from "@/lib/useLocationSharing";
 
 export interface PlanningHeaderProps {
@@ -30,6 +31,10 @@ export interface PlanningHeaderProps {
   onShare: () => void;
   /** Opens the members panel. Omitted for anyone who isn't a member of the trip. */
   onMembers?: () => void;
+  /** The signed-in user's role on this trip, shown as a badge by the title. */
+  role?: "owner" | "editor" | null;
+  /** Other members with the trip open right now. */
+  viewers?: Viewer[];
   onSettings?: () => void;
   /** Where Regenerate goes: the trip's creation form, filled in, to change its preferences and plan it again.
    * Omitted for travelers who can't edit the trip. */
@@ -55,6 +60,8 @@ export default function PlanningHeader({
   onBack,
   onShare,
   onMembers,
+  role = null,
+  viewers = [],
   onSettings,
   regenerateHref,
   locationSharing,
@@ -92,9 +99,16 @@ export default function PlanningHeader({
         </div>
         <div className="min-w-0">
           <EditableTripTitle title={tripTitle || "Waypoint"} canEdit={canEditTitle} onRename={onRenameTrip} />
-          <span className="mt-1 inline-flex items-center rounded-md bg-amber/15 text-amber border border-amber/30 px-2 py-0.5 text-[11px] font-semibold leading-none">
-            {tripTypeLabel}
-          </span>
+          <div className="mt-1 flex items-center gap-1.5">
+            <span className="inline-flex items-center rounded-md bg-amber/15 text-amber border border-amber/30 px-2 py-0.5 text-[11px] font-semibold leading-none">
+              {tripTypeLabel}
+            </span>
+            {role && (
+              <span className={role === "owner" ? "wp-tag wp-tag--solid" : "wp-tag"} style={{ fontSize: "0.6875rem", lineHeight: 1, padding: "0.125rem var(--space-2)" }}>
+                {role === "owner" ? "Owner" : "Editor"}
+              </span>
+            )}
+          </div>
         </div>
       </div>
 
@@ -123,6 +137,8 @@ export default function PlanningHeader({
             </span>
           )}
         </div>
+
+        <ViewingNow viewers={viewers} />
 
         {locationSharing && (
           <LocationSharingToggle

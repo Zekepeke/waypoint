@@ -112,6 +112,7 @@ import { AssistantPanel, AssistantPlaceCard } from "@/components/assistant";
 import { prefetchConversations } from "@/lib/assistantCache";
 import { setFlashMessage } from "@/lib/flashMessage";
 import { useLiveTrip } from "@/lib/useLiveTrip";
+import { usePresence } from "@/lib/usePresence";
 
 export type {
   PlaceGeometry,
@@ -1259,6 +1260,13 @@ function TripPlanningContent({
     });
   }, [tripId]);
 
+  // Other members with this trip open, named from the members the trip already carries.
+  const viewerUids = usePresence(tripId, firebaseUser?.uid, Boolean(tripId && myRole && !accessDenied));
+  const viewers = React.useMemo(
+    () => viewerUids.map((uid) => ({ uid, username: loadedTrip?.tripMembers?.[uid]?.username ?? null })),
+    [viewerUids, loadedTrip?.tripMembers],
+  );
+
   /** Resolves once no plan save is waiting on its timer or running, so a live update never lands over unsaved edits. */
   async function whenPlanSaveIdle(): Promise<void> {
     for (;;) {
@@ -1281,7 +1289,7 @@ function TripPlanningContent({
     },
     onRemoved: () => {
       if (tripId) forgetSharedTripWorkspace(tripId);
-      setFlashMessage("You were removed from this trip.");
+      setFlashMessage("You no longer have access to this trip.");
       router.replace(routes.myTrips);
     },
   });
@@ -2230,6 +2238,8 @@ function TripPlanningContent({
         onBack={handleBack}
         onShare={handleShare}
         onMembers={myRole ? () => setIsMembersOpen(true) : undefined}
+        role={myRole === "owner" || myRole === "editor" ? myRole : null}
+        viewers={viewers}
         regenerateHref={tripId && canEditMustVisit ? `/trips/create?edit=${encodeURIComponent(tripId)}` : null}
         locationSharing={
           tripId && myRole
@@ -3967,7 +3977,7 @@ function TripPlanningContent({
         tripId={tripId || ""}
         tripName={currentTripTitle}
         onManageMembers={
-          myRole
+          myRole === "owner"
             ? () => {
                 setIsShareModalOpen(false);
                 setIsMembersOpen(true);
