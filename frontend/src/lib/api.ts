@@ -522,11 +522,56 @@ export interface DrivingRoute {
   points?: { lat: number; lng: number }[];
 }
 
-/** Driving route through the stops in order, computed by the backend. Signed-in users only. */
+/** Driving route through the stops in order, computed by the backend (with client-side Mapbox Directions fallback). */
 export async function computeDrivingRoute(
   stops: { latitude: number; longitude: number }[]
 ): Promise<DrivingRoute | null> {
-  return request<DrivingRoute | null>("/places/route", { method: "POST", body: JSON.stringify({ stops }) });
+  if (!stops || stops.length < 2) return null;
+
+  try {
+    const res = await request<DrivingRoute | null>("/places/route", { method: "POST", body: JSON.stringify({ stops }) });
+    if (res && res.points && res.points.length > 0) {
+      return res;
+    }
+  } catch {
+    // Backend routing unavailable or returned error; fall through to browser Mapbox Directions
+  }
+
+  // Client-side fallback: Query Mapbox Directions directly with the public token so routes are always on actual driving paths
+  if (typeof window !== "undefined" && stops.length >= 2 && stops.length <= 25) {
+    const token = process.env.NEXT_PUBLIC_MAPBOX_TOKEN;
+    if (token) {
+      try {
+        const coordsStr = stops.map((s) => `${s.longitude.toFixed(6)},${s.latitude.toFixed(6)}`).join(";");
+        const url = `https://api.mapbox.com/directions/v5/mapbox/driving/${coordsStr}?geometries=geojson&overview=full&access_token=${token}`;
+        const resp = await fetch(url);
+        if (resp.ok) {
+          const data = await resp.json();
+          const route = data.routes?.[0];
+          if (route && route.geometry?.coordinates) {
+            const coordinates: [number, number][] = route.geometry.coordinates;
+            const points = coordinates.map(([lng, lat]) => ({ lat, lng }));
+            const distMeters = route.distance || 0;
+            const durSeconds = route.duration || 0;
+            const miles = distMeters * 0.000621371;
+            const distText = `${Math.round(miles)} mi`;
+            const hours = Math.floor(durSeconds / 3600);
+            const mins = Math.round((durSeconds % 3600) / 60);
+            const durText = hours > 0 ? `${hours} hr ${mins} min` : `${mins} min`;
+            return {
+              points,
+              distanceText: distText,
+              durationText: durText,
+            };
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  return null;
 }
 
 /** A specific place the trip must include (story 19), picked from searchMustVisitPlaces. */
