@@ -11,8 +11,8 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     function isTripMember(tripId) {
+      // One get() per check (each rules lookup of a doc is billed as a read); a missing trip makes it error, which denies.
       return request.auth != null
-        && exists(/databases/$(database)/documents/trips/$(tripId))
         && request.auth.uid in get(/databases/$(database)/documents/trips/$(tripId)).data.get('memberIds', []);
     }
 

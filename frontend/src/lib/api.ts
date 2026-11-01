@@ -1355,15 +1355,30 @@ export interface TripWorkspace {
   route?: TripRouteResult | null;
 }
 
+// A workspace read costs hundreds of Firestore reads on the backend (the plan's days and every suggested place), so
+// callers that ask at the same moment, e.g. React StrictMode's double-mounted load in development, or a live update
+// landing during the first load, share one request. Keyed by the version the tab knew when it asked: once an edit
+// of ours or a conflict moves that, the next read is a fresh request.
+const workspaceRequests = new Map<string, Promise<TripWorkspace>>();
+
 export function getTripWorkspace(tripId: string, token?: string): Promise<TripWorkspace> {
-  return request<TripWorkspace>(
+  const key = `${tripId}@${tripVersions.get(tripId) ?? "unknown"}`;
+  const inFlight = workspaceRequests.get(key);
+  if (inFlight) return inFlight;
+  const read: Promise<TripWorkspace> = request<TripWorkspace>(
     `/trips/${encodeURIComponent(tripId)}/workspace`,
     { method: "GET" },
     token,
-  ).then((workspace) => {
-    trackTrip(workspace.trip);
-    return workspace;
-  });
+  )
+    .then((workspace) => {
+      trackTrip(workspace.trip);
+      return workspace;
+    })
+    .finally(() => {
+      if (workspaceRequests.get(key) === read) workspaceRequests.delete(key);
+    });
+  workspaceRequests.set(key, read);
+  return read;
 }
 
 export function getTripRoute(tripId: string, token?: string): Promise<TripRouteResult> {
