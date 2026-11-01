@@ -1,0 +1,174 @@
+"""Changes to the trip's settings (dates, budget, pace, styles, must-visits, stops): proposing checks them the way
+their routes do and writes nothing; applying writes them through the trip's routes and plans again (here, the
+harness's in-memory writer), puts everything back if that fails, and Undo restores the trip exactly."""
+
+import asyncio
+import json
+from datetime import date
+from typing import Any
+from unittest.mock import MagicMock
+
+from app.errors import StopsInvalid
+from trip_assistant.context.snapshot import build_snapshot
+from trip_assistant.llm.fake import reply, tool_calls
+from trip_assistant.llm.types import ToolCall
+from trip_assistant.tests import trip_fixtures as fx
+from trip_assistant.tests.helpers import TRIP_ID, Harness, parse_sse
+from trip_assistant.tools.read import READ_TOOLS
+from trip_assistant.tools.registry import ToolContext, ToolRegistry
+from trip_assistant.tools.write import WRITE_TOOLS
+from trip_assistant.changes.models import PlaceRef
+
+REGISTRY = ToolRegistry([*READ_TOOLS, *WRITE_TOOLS], allow_writes=True)
+
+
+def _ctx(trip: Any = None) -> ToolContext:
+    trip = trip or fx.trip()
+    snap = build_snapshot(trip, fx.days(), fx.latest())
+
+    async def find_stop(name: str) -> PlaceRef | None:
+        return PlaceRef(place_id=f"geo_{name.lower()}", name=name) if name == "Florence" else None
+
+    return ToolContext(trip_id=TRIP_ID, trip=trip, user_id="owner-1", db=MagicMock(), snapshot=snap,
+                       preloaded_places=fx.recommendations(), find_stop=find_stop)
+
+
+def _call(ctx: ToolContext, name: str, args: dict[str, object]) -> dict[str, Any]:
+    result = asyncio.run(REGISTRY.dispatch(ToolCall("c1", name, json.dumps(args)), ctx))
+    assert result.ok, result.content
+    return json.loads(result.content)
+
+
+def test_shifting_the_dates_is_proposed_with_its_before_and_after() -> None:
+    ctx = _ctx()
+    out = _call(ctx, "propose_trip_change", {"shift_days": 7})
+    assert out["ok"] is True and out["replans"] is True
+    assert out["change_log"] == ["Change the dates to Mon Nov 9 - Wed Nov 11"]
+    changes = ctx.change_draft.trip_changes
+    assert changes is not None and (changes.start_date, changes.end_date) == (date(2026, 11, 9), date(2026, 11, 11))
+    assert [(f.label, f.before, f.after) for f in ctx.change_draft.fields] == [
+        ("Dates", "Mon Nov 2 - Wed Nov 4", "Mon Nov 9 - Wed Nov 11")]
+    assert ctx.db.method_calls == []  # type: ignore[union-attr]
+
+
+def test_settings_are_checked_like_their_routes_check_them() -> None:
+    ctx = _ctx()
+    low = _call(ctx, "propose_trip_change", {"budget": 20})
+    assert low["ok"] is False and "too low" in low["problems"][0]
+    style = _call(ctx, "propose_trip_change", {"add_styles": ["Skydiving"]})
+    assert style["ok"] is False and "isn't a trip style" in style["problems"][0]
+    same = _call(ctx, "propose_trip_change", {"pace": "moderate"})
+    assert same["ok"] is False and "already" in same["problems"][0]
+    assert ctx.change_draft.is_empty
+
+
+def test_pace_styles_and_must_visits() -> None:
+    ctx = _ctx()
+    out = _call(ctx, "propose_trip_change", {
+        "pace": "relaxed", "add_styles": ["nature"], "add_must_visit": ["Sainte-Chapelle"],
+        "remove_must_visit": ["Sacré-Cœur"]})
+    assert out["ok"] is True, out
+    changes = ctx.change_draft.trip_changes
+    assert changes is not None and changes.pace == "relaxed"
+    assert changes.styles is not None and "nature" in changes.styles
+    assert [m.name for m in changes.must_visit or []] == ["Louvre Museum", "Sainte-Chapelle"]
+    assert {f.field for f in ctx.change_draft.fields} == {"pace", "styles", "mustVisit"}
+
+
+def test_stops_only_on_road_trips() -> None:
+    ctx = _ctx()
+    out = _call(ctx, "propose_trip_change", {"add_stops": ["Florence"]})
+    assert out["ok"] is False and "destination trip" in out["problems"][0]
+
+    road = fx.trip().model_copy(update={"trip_type": "road_trip", "stops": [
+        fx.trip().stops[0].model_copy(update={"place_id": "geo_rome", "name": "Rome"}),
+        fx.trip().stops[0].model_copy(update={"place_id": "geo_venice", "name": "Venice"})]})
+    ctx = _ctx(road)
+    added = _call(ctx, "propose_trip_change", {"add_stops": ["Florence"]})
+    assert added["ok"] is True
+    changes = ctx.change_draft.trip_changes
+    assert changes is not None and [s.name for s in changes.stops or []] == ["Rome", "Florence", "Venice"]
+    missing = _call(_ctx(road), "propose_trip_change", {"add_stops": ["Atlantis"]})
+    assert missing["ok"] is False and "Couldn't find" in missing["problems"][0]
+
+
+def test_settings_and_itinerary_edits_are_separate_proposals() -> None:
+    ctx = _ctx()
+    _call(ctx, "propose_trip_change", {"shift_days": 7})
+    edit = _call(ctx, "propose_plan_change", {"ops": [{"op": "remove", "stop": "Musée d'Orsay"}]})
+    assert edit["ok"] is False and "can't be combined" in edit["problems"][0]
+    ctx = _ctx()
+    _call(ctx, "propose_plan_change", {"ops": [{"op": "remove", "stop": "Musée d'Orsay"}]})
+    trip = _call(ctx, "propose_trip_change", {"shift_days": 7})
+    assert trip["ok"] is False and "can't be combined" in trip["problems"][0]
+
+
+# Through the routes, with the harness's in-memory trip writer.
+
+SHIFT_A_WEEK = [
+    tool_calls(("propose_trip_change", '{"shift_days": 7}')),
+    reply("I've drafted moving the trip a week later. Applying it plans the itinerary again."),
+]
+
+
+def _propose(harness: Harness) -> dict[str, Any]:
+    harness.llm.scripts = list(SHIFT_A_WEEK)
+    conversation_id = str(harness.client.post(harness.url(), json={}).json()["id"])
+    events = parse_sse(harness.client.post(harness.url(f"/{conversation_id}/messages"),
+                                           json={"content": "Push the trip back a week"}).text)
+    change = next(data for name, data in events if name == "change_set")["change"]
+    assert isinstance(change, dict)
+    return change
+
+
+def _trip_dates(harness: Harness) -> tuple[date | None, date | None]:
+    trip = harness.changes.trips[TRIP_ID]
+    return trip.start_date, trip.end_date
+
+
+def test_apply_writes_the_settings_and_plans_again_then_undo_restores_the_trip(harness: Harness) -> None:
+    change = _propose(harness)
+    assert change["replans"] is True and change["preview"]["days"] == []
+    assert change["preview"]["fields"][0]["after"] == "Mon Nov 9 - Wed Nov 11"
+    before_days = [d.model_dump() for d in harness.changes.plan(TRIP_ID)]
+    assert harness.trip_writes == []  # proposing wrote nothing
+
+    applied = harness.client.post(harness.change_url(change["id"], "apply"))
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["status"] == "applied"
+    assert _trip_dates(harness) == (date(2026, 11, 9), date(2026, 11, 11))
+    assert [d.date for d in harness.changes.plan(TRIP_ID)][0] == date(2026, 11, 9)
+
+    undone = harness.client.post(harness.change_url(change["id"], "undo"))
+    assert undone.status_code == 200, undone.text
+    assert _trip_dates(harness) == (fx.MONDAY, date(2026, 11, 4))
+    assert [d.model_dump() for d in harness.changes.plan(TRIP_ID)] == before_days  # the new-dated days are gone
+
+
+def test_a_failed_apply_puts_everything_back(harness: Harness) -> None:
+    change = _propose(harness)
+    harness.trip_write_error = StopsInvalid("Florence isn't reachable by road.")
+    failed = harness.client.post(harness.change_url(change["id"], "apply"))
+    assert failed.status_code == 422 and "Florence" in failed.json()["error"]["message"]
+    assert _trip_dates(harness) == (fx.MONDAY, date(2026, 11, 4))  # the dates written before it failed are back
+    stored = harness.changes.get(TRIP_ID, change["id"])
+    assert stored is not None and stored.status == "pending"
+
+    harness.trip_write_error = None  # it can be applied once the problem's gone
+    assert harness.client.post(harness.change_url(change["id"], "apply")).status_code == 200
+
+
+def test_the_stops_route_is_for_road_trips(harness: Harness, monkeypatch: Any) -> None:
+    body = {"stops": [{"placeId": "geo_rome", "name": "Rome"}, {"placeId": "geo_florence", "name": "Florence"},
+                      {"placeId": "geo_venice", "name": "Venice"}]}
+    refused = harness.client.put(f"/trips/{TRIP_ID}/stops", json=body)
+    assert refused.status_code == 422 and refused.json()["error"]["code"] == "STOPS_INVALID"
+
+    harness.trips[TRIP_ID] = fx.trip().model_copy(update={"trip_type": "road_trip"})
+    written: list[list[str]] = []
+    monkeypatch.setattr("app.repositories.trips.set_stops",
+                        lambda db, trip_id, stops: written.append([s.name for s in stops]) or harness.trips[trip_id])
+    assert harness.client.put(f"/trips/{TRIP_ID}/stops", json=body).status_code == 200
+    assert written == [["Rome", "Florence", "Venice"]]
+    twice = {"stops": [body["stops"][0], body["stops"][0]]}
+    assert harness.client.put(f"/trips/{TRIP_ID}/stops", json=twice).status_code == 422

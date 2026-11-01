@@ -10,13 +10,16 @@ trace and the traveler can simply retry.
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 import logging
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Optional, Union
 
 from trip_assistant.agent.events import (
+    AnswerReset,
     ASSISTANT_BUSY,
     ASSISTANT_ERROR,
     ASSISTANT_UNAVAILABLE,
@@ -26,7 +29,7 @@ from trip_assistant.agent.events import (
     ToolStarted,
     TurnFailed,
 )
-from trip_assistant.agent.links import clean_links, ids_in_tool_result
+from trip_assistant.agent.links import clean_links, ids_in_tool_result, link_names, merge_names, names_in_tool_result
 from trip_assistant.conversations.models import MessageUsage, NewMessage, StoredToolCall
 from trip_assistant.llm.client import LLMClient
 from trip_assistant.llm.types import (
@@ -40,17 +43,58 @@ from trip_assistant.llm.types import (
     ToolCallsReady,
     Usage,
 )
-from trip_assistant.llm.usage import TokenBudget, log_turn
+from trip_assistant.llm.usage import log_turn
 from trip_assistant.tools.registry import ToolContext, ToolRegistry, ToolResult, encode_result
 
 logger = logging.getLogger(__name__)
 
 MAX_TOOL_ROUNDS = 3
+# A turn that can propose an edit gets one more round: an edit tool may send its draft back to be revised.
+MAX_EDIT_TOOL_ROUNDS = 4
 ANSWER_MAX_TOKENS = 400
 # Past this, no new model call starts; each call is also bounded by the client's own timeout. Groq sometimes takes
 # 12-13 s to start answering (seen in evals, 2026-10-26), so a lookup turn needs room for one slow call.
 TURN_DEADLINE_S = 25.0
+# A turn that can propose an edit usually takes one or two more calls (find a replacement, propose, maybe revise).
+EDIT_TURN_DEADLINE_S = 40.0
 LOOKUP_LIMIT_REACHED = {"error": "Lookup limit reached for this question. Answer now from what you already have."}
+
+# An answer that says it drafted a change, or offers to, when no edit tool ran this turn: the traveler would get no
+# card to approve (seen 2026-10-30: "Here's the draft change: ..." after "yes, draft it"). The model is asked once to
+# propose it for real. Only in turns that offer edit tools, and not after an edit tool ran (it may be explaining why
+# a proposal failed).
+_CLAIMS_CHANGE = re.compile(
+    r"\b(draft(ed|ing)?|propos(ed|al|ing)|tap apply|ready to apply|to apply (it|this|the change)|"
+    r"apply (it|this|the change) (when|once|if))\b", re.IGNORECASE)
+NO_PROPOSAL_MADE = (
+    "You described or offered a change to the trip, but no edit tool ran, so the traveler has nothing to approve. "
+    "If they want something changed, propose it now with the right edit tool (if you listed options, the best one; "
+    "name the others as alternatives) and then answer. If they didn't ask for a change, answer again without "
+    "offering one.")
+# The model sometimes ends a turn with no text after its lookups (seen in edit evals, 2026-10-30); asked once more,
+# it answers from the results it already has.
+NO_ANSWER_GIVEN = "Answer the traveler now, in plain words, from what the tools returned."
+
+
+def _problems(content: str) -> list[str]:
+    try:
+        payload = json.loads(content)
+    except json.JSONDecodeError:
+        return []
+    problems = payload.get("problems") if isinstance(payload, dict) and payload.get("ok") is False else None
+    return [str(p) for p in problems] if isinstance(problems, list) else []
+
+
+def _fallback_answer(ctx: ToolContext, edit_problems: Sequence[str]) -> Optional[str]:
+    """When the model gives no answer after its tools ran, the answer the tools' own results support: the change it
+    drafted, or why the edit it tried can't be made. None when they don't settle it (the turn then fails)."""
+    draft = ctx.change_draft
+    if not draft.is_empty:
+        return ("I've drafted this change: " + "; ".join(draft.summary)
+                + ". Nothing changes until you tap Apply.")
+    if edit_problems:
+        return "I couldn't make that change: " + edit_problems[0]
+    return None
 
 
 @dataclass
@@ -90,16 +134,19 @@ async def run_turn(
     prompt: Sequence[ChatMessage],
     question: str,
     conversation_id: str,
-    budget: TokenBudget,
-    tokens_per_minute: int,
     local_time: Optional[str] = None,
     known_place_ids: Optional[set[str]] = None,
+    known_place_names: Optional[Mapping[str, str]] = None,
     deadline_s: float = TURN_DEADLINE_S,
+    max_tool_rounds: int = MAX_TOOL_ROUNDS,
 ) -> AsyncIterator[AgentEvent]:
     """`prompt` already ends with the question (see prompts.builder); `question` is the text to save for it.
     `known_place_ids` are the ids a place link may use besides those this turn's tools return (the itinerary's,
     and links in the replayed history); others are reduced to plain names in the saved answer."""
     known = set(known_place_ids or ())
+    # Places the answer may mention by name and get linked (the itinerary's, and this turn's tool results).
+    names: dict[str, Optional[str]] = {}
+    merge_names(names, known_place_names or {})
     started = time.monotonic()
     usage = Usage()
     model = ""
@@ -125,15 +172,23 @@ async def run_turn(
     tools = registry.specs()
     answer_parts: list[str] = []
     rejected_calls = 0
+    write_tools = {spec.name for spec in tools} - registry.read_only_names()
+    asked_to_propose = False
+    asked_to_answer = False
+    edit_problems: list[str] = []  # what the last refused edit tool call said, for the fallback answer
     try:
-        budget.ensure_available(tokens_per_minute)
         while True:
             if time.monotonic() - started > deadline_s:
                 raise LLMUnavailable("turn deadline passed")
             answer_parts = []
             calls: tuple[ToolCall, ...] = ()
             try:
-                async for event in llm.stream_chat(messages, tools, max_tokens=ANSWER_MAX_TOKENS, tool_choice="auto"):
+                # Out of tool rounds: the last call is sent without tools, so it can only answer (a model still
+                # exploring otherwise ends the turn with no text, seen in edit evals 2026-10-30; tool_choice "none"
+                # isn't enough: Groq fails the request when gpt-oss calls a tool anyway). Only that call differs
+                # from the cacheable prefix.
+                offered = tools if rounds < max_tool_rounds else []
+                async for event in llm.stream_chat(messages, offered, max_tokens=ANSWER_MAX_TOKENS, tool_choice="auto"):
                     if isinstance(event, TextDelta):
                         if first_token_ms is None:
                             first_token_ms = int((time.monotonic() - started) * 1000)
@@ -143,7 +198,6 @@ async def run_turn(
                         calls = event.calls
                     elif isinstance(event, Completed):
                         usage.add(event.usage)
-                        budget.record(event.usage)
                         model = event.model
             except LLMToolCallRejected:
                 # The provider refused a malformed tool call before we saw it; the model usually writes a valid
@@ -154,14 +208,30 @@ async def run_turn(
                     raise
                 logger.info("Provider rejected a tool call (trip %s); asking again", ctx.trip_id)
                 continue
-            if not calls or rounds > MAX_TOOL_ROUNDS:  # an answer, or still asking after being told to stop
+            text = "".join(answer_parts)
+            if (not calls and write_tools and not asked_to_propose and ctx.change_draft.is_empty
+                    and rounds < max_tool_rounds and not write_tools & set(tools_used)
+                    and _CLAIMS_CHANGE.search(text)):
+                asked_to_propose = True
+                logger.info("Answer offered a change without proposing it (trip %s); asking for the proposal",
+                            ctx.trip_id)
+                messages.append(ChatMessage(role="assistant", content=text))
+                messages.append(ChatMessage(role="user", content=NO_PROPOSAL_MADE))
+                yield AnswerReset()
+                continue
+            if not calls and not text.strip() and rounds and not asked_to_answer:
+                asked_to_answer = True
+                logger.info("Turn ended without an answer (trip %s); asking for one", ctx.trip_id)
+                messages.append(ChatMessage(role="user", content=NO_ANSWER_GIVEN))
+                continue
+            if not calls or rounds > max_tool_rounds:  # an answer, or still asking after being told to stop
                 break
 
             rounds += 1
             preamble = "".join(answer_parts) or None
             messages.append(ChatMessage(role="assistant", content=preamble, tool_calls=calls))
             saved.append(NewMessage(role="assistant", content=preamble, tool_calls=_stored_calls(calls)))
-            if rounds > MAX_TOOL_ROUNDS:
+            if rounds > max_tool_rounds:
                 results = [ToolResult(c.id, c.name, encode_result(LOOKUP_LIMIT_REACHED), ok=False) for c in calls]
             else:
                 for call in calls:
@@ -169,8 +239,11 @@ async def run_turn(
                     yield ToolStarted(call.id, call.name, registry.label(call))
                 results = list(await asyncio.gather(*(registry.dispatch(call, ctx) for call in calls)))
             for result in results:
+                if result.name in write_tools:
+                    edit_problems = _problems(result.content)
                 known |= ids_in_tool_result(result.content)
-                if rounds <= MAX_TOOL_ROUNDS:
+                merge_names(names, names_in_tool_result(result.content))
+                if rounds <= max_tool_rounds:
                     yield ToolFinished(result.call_id, result.name, result.ok)
                 messages.append(
                     ChatMessage(role="tool", content=result.content, tool_call_id=result.call_id, name=result.name)
@@ -182,18 +255,23 @@ async def run_turn(
         finish("busy")
         yield TurnFailed(ASSISTANT_BUSY, _busy_message(exc))
         return
-    except LLMUnavailable as exc:
+    except (LLMUnavailable, LLMToolCallRejected) as exc:
         logger.warning("Assistant model unavailable (trip %s): %s", ctx.trip_id, exc)
-        finish("unavailable")
-        yield TurnFailed(ASSISTANT_UNAVAILABLE, "The assistant isn't available right now. Please try again.")
-        return
+        fallback = _fallback_answer(ctx, edit_problems) if rounds else None
+        if fallback is None:
+            finish("unavailable")
+            yield TurnFailed(ASSISTANT_UNAVAILABLE, "The assistant isn't available right now. Please try again.")
+            return
+        answer_parts = [fallback]
     except Exception:
         logger.exception("Assistant turn failed (trip %s)", ctx.trip_id)
         finish("error")
         yield TurnFailed(ASSISTANT_ERROR, "Something went wrong while answering. Please try again.")
         return
 
-    answer = clean_links("".join(answer_parts).strip(), known)
+    answer = link_names(clean_links("".join(answer_parts).strip(), known), names)
+    if not answer and rounds:
+        answer = link_names(_fallback_answer(ctx, edit_problems) or "", names)
     if not answer:
         finish("empty")
         yield TurnFailed(ASSISTANT_ERROR, "The assistant didn't come up with an answer. Please try again.")

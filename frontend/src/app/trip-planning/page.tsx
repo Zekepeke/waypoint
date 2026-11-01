@@ -50,6 +50,7 @@ import {
   adaptPlanToTripLocations,
   buildRecommenderStops,
   convertDetourToKm,
+  mapPlanSuggestionToSwap,
   rankSwapSuggestions,
   type PlanDaySummary,
 } from "@/lib/tripAdapter";
@@ -113,7 +114,9 @@ import {
   type TripMapRenderProps,
   type TripPlanningPageProps,
 } from "@/components/planning";
-import { AssistantPanel, AssistantPlaceCard } from "@/components/assistant";
+import { AssistantPanel, AssistantPlaceCard, type AssistantPanelHandle } from "@/components/assistant";
+import { changedPlaceIds, getAssistantPlace, type AssistantChangeSet, type AssistantVisitChange } from "@/lib/assistant";
+import { previewLocations } from "@/lib/changePreview";
 import { prefetchConversations } from "@/lib/assistantCache";
 
 export type {
@@ -196,6 +199,20 @@ function adjustLocalPlanForDates(
 
   return { days: nextDays, locations: nextLocations };
 }
+
+// Previewing an assistant change: how each stop's card is marked.
+const PREVIEW_CARD: Record<AssistantVisitChange, string> = {
+  added: "border-(--color-success) ring-2 ring-(--color-success)/40",
+  moved: "border-(--color-warning) ring-2 ring-(--color-warning)/30",
+  retimed: "border-(--color-warning) ring-2 ring-(--color-warning)/30",
+  removed: "border-dashed border-border opacity-50",
+};
+const PREVIEW_TAG: Record<AssistantVisitChange, { label: string; className: string }> = {
+  added: { label: "New in this change", className: "text-(--color-success)" },
+  moved: { label: "Moved here in this change", className: "text-(--color-warning)" },
+  retimed: { label: "New time in this change", className: "text-(--color-warning)" },
+  removed: { label: "Removed in this change", className: "text-muted line-through" },
+};
 
 /** The trip is gone, or the signed-in user isn't on it (and it isn't public): show "no access", not the raw error. */
 function isAccessDenied(err: unknown): boolean {
@@ -325,7 +342,21 @@ function TripPlanningContent({
   // The suggested stops panel: what's typed in its search, and the stop open in it for a closer look.
   const [stopQuery, setStopQuery] = useState("");
   const [viewingStopId, setViewingStopId] = useState<string | null>(null);
+  // Places the assistant linked that the page doesn't show (a suggestion below Additional Activities' cut), fetched
+  // when their link is opened, by place id.
+  const [linkedPlaces, setLinkedPlaces] = useState<Record<string, SwapSuggestion>>({});
+  const openingLinkRef = useRef<string | null>(null); // the link opened last, so a slower fetch can't replace it
   const [assistantOpen, setAssistantOpen] = useState(false);
+  // An assistant change shown on the itinerary and map before it's applied ("Preview on trip"); editing is off
+  // meanwhile, so what's previewed is what Apply writes.
+  const [previewChange, setPreviewChange] = useState<AssistantChangeSet | null>(null);
+  const assistantRef = useRef<AssistantPanelHandle>(null);
+  // Places an applied assistant change added, moved or retimed: their cards are highlighted for a few seconds.
+  const [changedIds, setChangedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const changedTimer = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (changedTimer.current != null) window.clearTimeout(changedTimer.current);
+  }, []);
   // A place the assistant linked to, shown up close beside the chat.
   const [assistantPlaceId, setAssistantPlaceId] = useState<string | null>(null);
   const saveTimer = useRef<number | null>(null);
@@ -1054,7 +1085,8 @@ function TripPlanningContent({
 
   // A fresh copy of the trip from the backend (GET /trips/{id}/workspace: trip, plan and route in one request).
   // Kept in a ref so re-planning handlers can ask for one too.
-  const refreshWorkspaceRef = useRef<(() => Promise<void>) | null>(null);
+  // `force`: show it even over edits on screen (after an assistant change was applied, the backend's plan is newer).
+  const refreshWorkspaceRef = useRef<((force?: boolean) => Promise<void>) | null>(null);
 
   /**
    * After showing a plan generate just returned: if weather, photos or place details were still coming in, fetch
@@ -1094,7 +1126,7 @@ function TripPlanningContent({
       });
     }
 
-    async function fetchWorkspace() {
+    async function fetchWorkspace(force = false) {
       let token: string | undefined = undefined;
       try {
         if (auth.currentUser) token = await auth.currentUser.getIdToken();
@@ -1118,7 +1150,7 @@ function TripPlanningContent({
         }
       }
       if (!isMounted) return;
-      if (showingCache && !planUntouched()) return; // the traveler's edits win; they save on their own
+      if (!force && showingCache && !planUntouched()) return; // the traveler's edits win; they save on their own
 
       if (trip?.startDate && trip?.endDate) {
         persistTripDatesToStorage(tripId, trip.startDate, trip.endDate);
@@ -1130,9 +1162,9 @@ function TripPlanningContent({
       if (plan.status === "enriching") followUpWhileEnriching(plan);
     }
 
-    refreshWorkspaceRef.current = async () => {
+    refreshWorkspaceRef.current = async (force = false) => {
       try {
-        await fetchWorkspace();
+        await fetchWorkspace(force);
       } catch (err) {
         if (isAccessDenied(err)) {
           forgetSharedTripWorkspace(tripId!);
@@ -1257,13 +1289,19 @@ function TripPlanningContent({
     });
 
   // Owners and editors can rearrange the plan (and a preview without a saved trip is the viewer's own).
-  const canEditPlan = !tripId || canEditMustVisit;
+  const canEditPlan = (!tripId || canEditMustVisit) && previewChange === null;
+  const preview = React.useMemo(
+    () => (previewChange ? previewLocations(locations, previewChange) : null),
+    [locations, previewChange]
+  );
+  // What the itinerary and map show: the trip's stops, or the previewed change's.
+  const shownLocations = preview?.locations ?? locations;
   const editDays = React.useMemo(() => planDays(planDaysState, locations), [planDaysState, locations]);
 
   const dayGroups = React.useMemo<DayGroupedLocations[]>(() => {
-    if (planDaysState.length === 0) return groupLocationsByDayAndTime(locations);
+    if (planDaysState.length === 0) return groupLocationsByDayAndTime(shownLocations);
     return planDaysState.map((day) => {
-      const visits = visitsOn(locations, day.dayNumber);
+      const visits = visitsOn(shownLocations, day.dayNumber);
       return {
         dayNumber: day.dayNumber,
         dayTitle: day.dayTitle,
@@ -1273,7 +1311,7 @@ function TripPlanningContent({
         totalStops: visits.length,
       };
     });
-  }, [locations, planDaysState]);
+  }, [shownLocations, planDaysState]);
 
   // Helper to extract city/town name for a given day
   const getDayCity = React.useCallback((dayGroup: DayGroupedLocations, trip: TripResponse | null): string => {
@@ -1503,9 +1541,9 @@ function TripPlanningContent({
   }, [dayGroups, activeDayFilter]);
 
   const visibleLocations = React.useMemo(() => {
-    if (activeDayFilter === null) return locations;
-    return locations.filter((loc) => loc.dayNumber === activeDayFilter);
-  }, [locations, activeDayFilter]);
+    if (activeDayFilter === null) return shownLocations;
+    return shownLocations.filter((loc) => loc.dayNumber === activeDayFilter);
+  }, [shownLocations, activeDayFilter]);
 
   // Keep the route strip's ends in step with its size, and the selected stop scrolled into view on it.
   useEffect(() => {
@@ -1814,23 +1852,51 @@ function TripPlanningContent({
   const closeAssistant = React.useCallback(() => {
     setAssistantOpen(false);
     setAssistantPlaceId(null);
+    setPreviewChange(null);
   }, []);
 
   // Place links in the assistant's answers ([[place:id|Name]]) open the place's card beside the chat, and show it
-  // on the map: an itinerary stop is selected, a suggestion previewed. Places the trip page doesn't show stay text.
-  const canOpenAssistantPlace = (placeId: string) =>
-    locations.some((loc) => loc.placeId === placeId) ||
-    additionalStops.some((stop) => (stop.placeId ?? stop.place_id) === placeId);
+  // on the map: an itinerary stop is selected, any other place previewed. The backend links only the trip's own
+  // places, so every link opens; one the page doesn't show is fetched first.
+  const canOpenAssistantPlace = () => true;
 
   const openAssistantPlace = (placeId: string) => {
+    openingLinkRef.current = placeId;
     setAssistantPlaceId(placeId);
     const stop = locations.find((loc) => loc.placeId === placeId);
     if (stop) {
       if (selectedId !== stop.id) void selectLocation(stop);
       return;
     }
-    const suggestion = additionalStops.find((s) => (s.placeId ?? s.place_id) === placeId);
-    if (suggestion) setViewingStopId(suggestion.id);
+    const suggestion =
+      additionalStops.find((s) => (s.placeId ?? s.place_id) === placeId) ?? linkedPlaces[placeId];
+    if (suggestion) {
+      setViewingStopId(suggestion.id);
+      return;
+    }
+    if (!tripId) return;
+    getAssistantPlace(tripId, placeId).then(
+      (place) => {
+        const shown = mapPlanSuggestionToSwap(place, 0);
+        setLinkedPlaces((known) => ({ ...known, [placeId]: shown }));
+        if (openingLinkRef.current === placeId) setViewingStopId(shown.id);
+      },
+      () => {
+        if (openingLinkRef.current === placeId) setAssistantPlaceId(null);
+      },
+    );
+  };
+
+  /** An assistant change was applied or undone: show the saved plan (itinerary, map and budget) and what changed. */
+  const handleAssistantChange = async (change: AssistantChangeSet) => {
+    await refreshWorkspaceRef.current?.(true);
+    setEditedByHand(false);
+    const ids = changedPlaceIds(change);
+    setChangedIds(new Set(ids));
+    if (changedTimer.current != null) window.clearTimeout(changedTimer.current);
+    changedTimer.current = window.setTimeout(() => setChangedIds(new Set()), 4000);
+    const first = locationsRef.current.find((loc) => loc.placeId && ids.includes(loc.placeId));
+    if (first) document.getElementById(`plan-visit-${first.id}`)?.scrollIntoView?.({ behavior: "smooth", block: "center" });
   };
 
   const closeAssistantPlace = () => {
@@ -1841,7 +1907,9 @@ function TripPlanningContent({
   const assistantStop = assistantPlaceId ? locations.find((loc) => loc.placeId === assistantPlaceId) ?? null : null;
   const assistantSuggestion =
     assistantPlaceId && !assistantStop
-      ? additionalStops.find((stop) => (stop.placeId ?? stop.place_id) === assistantPlaceId) ?? null
+      ? additionalStops.find((stop) => (stop.placeId ?? stop.place_id) === assistantPlaceId) ??
+        linkedPlaces[assistantPlaceId] ??
+        null
       : null;
 
   async function selectLocation(location: TripLocation) {
@@ -2209,7 +2277,10 @@ function TripPlanningContent({
       return words.every((word) => text.includes(word));
     });
   }, [additionalStops, stopQuery, selectedStyleFilter, selectedLocationFilter, matchesActivityStyle, getSuggestionLocation]);
-  const viewingStop = additionalStops.find((stop) => stop.id === viewingStopId) ?? null;
+  const viewingStop =
+    additionalStops.find((stop) => stop.id === viewingStopId) ??
+    Object.values(linkedPlaces).find((stop) => stop.id === viewingStopId) ??
+    null;
   // While choosing where a suggested stop goes: the planned visits nearest it, closest first.
   const placingNear = React.useMemo(() => (placing ? nearestVisits(locations, placing, 3) : []), [placing, locations]);
   const nearRank = (id: string) => placingNear.findIndex((entry) => entry.visit.id === id);
@@ -2702,6 +2773,34 @@ function TripPlanningContent({
                   </div>
                 )}
 
+                {previewChange && (
+                  <div className="sticky top-0 z-10 rounded-xl border border-ink bg-panel p-3 shadow-md" role="status">
+                    <span className="wp-eyebrow">Previewing the assistant&apos;s change</span>
+                    <ul className="mt-1.5 space-y-0.5 text-sm leading-snug text-ink">
+                      {previewChange.summary.map((line) => (
+                        <li key={line}>{line}</li>
+                      ))}
+                    </ul>
+                    <p className="wp-meta mt-1.5">
+                      Nothing has changed yet.{" "}
+                      <span className="text-(--color-success) font-semibold">New</span>,{" "}
+                      <span className="text-(--color-warning) font-semibold">moved</span> and{" "}
+                      <span className="font-semibold line-through">removed</span> stops are marked.
+                    </p>
+                    <div className="mt-2.5 flex flex-wrap gap-2">
+                      <Button size="sm" onClick={() => void assistantRef.current?.decide(previewChange, "apply")}>
+                        Apply
+                      </Button>
+                      <Button size="sm" variant="secondary" onClick={() => void assistantRef.current?.decide(previewChange, "discard")}>
+                        Discard
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => setPreviewChange(null)}>
+                        Exit preview
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
                 {visibleDayGroups.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-border p-8 text-center bg-surface/30 my-4">
                     <p className="text-sm font-semibold text-ink">
@@ -2856,9 +2955,18 @@ function TripPlanningContent({
                                       ? "border-amber ring-2 ring-amber/40"
                                       : nearRank(location.id) > 0
                                       ? "border-amber/60"
-                                      : "border-border/80"
+                                      : preview?.diffs[location.id]
+                                        ? PREVIEW_CARD[preview.diffs[location.id]]
+                                        : location.placeId && changedIds.has(location.placeId)
+                                          ? "border-(--color-success) ring-2 ring-(--color-success)/40"
+                                          : "border-border/80"
                                   }`}
                                 >
+                                  {preview?.diffs[location.id] && (
+                                    <p className={`-mt-1 text-[11px] font-semibold ${PREVIEW_TAG[preview.diffs[location.id]].className}`}>
+                                      {PREVIEW_TAG[preview.diffs[location.id]].label}
+                                    </p>
+                                  )}
                                   {placing && nearRank(location.id) >= 0 && (
                                     <p className="-mt-1 text-[11px] font-semibold text-amber">
                                       {nearRank(location.id) === 0 ? "Closest" : "Also nearby"} ·{" "}
@@ -3448,7 +3556,8 @@ function TripPlanningContent({
 
         {/* Right Map Canvas Area with Overlays */}
         <PlanningMapArea
-          locations={locations}
+          locations={shownLocations}
+          diffs={preview?.diffs}
           selectedLocation={selectedLocation}
           previewLocation={viewingStop}
           onDismissPreview={() => setViewingStopId(null)}
@@ -4264,10 +4373,16 @@ function TripPlanningContent({
                     }`}
                   >
                     <AssistantPanel
+                      ref={assistantRef}
                       tripId={tripId}
                       onClose={closeAssistant}
                       canOpenPlace={canOpenAssistantPlace}
                       onOpenPlace={openAssistantPlace}
+                      canEdit={canEditMustVisit}
+                      beforeApply={flushPlanSave}
+                      onTripChanged={(change) => void handleAssistantChange(change)}
+                      previewingId={previewChange?.id ?? null}
+                      onPreviewChange={setPreviewChange}
                     />
                   </div>
                 </div>

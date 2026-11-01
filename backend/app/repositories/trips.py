@@ -308,6 +308,29 @@ def set_excluded_locations(
     return get_trip(db, trip_id)
 
 
+def set_stops(
+    db: FirestoreClient, trip_id: str, stops: list[PlaceItem], trip: Optional[TripOut] = None
+) -> Optional[TripOut]:
+    """Replace a road trip's stops (start to end), keeping the along-the-way fields the trip form reads in step.
+    None if the trip doesn't exist."""
+    now = datetime.now(timezone.utc)
+    middle = stops[1:-1]
+    try:
+        db.collection(TRIPS).document(trip_id).update({
+            "stops": [s.model_dump(by_alias=True) for s in stops],
+            "stopsAlongWay": [s.name for s in middle],
+            "stopsAlongWayPlaceIds": [s.place_id for s in middle],
+            "updatedAt": now,
+        })
+    except Exception:
+        return None
+    if trip is not None and trip.id == trip_id:
+        return trip.model_copy(update={
+            "stops": list(stops), "stops_along_way": [s.name for s in middle],
+            "stops_along_way_place_ids": [s.place_id for s in middle], "updated_at": now})
+    return get_trip(db, trip_id)
+
+
 def set_dates(
     db: FirestoreClient, trip_id: str, start_date: Any, end_date: Any, trip: Optional[TripOut] = None
 ) -> Optional[TripOut]:

@@ -13,6 +13,7 @@ from app.errors import (
     ErrorResponse,
     MustVisitTooMany,
     PreferencesInvalid,
+    StopsInvalid,
     TripAccessDenied,
     TripNotFound,
 )
@@ -27,6 +28,7 @@ from app.schemas.trips import (
     MustVisitPlace,
     MustVisitUpdate,
     PreferencesUpdate,
+    StopsUpdate,
     TripOut,
     check_budget,
     check_dates,
@@ -339,6 +341,45 @@ async def set_dates(
         raise TripNotFound()
     return updated
 
+
+
+@router.put(
+    "/{trip_id}/stops",
+    response_model=TripOut,
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def set_stops(
+    trip_id: Annotated[TripId, Path()],
+    payload: StopsUpdate,
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+    config: RecommenderConfig = Depends(get_recommender_config),
+) -> TripOut:
+    """Replace a road trip's stops, start to end (a destination trip is planned around its one destination). Owners
+    and editors only. Generate again afterwards: new stops search again, and generating checks each stop is a real
+    town or area and that the days cover the driving (422 naming the problem)."""
+    trip = await run_in_threadpool(trips_repo.get_trip, db, trip_id)
+    if trip is None:
+        raise TripNotFound()
+    member = trip.trip_members.get(caller.uid)
+    if member is None or member.role not in EDITOR_ROLES:
+        raise TripAccessDenied()
+    if trip.trip_type == "destination":
+        raise StopsInvalid("A destination trip is planned around one destination; only road trips have stops.")
+    if len(payload.stops) > config.limits.max_stops:
+        raise StopsInvalid(f"A trip can have at most {config.limits.max_stops} stops.")
+    if len({s.place_id for s in payload.stops}) != len(payload.stops):
+        raise StopsInvalid("A stop is in the list twice.")
+    updated = await run_in_threadpool(_safe_update, trips_repo.set_stops, db, trip_id, payload.stops, trip=trip)
+    if updated is None:
+        raise TripNotFound()
+    return updated
 
 
 @router.put(

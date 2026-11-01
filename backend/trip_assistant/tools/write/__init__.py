@@ -1,5 +1,12 @@
-"""Reserved for Story 9: edit tools (remove/add/replace/move an activity, relax a day, change dates, stops or
-preferences) that build a change set for the user to preview and approve, mapped onto the existing
-apply_plan_edits, /dates, /preferences, /budget and /must-visit services. Nothing here may write to the trip
-directly: changes are applied only after the user approves the preview.
+"""Edit tools (Story 9): each builds on the turn's change draft (trip_assistant/changes/) for the traveler to preview
+and approve, mapped onto the existing apply_plan_edits, /dates, /preferences, /budget and /must-visit services.
+Nothing here writes to the trip: a change is applied only when the traveler approves its preview.
+
+The order here is the order the model sees them in, after the read-only tools; keep it stable.
 """
+
+from trip_assistant.tools.registry import AnyTool
+from trip_assistant.tools.write.plan import ProposePlanChange, RelaxDay
+from trip_assistant.tools.write.trip import ProposeTripChange
+
+WRITE_TOOLS: list[AnyTool] = [ProposePlanChange(), RelaxDay(), ProposeTripChange()]

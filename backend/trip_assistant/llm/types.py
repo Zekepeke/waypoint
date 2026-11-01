@@ -95,7 +95,7 @@ class LLMToolCallRejected(LLMUnavailable):
 
 
 class LLMBusy(LLMError):
-    """Rate limited (the provider's or our own token budget)."""
+    """Rate limited by the provider (on both models)."""
 
     def __init__(self, retry_after_s: Optional[float] = None) -> None:
         super().__init__("rate limited")

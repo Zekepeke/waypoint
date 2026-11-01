@@ -5,6 +5,7 @@ import dynamic from "next/dynamic";
 import type { TripLocation, TripMapRenderProps, SwapSuggestion } from "./types";
 import type { FlightRouteResponse, FlightRouteResult, HotelOption, MemberLocation, TripRouteResult } from "@/lib/api";
 import { formatFlightTime } from "@/components/itinerary/FlightDetailsWidget";
+import type { MapDiff } from "@/components/TripMap";
 
 // The map (and mapbox-gl, the page's largest library) loads in its own bundle: the itinerary shows without waiting
 // for it, and its download starts as soon as this area mounts, alongside the trip's data.
@@ -46,6 +47,8 @@ export interface PlanningMapAreaProps {
   onCloseFlight?: () => void;
   hotel?: HotelOption | null;
   onSelectHotel?: (hotel: HotelOption) => void;
+  /** Previewing an assistant change: how each stop differs, by location id (see TripMap). */
+  diffs?: Record<string, MapDiff> | null;
 }
 
 export default function PlanningMapArea({
@@ -78,6 +81,7 @@ export default function PlanningMapArea({
   onCloseFlight,
   hotel,
   onSelectHotel,
+  diffs,
 }: PlanningMapAreaProps) {
   useEffect(() => {
     void loadTripMap();
@@ -220,6 +224,7 @@ export default function PlanningMapArea({
             memberLocations={memberLocations}
             hotel={hotel}
             onSelectHotel={onSelectHotel}
+            diffs={diffs}
           />
           {isLoading && (
             <div className="absolute top-4 left-1/2 -translate-x-1/2 z-20 pointer-events-none animate-in fade-in duration-150">

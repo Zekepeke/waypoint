@@ -3,7 +3,7 @@
 It answers questions about the trip from its stored itinerary and real place data (Story 8), and is laid out so
 plain-language edits (Story 9) and attachments with conflict checks (Story 10) slot in beside it:
 
-  llm/            provider-neutral chat types, the Groq client, a scripted fake for tests, the token budget
+  llm/            provider-neutral chat types, the Groq client, a scripted fake for tests, turn cost logging
   conversations/  conversations and their messages in Firestore (trips/{tripId}/conversations)
   context/        the trip's stored data turned into compact facts the prompt and tools use
   prompts/        system rules and the fixed-order prompt assembly

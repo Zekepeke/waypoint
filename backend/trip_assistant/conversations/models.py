@@ -43,6 +43,7 @@ class NewMessage(_CamelModel):
     tool_call_id: Optional[str] = None
     name: Optional[str] = None
     usage: Optional[MessageUsage] = None
+    change_id: Optional[str] = None  # an answer that proposed a change set (trip_assistant/changes)
 
 
 class StoredMessage(NewMessage):

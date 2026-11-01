@@ -1,13 +1,17 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { Button } from "@/components/ui";
 import { ApiError } from "@/lib/api";
 import {
+  applyAssistantChange,
   createConversation,
   deleteConversation,
+  discardAssistantChange,
   renameConversation,
+  undoAssistantChange,
   streamAssistantMessage,
+  type AssistantChangeSet,
   type AssistantConversation,
   type AssistantMessage,
 } from "@/lib/assistant";
@@ -22,24 +26,59 @@ import {
 } from "@/lib/assistantCache";
 import Composer from "./Composer";
 import ConversationSwitcher from "./ConversationSwitcher";
+import type { ChangeAction } from "./ChangeSetCard";
 import MessageList, { type PlaceLinkHandlers } from "./MessageList";
 
 export type AssistantPanelProps = PlaceLinkHandlers & {
   tripId: string;
   onClose: () => void;
+  /** Whether this member may apply the assistant's proposed changes (owners and editors). */
+  canEdit?: boolean;
+  /** Runs before a change is applied or undone, e.g. to save hand edits still waiting (a change made against an
+   * older plan is then refused rather than overwriting them). */
+  beforeApply?: () => Promise<void>;
+  /** A change was applied or undone: the trip page reloads the plan and shows what changed. */
+  onTripChanged?: (change: AssistantChangeSet) => void;
+  /** The change the trip page is previewing, and how to start or stop previewing one (null). */
+  previewingId?: string | null;
+  onPreviewChange?: (change: AssistantChangeSet | null) => void;
+  /** Lets the trip page's preview banner apply or discard the change it shows, the same way the card does. */
+  ref?: React.Ref<AssistantPanelHandle>;
+};
+
+export type AssistantPanelHandle = {
+  decide: (change: AssistantChangeSet, action: ChangeAction) => Promise<void>;
 };
 
 type Failure = { message: string; retryable: boolean; question: string };
+
+function without<T>(record: Record<string, T>, key: string): Record<string, T> {
+  const next = { ...record };
+  delete next[key];
+  return next;
+}
 
 function messageOf(error: unknown): string {
   if (error instanceof ApiError) return error.message;
   return "The assistant couldn't be reached. Check your connection and try again.";
 }
 
-/** The trip's assistant: a chat card that answers from the itinerary and its places' data (Story 8). It fills
- * the container it's given (the trip page floats it over the map). Mount it while it's open: each opening starts a
- * new conversation (saved with its first question), and past ones are in the switcher. */
-export default function AssistantPanel({ tripId, onClose, canOpenPlace, onOpenPlace }: AssistantPanelProps) {
+/** The trip's assistant: a chat card that answers from the itinerary and its places' data (Story 8) and drafts
+ * changes for the traveler to apply or discard (Story 9). It fills the container it's given (the trip page floats it
+ * over the map). Mount it while it's open: each opening starts a new conversation (saved with its first question),
+ * and past ones are in the switcher. */
+export default function AssistantPanel({
+  tripId,
+  onClose,
+  canOpenPlace,
+  onOpenPlace,
+  canEdit = false,
+  beforeApply,
+  onTripChanged,
+  previewingId = null,
+  onPreviewChange,
+  ref,
+}: AssistantPanelProps) {
   // Usually already loaded: the trip page prefetches them (lib/assistantCache).
   const [conversations, setConversations] = useState<AssistantConversation[]>(() => cachedConversations(tripId) ?? []);
   const [listLoading, setListLoading] = useState(() => cachedConversations(tripId) === undefined);
@@ -52,6 +91,8 @@ export default function AssistantPanel({ tripId, onClose, canOpenPlace, onOpenPl
   const [failure, setFailure] = useState<Failure | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadingConversation, setLoadingConversation] = useState(false);
+  const [deciding, setDeciding] = useState<Record<string, ChangeAction>>({});
+  const [changeErrors, setChangeErrors] = useState<Record<string, string>>({});
   const abortRef = useRef<AbortController | null>(null);
   const selectionRef = useRef(0); // the latest selection, so a slower earlier load can't replace it
   const busy = pendingQuestion !== null || loadingConversation;
@@ -156,6 +197,7 @@ export default function AssistantPanel({ tripId, onClose, canOpenPlace, onOpenPl
         question,
         {
           onDelta: (text) => setStreamedText((so_far) => so_far + text),
+          onReset: () => setStreamedText(""),
           onToolStart: (tool) => setToolStatus(tool.label ?? "Looking that up"),
           onToolEnd: () => setToolStatus(null),
           onDone: (answer) => {
@@ -182,6 +224,27 @@ export default function AssistantPanel({ tripId, onClose, canOpenPlace, onOpenPl
       fail(messageOf(error), !(error instanceof ApiError) || error.status === 429 || error.status >= 500);
     }
   };
+
+  /** Apply, discard or undo a proposed change, then show its new status on its card (and in the cache). */
+  const decide = async (change: AssistantChangeSet, action: ChangeAction) => {
+    setDeciding((now) => ({ ...now, [change.id]: action }));
+    setChangeErrors((now) => without(now, change.id));
+    try {
+      if (action !== "discard") await beforeApply?.();
+      const send = { apply: applyAssistantChange, discard: discardAssistantChange, undo: undoAssistantChange }[action];
+      const updated = await send(tripId, change.id);
+      setMessages((list) => list.map((m) => (m.change?.id === updated.id ? { ...m, change: updated } : m)));
+      if (activeId) forgetConversation(tripId, activeId);
+      if (previewingId === change.id) onPreviewChange?.(null);
+      if (action !== "discard") onTripChanged?.(updated);
+    } catch (error) {
+      setChangeErrors((now) => ({ ...now, [change.id]: messageOf(error) }));
+    } finally {
+      setDeciding((now) => without(now, change.id));
+    }
+  };
+
+  useImperativeHandle(ref, () => ({ decide }));
 
   const rename = async (id: string, title: string) => {
     try {
@@ -252,6 +315,16 @@ export default function AssistantPanel({ tripId, onClose, canOpenPlace, onOpenPl
             onOpenPlace={onOpenPlace}
             onPickSuggestion={(question) => {
               if (!busy) void ask(question); // asked at once: no paste-then-Send
+            }}
+            changes={{
+              canDecide: canEdit,
+              deciding,
+              errors: changeErrors,
+              onApply: (change) => void decide(change, "apply"),
+              onDiscard: (change) => void decide(change, "discard"),
+              onUndo: (change) => void decide(change, "undo"),
+              previewingId,
+              onPreview: onPreviewChange && ((change) => onPreviewChange(previewingId === change.id ? null : change)),
             }}
           />
         )}

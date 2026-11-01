@@ -22,8 +22,11 @@ from pydantic import BaseModel, ValidationError
 from app.schemas.flights import FlightRouteResult
 from app.schemas.trips import TripOut
 from app.services.weather import WeatherService
+from recommendation_system.config import RecommenderConfig, get_recommender_config
 from recommendation_system.places.tomtom import TomTomHours
 from recommendation_system.schemas import Recommendation
+from trip_assistant.changes.draft import ChangeDraft
+from trip_assistant.changes.models import PlaceRef
 from trip_assistant.context.snapshot import TripSnapshot, load_places, usable_places
 from trip_assistant.llm.types import ToolCall, ToolSpec
 
@@ -36,12 +39,15 @@ ArgsT = TypeVar("ArgsT", bound=BaseModel)
 
 # The trip page's flight lookup (app/services/duffel/flights.get_destination_flight_route).
 FlightLookup = Callable[..., Awaitable[Optional[FlightRouteResult]]]
+# A town or city by name, as a trip stop (the place search the trip form uses; one geocoding call).
+StopFinder = Callable[[str], Awaitable[Optional[PlaceRef]]]
 
 
 @dataclass
 class ToolContext:
     """What a tool may look at during one turn: the trip as loaded for it, and the read-only services behind the
-    lookups. `places` are the trip's scored places, read on first use (most questions don't need them)."""
+    lookups. `places` are the trip's scored places, read on first use (most questions don't need them). Edit tools
+    add to `change_draft`, the turn's proposed change set; nothing a tool does writes to the trip."""
 
     trip_id: str
     trip: TripOut
@@ -54,6 +60,9 @@ class ToolContext:
     flights: Optional[FlightLookup] = None
     flights_test_mode: bool = False  # Duffel sandbox key: its flights are samples, not real ones
     preloaded_places: Optional[Sequence[Recommendation]] = None  # tests and evals: no Firestore
+    config: Optional[RecommenderConfig] = None  # the planner's rules (pace, durations); defaults.yaml when unset
+    change_draft: ChangeDraft = field(default_factory=ChangeDraft)
+    find_stop: Optional[StopFinder] = None
     _places: Optional[tuple[Recommendation, ...]] = field(default=None, repr=False)
 
     async def places(self) -> tuple[Recommendation, ...]:
@@ -65,6 +74,9 @@ class ToolContext:
             else:
                 self._places = ()
         return self._places
+
+    def recommender_config(self) -> RecommenderConfig:
+        return self.config or get_recommender_config()
 
 
 @dataclass(frozen=True)
@@ -120,9 +132,14 @@ def _model_facing(node: object, in_properties: bool = False) -> object:
 
 def _compact_schema(model: type[BaseModel]) -> dict[str, object]:
     """The JSON Schema the model sees: types, enums, defaults and descriptions, without pydantic's titles (they
-    repeat the field names) or the validation keywords above."""
+    repeat the field names) or the validation keywords above. Nested objects (an edit's list of operations) don't
+    mark fields required either: Groq rejected whole turns over one missing field (2026-10-30), where dispatch would
+    have told the model which field to add."""
     schema = _model_facing(model.model_json_schema())
     assert isinstance(schema, dict)
+    for nested in (schema.get("$defs") or {}).values():
+        if isinstance(nested, dict):
+            nested.pop("required", None)
     return schema
 
 
@@ -145,6 +162,13 @@ class ToolRegistry:
 
     def __len__(self) -> int:
         return len(self._tools)
+
+    @property
+    def has_writes(self) -> bool:
+        return any(not tool.read_only for tool in self._tools.values())
+
+    def read_only_names(self) -> set[str]:
+        return {name for name, tool in self._tools.items() if tool.read_only}
 
     def specs(self) -> list[ToolSpec]:
         """Stable order (registration order), so the prompt prefix stays identical turn to turn."""

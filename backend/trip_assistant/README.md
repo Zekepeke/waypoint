@@ -2,25 +2,29 @@
 
 A chat assistant bound to one trip (Story 8). A trip member asks about their trip ("What's my first stop on day 3
 and when?", "What's open near where I'll be on day 2 at 7pm?") and gets an answer grounded in the trip's stored
-itinerary and place data, streamed back as it's written. Conversations are saved per trip and are private to the
+itinerary and place data, streamed back as it's written. Owners and editors can also ask it to change the trip in
+plain words ("Make day 3 more relaxed", "Push the trip back a week"): it proposes a change set they preview, apply,
+discard or later undo (Story 9, below). Conversations are saved per trip and are private to the
 member who started them. On the trip page it's the **Ask about this trip** pill over the map, which opens into a
 floating chat card beside Additional Activities (`frontend/src/components/assistant/`).
 
-The recommendation system still builds itineraries. The model here only reads them; see the Design Document's
-"How does Waypoint generate full trip plans?" for why the LLM stays out of plan generation.
+The recommendation system still builds itineraries. The model here reads them and proposes edits that code checks
+and the traveler approves; see the Design Document's "How does Waypoint generate full trip plans?" for why the LLM
+stays out of plan generation.
 
 ## Layout
 
 | Package | Role |
 |---|---|
-| `llm/` | Provider-neutral chat types, `GroqLLMClient`, `ScriptedLLMClient` (tests), the shared token budget, `cache_check` |
+| `llm/` | Provider-neutral chat types, `GroqLLMClient`, `ScriptedLLMClient` (tests), turn cost logging, `cache_check` |
 | `conversations/` | `trips/{tripId}/conversations/{id}` and its `messages` subcollection (Firestore + in-memory store) |
 | `context/` | The trip's stored data as compact facts: snapshot (trip + days + plan run, `plan_version`), open/closed/unknown hours, nearby places, anchors, weather, budget, views |
 | `prompts/` | Standing rules, the trip section (rendered once per `plan_version`), fixed-order prompt assembly |
-| `tools/` | The registry (argument validation, result cap, read-only guard); `read/` (12 tools, below); `write/` is reserved for Story 9 |
-| `agent/` | One turn (`loop.py`): model calls, up to 3 rounds of parallel tool calls, SSE events; place-link checking (`links.py`); the running summary of turns the history window no longer replays (`summary.py`) |
+| `tools/` | The registry (argument validation, result cap, read-only guard); `read/` (12 tools, below); `write/` (3 edit tools that only propose, below) |
+| `changes/` | Change sets (Story 9): the turn's draft, the rules every edit is checked against, the preview, storage (`trips/{tripId}/assistantChanges`), and apply, discard and undo |
+| `agent/` | One turn (`loop.py`): model calls, up to 3 rounds of parallel tool calls (4 when the edit tools are offered), SSE events; place-link checking (`links.py`); the running summary of turns the history window no longer replays (`summary.py`) |
 | `attachments/`, `conflicts/` | Reserved for Story 10 |
-| `api/` | Routes under `/trips/{tripId}/assistant/conversations` (members only) |
+| `api/` | Routes under `/trips/{tripId}/assistant/conversations` (members only) and `/trips/{tripId}/assistant/changes` (apply, discard, undo) |
 | `evals/` | Grounding evals against the real model (below) |
 
 ## A turn
@@ -51,27 +55,80 @@ The recommendation system still builds itineraries. The model here only reads th
 | `check_schedule` | stops planned while closed, connections tighter than their travel, outdoor stops with rain likely |
 | `get_flight` | the flight the trip page shows (same Duffel search), marked as a sample under a Duffel test key |
 
-**Recommendations.** The assistant can't change the trip, but it recommends freely: `get_suggestions` returns the
-places the planner found but didn't schedule and pairs each with a planned stop it beats on the planner's own fit
-score (computed in code, so the model never claims an upgrade the data doesn't support), and the answer says how to
-make the change on the trip page (drag from Additional Activities, drag a card, or Swap/Remove on a stop's card).
+**Recommendations.** `get_suggestions` returns the places the planner found but didn't schedule and pairs each with
+a planned stop it beats on the planner's own fit score (computed in code, so the model never claims an upgrade the
+data doesn't support). With `day` and `instead_of` it lists the places open for the whole of one stop's time slot,
+for a swap the traveler asked for. Asked only what to change, the assistant recommends and offers to draft it.
 
 **Grounding.** The rules forbid outside knowledge about places and guessing hours, prices, times or distances;
 tools say `found: false` or "not listed" instead of inventing. Hours are open/closed/unknown, never assumed open.
 For places in the plan the assistant reports exactly the hours stored with the plan (what the card shows and the
 schedule was built around); live TomTom lookups only add nearby places the plan doesn't have. Place mentions are
 `[[place:ID|Name]]`; links whose id the trip's data or this turn's tools don't contain are reduced to plain text.
+The model doesn't link every place it names, so after the answer the server links each plain mention of an
+itinerary place or a place this turn's tools returned (`agent/links.link_names`; names two places share are left
+alone). Every link opens on the trip page: a place the page doesn't show (a suggestion below Additional Activities'
+cut) is fetched from `GET /trips/{tripId}/assistant/places/{placeId}` for its card and map pin.
+
+## Changing the trip (Story 9)
+
+**Proposing, not asking.** When the traveler wants something different, asked outright or not ("I don't want to go
+to X"), the assistant proposes the best option in the same answer and names the alternatives; it doesn't ask first,
+since the card is the approval and an unwanted proposal costs one Discard. Two guards in `agent/loop.py` keep that
+true: an answer that says it drafted or offers to draft a change when no edit tool ran is sent back once to make the
+proposal (the streamed text is dropped with a `reset` event), and a turn whose model gives no answer after its tools
+ran answers from their results (the drafted change, or why the edit was refused). Once a turn's tool rounds are
+spent, the last call goes without tools so the model answers.
+
+Owners and editors get three edit tools (`tools/write/`); viewers don't, and get rules that say only owners and
+editors can change the trip (`prompts/system.py` keeps one fixed prompt for each). **No tool writes to the trip.**
+Each call adds to the turn's `ChangeDraft` (`changes/draft.py`); the turn saves it as one pending change set and
+streams it as a `change_set` event, and the chat shows it as a card under the answer.
+
+| Tool | Proposes |
+|---|---|
+| `propose_plan_change` | remove, add (a trip place), replace (same slot), move to another day, retime; places by name or id (common other field names, like `from_place`/`to_place`, are accepted) |
+| `relax_day` | called with a day: its stops and how many to keep (meals and must-visits locked); called with `drop`: that lighter day |
+| `propose_trip_change` | shift or set dates, budget, pace, styles, must-visits (trip places), a road trip's stops |
+
+**Checked in code before the traveler sees it.** Itinerary edits are dry-run through `apply_plan_edits` (the same
+function `PUT /plan/days` uses: only the trip's own places, time order, opening hours) and `changes/verify.py`: no
+must-visit removed, no day past the trip's pace, visits within the waking day, time to get from one stop to the next.
+Settings are checked as their routes check them. A problem goes back to the model to revise; a turn with edit tools
+gets a fourth tool round for that. Settings changes and itinerary edits are separate proposals (applying settings
+plans the itinerary again, which would replace the edits).
+
+**Preview.** The card shows the change log, each changed day as a timeline (new, moved, new time, removed) and each
+changed setting before and after. "Preview on trip" shows the proposed days on the itinerary and the map, changed
+stops marked, with Apply / Discard in a banner; editing is paused while previewing.
+
+**Apply, discard, undo** (`api/changes.py`, `changes/service.py`; plain requests, no model call):
+
+- An itinerary edit applies in one Firestore transaction that re-reads the plan, refuses with 409 `CHANGE_STALE` if
+  its `plan_version` isn't the one the change was proposed against, runs `apply_plan_edits` on it again, and keeps
+  the days it replaces and the statuses it moves.
+- A settings change is written through the existing routes (`/stops`, `/dates`, `/budget`, `/preferences`,
+  `/must-visit`) and the trip generated again (`changes/writer.py`; counted against `GENERATIONS_PER_HOUR`). First a
+  transaction checks the version, keeps the trip fields, every day and `generation/latest`, and marks the change
+  "applying"; if writing or planning fails, all of it is put back and the change is pending again.
+- Undo is allowed while the trip is still exactly as the change left it (else 409: undoing would also undo a newer
+  edit) and puts everything kept back in one transaction, without planning again. After a settings change that
+  searched again (new stops or styles), the trip's unscheduled suggestions stay the newer search's.
+- `PUT /trips/{tripId}/stops` is new: a road trip's whole list of stops (a destination trip is planned around one
+  destination, so it has no stops to add).
 
 ## Model and cost
 
 Groq's `openai/gpt-oss-120b` (low reasoning effort), falling back once to `openai/gpt-oss-20b` when rate limited.
 The free tier allows about 8,000 tokens a minute per model for the whole account. Each call carries ~1.6K fixed
-tokens (rules ~750, tool definitions ~1,250, trip section ~100-150), so an answer needing one lookup (two calls)
-costs roughly 4-5K prompt tokens, much of which Groq serves from its prompt cache when it engages (cached tokens
-don't count toward the limit). Without the cache that's about two answers a minute on the main model; when it's
-rate limited the client moves to the fallback model at once instead of letting the SDK wait out the limit.
-`ASSISTANT_TOKENS_PER_MINUTE` keeps the server from starting turns once the minute is spent ("busy, try again in N
-seconds"), and a provider 429 becomes the same message with its `retry-after`.
+tokens (rules ~750, tool definitions ~1,250, trip section ~100-150; owners and editors also get the edit rules and
+tools, ~1K more), so an answer needing one lookup (two calls) costs roughly 4-5K prompt tokens (an edit, usually
+two or three calls, about 9-12K), much of which Groq serves from its prompt cache when it engages (cached tokens
+don't count toward the limit). The server never holds a question back to stay under that limit: Groq's own limit
+applies. When the main model is rate limited the client moves to the fallback model at once (Groq counts limits
+per model), and waits out a short limit there; only when both are limited does the traveler see "busy, try again
+in N seconds" (from Groq's `retry-after`). Usage is logged per turn. The eval runner paces itself (`PACE_TOKENS`)
+so a test run doesn't hit the limit; the app doesn't.
 
 Groq's prompt caching is automatic but not guaranteed: on 2026-10-23 it returned no cached tokens at any size, and
 on 2026-10-26 (another network) eval runs had 11-24K tokens served from cache across 16 questions. The prompt
@@ -93,30 +150,39 @@ a trip yet (Story 2), so "near my hotel" gets an honest "no hotel saved". Distan
 
 ```
 cd backend && source .venv/bin/activate
-python -m trip_assistant.evals.run_evals                 # 22 cases, a few minutes (paced under the token limit)
-python -m trip_assistant.evals.run_evals --only hours --json /tmp/evals.json
+python -m trip_assistant.evals.run_evals                 # 43 cases, several minutes (paced under the token limit)
+python -m trip_assistant.evals.run_evals --only edit     # edit requests (Story 9)
+python -m trip_assistant.evals.run_evals --only implied  # 11 questions whose intent is only implied
 ```
 
 `evals/cases.py` asks about the fixed Paris trip (`tests/trip_fixtures.py`): the acceptance-criteria questions and
-traps (excluded and closed places, unknown hours, a day the trip doesn't have, a hotel, outside history, an edit
-request, "today"). An answer passes when every expected fact is in it, nothing forbidden is, and no unknown place
-link survives. Run it after changing the prompt, the tools or the model, and put the summary line in the PR.
+traps (excluded and closed places, unknown hours, a day the trip doesn't have, a hotel, outside history, "today"),
+and edit requests (relax a day, swap a stop, move a stop to a day it's closed, push the trip back, pace,
+must-visits, a stop on a destination trip, a viewer asking), questions that look for something new ("is there a
+club?", answered from Additional Activities), and questions whose intent is only implied ("we'll be wiped out by the
+afternoon", "day 3 feels empty", "is anything closed when I get there?"). Cases run as the owner with the edit tools. An answer
+passes when every expected fact is in it, nothing forbidden is, no unknown place link survives, and the turn proposed
+the change the case expects (or none, for every question that isn't an edit request). Run it after changing the prompt, the tools or the model, and put the summary line in the PR.
 Latest full run (2026-10-26, gpt-oss-120b, 12 tools): 21/22, median answer 1.1 s (first token ~1.0 s), slowest
 4.0 s, ~3.9K prompt tokens per answer; the miss (a place off the itinerary looked up only in the itinerary) was fixed
 and passes 3/3 since.
+
+Edit cases (2026-10-30, run case by case to save tokens): relax a day, move to a closed day, viewer, push back a
+week, pace and must-visit pass, each settings change in one tool call (~4.4K prompt tokens); swap a stop passed on
+its latest run but once used up its rounds on lookups and gave no answer; stop on a destination trip gave the right
+answer in words the case didn't accept yet (now added). The first edit runs found three problems, fixed: Groq
+rejected turns over a nested field the model left out (nested fields are no longer marked required to the model;
+validation explains them), the model invented field names (the common ones are accepted), and it described changes
+in words without calling a tool or after a failed one (the rules now say only the tools propose).
 
 The first run (9/16) found two real problems, now fixed: Groq rejects a whole turn when the model writes a tool call
 that breaks the schema it was given (so the model now gets types only and our validation explains the
 rules, and a rejected call is asked again once), and there was no way to look a place up by name.
 
-## Stories 9 and 10
+## Story 10
 
-- **Edits (9):** write tools go in `tools/write/` and need `ToolRegistry(..., allow_writes=True)`; they should
-  build a change set the user previews and approves (never write directly), mapped onto `apply_plan_edits` and the
-  `/dates`, `/preferences`, `/budget`, `/must-visit` services. `plan_version` is the stale-proposal check until a
-  real revision counter exists (plan edits don't bump any timestamp today).
 - **Attachments and conflicts (10):** `attachments/` for uploads (type from content, 10 MB cap, Firebase Storage)
-  read into structured items; `conflicts/` for `check_change_set()`. `context.hours.is_open_at`, `context.nearby`,
+  read into structured items; `conflicts/` for `check_change_set()` over a `changes.models.ChangeSet`. `context.hours.is_open_at`, `context.nearby`,
   `context.weather` and the budget view are the building blocks for its hours, weather and budget checks.
 
 ## Tests

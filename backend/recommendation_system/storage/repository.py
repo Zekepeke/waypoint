@@ -143,6 +143,12 @@ def load_recommendations(db: FirestoreClient, trip_id: str, status: Optional[str
     return sorted(recs, key=lambda r: r.rank)
 
 
+def load_recommendation(db: FirestoreClient, trip_id: str, place_id: str) -> Optional[Recommendation]:
+    """One of the trip's scored places (one document read), or None."""
+    snap = _trip(db, trip_id).collection(RECOMMENDATIONS).document(place_id).get()
+    return Recommendation.model_validate(snap.to_dict()) if snap.exists else None
+
+
 def load_days(db: FirestoreClient, trip_id: str) -> list[Day]:
     docs = _trip(db, trip_id).collection(DAYS).stream()
     return sorted((Day.model_validate(doc.to_dict()) for doc in docs), key=lambda d: d.date)

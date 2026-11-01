@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.schemas.trips import PlaceItem, TripMember, TripOut, TripPreferencesOut
 from app.schemas.users import UserOut
+from trip_assistant.changes.repository import InMemoryChangeStore
 from trip_assistant.conversations.repository import InMemoryConversationStore
 from trip_assistant.llm.fake import ScriptedLLMClient
 
@@ -19,6 +20,7 @@ Role = Literal["owner", "editor", "viewer"]
 TRIP_ID = "trip-1"
 OWNER = "owner-1"
 EDITOR = "editor-1"
+VIEWER = "viewer-1"
 OUTSIDER = "outsider-1"
 
 
@@ -61,6 +63,10 @@ class Harness:
     store: InMemoryConversationStore
     llm: ScriptedLLMClient
     trips: dict[str, TripOut]
+    changes: InMemoryChangeStore = field(default_factory=InMemoryChangeStore)
+    # The settings changes applied (as the trip writer got them), and an error the next one should raise instead.
+    trip_writes: list[object] = field(default_factory=list)
+    trip_write_error: Optional[Exception] = None
     _current: dict[str, str] = field(default_factory=lambda: {"uid": OWNER})
 
     def as_user(self, uid: str) -> None:
@@ -68,6 +74,9 @@ class Harness:
 
     def url(self, path: str = "", trip_id: str = TRIP_ID) -> str:
         return f"/trips/{trip_id}/assistant/conversations{path}"
+
+    def change_url(self, change_id: str, action: str, trip_id: str = TRIP_ID) -> str:
+        return f"/trips/{trip_id}/assistant/changes/{change_id}/{action}"
 
 
 def parse_sse(body: str) -> list[tuple[str, dict[str, object]]]:
