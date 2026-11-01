@@ -30,6 +30,17 @@ def make_user(uid: str = "uid-1", provider: str = "password", auth_time: int = 1
     )
 
 
+@pytest.fixture(autouse=True)
+def _fresh_shared_http() -> Iterator[None]:
+    """The process-wide HTTP client (recommendation_system/places/http.py) keeps pooled connections, and every
+    TestClient request runs on its own event loop. A connection pooled under a loop that has since closed fails with
+    "Event loop is closed" once it idles past the keepalive time, so no test inherits another's."""
+    yield
+    from recommendation_system.places import http
+
+    http._shared = None
+
+
 @pytest.fixture
 def emulator_db() -> Iterator[firestore.Client]:
     """Real Firestore transactions need the emulator: firebase emulators:start --only firestore."""
