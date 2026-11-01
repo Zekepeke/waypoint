@@ -201,10 +201,11 @@ def test_trip_flight_route_road_trip_returns_fallback():
     app.dependency_overrides[get_db] = lambda: MagicMock()
 
     mock_trip = MagicMock()
+    mock_trip.id = "trip-road-1"
     mock_trip.trip_type = "road_trip"
 
     try:
-        with patch("app.routers.trips.trips_service.get_trip", return_value=mock_trip):
+        with patch("app.dependencies.access.load_trip_for_role", return_value=mock_trip):
             res = client.get("/trips/trip-road-1/flight-route")
             assert res.status_code == 200
             data = res.json()
@@ -255,13 +256,14 @@ def test_trip_flight_route_cached_in_trip_plan():
     mock_db.collection.return_value.document.return_value.get.return_value = mock_doc
 
     mock_trip = MagicMock()
+    mock_trip.id = "trip-dest-1"
     mock_trip.trip_type = "destination"
     mock_trip.starting_city = "Chicago"
     mock_trip.ending_city = "Paris"
 
     app.dependency_overrides[get_db] = lambda: mock_db
     try:
-        with patch("app.routers.trips.trips_service.get_trip", return_value=mock_trip):
+        with patch("app.dependencies.access.load_trip_for_role", return_value=mock_trip):
             with patch("app.routers.trips.get_destination_flight_route") as mock_fetch:
                 res = client.get("/trips/trip-dest-1/flight-route")
                 assert res.status_code == 200
@@ -328,18 +330,32 @@ def test_trip_flight_route_refresh_and_select_option():
     mock_db.collection.return_value.document.return_value.get.return_value = mock_doc
 
     mock_trip = MagicMock()
+    mock_trip.id = "trip-dest-1"
     mock_trip.trip_type = "destination"
 
+    def fake_mutate(db, trip_id, expected_version, updated_by, apply):
+        assert (trip_id, expected_version) == ("trip-dest-1", 4)
+        apply(None, None, plan_data)
+        return 5
+
     app.dependency_overrides[get_db] = lambda: mock_db
+    app.dependency_overrides[dependencies.require_profile] = lambda: make_profile()
     try:
-        with patch("app.routers.trips.trips_service.get_trip", return_value=mock_trip):
-            # Select option index 1
-            res = client.put("/trips/trip-dest-1/flight-route/select", json={"optionIndex": 1})
-            assert res.status_code == 200
-            data = res.json()
-            assert data["flight"]["airline"] == "Option 2 Airline"
-            assert data["flight"]["flightNumber"] == "OP2"
-            mock_db.collection.return_value.document.return_value.set.assert_called()
+        with patch("app.dependencies.access.load_trip_for_role", return_value=mock_trip) as load:
+            with patch("app.routers.trips.mutate_trip", side_effect=fake_mutate):
+                # Select option index 1
+                res = client.put("/trips/trip-dest-1/flight-route/select?expectedVersion=4", json={"optionIndex": 1})
+                assert res.status_code == 200
+                data = res.json()
+                assert data["flight"]["airline"] == "Option 2 Airline"
+                assert data["flight"]["flightNumber"] == "OP2"
+                assert data["tripVersion"] == 5
+                # Selecting changes the plan, so it needs an editor.
+                assert load.call_args.args[-1] == "editor"
+
+                # And it is refused without the version the editor saw.
+                missing = client.put("/trips/trip-dest-1/flight-route/select", json={"optionIndex": 1})
+                assert missing.status_code == 400
     finally:
         app.dependency_overrides.clear()
 

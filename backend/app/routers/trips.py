@@ -15,10 +15,13 @@ from app.dependencies import (
     get_weather_service,
     get_wikipedia_service,
     optional_profile,
+    require_expected_version,
     require_profile,
+    require_trip_role,
 )
 from app.errors import ErrorResponse
 from app.firebase import get_db
+from app.repositories.trip_versions import mutate_trip
 from app.rate_limit import limit_location_reads, limit_location_updates, limit_places_optional
 from app.schemas.flights import FlightRouteResponse
 from app.schemas.hotels import HotelSearchResponse, HotelSelectRequest
@@ -38,7 +41,7 @@ from app.schemas.trips import (
     VisibilityUpdate,
 )
 from app.schemas.users import UserOut
-from app.services import members as members_service, trips as trips_service
+from app.services import access, members as members_service, trips as trips_service
 from app.schemas.workspace import TripWorkspace
 from app.services.places import PlacesService
 from app.services.weather import WeatherService
@@ -131,13 +134,13 @@ async def validate_road_trip_route(
     },
 )
 async def get_trip_route_query(
-    trip_id: Annotated[str, Query(description="The user's trip ID to calculate route for")],
+    trip: TripOut = Depends(require_trip_role("viewer", trip_id_in="query")),
     caller: UserOut = Depends(limit_places_optional),
     db: FirestoreClient = Depends(get_db),
     places_service: PlacesService = Depends(get_places_service),
 ) -> TripRouteResult:
     """Fetch driving route between stops for a trip (Mapbox Directions, Geoapify fallback) using trip_id query parameter."""
-    return await trips_service.get_trip_route(db, caller, trip_id, places_service)
+    return await trips_service.get_trip_route(db, caller, trip.id, places_service, trip=trip)
 
 
 @router.get(
@@ -193,15 +196,18 @@ class FlightSelectRequest(BaseModel):
     summary="Get live flight route for a saved destination trip",
 )
 async def get_trip_flight_route(
-    trip_id: Annotated[str, Path(description="Trip ID")],
     refresh: Annotated[bool, Query(description="Force re-querying flight providers instead of cached trip plan")] = False,
+    trip: TripOut = Depends(require_trip_role("viewer")),
     caller: UserOut = Depends(optional_profile),
     db: FirestoreClient = Depends(get_db),
 ) -> FlightRouteResponse:
     """Fetch live flight route, airport locations and waypoints for a saved destination trip.
-    Checks the trip plan first to avoid redundant external API calls unless refresh=true."""
+    Checks the trip plan first to avoid redundant external API calls unless refresh=true (owners and editors only:
+    it spends provider quota and replaces the stored options and the selection)."""
+    trip_id = trip.id
+    if refresh:
+        access.check_trip_role(trip, caller, "editor")
     try:
-        trip = trips_service.get_trip(db, caller, trip_id)
         if trip.trip_type != "destination":
             return FlightRouteResponse(has_flight=False, fallback_reason="Trip is not a destination trip")
 
@@ -253,12 +259,17 @@ async def get_trip_flight_route(
                 nearby_origin_used=getattr(flight, "_nearby_origin_used", None) or flight.nearby_origin_used,
                 nearby_destination_used=getattr(flight, "_nearby_destination_used", None) or flight.nearby_destination_used,
             )
-            # Store flight options and additional suggestions into the trip plan
+            # Store flight options and additional suggestions into the trip plan. A first fill is a cache of
+            # derived data (no version bump, like weather and photos); a refresh replaces what editors saw, so
+            # it bumps the version and the caller learns the new one.
             try:
-                db.collection("trips").document(trip_id).set(
-                    {"flightRoute": resp.model_dump(by_alias=True, mode="json")},
-                    merge=True,
-                )
+                stored = resp.model_dump(by_alias=True, mode="json", exclude={"trip_version"})
+                if refresh:
+                    resp.trip_version = await asyncio.to_thread(
+                        mutate_trip, db, trip_id, None, caller.uid,
+                        lambda transaction, trip_ref, data: {"flightRoute": stored})
+                else:
+                    db.collection("trips").document(trip_id).set({"flightRoute": stored}, merge=True)
                 logger.info("Persisted flight options into trip plan for %s", trip_id)
             except Exception as store_err:
                 logger.warning("Could not persist flightRoute into trip plan for %s: %r", trip_id, store_err)
@@ -276,39 +287,34 @@ async def get_trip_flight_route(
     summary="Select active flight option in trip plan",
 )
 async def select_trip_flight_option(
-    trip_id: Annotated[str, Path(description="Trip ID")],
     payload: FlightSelectRequest,
-    caller: UserOut = Depends(optional_profile),
+    trip: TripOut = Depends(require_trip_role("editor")),
+    expected_version: int = Depends(require_expected_version),
+    caller: UserOut = Depends(require_profile),
     db: FirestoreClient = Depends(get_db),
 ) -> FlightRouteResponse:
-    """Update active flight option in the trip plan."""
-    trip = trips_service.get_trip(db, caller, trip_id)
-    flight_route = getattr(trip, "flight_route", None)
-    if isinstance(flight_route, FlightRouteResponse):
-        flight_resp = flight_route.model_copy(deep=True)
-    else:
-        doc = db.collection("trips").document(trip_id).get()
-        if not doc.exists:
-            raise HTTPException(status_code=404, detail="Trip not found")
-        data = doc.to_dict() or {}
+    """Update active flight option in the trip plan. Owners and editors only; 409 if the trip changed since
+    expectedVersion. The response carries the trip's new version."""
+    chosen_resp: dict[str, FlightRouteResponse] = {}
+
+    def apply(transaction: object, trip_ref: object, data: dict) -> dict:
         stored_flight = data.get("flightRoute")
         if not stored_flight or not isinstance(stored_flight, dict):
             raise HTTPException(status_code=400, detail="No flight options stored for this trip")
         flight_resp = FlightRouteResponse.model_validate(stored_flight)
-    if not flight_resp.options or payload.option_index >= len(flight_resp.options):
-        raise HTTPException(status_code=400, detail="Option index out of range")
+        if not flight_resp.options or payload.option_index >= len(flight_resp.options):
+            raise HTTPException(status_code=400, detail="Option index out of range")
+        flight_resp.flight = flight_resp.options[payload.option_index]
+        flight_resp.additional_suggestions = [
+            opt for idx, opt in enumerate(flight_resp.options) if idx != payload.option_index
+        ]
+        chosen_resp["value"] = flight_resp
+        return {"flightRoute": flight_resp.model_dump(by_alias=True, mode="json", exclude={"trip_version"})}
 
-    chosen = flight_resp.options[payload.option_index]
-    flight_resp.flight = chosen
-    flight_resp.additional_suggestions = [
-        opt for idx, opt in enumerate(flight_resp.options) if idx != payload.option_index
-    ]
-
-    db.collection("trips").document(trip_id).set(
-        {"flightRoute": flight_resp.model_dump(by_alias=True, mode="json")},
-        merge=True,
-    )
-    return flight_resp
+    version = await asyncio.to_thread(mutate_trip, db, trip.id, expected_version, caller.uid, apply)
+    result = chosen_resp["value"]
+    result.trip_version = version
+    return result
 
 
 @router.get(
@@ -351,14 +357,17 @@ async def get_hotels_preview(
     summary="Get hotel options for a saved trip",
 )
 async def get_trip_hotels(
-    trip_id: str,
     refresh: Annotated[bool, Query(description="Force re-querying hotel providers")] = False,
+    trip: TripOut = Depends(require_trip_role("viewer")),
     caller: UserOut = Depends(optional_profile),
     db: FirestoreClient = Depends(get_db),
 ) -> HotelSearchResponse:
-    """Fetch hotel accommodations for a saved trip from plan cache or live providers."""
+    """Fetch hotel accommodations for a saved trip from plan cache or live providers. refresh=true is for owners
+    and editors only: it spends provider quota and replaces the stored options and the selection."""
+    trip_id = trip.id
+    if refresh:
+        access.check_trip_role(trip, caller, "editor")
     try:
-        trip = trips_service.get_trip(db, caller, trip_id)
 
         # 1. Extract preferences from trip and/or user profile
         prefs_acc = trip.preferences.accommodations if trip.preferences else []
@@ -411,10 +420,13 @@ async def get_trip_hotels(
 
         if resp.has_hotels:
             try:
-                db.collection("trips").document(trip_id).set(
-                    {"hotelOptions": resp.model_dump(by_alias=True, mode="json")},
-                    merge=True,
-                )
+                stored = resp.model_dump(by_alias=True, mode="json", exclude={"trip_version"})
+                if refresh:
+                    resp.trip_version = await asyncio.to_thread(
+                        mutate_trip, db, trip_id, None, caller.uid,
+                        lambda transaction, trip_ref, data: {"hotelOptions": stored})
+                else:
+                    db.collection("trips").document(trip_id).set({"hotelOptions": stored}, merge=True)
                 logger.info("Persisted hotel options for trip %s", trip_id)
             except Exception as store_err:
                 logger.warning("Could not persist hotelOptions for trip %s: %r", trip_id, store_err)
@@ -431,46 +443,40 @@ async def get_trip_hotels(
     summary="Select active hotel accommodation option in trip plan",
 )
 async def select_trip_hotel(
-    trip_id: str,
     payload: HotelSelectRequest,
-    caller: UserOut = Depends(optional_profile),
+    trip: TripOut = Depends(require_trip_role("editor")),
+    expected_version: int = Depends(require_expected_version),
+    caller: UserOut = Depends(require_profile),
     db: FirestoreClient = Depends(get_db),
 ) -> HotelSearchResponse:
-    """Update active hotel selection in the trip plan."""
-    trip = trips_service.get_trip(db, caller, trip_id)
-    hotel_options = getattr(trip, "hotel_options", None)
-    if isinstance(hotel_options, HotelSearchResponse):
-        hotel_resp = hotel_options.model_copy(deep=True)
-    else:
-        doc = db.collection("trips").document(trip_id).get()
-        if not doc.exists:
-            raise HTTPException(status_code=404, detail="Trip not found")
-        data = doc.to_dict() or {}
+    """Update active hotel selection in the trip plan. Owners and editors only; 409 if the trip changed since
+    expectedVersion. The response carries the trip's new version."""
+    chosen_resp: dict[str, HotelSearchResponse] = {}
+
+    def apply(transaction: object, trip_ref: object, data: dict) -> dict:
         stored_hotels = data.get("hotelOptions")
         if not stored_hotels or not isinstance(stored_hotels, dict):
             raise HTTPException(status_code=400, detail="No hotel options stored for this trip")
         hotel_resp = HotelSearchResponse.model_validate(stored_hotels)
-    if not hotel_resp.options:
-        raise HTTPException(status_code=400, detail="No hotel options available")
+        if not hotel_resp.options:
+            raise HTTPException(status_code=400, detail="No hotel options available")
 
-    chosen = None
-    if payload.hotel_id:
-        for opt in hotel_resp.options:
-            if opt.id == payload.hotel_id:
-                chosen = opt
-                break
-    elif payload.option_index is not None and 0 <= payload.option_index < len(hotel_resp.options):
-        chosen = hotel_resp.options[payload.option_index]
+        chosen = None
+        if payload.hotel_id:
+            chosen = next((opt for opt in hotel_resp.options if opt.id == payload.hotel_id), None)
+        elif payload.option_index is not None and 0 <= payload.option_index < len(hotel_resp.options):
+            chosen = hotel_resp.options[payload.option_index]
+        if not chosen:
+            raise HTTPException(status_code=400, detail="Hotel option not found")
 
-    if not chosen:
-        raise HTTPException(status_code=400, detail="Hotel option not found")
+        hotel_resp.hotel = chosen
+        chosen_resp["value"] = hotel_resp
+        return {"hotelOptions": hotel_resp.model_dump(by_alias=True, mode="json", exclude={"trip_version"})}
 
-    hotel_resp.hotel = chosen
-    db.collection("trips").document(trip_id).set(
-        {"hotelOptions": hotel_resp.model_dump(by_alias=True, mode="json")},
-        merge=True,
-    )
-    return hotel_resp
+    version = await asyncio.to_thread(mutate_trip, db, trip.id, expected_version, caller.uid, apply)
+    result = chosen_resp["value"]
+    result.trip_version = version
+    return result
 
 
 @router.get(
@@ -482,13 +488,9 @@ async def select_trip_hotel(
         503: {"model": ErrorResponse},
     },
 )
-def get_trip(
-    trip_id: Annotated[str, Path()],
-    caller: UserOut = Depends(optional_profile),
-    db: FirestoreClient = Depends(get_db),
-) -> TripOut:
-    """Fetch details of a specific trip."""
-    return trips_service.get_trip(db, caller, trip_id)
+def get_trip(trip: TripOut = Depends(require_trip_role("viewer"))) -> TripOut:
+    """Fetch details of a specific trip. Members, and anyone at all if the trip is public or link-shared."""
+    return trip
 
 
 @router.put(
@@ -503,13 +505,16 @@ def get_trip(
     },
 )
 def rename_trip(
-    trip_id: Annotated[str, Path()],
     payload: NameUpdate,
+    trip: TripOut = Depends(require_trip_role("editor")),
+    expected_version: int = Depends(require_expected_version),
     caller: UserOut = Depends(require_profile),
     db: FirestoreClient = Depends(get_db),
 ) -> TripOut:
-    """Rename the trip (1-100 characters). Owners and editors only."""
-    return trips_service.rename_trip(db, caller, trip_id, payload.name)
+    """Rename the trip (1-100 characters). Owners and editors only. 409 trip_conflict if the trip is no longer at
+    expectedVersion."""
+    recommender_service.wait_for_pending_save_sync(trip.id)  # a generation still saving bumps the version first
+    return trips_service.rename_trip(db, caller, trip.id, payload.name, expected_version)
 
 
 @router.put(
@@ -545,7 +550,7 @@ def set_trip_visibility(
     },
 )
 async def get_trip_workspace(
-    trip_id: Annotated[str, Path()],
+    trip: TripOut = Depends(require_trip_role("viewer")),
     caller: UserOut = Depends(limit_places_optional),
     db: FirestoreClient = Depends(get_db),
     places_service: PlacesService = Depends(get_places_service),
@@ -554,12 +559,14 @@ async def get_trip_workspace(
 ) -> TripWorkspace:
     """The trip, its plan (as GET /trips/{id}/plan) and, for road trips, its route (as GET /trips/{id}/route) in one
     round trip: what the planning page needs to show a trip. The trip and plan are read side by side."""
-    # A 404/403 from the trip read fails the whole request, so no plan data goes to someone who can't see it.
-    trip, plan = await asyncio.gather(
-        asyncio.to_thread(trips_service.get_trip, db, caller, trip_id),
-        recommender_service.get_plan_for_trip(
-            db, trip_id, weather_service=weather_service, wikipedia_service=wikipedia_service),
-    )
+    # require_trip_role has already failed the request with a 404/403, so no plan data goes to someone who can't
+    # see it.
+    trip_id = trip.id
+    if await recommender_service.wait_for_pending_save(trip_id):  # a generation just saved: the version moved with it
+        trip = await asyncio.to_thread(trips_service.get_trip, db, caller, trip_id)
+    plan = await recommender_service.get_plan_for_trip(
+        db, trip_id, weather_service=weather_service, wikipedia_service=wikipedia_service)
+    plan = plan.model_copy(update={"version": trip.version})
     route: Optional[TripRouteResult] = None
     if trip.trip_type != "destination" and len(plan.stops or trip.stops) >= 2:
         try:
@@ -612,13 +619,13 @@ async def get_trip_workspace(
     },
 )
 async def get_trip_route_path(
-    trip_id: Annotated[str, Path(description="The user's trip ID to calculate route for")],
+    trip: TripOut = Depends(require_trip_role("viewer")),
     caller: UserOut = Depends(limit_places_optional),
     db: FirestoreClient = Depends(get_db),
     places_service: PlacesService = Depends(get_places_service),
 ) -> TripRouteResult:
     """Fetch driving route between stops for a trip (Mapbox Directions, Geoapify fallback) using trip_id path parameter."""
-    return await trips_service.get_trip_route(db, caller, trip_id, places_service)
+    return await trips_service.get_trip_route(db, caller, trip.id, places_service, trip=trip)
 
 
 
@@ -633,12 +640,11 @@ async def get_trip_route_path(
     },
 )
 def delete_trip(
-    trip_id: Annotated[str, Path()],
-    caller: UserOut = Depends(optional_profile),
+    trip: TripOut = Depends(require_trip_role("owner")),
     db: FirestoreClient = Depends(get_db),
 ) -> Response:
-    """Delete a trip by ID."""
-    trips_service.delete_trip(db, caller, trip_id)
+    """Delete a trip by ID. Owners only."""
+    trips_service.delete_trip(db, trip.id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -652,24 +658,23 @@ _MEMBER_ERRORS = {
 
 @router.get("/{trip_id}/members", response_model=TripMembersOut, responses=_MEMBER_ERRORS)
 def list_trip_members(
-    trip_id: Annotated[str, Path()],
-    caller: UserOut = Depends(require_profile),
+    trip: TripOut = Depends(require_trip_role("member")),
     db: FirestoreClient = Depends(get_db),
 ) -> TripMembersOut:
     """The trip's members (owner first) and its pending invites. Members only."""
-    return members_service.list_members(db, caller, trip_id)
+    return members_service.list_members(db, trip)
 
 
 @router.delete("/{trip_id}/members/{user_id}", response_model=TripOut, responses=_MEMBER_ERRORS)
 def remove_trip_member(
-    trip_id: Annotated[str, Path()],
     user_id: Annotated[str, Path()],
+    trip: TripOut = Depends(require_trip_role("member")),
     caller: UserOut = Depends(require_profile),
     db: FirestoreClient = Depends(get_db),
 ) -> TripOut:
     """Remove a collaborator, or leave the trip yourself. Owners can remove anyone but an owner. Removing someone
     who isn't a member is not an error: it just cancels their pending invite."""
-    return trips_service.remove_trip_member(db, caller, trip_id, user_id)
+    return trips_service.remove_trip_member(db, caller, trip, user_id)
 
 
 @router.post(
@@ -679,13 +684,13 @@ def remove_trip_member(
     responses={**_MEMBER_ERRORS, 400: {"model": ErrorResponse}, 422: {"model": ErrorResponse}},
 )
 def invite_to_trip(
-    trip_id: Annotated[str, Path()],
     payload: InviteCreate,
+    trip: TripOut = Depends(require_trip_role("owner")),
     caller: UserOut = Depends(require_profile),
     db: FirestoreClient = Depends(get_db),
 ) -> InviteOut:
     """Invite a user to join the trip as an editor. Owners only. Inviting again replaces the earlier invite."""
-    return members_service.invite_user(db, caller, trip_id, payload.uid)
+    return members_service.invite_user(db, caller, trip, payload.uid)
 
 
 @router.put(

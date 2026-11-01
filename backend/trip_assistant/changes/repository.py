@@ -24,6 +24,7 @@ from google.cloud.firestore import Client as FirestoreClient
 from google.cloud.firestore_v1.base_query import FieldFilter
 
 from app.errors import ChangeNotFound, TripNotFound
+from app.repositories import trip_versions as versions
 from app.repositories.trips import TRIPS
 from app.schemas.trips import TripOut
 from recommendation_system.schemas import Day, Recommendation
@@ -76,6 +77,22 @@ class Outcome:
 
 
 Decide = Callable[[ChangeSet, Optional[PlanState]], Outcome]
+
+
+def changes_trip(outcome: Outcome) -> bool:
+    """Whether the outcome edits the trip or its plan (and so must bump the trip's version)."""
+    return bool(outcome.write_days or outcome.delete_days or outcome.write_recs or outcome.trip_updates
+                or outcome.write_latest is not None)
+
+
+def acting_user(change: ChangeSet) -> Optional[str]:
+    """Who the edit is for: whoever undid, applied or (for a rolled-back apply) proposed the change."""
+    status = change.status
+    if status == "undone":
+        return change.undone_by or change.created_by
+    if status == "applied":
+        return change.applied_by or change.created_by
+    return change.created_by
 RecIds = Callable[[ChangeSet, Sequence[Day], Sequence[Day]], set[str]]
 
 
@@ -174,12 +191,14 @@ class FirestoreChangeStore:
                 tx.set(change_ref.collection(BEFORE_STATE).document(BEFORE_TRIP), outcome.save_before_trip)
             if outcome.write_latest is not None:
                 tx.set(trip_ref.collection(GENERATION).document(LATEST), outcome.write_latest)
-            if outcome.trip_updates:
-                tx.update(trip_ref, {
-                    "updatedAt": datetime.now(timezone.utc),
-                    **{path: firestore.DELETE_FIELD if value is DELETE else value
-                       for path, value in outcome.trip_updates.items()},
-                })
+            if changes_trip(outcome):
+                # The plan or the trip's fields changed: that is an edit like any other (Story 12), so bump the
+                # version and live/state in this same transaction. (Marking a change "applying", discarding one
+                # and the like write only the change, and don't.)
+                assert state is not None
+                versions.queue_bump(tx, trip_ref, state.trip_doc, acting_user(outcome.change), {
+                    path: firestore.DELETE_FIELD if value is DELETE else value
+                    for path, value in outcome.trip_updates.items()})
             tx.set(change_ref, _change_doc(outcome.change))
             return outcome.change
 
@@ -256,15 +275,18 @@ class InMemoryChangeStore:
                 self.before_trip[(trip_id, change_id)] = outcome.save_before_trip
             if outcome.write_latest is not None:
                 self.latest[trip_id] = outcome.write_latest
-            if outcome.trip_updates:
-                self.update_trip(trip_id, outcome.trip_updates)
+            if changes_trip(outcome):
+                self.update_trip(trip_id, outcome.trip_updates, acting_user(outcome.change))
             self.changes[(trip_id, change_id)] = outcome.change
             return outcome.change
 
-    def update_trip(self, trip_id: str, updates: dict[str, Any]) -> None:
-        """Write field paths ("preferences.budget") into the trip, as Firestore's update does."""
+    def update_trip(self, trip_id: str, updates: dict[str, Any], updated_by: Optional[str] = None) -> None:
+        """Write field paths ("preferences.budget") into the trip as an edit: updatedAt, and the version bump
+        mutate_trip makes."""
         doc = self.trips[trip_id].model_dump(by_alias=True, mode="json")
         doc["updatedAt"] = datetime.now(timezone.utc).isoformat()
+        doc["version"] = int(doc.get("version") or 0) + 1
+        doc["updatedBy"] = updated_by
         for path, value in updates.items():
             *parents, leaf = path.split(".")
             node = doc

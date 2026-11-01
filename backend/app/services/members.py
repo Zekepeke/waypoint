@@ -15,13 +15,12 @@ from app.errors import (
     InviteNotFound,
     InviteNotPending,
     InviteNotYours,
-    NotAMember,
-    OwnerOnly,
     QueryTooShort,
     TripNotFound,
     UserNotFound,
 )
-from app.repositories import invites as invites_repo, trips as trips_repo, users as users_repo
+from app.repositories import invites as invites_repo, users as users_repo
+from app.services import access
 from app.schemas.members import InviteOut, MemberOut, PendingInviteOut, TripMembersOut
 from app.schemas.trips import TripOut
 from app.schemas.users import UserOut, UserSearchResult
@@ -30,22 +29,6 @@ logger = logging.getLogger(__name__)
 
 MIN_QUERY_LENGTH = 2
 MAX_SEARCH_RESULTS = 10
-
-
-def _trip_for_member(db: FirestoreClient, caller: UserOut, trip_id: str) -> TripOut:
-    trip = trips_repo.get_trip(db, trip_id)
-    if trip is None:
-        raise TripNotFound()
-    if caller.uid not in trip.trip_members:
-        raise NotAMember()
-    return trip
-
-
-def _trip_for_owner(db: FirestoreClient, caller: UserOut, trip_id: str) -> TripOut:
-    trip = _trip_for_member(db, caller, trip_id)
-    if trip.trip_members[caller.uid].role != "owner":
-        raise OwnerOnly()
-    return trip
 
 
 def search_users(db: FirestoreClient, caller: UserOut, q: str, trip_id: Optional[str]) -> list[UserSearchResult]:
@@ -58,7 +41,7 @@ def search_users(db: FirestoreClient, caller: UserOut, q: str, trip_id: Optional
     excluded = {caller.uid}
     invited: set[str] = set()
     if trip_id:
-        trip = _trip_for_member(db, caller, trip_id)
+        trip = access.load_trip_for_role(db, caller, trip_id, "member")
         excluded |= set(trip.trip_members)
         invited = {i.to_uid for i in invites_repo.pending_for_trip(db, trip_id)}
 
@@ -68,9 +51,10 @@ def search_users(db: FirestoreClient, caller: UserOut, q: str, trip_id: Optional
     return [UserSearchResult(uid=r.uid, username=r.username, invited=r.uid in invited) for r in visible]
 
 
-def invite_user(db: FirestoreClient, caller: UserOut, trip_id: str, to_uid: str) -> InviteOut:
-    """Invite a user to join as an editor. Owners only. Inviting again replaces the earlier invite."""
-    trip = _trip_for_owner(db, caller, trip_id)
+def invite_user(db: FirestoreClient, caller: UserOut, trip: TripOut, to_uid: str) -> InviteOut:
+    """Invite a user to join as an editor. `trip` is the trip as read by the route, which has checked the caller is
+    its owner. Inviting again replaces the earlier invite."""
+    trip_id = trip.id
     if to_uid == caller.uid:
         raise CannotInviteSelf()
     if to_uid in trip.trip_members:
@@ -156,11 +140,11 @@ def decline_invite(db: FirestoreClient, caller: UserOut, invite_id: str) -> Invi
     return invite
 
 
-def list_members(db: FirestoreClient, caller: UserOut, trip_id: str) -> TripMembersOut:
-    """The trip's members and its pending invites, for the Members panel. Members only. Usernames are read
-    from the profiles, not from the copies stored on the trip and the invite."""
-    trip = _trip_for_member(db, caller, trip_id)
-    pending = invites_repo.pending_for_trip(db, trip_id)
+def list_members(db: FirestoreClient, trip: TripOut) -> TripMembersOut:
+    """The trip's members and its pending invites, for the Members panel. `trip` is the trip as read by the route,
+    which has checked the caller is a member. Usernames are read from the profiles, not from the copies stored on
+    the trip and the invite."""
+    pending = invites_repo.pending_for_trip(db, trip.id)
     usernames = users_repo.get_usernames(db, [*trip.trip_members, *(i.to_uid for i in pending)])
 
     ordered = sorted(trip.trip_members.items(), key=lambda kv: (kv[1].role != "owner", kv[1].joined_at, kv[0]))

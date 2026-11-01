@@ -60,3 +60,50 @@ def test_late_place_details_fill_only_what_is_missing(emulator_db, config):
     stored = {a.place_id: a for d in repository.load_days(emulator_db, trip_id) for a in d.activities if a.place_id}
     assert stored[visit.place_id].about == visit.about  # already had one: kept
     assert stored[visit.place_id].website == (visit.website or "https://late.example")
+
+
+def _trip_doc(db, trip_id):
+    db.collection("trips").document(trip_id).set({"id": trip_id, "version": 0})
+
+
+def _unchanged_edit(days):
+    from recommendation_system.schemas.plan_edit import PlanEditRequest
+
+    return PlanEditRequest.model_validate({"days": [{"date": d.date.isoformat(), "activities": [
+        {"placeId": a.place_id, "name": a.name, "isMeal": a.is_meal, "startTime": a.start_time, "endTime": a.end_time}
+        for a in d.activities]} for d in days]})
+
+
+def test_generating_bumps_the_trip_version_once_the_plan_is_saved(emulator_db, config):
+    trip_id = "t-" + uuid.uuid4().hex[:10]
+    _trip_doc(emulator_db, trip_id)
+    asyncio.run(service.generate_for_trip(emulator_db, trip_id, make_request(), FakePlacesClient(config), config,
+                                          updated_by="u1"))
+    trip = emulator_db.collection("trips").document(trip_id).get().to_dict()
+    live = emulator_db.collection("trips").document(trip_id).collection("live").document("state").get().to_dict()
+    assert trip["version"] == 1 and trip["updatedBy"] == "u1" and live["version"] == 1
+
+
+def test_plan_edits_are_one_transaction_with_the_version_check(emulator_db, config):
+    import pytest
+
+    from app.errors import TripConflict
+
+    trip_id = "t-" + uuid.uuid4().hex[:10]
+    _trip_doc(emulator_db, trip_id)
+    response = asyncio.run(service.generate_for_trip(emulator_db, trip_id, make_request(), FakePlacesClient(config), config))
+    edit = _unchanged_edit(response.days)
+    edit.days[0].activities.pop()  # drop a visit
+
+    # Generating bumped the trip to version 1.
+    days, version = service.save_plan_edits(emulator_db, trip_id, edit, config, expected_version=1, updated_by="u1")
+    assert version == 2 and len(days[0].activities) == len(response.days[0].activities) - 1
+    stored = repository.load_days(emulator_db, trip_id)
+    assert len(stored[0].activities) == len(days[0].activities)
+
+    # Someone who still sees version 1 can't overwrite it; nothing is written.
+    again = _unchanged_edit(response.days)
+    with pytest.raises(TripConflict) as conflict:
+        service.save_plan_edits(emulator_db, trip_id, again, config, expected_version=1, updated_by="u2")
+    assert conflict.value.current_version == 2
+    assert len(repository.load_days(emulator_db, trip_id)[0].activities) == len(days[0].activities)

@@ -13,6 +13,8 @@ export interface HotelDetailsWidgetProps {
   checkOutDate?: string | null;
   defaultExpanded?: boolean;
   onHotelSelect?: (selected: HotelOption) => void;
+  /** Whether the viewer may change the trip (owners and editors). Viewers' choices are not saved. Default true. */
+  canEdit?: boolean;
 }
 
 export default function HotelDetailsWidget({
@@ -24,6 +26,7 @@ export default function HotelDetailsWidget({
   checkOutDate,
   defaultExpanded = true,
   onHotelSelect,
+  canEdit = true,
 }: HotelDetailsWidgetProps) {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [data, setData] = useState<HotelSearchResponse | null>(propHotelResponse ?? null);
@@ -107,7 +110,7 @@ export default function HotelDetailsWidget({
     onHotelSelect?.(selected);
     setIsModalOpen(false);
 
-    if (tripId && data?.options) {
+    if (tripId && canEdit && data?.options) {
       const idx = data.options.findIndex((o) => o.id === selected.id);
       void selectTripHotel(tripId, { optionIndex: idx >= 0 ? idx : undefined, hotelId: selected.id }).catch(
         (err) => console.warn("Failed persisting hotel selection:", err)

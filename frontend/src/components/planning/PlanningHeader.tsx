@@ -4,6 +4,7 @@ import React from "react";
 import EditableTripTitle from "@/components/EditableTripTitle";
 import Link from "next/link";
 import LocationSharingToggle from "./LocationSharingToggle";
+import ViewingNow, { type Viewer } from "./ViewingNow";
 import type { LocationSharingStatus } from "@/lib/useLocationSharing";
 import type { DayNavItem } from "./DayNavigationRow";
 import type { TripMember, BudgetSummary } from "@/lib/api";
@@ -31,6 +32,10 @@ export interface PlanningHeaderProps {
   onShare: () => void;
   /** Opens the members panel. Omitted for anyone who isn't a member of the trip. */
   onMembers?: () => void;
+  /** The signed-in user's role on this trip, shown as a badge by the title. */
+  role?: "owner" | "editor" | null;
+  /** Other members with the trip open right now. */
+  viewers?: Viewer[];
   onSettings?: () => void;
   /** Where Regenerate goes: the trip's creation form, filled in, to change its preferences and plan it again.
    * Omitted for travelers who can't edit the trip. */
@@ -81,6 +86,8 @@ export default function PlanningHeader({
   onDateValidationError,
   onShare,
   onMembers,
+  role = null,
+  viewers = [],
   onSettings,
   regenerateHref,
   locationSharing,
@@ -125,6 +132,14 @@ export default function PlanningHeader({
             {tripTypeLabel && (
               <span className="ml-2 inline-flex items-center rounded-md bg-amber/10 text-amber border border-amber/25 px-1.5 py-0.2 text-[10px] font-semibold">
                 {tripTypeLabel}
+              </span>
+            )}
+            {role && (
+              <span
+                className={`ml-1.5 align-middle ${role === "owner" ? "wp-tag wp-tag--solid" : "wp-tag"}`}
+                style={{ fontSize: "0.6875rem", lineHeight: 1, padding: "0.125rem var(--space-2)" }}
+              >
+                {role === "owner" ? "Owner" : "Editor"}
               </span>
             )}
           </p>
@@ -211,6 +226,8 @@ export default function PlanningHeader({
 
         {/* Center/Right: Share & Controls */}
         <div className="flex items-center gap-2 sm:gap-3">
+          <ViewingNow viewers={viewers} />
+
           {locationSharing && (
             <LocationSharingToggle
               enabled={locationSharing.enabled}

@@ -146,6 +146,10 @@ class _Member:
 
 
 class _Trip:
+    id = "trip-1"
+    is_public = False
+    visibility = "private"
+
     def __init__(self, members: dict[str, str]) -> None:
         self.trip_members = {uid: _Member(role) for uid, role in members.items()}
 
@@ -155,27 +159,32 @@ def test_only_owners_and_editors_can_edit_the_plan(generated, monkeypatch):
                    created_at=datetime(2026, 1, 1, tzinfo=timezone.utc))
     saved: dict[str, Any] = {}
     monkeypatch.setattr(service.repo, "load_latest", lambda db, trip_id: {"status": "complete"})
-    monkeypatch.setattr(service.repo, "load_days", lambda db, trip_id: generated.days)
-    monkeypatch.setattr(service.repo, "load_recommendations", lambda db, trip_id: generated.recommendations)
-    monkeypatch.setattr(service.repo, "save_plan_edits",
-                        lambda db, trip_id, days, recs: saved.update(days=days, recs=recs))
+    monkeypatch.setattr(service.repo, "load_days", lambda db, trip_id, transaction=None: generated.days)
+    monkeypatch.setattr(service.repo, "load_recommendations",
+                        lambda db, trip_id, status=None, transaction=None: generated.recommendations)
+    monkeypatch.setattr(service.repo, "queue_plan_edits",
+                        lambda db, transaction, trip_id, days, recs: saved.update(days=days, recs=recs))
+    # The transaction itself is exercised against the emulator in test_trip_versions.py.
+    monkeypatch.setattr(service.versions, "mutate_trip",
+                        lambda db, trip_id, expected, by, apply: (apply(None, None, {}), expected + 1)[1])
     app.dependency_overrides[dependencies.require_profile] = lambda: user
     app.dependency_overrides[get_db] = lambda: None
     api = TestClient(app)
     try:
         monkeypatch.setattr(plan_router.trips_repo, "get_trip", lambda db, trip_id: _Trip({"uid-1": "viewer"}))
-        assert api.put("/trips/trip-1/plan/days", json=as_edit(generated.days)).status_code == 403
+        assert api.put("/trips/trip-1/plan/days?expectedVersion=0", json=as_edit(generated.days)).status_code == 403
         assert saved == {}
 
         monkeypatch.setattr(plan_router.trips_repo, "get_trip", lambda db, trip_id: _Trip({"uid-1": "owner"}))
-        res = api.put("/trips/trip-1/plan/days", json=as_edit(generated.days))
+        res = api.put("/trips/trip-1/plan/days?expectedVersion=0", json=as_edit(generated.days))
         assert res.status_code == 200, res.text
-        assert [d["date"] for d in res.json()] == [d.date.isoformat() for d in generated.days]
+        assert [d["date"] for d in res.json()["days"]] == [d.date.isoformat() for d in generated.days]
+        assert res.json()["version"] == 1
         assert len(saved["days"]) == len(generated.days)
 
         bad = as_edit(generated.days)
         visits(bad, 0).append({"placeId": "osm_N1", "name": "Made up", "startTime": "23:00", "endTime": "23:30"})
-        res = api.put("/trips/trip-1/plan/days", json=bad)
+        res = api.put("/trips/trip-1/plan/days?expectedVersion=0", json=bad)
         assert res.status_code == 422
         assert res.json()["error"]["code"] == "PLAN_EDIT_INVALID"
     finally:

@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import Annotated, Optional
+from typing import Optional
 
-from fastapi import Depends, Path
+from fastapi import Depends
 from google.cloud.firestore import Client as FirestoreClient
 
 from app.config import Settings, get_settings
-from app.dependencies import get_weather_service, get_wikipedia_service, require_profile
-from app.errors import AssistantUnavailable, TripAccessDenied, TripNotFound
+from app.dependencies import get_weather_service, get_wikipedia_service, require_profile, require_trip_role
+from app.errors import AssistantUnavailable
 from app.firebase import get_db
-from app.repositories import trips as trips_repo
 from app.schemas.trips import TripOut
 from app.schemas.users import UserOut
 from app.services.weather import WeatherService
@@ -22,7 +21,6 @@ from recommendation_system.config import RecommenderConfig, get_recommender_conf
 from recommendation_system.places import PlacesClient
 from recommendation_system.places.photos import PlacePhotoFinder
 from recommendation_system.places.tomtom import TomTomHours
-from recommendation_system.schemas.common import TripId
 from trip_assistant.changes.models import PlaceRef, TripFieldChanges
 from trip_assistant.changes.repository import ChangeStore, FirestoreChangeStore
 from trip_assistant.changes.service import TripWriter
@@ -34,37 +32,17 @@ from trip_assistant.tools.write import WRITE_TOOLS
 from trip_assistant.tools.registry import FlightLookup, StopFinder, ToolRegistry
 
 
-def require_trip_member(
-    trip_id: Annotated[TripId, Path()],
-    caller: UserOut = Depends(require_profile),
-    db: FirestoreClient = Depends(get_db),
-) -> TripOut:
-    """The trip, if the caller is one of its members (any role). Public and shared-link visitors are not: the
-    assistant reads the whole plan and keeps private conversations."""
-    trip = trips_repo.get_trip(db, trip_id)
-    if trip is None:
-        raise TripNotFound()
-    if caller.uid not in trip.trip_members:
-        raise TripAccessDenied()
-    return trip
+# The assistant reads the whole plan and keeps private conversations, so it is for members only (not public or
+# shared-link visitors); changing the trip needs an editor. Roles are decided in app/services/access.py.
+require_trip_member = require_trip_role("member")
+require_trip_editor = require_trip_role("editor")
 
-
-EDITOR_ROLES = ("owner", "editor")  # who may change a trip (recommendation_system/api/router.py)
+EDITOR_ROLES = ("owner", "editor")  # who may change a trip (app/services/access.py)
 
 
 def can_edit(trip: TripOut, uid: str) -> bool:
     member = trip.trip_members.get(uid)
     return member is not None and member.role in EDITOR_ROLES
-
-
-def require_trip_editor(
-    trip: TripOut = Depends(require_trip_member),
-    caller: UserOut = Depends(require_profile),
-) -> TripOut:
-    """The trip, if the caller may change it (its owner or an editor)."""
-    if not can_edit(trip, caller.uid):
-        raise TripAccessDenied()
-    return trip
 
 
 def get_change_store(db: FirestoreClient = Depends(get_db)) -> ChangeStore:

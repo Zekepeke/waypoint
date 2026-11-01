@@ -6,8 +6,11 @@ as the service functions behind them (the caller's edit rights were already chec
 from __future__ import annotations
 
 from fastapi import Response
+from fastapi.concurrency import run_in_threadpool
 from google.cloud.firestore import Client as FirestoreClient
 
+from app.errors import TripNotFound
+from app.repositories import trips as trips_repo
 from app.schemas.trips import (
     BudgetUpdate,
     DatesUpdate,
@@ -16,6 +19,7 @@ from app.schemas.trips import (
     PlaceItem,
     PreferencesUpdate,
     StopsUpdate,
+    TripOut,
 )
 from app.schemas.users import UserOut
 from app.services.weather import WeatherService
@@ -40,24 +44,40 @@ async def write_trip_changes(
     wikipedia: WikipediaService,
     photo_finder: PlacePhotoFinder,
 ) -> None:
-    # Stops first (must-visits are checked against them), dates before the budget (its floor is per day).
+    # Each route is called as the trip page would call it: with the trip as it is now and its current version, so
+    # the edit goes through mutate_trip (version bump, live/state). Reloaded before each, since the one before it
+    # bumped the version. Stops first (must-visits are checked against them), dates before the budget (its floor is
+    # per day).
+    async def current() -> tuple[TripOut, int]:
+        trip = await run_in_threadpool(trips_repo.get_trip, db, trip_id)
+        if trip is None:
+            raise TripNotFound()
+        return trip, trip.version
+
     if changes.stops is not None:
-        await plan_routes.set_stops(trip_id, StopsUpdate(stops=[PlaceItem(place_id=s.place_id, name=s.name)
-                                                                for s in changes.stops]), caller, db, config)
+        trip, version = await current()
+        await plan_routes.set_stops(
+            StopsUpdate(stops=[PlaceItem(place_id=s.place_id, name=s.name) for s in changes.stops]),
+            trip, version, caller, db, config)
     if changes.start_date is not None and changes.end_date is not None:
-        await plan_routes.set_dates(trip_id, DatesUpdate(start_date=changes.start_date, end_date=changes.end_date),
-                                    caller, db)
+        trip, version = await current()
+        await plan_routes.set_dates(
+            DatesUpdate(start_date=changes.start_date, end_date=changes.end_date), trip, version, caller, db)
     if changes.budget is not None:
-        await plan_routes.set_budget(trip_id, BudgetUpdate(budget=changes.budget), caller, db)
+        trip, version = await current()
+        await plan_routes.set_budget(BudgetUpdate(budget=changes.budget), trip, version, caller, db)
     if changes.pace is not None or changes.styles is not None:
         prefs = PreferencesUpdate.model_validate(
             {k: v for k, v in (("pace", changes.pace), ("styles", changes.styles)) if v is not None})
-        await plan_routes.set_preferences(trip_id, prefs, caller, db, config)
+        trip, version = await current()
+        await plan_routes.set_preferences(prefs, trip, version, caller, db, config)
     if changes.must_visit is not None:
         wanted = MustVisitUpdate(must_visit=[MustVisitPlace(place_id=m.place_id, name=m.name)
                                              for m in changes.must_visit])
-        await plan_routes.set_must_visit(trip_id, wanted, caller, db, client, config)
+        trip, version = await current()
+        await plan_routes.set_must_visit(wanted, trip, version, caller, db, client, config)
+    trip, version = await current()
     await plan_routes.generate(
-        trip_id, Response(), payload=None, include_plan=False, caller=caller, db=db, client=client, config=config,
-        weather_service=weather, wikipedia_service=wikipedia, photo_finder=photo_finder)
+        Response(), payload=None, include_plan=False, trip=trip, expected_version=version, caller=caller, db=db,
+        client=client, config=config, weather_service=weather, wikipedia_service=wikipedia, photo_finder=photo_finder)
     await plan_service.wait_for_pending_save(trip_id)  # Apply records the plan as saved, for Undo's check

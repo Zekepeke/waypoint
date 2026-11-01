@@ -76,6 +76,7 @@ def test_apply_writes_the_days_and_statuses_and_keeps_the_old_days(db: firestore
     applied = store.transact(trip_id, change_id, apply_decision("owner-1", get_recommender_config()),
                              rec_ids=touched_places)
     assert applied.status == "applied" and applied.after_version
+    assert _versions(db, trip_id) == (1, 1)  # applying is an edit: version bumped, live/state mirrored
 
     days = plan_repo.load_days(db, trip_id)
     assert [a.name for a in days[2].activities] == ["Sainte-Chapelle"]
@@ -116,6 +117,21 @@ def test_undo_restores_the_days_and_statuses(db: firestore.Client, trip_id: str)
     assert statuses["p_sainte"] == "suggested"
 
 
+async def _set_dates(db: firestore.Client, trip_id: str, changes: TripFieldChanges) -> None:
+    """The dates route, as trip_assistant/changes/writer.py calls it: the trip as it is now, at its version."""
+    trip = trips_repo.get_trip(db, trip_id)
+    assert trip is not None and changes.start_date is not None and changes.end_date is not None
+    await plan_routes.set_dates(DatesUpdate(start_date=changes.start_date, end_date=changes.end_date),
+                                trip, trip.version, make_profile("owner-1"), db)
+
+
+def _versions(db: firestore.Client, trip_id: str) -> tuple[int, int]:
+    """The trip's version and the one on live/state, which clients watch."""
+    trip_ref = db.collection("trips").document(trip_id)
+    live = trip_ref.collection("live").document("state").get().to_dict() or {}
+    return int((trip_ref.get().to_dict() or {}).get("version") or 0), int(live.get("version") or 0)
+
+
 def _dates_change(db: firestore.Client, trip_id: str) -> str:
     trip = trips_repo.get_trip(db, trip_id)
     assert trip is not None
@@ -138,8 +154,7 @@ def test_a_settings_change_is_written_by_its_route_and_undone_exactly(db: firest
 
     async def write(tid: str, changes: TripFieldChanges) -> None:
         assert changes.start_date is not None and changes.end_date is not None
-        await plan_routes.set_dates(tid, DatesUpdate(start_date=changes.start_date, end_date=changes.end_date),
-                                    make_profile("owner-1"), db)
+        await _set_dates(db, tid, changes)
         # Planning again, as far as this test needs: the same days a week later.
         for day in plan_repo.load_days(db, tid):
             trip_ref.collection("days").document(day.date.isoformat()).delete()
@@ -148,10 +163,13 @@ def test_a_settings_change_is_written_by_its_route_and_undone_exactly(db: firest
 
     applied = asyncio.run(apply_trip_change(store, trip_id, change_id, "owner-1", write))
     assert applied.status == "applied"
+    assert _versions(db, trip_id)[0] >= 1 and _versions(db, trip_id)[0] == _versions(db, trip_id)[1]
     assert (trip_ref.get().to_dict() or {})["startDate"] == "2026-11-09"
     assert plan_repo.load_days(db, trip_id)[0].date.isoformat() == "2026-11-09"
 
+    version_applied = _versions(db, trip_id)[0]
     store.transact(trip_id, change_id, undo_decision("owner-1"), rec_ids=touched_places)
+    assert _versions(db, trip_id) == (version_applied + 1, version_applied + 1)  # undoing is an edit too
     after_doc = trip_ref.get().to_dict() or {}
     assert (after_doc["startDate"], after_doc["endDate"]) == (before_doc["startDate"], before_doc["endDate"])
     assert [d.model_dump() for d in plan_repo.load_days(db, trip_id)] == before_days
@@ -165,13 +183,20 @@ def test_a_failed_settings_change_leaves_the_trip_as_it_was(db: firestore.Client
 
     async def write(tid: str, changes: TripFieldChanges) -> None:
         assert changes.start_date is not None and changes.end_date is not None
-        await plan_routes.set_dates(tid, DatesUpdate(start_date=changes.start_date, end_date=changes.end_date),
-                                    make_profile("owner-1"), db)
+        await _set_dates(db, tid, changes)
         raise RuntimeError("planning failed")
 
     with pytest.raises(RuntimeError):
         asyncio.run(apply_trip_change(store, trip_id, change_id, "owner-1", write))
     after_doc = trip_ref.get().to_dict() or {}
     assert after_doc["startDate"] == before_doc["startDate"]
-    assert after_doc.get("updatedAt") == before_doc.get("updatedAt")  # as if it never happened: it can be retried
     assert store.get(trip_id, change_id).status == "pending"  # type: ignore[union-attr]
+    # Putting it back is an edit (version bumped, live/state mirrored), so clients learn the trip moved...
+    assert _versions(db, trip_id)[0] >= 2 and _versions(db, trip_id)[0] == _versions(db, trip_id)[1]
+
+    # ...and the change is re-based on the restored trip, so it can be applied again.
+    async def write_ok(tid: str, changes: TripFieldChanges) -> None:
+        await _set_dates(db, tid, changes)
+
+    retried = asyncio.run(apply_trip_change(store, trip_id, change_id, "owner-1", write_ok))
+    assert retried.status == "applied"

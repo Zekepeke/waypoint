@@ -55,6 +55,8 @@ class HotelSearchResponse(_CamelModel):
     provider: str = "osm_benchmark"
     is_fallback: bool = False
     fallback_reason: Optional[str] = None
+    # Set only on responses that changed the trip (select, refresh): the trip's version afterwards. Never stored.
+    trip_version: Optional[int] = None
 
 
 class HotelSelectRequest(_CamelModel):

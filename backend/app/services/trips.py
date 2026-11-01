@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Optional
 from google.cloud.firestore import Client as FirestoreClient
 
 from app.errors import (
-    NotAMember,
     OwnerOnly,
     RouteNotComputable,
     RouteNotDrivable,
@@ -29,7 +28,7 @@ from app.schemas.trips import (
     TripOut,
 )
 from app.schemas.users import UserOut
-from app.services import members as members_service
+from app.services import access, members as members_service
 
 if TYPE_CHECKING:
     from app.services.places import PlacesService
@@ -613,35 +612,15 @@ def get_trip(
     caller: UserOut,
     trip_id: str,
 ) -> TripOut:
-    """Fetch trip by ID. Fails with 404 if not found, or 403 if user lacks access."""
-    trip = trips_repo.get_trip(db, trip_id)
-    if trip is None:
-        raise TripNotFound()
-
-    # Access is allowed if the user is a member, in shared_user_ids, or if the trip is public
-    if not trip.is_public and trip.visibility == "private" and caller.uid not in trip.trip_members and caller.uid not in trip.shared_user_ids:
-        raise TripAccessDenied()
-
-    return trip
+    """Fetch trip by ID for someone who may view it. Fails with 404 if not found, or 403 not_a_member. Routes that
+    can use the require_trip_role dependency should: this is for code that has only a caller and an id."""
+    return access.load_trip_for_role(db, caller, trip_id, "viewer")
 
 
-def rename_trip(
-    db: FirestoreClient,
-    caller: UserOut,
-    trip_id: str,
-    name: str,
-) -> TripOut:
-    """Rename a trip. Owners and editors only: 404 if it's gone, 403 for anyone else."""
-    trip = trips_repo.get_trip(db, trip_id)
-    if trip is None:
-        raise TripNotFound()
-    member = trip.trip_members.get(caller.uid)
-    if member is None or member.role not in ("owner", "editor"):
-        raise TripAccessDenied()
-    try:
-        updated = trips_repo.set_name(db, trip_id, name, trip=trip)
-    except TypeError:
-        updated = trips_repo.set_name(db, trip_id, name)
+def rename_trip(db: FirestoreClient, caller: UserOut, trip_id: str, name: str, expected_version: int) -> TripOut:
+    """Rename a trip (the route has already checked the caller may: editors and owners). TripConflict if the trip
+    is no longer at expected_version."""
+    updated = trips_repo.set_name(db, trip_id, name, expected_version, caller.uid)
     if updated is None:
         raise TripNotFound()
     return updated
@@ -700,44 +679,23 @@ def list_user_trips(
     return trips_repo.list_user_trips(db, caller.uid)
 
 
-def delete_trip(
-    db: FirestoreClient,
-    caller: UserOut,
-    trip_id: str,
-) -> None:
-    """Delete a trip. Fails with 404 if not found, or 403 if user lacks access or is not owner."""
-    trip = trips_repo.get_trip(db, trip_id)
-    if trip is None:
-        raise TripNotFound()
-
-    if caller.uid not in trip.trip_members:
-        raise TripAccessDenied()
-
-    member = trip.trip_members[caller.uid]
-    if member.role != "owner":
-        raise TripAccessDenied()
-
+def delete_trip(db: FirestoreClient, trip_id: str) -> None:
+    """Delete a trip (the route has already checked the caller is its owner)."""
     trips_repo.delete_trip(db, trip_id)
 
 
 def remove_trip_member(
     db: FirestoreClient,
     caller: UserOut,
-    trip_id: str,
+    trip: TripOut,
     target_user_id: str,
 ) -> TripOut:
-    """Remove a collaborator from the trip. Owners can remove anyone but an owner; members can remove themselves.
-    Removing someone who isn't a member is not an error (it cancels their pending invite), and the invite for
-    this user and trip is deleted either way."""
-    trip = trips_repo.get_trip(db, trip_id)
-    if trip is None:
-        raise TripNotFound()
-
-    caller_member = trip.trip_members.get(caller.uid)
-    if caller_member is None:
-        raise NotAMember()
-
-    if caller.uid != target_user_id and caller_member.role != "owner":
+    """Remove a collaborator from the trip. `trip` is the trip as read by the route, which has checked the caller
+    is a member. Owners can remove anyone but an owner; members can remove themselves. Removing someone who isn't a
+    member is not an error (it cancels their pending invite), and the invite for this user and trip is deleted
+    either way."""
+    trip_id = trip.id
+    if caller.uid != target_user_id and trip.trip_members[caller.uid].role != "owner":
         raise OwnerOnly()
 
     target_member = trip.trip_members.get(target_user_id)
@@ -749,7 +707,7 @@ def remove_trip_member(
         logger.info("member remove trip=%s by=%s target=%s (not a member; invite cleared)", trip_id, caller.uid, target_user_id)
         return trip
 
-    updated = trips_repo.remove_trip_member(db, trip_id, target_user_id)
+    updated = trips_repo.remove_trip_member(db, trip_id, target_user_id, caller.uid)
     if updated is None:
         raise TripNotFound()
     invites_repo.delete_invite(db, trip_id, target_user_id)

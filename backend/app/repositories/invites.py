@@ -16,6 +16,7 @@ from google.cloud.firestore import Client as FirestoreClient
 from google.cloud.firestore_v1.base_query import FieldFilter
 
 from app.errors import ServiceUnavailable
+from app.repositories import trip_versions as versions
 from app.repositories.member_records import write_member_added
 from app.repositories.trips import TRIPS
 from app.repositories.users import USERS
@@ -159,6 +160,7 @@ def _accept_in_transaction(
         },
         now,
     )
+    versions.queue_bump(transaction, trip_ref, trip, uid)  # the other members' Members panels refresh
     transaction.update(invite_ref, {"status": "accepted", "respondedAt": now})
     return "joined"
 

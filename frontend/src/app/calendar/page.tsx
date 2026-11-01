@@ -3,9 +3,13 @@
 import React, { Suspense, useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { routes } from "@/lib/routes";
+import { Toast } from "@/components/ui";
 import {
+  TRIP_CONFLICT_MESSAGE,
   getTrip,
   getTripPlan,
+  isTripConflict,
+  onTripConflict,
   generateAndGetPlan,
   updateTripDates,
   savePlanDays,
@@ -625,9 +629,11 @@ function CalendarPageContent() {
         setRawPlanDays(savedDays);
       }
     } catch (err) {
-      setEditError(
-        err instanceof Error ? err.message : "Could not save calendar change to the server."
-      );
+      if (!isTripConflict(err)) { // a conflict is handled by the effect that shows the toast and the latest trip
+        setEditError(
+          err instanceof Error ? err.message : "Could not save calendar change to the server."
+        );
+      }
     } finally {
       setIsSavingEdit(false);
     }
@@ -855,6 +861,24 @@ function CalendarPageContent() {
       cancelPlacePhotoLookups();
       setPhotoTrip(null);
     };
+  }, [tripId]);
+
+  // An edit the backend refused because someone else changed the trip first (409 trip_conflict, Story 12): say so
+  // and show the latest trip and plan. Never retried on its own.
+  const [conflictToast, setConflictToast] = useState<string | null>(null);
+  useEffect(() => {
+    if (!tripId) return;
+    return onTripConflict((conflictTripId) => {
+      if (conflictTripId !== tripId) return;
+      setConflictToast(TRIP_CONFLICT_MESSAGE);
+      void Promise.all([getTrip(tripId), getTripPlan(tripId)])
+        .then(([latestTrip, latestPlan]) => {
+          setTrip(latestTrip);
+          applyPlanToCalendarState(latestPlan, latestTrip);
+          setEditError(null);
+        })
+        .catch((err: unknown) => console.warn("Couldn't load the latest trip after a conflict:", err));
+    });
   }, [tripId]);
 
   // Load real trip and itinerary only if ?id= is given and not already loaded in shared workspace cache
@@ -2462,6 +2486,8 @@ function CalendarPageContent() {
           </div>
         );
       })()}
+
+      <Toast message={conflictToast} onClose={() => setConflictToast(null)} />
 
       <ShareTripModal
         isOpen={isShareModalOpen}

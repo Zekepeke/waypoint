@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
-import { Button, Input, Modal } from "@/components/ui";
+import { Button, Input, Modal, Toast } from "@/components/ui";
 
 beforeAll(() => {
   // jsdom has no layout, so offsetParent is always null and Modal's focus trap would see nothing focusable.
@@ -204,5 +204,28 @@ describe("Modal", () => {
     expect(onClose).not.toHaveBeenCalled();
     await user.keyboard("{Escape}");
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Toast", () => {
+  it("shows its message as a polite status, and nothing without one", () => {
+    const { rerender } = render(<Toast message={null} />);
+    expect(screen.queryByRole("status")).toBeNull();
+    rerender(<Toast message="Saved" />);
+    expect(screen.getByRole("status")).toHaveTextContent("Saved");
+  });
+
+  it("calls onClose after its duration", () => {
+    vi.useFakeTimers();
+    try {
+      const onClose = vi.fn();
+      render(<Toast message="Saved" onClose={onClose} duration={1000} />);
+      vi.advanceTimersByTime(999);
+      expect(onClose).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

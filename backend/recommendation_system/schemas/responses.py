@@ -53,6 +53,16 @@ class TripPlanResponse(CamelModel):
     warnings: list[str] = Field(default_factory=list)
     # Recomputed from the plan as it stands, so the traveler's own edits show in the total.
     budget: Optional[BudgetSummary] = None
+    # The trip's version when this was read (set by GET /plan): what the next edit must send as expectedVersion.
+    version: int = 0
+
+
+class PlanSaved(CamelModel):
+    """The plan's days after an edit was saved (PUT /trips/{id}/plan/days), and the trip's new version: send it
+    with the next edit."""
+
+    days: list[Day]
+    version: int
 
 
 TripPlanResponse.model_rebuild()

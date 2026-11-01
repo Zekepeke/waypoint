@@ -328,6 +328,7 @@ export default function BudgetTracker({
                       checkInDate={startDate}
                       checkOutDate={endDate}
                       defaultExpanded={true}
+                      canEdit={Boolean(onChangeBudget)}
                       onHotelSelect={(selected) => {
                         setActiveHotel(selected);
                         onHotelSelect?.(selected);

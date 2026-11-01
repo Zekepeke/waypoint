@@ -227,6 +227,21 @@ def test_someone_else_cannot_accept_my_invite(world):
     assert world.invite(trip, invitee).to_dict()["status"] == "pending"
 
 
+def test_accepting_bumps_the_trip_version_and_live_state_once(world):
+    owner, invitee = world.user("owner"), world.user("ivy")
+    trip = world.trip(owner)
+    world.as_(owner).post(f"/trips/{trip}/invites", json={"uid": invitee})
+    assert world.raw(trip)["version"] == 0  # an invite alone changes nothing on the trip
+
+    world.as_(invitee).post(f"/invites/{trip}_{invitee}/accept")
+    world.as_(invitee).post(f"/invites/{trip}_{invitee}/accept")  # again: not a second bump
+
+    data = world.raw(trip)
+    live = world.db.collection("trips").document(trip).collection("live").document("state").get().to_dict()
+    assert data["version"] == 1 and data["updatedBy"] == invitee
+    assert live["version"] == 1 and live["updatedBy"] == invitee
+
+
 def test_accepting_twice_is_fine_and_adds_no_second_membership(world):
     owner, invitee = world.user("owner"), world.user("ivy")
     trip = world.trip(owner)

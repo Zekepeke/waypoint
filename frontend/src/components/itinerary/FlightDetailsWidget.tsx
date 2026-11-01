@@ -25,6 +25,9 @@ export interface FlightDetailsWidgetProps {
   estimatedCostUsd?: number | null;
   /** Callback when user selects or refreshes a live flight option. */
   onFlightSelect?: (selected: FlightRouteResult) => void;
+  /** Whether the viewer may change the trip (owners and editors). Viewers can look through options, but their
+   *  choice and reloads are not saved to the trip. Default true. */
+  canEdit?: boolean;
   /** Additional custom class names. */
   className?: string;
   /** Initial expansion state for details. Default is true. */
@@ -126,6 +129,7 @@ export default function FlightDetailsWidget({
   preferredAirline,
   estimatedCostUsd,
   onFlightSelect,
+  canEdit = true,
   className = "",
   defaultExpanded = true,
 }: FlightDetailsWidgetProps) {
@@ -189,7 +193,7 @@ export default function FlightDetailsWidget({
     try {
       let res: FlightRouteResponse | null = null;
       if (tripId) {
-        res = await getTripFlightRoute(tripId, true);
+        res = await getTripFlightRoute(tripId, canEdit);
       }
       if (!res?.hasFlight && originCity && destinationCity) {
         const today = new Date();
@@ -237,7 +241,7 @@ export default function FlightDetailsWidget({
     setSelectedOptionIdx(idx);
     setLiveFlight(opt);
     onFlightSelect?.(opt);
-    if (tripId) {
+    if (tripId && canEdit) {
       try {
         await selectTripFlightOption(tripId, idx);
       } catch (err) {

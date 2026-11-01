@@ -161,14 +161,14 @@ def test_a_failed_apply_puts_everything_back(harness: Harness) -> None:
 def test_the_stops_route_is_for_road_trips(harness: Harness, monkeypatch: Any) -> None:
     body = {"stops": [{"placeId": "geo_rome", "name": "Rome"}, {"placeId": "geo_florence", "name": "Florence"},
                       {"placeId": "geo_venice", "name": "Venice"}]}
-    refused = harness.client.put(f"/trips/{TRIP_ID}/stops", json=body)
+    refused = harness.client.put(f"/trips/{TRIP_ID}/stops?expectedVersion=0", json=body)
     assert refused.status_code == 422 and refused.json()["error"]["code"] == "STOPS_INVALID"
 
     harness.trips[TRIP_ID] = fx.trip().model_copy(update={"trip_type": "road_trip"})
     written: list[list[str]] = []
     monkeypatch.setattr("app.repositories.trips.set_stops",
-                        lambda db, trip_id, stops: written.append([s.name for s in stops]) or harness.trips[trip_id])
-    assert harness.client.put(f"/trips/{TRIP_ID}/stops", json=body).status_code == 200
+                        lambda db, trip_id, stops, expected_version, updated_by: written.append([s.name for s in stops]) or harness.trips[trip_id])
+    assert harness.client.put(f"/trips/{TRIP_ID}/stops?expectedVersion=0", json=body).status_code == 200
     assert written == [["Rome", "Florence", "Venice"]]
     twice = {"stops": [body["stops"][0], body["stops"][0]]}
-    assert harness.client.put(f"/trips/{TRIP_ID}/stops", json=twice).status_code == 422
+    assert harness.client.put(f"/trips/{TRIP_ID}/stops?expectedVersion=0", json=twice).status_code == 422

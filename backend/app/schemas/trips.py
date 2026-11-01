@@ -440,6 +440,9 @@ class TripOut(_CamelModel):
     trip_members: dict[str, TripMember] = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime
+    # Bumped by every edit to the trip or its plan (repositories/trip_versions.py); edits must send the one they saw.
+    version: int = 0
+    updated_by: Optional[str] = None
     share_link: Optional[str] = None
     packing_list: list[str] = Field(default_factory=list)
     image_url: Optional[str] = None

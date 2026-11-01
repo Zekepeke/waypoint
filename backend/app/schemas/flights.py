@@ -56,6 +56,8 @@ class FlightRouteResponse(_CamelModel):
     fallback_reason: Optional[str] = None
     nearby_origin_used: Optional[str] = None
     nearby_destination_used: Optional[str] = None
+    # Set only on responses that changed the trip (select, refresh): the trip's version afterwards. Never stored.
+    trip_version: Optional[int] = None
 
 
 FlightRouteResult.model_rebuild()

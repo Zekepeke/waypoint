@@ -19,6 +19,7 @@ from google.cloud.firestore import Client as FirestoreClient
 from google.cloud.firestore_v1.field_path import FieldPath
 from google.cloud.firestore_v1.base_query import FieldFilter
 
+from app.repositories import trip_versions as versions
 from app.repositories.member_records import MEMBERS, write_member_added, write_member_removed, write_role_changed
 from app.repositories.trips import TRIPS
 
@@ -131,6 +132,7 @@ def _leave_in_transaction(
             )
 
     write_member_removed(transaction, trip_ref, uid, now, legacy_member_uids="memberUids" in data)
+    versions.queue_bump(transaction, trip_ref, data, uid)  # the members left see it, with no conflict check
     return ("ownership_transferred" if new_owner else "member_removed"), new_owner
 
 

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Query
 from google.cloud.firestore import Client as FirestoreClient
 from pydantic import BaseModel
 
-from app.dependencies import get_places_service
+from app.dependencies import get_places_service, require_trip_role
 from app.errors import ErrorResponse
 from app.firebase import get_db
 from app.rate_limit import limit_places, limit_places_optional
@@ -18,6 +18,7 @@ from app.schemas.places import (
     SwapSuggestion,
     TripRouteResult,
 )
+from app.schemas.trips import TripOut
 from app.schemas.users import UserOut
 from app.services import trips as trips_service
 from app.services.places import PlacesService
@@ -99,11 +100,11 @@ async def compute_multi_stop_route(
     },
 )
 async def get_places_trip_route(
-    trip_id: str = Query(..., description="The user's trip ID to calculate route for"),
+    trip: TripOut = Depends(require_trip_role("viewer", trip_id_in="query")),
     caller: UserOut = Depends(limit_places_optional),
     db: FirestoreClient = Depends(get_db),
     places_service: PlacesService = Depends(get_places_service),
 ) -> TripRouteResult:
     """Get the driving route (Mapbox Directions, Geoapify fallback) using the user's trip ID."""
-    return await trips_service.get_trip_route(db, caller, trip_id, places_service)
+    return await trips_service.get_trip_route(db, caller, trip.id, places_service, trip=trip)
 

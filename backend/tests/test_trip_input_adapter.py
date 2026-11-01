@@ -62,12 +62,17 @@ def test_extract_stops_destination_trip():
         "additionalStopPlaceIds": ["ChIJgTWaJvCdEmsRJmP64NYvdYw"],
     }
     stops = extract_stops_from_trip_json(trip_json)
-    assert len(stops) == 1
-    assert stops[0].place_id == "ChIJ5TCOcRaYpBIRaZqO9x4EqPo"
-    assert stops[0].name == "Barcelona"
+    # Additional stops are part of a destination trip now (multi-stop destination trips).
+    assert [(s.place_id, s.name) for s in stops] == [
+        ("ChIJgTWaJvCdEmsRJmP64NYvdYw", "Madrid"),
+        ("ChIJ5TCOcRaYpBIRaZqO9x4EqPo", "Barcelona"),
+    ]
 
     dict_stops = extract_stops_as_dict_array(trip_json)
-    assert dict_stops == [{"placeId": "ChIJ5TCOcRaYpBIRaZqO9x4EqPo", "name": "Barcelona"}]
+    assert dict_stops == [
+        {"placeId": "ChIJgTWaJvCdEmsRJmP64NYvdYw", "name": "Madrid"},
+        {"placeId": "ChIJ5TCOcRaYpBIRaZqO9x4EqPo", "name": "Barcelona"},
+    ]
 
 
 def test_extract_stops_road_trip_one_way():

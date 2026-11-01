@@ -84,11 +84,13 @@ def test_plan_sets_member_ids_from_every_source_and_flags_viewers():
     assert change["memberIds"] == ["m", "o", "s", "v"]
     assert change["viewers"] == ["v"]
     assert change["tripMembers"] is None
+    # Named in a legacy list but not in tripMembers: added as editors (the first memberUids entry only if nobody owns).
+    assert {u: m["role"] for u, m in change["added"].items()} == {"m": "editor", "s": "editor"}
 
 
 def test_plan_leaves_a_finished_trip_alone():
     data = {"tripMembers": {"o": {"role": "owner"}, "e": {"role": "editor"}}, "memberIds": ["e", "o"]}
-    assert backfill.plan_changes(data) == {"memberIds": None, "viewers": [], "tripMembers": None}
+    assert backfill.plan_changes(data) == {"memberIds": None, "viewers": [], "added": {}, "tripMembers": None}
 
 
 def test_plan_rewrites_the_old_list_form_when_it_has_viewers():
@@ -96,6 +98,25 @@ def test_plan_rewrites_the_old_list_form_when_it_has_viewers():
     change = backfill.plan_changes(data)
     assert change["tripMembers"]["v"]["role"] == "editor"
     assert change["tripMembers"]["o"]["role"] == "owner"
+
+
+def test_plan_adds_legacy_shared_users_as_editors_joined_when_the_trip_was_created():
+    created = datetime(2026, 3, 1, tzinfo=timezone.utc)
+    data = {"createdAt": created, "tripMembers": {"o": {"role": "owner"}}, "sharedUserIds": ["s"], "memberIds": ["o"]}
+    change = backfill.plan_changes(data)
+    assert change["memberIds"] == ["o", "s"]
+    assert change["added"]["s"]["role"] == "editor" and change["added"]["s"]["joinedAt"] == created
+
+
+def test_plan_gives_an_ownerless_legacy_trip_its_first_member_uid_as_owner():
+    change = backfill.plan_changes({"memberUids": ["m1", "m2"], "sharedUserIds": ["s"]})
+    assert {u: m["role"] for u, m in change["added"].items()} == {"m1": "owner", "m2": "editor", "s": "editor"}
+
+
+def test_plan_rewrites_the_old_list_form_when_adding_members():
+    data = {"tripMembers": [{"userId": "o", "role": "owner"}], "sharedUserIds": ["s"]}
+    change = backfill.plan_changes(data)
+    assert set(change["tripMembers"]) == {"o", "s"} and change["tripMembers"]["s"]["role"] == "editor"
 
 
 # --- write paths ---
@@ -117,7 +138,7 @@ def test_add_then_remove_member_keeps_every_copy_in_step(emulator_db, ids):
     assert_in_step(emulator_db, trip.id, {ids.owner: "owner", ids.a: "editor"})
     assert ids.a in raw(emulator_db, trip.id)["sharedUserIds"]
 
-    trips_repo.remove_trip_member(emulator_db, trip.id, ids.a)
+    trips_repo.remove_trip_member(emulator_db, trip.id, ids.a, ids.owner)
     assert_in_step(emulator_db, trip.id, {ids.owner: "owner"})
 
 
@@ -128,6 +149,19 @@ def test_leaving_removes_the_member_everywhere(emulator_db, ids):
 
     assert (outcome, new_owner) == ("member_removed", None)
     assert_in_step(emulator_db, trip.id, {ids.owner: "owner"})
+
+
+def test_leaving_bumps_the_version_and_live_state_without_a_check(emulator_db, ids):
+    trip = new_trip(emulator_db, ids.owner, [ids.a])
+    trip_ref = emulator_db.collection("trips").document(trip.id)
+    version_before = raw(emulator_db, trip.id).get("version", 0)
+
+    trip_membership.leave_trip(emulator_db, trip.id, ids.a)
+
+    data = raw(emulator_db, trip.id)
+    live = trip_ref.collection("live").document("state").get().to_dict()
+    assert data["version"] == version_before + 1 and data["updatedBy"] == ids.a
+    assert live["version"] == data["version"]
 
 
 def test_owner_leaving_hands_ownership_on_and_updates_member_ids(emulator_db, ids):
@@ -217,3 +251,16 @@ def test_backfill_sets_member_ids_converts_viewers_and_is_idempotent(emulator_db
 
     again = backfill.run(emulator_db, dry_run=False)
     assert again["changed"] == 0
+
+
+def test_backfill_adds_legacy_shared_users_to_trip_members(emulator_db, ids):
+    trip = new_trip(emulator_db, ids.owner)
+    ref = emulator_db.collection("trips").document(trip.id)
+    ref.update({"memberIds": DELETE_FIELD, "sharedUserIds": [ids.a]})  # shared with a, who is not in tripMembers
+
+    dry = backfill.run(emulator_db, dry_run=True)
+    assert dry["members_added"] >= 1 and ids.a not in raw(emulator_db, trip.id)["tripMembers"]
+
+    backfill.run(emulator_db, dry_run=False)
+    assert_in_step(emulator_db, trip.id, {ids.owner: "owner", ids.a: "editor"})
+    assert backfill.run(emulator_db, dry_run=False)["changed"] == 0

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -54,8 +55,11 @@ def new_change_set(draft: ChangeDraft, snapshot: TripSnapshot, conversation_id: 
     )
 
 
-def plan_version(state: PlanState, days: Optional[Sequence[Day]] = None) -> str:
-    return build_snapshot(state.trip, list(days if days is not None else state.days), state.latest).plan_version
+def plan_version(state: PlanState, days: Optional[Sequence[Day]] = None, *, after_bump: bool = False) -> str:
+    """The plan's version token. `after_bump` is the token once this transaction's own edit has bumped the trip's
+    version (Story 12: every edit does, in the transaction that makes it), which Undo later has to match."""
+    trip = state.trip.model_copy(update={"version": state.trip.version + 1}) if after_bump else state.trip
+    return build_snapshot(trip, list(days if days is not None else state.days), state.latest).plan_version
 
 
 def touched_places(change: ChangeSet, days: Sequence[Day], before: Sequence[Day]) -> set[str]:
@@ -93,7 +97,7 @@ def apply_decision(caller_uid: str, config: RecommenderConfig) -> Decide:
                 "status": "applied",
                 "applied_at": _now(),
                 "applied_by": caller_uid,
-                "after_version": plan_version(state, after_days),
+                "after_version": plan_version(state, after_days, after_bump=True),
                 "before_recs": [RecStatus(place_id=r.place_id, status=recs_before[r.place_id].status,
                                           scheduled_date=recs_before[r.place_id].scheduled_date) for r in moved],
             }),
@@ -190,7 +194,11 @@ def roll_back_decision() -> Decide:
         _require(change, "applying")
         assert state is not None
         outcome = _put_back(change, state, same_time=True)
-        outcome.change = change.model_copy(update={"status": "pending"})
+        # Putting it back is an edit too (it bumps the version), so the restored trip, though it reads as it did
+        # before, has a new token: re-base the change on it, or it could never be applied again.
+        restored = replace(state, latest=state.before_latest)
+        outcome.change = change.model_copy(update={
+            "status": "pending", "base_version": plan_version(restored, state.before, after_bump=True)})
         return outcome
 
     return decide
