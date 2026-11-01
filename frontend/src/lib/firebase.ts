@@ -1,5 +1,6 @@
 import { getApp, getApps, initializeApp } from "firebase/app";
 import { connectAuthEmulator, getAuth } from "firebase/auth";
+import type { Firestore } from "firebase/firestore";
 
 const app = getApps().length
   ? getApp()
@@ -18,4 +19,24 @@ export const auth = getAuth(app);
 const emulatorHost = process.env.NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_HOST;
 if (emulatorHost && !auth.emulatorConfig) {
   connectAuthEmulator(auth, `http://${emulatorHost}`, { disableWarnings: true });
+}
+
+let firestore: Promise<Firestore> | null = null;
+
+/**
+ * The Firestore client, loaded on first use so the SDK only ships to pages that listen to a trip's live state
+ * (browsers read only trips/{id}/live and presence; see firestore.rules). Against the Firestore emulator when
+ * NEXT_PUBLIC_FIREBASE_FIRESTORE_EMULATOR_HOST is set, e.g. 127.0.0.1:8080.
+ */
+export function getFirestoreDb(): Promise<Firestore> {
+  firestore ??= import("firebase/firestore").then(({ connectFirestoreEmulator, getFirestore }) => {
+    const db = getFirestore(app);
+    const host = process.env.NEXT_PUBLIC_FIREBASE_FIRESTORE_EMULATOR_HOST;
+    if (host) {
+      const [hostname, port] = host.split(":");
+      connectFirestoreEmulator(db, hostname, Number(port));
+    }
+    return db;
+  });
+  return firestore;
 }

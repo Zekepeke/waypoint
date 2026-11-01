@@ -110,6 +110,8 @@ import {
 } from "@/components/planning";
 import { AssistantPanel, AssistantPlaceCard } from "@/components/assistant";
 import { prefetchConversations } from "@/lib/assistantCache";
+import { setFlashMessage } from "@/lib/flashMessage";
+import { useLiveTrip } from "@/lib/useLiveTrip";
 
 export type {
   PlaceGeometry,
@@ -1256,6 +1258,33 @@ function TripPlanningContent({
       });
     });
   }, [tripId]);
+
+  /** Resolves once no plan save is waiting on its timer or running, so a live update never lands over unsaved edits. */
+  async function whenPlanSaveIdle(): Promise<void> {
+    for (;;) {
+      await saveChain.current;
+      if (saveTimer.current == null && pendingSave.current == null) return;
+      await new Promise((resolve) => window.setTimeout(resolve, 100));
+    }
+  }
+
+  // Edits other members make show up here as they happen (Story 12): trips/{id}/live/state tells this page the trip
+  // moved on, then the trip is fetched through the API as usual. Only for people on the trip.
+  useLiveTrip(tripId, {
+    enabled: Boolean(tripId && myRole && !accessDenied),
+    shownVersion: loadedTrip?.version,
+    whenIdle: whenPlanSaveIdle,
+    refetch: () => refreshWorkspaceRef.current?.({ force: true }) ?? Promise.resolve(),
+    onAccessDenied: () => {
+      if (tripId) forgetSharedTripWorkspace(tripId);
+      setAccessDenied(true);
+    },
+    onRemoved: () => {
+      if (tripId) forgetSharedTripWorkspace(tripId);
+      setFlashMessage("You were removed from this trip.");
+      router.replace(routes.myTrips);
+    },
+  });
 
   function flash(message: string, ms = 2800) {
     setEditError(null);

@@ -16,7 +16,8 @@ import {
   renameSharedTripWorkspace,
 } from "@/lib/tripPlanCache";
 import { useAuth } from "@/context/AuthContext";
-import { Button, Card, Modal } from "@/components/ui";
+import { Button, Card, Modal, Toast } from "@/components/ui";
+import { takeFlashMessage } from "@/lib/flashMessage";
 import { routes } from "@/lib/routes";
 
 interface FeaturedTrip {
@@ -149,6 +150,13 @@ export default function TripsPage() {
   const [tripToDelete, setTripToDelete] = useState<{ id: string; name: string } | null>(null);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
   const [deleteNotification, setDeleteNotification] = useState<string | null>(null);
+  // A message left by the page we came from, e.g. being removed from a trip.
+  const [flashMessage, setFlashMessage] = useState<string | null>(null);
+  useEffect(() => {
+    // sessionStorage only exists in the browser, so this can't be the initial state.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setFlashMessage(takeFlashMessage());
+  }, []);
 
   async function handleConfirmDelete() {
     if (!tripToDelete) return;
@@ -697,6 +705,8 @@ export default function TripsPage() {
           })()}
         </div>
       )}
+
+      <Toast message={flashMessage} onClose={() => setFlashMessage(null)} />
 
       {/* Toast Notification */}
       {deleteNotification && (

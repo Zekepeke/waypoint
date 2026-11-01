@@ -1,9 +1,38 @@
 rules_version = '2';
 
-// The FastAPI backend is the only reader and writer (Admin SDK bypasses these rules).
-// Direct client access would let a browser bypass the username uniqueness transaction.
+// The FastAPI backend writes everything (the Admin SDK bypasses these rules). Browsers get exactly two things on a
+// trip, both only for the people on it (memberIds, which includes the owner):
+//   - read trips/{tripId}/live/state: the trip's version number, so an open planner knows to re-fetch it through the
+//     API. The backend writes it; the client can't.
+//   - read trips/{tripId}/presence/*, and write only its own presence doc (just a lastSeen time).
+// The trip doc itself is never readable here: tripMembers on it holds members' location fields.
+// users, usernames, invites and everything else stay closed: the app reads those through the API only.
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    function isTripMember(tripId) {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/trips/$(tripId))
+        && request.auth.uid in get(/databases/$(database)/documents/trips/$(tripId)).data.get('memberIds', []);
+    }
+
+    match /trips/{tripId}/live/{doc} {
+      allow read: if isTripMember(tripId);
+      allow write: if false;
+    }
+
+    match /trips/{tripId}/presence/{uid} {
+      allow read: if isTripMember(tripId);
+      allow create, update: if isTripMember(tripId)
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['lastSeen'])
+        && request.resource.data.lastSeen is timestamp;
+      allow delete: if isTripMember(tripId) && request.auth.uid == uid;
+    }
+
+    // TODO(Jianing): public and link-shared trips will need their own read rules here (e.g. a read-only
+    // match on live/state for visibility != "private"). Until then non-members get nothing.
+
     match /{document=**} {
       allow read, write: if false;
     }
