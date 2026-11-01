@@ -108,3 +108,40 @@ def test_a_regeneration_waits_for_the_previous_save(store, config, monkeypatch):
     again = asyncio.run(run())
     assert order == ["2026-11-04", "2026-11-03"]  # saved in the order generated
     assert again.reused_search_pool  # re-planned from what the first one saved
+
+
+def test_a_plan_read_stores_the_details_it_filled_in(store, config, monkeypatch):
+    """Descriptions a read fills in are saved, so the next read doesn't look them up (and read every place) again."""
+    asyncio.run(service.generate_for_trip(None, "trip-3", make_request(), FakePlacesClient(config), config))
+    suggestion = next(r for r in store.saved["trip-3"]["recs"] if r.status == "suggested")
+    suggestion.about = None
+
+    async def fill(days: list[Day], recs: list[Recommendation]) -> None:
+        for rec in recs:
+            rec.about = rec.about or f"About {rec.name}"
+
+    stored: list[dict[str, dict[str, Any]]] = []
+    monkeypatch.setattr(service, "_fill_details", fill)
+    monkeypatch.setattr(service.repo, "save_place_details", lambda db, trip_id, found: stored.append(found) or 0)
+
+    async def read() -> Any:
+        plan = await service.get_plan_for_trip(None, "trip-3")
+        await asyncio.gather(*service._late_stores)  # the background save
+        return plan
+
+    plan = asyncio.run(read())
+    assert next(s for s in plan.suggestions if s.place_id == suggestion.place_id).about == f"About {suggestion.name}"
+    assert len(stored) == 1 and stored[0][suggestion.place_id]["about"] == f"About {suggestion.name}"
+
+
+def test_only_days_whose_visits_moved_are_written():
+    from datetime import date
+
+    def day(on: int, *visits: tuple[str, str]) -> Day:
+        return Day.model_validate({"date": date(2026, 11, on), "dayIndex": on - 1, "kind": "explore", "stopName": "X",
+                                   "activities": [{"placeId": pid, "name": pid, "category": "museum",
+                                                   "startTime": start, "endTime": "23:00"} for pid, start in visits]})
+
+    stored = [day(1, ("a", "09:00")), day(2, ("b", "10:00"))]
+    edited = [day(1, ("a", "09:00")).model_copy(update={"weather": None}), day(2, ("b", "11:00"))]
+    assert [d.date.day for d in service._changed_days(stored, edited)] == [2]

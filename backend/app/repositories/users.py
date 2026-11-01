@@ -10,6 +10,7 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 
 from app.errors import ProfileNotFound, ServiceUnavailable, UserAlreadyExists, UsernameTaken
 from app.schemas.users import UserOut, UserSearchResult
+from recommendation_system.places.cache import TTLCache
 
 USERS = "users"
 USERNAMES = "usernames"
@@ -22,9 +23,31 @@ def _to_user_out(uid: str, data: dict[str, Any]) -> UserOut:
     return UserOut.model_validate({**data, "uid": uid})
 
 
+# Every signed-in request reads the caller's profile (dependencies.require_profile); a page that polls, or makes a
+# few calls at once, would read the same document each time. Kept briefly per process and dropped on every write
+# below (this module is the only writer of users/*), so a change shows at once.
+_PROFILE_TTL_S = 30.0
+_profiles: TTLCache[UserOut] = TTLCache(_PROFILE_TTL_S, max_items=2000)
+
+
+def forget_profile(uid: Optional[str] = None) -> None:
+    """Drop a cached profile (all of them with no uid)."""
+    if uid is None:
+        _profiles.clear()
+    else:
+        _profiles.forget(uid)
+
+
 def get_user(db: FirestoreClient, uid: str) -> Optional[UserOut]:
+    cached = _profiles.get(uid)
+    if cached is not None:
+        return cached
     snap = db.collection(USERS).document(uid).get()
-    return _to_user_out(uid, snap.to_dict()) if snap.exists else None
+    if not snap.exists:
+        return None
+    profile = _to_user_out(uid, snap.to_dict())
+    _profiles.put(uid, profile)
+    return profile
 
 
 def username_exists(db: FirestoreClient, username: str) -> bool:
@@ -89,6 +112,7 @@ def create_user_with_username(
         if isinstance(exc.__cause__, gcp_exceptions.Aborted):
             raise ServiceUnavailable() from exc
         raise
+    forget_profile(uid)
     return _to_user_out(uid, stored), created
 
 
@@ -156,12 +180,15 @@ def update_user(
         if isinstance(exc.__cause__, gcp_exceptions.Aborted):
             raise ServiceUnavailable() from exc
         raise
+    finally:
+        forget_profile(uid)
     return _to_user_out(uid, updated)
 
 
 
 def delete_user_doc(db: FirestoreClient, uid: str) -> None:
     """Delete users/{uid}. Deleting a missing doc is a no-op, so this is safe to retry."""
+    forget_profile(uid)
     db.collection(USERS).document(uid).delete()
 
 

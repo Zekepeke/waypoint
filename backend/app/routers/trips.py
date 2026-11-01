@@ -377,31 +377,29 @@ async def get_trip_hotels(
         if not prefs_exc and caller and caller.preferences and getattr(caller.preferences, "excluded_accommodations", None):
             prefs_exc = caller.preferences.excluded_accommodations
 
-        # 2. Check if hotel options are already saved in the trip doc
-        if not refresh:
-            try:
-                doc = db.collection("trips").document(trip_id).get()
-                if doc.exists:
-                    data = doc.to_dict() or {}
-                    stored_hotels = data.get("hotelOptions")
-                    if stored_hotels and isinstance(stored_hotels, dict) and stored_hotels.get("hasHotels"):
-                        cached_resp = HotelSearchResponse.model_validate(stored_hotels)
-                        # If cached options don't violate current excluded accommodations, return cached
-                        if not prefs_exc or not any(
-                            any(exc.lower() in (opt.property_type or "").lower() for exc in prefs_exc)
-                            for opt in cached_resp.options
-                        ):
-                            logger.info("Serving stored hotel options for trip %s", trip_id)
-                            return cached_resp
-            except Exception as read_err:
-                logger.warning("Failed reading cached hotelOptions for %s: %r", trip_id, read_err)
+        # 2. Options already stored on the trip (loaded with it, so no second read). An empty result is stored too,
+        # for the same destination and dates, so a trip with no hotels isn't searched again on every visit.
+        stored_hotels = trip.hotel_options
+        if not refresh and stored_hotels is not None:
+            same_trip = (stored_hotels.check_in_date == (trip.start_date.isoformat() if trip.start_date else None)
+                         and stored_hotels.check_out_date == (trip.end_date.isoformat() if trip.end_date else None))
+            if not stored_hotels.has_hotels and same_trip:
+                return stored_hotels
+            # If cached options don't violate current excluded accommodations, return cached
+            if stored_hotels.has_hotels and (not prefs_exc or not any(
+                any(exc.lower() in (opt.property_type or "").lower() for exc in prefs_exc)
+                for opt in stored_hotels.options
+            )):
+                logger.info("Serving stored hotel options for trip %s", trip_id)
+                return stored_hotels
 
         # 3. Extract destination and dates from trip
-        dest = ""
-        if trip.destinations:
-            dest = trip.destinations[0]
-        elif trip.stops:
-            dest = trip.stops[-1] if trip.trip_type == "road_trip" else trip.stops[0]
+        # Where the traveler sleeps: a destination trip's destination, a road trip's final stop.
+        if trip.trip_type == "road_trip":
+            dest = trip.ending_city or (trip.stops[-1].name if trip.stops else "")
+        else:
+            dest = trip.primary_destination or (trip.stops[0].name if trip.stops else "")
+        dest = (dest or trip.destination_summary or "").strip()
 
         if not dest:
             return HotelSearchResponse(has_hotels=False, fallback_reason="No destination found for this trip")
@@ -418,7 +416,9 @@ async def get_trip_hotels(
             excluded_accommodations=prefs_exc,
         )
 
-        if resp.has_hotels:
+        resp.check_in_date = resp.check_in_date or check_in  # what an empty result is matched on next time
+        resp.check_out_date = resp.check_out_date or check_out
+        if resp.has_hotels or not refresh:
             try:
                 stored = resp.model_dump(by_alias=True, mode="json", exclude={"trip_version"})
                 if refresh:

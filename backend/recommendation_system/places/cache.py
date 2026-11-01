@@ -41,6 +41,9 @@ class TTLCache(Generic[V]):
         while len(self._items) > self.max_items:
             self._items.popitem(last=False)
 
+    def forget(self, key: Hashable) -> None:
+        self._items.pop(key, None)
+
     def clear(self) -> None:
         self._items.clear()
 

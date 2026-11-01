@@ -180,7 +180,7 @@ def test_only_owners_and_editors_can_edit_the_plan(generated, monkeypatch):
         assert res.status_code == 200, res.text
         assert [d["date"] for d in res.json()["days"]] == [d.date.isoformat() for d in generated.days]
         assert res.json()["version"] == 1
-        assert len(saved["days"]) == len(generated.days)
+        assert saved["days"] == []  # the plan was sent back unchanged: no day document is rewritten
 
         bad = as_edit(generated.days)
         visits(bad, 0).append({"placeId": "osm_N1", "name": "Made up", "startTime": "23:00", "endTime": "23:30"})
