@@ -8,11 +8,18 @@ from typing import TYPE_CHECKING, Optional
 
 from google.cloud.firestore import Client as FirestoreClient
 
-from app.errors import ProfileNotFound, RouteNotComputable, RouteNotDrivable, TripAccessDenied, TripNotFound
-from app.repositories import trip_membership as membership_repo, trips as trips_repo, users as users_repo
+from app.errors import (
+    NotAMember,
+    OwnerOnly,
+    RouteNotComputable,
+    RouteNotDrivable,
+    TripAccessDenied,
+    TripNotFound,
+)
+from app.repositories import invites as invites_repo, trip_membership as membership_repo, trips as trips_repo, users as users_repo
 from app.schemas.places import TripRouteResult, TripRouteStop
 from app.schemas.trips import (
-    AddTripMemberRequest,
+    BrowseTripOut,
     LocationUpdate,
     MemberLocation,
     PlaceItem,
@@ -22,6 +29,7 @@ from app.schemas.trips import (
     TripOut,
 )
 from app.schemas.users import UserOut
+from app.services import members as members_service
 
 if TYPE_CHECKING:
     from app.services.places import PlacesService
@@ -515,9 +523,26 @@ async def create_trip(
         if dest_query:
             try:
                 from recommendation_system.api.dependencies import get_photo_finder
+                from recommendation_system.domain import LatLng
+
                 photo_finder = get_photo_finder()
                 trip_style = payload.preferences.trip_styles[0] if payload.preferences.trip_styles else None
-                photo = await photo_finder.find_destination_photo(dest_query, style=trip_style)
+
+                dest_loc: Optional[LatLng] = None
+                if payload.stops:
+                    stop_coords, _ = await _resolve_trip_stops([payload.stops[0]], places_service)
+                    if stop_coords:
+                        dest_loc = LatLng(stop_coords[0][0], stop_coords[0][1])
+                if dest_loc is None:
+                    known_c = _lookup_known_city_coords(dest_query)
+                    if known_c:
+                        dest_loc = LatLng(known_c[0], known_c[1])
+
+                photo = await photo_finder.find_destination_photo(
+                    dest_query,
+                    style=trip_style,
+                    location=dest_loc,
+                )
                 if photo:
                     payload.image_url = photo.url
                     payload.image_credit = photo.credit
@@ -525,7 +550,62 @@ async def create_trip(
             except Exception as exc:
                 logger.warning("Could not resolve scenic destination photo for %r: %r", dest_query, exc)
 
-    return await asyncio.to_thread(trips_repo.create_trip, db, caller=caller, payload=payload)
+    if payload.trip_type == "destination" and payload.preferences.suggest_transport and not payload.flight_route:
+        departure = payload.starting_city or getattr(payload.preferences, "starting_city", None)
+        destination = payload.primary_destination or (payload.stops[0].name if payload.stops else None)
+        dest_cities = [s.name for s in payload.stops] if len(payload.stops) > 1 else ([destination] if destination else [])
+        if departure and dest_cities:
+            try:
+                from app.services.duffel import get_destination_flight_route, get_multi_destination_flight_route
+                from app.schemas.flights import FlightRouteResponse
+
+                if len(dest_cities) > 1:
+                    flight = await get_multi_destination_flight_route(
+                        departure_city=departure,
+                        destination_cities=dest_cities,
+                        departure_date=payload.start_date,
+                        return_date=payload.end_date,
+                        preferred_airline=getattr(payload.preferences, "preferred_airline", None),
+                    )
+                else:
+                    flight = await get_destination_flight_route(
+                        departure_city=departure,
+                        destination_city=dest_cities[0],
+                        departure_date=payload.start_date,
+                        return_date=payload.end_date,
+                        preferred_airline=getattr(payload.preferences, "preferred_airline", None),
+                    )
+                if flight:
+                    opts = getattr(flight, "_available_options", None) or getattr(flight, "options", None) or [flight]
+                    suggs = getattr(flight, "_additional_suggestions", None) or getattr(flight, "additional_suggestions", None) or (opts[1:] if len(opts) > 1 else [])
+                    payload.flight_route = FlightRouteResponse(
+                        has_flight=True,
+                        flight=flight,
+                        options=opts,
+                        additional_suggestions=suggs,
+                        provider=flight.provider or "duffel",
+                        nearby_origin_used=getattr(flight, "_nearby_origin_used", None) or flight.nearby_origin_used,
+                        nearby_destination_used=getattr(flight, "_nearby_destination_used", None) or flight.nearby_destination_used,
+                    )
+                else:
+                    payload.flight_route = FlightRouteResponse(
+                        has_flight=False,
+                        fallback_reason="No flights found",
+                    )
+            except Exception as flight_err:
+                logger.warning("Could not pre-search flight during trip creation: %r", flight_err)
+                payload.flight_route = FlightRouteResponse(
+                    has_flight=False,
+                    fallback_reason=str(flight_err),
+                )
+
+    trip = await asyncio.to_thread(trips_repo.create_trip, db, caller=caller, payload=payload)
+    if payload.shared_user_ids:
+        # The creator is the only member at creation; anyone named here is invited and joins by accepting.
+        await asyncio.to_thread(
+            members_service.invite_many, db, caller, trip.id, trip.name, payload.shared_user_ids
+        )
+    return trip
 
 
 def get_trip(
@@ -558,10 +638,56 @@ def rename_trip(
     member = trip.trip_members.get(caller.uid)
     if member is None or member.role not in ("owner", "editor"):
         raise TripAccessDenied()
-    updated = trips_repo.set_name(db, trip_id, name)
+    try:
+        updated = trips_repo.set_name(db, trip_id, name, trip=trip)
+    except TypeError:
+        updated = trips_repo.set_name(db, trip_id, name)
     if updated is None:
         raise TripNotFound()
     return updated
+
+
+def set_trip_public(
+    db: FirestoreClient,
+    caller: UserOut,
+    trip_id: str,
+    is_public: bool,
+    is_listed: Optional[bool] = None,
+) -> TripOut:
+    """Turn link sharing on or off, and listing in Browse Trips. Owners only: 404 if it's gone, 403 for anyone
+    else."""
+    trip = trips_repo.get_trip(db, trip_id)
+    if trip is None:
+        raise TripNotFound()
+    member = trip.trip_members.get(caller.uid)
+    if member is None or member.role != "owner":
+        raise TripAccessDenied()
+    updated = trips_repo.set_public(db, trip_id, is_public, is_listed)
+    if updated is None:
+        raise TripNotFound()
+    return updated
+
+
+def list_browse_trips(db: FirestoreClient, limit: int) -> list[BrowseTripOut]:
+    """The trips listed in Browse Trips, as strangers may see them (see BrowseTripOut)."""
+    browse: list[BrowseTripOut] = []
+    for trip in trips_repo.list_browse_trips(db, limit):
+        owner = next((m for m in trip.trip_members.values() if m.role == "owner"), None)
+        browse.append(BrowseTripOut(
+            id=trip.id,
+            name=trip.name,
+            trip_type=trip.trip_type,
+            start_date=trip.start_date,
+            end_date=trip.end_date,
+            destination_summary=trip.destination_summary,
+            owner_username=owner.username if owner else None,
+            pace=trip.preferences.pace,
+            styles=trip.preferences.trip_styles or trip.preferences.styles,
+            image_url=trip.image_url,
+            image_credit=trip.image_credit,
+            updated_at=trip.updated_at,
+        ))
+    return browse
 
 
 def list_user_trips(
@@ -594,64 +720,40 @@ def delete_trip(
     trips_repo.delete_trip(db, trip_id)
 
 
-def add_trip_member(
-    db: FirestoreClient,
-    caller: UserOut,
-    trip_id: str,
-    payload: AddTripMemberRequest,
-) -> TripOut:
-    """Add a collaborator (editor or viewer) to the trip. Owners only."""
-    trip = trips_repo.get_trip(db, trip_id)
-    if trip is None:
-        raise TripNotFound()
-
-    member = trip.trip_members.get(caller.uid)
-    if member is None or member.role != "owner":
-        raise TripAccessDenied()
-
-    # Find the target user
-    target_user: Optional[UserOut] = None
-    if payload.user_id:
-        target_user = users_repo.get_user(db, payload.user_id)
-    elif payload.username:
-        target_user = users_repo.get_user_by_username(db, payload.username)
-    elif payload.email:
-        target_user = users_repo.get_user_by_email(db, payload.email)
-
-    if target_user is None:
-        raise ProfileNotFound()
-
-    updated = trips_repo.add_trip_member(db, trip_id, target_user, role=payload.role)
-    if updated is None:
-        raise TripNotFound()
-    return updated
-
-
 def remove_trip_member(
     db: FirestoreClient,
     caller: UserOut,
     trip_id: str,
     target_user_id: str,
 ) -> TripOut:
-    """Remove a collaborator from the trip. Owners can remove anyone; members can remove themselves."""
+    """Remove a collaborator from the trip. Owners can remove anyone but an owner; members can remove themselves.
+    Removing someone who isn't a member is not an error (it cancels their pending invite), and the invite for
+    this user and trip is deleted either way."""
     trip = trips_repo.get_trip(db, trip_id)
     if trip is None:
         raise TripNotFound()
 
     caller_member = trip.trip_members.get(caller.uid)
     if caller_member is None:
-        raise TripAccessDenied()
+        raise NotAMember()
 
     if caller.uid != target_user_id and caller_member.role != "owner":
-        raise TripAccessDenied()
+        raise OwnerOnly()
 
     target_member = trip.trip_members.get(target_user_id)
     if target_member and target_member.role == "owner":
-        raise TripAccessDenied()
+        raise TripAccessDenied("A trip's owner can't be removed.")
+
+    if target_member is None:
+        invites_repo.delete_invite(db, trip_id, target_user_id)
+        logger.info("member remove trip=%s by=%s target=%s (not a member; invite cleared)", trip_id, caller.uid, target_user_id)
+        return trip
 
     updated = trips_repo.remove_trip_member(db, trip_id, target_user_id)
     if updated is None:
         raise TripNotFound()
+    invites_repo.delete_invite(db, trip_id, target_user_id)
+    logger.info("member remove trip=%s by=%s target=%s", trip_id, caller.uid, target_user_id)
     return updated
 
 

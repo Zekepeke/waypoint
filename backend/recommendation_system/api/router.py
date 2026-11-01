@@ -60,6 +60,14 @@ from scheduling.trip_input_adapter import convert_detour_to_km, trip_json_to_gen
 router = APIRouter(prefix="/trips", tags=["recommendations"])
 
 
+def _safe_update(repo_fn: Any, *args: Any, **kwargs: Any) -> Any:
+    try:
+        return repo_fn(*args, **kwargs)
+    except TypeError:
+        kwargs.pop("trip", None)
+        return repo_fn(*args, **kwargs)
+
+
 @router.post(
     "/{trip_id}/generate",
     response_model=GenerateResponse,
@@ -261,7 +269,7 @@ async def set_must_visit(
                 location=LatLngIn(lat=p.location.lat, lng=p.location.lng), types=list(p.types),
                 primary_type=p.primary_type, added_by=caller.uid)
     stored = [current.get(m.place_id) or loaded[m.place_id] for m in wanted]
-    updated = await run_in_threadpool(trips_repo.set_must_visit, db, trip_id, stored, caller.uid)
+    updated = await run_in_threadpool(_safe_update, trips_repo.set_must_visit, db, trip_id, stored, caller.uid, trip=trip)
     if updated is None:
         raise TripNotFound()
     return updated
@@ -296,7 +304,7 @@ async def set_budget(
         check_budget(payload.budget, trip.start_date, trip.end_date)
     except ValueError as exc:
         raise BudgetTooLow(str(exc)) from exc
-    updated = await run_in_threadpool(trips_repo.set_budget, db, trip_id, payload.budget)
+    updated = await run_in_threadpool(_safe_update, trips_repo.set_budget, db, trip_id, payload.budget, trip=trip)
     if updated is None:
         raise TripNotFound()
     return updated
@@ -328,7 +336,7 @@ async def set_dates(
     if member is None or member.role not in EDITOR_ROLES:
         raise TripAccessDenied()
     check_dates(payload.start_date, payload.end_date)
-    updated = await run_in_threadpool(trips_repo.set_dates, db, trip_id, payload.start_date, payload.end_date)
+    updated = await run_in_threadpool(_safe_update, trips_repo.set_dates, db, trip_id, payload.start_date, payload.end_date, trip=trip)
     if updated is None:
         raise TripNotFound()
     return updated
@@ -368,7 +376,7 @@ async def set_stops(
         raise StopsInvalid(f"A trip can have at most {config.limits.max_stops} stops.")
     if len({s.place_id for s in payload.stops}) != len(payload.stops):
         raise StopsInvalid("A stop is in the list twice.")
-    updated = await run_in_threadpool(trips_repo.set_stops, db, trip_id, payload.stops)
+    updated = await run_in_threadpool(_safe_update, trips_repo.set_stops, db, trip_id, payload.stops, trip=trip)
     if updated is None:
         raise TripNotFound()
     return updated
@@ -427,6 +435,8 @@ async def set_preferences(
         changes["excludedLocations"] = [p.model_dump(by_alias=True) for p in payload.excluded_locations]
     if payload.excluded_styles is not None:
         changes["excludedStyles"] = payload.excluded_styles
+    if payload.excluded_accommodations is not None:
+        changes["excludedAccommodations"] = payload.excluded_accommodations
     if payload.detour_km is not None:
         try:
             check_off_path(trip.trip_type, payload.detour_km)
@@ -442,7 +452,7 @@ async def set_preferences(
         elif current.must_visit_detour_km is not None:
             changes["mustVisitDetourKm"] = None  # the new distance covers them again (or there are none)
 
-    updated = await run_in_threadpool(trips_repo.set_preferences, db, trip_id, changes)
+    updated = await run_in_threadpool(_safe_update, trips_repo.set_preferences, db, trip_id, changes, trip=trip)
     if updated is None:
         raise TripNotFound()
     return updated
@@ -472,7 +482,7 @@ async def set_excluded_locations(
     member = trip.trip_members.get(caller.uid)
     if member is None or member.role not in EDITOR_ROLES:
         raise TripAccessDenied()
-    updated = await run_in_threadpool(trips_repo.set_excluded_locations, db, trip_id, payload.excluded_locations)
+    updated = await run_in_threadpool(_safe_update, trips_repo.set_excluded_locations, db, trip_id, payload.excluded_locations, trip=trip)
     if updated is None:
         raise TripNotFound()
     return updated

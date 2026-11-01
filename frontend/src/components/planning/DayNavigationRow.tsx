@@ -7,6 +7,8 @@ export interface DayNavItem {
   dayTitle: string;
   displayDate?: string;
   totalStops: number;
+  hotelName?: string;
+  hotelNightPrice?: number;
 }
 
 export interface DayNavigationRowProps {
@@ -129,6 +131,17 @@ export default function DayNavigationRow({
               {item.displayDate && (
                 <span className={`text-[10px] font-normal leading-none mt-0.5 ${isActive ? "text-white/85" : "text-muted"}`}>
                   {item.displayDate}
+                </span>
+              )}
+              {item.hotelName && (
+                <span
+                  title={item.hotelName}
+                  className={`text-[9px] font-medium leading-none mt-1 flex items-center gap-0.5 max-w-[84px] truncate ${
+                    isActive ? "text-white/90" : "text-amber"
+                  }`}
+                >
+                  <span className="text-[8px]">🛏️</span>
+                  <span className="truncate">{item.hotelName}</span>
                 </span>
               )}
             </button>

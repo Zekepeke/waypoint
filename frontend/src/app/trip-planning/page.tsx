@@ -19,9 +19,15 @@ import {
   updateTripName,
   updateTripMustVisit,
   updateTripExcludedLocations,
+  updateTripPreferences,
+  selectTripFlightOption,
+  getTripHotels,
+  selectTripHotel,
   type MustVisitPlace,
   type MustVisitTripContext,
   type BudgetSummary,
+  type FlightRouteResult,
+  type HotelOption,
   type PlanDay,
   type PlanDayEdit,
   type TripPlanResponse,
@@ -30,7 +36,10 @@ import {
   type TripType,
 } from "@/lib/api";
 import { auth } from "@/lib/firebase";
+import { Button, Modal } from "@/components/ui";
+import TripMembersPanel from "@/components/planning/TripMembersPanel";
 import {
+  forgetSharedTripWorkspace,
   readSharedTripWorkspace,
   readSharedTripWorkspaceAsync,
   saveSharedTripWorkspace,
@@ -45,6 +54,7 @@ import {
   rankSwapSuggestions,
   type PlanDaySummary,
 } from "@/lib/tripAdapter";
+import { AVAILABLE_STYLES } from "@/app/trips/create/page";
 import {
   formatIsoDateDisplay,
   insertVisit,
@@ -87,6 +97,7 @@ import {
   PlanningHeader,
   ShareTripModal,
   DayNavigationRow,
+  DayAccommodationBar,
   PlanningMapArea,
   getTodayDateString,
   getTripDayCount,
@@ -104,7 +115,6 @@ import {
   type TripPlanningPageProps,
 } from "@/components/planning";
 import { AssistantPanel, AssistantPlaceCard, type AssistantPanelHandle } from "@/components/assistant";
-import { Button } from "@/components/ui";
 import { changedPlaceIds, getAssistantPlace, type AssistantChangeSet, type AssistantVisitChange } from "@/lib/assistant";
 import { previewLocations } from "@/lib/changePreview";
 import { prefetchConversations } from "@/lib/assistantCache";
@@ -203,6 +213,13 @@ const PREVIEW_TAG: Record<AssistantVisitChange, { label: string; className: stri
   retimed: { label: "New time in this change", className: "text-(--color-warning)" },
   removed: { label: "Removed in this change", className: "text-muted line-through" },
 };
+
+/** The trip is gone, or the signed-in user isn't on it (and it isn't public): show "no access", not the raw error. */
+function isAccessDenied(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return false;
+  if (err.status === 404) return err.code === "TRIP_NOT_FOUND";
+  return err.status === 403 && (err.code === "not_a_member" || err.code === "TRIP_ACCESS_DENIED");
+}
 
 function TripPlanningContent({
   locations: incomingLocations,
@@ -384,6 +401,17 @@ function TripPlanningContent({
     };
   }, [tripId]);
 
+  // Clean up pending auto-save timers on unmount to prevent background saves on unmounted component
+  useEffect(() => {
+    return () => {
+      if (saveTimer.current != null) {
+        window.clearTimeout(saveTimer.current);
+        saveTimer.current = null;
+      }
+      pendingSave.current = null;
+    };
+  }, []);
+
   // While something is dragged, scroll the itinerary when the pointer nears (or passes) its top or bottom edge,
   // faster the closer it gets, so a stop can be carried to any day, not just the ones on screen.
   const isDragging = dragging != null;
@@ -432,6 +460,10 @@ function TripPlanningContent({
   const [planBudget, setPlanBudget] = useState<BudgetSummary | null>(
     () => initialCachedWorkspace?.planBudget ?? null
   );
+  const [selectedFlight, setSelectedFlight] = useState<FlightRouteResult | null>(null);
+  const [selectedHotel, setSelectedHotel] = useState<HotelOption | null>(null);
+  const [cityHotels, setCityHotels] = useState<Record<string, HotelOption>>({});
+  const [dayHotels, setDayHotels] = useState<Record<number, HotelOption>>({});
   const [loadedTrip, setLoadedTrip] = useState<TripResponse | null>(() => {
     if (initialCachedWorkspace?.trip) return initialCachedWorkspace.trip;
     if (typeof window === "undefined" || !tripId) return null;
@@ -507,14 +539,70 @@ function TripPlanningContent({
 
   // Must-visit places (story 19): editable by the trip's owner and editors, replanned on every change.
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
-  const [isMustVisitOpen, setIsMustVisitOpen] = useState(false);
+  const [isMembersOpen, setIsMembersOpen] = useState(false);
+  const [accessDenied, setAccessDenied] = useState(false);
+  const [isFlightOpen, setIsFlightOpen] = useState(false);
+  const [isBudgetOpen, setIsBudgetOpen] = useState(false);
+  const [additionalMenuTab, setAdditionalMenuTab] = useState<"suggestions" | "must-visit" | "exclude" | "styles">("suggestions");
+
+  // Mutually exclusive map popup toggles: opening one automatically closes any other; closing returns to base state
+  const toggleFlightModal = () => {
+    setIsFlightOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setIsBudgetOpen(false);
+        setAssistantOpen(false);
+        setIsAddStopsOpen(false);
+      }
+      return next;
+    });
+  };
+
+  const toggleBudgetModal = () => {
+    setIsBudgetOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setIsFlightOpen(false);
+        setAssistantOpen(false);
+        setIsAddStopsOpen(false);
+      }
+      return next;
+    });
+  };
+
+  const toggleAssistantModal = () => {
+    setAssistantOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setIsFlightOpen(false);
+        setIsBudgetOpen(false);
+        setIsAddStopsOpen(false);
+      } else {
+        setAssistantPlaceId(null);
+      }
+      return next;
+    });
+  };
+
+  const toggleAddStopsModal = () => {
+    setIsAddStopsOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setIsFlightOpen(false);
+        setIsBudgetOpen(false);
+        setAssistantOpen(false);
+      } else {
+        setViewingStopId(null);
+      }
+      return next;
+    });
+  };
   // A search handed over from the suggestions panel when it had no match (story 15).
   const [mustVisitQuery, setMustVisitQuery] = useState<string | null>(null);
   const [mustVisitSaving, setMustVisitSaving] = useState(false);
   const [mustVisitError, setMustVisitError] = useState<string | null>(null);
 
   // Excluded locations (places/cities to not suggest)
-  const [isExcludedOpen, setIsExcludedOpen] = useState(false);
   const [excludedSaving, setExcludedSaving] = useState(false);
   const [excludedError, setExcludedError] = useState<string | null>(null);
   const [excludedLocations, setExcludedLocations] = useState<VerifiedPlace[]>(() => {
@@ -538,6 +626,102 @@ function TripPlanningContent({
     }
   }, [loadedTrip, profile]);
 
+  // Trip style preferences (included and excluded styles)
+  const [stylesSaving, setStylesSaving] = useState(false);
+  const [stylesError, setStylesError] = useState<string | null>(null);
+  const [tripStyles, setTripStyles] = useState<string[]>(() => {
+    const trip = initialCachedWorkspace?.trip;
+    return trip?.preferences?.styles ?? profile?.preferences?.styles ?? [];
+  });
+  const [tripExcludedStyles, setTripExcludedStyles] = useState<string[]>(() => {
+    const trip = initialCachedWorkspace?.trip;
+    return trip?.preferences?.excludedStyles ?? profile?.preferences?.excludedStyles ?? [];
+  });
+
+  useEffect(() => {
+    if (loadedTrip?.preferences?.styles) {
+      setTripStyles(loadedTrip.preferences.styles);
+    } else if (profile?.preferences?.styles && tripStyles.length === 0) {
+      setTripStyles(profile.preferences.styles);
+    }
+    if (loadedTrip?.preferences?.excludedStyles) {
+      setTripExcludedStyles(loadedTrip.preferences.excludedStyles);
+    } else if (profile?.preferences?.excludedStyles && tripExcludedStyles.length === 0) {
+      setTripExcludedStyles(profile.preferences.excludedStyles);
+    }
+  }, [loadedTrip, profile]);
+
+  async function handleToggleTripStyle(styleValue: string) {
+    const nextStyles = tripStyles.includes(styleValue)
+      ? tripStyles.filter((s) => s !== styleValue)
+      : [...tripStyles, styleValue];
+    const nextExcluded = tripExcludedStyles.filter((s) => s !== styleValue);
+    setTripStyles(nextStyles);
+    setTripExcludedStyles(nextExcluded);
+    if (!tripId) return;
+    setStylesSaving(true);
+    setStylesError(null);
+    try {
+      const token = (await firebaseUser?.getIdToken()) ?? undefined;
+      await updateTripPreferences(tripId, { styles: nextStyles, excludedStyles: nextExcluded }, token);
+    } catch (err) {
+      setStylesError(err instanceof Error ? err.message : "Failed to update styles");
+    } finally {
+      setStylesSaving(false);
+    }
+  }
+
+  async function handleToggleTripExcludedStyle(styleValue: string) {
+    const nextExcluded = tripExcludedStyles.includes(styleValue)
+      ? tripExcludedStyles.filter((s) => s !== styleValue)
+      : [...tripExcludedStyles, styleValue];
+    const nextStyles = tripStyles.filter((s) => s !== styleValue);
+    setTripExcludedStyles(nextExcluded);
+    setTripStyles(nextStyles);
+    if (!tripId) return;
+    setStylesSaving(true);
+    setStylesError(null);
+    try {
+      const token = (await firebaseUser?.getIdToken()) ?? undefined;
+      await updateTripPreferences(tripId, { styles: nextStyles, excludedStyles: nextExcluded }, token);
+    } catch (err) {
+      setStylesError(err instanceof Error ? err.message : "Failed to update styles");
+    } finally {
+      setStylesSaving(false);
+    }
+  }
+
+  async function handleCycleTripStyle(styleValue: string) {
+    let nextStyles: string[];
+    let nextExcluded: string[];
+    if (tripStyles.includes(styleValue)) {
+      // Yes (Include) -> No (Exclude)
+      nextStyles = tripStyles.filter((s) => s !== styleValue);
+      nextExcluded = tripExcludedStyles.includes(styleValue) ? tripExcludedStyles : [...tripExcludedStyles, styleValue];
+    } else if (tripExcludedStyles.includes(styleValue)) {
+      // No (Exclude) -> Off (Neutral)
+      nextStyles = tripStyles.filter((s) => s !== styleValue);
+      nextExcluded = tripExcludedStyles.filter((s) => s !== styleValue);
+    } else {
+      // Off (Neutral) -> Yes (Include)
+      nextStyles = [...tripStyles, styleValue];
+      nextExcluded = tripExcludedStyles.filter((s) => s !== styleValue);
+    }
+    setTripStyles(nextStyles);
+    setTripExcludedStyles(nextExcluded);
+    if (!tripId) return;
+    setStylesSaving(true);
+    setStylesError(null);
+    try {
+      const token = (await firebaseUser?.getIdToken()) ?? undefined;
+      await updateTripPreferences(tripId, { styles: nextStyles, excludedStyles: nextExcluded }, token);
+    } catch (err) {
+      setStylesError(err instanceof Error ? err.message : "Failed to update styles");
+    } finally {
+      setStylesSaving(false);
+    }
+  }
+
 
   const savedMustVisit = loadedTrip?.mustVisit ?? [];
   const myRole = firebaseUser ? loadedTrip?.tripMembers?.[firebaseUser.uid]?.role : undefined;
@@ -549,6 +733,15 @@ function TripPlanningContent({
     if (tripId && signedInUid) prefetchConversations(tripId);
   }, [tripId, signedInUid]);
   const canEditMustVisit = Boolean(tripId && (myRole === "owner" || myRole === "editor"));
+  /**
+   * Viewers of a saved trip (and visitors to a public one) can't change it: the backend refuses, so an edit shown
+   * here would only last until the page reloads. Every edit that updates the page before saving checks this first.
+   */
+  function refuseViewOnlyEdit(): boolean {
+    if (!tripId || canEditMustVisit) return false;
+    showEditError("You can view this trip, but only its owner and editors can change it.");
+    return true;
+  }
   // Live location sharing (story 38), for any member of a saved trip. Only turning the toggle off deletes the
   // stored position; otherwise members keep seeing the last one sent, with when it was sent.
   const locationSharing = useLocationSharing({
@@ -638,6 +831,7 @@ function TripPlanningContent({
   }
 
   async function handleExcludedLocationsChange(next: VerifiedPlace[]) {
+    if (refuseViewOnlyEdit()) return;
     setExcludedLocations(next);
     const excludedIds = new Set(next.map((p) => p.placeId));
     const excludedNames = new Set(next.map((p) => p.name.trim().toLowerCase()));
@@ -683,6 +877,7 @@ function TripPlanningContent({
   }
 
   async function excludeFromTrip(target: TripLocation | SwapSuggestion) {
+    if (refuseViewOnlyEdit()) return;
     if (isPlanned(locations, target)) {
       const loc = target as TripLocation;
       if (loc.mustVisit) {
@@ -707,6 +902,7 @@ function TripPlanningContent({
 
   /** Rename the trip: shown at once, saved to the trip (put back if saving fails, with the reason). */
   async function handleRenameTrip(name: string) {
+    if (refuseViewOnlyEdit()) return;
     const previous = currentTripTitle;
     setCurrentTripTitle(name);
     if (!tripId) return; // a preview with no saved trip: the name is just shown
@@ -753,6 +949,7 @@ function TripPlanningContent({
 
   /** Update the trip's start and end dates, persist to storage/backend, and adjust the trip plan dates. */
   async function handleDatesChange(nextStartDate: string, nextEndDate: string) {
+    if (refuseViewOnlyEdit()) return;
     const check = validateTripDateRange(nextStartDate, nextEndDate);
     if (!check.valid) {
       showEditError(check.error || "Please select a valid date range.");
@@ -781,7 +978,7 @@ function TripPlanningContent({
     setLocations(adjustedLocal.locations);
     onLocationsChange?.(adjustedLocal.locations);
 
-    if (!tripId || !canEditMustVisit) {
+    if (!tripId) {
       setIsUpdatingDates(false);
       setCurrentSaveStatus("Saved to cloud");
       flash("Updated trip dates and adjusted your itinerary.", 4000);
@@ -969,6 +1166,11 @@ function TripPlanningContent({
       try {
         await fetchWorkspace(force);
       } catch (err) {
+        if (isAccessDenied(err)) {
+          forgetSharedTripWorkspace(tripId!);
+          if (isMounted) setAccessDenied(true);
+          return;
+        }
         console.warn("Background refresh of the trip failed:", err);
       }
     };
@@ -982,7 +1184,18 @@ function TripPlanningContent({
         await fetchWorkspace();
       } catch (err: unknown) {
         if (!isMounted) return;
+        if (isAccessDenied(err)) {
+          forgetSharedTripWorkspace(tripId!);
+          setAccessDenied(true);
+          return;
+        }
         console.error("Error loading trip data:", err);
+        // A signed-out visitor on a trip that isn't public: sign in first, then come back to it.
+        if (!auth.currentUser && err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          const next = encodeURIComponent(window.location.pathname + window.location.search);
+          router.replace(`${routes.login}?next=${next}`);
+          return;
+        }
         const gone = err instanceof ApiError && (err.status === 404 || err.status === 403);
         if (!showingCache || gone) {
           setPageError(
@@ -1100,6 +1313,133 @@ function TripPlanningContent({
     });
   }, [shownLocations, planDaysState]);
 
+  // Helper to extract city/town name for a given day
+  const getDayCity = React.useCallback((dayGroup: DayGroupedLocations, trip: TripResponse | null): string => {
+    if (trip?.tripType === "destination" && trip?.primaryDestination) {
+      return trip.primaryDestination.split(",")[0].trim().toLowerCase();
+    }
+    if (dayGroup.dayTitle) {
+      const titleWithoutPrefix = dayGroup.dayTitle.replace(/^Day\s+\d+:\s*/i, "").trim();
+      if (titleWithoutPrefix) {
+        if (titleWithoutPrefix.includes(" to ")) {
+          const parts = titleWithoutPrefix.split(" to ");
+          return parts[parts.length - 1].split(",")[0].trim().toLowerCase();
+        }
+        return titleWithoutPrefix.split(",")[0].trim().toLowerCase();
+      }
+    }
+    if (dayGroup.locations && dayGroup.locations.length > 0) {
+      const lastLoc = dayGroup.locations[dayGroup.locations.length - 1];
+      const addr = lastLoc.address || lastLoc.formattedAddress || lastLoc.formatted_address;
+      if (addr) {
+        const parts = addr.split(",");
+        if (parts.length >= 2) {
+          return parts[parts.length - 2].trim().toLowerCase();
+        }
+      }
+      return lastLoc.name.split(",")[0].trim().toLowerCase();
+    }
+    return (trip?.primaryDestination || "trip").split(",")[0].trim().toLowerCase();
+  }, []);
+
+  const hotelsEnabled = (loadedTrip?.preferences?.suggestHotels ?? profile?.preferences?.suggestHotels) !== false;
+
+  // Retrieve hotel for a specific day: checks day override, city hotel, or default trip hotel
+  const getHotelForDay = React.useCallback(
+    (dayGroup: DayGroupedLocations): HotelOption | null => {
+      if (!hotelsEnabled) return null;
+      if (dayHotels[dayGroup.dayNumber]) return dayHotels[dayGroup.dayNumber];
+      const city = getDayCity(dayGroup, loadedTrip);
+      if (city && cityHotels[city]) return cityHotels[city];
+      return selectedHotel ?? loadedTrip?.hotelOptions?.hotel ?? null;
+    },
+    [hotelsEnabled, dayHotels, cityHotels, selectedHotel, loadedTrip, getDayCity]
+  );
+
+  // When a user selects a hotel for a day, update the hotel for that day AND all days in that same city/town
+  const handleHotelSelectForDay = React.useCallback(
+    (dayNumber: number, hotel: HotelOption) => {
+      setSelectedHotel(hotel);
+      const dayGroup = dayGroups.find((g) => g.dayNumber === dayNumber);
+      const city = dayGroup ? getDayCity(dayGroup, loadedTrip) : "";
+
+      if (city) {
+        setCityHotels((prev) => ({ ...prev, [city]: hotel }));
+      }
+
+      setDayHotels((prev) => {
+        const next = { ...prev };
+        dayGroups.forEach((dg) => {
+          if (!city || getDayCity(dg, loadedTrip) === city) {
+            next[dg.dayNumber] = hotel;
+          }
+        });
+        return next;
+      });
+
+      if (tripId) {
+        const opts = loadedTrip?.hotelOptions?.options || [];
+        const idx = opts.findIndex((o) => o.id === hotel.id || o.name === hotel.name);
+        void selectTripHotel(tripId, {
+          optionIndex: idx >= 0 ? idx : undefined,
+          hotelId: hotel.id,
+        });
+      }
+    },
+    [dayGroups, loadedTrip, tripId, getDayCity]
+  );
+
+  // Pre-select suggested hotel across days/cities when trip hotelOptions are loaded
+  useEffect(() => {
+    if (!hotelsEnabled) return;
+    const defaultHotel = loadedTrip?.hotelOptions?.hotel;
+    if (!defaultHotel) return;
+
+    if (!selectedHotel) {
+      setSelectedHotel(defaultHotel);
+    }
+
+    setCityHotels((prev) => {
+      const primaryCity = (loadedTrip?.primaryDestination || "").split(",")[0].trim().toLowerCase();
+      if (primaryCity && !prev[primaryCity]) {
+        return { ...prev, [primaryCity]: defaultHotel };
+      }
+      return prev;
+    });
+
+    setDayHotels((prev) => {
+      if (Object.keys(prev).length === 0 && dayGroups.length > 0) {
+        const next: Record<number, HotelOption> = {};
+        dayGroups.forEach((dg) => {
+          next[dg.dayNumber] = defaultHotel;
+        });
+        return next;
+      }
+      return prev;
+    });
+  }, [loadedTrip?.hotelOptions?.hotel, hotelsEnabled, dayGroups, loadedTrip?.primaryDestination, selectedHotel]);
+
+  // If hotels are enabled but not yet fetched for this saved trip, pre-fetch them so they are pre-selected
+  useEffect(() => {
+    if (!hotelsEnabled || !tripId) return;
+    if (loadedTrip?.hotelOptions?.options && loadedTrip.hotelOptions.options.length > 0) return;
+    let cancelled = false;
+    getTripHotels(tripId)
+      .then((res) => {
+        if (cancelled || !res) return;
+        if (res.hotel && !selectedHotel) {
+          setSelectedHotel(res.hotel);
+        }
+        setLoadedTrip((prev) => (prev ? { ...prev, hotelOptions: res } : prev));
+      })
+      .catch(() => {
+        // Non-blocking
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [hotelsEnabled, tripId, loadedTrip?.hotelOptions, selectedHotel]);
+
   const [selectedDayFilter, setSelectedDayFilter] = useState<number | null>(null);
   const defaultPreviewStart = React.useMemo(() => getTodayDateString(), []);
   const defaultPreviewEnd = React.useMemo(
@@ -1161,17 +1501,36 @@ function TripPlanningContent({
           // ignore
         }
       }
+      const activeHotel = getHotelForDay(group);
       return {
         dayNumber: group.dayNumber,
         dayTitle: group.dayTitle,
         displayDate,
         totalStops: group.totalStops,
+        hotelName: activeHotel?.name,
+        hotelNightPrice: activeHotel?.pricePerNightUsd,
       };
     });
-  }, [dayGroups, tripStartDate]);
+  }, [dayGroups, tripStartDate, getHotelForDay]);
 
   // Derive active day filter: resets to null if selected day is not in current dayGroups
   const activeDayFilter =
+    selectedDayFilter !== null && dayGroups.some((g) => g.dayNumber === selectedDayFilter)
+      ? selectedDayFilter
+      : null;
+
+  const activeDayGroup = React.useMemo(() => {
+    if (activeDayFilter != null) {
+      return dayGroups.find((g) => g.dayNumber === activeDayFilter) || dayGroups[0] || null;
+    }
+    return dayGroups[0] || null;
+  }, [dayGroups, activeDayFilter]);
+
+  const activeDayHotel = React.useMemo(() => {
+    if (!hotelsEnabled) return null;
+    if (!activeDayGroup) return selectedHotel ?? loadedTrip?.hotelOptions?.hotel ?? null;
+    return getHotelForDay(activeDayGroup);
+  }, [hotelsEnabled, activeDayGroup, getHotelForDay, selectedHotel, loadedTrip]);
     selectedDayFilter !== null && dayGroups.some((g) => g.dayNumber === selectedDayFilter)
       ? selectedDayFilter
       : null;
@@ -1266,7 +1625,7 @@ function TripPlanningContent({
     setEditedByHand(true);
     setCurrentSaveStatus("Unsaved changes");
     if (saveTimer.current != null) window.clearTimeout(saveTimer.current);
-    saveTimer.current = window.setTimeout(() => void flushPlanSave(), 300);
+    saveTimer.current = window.setTimeout(() => void flushPlanSave(), 1500);
   }
 
   /** Save any edit still waiting for its timer now, e.g. before leaving for the calendar. */
@@ -1280,6 +1639,7 @@ function TripPlanningContent({
 
   /** Apply an edit to the itinerary, say what happened, and save it. */
   function commitEdit(next: TripLocation[], message: string, overran = false, warning: string | null = null) {
+    if (refuseViewOnlyEdit()) return;
     setLocations(next);
     onLocationsChange?.(next);
     const fullWarning = overran
@@ -1304,6 +1664,7 @@ function TripPlanningContent({
   }
 
   function addAt(dayNumber: number, index: number, suggestion: SwapSuggestion) {
+    if (refuseViewOnlyEdit()) return;
     if (isPlanned(locations, suggestion)) {
       showEditError(`${suggestion.name} is already in your itinerary.`);
       return;
@@ -1329,6 +1690,7 @@ function TripPlanningContent({
   }
 
   function moveTo(id: string, dayNumber: number, index: number) {
+    if (refuseViewOnlyEdit()) return;
     const visit = locations.find((loc) => loc.id === id);
     if (!visit) return;
     const result = insertVisit(locations, editDays, dayNumber, index, visit);
@@ -1360,6 +1722,7 @@ function TripPlanningContent({
   }
 
   function removeFromPlan(location: TripLocation) {
+    if (refuseViewOnlyEdit()) return;
     if (location.mustVisit) {
       showEditError(`${location.name} is a must-visit place. Remove it from your must-visit places to take it out.`);
       return;
@@ -1379,6 +1742,10 @@ function TripPlanningContent({
     targetDayNumber?: number,
     targetDate?: string
   ) {
+    if (refuseViewOnlyEdit()) {
+      setEditingTimeId(null);
+      return;
+    }
     const visit = locations.find((loc) => loc.id === id);
     if (!visit) {
       setEditingTimeId(null);
@@ -1579,6 +1946,7 @@ function TripPlanningContent({
 
   async function replaceLocation(suggestion: SwapSuggestion) {
     if (!selectedLocation || swappingId) return;
+    if (refuseViewOnlyEdit()) return;
     setSwappingId(suggestion.id);
     try {
       const apiLocation = await onSwapLocation?.(selectedLocation, suggestion);
@@ -2152,10 +2520,24 @@ function TripPlanningContent({
   return (
     <div
       // Fills the window under the app nav (SiteHeader).
-      className={`h-[calc(100dvh-var(--nav-height))] bg-ground font-body text-ink flex flex-col overflow-hidden ${
+      className={`relative h-[calc(100dvh-var(--nav-height))] bg-ground font-body text-ink flex flex-col overflow-hidden ${
         isResizingSidebar ? "select-none cursor-col-resize" : ""
       }`}
     >
+      {accessDenied && (
+        <div className="absolute inset-0 z-50 flex items-center justify-center bg-ground p-6">
+          <div className="wp-state" role="alert" style={{ maxWidth: "26rem" }}>
+            <h1 className="wp-h3" style={{ marginBottom: "var(--space-2)" }}>
+              You don&apos;t have access to this trip
+            </h1>
+            <p className="wp-body-sm" style={{ color: "var(--color-text-secondary)", marginBottom: "var(--space-5)" }}>
+              It may have been deleted, or you may no longer be on it. Ask the owner to invite you again.
+            </p>
+            <Button onClick={handleBack}>Back to My Trips</Button>
+          </div>
+        </div>
+      )}
+
       {/* Top Navigation Header */}
       <PlanningHeader
         tripTitle={currentTripTitle}
@@ -2164,11 +2546,13 @@ function TripPlanningContent({
         tripType={loadedTrip?.tripType ?? tripType}
         stopCount={locations.length}
         saveStatus={currentSaveStatus}
+        onFlushSave={flushPlanSave}
         isLoading={activeLoading}
         tempUnit={activeTempUnit}
         onTempUnitChange={handleTempUnitChange}
         onBack={handleBack}
         onShare={handleShare}
+        onMembers={myRole ? () => setIsMembersOpen(true) : undefined}
         regenerateHref={tripId && canEditMustVisit ? `/trips/create?edit=${encodeURIComponent(tripId)}` : null}
         locationSharing={
           tripId && myRole
@@ -2187,6 +2571,12 @@ function TripPlanningContent({
             setEditError(null);
           }
         }}
+        dayItems={dayNavItems}
+        selectedDay={activeDayFilter}
+        onSelectDay={handleSelectDay}
+        members={loadedTrip?.tripMembers ? Object.values(loadedTrip.tripMembers) : []}
+        budgetSummary={planBudget}
+        onOpenBudget={toggleBudgetModal}
       />
 
       {/* Main Workspace */}
@@ -2240,13 +2630,6 @@ function TripPlanningContent({
               <span className="w-0.5 h-3 rounded-full bg-current opacity-80" />
             </div>
           </div>
-
-          {/* Calendar Dates Navigation Row at top of sidebar */}
-          <DayNavigationRow
-            dayItems={dayNavItems}
-            selectedDay={activeDayFilter}
-            onSelectDay={handleSelectDay}
-          />
 
           {showDetails && (
             <div className="px-5 py-3 border-b border-border shrink-0">
@@ -2390,113 +2773,6 @@ function TripPlanningContent({
                   </div>
                 )}
 
-                {mustVisitContext && (
-                  <section className="rounded-xl border border-border bg-surface/40 p-3">
-                    <button
-                      type="button"
-                      onClick={() => setIsMustVisitOpen((open) => !open)}
-                      className="w-full flex items-center justify-between gap-2 bg-transparent border-0 p-0 cursor-pointer text-left"
-                      aria-expanded={isMustVisitOpen}
-                    >
-                      <span>
-                        <span className="block font-display text-sm font-bold text-ink">★ Must-visit places</span>
-                        <span className="block text-[11px] text-muted mt-0.5">
-                          {savedMustVisit.length > 0
-                            ? `${savedMustVisit.length} always kept in your plan`
-                            : "Places you already know you want to visit"}
-                        </span>
-                      </span>
-                      <span className="text-xs font-semibold text-amber">{isMustVisitOpen ? "Hide" : "Edit"}</span>
-                    </button>
-                    {isMustVisitOpen && (
-                      <div className="mt-3">
-                        <MustVisitPicker
-                          key={mustVisitQuery ?? ""}
-                          initialQuery={mustVisitQuery ?? undefined}
-                          id="trip-must-visit"
-                          context={mustVisitContext}
-                          value={savedMustVisit}
-                          onChange={(next) => void handleMustVisitChange(next)}
-                          disabled={!canEditMustVisit || mustVisitSaving}
-                        />
-                        {mustVisitSaving && (
-                          <p className="text-[11px] text-muted mt-2">Saving and replanning your itinerary…</p>
-                        )}
-                        {!canEditMustVisit && (
-                          <p className="text-[11px] text-muted mt-2">Only the trip&apos;s owner and editors can change these.</p>
-                        )}
-                        {mustVisitError && <p className="text-xs text-red-600 mt-2">{mustVisitError}</p>}
-                      </div>
-                    )}
-                  </section>
-                )}
-
-                <section className="rounded-xl border border-border bg-surface/40 p-3">
-                  <button
-                    type="button"
-                    onClick={() => setIsExcludedOpen((open) => !open)}
-                    className="w-full flex items-center justify-between gap-2 bg-transparent border-0 p-0 cursor-pointer text-left"
-                    aria-expanded={isExcludedOpen}
-                  >
-                    <span>
-                      <span className="block font-display text-sm font-bold text-ink flex items-center gap-1.5">
-                        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" className="text-muted shrink-0">
-                          <path d="M4 4l8 8M12 4l-8 8" />
-                        </svg>
-                        <span>Locations & Activities to Not Suggest</span>
-                      </span>
-                      <span className="block text-[11px] text-muted mt-0.5">
-                        {excludedLocations.length > 0
-                          ? `${excludedLocations.length} place${excludedLocations.length === 1 ? "" : "s"} or activit${excludedLocations.length === 1 ? "y" : "ies"} excluded from suggestions`
-                          : "Places, activities, or cities to avoid suggesting on this trip"}
-                      </span>
-                      {(!loadedTrip?.preferences?.excludedLocations || loadedTrip.preferences.excludedLocations.length === 0) &&
-                        profile?.preferences?.excludedLocations &&
-                        profile.preferences.excludedLocations.length > 0 &&
-                        excludedLocations.length > 0 && (
-                          <span className="block text-[10px] text-[#8a5b12] font-medium mt-1">
-                            ✨ Auto-filled from your profile preferences
-                          </span>
-                      )}
-                    </span>
-                    <span className="text-xs font-semibold text-amber">{isExcludedOpen ? "Hide" : "Edit"}</span>
-                  </button>
-                  {isExcludedOpen && (
-                    <div className="mt-3">
-                      <LocationMultiPicker
-                        label="Add location or activity to not suggest"
-                        placeholder="Search places, activities, or cities to avoid..."
-                        places={excludedLocations}
-                        onAddPlace={handleAddExcludedLocation}
-                        onRemovePlace={handleRemoveExcludedLocation}
-                        disabled={!canEditMustVisit || excludedSaving}
-                      />
-                      {excludedSaving && (
-                        <p className="text-[11px] text-muted mt-2">Saving and updating suggestions…</p>
-                      )}
-                      {!canEditMustVisit && (
-                        <p className="text-[11px] text-muted mt-2">Only the trip&apos;s owner and editors can change these.</p>
-                      )}
-                      {excludedError && <p className="text-xs text-red-600 mt-2">{excludedError}</p>}
-                    </div>
-                  )}
-                </section>
-
-                {planBudget && (
-                  <BudgetTracker
-                    summary={planBudget}
-                    visits={locations}
-                    onChangeBudget={canEditMustVisit ? handleBudgetChange : undefined}
-                    hasEdits={editedByHand}
-                    tripId={tripId}
-                    originCity={loadedTrip?.startingCity}
-                    destinationCity={loadedTrip?.primaryDestination}
-                    startDate={tripStartDate}
-                    endDate={tripEndDate}
-                    preferredAirline={loadedTrip?.preferences?.preferredAirline ?? profile?.preferences?.preferredAirline}
-                  />
-                )}
-
                 {previewChange && (
                   <div className="sticky top-0 z-10 rounded-xl border border-ink bg-panel p-3 shadow-md" role="status">
                     <span className="wp-eyebrow">Previewing the assistant&apos;s change</span>
@@ -2610,6 +2886,18 @@ function TripPlanningContent({
                               </span>
                             )}
                           </div>
+
+                          {/* Daily Hotel / Accommodation on the top bar */}
+                          <DayAccommodationBar
+                            dayNumber={dayGroup.dayNumber}
+                            totalDays={dayGroups.length}
+                            dayTitle={dayGroup.dayTitle}
+                            dayDate={dayGroup.dayDate}
+                            hotel={getHotelForDay(dayGroup)}
+                            hotelResponse={loadedTrip?.hotelOptions}
+                            destinationCity={getDayCity(dayGroup, loadedTrip) || loadedTrip?.primaryDestination}
+                            onHotelSelect={(hotel) => handleHotelSelectForDay(dayGroup.dayNumber, hotel)}
+                          />
                         </header>
 
                         {/* Activity tiles for this day, with a slot before, between and after them to add a place,
@@ -2627,11 +2915,13 @@ function TripPlanningContent({
                               location.timeWindow ||
                               formatTimeWindow(location.startTime, location.endTime) ||
                               (location.status && location.status.includes(":") ? location.status : null);
-                            const displayAddress = formatShortAddress(
-                              location.formattedAddress || location.formatted_address,
-                              location.name
-                            );
                             const isDragged = dragging?.kind === "visit" && dragging.id === location.id;
+                            const isSelected = selectedLocation?.id === location.id || selectedId === location.id;
+                            const displayCategory =
+                              location.category ||
+                              location.type ||
+                              (location.types && location.types[0] ? location.types[0].replace(/_/g, " ") : null) ||
+                              "Landmark";
 
                             return (
                               <React.Fragment key={location.id}>
@@ -2647,7 +2937,6 @@ function TripPlanningContent({
                                   }}
                                   onDragEnd={endDrag}
                                   onDragOver={(event) => {
-                                    // The top half of a card drops before it, the bottom half after it.
                                     const box = event.currentTarget.getBoundingClientRect();
                                     const after = event.clientY > box.top + box.height / 2;
                                     dragOverSlot(
@@ -2657,18 +2946,20 @@ function TripPlanningContent({
                                     );
                                   }}
                                   onDrop={dropOnSlot}
-                                  className={`group rounded-xl border bg-panel hover:border-amber/60 cursor-pointer transition-all shadow-sm p-3.5 flex flex-col gap-2.5 overflow-hidden ${
+                                  className={`group rounded-2xl border bg-panel hover:border-stone-800 cursor-pointer transition-all shadow-xs p-3.5 sm:p-4 flex flex-col gap-2.5 overflow-hidden ${
                                     isDragged ? "opacity-40" : ""
                                   } ${
-                                    nearRank(location.id) === 0
+                                    isSelected
+                                      ? "border-stone-900 border-2 shadow-sm"
+                                      : nearRank(location.id) === 0
                                       ? "border-amber ring-2 ring-amber/40"
                                       : nearRank(location.id) > 0
-                                        ? "border-amber/60"
-                                        : preview?.diffs[location.id]
-                                          ? PREVIEW_CARD[preview.diffs[location.id]]
-                                          : location.placeId && changedIds.has(location.placeId)
-                                            ? "border-(--color-success) ring-2 ring-(--color-success)/40"
-                                            : "border-border"
+                                      ? "border-amber/60"
+                                      : preview?.diffs[location.id]
+                                        ? PREVIEW_CARD[preview.diffs[location.id]]
+                                        : location.placeId && changedIds.has(location.placeId)
+                                          ? "border-(--color-success) ring-2 ring-(--color-success)/40"
+                                          : "border-border/80"
                                   }`}
                                 >
                                   {preview?.diffs[location.id] && (
@@ -2682,87 +2973,20 @@ function TripPlanningContent({
                                       {milesLabel(placingNear[nearRank(location.id)].distanceKm)} from {placing.name}
                                     </p>
                                   )}
-                                  {/* Header: drag handle, stop number, the full name (up to two lines), and the edit controls */}
-                                  <div className="flex items-start justify-between gap-2.5">
-                                    <div className="flex items-start gap-2 min-w-0 flex-1">
-                                      {canEditPlan && (
-                                        <span
-                                          className="text-muted/70 group-hover:text-muted cursor-grab active:cursor-grabbing pt-1 shrink-0 select-none"
-                                          title="Drag to move"
-                                          aria-hidden="true"
-                                        >
-                                          <svg width="10" height="16" viewBox="0 0 10 16" fill="currentColor">
-                                            <circle cx="2.5" cy="3" r="1.3" />
-                                            <circle cx="7.5" cy="3" r="1.3" />
-                                            <circle cx="2.5" cy="8" r="1.3" />
-                                            <circle cx="7.5" cy="8" r="1.3" />
-                                            <circle cx="2.5" cy="13" r="1.3" />
-                                            <circle cx="7.5" cy="13" r="1.3" />
-                                          </svg>
-                                        </span>
-                                      )}
-                                      <span className="w-6 h-6 rounded-full bg-surface text-ink flex items-center justify-center text-xs font-bold shrink-0 border border-border/80">
-                                        {stopIndex + 1}
-                                      </span>
-                                      <h3 className="font-display font-semibold text-sm text-ink leading-snug line-clamp-2 pt-0.5 group-hover:text-amber transition-colors">
-                                        {location.name}
-                                      </h3>
-                                    </div>
 
-                                    {canEditPlan && (
-                                      <div className="flex items-center gap-0.5 shrink-0" onClick={(event) => event.stopPropagation()}>
-                                        <button
-                                          type="button"
-                                          onClick={() => nudge(location, -1)}
-                                          disabled={stopIndex === 0}
-                                          className="text-muted hover:text-ink bg-transparent border-0 p-1 cursor-pointer rounded hover:bg-surface transition-colors disabled:opacity-30 disabled:cursor-default"
-                                          aria-label={`Move ${location.name} earlier`}
-                                          title="Move earlier"
-                                        >
-                                          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8">
-                                            <path d="M4 10l4-4 4 4" />
-                                          </svg>
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => nudge(location, 1)}
-                                          disabled={stopIndex === locations.length - 1}
-                                          className="text-muted hover:text-ink bg-transparent border-0 p-1 cursor-pointer rounded hover:bg-surface transition-colors disabled:opacity-30 disabled:cursor-default"
-                                          aria-label={`Move ${location.name} later`}
-                                          title="Move later"
-                                        >
-                                          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8">
-                                            <path d="M4 6l4 4 4-4" />
-                                          </svg>
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => handleEditLocation(location)}
-                                          className="text-muted hover:text-ink bg-transparent border-0 p-1 cursor-pointer rounded hover:bg-surface transition-colors"
-                                          aria-label={`Change the time of ${location.name}`}
-                                          title="Change the time"
-                                        >
-                                          <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5">
-                                            <path d="m13.5 3.5 3 3L7 16H4v-3L13.5 3.5Z" />
-                                          </svg>
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => void excludeFromTrip(location)}
-                                          className="text-muted hover:text-red-600 bg-transparent border-0 p-1 cursor-pointer rounded hover:bg-surface transition-colors"
-                                          aria-label={`Remove ${location.name}`}
-                                          title={location.mustVisit ? "Must-visit places stay in the plan" : "Remove from the plan"}
-                                        >
-                                          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8">
-                                            <path d="M4 4l8 8M12 4l-8 8" />
-                                          </svg>
-                                        </button>
-                                      </div>
-                                    )}
+                                  {/* Top Row: Number Circle Badge + Stop Name spanning full width */}
+                                  <div className="flex items-center gap-2.5 min-w-0 w-full">
+                                    {/* Circle badge with stop number matching Image 1 */}
+                                    <span className="w-6 h-6 rounded-full bg-[#d4a853] text-stone-900 border border-stone-800 flex items-center justify-center font-bold text-xs shrink-0 shadow-2xs select-none">
+                                      {stopIndex + 1}
+                                    </span>
+                                    <h3 className="font-display font-bold text-sm sm:text-base text-ink leading-tight truncate w-full group-hover:text-amber transition-colors">
+                                      {location.name}
+                                    </h3>
                                   </div>
 
-                                  {/* Below header: Picture on the bottom left, details on the right */}
-                                  <div className="flex items-stretch gap-3 min-h-[92px]">
+                                  {/* Body Row: Photo Thumbnail on left, Time + Pills on right (Matching Image 1) */}
+                                  <div className="flex items-start gap-3 min-w-0">
                                     <PlaceImage
                                       name={location.name}
                                       lat={getNormalizedCoords(location)?.lat}
@@ -2770,162 +2994,124 @@ function TripPlanningContent({
                                       imageUrl={location.imageUrl}
                                       stored={location}
                                       priority={stopIndex < 6}
-                                      className="w-28 h-24 shrink-0 rounded-lg border border-border/50"
+                                      className="w-20 h-16 sm:w-22 sm:h-18 rounded-lg border border-border/60 shrink-0 overflow-hidden bg-stone-100 shadow-2xs"
                                       imgClassName="transition-transform duration-300 group-hover:scale-105"
                                     />
 
-                                    <div className="min-w-0 flex-1 flex flex-col justify-between py-0.5">
-                                      <div>
-                                        <div className="flex items-center gap-2 flex-wrap text-xs text-muted">
-                                          {location.nights != null && location.nights > 0 && (
-                                            <span>
-                                              {location.nights} {location.nights === 1 ? "night" : "nights"} stay
+                                    <div className="flex-1 min-w-0 flex flex-col gap-2 justify-center py-0.5">
+                                      {/* Time Badge - Soft Sage Green Pill */}
+                                      {editingTimeId === location.id ? (
+                                        <TimeRangeEditor
+                                          start={location.startTime?.slice(0, 5) || "09:00"}
+                                          end={
+                                            location.endTime?.slice(0, 5) ||
+                                            `${String(Math.min(23, Math.floor((toMinutes(location.startTime) ?? 540) / 60) + 1)).padStart(2, "0")}:00`
+                                          }
+                                          date={resolveIsoDateForDay(
+                                            location.dayNumber ?? dayGroup.dayNumber,
+                                            editDays,
+                                            tripStartDate,
+                                            location.planDate
+                                          )}
+                                          dayNumber={location.dayNumber ?? dayGroup.dayNumber}
+                                          days={editDays}
+                                          tripStartDate={tripStartDate}
+                                          tripEndDate={tripEndDate}
+                                          activityName={location.name}
+                                          focusField={editingFocusField}
+                                          error={timeEditorError}
+                                          onDateWarning={(msg) => {
+                                            if (msg) showEditWarning(msg);
+                                          }}
+                                          onSave={(start, end, targetDay, targetDate) =>
+                                            saveTimes(location.id, start, end, targetDay, targetDate)
+                                          }
+                                          onCancel={() => {
+                                            setTimeEditorError(null);
+                                            setEditingTimeId(null);
+                                          }}
+                                        />
+                                      ) : displayTimeWindow ? (
+                                        <button
+                                          type="button"
+                                          disabled={!canEditPlan}
+                                          onClick={(event) => {
+                                            event.stopPropagation();
+                                            setTimeEditorError(null);
+                                            setEditingFocusField("time");
+                                            setEditingTimeId(location.id);
+                                          }}
+                                          title={canEditPlan ? "Click to change time" : undefined}
+                                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-[#E2EBDC] text-[#2D4A22] border border-[#D0DFC6] w-fit shadow-2xs cursor-pointer enabled:hover:bg-[#d8e3d0] disabled:cursor-default transition-colors"
+                                        >
+                                          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8">
+                                            <circle cx="8" cy="8" r="7" />
+                                            <path d="M8 4v4l2.5 2.5" />
+                                          </svg>
+                                          <span>{displayTimeWindow}</span>
+                                        </button>
+                                      ) : null}
+
+                                      {/* Pills Row: Weather & Category / Tags + Bottom-right Edit Controls */}
+                                      <div className="flex items-center justify-between gap-1.5 flex-wrap w-full">
+                                        <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                                          {/* Weather Pill matching ☀️ 19° */}
+                                          <ActivityWeatherTile
+                                            weather={location.weather}
+                                            dayWeather={dayGroup.dayWeather}
+                                            startTime={location.startTime}
+                                            endTime={location.endTime}
+                                            variant="pill"
+                                            unit={activeTempUnit}
+                                          />
+
+                                          {/* Category Pill matching Monument / Café / Landmark */}
+                                          {displayCategory && (
+                                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs text-muted border border-border/80 bg-surface/40 capitalize">
+                                              {displayCategory}
                                             </span>
                                           )}
-                                          {location.rating != null && (
-                                            <span className="flex items-center gap-0.5 text-xs text-amber font-semibold">
-                                              ★ {location.rating.toFixed(1)}
-                                              {location.userRatingsTotal ? (
-                                                <span className="text-muted font-normal text-[11px]">
-                                                  ({location.userRatingsTotal > 1000
-                                                    ? `${(location.userRatingsTotal / 1000).toFixed(1)}k`
-                                                    : location.userRatingsTotal})
-                                                </span>
-                                              ) : null}
+
+                                          {/* Must-visit badge */}
+                                          {location.mustVisit && (
+                                            <span
+                                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs text-amber font-semibold border border-amber/30 bg-amber/10"
+                                              title="On your must-visit list"
+                                            >
+                                              ★ Must-visit
                                             </span>
                                           )}
                                         </div>
 
-                                        {displayAddress && (
-                                          <p className="text-[11px] text-muted truncate mt-1">
-                                            {displayAddress}
-                                          </p>
-                                        )}
-                                      </div>
-
-                                      {/* Prominently show Date, Time Window, Cost, Weather, and Type Badges */}
-                                      <div className="mt-auto pt-2 flex items-center gap-2 flex-wrap">
-                                        {editingTimeId === location.id ? (
-                                          <TimeRangeEditor
-                                            start={location.startTime?.slice(0, 5) || "09:00"}
-                                            end={
-                                              location.endTime?.slice(0, 5) ||
-                                              `${String(Math.min(23, Math.floor((toMinutes(location.startTime) ?? 540) / 60) + 1)).padStart(2, "0")}:00`
-                                            }
-                                            date={resolveIsoDateForDay(
-                                              location.dayNumber ?? dayGroup.dayNumber,
-                                              editDays,
-                                              tripStartDate,
-                                              location.planDate
-                                            )}
-                                            dayNumber={location.dayNumber ?? dayGroup.dayNumber}
-                                            days={editDays}
-                                            tripStartDate={tripStartDate}
-                                            tripEndDate={tripEndDate}
-                                            activityName={location.name}
-                                            focusField={editingFocusField}
-                                            error={timeEditorError}
-                                            onDateWarning={(msg) => {
-                                              if (msg) showEditWarning(msg);
-                                            }}
-                                            onSave={(start, end, targetDay, targetDate) =>
-                                              saveTimes(location.id, start, end, targetDay, targetDate)
-                                            }
-                                            onCancel={() => {
-                                              setTimeEditorError(null);
-                                              setEditingTimeId(null);
-                                            }}
-                                          />
-                                        ) : (
-                                          <>
-                                            {canEditPlan && (
-                                              <button
-                                                type="button"
-                                                onClick={(event) => {
-                                                  event.stopPropagation();
-                                                  setTimeEditorError(null);
-                                                  setEditingFocusField("date");
-                                                  setEditingTimeId(location.id);
-                                                }}
-                                                title="Change the date via calendar"
-                                                aria-label={`Change the date of ${location.name}`}
-                                                className="inline-flex items-center gap-1 rounded-md bg-surface px-2 py-0.5 text-[11px] font-semibold text-ink border border-border/80 cursor-pointer hover:border-amber hover:text-amber transition-colors"
-                                              >
-                                                <svg
-                                                  width="11"
-                                                  height="11"
-                                                  viewBox="0 0 16 16"
-                                                  fill="none"
-                                                  stroke="currentColor"
-                                                  strokeWidth="1.7"
-                                                  strokeLinecap="round"
-                                                  strokeLinejoin="round"
-                                                >
-                                                  <rect x="2" y="3" width="12" height="11" rx="2" />
-                                                  <path d="M2 6.5h12M5.5 1.5v3M10.5 1.5v3" />
-                                                </svg>
-                                                <span>
-                                                  {formatIsoDateDisplay(
-                                                    resolveIsoDateForDay(
-                                                      location.dayNumber ?? dayGroup.dayNumber,
-                                                      editDays,
-                                                      tripStartDate,
-                                                      location.planDate
-                                                    )
-                                                  ).replace(/,\s*\d{4}$/, "") || `Day ${location.dayNumber ?? dayGroup.dayNumber}`}
-                                                </span>
-                                              </button>
-                                            )}
-                                            {displayTimeWindow && (
-                                              <button
-                                                type="button"
-                                                disabled={!canEditPlan}
-                                                onClick={(event) => {
-                                                  event.stopPropagation();
-                                                  setTimeEditorError(null);
-                                                  setEditingFocusField("time");
-                                                  setEditingTimeId(location.id);
-                                                }}
-                                                title={canEditPlan ? "Change the date or time" : undefined}
-                                                className="inline-flex items-center gap-1 rounded-md bg-amber/10 px-2 py-0.5 text-[11px] font-semibold text-amber border border-amber/20 cursor-pointer enabled:hover:bg-amber/20 disabled:cursor-default"
-                                              >
-                                                <svg
-                                                  width="11"
-                                                  height="11"
-                                                  viewBox="0 0 16 16"
-                                                  fill="none"
-                                                  stroke="currentColor"
-                                                  strokeWidth="2"
-                                                >
-                                                  <circle cx="8" cy="8" r="7" />
-                                                  <path d="M8 4v4l2.5 2.5" />
-                                                </svg>
-                                                <span>{displayTimeWindow}</span>
-                                              </button>
-                                            )}
-                                          </>
-                                        )}
-                                        {location.type && (
-                                          <span className="rounded bg-surface px-2 py-0.5 text-[11px] text-muted font-medium border border-border/40">
-                                            {location.type}
-                                          </span>
-                                        )}
-                                        <CostBadge visit={location} />
-                                        <ActivityWeatherTile
-                                          weather={location.weather}
-                                          dayWeather={dayGroup.dayWeather}
-                                          startTime={location.startTime}
-                                          endTime={location.endTime}
-                                          variant="pill"
-                                          unit={activeTempUnit}
-                                        />
-                                        {location.mustVisit && (
-                                          <span
-                                            className="rounded-md bg-amber/10 text-amber border border-amber/30 px-2 py-0.5 text-[11px] font-semibold"
-                                            title="On your must-visit list"
+                                        {/* Bottom-right Corner Edit & Remove Buttons */}
+                                        {canEditPlan && (
+                                          <div
+                                            className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1 shrink-0 ml-auto"
+                                            onClick={(event) => event.stopPropagation()}
                                           >
-                                            ★ Must-visit
-                                          </span>
+                                            <button
+                                              type="button"
+                                              onClick={() => handleEditLocation(location)}
+                                              className="text-muted hover:text-ink bg-surface/90 border border-border/70 p-1.5 cursor-pointer rounded-md hover:bg-surface transition-colors shadow-2xs"
+                                              aria-label={`Change time of ${location.name}`}
+                                              title="Change time"
+                                            >
+                                              <svg width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8">
+                                                <path d="m13.5 3.5 3 3L7 16H4v-3L13.5 3.5Z" />
+                                              </svg>
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => void excludeFromTrip(location)}
+                                              className="text-muted hover:text-red-600 bg-surface/90 border border-border/70 p-1.5 cursor-pointer rounded-md hover:bg-surface transition-colors shadow-2xs"
+                                              aria-label={`Remove ${location.name}`}
+                                              title={location.mustVisit ? "Must-visit places stay in the plan" : "Remove from the plan"}
+                                            >
+                                              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
+                                                <path d="M4 4l8 8M12 4l-8 8" />
+                                              </svg>
+                                            </button>
+                                          </div>
                                         )}
                                       </div>
                                     </div>
@@ -3385,24 +3571,104 @@ function TripPlanningContent({
           preferredAirline={loadedTrip?.preferences?.preferredAirline ?? profile?.preferences?.preferredAirline}
           startDate={tripStartDate}
           endDate={tripEndDate}
+          selectedFlight={selectedFlight ?? loadedTrip?.flightRoute?.flight}
+          flightResponse={loadedTrip?.flightRoute}
+          onFlightSelect={(f) => {
+            setSelectedFlight(f);
+            if (tripId) {
+              const opts = loadedTrip?.flightRoute?.options || [];
+              const idx = opts.findIndex(
+                (o) =>
+                  o.airline === f.airline &&
+                  o.priceUsd === f.priceUsd &&
+                  o.segments?.[0]?.origin?.iata === f.segments?.[0]?.origin?.iata
+              );
+              if (idx >= 0) {
+                void selectTripFlightOption(tripId, idx);
+              }
+            }
+          }}
+          saveStatus={currentSaveStatus}
+          onFlushSave={flushPlanSave}
           isLoading={activeLoading}
           selfPosition={locationSharing.position}
           memberLocations={otherMemberLocations}
           renderMap={renderMap}
+          isFlightOpen={isFlightOpen}
+          onToggleFlight={toggleFlightModal}
+          onCloseFlight={() => setIsFlightOpen(false)}
+          hotel={hotelsEnabled ? activeDayHotel : null}
+          onSelectHotel={(h) => {
+            if (activeDayFilter != null) {
+              handleHotelSelectForDay(activeDayFilter, h);
+            } else if (dayGroups[0]) {
+              handleHotelSelectForDay(dayGroups[0].dayNumber, h);
+            } else {
+              setSelectedHotel(h);
+            }
+          }}
         >
+          {/* Top Center of Map: Budget Breakdown Pop-Up */}
+          {isBudgetOpen && planBudget && (
+            <div className="absolute top-16 sm:top-20 left-1/2 -translate-x-1/2 z-30 w-[92vw] sm:w-[540px] max-h-[78vh] overflow-y-auto bg-panel/95 backdrop-blur-md border border-border rounded-2xl shadow-2xl p-4 animate-in fade-in zoom-in-95 duration-150">
+              <div className="flex items-center justify-between pb-3 mb-3 border-b border-border">
+                <div className="flex items-center gap-2">
+                  <svg className="w-4 h-4 shrink-0 text-amber" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M21 12V7H5a2 2 0 0 1 0-4h14v4" />
+                    <path d="M3 5v14a2 2 0 0 0 2 2h16v-5" />
+                    <path d="M18 12a2 2 0 0 0 0 4h4v-4Z" />
+                  </svg>
+                  <h3 className="font-display text-sm font-bold text-ink">Trip Budget & Cost Breakdown</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsBudgetOpen(false)}
+                  className="p-1.5 rounded-lg text-muted hover:text-ink hover:bg-surface transition-colors cursor-pointer"
+                  aria-label="Close budget breakdown"
+                >
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M4 4l8 8M12 4l-8 8" />
+                  </svg>
+                </button>
+              </div>
+              <BudgetTracker
+                summary={planBudget}
+                visits={locations}
+                onChangeBudget={canEditMustVisit ? handleBudgetChange : undefined}
+                hasEdits={editedByHand}
+                tripId={tripId}
+                flight={selectedFlight ?? loadedTrip?.flightRoute?.flight}
+                flightResponse={loadedTrip?.flightRoute}
+                originCity={loadedTrip?.startingCity}
+                destinationCity={loadedTrip?.primaryDestination}
+                startDate={tripStartDate}
+                endDate={tripEndDate}
+                preferredAirline={loadedTrip?.preferences?.preferredAirline ?? profile?.preferences?.preferredAirline}
+                onFlightSelect={(flight: FlightRouteResult) => setSelectedFlight(flight)}
+                hotel={activeDayHotel ?? selectedHotel ?? loadedTrip?.hotelOptions?.hotel}
+                hotelResponse={loadedTrip?.hotelOptions}
+                onHotelSelect={(hotel: HotelOption) => {
+                  if (activeDayFilter != null) {
+                    handleHotelSelectForDay(activeDayFilter, hotel);
+                  } else if (dayGroups[0]) {
+                    handleHotelSelectForDay(dayGroups[0].dayNumber, hotel);
+                  } else {
+                    setSelectedHotel(hotel);
+                  }
+                }}
+              />
+            </div>
+          )}
+
           {/* Top right of the map: the trip assistant (Story 8) and Additional Activities as pills side by side.
               Opening one shows its card under the pills and collapses the other. */}
-          {(additionalStops.length > 0 || (tripId && myRole)) && (
+          {(additionalStops.length > 0 || mustVisitContext || (tripId && myRole)) && (
             <div className="absolute top-4 right-14 bottom-36 z-20 flex flex-col items-end gap-2 pointer-events-none [&>*]:pointer-events-auto">
               <div className="flex flex-wrap items-center justify-end gap-2">
                 {tripId && myRole && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setAssistantOpen((isOpen) => !isOpen);
-                      setAssistantPlaceId(null);
-                      setIsAddStopsOpen(false); // the two share this corner
-                    }}
+                    onClick={toggleAssistantModal}
                     aria-pressed={assistantOpen}
                     className={`flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold shadow-md backdrop-blur transition-all cursor-pointer group ${
                       assistantOpen
@@ -3419,75 +3685,325 @@ function TripPlanningContent({
                     <span>Ask about this trip</span>
                   </button>
                 )}
-                {additionalStops.length > 0 && !isAddStopsOpen && (
-                  <button
-                    onClick={() => {
-                      setIsAddStopsOpen(true);
-                      setAssistantOpen(false); // they share the right side of the map
-                    }}
-                    className="flex items-center gap-2 rounded-xl border border-border bg-panel/95 backdrop-blur px-3.5 py-2 text-xs font-semibold text-ink shadow-md hover:border-amber/70 hover:bg-panel transition-all cursor-pointer group"
-                    aria-label="Expand additional activities menu"
-                  >
-                    <span className="w-2 h-2 rounded-full bg-amber group-hover:scale-125 transition-transform" />
-                    <span>Additional Activities</span>
-                    <span className="rounded-full bg-amber/15 text-amber px-1.5 py-0.2 text-[10px] font-bold">
-                      {additionalStops.length}
+                <button
+                  type="button"
+                  onClick={toggleAddStopsModal}
+                  aria-pressed={isAddStopsOpen}
+                  className={`flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold shadow-md backdrop-blur transition-all cursor-pointer group ${
+                    isAddStopsOpen
+                      ? "border-amber bg-amber text-white"
+                      : "border-border bg-panel/95 text-ink hover:border-amber/70 hover:bg-panel"
+                  }`}
+                  aria-label={isAddStopsOpen ? "Close additional activities" : "Open additional activities"}
+                >
+                  <span className={`w-2 h-2 rounded-full transition-transform ${isAddStopsOpen ? "bg-white scale-110" : "bg-amber group-hover:scale-125"}`} />
+                  <span>Additional Activities</span>
+                  {(additionalStops.length > 0 || savedMustVisit.length > 0) && (
+                    <span className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold ${
+                      isAddStopsOpen ? "bg-white/20 text-white" : "bg-amber/15 text-amber"
+                    }`}>
+                      {additionalStops.length + savedMustVisit.length}
                     </span>
-                    <svg
-                      width="14"
-                      height="14"
-                      viewBox="0 0 16 16"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.5"
-                    >
-                      <path d="M6 4l4 4-4 4" />
-                    </svg>
-                  </button>
-                )}
+                  )}
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    className={`transition-transform duration-150 ${isAddStopsOpen ? "rotate-90" : ""}`}
+                  >
+                    <path d="M6 4l4 4-4 4" />
+                  </svg>
+                </button>
               </div>
-              {additionalStops.length > 0 && isAddStopsOpen ? (
-                <div className="w-80 sm:w-96 rounded-2xl border border-border bg-panel/95 backdrop-blur-md shadow-xl overflow-hidden flex flex-col min-h-0 max-h-full transition-all animate-in fade-in zoom-in-95 duration-150">
+              {isAddStopsOpen ? (
+                <div className="w-[420px] sm:w-[480px] rounded-2xl border border-border bg-panel/95 backdrop-blur-md shadow-xl overflow-hidden flex flex-col min-h-0 max-h-full transition-all animate-in fade-in zoom-in-95 duration-150">
                   {/* Tile Header */}
-                  <div className="p-3.5 border-b border-border flex items-center justify-between bg-surface/50">
-                    <div className="min-w-0 pr-2">
-                      <div className="flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-amber animate-pulse" />
-                        <h3 className="font-display text-sm font-bold text-ink truncate">
-                          Additional Activities
-                        </h3>
-                        <span className="rounded-full bg-amber/15 text-amber px-1.5 py-0.2 text-[10px] font-bold">
-                          {additionalStops.length}
-                        </span>
+                  <div className="p-3.5 border-b border-border bg-surface/50">
+                    <div className="flex items-center justify-between">
+                      <div className="min-w-0 pr-2">
+                        <div className="flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-amber animate-pulse" />
+                          <h3 className="font-display text-sm font-bold text-ink truncate">
+                            Additional Activities & Preferences
+                          </h3>
+                        </div>
+                        <p className="text-[11px] text-muted truncate mt-0.5">
+                          Extra suggestions, must-visits, and excluded locations
+                        </p>
                       </div>
-                      <p className="text-[11px] text-muted truncate mt-0.5">
-                        Extra activities to add to your plan
-                      </p>
+
+                      <button
+                        onClick={() => {
+                          setIsAddStopsOpen(false);
+                          setViewingStopId(null);
+                        }}
+                        className="text-muted hover:text-ink p-1.5 rounded-lg hover:bg-surface transition-colors cursor-pointer shrink-0"
+                        aria-label="Collapse additional activities menu"
+                        title="Collapse menu"
+                      >
+                        <svg
+                          width="15"
+                          height="15"
+                          viewBox="0 0 16 16"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.5"
+                        >
+                          <path d="M4 6l4 4 4-4" />
+                        </svg>
+                      </button>
                     </div>
 
-                    <button
-                      onClick={() => {
-                        setIsAddStopsOpen(false);
-                        setViewingStopId(null);
-                      }}
-                      className="text-muted hover:text-ink p-1.5 rounded-lg hover:bg-surface transition-colors cursor-pointer shrink-0"
-                      aria-label="Collapse additional activities menu"
-                      title="Collapse menu"
-                    >
-                      <svg
-                        width="15"
-                        height="15"
-                        viewBox="0 0 16 16"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.5"
+                    {/* Navigation Tabs */}
+                    <div className="flex items-center gap-1 mt-2.5 pt-2 border-t border-border/60">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAdditionalMenuTab("suggestions");
+                          setViewingStopId(null);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
+                          additionalMenuTab === "suggestions"
+                            ? "bg-amber text-white shadow-xs"
+                            : "text-muted hover:text-ink hover:bg-surface"
+                        }`}
                       >
-                        <path d="M4 6l4 4 4-4" />
-                      </svg>
-                    </button>
+                        <span>Suggestions</span>
+                        {additionalStops.length > 0 && (
+                          <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                            additionalMenuTab === "suggestions" ? "bg-white/20 text-white" : "bg-border text-muted"
+                          }`}>
+                            {additionalStops.length}
+                          </span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAdditionalMenuTab("must-visit");
+                          setViewingStopId(null);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
+                          additionalMenuTab === "must-visit"
+                            ? "bg-amber text-white shadow-xs"
+                            : "text-muted hover:text-ink hover:bg-surface"
+                        }`}
+                      >
+                        <span>★ Must-Visit</span>
+                        {savedMustVisit.length > 0 && (
+                          <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                            additionalMenuTab === "must-visit" ? "bg-white/20 text-white" : "bg-border text-muted"
+                          }`}>
+                            {savedMustVisit.length}
+                          </span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAdditionalMenuTab("exclude");
+                          setViewingStopId(null);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
+                          additionalMenuTab === "exclude"
+                            ? "bg-amber text-white shadow-xs"
+                            : "text-muted hover:text-ink hover:bg-surface"
+                        }`}
+                      >
+                        <span>Exclude</span>
+                        {excludedLocations.length > 0 && (
+                          <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                            additionalMenuTab === "exclude" ? "bg-white/20 text-white" : "bg-border text-muted"
+                          }`}>
+                            {excludedLocations.length}
+                          </span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAdditionalMenuTab("styles");
+                          setViewingStopId(null);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
+                          additionalMenuTab === "styles"
+                            ? "bg-amber text-white shadow-xs"
+                            : "text-muted hover:text-ink hover:bg-surface"
+                        }`}
+                      >
+                        <span>Styles</span>
+                        {(tripStyles.length > 0 || tripExcludedStyles.length > 0) && (
+                          <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                            additionalMenuTab === "styles" ? "bg-white/20 text-white" : "bg-border text-muted"
+                          }`}>
+                            {tripStyles.length + tripExcludedStyles.length}
+                          </span>
+                        )}
+                      </button>
+                    </div>
                   </div>
 
-                  {viewingStop ? (
+                  {additionalMenuTab === "must-visit" ? (
+                    <div className="p-4 overflow-y-auto min-h-0 space-y-3">
+                      <div>
+                        <h4 className="font-display text-sm font-bold text-ink">★ Must-visit places</h4>
+                        <p className="text-xs text-muted mt-0.5">Places you already know you want to visit, always kept in your plan.</p>
+                      </div>
+                      {mustVisitContext ? (
+                        <>
+                          <MustVisitPicker
+                            key={mustVisitQuery ?? ""}
+                            initialQuery={mustVisitQuery ?? undefined}
+                            id="trip-must-visit-modal"
+                            context={mustVisitContext}
+                            value={savedMustVisit}
+                            onChange={(next) => void handleMustVisitChange(next)}
+                            disabled={!canEditMustVisit || mustVisitSaving}
+                          />
+                          {mustVisitSaving && (
+                            <p className="text-[11px] text-muted mt-2">Saving and replanning your itinerary…</p>
+                          )}
+                          {!canEditMustVisit && (
+                            <p className="text-[11px] text-muted mt-2">Only the trip&apos;s owner and editors can change these.</p>
+                          )}
+                          {mustVisitError && <p className="text-xs text-red-600 mt-2">{mustVisitError}</p>}
+                        </>
+                      ) : (
+                        <p className="text-xs text-muted">Must-visit places are available once the trip is loaded.</p>
+                      )}
+                    </div>
+                  ) : additionalMenuTab === "exclude" ? (
+                    <div className="p-4 overflow-y-auto min-h-0 space-y-3">
+                      <div>
+                        <h4 className="font-display text-sm font-bold text-ink flex items-center gap-1.5">
+                          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" className="text-muted shrink-0">
+                            <path d="M4 4l8 8M12 4l-8 8" />
+                          </svg>
+                          <span>Locations & Activities to Not Suggest</span>
+                        </h4>
+                        <p className="text-xs text-muted mt-0.5">Places, activities, or cities to avoid suggesting on this trip.</p>
+                        {(!loadedTrip?.preferences?.excludedLocations || loadedTrip.preferences.excludedLocations.length === 0) &&
+                          profile?.preferences?.excludedLocations &&
+                          profile.preferences.excludedLocations.length > 0 &&
+                          excludedLocations.length > 0 && (
+                            <p className="text-[10px] text-[#8a5b12] font-medium mt-1">
+                              ✨ Auto-filled from your profile preferences
+                            </p>
+                        )}
+                      </div>
+                      <LocationMultiPicker
+                        label="Add location or activity to not suggest"
+                        placeholder="Search places, activities, or cities to avoid..."
+                        places={excludedLocations}
+                        onAddPlace={handleAddExcludedLocation}
+                        onRemovePlace={handleRemoveExcludedLocation}
+                        disabled={!canEditMustVisit || excludedSaving}
+                        hideAddButton={true}
+                      />
+                      {excludedSaving && (
+                        <p className="text-[11px] text-muted mt-2">Saving and updating suggestions…</p>
+                      )}
+                      {!canEditMustVisit && (
+                        <p className="text-[11px] text-muted mt-2">Only the trip&apos;s owner and editors can change these.</p>
+                      )}
+                      {excludedError && <p className="text-xs text-red-600 mt-2">{excludedError}</p>}
+                    </div>
+                  ) : additionalMenuTab === "styles" ? (
+                    <div className="p-4 overflow-y-auto min-h-0 space-y-3">
+                      <div>
+                        <h4 className="font-display text-sm font-bold text-ink flex items-center justify-between">
+                          <span>Trip Style Preferences</span>
+                          <span className="text-[11px] font-normal text-muted">
+                            {tripStyles.length} included • {tripExcludedStyles.length} excluded
+                          </span>
+                        </h4>
+                        <p className="text-xs text-muted mt-0.5">
+                          Click card to cycle (Include → Exclude → Off), or use ✓ / ✕ buttons. Waypoint customizes recommendations around included styles and avoids excluded ones.
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {AVAILABLE_STYLES.map((opt) => {
+                          const isSelected = tripStyles.includes(opt.value);
+                          const isExcluded = tripExcludedStyles.includes(opt.value);
+                          return (
+                            <div
+                              key={opt.value}
+                              onClick={() => void handleCycleTripStyle(opt.value)}
+                              aria-pressed={isSelected || isExcluded}
+                              className={`wp-option select-none transition-all cursor-pointer p-3 ${
+                                isExcluded
+                                  ? "wp-option--exclude border-rose-300 dark:border-rose-900/60 bg-rose-50/20 dark:bg-rose-950/10"
+                                  : isSelected
+                                  ? "border-amber ring-1 ring-amber/30 bg-amber/5"
+                                  : ""
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-1 mb-1">
+                                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted">
+                                  {opt.category}
+                                </span>
+                                <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                                  <button
+                                    type="button"
+                                    disabled={!canEditMustVisit || stylesSaving}
+                                    onClick={() => void handleToggleTripStyle(opt.value)}
+                                    aria-label={`Include ${opt.label}`}
+                                    title={isSelected ? `Remove ${opt.label} from included` : `Include ${opt.label}`}
+                                    className={`w-5 h-5 rounded flex items-center justify-center transition-colors cursor-pointer text-[10px] font-bold ${
+                                      isSelected
+                                        ? "bg-amber text-white shadow-xs"
+                                        : "border border-border bg-surface text-muted hover:text-amber hover:border-amber/70"
+                                    }`}
+                                  >
+                                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
+                                      <path d="M20 6L9 17l-5-5" />
+                                    </svg>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={!canEditMustVisit || stylesSaving}
+                                    onClick={() => void handleToggleTripExcludedStyle(opt.value)}
+                                    aria-label={`Exclude ${opt.label}`}
+                                    title={isExcluded ? `Remove ${opt.label} from excluded` : `Exclude ${opt.label}`}
+                                    className={`w-5 h-5 rounded flex items-center justify-center transition-colors cursor-pointer text-[10px] font-bold ${
+                                      isExcluded
+                                        ? "bg-rose-500 text-white shadow-xs"
+                                        : "border border-border bg-surface text-muted hover:text-rose-500 hover:border-rose-400"
+                                    }`}
+                                  >
+                                    ✕
+                                  </button>
+                                </div>
+                              </div>
+                              <div>
+                                <div className={`text-xs font-semibold ${isExcluded ? "text-rose-600 dark:text-rose-400" : isSelected ? "text-amber" : "text-ink"}`}>
+                                  {opt.label}
+                                </div>
+                                <div className="text-[10px] text-muted line-clamp-2 mt-0.5 leading-snug">
+                                  {opt.description}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {stylesSaving && (
+                        <p className="text-[11px] text-muted mt-2">Saving style preferences…</p>
+                      )}
+                      {!canEditMustVisit && (
+                        <p className="text-[11px] text-muted mt-2">Only the trip&apos;s owner and editors can change these.</p>
+                      )}
+                      {stylesError && <p className="text-xs text-red-600 mt-2">{stylesError}</p>}
+                    </div>
+                  ) : viewingStop ? (
                     /* One suggested stop, up close: what it is and how to reach it, before adding it */
                     <div className="overflow-y-auto min-h-0">
                       <div className="relative">
@@ -3716,9 +4232,7 @@ function TripPlanningContent({
                                 type="button"
                                 onClick={() => {
                                   setMustVisitQuery(stopQuery.trim());
-                                  setIsMustVisitOpen(true);
-                                  setShowDetails(false);
-                                  listRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+                                  setAdditionalMenuTab("must-visit");
                                 }}
                                 className="font-semibold text-amber bg-transparent border-0 p-0 cursor-pointer hover:underline block mx-auto mt-2"
                               >
@@ -3876,7 +4390,8 @@ function TripPlanningContent({
             </div>
           )}
 
-          {/* Bottom Floating Route Breadcrumb */}
+          {/* Bottom Floating Route Breadcrumb - hidden per user request */}
+          {/*
           {!!visibleLocations.length && (
             <div className="absolute bottom-16 left-4 right-4 z-20 flex justify-center pointer-events-none">
               <div className="max-w-full rounded-xl border border-border bg-panel/95 shadow-md backdrop-blur py-1.5 pointer-events-auto">
@@ -3940,6 +4455,7 @@ function TripPlanningContent({
               </div>
             </div>
           )}
+          */}
         </PlanningMapArea>
       </main>
 
@@ -3949,11 +4465,25 @@ function TripPlanningContent({
         onClose={() => setIsShareModalOpen(false)}
         tripId={tripId || ""}
         tripName={currentTripTitle}
-        currentUserId={firebaseUser?.uid}
-        tripMembers={loadedTrip?.tripMembers}
-        onMembersUpdated={(updatedMembers) => {
+        onManageMembers={
+          myRole
+            ? () => {
+                setIsShareModalOpen(false);
+                setIsMembersOpen(true);
+              }
+            : undefined
+        }
+        isOwner={myRole === "owner"}
+        tripIsPublic={Boolean(loadedTrip?.isPublic)}
+        tripIsListed={Boolean(loadedTrip?.isSharedOnHomepage)}
+        onPublicUpdated={({ isPublic, isListed }) => {
           if (loadedTrip) {
-            setLoadedTrip({ ...loadedTrip, tripMembers: updatedMembers });
+            setLoadedTrip({
+              ...loadedTrip,
+              isPublic,
+              isSharedOnHomepage: isListed,
+              visibility: isPublic ? "public" : "private",
+            });
           }
         }}
         onExport={
@@ -3970,6 +4500,19 @@ function TripPlanningContent({
             : undefined
         }
       />
+
+      <Modal open={isMembersOpen} onClose={() => setIsMembersOpen(false)} title="Members" size="wide">
+        <TripMembersPanel
+          tripId={tripId || ""}
+          currentUserId={firebaseUser?.uid}
+          onChanged={() => void refreshWorkspaceRef.current?.()}
+          onLeft={() => {
+            setIsMembersOpen(false);
+            if (tripId) forgetSharedTripWorkspace(tripId);
+            handleBack();
+          }}
+        />
+      </Modal>
     </div>
   );
 }

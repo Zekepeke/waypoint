@@ -6,6 +6,8 @@ from typing import Annotated, Any, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from pydantic.alias_generators import to_camel
 
+from app.schemas.flights import FlightRouteResponse
+from app.schemas.hotels import HotelSearchResponse
 from recommendation_system.config import get_recommender_config
 from recommendation_system.schemas.request import check_off_path
 
@@ -33,6 +35,7 @@ class TripPreferencesInput(_CamelModel):
     styles: list[str] = Field(default_factory=list)
     trip_styles: list[str] = Field(default_factory=list)
     accommodations: list[str] = Field(default_factory=list)
+    excluded_accommodations: list[str] = Field(default_factory=list)
     max_off_path_miles: Optional[float] = Field(default=None, ge=0)  # legacy; detourKm wins
     # What the creation form also asks for, kept so editing the trip shows them (not used by planning yet).
     activities: list[str] = Field(default_factory=list)
@@ -76,6 +79,7 @@ class TripPreferencesOut(_CamelModel):
     styles: list[str] = Field(default_factory=list)
     trip_styles: list[str] = Field(default_factory=list)
     accommodations: list[str] = Field(default_factory=list)
+    excluded_accommodations: list[str] = Field(default_factory=list)
     max_off_path_miles: Optional[float] = None
     activities: list[str] = Field(default_factory=list)
     activity_requests: Optional[str] = None
@@ -130,6 +134,38 @@ class StopsUpdate(_CamelModel):
     stops: list[PlaceItem] = Field(min_length=2, max_length=20)
 
 
+class VisibilityUpdate(_CamelModel):
+    """Body of PUT /trips/{tripId}/visibility: whether anyone with the trip's link can view it, and whether it's
+    listed in Browse Trips (left out: unchanged). A listed trip must be public; making it private unlists it."""
+
+    is_public: bool
+    is_listed: Optional[bool] = None
+
+    @model_validator(mode="after")
+    def _listed_needs_public(self) -> "VisibilityUpdate":
+        if self.is_listed and not self.is_public:
+            raise ValueError("Only a public trip can be listed in Browse Trips")
+        return self
+
+
+class BrowseTripOut(_CamelModel):
+    """A trip listed in Browse Trips (GET /trips/browse). Only what a stranger may see: no members' emails or ids,
+    no budget."""
+
+    id: str
+    name: str
+    trip_type: TripType
+    start_date: date
+    end_date: date
+    destination_summary: str
+    owner_username: Optional[str] = None
+    pace: Pace = "moderate"
+    styles: list[str] = Field(default_factory=list)
+    image_url: Optional[str] = None
+    image_credit: Optional[str] = None
+    updated_at: datetime
+
+
 class BudgetUpdate(_CamelModel):
     """Body of PUT /trips/{tripId}/budget: one traveler's budget for the trip, USD."""
 
@@ -152,6 +188,7 @@ class PreferencesUpdate(_CamelModel):
     daily_driving_distance: Optional[float] = Field(default=None, gt=0, le=1500)
     excluded_locations: Optional[list[PlaceItem]] = None
     excluded_styles: Optional[list[str]] = None
+    excluded_accommodations: Optional[list[str]] = None
     suggest_hotels: Optional[bool] = None
     suggest_transport: Optional[bool] = None
 
@@ -244,10 +281,13 @@ class TripCreate(_CamelModel):
 
     excluded_locations: list[PlaceItem] = Field(default_factory=list)
     excluded_styles: list[str] = Field(default_factory=list)
+    excluded_accommodations: list[str] = Field(default_factory=list)
 
     image_url: Optional[str] = None
     image_credit: Optional[str] = None
     image_credit_url: Optional[str] = None
+    flight_route: Optional[FlightRouteResponse] = None
+    hotel_options: Optional[HotelSearchResponse] = None
 
     preferences: TripPreferencesInput = Field(default_factory=TripPreferencesInput)
 
@@ -261,6 +301,10 @@ class TripCreate(_CamelModel):
             self.preferences.excluded_styles = self.excluded_styles
         elif self.preferences.excluded_styles and not self.excluded_styles:
             self.excluded_styles = self.preferences.excluded_styles
+        if self.excluded_accommodations and not self.preferences.excluded_accommodations:
+            self.preferences.excluded_accommodations = self.excluded_accommodations
+        elif self.preferences.excluded_accommodations and not self.excluded_accommodations:
+            self.excluded_accommodations = self.preferences.excluded_accommodations
         if not self.name or not self.name.strip():
             raise ValueError("Trip name is required")
         if self.end_date < self.start_date:
@@ -332,7 +376,8 @@ class TripCreate(_CamelModel):
 class TripMember(_CamelModel):
     user_id: Optional[str] = None
     username: Optional[str] = None
-    email: Optional[str] = None
+    # No email: a trip's members are shown to everyone who can view it (public trips included). Old trips still
+    # store one on the member record; it is simply never returned.
     photo_url: Optional[str] = None
     role: str = "owner"
     joined_at: datetime
@@ -356,13 +401,6 @@ class MemberLocation(_CamelModel):
     longitude: float
     accuracy: Optional[float] = None
     updated_at: datetime
-
-
-class AddTripMemberRequest(_CamelModel):
-    user_id: Optional[str] = None
-    username: Optional[str] = None
-    email: Optional[str] = None
-    role: Literal["editor", "viewer"] = "editor"
 
 
 class TripOut(_CamelModel):
@@ -407,6 +445,8 @@ class TripOut(_CamelModel):
     image_url: Optional[str] = None
     image_credit: Optional[str] = None
     image_credit_url: Optional[str] = None
+    flight_route: Optional[FlightRouteResponse] = None
+    hotel_options: Optional[HotelSearchResponse] = None
 
     @model_validator(mode="before")
     @classmethod

@@ -35,6 +35,7 @@ class UserPreferences(_CamelModel):
     pacing: Optional[str] = None
     preferred_airline: Optional[str] = None
     accommodations: list[str] = []
+    excluded_accommodations: list[str] = []
     temperature_unit: Optional[str] = None
     excluded_locations: list[PlaceItem] = []
     suggest_hotels: bool = True
@@ -72,8 +73,8 @@ class UsernameAvailability(_CamelModel):
 
 
 class UserSearchResult(_CamelModel):
+    """One match of GET /users/search. Deliberately no email: a search must not reveal it."""
+
     uid: str
     username: str
-    email: str
-    photo_url: Optional[str] = None
-
+    invited: bool = False  # has a pending invite to the trip being searched from

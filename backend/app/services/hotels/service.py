@@ -1,0 +1,110 @@
+from __future__ import annotations
+
+import logging
+from typing import Optional
+
+from app.config import Settings, get_settings
+from app.schemas.hotels import HotelSearchResponse
+from app.services.hotels.booking_client import BookingComClient
+from app.services.hotels.fallback_provider import OsmHotelFallbackProvider
+from recommendation_system.places.cache import TTLCache
+
+logger = logging.getLogger(__name__)
+
+# Cache hotel searches for 2 hours (keyed by destination, check_in, check_out, adults)
+_HOTEL_CACHE: TTLCache[HotelSearchResponse] = TTLCache(7200.0, 500)
+
+
+class HotelService:
+    """Service for searching hotel accommodations with Booking.com API (RapidAPI) and OpenStreetMap benchmark fallback."""
+
+    def __init__(
+        self,
+        settings: Optional[Settings] = None,
+        booking_client: Optional[BookingComClient] = None,
+        fallback_provider: Optional[OsmHotelFallbackProvider] = None,
+    ) -> None:
+        self.settings = settings or get_settings()
+        self.booking_client = booking_client or BookingComClient(
+            api_key=self.settings.rapidapi_booking_key,
+            host=self.settings.rapidapi_booking_host,
+        )
+        self.fallback_provider = fallback_provider or OsmHotelFallbackProvider(
+            geoapify_key=self.settings.geoapify_api_key,
+            mapbox_token=self.settings.mapbox_api_key,
+        )
+
+    def is_booking_api_enabled(self) -> bool:
+        """Returns True if the Booking.com API toggle is active in settings and key is provided."""
+        return bool(self.settings.enable_booking_api and self.booking_client.is_configured())
+
+    async def search_hotels(
+        self,
+        destination: str,
+        check_in_date: Optional[str] = None,
+        check_out_date: Optional[str] = None,
+        adults: int = 1,
+        lat: Optional[float] = None,
+        lng: Optional[float] = None,
+        use_cache: bool = True,
+        accommodations: Optional[list[str]] = None,
+        excluded_accommodations: Optional[list[str]] = None,
+    ) -> HotelSearchResponse:
+        """Search hotels.
+        
+        Attempts Booking.com API if ENABLE_BOOKING_API=true and key is set;
+        automatically falls back to OpenStreetMap + benchmark pricing if disabled,
+        unconfigured, or on failure.
+        """
+        dest_clean = destination.strip()
+        acc_part = ",".join(sorted(accommodations or []))
+        exc_part = ",".join(sorted(excluded_accommodations or []))
+        cache_key = f"{dest_clean.lower()}:{check_in_date}:{check_out_date}:{adults}:{acc_part}:{exc_part}"
+        if use_cache:
+            cached = _HOTEL_CACHE.get(cache_key)
+            if cached is not None:
+                return cached
+
+        resp: Optional[HotelSearchResponse] = None
+
+        # 1. Try Booking.com API if enabled via toggle and configured
+        if self.is_booking_api_enabled():
+            logger.info("Querying Booking.com API for hotels in %s", dest_clean)
+            try:
+                resp = await self.booking_client.search_hotels(
+                    destination=dest_clean,
+                    check_in_date=check_in_date,
+                    check_out_date=check_out_date,
+                    adults=adults,
+                    lat=lat,
+                    lng=lng,
+                    accommodations=accommodations,
+                    excluded_accommodations=excluded_accommodations,
+                )
+            except Exception as exc:
+                logger.warning("Booking.com search failed: %r; falling back to OSM", exc)
+
+        # 2. If disabled, failed, or 0 results, use OpenStreetMap benchmark fallback
+        if not resp or not resp.has_hotels or not resp.options:
+            reason = (
+                "Booking.com API disabled (ENABLE_BOOKING_API=false)"
+                if not self.settings.enable_booking_api
+                else "Booking.com API unconfigured or unavailable; using OpenStreetMap fallback"
+            )
+            logger.info("Using OSM lodging fallback for %s: %s", dest_clean, reason)
+            resp = await self.fallback_provider.search_hotels(
+                destination=dest_clean,
+                check_in_date=check_in_date,
+                check_out_date=check_out_date,
+                adults=adults,
+                lat=lat,
+                lng=lng,
+                accommodations=accommodations,
+                excluded_accommodations=excluded_accommodations,
+            )
+            resp.fallback_reason = reason
+
+        if use_cache and resp and resp.has_hotels:
+            _HOTEL_CACHE.put(cache_key, resp)
+
+        return resp

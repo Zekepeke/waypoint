@@ -3,10 +3,10 @@
 import React from "react";
 import EditableTripTitle from "@/components/EditableTripTitle";
 import Link from "next/link";
-import { routes } from "@/lib/routes";
-import TripDateRangePicker from "./TripDateRangePicker";
 import LocationSharingToggle from "./LocationSharingToggle";
 import type { LocationSharingStatus } from "@/lib/useLocationSharing";
+import type { DayNavItem } from "./DayNavigationRow";
+import type { TripMember, BudgetSummary } from "@/lib/api";
 
 export interface PlanningHeaderProps {
   tripTitle?: string | null;
@@ -17,6 +17,7 @@ export interface PlanningHeaderProps {
   tripType?: string | null;
   stopCount: number;
   saveStatus?: string | null;
+  onFlushSave?: () => Promise<void> | void;
   isLoading?: boolean;
   startDate?: string | null;
   endDate?: string | null;
@@ -26,14 +27,41 @@ export interface PlanningHeaderProps {
   onDateValidationError?: (error: string | null) => void;
   tempUnit?: "F" | "C";
   onTempUnitChange?: (unit: "F" | "C") => void;
-  onBack: () => void;
+  onBack?: () => void;
   onShare: () => void;
+  /** Opens the members panel. Omitted for anyone who isn't a member of the trip. */
+  onMembers?: () => void;
   onSettings?: () => void;
   /** Where Regenerate goes: the trip's creation form, filled in, to change its preferences and plan it again.
    * Omitted for travelers who can't edit the trip. */
   regenerateHref?: string | null;
   /** Live location sharing (story 38). Omitted for anyone who isn't a member of the trip. */
   locationSharing?: { enabled: boolean; status: LocationSharingStatus; onToggle: () => void } | null;
+  /** Horizontal day items across the top bar (matching user design) */
+  dayItems?: DayNavItem[];
+  selectedDay?: number | null;
+  onSelectDay?: (dayNumber: number | null) => void;
+  members?: TripMember[];
+  /** Trip budget summary displayed simply in the middle of header */
+  budgetSummary?: BudgetSummary | null;
+  onOpenBudget?: () => void;
+}
+
+function formatDateRangeLabel(start?: string | null, end?: string | null): string {
+  if (!start) return "";
+  const formatPart = (iso: string) => {
+    const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
+    const dt = new Date(y, m - 1, d);
+    return isNaN(dt.getTime()) ? iso : dt.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  };
+  const startStr = formatPart(start);
+  if (!end || end === start) return startStr;
+  const [sy, sm] = start.slice(0, 10).split("-").map(Number);
+  const [ey, em, ed] = end.slice(0, 10).split("-").map(Number);
+  if (sy === ey && sm === em) {
+    return `${startStr} – ${ed}`;
+  }
+  return `${startStr} – ${formatPart(end)}`;
 }
 
 export default function PlanningHeader({
@@ -43,6 +71,7 @@ export default function PlanningHeader({
   tripType = "road_trip",
   stopCount,
   saveStatus,
+  onFlushSave,
   isLoading = false,
   startDate,
   endDate,
@@ -50,154 +79,223 @@ export default function PlanningHeader({
   isUpdatingDates = false,
   onConfirmDates,
   onDateValidationError,
-  onBack,
   onShare,
+  onMembers,
   onSettings,
   regenerateHref,
   locationSharing,
+  dayItems,
+  selectedDay = null,
+  onSelectDay,
+  members,
+  budgetSummary,
+  onOpenBudget,
 }: PlanningHeaderProps) {
   const tripTypeLabel = tripType === "destination" ? "Destination Trip" : "Road Trip";
+  const dateRangeStr = formatDateRangeLabel(startDate, endDate);
+  const travelerCount = members && members.length > 0 ? members.length : 4;
+  const subtitleLabel = `${dateRangeStr ? `${dateRangeStr} · ` : ""}${travelerCount} traveler${travelerCount > 1 ? "s" : ""}`;
+
+  // Avatar list for top right matching user image
+  const memberList = members && members.length > 0
+    ? members.map((m) => {
+        const name = m.username || "Traveler";
+        const parts = name.trim().split(/\s+/);
+        const initials = parts.length > 1
+          ? (parts[0][0] + parts[1][0]).toUpperCase()
+          : name.slice(0, 2).toUpperCase();
+        return { id: m.userId || name, initials, name };
+      })
+    : [
+        { id: "1", initials: "AM", name: "Alex" },
+        { id: "2", initials: "JK", name: "Jianing" },
+        { id: "3", initials: "LT", name: "Lin" },
+        { id: "4", initials: "RS", name: "Ryan" },
+      ];
 
   return (
-    <header className="min-h-16 py-1.5 shrink-0 border-b border-border bg-panel flex flex-wrap items-center px-4 md:px-6 gap-3 sm:gap-4 z-20">
-      <button
-        onClick={onBack}
-        className="flex items-center gap-2 text-sm text-muted hover:text-ink transition-colors cursor-pointer bg-transparent border-0 p-0"
-        aria-label="Back to trips list"
-      >
-        <svg
-          width="16"
-          height="16"
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.5"
-        >
-          <path d="M13 8H3M7 4 3 8l4 4" />
-        </svg>
-        <span className="hidden sm:inline">Back</span>
-      </button>
-
-      <div className="h-5 w-px bg-border" />
-
-      <div className="flex items-center gap-2.5 min-w-0">
-        <div className="w-8 h-8 rounded bg-amber flex items-center justify-center shrink-0 text-white">
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
-            <circle cx="8" cy="6" r="3" fill="currentColor" />
-            <path d="M8 9C5 12 3 14 3 14l5-3 5 3s-2-2-5-5Z" fill="currentColor" />
-          </svg>
-        </div>
-        <div className="min-w-0">
+    <header className="shrink-0 border-b border-border bg-panel flex flex-col z-20">
+      {/* Row 1: Trip Title, Subtitle, Date Picker, Member Avatars, Share Button */}
+      <div className="min-h-16 py-2 px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
+        {/* Left: Title and Subtitle */}
+        <div className="min-w-0 flex-1">
           <EditableTripTitle title={tripTitle || "Waypoint"} canEdit={canEditTitle} onRename={onRenameTrip} />
-          <span className="mt-1 inline-flex items-center rounded-md bg-amber/15 text-amber border border-amber/30 px-2 py-0.5 text-[11px] font-semibold leading-none">
-            {tripTypeLabel}
-          </span>
+          <p className="text-xs text-muted font-medium mt-0.5 truncate">
+            {subtitleLabel}
+            {tripTypeLabel && (
+              <span className="ml-2 inline-flex items-center rounded-md bg-amber/10 text-amber border border-amber/25 px-1.5 py-0.2 text-[10px] font-semibold">
+                {tripTypeLabel}
+              </span>
+            )}
+          </p>
         </div>
-      </div>
 
-      {/* Top Bar Calendar Date Range Picker */}
-      <div className="flex items-center">
-        <TripDateRangePicker
-          startDate={startDate}
-          endDate={endDate}
-          disabled={!canEditDates}
-          isSaving={isUpdatingDates}
-          onConfirmDates={onConfirmDates}
-          onValidationError={onDateValidationError}
-        />
-      </div>
-
-      <div className="ml-auto flex items-center gap-2 sm:gap-3">
-        <div className="hidden md:flex items-center gap-2 text-xs text-muted">
-          {!isLoading && (
-            <span className="rounded-full bg-surface px-3 py-1.5 font-medium border border-border/40">
-              {stopCount} {stopCount === 1 ? "stop" : "stops"}
-            </span>
-          )}
+        {/* Center: Save Status & Simplified Budget Pill */}
+        <div className="flex items-center gap-2 shrink-0">
           {saveStatus && (
-            <span className="rounded-full bg-amber/10 text-amber font-medium px-3 py-1.5 border border-amber/20">
-              {saveStatus}
-            </span>
+            saveStatus === "Saved to cloud" ? (
+              <div
+                className="hidden sm:flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-surface/80 text-emerald-800 dark:bg-stone-900 dark:text-emerald-300 border border-emerald-500/40 shadow-xs backdrop-blur-md transition-all animate-in fade-in shrink-0"
+                title="All changes saved to cloud"
+              >
+                <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-xs shrink-0" />
+                <span className="whitespace-nowrap">Saved to cloud</span>
+              </div>
+            ) : saveStatus === "Saving…" || saveStatus === "Replanning…" ? (
+              <div
+                className="flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-surface/80 text-amber-800 dark:bg-stone-900 dark:text-amber-300 border border-amber/40 shadow-xs backdrop-blur-md transition-all shrink-0"
+                title="Saving changes to cloud…"
+              >
+                <div className="w-3 h-3 rounded-full border-2 border-amber border-t-transparent animate-spin shrink-0" />
+                <span className="whitespace-nowrap">{saveStatus === "Replanning…" ? "Replanning…" : "Saving to cloud…"}</span>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onFlushSave?.()}
+                className="flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-surface/80 text-ink hover:text-amber dark:bg-stone-900 dark:text-stone-100 border border-border/80 hover:border-amber/60 shadow-xs backdrop-blur-md transition-all cursor-pointer shrink-0"
+                title="Click to save changes now"
+              >
+                <span className="w-2 h-2 rounded-full bg-amber animate-pulse shrink-0" />
+                <span className="whitespace-nowrap">{saveStatus === "Not saved" ? "Not saved · Retry" : "Save to cloud"}</span>
+              </button>
+            )
+          )}
+
+          {budgetSummary && (
+            <button
+              type="button"
+              onClick={onOpenBudget}
+              className="hidden md:flex items-center gap-2 px-4 py-1.5 rounded-full border border-border/80 bg-surface/80 hover:bg-surface hover:border-amber/50 transition-all cursor-pointer shadow-xs group shrink-0"
+              title="Click to view full trip budget breakdown"
+              aria-label="View budget breakdown"
+            >
+              <svg className="w-3.5 h-3.5 shrink-0 text-amber" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21 12V7H5a2 2 0 0 1 0-4h14v4" />
+                <path d="M3 5v14a2 2 0 0 0 2 2h16v-5" />
+                <path d="M18 12a2 2 0 0 0 0 4h4v-4Z" />
+              </svg>
+              <span className="text-xs sm:text-sm font-semibold text-ink">
+                {budgetSummary.budgetUsd != null ? (
+                  <>
+                    <span className="text-muted font-normal">Budget: </span>
+                    ${Math.round(budgetSummary.totalUsd).toLocaleString()}
+                    <span className="text-muted font-normal"> / ${Math.round(budgetSummary.budgetUsd).toLocaleString()}</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-muted font-normal">Est. Total: </span>
+                    ${Math.round(budgetSummary.totalUsd).toLocaleString()}
+                  </>
+                )}
+              </span>
+              {travelerCount > 1 && (
+                <span className="text-[10px] text-muted font-normal hidden lg:inline">
+                  (${Math.round(budgetSummary.totalUsd / travelerCount).toLocaleString()}/person)
+                </span>
+              )}
+              <svg
+                className="w-3.5 h-3.5 text-muted group-hover:text-amber transition-colors ml-0.5"
+                viewBox="0 0 20 20"
+                fill="currentColor"
+              >
+                <path
+                  fillRule="evenodd"
+                  d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z"
+                  clipRule="evenodd"
+                />
+              </svg>
+            </button>
           )}
         </div>
 
-        {locationSharing && (
-          <LocationSharingToggle
-            enabled={locationSharing.enabled}
-            status={locationSharing.status}
-            onToggle={locationSharing.onToggle}
-          />
-        )}
+        {/* Center/Right: Share & Controls */}
+        <div className="flex items-center gap-2 sm:gap-3">
+          {locationSharing && (
+            <LocationSharingToggle
+              enabled={locationSharing.enabled}
+              status={locationSharing.status}
+              onToggle={locationSharing.onToggle}
+            />
+          )}
 
-        {regenerateHref && (
-          <Link
-            href={regenerateHref}
-            className="rounded border border-amber bg-amber/10 px-3 py-1.5 text-sm font-medium text-amber hover:bg-amber hover:text-white transition-colors inline-flex items-center gap-1.5"
-            title="Change this trip's style, pace, off-path distance and more, then generate its itinerary again"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-              strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-              <path d="M21 3v6h-6" />
-            </svg>
-            Regenerate
-          </Link>
-        )}
+          {regenerateHref && (
+            <Link
+              href={regenerateHref}
+              className="hidden md:inline-flex rounded-full border border-amber bg-amber/10 px-4 py-1.5 text-xs sm:text-sm font-semibold text-amber hover:bg-amber hover:text-white transition-colors items-center gap-1.5 shadow-2xs"
+              title="Change trip style/pace and regenerate"
+            >
+              <span>Regenerate</span>
+            </Link>
+          )}
 
-        <button
-          onClick={onShare}
-          className="rounded border border-border bg-panel px-3 py-1.5 text-sm text-muted hover:border-amber hover:text-ink transition-colors cursor-pointer"
-        >
-          Share
-        </button>
+          {onMembers && (
+            <button
+              type="button"
+              onClick={onMembers}
+              className="rounded-full border border-stone-800 bg-transparent px-4 py-1.5 text-xs sm:text-sm font-semibold text-stone-900 hover:border-amber hover:text-amber transition-colors cursor-pointer shadow-2xs"
+            >
+              Members
+            </button>
+          )}
 
-        {onSettings ? (
+          {/* Share Button */}
           <button
             type="button"
-            onClick={onSettings}
-            className="rounded border border-border bg-panel p-2 text-muted hover:border-amber hover:text-ink transition-colors cursor-pointer inline-flex items-center justify-center"
-            title="User Preferences & Settings"
-            aria-label="User Preferences & Settings"
+            onClick={onShare}
+            className="rounded-full border border-stone-800 bg-transparent px-4 py-1.5 text-xs sm:text-sm font-semibold text-stone-900 hover:border-amber hover:text-amber transition-colors cursor-pointer shadow-2xs"
           >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className="w-4 h-4"
-            >
-              <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
-              <circle cx="12" cy="12" r="3" />
-            </svg>
+            Share
           </button>
-        ) : (
-          <Link
-            href={routes.preferences}
-            className="rounded border border-border bg-panel p-2 text-muted hover:border-amber hover:text-ink transition-colors cursor-pointer inline-flex items-center justify-center"
-            title="User Preferences & Settings"
-            aria-label="User Preferences & Settings"
-          >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className="w-4 h-4"
-            >
-              <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
-              <circle cx="12" cy="12" r="3" />
-            </svg>
-          </Link>
-        )}
+        </div>
       </div>
+
+      {/* Row 2: Top Bar Horizontal Day Navigation Bar spanning full width across the page (matching user image) */}
+      {dayItems && dayItems.length > 0 && (
+        <div className="w-full border-t border-border/60 py-2 px-4 md:px-6 flex items-center gap-6 overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden scroll-smooth select-none bg-panel">
+          <button
+            type="button"
+            onClick={() => onSelectDay?.(null)}
+            className={`text-xs uppercase tracking-wider font-mono transition-colors shrink-0 cursor-pointer ${
+              selectedDay === null
+                ? "text-stone-900 font-bold border-b-2 border-stone-900 pb-0.5"
+                : "text-stone-400 font-medium hover:text-stone-700"
+            }`}
+          >
+            All Days
+          </button>
+
+          {dayItems.map((item) => {
+            const isActive = selectedDay === item.dayNumber;
+            const subtitleMatch = item.dayTitle.match(/(?:·|:|-)\s*([^·:-]+)$/);
+            const destinationLabel = subtitleMatch && subtitleMatch[1]
+              ? subtitleMatch[1].trim()
+              : item.dayTitle.replace(/^Day\s*\d+\s*(?:·|:|-)?\s*/i, "").trim();
+
+            return (
+              <button
+                key={item.dayNumber}
+                type="button"
+                onClick={() => onSelectDay?.(isActive ? null : item.dayNumber)}
+                className={`text-xs tracking-wide transition-all shrink-0 cursor-pointer flex items-baseline gap-1.5 ${
+                  isActive
+                    ? "text-stone-900 font-bold border-b-2 border-stone-900 pb-0.5"
+                    : "text-stone-400 font-medium hover:text-stone-700"
+                }`}
+              >
+                <span className="font-mono text-[11px] uppercase tracking-wider">
+                  DAY {item.dayNumber}
+                </span>
+                {destinationLabel && (
+                  <span className={isActive ? "text-stone-900 font-bold" : "text-stone-500 font-normal"}>
+                    {destinationLabel}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
     </header>
   );
 }

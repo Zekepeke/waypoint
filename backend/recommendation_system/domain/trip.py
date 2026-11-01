@@ -81,3 +81,6 @@ class SearchPool:
     bubbles: list[Bubble] = field(default_factory=list)
     places_requests: int = 0
     warnings: list[str] = field(default_factory=list)
+    order: Optional[list[int]] = None
+    spots: Optional[list[int]] = None
+    destination: Optional[int] = None

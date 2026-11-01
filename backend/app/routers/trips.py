@@ -5,8 +5,10 @@ import logging
 from datetime import date
 from typing import Annotated, Optional
 
-from fastapi import APIRouter, Depends, Path, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
 from google.cloud.firestore import Client as FirestoreClient
+from pydantic import BaseModel, ConfigDict, Field
+from pydantic.alias_generators import to_camel
 
 from app.dependencies import (
     get_places_service,
@@ -19,10 +21,13 @@ from app.errors import ErrorResponse
 from app.firebase import get_db
 from app.rate_limit import limit_location_reads, limit_location_updates, limit_places_optional
 from app.schemas.flights import FlightRouteResponse
+from app.schemas.hotels import HotelSearchResponse, HotelSelectRequest
+from app.services.hotels import search_destination_hotels
+from app.schemas.members import InviteCreate, InviteOut, TripMembersOut
 from app.schemas.places import TripRouteResult
-from app.services.duffel import get_destination_flight_route
+from app.services.duffel import get_destination_flight_route, get_multi_destination_flight_route
 from app.schemas.trips import (
-    AddTripMemberRequest,
+    BrowseTripOut,
     LocationUpdate,
     MemberLocation,
     NameUpdate,
@@ -30,9 +35,10 @@ from app.schemas.trips import (
     RoadTripRouteValidationResponse,
     TripCreate,
     TripOut,
+    VisibilityUpdate,
 )
 from app.schemas.users import UserOut
-from app.services import trips as trips_service
+from app.services import members as members_service, trips as trips_service
 from app.schemas.workspace import TripWorkspace
 from app.services.places import PlacesService
 from app.services.weather import WeatherService
@@ -81,6 +87,23 @@ def list_trips(
     return trips_service.list_user_trips(db, caller)
 
 
+@router.get(
+    "/browse",
+    response_model=list[BrowseTripOut],
+    responses={
+        429: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+def browse_trips(
+    limit: Annotated[int, Query(ge=1, le=100)] = 60,
+    caller: UserOut = Depends(limit_places_optional),
+    db: FirestoreClient = Depends(get_db),
+) -> list[BrowseTripOut]:
+    """Public trips their owners listed in Browse Trips, newest first. Open to everyone, signed in or not."""
+    return trips_service.list_browse_trips(db, limit)
+
+
 @router.post(
     "/validate-route",
     response_model=RoadTripRouteValidationResponse,
@@ -120,7 +143,7 @@ async def get_trip_route_query(
 @router.get(
     "/flight-route",
     response_model=FlightRouteResponse,
-    summary="Get live flight route between departure city and destination using Duffel Air",
+    summary="Get live flight route between departure city and destination using Ignav (Duffel fallback)",
 )
 async def get_flight_route_preview(
     origin: Annotated[Optional[str], Query(description="Departure city name")] = None,
@@ -129,7 +152,7 @@ async def get_flight_route_preview(
     return_date: Annotated[Optional[date], Query(description="Return date (YYYY-MM-DD)")] = None,
     airline: Annotated[Optional[str], Query(description="Preferred airline")] = None,
 ) -> FlightRouteResponse:
-    """Fetch live flight route and waypoints for destination trips via Duffel (falls back to mock if unconfigured/failed)."""
+    """Fetch live flight route, options and waypoints for destination trips via 2-tier Ignav/Duffel system."""
     if not origin or not destination:
         return FlightRouteResponse(has_flight=False, fallback_reason="Origin or destination city missing")
 
@@ -142,11 +165,26 @@ async def get_flight_route_preview(
             preferred_airline=airline,
         )
         if flight:
-            return FlightRouteResponse(has_flight=True, flight=flight)
-        return FlightRouteResponse(has_flight=False, fallback_reason="No live flights found or Duffel unconfigured")
+            opts = getattr(flight, "_available_options", None) or getattr(flight, "options", None) or [flight]
+            suggs = getattr(flight, "_additional_suggestions", None) or getattr(flight, "additional_suggestions", None) or (opts[1:] if len(opts) > 1 else [])
+            return FlightRouteResponse(
+                has_flight=True,
+                flight=flight,
+                options=opts,
+                additional_suggestions=suggs,
+                provider=flight.provider or "duffel",
+                nearby_origin_used=getattr(flight, "_nearby_origin_used", None) or flight.nearby_origin_used,
+                nearby_destination_used=getattr(flight, "_nearby_destination_used", None) or flight.nearby_destination_used,
+            )
+        return FlightRouteResponse(has_flight=False, fallback_reason="No live flights found or unconfigured")
     except Exception as exc:
         logger.warning("Error fetching flight route preview: %r", exc)
         return FlightRouteResponse(has_flight=False, fallback_reason=str(exc))
+
+
+class FlightSelectRequest(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+    option_index: int = Field(default=0, ge=0)
 
 
 @router.get(
@@ -156,33 +194,283 @@ async def get_flight_route_preview(
 )
 async def get_trip_flight_route(
     trip_id: Annotated[str, Path(description="Trip ID")],
+    refresh: Annotated[bool, Query(description="Force re-querying flight providers instead of cached trip plan")] = False,
     caller: UserOut = Depends(optional_profile),
     db: FirestoreClient = Depends(get_db),
 ) -> FlightRouteResponse:
-    """Fetch live flight route, airport locations and waypoints for a saved destination trip."""
+    """Fetch live flight route, airport locations and waypoints for a saved destination trip.
+    Checks the trip plan first to avoid redundant external API calls unless refresh=true."""
     try:
         trip = trips_service.get_trip(db, caller, trip_id)
         if trip.trip_type != "destination":
             return FlightRouteResponse(has_flight=False, fallback_reason="Trip is not a destination trip")
+
+        # 1. Check if flight options are already saved in the trip plan
+        if not refresh:
+            try:
+                doc = db.collection("trips").document(trip_id).get()
+                if doc.exists:
+                    data = doc.to_dict() or {}
+                    stored_flight = data.get("flightRoute")
+                    if stored_flight and isinstance(stored_flight, dict) and stored_flight.get("hasFlight"):
+                        logger.info("Serving stored flight route & options for trip %s from trip plan", trip_id)
+                        return FlightRouteResponse.model_validate(stored_flight)
+            except Exception as read_err:
+                logger.warning("Failed reading cached flightRoute for trip %s: %r", trip_id, read_err)
+
         departure = trip.starting_city or getattr(trip.preferences, "starting_city", None)
-        destination = trip.ending_city or (trip.stops[0].name if trip.stops else None)
-        if not departure or not destination:
+        destination = trip.primary_destination or trip.ending_city or (trip.stops[0].name if trip.stops else None)
+        dest_cities = [s.name for s in trip.stops] if len(trip.stops) > 1 else ([destination] if destination else [])
+        if not departure or not dest_cities:
             return FlightRouteResponse(has_flight=False, fallback_reason="Departure or destination city missing")
         airline = getattr(trip.preferences, "preferred_airline", None)
 
-        flight = await get_destination_flight_route(
-            departure_city=departure,
-            destination_city=destination,
-            departure_date=trip.start_date,
-            return_date=trip.end_date,
-            preferred_airline=airline,
-        )
+        if len(dest_cities) > 1:
+            flight = await get_multi_destination_flight_route(
+                departure_city=departure,
+                destination_cities=dest_cities,
+                departure_date=trip.start_date,
+                return_date=trip.end_date,
+                preferred_airline=airline,
+            )
+        else:
+            flight = await get_destination_flight_route(
+                departure_city=departure,
+                destination_city=dest_cities[0],
+                departure_date=trip.start_date,
+                return_date=trip.end_date,
+                preferred_airline=airline,
+            )
         if flight:
-            return FlightRouteResponse(has_flight=True, flight=flight)
-        return FlightRouteResponse(has_flight=False, fallback_reason="No live flights found or Duffel unconfigured")
+            opts = getattr(flight, "_available_options", None) or getattr(flight, "options", None) or [flight]
+            suggs = getattr(flight, "_additional_suggestions", None) or getattr(flight, "additional_suggestions", None) or (opts[1:] if len(opts) > 1 else [])
+            resp = FlightRouteResponse(
+                has_flight=True,
+                flight=flight,
+                options=opts,
+                additional_suggestions=suggs,
+                provider=flight.provider or "duffel",
+                nearby_origin_used=getattr(flight, "_nearby_origin_used", None) or flight.nearby_origin_used,
+                nearby_destination_used=getattr(flight, "_nearby_destination_used", None) or flight.nearby_destination_used,
+            )
+            # Store flight options and additional suggestions into the trip plan
+            try:
+                db.collection("trips").document(trip_id).set(
+                    {"flightRoute": resp.model_dump(by_alias=True, mode="json")},
+                    merge=True,
+                )
+                logger.info("Persisted flight options into trip plan for %s", trip_id)
+            except Exception as store_err:
+                logger.warning("Could not persist flightRoute into trip plan for %s: %r", trip_id, store_err)
+
+            return resp
+        return FlightRouteResponse(has_flight=False, fallback_reason="No live flights found or unconfigured")
     except Exception as exc:
         logger.warning("Error fetching trip flight route for %s: %r", trip_id, exc)
         return FlightRouteResponse(has_flight=False, fallback_reason=str(exc))
+
+
+@router.put(
+    "/{trip_id}/flight-route/select",
+    response_model=FlightRouteResponse,
+    summary="Select active flight option in trip plan",
+)
+async def select_trip_flight_option(
+    trip_id: Annotated[str, Path(description="Trip ID")],
+    payload: FlightSelectRequest,
+    caller: UserOut = Depends(optional_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> FlightRouteResponse:
+    """Update active flight option in the trip plan."""
+    trip = trips_service.get_trip(db, caller, trip_id)
+    flight_route = getattr(trip, "flight_route", None)
+    if isinstance(flight_route, FlightRouteResponse):
+        flight_resp = flight_route.model_copy(deep=True)
+    else:
+        doc = db.collection("trips").document(trip_id).get()
+        if not doc.exists:
+            raise HTTPException(status_code=404, detail="Trip not found")
+        data = doc.to_dict() or {}
+        stored_flight = data.get("flightRoute")
+        if not stored_flight or not isinstance(stored_flight, dict):
+            raise HTTPException(status_code=400, detail="No flight options stored for this trip")
+        flight_resp = FlightRouteResponse.model_validate(stored_flight)
+    if not flight_resp.options or payload.option_index >= len(flight_resp.options):
+        raise HTTPException(status_code=400, detail="Option index out of range")
+
+    chosen = flight_resp.options[payload.option_index]
+    flight_resp.flight = chosen
+    flight_resp.additional_suggestions = [
+        opt for idx, opt in enumerate(flight_resp.options) if idx != payload.option_index
+    ]
+
+    db.collection("trips").document(trip_id).set(
+        {"flightRoute": flight_resp.model_dump(by_alias=True, mode="json")},
+        merge=True,
+    )
+    return flight_resp
+
+
+@router.get(
+    "/hotels",
+    response_model=HotelSearchResponse,
+    summary="Get hotel options via Booking.com API (with OSM benchmark fallback)",
+)
+async def get_hotels_preview(
+    destination: Annotated[str, Query(description="Destination city or region name")],
+    check_in_date: Annotated[Optional[str], Query(description="Check-in date (YYYY-MM-DD)")] = None,
+    check_out_date: Annotated[Optional[str], Query(description="Check-out date (YYYY-MM-DD)")] = None,
+    adults: Annotated[int, Query(ge=1, le=10, description="Number of adult guests")] = 1,
+    lat: Annotated[Optional[float], Query(description="Destination latitude")] = None,
+    lng: Annotated[Optional[float], Query(description="Destination longitude")] = None,
+    accommodations: Annotated[Optional[list[str]], Query(description="Preferred accommodation types")] = None,
+    excluded_accommodations: Annotated[Optional[list[str]], Query(description="Excluded accommodation types")] = None,
+) -> HotelSearchResponse:
+    """Fetch hotel accommodation options using Booking.com API (or OpenStreetMap benchmark fallback)."""
+    if not destination or not destination.strip():
+        return HotelSearchResponse(has_hotels=False, fallback_reason="Destination missing")
+    try:
+        return await search_destination_hotels(
+            destination=destination.strip(),
+            check_in_date=check_in_date,
+            check_out_date=check_out_date,
+            adults=adults,
+            lat=lat,
+            lng=lng,
+            accommodations=accommodations,
+            excluded_accommodations=excluded_accommodations,
+        )
+    except Exception as exc:
+        logger.warning("Error fetching hotel options: %r", exc)
+        return HotelSearchResponse(has_hotels=False, fallback_reason=str(exc))
+
+
+@router.get(
+    "/{trip_id}/hotels",
+    response_model=HotelSearchResponse,
+    summary="Get hotel options for a saved trip",
+)
+async def get_trip_hotels(
+    trip_id: str,
+    refresh: Annotated[bool, Query(description="Force re-querying hotel providers")] = False,
+    caller: UserOut = Depends(optional_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> HotelSearchResponse:
+    """Fetch hotel accommodations for a saved trip from plan cache or live providers."""
+    try:
+        trip = trips_service.get_trip(db, caller, trip_id)
+
+        # 1. Extract preferences from trip and/or user profile
+        prefs_acc = trip.preferences.accommodations if trip.preferences else []
+        prefs_exc = getattr(trip.preferences, "excluded_accommodations", []) or []
+        if not prefs_acc and caller and caller.preferences and caller.preferences.accommodations:
+            prefs_acc = caller.preferences.accommodations
+        if not prefs_exc and caller and caller.preferences and getattr(caller.preferences, "excluded_accommodations", None):
+            prefs_exc = caller.preferences.excluded_accommodations
+
+        # 2. Check if hotel options are already saved in the trip doc
+        if not refresh:
+            try:
+                doc = db.collection("trips").document(trip_id).get()
+                if doc.exists:
+                    data = doc.to_dict() or {}
+                    stored_hotels = data.get("hotelOptions")
+                    if stored_hotels and isinstance(stored_hotels, dict) and stored_hotels.get("hasHotels"):
+                        cached_resp = HotelSearchResponse.model_validate(stored_hotels)
+                        # If cached options don't violate current excluded accommodations, return cached
+                        if not prefs_exc or not any(
+                            any(exc.lower() in (opt.property_type or "").lower() for exc in prefs_exc)
+                            for opt in cached_resp.options
+                        ):
+                            logger.info("Serving stored hotel options for trip %s", trip_id)
+                            return cached_resp
+            except Exception as read_err:
+                logger.warning("Failed reading cached hotelOptions for %s: %r", trip_id, read_err)
+
+        # 3. Extract destination and dates from trip
+        dest = ""
+        if trip.destinations:
+            dest = trip.destinations[0]
+        elif trip.stops:
+            dest = trip.stops[-1] if trip.trip_type == "road_trip" else trip.stops[0]
+
+        if not dest:
+            return HotelSearchResponse(has_hotels=False, fallback_reason="No destination found for this trip")
+
+        check_in = trip.start_date.isoformat() if trip.start_date else None
+        check_out = trip.end_date.isoformat() if trip.end_date else None
+
+        resp = await search_destination_hotels(
+            destination=dest,
+            check_in_date=check_in,
+            check_out_date=check_out,
+            adults=1,
+            accommodations=prefs_acc,
+            excluded_accommodations=prefs_exc,
+        )
+
+        if resp.has_hotels:
+            try:
+                db.collection("trips").document(trip_id).set(
+                    {"hotelOptions": resp.model_dump(by_alias=True, mode="json")},
+                    merge=True,
+                )
+                logger.info("Persisted hotel options for trip %s", trip_id)
+            except Exception as store_err:
+                logger.warning("Could not persist hotelOptions for trip %s: %r", trip_id, store_err)
+
+        return resp
+    except Exception as exc:
+        logger.warning("Error fetching trip hotels for %s: %r", trip_id, exc)
+        return HotelSearchResponse(has_hotels=False, fallback_reason=str(exc))
+
+
+@router.put(
+    "/{trip_id}/hotels/select",
+    response_model=HotelSearchResponse,
+    summary="Select active hotel accommodation option in trip plan",
+)
+async def select_trip_hotel(
+    trip_id: str,
+    payload: HotelSelectRequest,
+    caller: UserOut = Depends(optional_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> HotelSearchResponse:
+    """Update active hotel selection in the trip plan."""
+    trip = trips_service.get_trip(db, caller, trip_id)
+    hotel_options = getattr(trip, "hotel_options", None)
+    if isinstance(hotel_options, HotelSearchResponse):
+        hotel_resp = hotel_options.model_copy(deep=True)
+    else:
+        doc = db.collection("trips").document(trip_id).get()
+        if not doc.exists:
+            raise HTTPException(status_code=404, detail="Trip not found")
+        data = doc.to_dict() or {}
+        stored_hotels = data.get("hotelOptions")
+        if not stored_hotels or not isinstance(stored_hotels, dict):
+            raise HTTPException(status_code=400, detail="No hotel options stored for this trip")
+        hotel_resp = HotelSearchResponse.model_validate(stored_hotels)
+    if not hotel_resp.options:
+        raise HTTPException(status_code=400, detail="No hotel options available")
+
+    chosen = None
+    if payload.hotel_id:
+        for opt in hotel_resp.options:
+            if opt.id == payload.hotel_id:
+                chosen = opt
+                break
+    elif payload.option_index is not None and 0 <= payload.option_index < len(hotel_resp.options):
+        chosen = hotel_resp.options[payload.option_index]
+
+    if not chosen:
+        raise HTTPException(status_code=400, detail="Hotel option not found")
+
+    hotel_resp.hotel = chosen
+    db.collection("trips").document(trip_id).set(
+        {"hotelOptions": hotel_resp.model_dump(by_alias=True, mode="json")},
+        merge=True,
+    )
+    return hotel_resp
 
 
 @router.get(
@@ -224,6 +512,28 @@ def rename_trip(
     return trips_service.rename_trip(db, caller, trip_id, payload.name)
 
 
+@router.put(
+    "/{trip_id}/visibility",
+    response_model=TripOut,
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+def set_trip_visibility(
+    trip_id: Annotated[str, Path()],
+    payload: VisibilityUpdate,
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> TripOut:
+    """Let anyone with the trip's link view it (read-only), or make it private again; optionally list it in
+    Browse Trips. Owners only."""
+    return trips_service.set_trip_public(db, caller, trip_id, payload.is_public, payload.is_listed)
+
+
 @router.get(
     "/{trip_id}/workspace",
     response_model=TripWorkspace,
@@ -256,6 +566,38 @@ async def get_trip_workspace(
             route = await trips_service.get_trip_route(db, caller, trip_id, places_service, trip=trip)
         except Exception as exc:  # the page draws the plan without the route line, as when GET /route fails
             logger.warning("No route for trip %s's workspace: %r", trip_id, exc)
+
+    # Pre-select hotel recommendation if enabled and not already populated
+    if getattr(trip.preferences, "suggest_hotels", True) and (not trip.hotel_options or not trip.hotel_options.has_hotels):
+        dest = (
+            trip.primary_destination
+            or (trip.additional_stops[0] if trip.additional_stops else None)
+            or (trip.stops[0].name if trip.stops else None)
+            or ""
+        )
+        if dest:
+            try:
+                hotel_resp = await search_destination_hotels(
+                    destination=dest,
+                    check_in_date=trip.start_date.isoformat() if trip.start_date else None,
+                    check_out_date=trip.end_date.isoformat() if trip.end_date else None,
+                    adults=1,
+                    accommodations=trip.preferences.accommodations,
+                    excluded_accommodations=getattr(trip.preferences, "excluded_accommodations", None),
+                )
+                if hotel_resp.has_hotels:
+                    trip.hotel_options = hotel_resp
+                    asyncio.create_task(
+                        asyncio.to_thread(
+                            lambda: db.collection("trips").document(trip_id).set(
+                                {"hotelOptions": hotel_resp.model_dump(by_alias=True, mode="json")},
+                                merge=True,
+                            )
+                        )
+                    )
+            except Exception as h_err:
+                logger.warning("Could not pre-fetch hotel options for workspace %s: %r", trip_id, h_err)
+
     return TripWorkspace(trip=trip, plan=plan, route=route)
 
 
@@ -300,44 +642,50 @@ def delete_trip(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.post(
-    "/{trip_id}/members",
-    response_model=TripOut,
-    responses={
-        401: {"model": ErrorResponse},
-        403: {"model": ErrorResponse},
-        404: {"model": ErrorResponse},
-        503: {"model": ErrorResponse},
-    },
-)
-def add_trip_member(
+_MEMBER_ERRORS = {
+    401: {"model": ErrorResponse},
+    403: {"model": ErrorResponse, "description": "not_a_member, or owner_only on owner-only routes."},
+    404: {"model": ErrorResponse},
+    503: {"model": ErrorResponse},
+}
+
+
+@router.get("/{trip_id}/members", response_model=TripMembersOut, responses=_MEMBER_ERRORS)
+def list_trip_members(
     trip_id: Annotated[str, Path()],
-    payload: AddTripMemberRequest,
-    caller: UserOut = Depends(optional_profile),
+    caller: UserOut = Depends(require_profile),
     db: FirestoreClient = Depends(get_db),
-) -> TripOut:
-    """Add a collaborator (editor or viewer) to the trip. Owners only."""
-    return trips_service.add_trip_member(db, caller, trip_id, payload)
+) -> TripMembersOut:
+    """The trip's members (owner first) and its pending invites. Members only."""
+    return members_service.list_members(db, caller, trip_id)
 
 
-@router.delete(
-    "/{trip_id}/members/{user_id}",
-    response_model=TripOut,
-    responses={
-        401: {"model": ErrorResponse},
-        403: {"model": ErrorResponse},
-        404: {"model": ErrorResponse},
-        503: {"model": ErrorResponse},
-    },
-)
+@router.delete("/{trip_id}/members/{user_id}", response_model=TripOut, responses=_MEMBER_ERRORS)
 def remove_trip_member(
     trip_id: Annotated[str, Path()],
     user_id: Annotated[str, Path()],
-    caller: UserOut = Depends(optional_profile),
+    caller: UserOut = Depends(require_profile),
     db: FirestoreClient = Depends(get_db),
 ) -> TripOut:
-    """Remove a collaborator from the trip. Owners can remove anyone; members can remove themselves."""
+    """Remove a collaborator, or leave the trip yourself. Owners can remove anyone but an owner. Removing someone
+    who isn't a member is not an error: it just cancels their pending invite."""
     return trips_service.remove_trip_member(db, caller, trip_id, user_id)
+
+
+@router.post(
+    "/{trip_id}/invites",
+    response_model=InviteOut,
+    status_code=201,
+    responses={**_MEMBER_ERRORS, 400: {"model": ErrorResponse}, 422: {"model": ErrorResponse}},
+)
+def invite_to_trip(
+    trip_id: Annotated[str, Path()],
+    payload: InviteCreate,
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> InviteOut:
+    """Invite a user to join the trip as an editor. Owners only. Inviting again replaces the earlier invite."""
+    return members_service.invite_user(db, caller, trip_id, payload.uid)
 
 
 @router.put(

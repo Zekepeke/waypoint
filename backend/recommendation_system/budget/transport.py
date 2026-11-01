@@ -58,6 +58,15 @@ def transport_cost(
                 if request.departure is not None else "Add a departure city to include your flight.")
         return TransportCost(kind="none", destination=destination.name, note=note)
     km = geo.haversine_km(departure.location, destination.location)
+    if request.real_flight_cost_usd is not None and request.real_flight_cost_usd > 0:
+        return TransportCost(
+            kind="flight",
+            usd=float(request.real_flight_cost_usd),
+            distance_km=round(km),
+            origin=departure.name if departure else None,
+            destination=destination.name,
+            note=f"Real flight price, about {km:,.0f} km each way",
+        )
     if km < b.flight_min_km:
         return TransportCost(kind="ground", usd=_nearest_ten(2 * km * b.ground_usd_per_km), distance_km=round(km),
                              origin=departure.name, destination=destination.name,

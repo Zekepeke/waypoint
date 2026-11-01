@@ -1,0 +1,468 @@
+{
+  "airports": {
+    "AMA": {
+      "city": "Amarillo",
+      "lat": 0.0,
+      "lng": 0.0,
+      "name": "Amarillo"
+    },
+    "AMS": {
+      "city": "Amsterdam",
+      "lat": 52.3105,
+      "lng": 4.7683,
+      "name": "Amsterdam Airport Schiphol"
+    },
+    "ATH": {
+      "city": "Athens",
+      "lat": 37.9364,
+      "lng": 23.9445,
+      "name": "Athens International Airport"
+    },
+    "ATL": {
+      "city": "Atlanta",
+      "lat": 33.6407,
+      "lng": -84.4277,
+      "name": "Hartsfield\u2013Jackson Atlanta International Airport"
+    },
+    "AUS": {
+      "city": "Austin",
+      "lat": 30.1975,
+      "lng": -97.6664,
+      "name": "Austin-Bergstrom International Airport"
+    },
+    "BCN": {
+      "city": "Barcelona",
+      "lat": 41.2974,
+      "lng": 2.0833,
+      "name": "Josep Tarradellas Barcelona-El Prat Airport"
+    },
+    "BER": {
+      "city": "Berlin",
+      "lat": 52.3667,
+      "lng": 13.5033,
+      "name": "Berlin Brandenburg Airport"
+    },
+    "BKK": {
+      "city": "Bangkok",
+      "lat": 13.69,
+      "lng": 100.7501,
+      "name": "Suvarnabhumi Airport"
+    },
+    "BOS": {
+      "city": "Boston",
+      "lat": 42.3656,
+      "lng": -71.0096,
+      "name": "Boston Logan International Airport"
+    },
+    "BWI": {
+      "city": "Baltimore",
+      "lat": 39.1774,
+      "lng": -76.6684,
+      "name": "Baltimore/Washington International Airport"
+    },
+    "CDG": {
+      "city": "Paris",
+      "lat": 49.0097,
+      "lng": 2.5479,
+      "name": "Charles de Gaulle Airport"
+    },
+    "CHI": {
+      "city": "Chicago",
+      "lat": 41.9742,
+      "lng": -87.9073,
+      "name": "Chicago All Airports"
+    },
+    "CLT": {
+      "city": "Charlotte",
+      "lat": 35.2144,
+      "lng": -80.9473,
+      "name": "Charlotte Douglas International Airport"
+    },
+    "DCA": {
+      "city": "Washington",
+      "lat": 38.8512,
+      "lng": -77.0402,
+      "name": "Ronald Reagan Washington National Airport"
+    },
+    "DEN": {
+      "city": "Denver",
+      "lat": 39.8561,
+      "lng": -104.6737,
+      "name": "Denver International Airport"
+    },
+    "DFW": {
+      "city": "Dallas",
+      "lat": 32.8998,
+      "lng": -97.0403,
+      "name": "Dallas/Fort Worth International Airport"
+    },
+    "DTW": {
+      "city": "Detroit",
+      "lat": 42.2162,
+      "lng": -83.3554,
+      "name": "Detroit Metropolitan Wayne County Airport"
+    },
+    "DUB": {
+      "city": "Dublin",
+      "lat": 53.4264,
+      "lng": -6.2499,
+      "name": "Dublin Airport"
+    },
+    "DXB": {
+      "city": "Dubai",
+      "lat": 25.2532,
+      "lng": 55.3657,
+      "name": "Dubai International Airport"
+    },
+    "EWR": {
+      "city": "New York",
+      "lat": 40.6895,
+      "lng": -74.1745,
+      "name": "Newark Liberty International Airport"
+    },
+    "FCO": {
+      "city": "Rome",
+      "lat": 41.8003,
+      "lng": 12.2389,
+      "name": "Leonardo da Vinci\u2013Fiumicino Airport"
+    },
+    "FLL": {
+      "city": "Fort Lauderdale",
+      "lat": 26.0742,
+      "lng": -80.1506,
+      "name": "Fort Lauderdale-Hollywood International Airport"
+    },
+    "FRA": {
+      "city": "Frankfurt",
+      "lat": 50.0379,
+      "lng": 8.5622,
+      "name": "Frankfurt Airport"
+    },
+    "HND": {
+      "city": "Tokyo",
+      "lat": 35.5494,
+      "lng": 139.7798,
+      "name": "Tokyo Haneda Airport"
+    },
+    "HNL": {
+      "city": "Honolulu",
+      "lat": 21.3187,
+      "lng": -157.9224,
+      "name": "Daniel K. Inouye International Airport"
+    },
+    "HOU": {
+      "city": "Houston",
+      "lat": 29.6454,
+      "lng": -95.2789,
+      "name": "William P. Hobby Airport"
+    },
+    "IAD": {
+      "city": "Washington",
+      "lat": 38.9531,
+      "lng": -77.4565,
+      "name": "Washington Dulles International Airport"
+    },
+    "IAH": {
+      "city": "Houston",
+      "lat": 29.9902,
+      "lng": -95.3368,
+      "name": "George Bush Intercontinental Airport"
+    },
+    "IND": {
+      "city": "Indianapolis",
+      "lat": 39.7173,
+      "lng": -86.2944,
+      "name": "Indianapolis International Airport"
+    },
+    "JFK": {
+      "city": "New York",
+      "lat": 40.6413,
+      "lng": -73.7781,
+      "name": "John F. Kennedy International Airport"
+    },
+    "LAS": {
+      "city": "Las Vegas",
+      "lat": 36.084,
+      "lng": -115.1537,
+      "name": "Harry Reid International Airport"
+    },
+    "LAX": {
+      "city": "Los Angeles",
+      "lat": 33.9416,
+      "lng": -118.4085,
+      "name": "Los Angeles International Airport"
+    },
+    "LGA": {
+      "city": "New York",
+      "lat": 40.7769,
+      "lng": -73.874,
+      "name": "LaGuardia Airport"
+    },
+    "LGW": {
+      "city": "London",
+      "lat": 51.1537,
+      "lng": -0.1821,
+      "name": "Gatwick Airport"
+    },
+    "LHR": {
+      "city": "London",
+      "lat": 51.47,
+      "lng": -0.4543,
+      "name": "Heathrow Airport"
+    },
+    "LIN": {
+      "city": "Milan",
+      "lat": 45.4451,
+      "lng": 9.2767,
+      "name": "Milan Linate Airport"
+    },
+    "LON": {
+      "city": "London",
+      "lat": 51.47,
+      "lng": -0.4543,
+      "name": "London All Airports"
+    },
+    "MAD": {
+      "city": "Madrid",
+      "lat": 40.4839,
+      "lng": -3.568,
+      "name": "Adolfo Su\u00e1rez Madrid\u2013Barajas Airport"
+    },
+    "MCO": {
+      "city": "Orlando",
+      "lat": 28.4312,
+      "lng": -81.3081,
+      "name": "Orlando International Airport"
+    },
+    "MDW": {
+      "city": "Chicago",
+      "lat": 41.7868,
+      "lng": -87.7522,
+      "name": "Chicago Midway International Airport"
+    },
+    "MEL": {
+      "city": "Melbourne",
+      "lat": -37.669,
+      "lng": 144.841,
+      "name": "Melbourne Airport"
+    },
+    "MIA": {
+      "city": "Miami",
+      "lat": 25.7959,
+      "lng": -80.287,
+      "name": "Miami International Airport"
+    },
+    "MIL": {
+      "city": "Milan",
+      "lat": 45.6301,
+      "lng": 8.7255,
+      "name": "Milan All Airports"
+    },
+    "MSP": {
+      "city": "Minneapolis",
+      "lat": 44.8848,
+      "lng": -93.2223,
+      "name": "Minneapolis-Saint Paul International Airport"
+    },
+    "MUC": {
+      "city": "Munich",
+      "lat": 48.3537,
+      "lng": 11.775,
+      "name": "Munich Airport"
+    },
+    "MXP": {
+      "city": "Milan",
+      "lat": 45.6301,
+      "lng": 8.7255,
+      "name": "Milan Malpensa Airport"
+    },
+    "NRT": {
+      "city": "Tokyo",
+      "lat": 35.772,
+      "lng": 140.3929,
+      "name": "Narita International Airport"
+    },
+    "NYC": {
+      "city": "New York",
+      "lat": 40.6413,
+      "lng": -73.7781,
+      "name": "New York All Airports"
+    },
+    "OAK": {
+      "city": "Oakland",
+      "lat": 37.7213,
+      "lng": -122.2207,
+      "name": "Oakland International Airport"
+    },
+    "ORD": {
+      "city": "Chicago",
+      "lat": 41.9742,
+      "lng": -87.9073,
+      "name": "O'Hare International Airport"
+    },
+    "ORY": {
+      "city": "Paris",
+      "lat": 48.7262,
+      "lng": 2.3652,
+      "name": "Orly Airport"
+    },
+    "PAR": {
+      "city": "Paris",
+      "lat": 49.0097,
+      "lng": 2.5479,
+      "name": "Paris All Airports"
+    },
+    "PDX": {
+      "city": "Portland",
+      "lat": 45.5898,
+      "lng": -122.5951,
+      "name": "Portland International Airport"
+    },
+    "PHL": {
+      "city": "Philadelphia",
+      "lat": 0.0,
+      "lng": 0.0,
+      "name": "Philadelphia"
+    },
+    "PHX": {
+      "city": "Phoenix",
+      "lat": 33.4352,
+      "lng": -112.0101,
+      "name": "Phoenix Sky Harbor International Airport"
+    },
+    "ROM": {
+      "city": "Rome",
+      "lat": 41.8003,
+      "lng": 12.2389,
+      "name": "Rome All Airports"
+    },
+    "SAN": {
+      "city": "San Diego",
+      "lat": 32.7338,
+      "lng": -117.1933,
+      "name": "San Diego International Airport"
+    },
+    "SEA": {
+      "city": "Seattle",
+      "lat": 47.4502,
+      "lng": -122.3088,
+      "name": "Seattle\u2013Tacoma International Airport"
+    },
+    "SFO": {
+      "city": "San Francisco",
+      "lat": 37.6213,
+      "lng": -122.379,
+      "name": "San Francisco International Airport"
+    },
+    "SIN": {
+      "city": "Singapore",
+      "lat": 1.3644,
+      "lng": 103.9915,
+      "name": "Singapore Changi Airport"
+    },
+    "SJC": {
+      "city": "San Jose",
+      "lat": 37.3639,
+      "lng": -121.9289,
+      "name": "San Jose Mineta International Airport"
+    },
+    "SLC": {
+      "city": "Salt Lake City",
+      "lat": 40.7899,
+      "lng": -111.9791,
+      "name": "Salt Lake City International Airport"
+    },
+    "SYD": {
+      "city": "Sydney",
+      "lat": -33.9399,
+      "lng": 151.1753,
+      "name": "Sydney Kingsford Smith Airport"
+    },
+    "TPA": {
+      "city": "Tampa",
+      "lat": 27.9772,
+      "lng": -82.5311,
+      "name": "Tampa International Airport"
+    },
+    "TYO": {
+      "city": "Tokyo",
+      "lat": 35.5494,
+      "lng": 139.7798,
+      "name": "Tokyo All Airports"
+    },
+    "VIE": {
+      "city": "Vienna",
+      "lat": 48.1103,
+      "lng": 16.5697,
+      "name": "Vienna International Airport"
+    },
+    "WAS": {
+      "city": "Washington",
+      "lat": 38.9531,
+      "lng": -77.4565,
+      "name": "Washington All Airports"
+    },
+    "YVR": {
+      "city": "Vancouver",
+      "lat": 49.1967,
+      "lng": -123.1815,
+      "name": "Vancouver International Airport"
+    },
+    "YYZ": {
+      "city": "Toronto",
+      "lat": 43.6777,
+      "lng": -79.6248,
+      "name": "Toronto Pearson International Airport"
+    },
+    "ZRH": {
+      "city": "Zurich",
+      "lat": 47.4582,
+      "lng": 8.5555,
+      "name": "Zurich Airport"
+    }
+  },
+  "cities": {
+    "amarillo": "AMA",
+    "amsterdam": "AMS",
+    "athens": "ATH",
+    "atlanta": "ATL",
+    "austin": "AUS",
+    "bangkok": "BKK",
+    "barcelona": "BCN",
+    "berlin": "BER",
+    "boston": "BOS",
+    "chicago": "CHI",
+    "dallas": "DFW",
+    "denver": "DEN",
+    "dubai": "DXB",
+    "dublin": "DUB",
+    "frankfurt": "FRA",
+    "honolulu": "HNL",
+    "houston": "IAH",
+    "indianapolis": "IND",
+    "las vegas": "LAS",
+    "london": "LON",
+    "los angeles": "LAX",
+    "madrid": "MAD",
+    "melbourne": "MEL",
+    "miami": "MIA",
+    "milan": "MIL",
+    "munich": "MUC",
+    "new york": "NYC",
+    "orlando": "MCO",
+    "paris": "PAR",
+    "philadelphia": "PHL",
+    "rome": "ROM",
+    "san francisco": "SFO",
+    "seattle": "SEA",
+    "singapore": "SIN",
+    "sydney": "SYD",
+    "tokyo": "TYO",
+    "toronto": "YYZ",
+    "vancouver": "YVR",
+    "vienna": "VIE",
+    "washington": "WAS",
+    "west lafayette": "IND",
+    "zurich": "ZRH"
+  }
+}

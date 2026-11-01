@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useEffect, type ReactNode } from "react";
+import React, { useEffect, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import type { TripLocation, TripMapRenderProps, SwapSuggestion } from "./types";
-import type { MemberLocation, TripRouteResult } from "@/lib/api";
+import type { FlightRouteResponse, FlightRouteResult, HotelOption, MemberLocation, TripRouteResult } from "@/lib/api";
+import { formatFlightTime } from "@/components/itinerary/FlightDetailsWidget";
 import type { MapDiff } from "@/components/TripMap";
 
 // The map (and mapbox-gl, the page's largest library) loads in its own bundle: the itinerary shows without waiting
@@ -27,6 +28,11 @@ export interface PlanningMapAreaProps {
   preferredAirline?: string | null;
   startDate?: string | null;
   endDate?: string | null;
+  selectedFlight?: FlightRouteResult | null;
+  flightResponse?: FlightRouteResponse | null;
+  onFlightSelect?: (selected: FlightRouteResult) => void;
+  saveStatus?: string | null;
+  onFlushSave?: () => Promise<void> | void;
   isLoading?: boolean;
   /** The viewer's live position while they share their location. */
   selfPosition?: { lat: number; lng: number; accuracy: number } | null;
@@ -36,6 +42,11 @@ export interface PlanningMapAreaProps {
   children?: ReactNode;
   previewLocation?: (TripLocation | SwapSuggestion) | null;
   onDismissPreview?: () => void;
+  isFlightOpen?: boolean;
+  onToggleFlight?: () => void;
+  onCloseFlight?: () => void;
+  hotel?: HotelOption | null;
+  onSelectHotel?: (hotel: HotelOption) => void;
   /** Previewing an assistant change: how each stop differs, by location id (see TripMap). */
   diffs?: Record<string, MapDiff> | null;
 }
@@ -53,6 +64,11 @@ export default function PlanningMapArea({
   preferredAirline,
   startDate,
   endDate,
+  selectedFlight,
+  flightResponse,
+  onFlightSelect,
+  saveStatus,
+  onFlushSave,
   isLoading = false,
   selfPosition,
   memberLocations,
@@ -60,11 +76,90 @@ export default function PlanningMapArea({
   children,
   previewLocation,
   onDismissPreview,
+  isFlightOpen: controlledFlightOpen,
+  onToggleFlight,
+  onCloseFlight,
+  hotel,
+  onSelectHotel,
   diffs,
 }: PlanningMapAreaProps) {
   useEffect(() => {
     void loadTripMap();
   }, []);
+
+  const [internalFlightOpen, setInternalFlightOpen] = useState(false);
+  const [isSwappingFlight, setIsSwappingFlight] = useState(false);
+
+  const flightOpen = controlledFlightOpen !== undefined ? controlledFlightOpen : internalFlightOpen;
+  const toggleFlight = () => {
+    if (onToggleFlight) {
+      onToggleFlight();
+    } else {
+      setInternalFlightOpen((prev) => !prev);
+    }
+  };
+  const closeFlight = () => {
+    setIsSwappingFlight(false);
+    if (onCloseFlight) {
+      onCloseFlight();
+    } else {
+      setInternalFlightOpen(false);
+    }
+  };
+
+  const activeFlight: FlightRouteResult | null =
+    selectedFlight ?? flightResponse?.flight ?? null;
+
+  const flightOptions: FlightRouteResult[] = React.useMemo(() => {
+    const list: FlightRouteResult[] = [];
+    const seen = new Set<string>();
+    const addOption = (opt?: FlightRouteResult | null) => {
+      if (!opt) return;
+      const key = `${opt.airline}::${opt.flightNumber}::${opt.priceUsd}::${opt.segments?.[0]?.departingAt}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        list.push(opt);
+      }
+    };
+    if (flightResponse?.options && flightResponse.options.length > 0) {
+      flightResponse.options.forEach(addOption);
+    }
+    if (flightResponse?.additionalSuggestions && flightResponse.additionalSuggestions.length > 0) {
+      flightResponse.additionalSuggestions.forEach(addOption);
+    }
+    if (activeFlight) {
+      addOption(activeFlight);
+    }
+    return list;
+  }, [flightResponse, activeFlight]);
+
+  const showFlightSection = Boolean(
+    activeFlight ||
+    flightResponse?.hasFlight ||
+    tripType === "destination" ||
+    (startCityName && destinationCityName)
+  );
+
+  const firstSeg = activeFlight?.segments?.[0];
+  const lastSeg = activeFlight?.segments?.[activeFlight.segments.length - 1] ?? firstSeg;
+  const depTime = formatFlightTime(firstSeg?.departingAt);
+  const arrTime = formatFlightTime(lastSeg?.arrivingAt);
+
+  const fallbackBookingUrl = activeFlight
+    ? `https://www.google.com/travel/flights?q=Flights%20to%20${encodeURIComponent(
+        activeFlight.destinationAirport.iata
+      )}%20from%20${encodeURIComponent(activeFlight.originAirport.iata)}${startDate ? `%20on%20${startDate}` : ""}`
+    : "https://www.google.com/travel/flights";
+  const bookingUrl =
+    activeFlight?.bookingUrl && activeFlight.bookingUrl.startsWith("http")
+      ? activeFlight.bookingUrl
+      : fallbackBookingUrl;
+
+  const flightTriggerLabel = activeFlight
+    ? `${activeFlight.originAirport.iata} → ${activeFlight.destinationAirport.iata}`
+    : startCityName && destinationCityName
+    ? `${startCityName.split(",")[0]} → ${destinationCityName.split(",")[0]}`
+    : "Flight";
 
   return (
     <section
@@ -80,7 +175,7 @@ export default function PlanningMapArea({
           previewLocation,
           onDismissPreview,
         })
-      ) : isLoading ? (
+      ) : locations.length === 0 && !startCityName && !destinationCityName && isLoading ? (
         <div className="w-full h-full flex flex-col items-center justify-center bg-surface text-muted p-6 text-center select-none">
           <div className="w-8 h-8 rounded-full border-2 border-amber border-t-transparent animate-spin mb-3 shadow-xs" />
           <p className="text-sm font-semibold text-ink">Loading trip itinerary & route...</p>
@@ -106,31 +201,326 @@ export default function PlanningMapArea({
           </p>
         </div>
       ) : (
-        <TripMap
-          locations={locations}
-          selectedLocation={selectedLocation}
-          previewLocation={previewLocation}
-          onDismissPreview={onDismissPreview}
-          onSelectLocation={onSelectLocation}
-          selectedDay={selectedDay}
-          tripId={tripId ?? undefined}
-          routePoints={routeData?.points}
-          routeDistance={routeData?.distanceText}
-          routeDuration={routeData?.durationText}
-          tripType={tripType ?? undefined}
-          startCityName={startCityName ?? undefined}
-          destinationCityName={destinationCityName ?? undefined}
-          preferredAirline={preferredAirline ?? undefined}
-          startDate={startDate ?? undefined}
-          endDate={endDate ?? undefined}
-          selfPosition={selfPosition}
-          memberLocations={memberLocations}
-          diffs={diffs}
-        />
+        <>
+          <TripMap
+            locations={locations}
+            selectedLocation={selectedLocation}
+            previewLocation={previewLocation}
+            onDismissPreview={onDismissPreview}
+            onSelectLocation={onSelectLocation}
+            selectedDay={selectedDay}
+            tripId={tripId ?? undefined}
+            routePoints={routeData?.points}
+            routeDistance={routeData?.distanceText}
+            routeDuration={routeData?.durationText}
+            tripType={tripType ?? undefined}
+            startCityName={startCityName ?? undefined}
+            destinationCityName={destinationCityName ?? undefined}
+            preferredAirline={preferredAirline ?? undefined}
+            startDate={startDate ?? undefined}
+            endDate={endDate ?? undefined}
+            selectedFlight={selectedFlight}
+            selfPosition={selfPosition}
+            memberLocations={memberLocations}
+            hotel={hotel}
+            onSelectHotel={onSelectHotel}
+            diffs={diffs}
+          />
+          {isLoading && (
+            <div className="absolute top-4 left-1/2 -translate-x-1/2 z-20 pointer-events-none animate-in fade-in duration-150">
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-panel/90 backdrop-blur-md border border-border shadow-md text-xs font-semibold text-ink">
+                <div className="w-3.5 h-3.5 rounded-full border-2 border-amber border-t-transparent animate-spin" />
+                <span>Updating plan…</span>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Top Left of Map: Flight Widget Trigger & Pop-Down Card */}
+      {showFlightSection && (
+        <div className="absolute top-4 left-4 z-30 flex flex-col items-start gap-2 pointer-events-none [&>*]:pointer-events-auto">
+          {/* Top Left Trigger Button */}
+          <button
+            type="button"
+            onClick={toggleFlight}
+            className={`flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold shadow-md backdrop-blur-md transition-all cursor-pointer ${
+              flightOpen
+                ? "border-teal-500 bg-teal-600 text-white shadow-teal-600/25 ring-2 ring-teal-500/20"
+                : "border-border/80 bg-panel/95 text-ink hover:border-teal-500/70 hover:bg-panel"
+            }`}
+            aria-label={flightOpen ? "Close flight details" : "Open flight details"}
+            title="View flight details on map"
+          >
+            <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z" />
+            </svg>
+            <span>{flightTriggerLabel}</span>
+            {activeFlight?.priceFormatted && (
+              <span className={flightOpen ? "text-white font-bold" : "text-ink font-bold"}>
+                · {activeFlight.priceFormatted}
+              </span>
+            )}
+            <svg
+              className={`w-3.5 h-3.5 transform transition-transform ${flightOpen ? "rotate-180" : ""}`}
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+            >
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+            </svg>
+          </button>
+
+          {/* Opened Flight Card */}
+          {flightOpen && (
+            <div className="w-[90vw] sm:w-[420px] max-w-[calc(100vw-2rem)] bg-panel/95 backdrop-blur-md border border-teal-500/30 rounded-2xl shadow-xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+              {/* Header */}
+              <div className="p-3 border-b border-border/60 bg-surface/50 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  {isSwappingFlight ? (
+                    <button
+                      type="button"
+                      onClick={() => setIsSwappingFlight(false)}
+                      className="inline-flex items-center gap-1 px-2 py-1 -ml-1 rounded-md text-xs font-semibold text-black hover:bg-teal-500/10 transition-colors cursor-pointer"
+                      title="Back to selected flight"
+                    >
+                      <svg className="w-3.5 h-3.5 text-black" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
+                      </svg>
+                      <span className="text-black font-semibold">Back</span>
+                    </button>
+                  ) : (
+                    <div className="w-6 h-6 rounded-md bg-teal-500/10 flex items-center justify-center shrink-0 border border-teal-500/20">
+                      <svg className="w-3.5 h-3.5 text-black" viewBox="0 0 24 24" fill="currentColor">
+                        <path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z" />
+                      </svg>
+                    </div>
+                  )}
+                  <span className="font-bold text-xs text-black truncate">
+                    {isSwappingFlight ? "Select Flight" : (activeFlight?.airline || "Flight Details")}
+                  </span>
+                  {!isSwappingFlight && activeFlight?.flightNumber && (
+                    <span className="px-1.5 py-0.5 rounded bg-teal-500/10 text-black border border-teal-500/20 text-[10px] font-bold font-mono">
+                      {activeFlight.flightNumber}
+                    </span>
+                  )}
+                </div>
+
+                {/* Corner controls: Close button */}
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={closeFlight}
+                    className="p-1.5 rounded-lg text-muted hover:text-black hover:bg-surface border border-border/60 transition-colors cursor-pointer"
+                    title="Close flight card"
+                    aria-label="Close flight card"
+                  >
+                    <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <line x1="18" y1="6" x2="6" y2="18" />
+                      <line x1="6" y1="6" x2="18" y2="18" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+
+              {/* Body: Flight Options List (when swapping) or Selected Flight Summary (default) */}
+              {isSwappingFlight ? (
+                <div className="p-3 max-h-[360px] overflow-y-auto space-y-2 text-xs">
+                  {flightOptions.length > 0 ? (
+                    flightOptions.map((opt, idx) => {
+                      const isSelected = Boolean(activeFlight && (
+                        (opt.flightNumber && opt.flightNumber === activeFlight.flightNumber && opt.airline === activeFlight.airline) ||
+                        (opt.priceUsd === activeFlight.priceUsd && opt.airline === activeFlight.airline && opt.durationText === activeFlight.durationText)
+                      ));
+                      const optFirstSeg = opt.segments?.[0];
+                      const optLastSeg = opt.segments?.[opt.segments.length - 1] ?? optFirstSeg;
+                      const optDepTime = formatFlightTime(optFirstSeg?.departingAt);
+                      const optArrTime = formatFlightTime(optLastSeg?.arrivingAt);
+                      const stopsText = opt.stops === 0 ? "Nonstop" : `${opt.stops} stop${opt.stops > 1 ? "s" : ""}`;
+
+                      return (
+                        <div
+                          key={`${opt.airline}-${opt.flightNumber || idx}-${idx}`}
+                          onClick={() => {
+                            onFlightSelect?.(opt);
+                            setIsSwappingFlight(false);
+                          }}
+                          className={`p-3 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${
+                            isSelected
+                              ? "border-amber bg-amber/5 ring-1 ring-amber/50"
+                              : "border-border/80 bg-surface/80 hover:border-amber/60 hover:bg-surface"
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-ink truncate">{opt.airline}</span>
+                              {opt.flightNumber && (
+                                <span className="px-1.5 py-0.5 rounded bg-teal-500/10 text-black border border-teal-500/20 text-[10px] font-mono font-bold">
+                                  {opt.flightNumber}
+                                </span>
+                              )}
+                              {isSelected && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber/20 text-amber-800 dark:text-amber-300 font-bold text-[10px]">
+                                  Selected
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[11px] text-muted mt-1">
+                              <span className="font-mono font-medium text-ink">
+                                {opt.originAirport.iata} → {opt.destinationAirport.iata}
+                              </span>
+                              {optDepTime && optArrTime && (
+                                <>
+                                  <span>·</span>
+                                  <span>{optDepTime} - {optArrTime}</span>
+                                </>
+                              )}
+                              <span>·</span>
+                              <span>{opt.durationText}</span>
+                              <span>·</span>
+                              <span>{stopsText}</span>
+                            </div>
+                          </div>
+
+                          <div className="text-right shrink-0">
+                            <span className="block font-extrabold text-ink font-mono text-sm">
+                              {opt.priceFormatted || (opt.priceUsd ? `$${Math.round(opt.priceUsd)}` : "Live Price")}
+                            </span>
+                            <button
+                              type="button"
+                              className={`mt-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all ${
+                                isSelected
+                                  ? "bg-amber text-white shadow-xs"
+                                  : "bg-surface border border-border text-ink hover:border-amber hover:text-amber"
+                              }`}
+                            >
+                              {isSelected ? "Current" : "Select"}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })
+                  ) : (
+                    <div className="py-6 text-center text-muted">
+                      <p className="text-xs">No additional flights available for this route.</p>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="p-3.5 space-y-3 text-xs">
+                  {activeFlight ? (
+                    <>
+                      {/* Airport-to-Airport Basic Timings & Route */}
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <span className="block text-base font-extrabold text-ink font-mono tracking-tight">
+                            {activeFlight.originAirport.iata}
+                          </span>
+                          <span className="block text-[11px] font-medium text-muted truncate mt-0.5">
+                            {activeFlight.originAirport.cityName || activeFlight.originAirport.name}
+                          </span>
+                          {depTime && (
+                            <span className="block text-xs font-bold text-ink mt-1">
+                              {depTime}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex-1 flex flex-col items-center px-1">
+                          <span className="text-[10px] font-semibold text-muted tracking-tight mb-1">
+                            {activeFlight.durationText || "Flight"}
+                          </span>
+                          <div className="w-full flex items-center">
+                            <div className="h-0.5 w-full bg-border relative flex items-center justify-center">
+                              <div className="w-1.5 h-1.5 rounded-full bg-teal-500 absolute -left-0.5" />
+                              <svg className="w-3.5 h-3.5 text-teal-600 transform rotate-90" viewBox="0 0 24 24" fill="currentColor">
+                                <path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z" />
+                              </svg>
+                              <div className="w-1.5 h-1.5 rounded-full bg-teal-500 absolute -right-0.5" />
+                            </div>
+                          </div>
+                          {activeFlight.stops === 0 ? (
+                            <span className="text-[9px] font-semibold text-emerald-700 bg-emerald-500/10 px-1.5 py-0.2 rounded mt-1 border border-emerald-500/20">
+                              Nonstop
+                            </span>
+                          ) : (
+                            <span className="text-[9px] font-semibold text-amber bg-amber/10 px-1.5 py-0.2 rounded mt-1 border border-amber/20">
+                              {activeFlight.stops} {activeFlight.stops === 1 ? "stop" : "stops"}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="min-w-0 flex-1 text-right">
+                          <span className="block text-base font-extrabold text-ink font-mono tracking-tight">
+                            {activeFlight.destinationAirport.iata}
+                          </span>
+                          <span className="block text-[11px] font-medium text-muted truncate mt-0.5">
+                            {activeFlight.destinationAirport.cityName || activeFlight.destinationAirport.name}
+                          </span>
+                          {arrTime && (
+                            <span className="block text-xs font-bold text-ink mt-1">
+                              {arrTime}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Bottom row: Price, Swap, and Book */}
+                      <div className="pt-2.5 border-t border-border/50 flex items-center justify-between gap-2">
+                        <div>
+                          <span className="text-sm font-extrabold text-ink font-mono">
+                            {activeFlight.priceFormatted || (activeFlight.priceUsd ? `$${Math.round(activeFlight.priceUsd)}` : "Live Price")}
+                          </span>
+                          <span className="block text-[9px] text-muted">per traveler</span>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setIsSwappingFlight(true)}
+                            className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-black bg-teal-500/10 hover:bg-teal-500/20 border border-teal-500/30 dark:bg-teal-900/30 dark:border-teal-700 transition-all cursor-pointer inline-flex items-center gap-1 shadow-xs"
+                            title="Show available flights to swap"
+                          >
+                            <svg className="w-3.5 h-3.5 text-black" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
+                            </svg>
+                            <span className="text-black">Swap Flight</span>
+                          </button>
+
+                          <a
+                            href={bookingUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-teal-600 hover:bg-teal-700 text-white shadow-xs transition-colors cursor-pointer no-underline"
+                          >
+                            <span>Book</span>
+                            <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                              <path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6M15 3h6v6M10 14L21 3" strokeLinecap="round" strokeLinejoin="round" />
+                            </svg>
+                          </a>
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="py-2 text-center text-muted">
+                      <p className="text-xs">No live flight selected for this route.</p>
+                      <button
+                        type="button"
+                        onClick={() => setIsSwappingFlight(true)}
+                        className="mt-2 px-3 py-1 text-xs font-semibold text-black bg-teal-500/10 hover:bg-teal-500/20 rounded-lg border border-teal-500/30 cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <span className="text-black">Search flight options</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       )}
 
       {children}
     </section>
   );
 }
-

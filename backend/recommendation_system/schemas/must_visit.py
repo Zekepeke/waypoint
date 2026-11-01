@@ -21,8 +21,8 @@ class MustVisitTripContext(CamelModel):
 
     @model_validator(mode="after")
     def _check_stops(self) -> "MustVisitTripContext":
-        if self.trip_type == "destination" and len(self.stops) != 1:
-            raise ValueError("a destination trip has exactly one stop")
+        if self.trip_type == "destination" and len(self.stops) < 1:
+            raise ValueError("a destination trip needs at least one stop")
         if self.trip_type == "road_trip" and len(self.stops) < 2:
             raise ValueError("a road trip needs at least two stops")
         if len(self.stops) > get_recommender_config().limits.max_stops:

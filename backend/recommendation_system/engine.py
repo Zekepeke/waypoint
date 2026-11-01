@@ -27,6 +27,28 @@ from recommendation_system.schemas.conversion import to_recommendation
 from recommendation_system.scoring import eligible, score_candidates
 
 
+def allocate_destination_days(total_days: int, num_stops: int) -> list[int]:
+    """Allocate trip days across destination stops so that every additional stop
+    gets time for activities (>= 1 day), and the final destination has the most amount of days."""
+    if num_stops <= 1:
+        return [total_days]
+
+    k = num_stops - 1
+    if total_days <= num_stops:
+        alloc = [1] * min(total_days, num_stops)
+        while len(alloc) < num_stops:
+            alloc.append(0)
+        return alloc
+
+    d_add = max(1, total_days // (k + 2))
+    d_final = total_days - (k * d_add)
+    while d_final <= d_add and d_add > 1:
+        d_add -= 1
+        d_final = total_days - (k * d_add)
+
+    return [d_add] * k + [d_final]
+
+
 @dataclass
 class GenerationResult:
     stops: list[StopOut]
@@ -222,14 +244,58 @@ def _plan_once(
     dates = [request.start_date + timedelta(days=i) for i in range(request.day_count)]
 
     if request.trip_type == "destination":
-        stop_days = {0: len(dates)}
+        num_stops = len(pool.stops)
         top_k = config.road_trip.attractiveness_top_k
-        attractiveness = {0: round(sum(sc.score for sc in segments.activities("stop:0")[:top_k]), 3)}
-        days = plan_stay(dates, pool.stops[0], pool.bubbles, segments.activities("stop:0"),
-                         segments.meals("stop:0"), ctx, 0)
-        legs: list[LegOut] = []
+        attractiveness = {
+            i: round(sum(sc.score for sc in segments.activities(f"stop:{i}")[:top_k]), 3)
+            for i in range(num_stops)
+        }
+        if num_stops <= 1:
+            stop_days = {0: len(dates)}
+            days = plan_stay(
+                dates, pool.stops[0], pool.bubbles, segments.activities("stop:0"),
+                segments.meals("stop:0"), ctx, 0
+            )
+            legs: list[LegOut] = []
+        else:
+            allocations = allocate_destination_days(len(dates), num_stops)
+            stop_days = {i: allocations[i] for i in range(num_stops)}
+            days = []
+            curr_day_idx = 0
+            curr_date_idx = 0
+            for i in range(num_stops):
+                stop_count = allocations[i]
+                if stop_count <= 0:
+                    continue
+                stop_dates = dates[curr_date_idx : curr_date_idx + stop_count]
+                stop_bubbles = [b for b in pool.bubbles if b.stop_index == i]
+                stop_acts = segments.activities(f"stop:{i}")
+                stop_meals = segments.meals(f"stop:{i}")
+                stop_plan_days = plan_stay(
+                    stop_dates, pool.stops[i], stop_bubbles, stop_acts, stop_meals, ctx, curr_day_idx
+                )
+                days.extend(stop_plan_days)
+                curr_day_idx += len(stop_plan_days)
+                curr_date_idx += stop_count
+
+            legs = []
+            for i in range(num_stops - 1):
+                pool_legs = getattr(pool, "legs", None) or []
+                if i < len(pool_legs):
+                    leg_dist = pool_legs[i].distance_km
+                    leg_dur = pool_legs[i].duration_min
+                else:
+                    from recommendation_system import geo
+                    leg_dist = round(geo.haversine_km(pool.stops[i].location, pool.stops[i + 1].location), 1)
+                    leg_dur = round(leg_dist / 800.0 * 60.0, 1)
+                legs.append(LegOut(index=i, from_stop=i, to_stop=i + 1, distance_km=leg_dist, duration_min=leg_dur, transit_days=0))
     else:
-        order, spots, destination = search.road_trip_roles(len(pool.stops), request.round_trip)
+        if getattr(pool, "order", None) is not None:
+            order = pool.order
+            spots = pool.spots if pool.spots is not None else []
+            destination = pool.destination
+        else:
+            order, spots, destination = search.road_trip_roles(len(pool.stops), request.round_trip)
         days, legs, stop_days, attractiveness = plan_road_trip(pool, order, spots, destination, dates, segments,
                                                                ctx, warnings)
 
