@@ -177,10 +177,19 @@ def test_create_destination_trip_success():
         app.dependency_overrides.clear()
 
 
+def _unconfigured_places_service():
+    """A PlacesService with no API keys, so creating a trip never reaches the real Geoapify or Mapbox: stops resolve
+    from the built-in city coordinates and the live route check is skipped, as on a server with no keys."""
+    from app.services.places import PlacesService
+
+    return PlacesService(geoapify_key=None, mapbox_token=None)
+
+
 def test_create_road_trip_success():
     client = TestClient(app)
     user = make_profile()
     app.dependency_overrides[dependencies.require_profile] = lambda: user
+    app.dependency_overrides[dependencies.get_places_service] = _unconfigured_places_service
 
     mock_db = MagicMock()
     mock_trip_ref = MagicMock()
@@ -536,6 +545,7 @@ def test_post_trip_with_place_ids_stores_and_returns_place_ids():
     user = make_profile(uid="user-place-1")
     app.dependency_overrides[dependencies.require_profile] = lambda: user
     app.dependency_overrides[dependencies.optional_profile] = lambda: user
+    app.dependency_overrides[dependencies.get_places_service] = _unconfigured_places_service
 
     mock_db = MagicMock()
     mock_trip_ref = MagicMock()
