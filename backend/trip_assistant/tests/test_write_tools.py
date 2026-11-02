@@ -11,7 +11,7 @@ from datetime import date
 from typing import Any
 from unittest.mock import MagicMock
 
-from recommendation_system.config import get_recommender_config
+from app.schemas.trips import PlaceItem
 from recommendation_system.schemas import Day
 from trip_assistant.agent.events import ToolFinished
 from trip_assistant.agent.loop import run_turn
@@ -67,13 +67,6 @@ def test_proposing_never_writes_to_the_trip() -> None:
     assert edit is not None and [len(d.activities) for d in edit.days] == [2, 2, 1]
 
 
-def test_a_must_visit_cant_be_removed() -> None:
-    ctx = _ctx()
-    out = _call(ctx, "propose_plan_change", {"ops": [{"op": "remove", "stop": "louvre"}]})
-    assert out["ok"] is False and "must-visit" in out["problems"][0]
-    assert ctx.change_draft.is_empty
-
-
 def test_add_takes_the_first_free_slot_that_leaves_time_to_get_there() -> None:
     ctx = _ctx()
     out = _call(ctx, "propose_plan_change", {"ops": [{"op": "add", "new_place": "Sainte-Chapelle", "day": 2}]})
@@ -90,16 +83,16 @@ def test_only_the_trips_own_places_can_be_added() -> None:
     assert out["ok"] is False and "isn't one of this trip's places" in out["problems"][0]
 
 
-def test_a_swapped_in_place_must_be_open_in_the_slot() -> None:
-    ctx = _ctx()
-    # Musée d'Orsay is on Monday; the gallery is closed Mondays.
-    closed = _call(ctx, "propose_plan_change",
+def test_a_swapped_in_place_takes_the_slot_and_warns_if_its_closed() -> None:
+    # Musée d'Orsay is on Monday; the gallery is closed Mondays: it's swapped in as asked, with a warning.
+    closed = _call(_ctx(), "propose_plan_change",
                    {"ops": [{"op": "replace", "stop": "Orsay", "new_place": "Closed Mondays Gallery"}]})
-    assert closed["ok"] is False and "isn't open" in closed["problems"][0]
-    # Musée Rodin is on Wednesday, when it's open: it takes Rodin's slot exactly.
+    assert closed["ok"] is True and any("closed on Mondays" in w for w in closed["warnings"])
+    # Musée Rodin is on Wednesday, when it's open: it takes Rodin's slot exactly, with nothing to warn about.
+    ctx = _ctx()
     swapped = _call(ctx, "propose_plan_change",
                     {"ops": [{"op": "replace", "stop": "p_rodin", "new_place": "p_monclosed"}]})
-    assert swapped["ok"] is True
+    assert swapped["ok"] is True and "warnings" not in swapped
     assert _day(ctx, 3) == [("Closed Mondays Gallery", "10:00", "11:30")]
 
 
@@ -122,15 +115,25 @@ def test_the_names_models_reach_for_are_accepted() -> None:
 
 def test_an_edit_that_changes_nothing_is_refused() -> None:
     ctx = _ctx()
-    out = _call(ctx, "propose_plan_change", {"ops": [{"op": "move", "stop": "Louvre"}]})
+    out = _call(ctx, "propose_plan_change", {"ops": [{"op": "move", "stop": "Louvre", "day": 1, "start": "09:00"}]})
     assert out["ok"] is False and "where it is" in out["problems"][0]
     assert ctx.change_draft.is_empty
 
 
-def test_moving_to_a_day_its_closed_says_so() -> None:
+def test_a_move_within_its_day_needs_a_time() -> None:
+    # "Dinner a bit later": the first free slot (12:25) would be earlier, so the model has to say when.
+    ctx = _ctx()
+    out = _call(ctx, "propose_plan_change", {"ops": [{"op": "move", "stop": "Dinner Place"}]})
+    assert out["ok"] is False and "Say what time Dinner Place should start" in out["problems"][0]
+
+
+def test_moving_to_a_day_its_closed_is_proposed_with_a_warning() -> None:
     ctx = _ctx()
     out = _call(ctx, "propose_plan_change", {"ops": [{"op": "move", "stop": "Louvre", "day": 2}]})
-    assert out["ok"] is False and "closed on Tuesdays" in out["problems"][0]
+    assert out["ok"] is True, out
+    assert any("closed on Tuesdays" in w for w in out["warnings"])
+    assert "Louvre Museum" in [name for name, _, _ in _day(ctx, 2)]
+    assert ctx.change_draft.warnings == out["warnings"]
 
 
 def test_move_and_retime() -> None:
@@ -146,12 +149,47 @@ def test_move_and_retime() -> None:
                                  "Move Eiffel Tower on day 2 to 14:00-16:00"]
 
 
-def test_a_visit_without_time_to_get_there_goes_back_to_the_model() -> None:
+def test_a_visit_without_time_to_get_there_is_proposed_with_a_warning() -> None:
     ctx = _ctx()
-    # Rodin ends 11:30 across town; Orsay can't start the same minute.
+    # Rodin ends 11:30 across town; Orsay starting the same minute is what was asked, so it's proposed as asked.
     out = _call(ctx, "propose_plan_change", {"ops": [{"op": "move", "stop": "Orsay", "day": 3, "start": "11:30"}]})
-    assert out["ok"] is False and "takes about" in out["problems"][0]
-    assert ctx.change_draft.is_empty
+    assert out["ok"] is True, out
+    assert ("Musée d'Orsay", "11:30", "13:30") in _day(ctx, 3)
+    assert any("takes about" in w for w in out["warnings"])
+
+
+def test_a_later_call_that_fixes_a_warning_clears_it() -> None:
+    ctx = _ctx()
+    _call(ctx, "propose_plan_change", {"ops": [{"op": "move", "stop": "Louvre", "day": 2}]})
+    out = _call(ctx, "propose_plan_change", {"ops": [{"op": "move", "stop": "Louvre", "day": 3, "start": "13:00"}]})
+    assert out["ok"] is True, out
+    assert "warnings" not in out and ctx.change_draft.warnings == []
+
+
+def test_a_day_past_its_pace_is_proposed_as_asked() -> None:
+    ctx = _ctx()
+    # Day 1 already has two activities; the fixture trip is relaxed or moderate, and a third and fourth go on anyway.
+    out = _call(ctx, "propose_plan_change", {"ops": [
+        {"op": "add", "new_place": "Sainte-Chapelle", "day": 1, "start": "17:30"},
+        {"op": "move", "stop": "Musée Rodin", "day": 1, "start": "19:30"},
+    ]})
+    assert out["ok"] is True, out
+    assert not any("pace" in w for w in out.get("warnings", []))
+    assert len(_day(ctx, 1)) == 5
+
+
+def test_a_start_before_the_usual_day_is_proposed_as_asked() -> None:
+    ctx = _ctx()
+    out = _call(ctx, "propose_plan_change", {"ops": [{"op": "retime", "stop": "Musée Rodin", "start": "06:30"}]})
+    assert out["ok"] is True, out
+    assert _day(ctx, 3)[0] == ("Musée Rodin", "06:30", "08:00")
+
+
+def test_removing_a_must_visit_is_proposed_with_a_warning() -> None:
+    ctx = _ctx()
+    out = _call(ctx, "propose_plan_change", {"ops": [{"op": "remove", "stop": "Louvre"}]})
+    assert out["ok"] is True, out
+    assert any("must-visit" in w for w in out["warnings"])
 
 
 def test_edits_in_one_turn_add_up_to_one_change_set() -> None:
@@ -167,18 +205,21 @@ def test_edits_in_one_turn_add_up_to_one_change_set() -> None:
     assert [(v.name, v.change) for v in preview.days[1].after][-1] == ("Musée d'Orsay", "moved")
 
 
-def test_relax_day_gives_the_rules_then_keeps_must_visits_and_meals() -> None:
+def test_relax_day_keeps_must_visits_and_drops_what_its_told() -> None:
     ctx = _ctx()
     rules = _call(ctx, "relax_day", {"day": 1})
     locked = {s["name"]: s.get("locked") for s in rules["stops"]}
-    assert locked == {"Louvre Museum": "must-visit", "Bistro Lunch": "meal", "Musée d'Orsay": None}
-    assert rules["activities_now"] == 2 and rules["keep_at_most"] == 1
+    assert locked == {"Louvre Museum": "must-visit", "Bistro Lunch": None, "Musée d'Orsay": None}
+    avoid = {s["name"]: s.get("avoid_dropping") for s in rules["stops"]}
+    assert avoid == {"Louvre Museum": None, "Bistro Lunch": "meal", "Musée d'Orsay": None}
+    assert rules["activities_now"] == 2 and rules["suggest_keep"] == 1
     assert ctx.change_draft.is_empty
 
-    meal = _call(ctx, "relax_day", {"day": 1, "drop": ["Bistro Lunch"]})
-    assert meal["ok"] is False
-    must = _call(ctx, "relax_day", {"day": 1, "drop": ["Louvre Museum"]})
-    assert must["ok"] is False and "must-visit" in must["problems"][0]
+    # A meal goes if that's what the traveler wants dropped; a must-visit stays (Story 9: relaxing keeps them).
+    meal = _call(_ctx(), "relax_day", {"day": 1, "drop": ["Bistro Lunch"]})
+    assert meal["ok"] is True, meal
+    must = _call(_ctx(), "relax_day", {"day": 1, "drop": ["Louvre Museum"]})
+    assert must["ok"] is False and "must-visit" in must["problems"][0] and "propose_plan_change" in must["problems"][0]
 
     done = _call(ctx, "relax_day", {"day": 1, "drop": ["Musée d'Orsay"]})
     assert done["ok"] is True
@@ -186,18 +227,18 @@ def test_relax_day_gives_the_rules_then_keeps_must_visits_and_meals() -> None:
     assert [name for name, _, _ in _day(ctx, 1)] == ["Louvre Museum", "Bistro Lunch"]
 
 
-def test_pace_and_relaxing_rules() -> None:
-    config = get_recommender_config()
+def test_pace_is_no_limit_but_relaxing_must_lighten_the_day() -> None:
     before = fx.days()
     louvre, lunch, orsay = before[0].activities
     extra = [orsay.model_copy(update={"place_id": f"p_x{i}", "name": f"Extra {i}", "start_time": f"{17 + i}:30",
                                       "end_time": f"{17 + i}:45", "travel_minutes_from_previous": 0})
              for i in range(2)]
     busier = [before[0].model_copy(update={"activities": [louvre, lunch, orsay, *extra]}), *before[1:]]
-    problems = verify_plan(before, busier, config, "relaxed")
-    assert any("relaxed pace allows 3" in p for p in problems)
+    assert verify_plan(before, busier).problems == []
     unchanged: list[Day] = fx.days()
-    assert any("isn't more relaxed" in p for p in verify_plan(before, unchanged, config, "moderate", MONDAY))
+    assert any("isn't more relaxed" in p for p in verify_plan(before, unchanged, MONDAY).problems)
+    no_lunch = [before[0].model_copy(update={"activities": [louvre, orsay]}), *before[1:]]
+    assert verify_plan(before, no_lunch, MONDAY).problems == []
 
 
 MONDAY = fx.MONDAY
@@ -268,10 +309,10 @@ def test_ordinary_answers_and_explained_failures_are_left_alone() -> None:
     assert not any(isinstance(e, AnswerReset) for e in _turn(llm, _ctx(), "what's first on day 3?"))
     # The edit tool ran and refused; explaining why isn't a missing proposal.
     llm = ScriptedLLMClient([
-        tool_calls(("propose_plan_change", '{"ops":[{"op":"move","stop":"Louvre","day":2}]}')),
-        reply("I couldn't draft that: the Louvre is closed on Tuesdays."),
+        tool_calls(("propose_plan_change", '{"ops":[{"op":"add","new_place":"Notre-Dame","day":2}]}')),
+        reply("I couldn't draft that: Notre-Dame isn't one of this trip's places."),
     ])
-    assert not any(isinstance(e, AnswerReset) for e in _turn(llm, _ctx(), "move the Louvre to day 2"))
+    assert not any(isinstance(e, AnswerReset) for e in _turn(llm, _ctx(), "add Notre-Dame to day 2"))
     assert len(llm.calls) == 2
 
 
@@ -279,14 +320,14 @@ def test_a_turn_that_ends_without_text_is_asked_for_its_answer_once() -> None:
     from trip_assistant.agent.loop import NO_ANSWER_GIVEN, TurnCompleted
 
     llm = ScriptedLLMClient([
-        tool_calls(("propose_plan_change", '{"ops":[{"op":"move","stop":"Louvre","day":2}]}')),
+        tool_calls(("propose_plan_change", '{"ops":[{"op":"add","new_place":"Notre-Dame","day":2}]}')),
         reply(""),
-        reply("The Louvre is closed on Tuesdays, so it can't move to day 2."),
+        reply("Notre-Dame isn't one of this trip's places, so I can't add it."),
     ])
-    events = _turn(llm, _ctx(), "move the Louvre to day 2")
+    events = _turn(llm, _ctx(), "add Notre-Dame to day 2")
     assert llm.calls[2].messages[-1].content == NO_ANSWER_GIVEN
     done = next(e for e in events if isinstance(e, TurnCompleted))
-    assert "closed on Tuesdays" in done.result.answer
+    assert "isn't one of this trip's places" in done.result.answer
 
 
 def test_when_the_model_gives_no_answer_the_tools_results_answer() -> None:
@@ -295,11 +336,11 @@ def test_when_the_model_gives_no_answer_the_tools_results_answer() -> None:
 
     # The edit was refused, then the model fails to answer at all: the refusal is the answer.
     llm = ScriptedLLMClient([
-        tool_calls(("propose_plan_change", '{"ops":[{"op":"move","stop":"Louvre","day":2}]}')),
+        tool_calls(("propose_plan_change", '{"ops":[{"op":"add","new_place":"Notre-Dame","day":2}]}')),
         LLMUnavailable("Tool choice is none, but model called a tool"),
     ])
-    done = next(e for e in _turn(llm, _ctx(), "move the Louvre to day 2") if isinstance(e, TurnCompleted))
-    assert done.result.answer.startswith("I couldn't make that change: Louvre Museum is closed on Tuesdays")
+    done = next(e for e in _turn(llm, _ctx(), "add Notre-Dame to day 2") if isinstance(e, TurnCompleted))
+    assert done.result.answer.startswith("I couldn't make that change: 'Notre-Dame' isn't one of this trip's places")
     # A change was drafted, then nothing came back twice: the draft is described.
     ctx = _ctx()
     llm = ScriptedLLMClient([tool_calls(("relax_day", '{"day":1,"drop":["Musée d\'Orsay"]}')), reply(""), reply("")])
@@ -307,7 +348,96 @@ def test_when_the_model_gives_no_answer_the_tools_results_answer() -> None:
     assert done.result.answer.startswith("I've drafted this change: Make day 1 more relaxed")
 
 
-def test_adding_a_planned_place_says_to_move_it() -> None:
-    out = _call(_ctx(), "propose_plan_change", {"ops": [{"op": "add", "new_place": "Musée d'Orsay", "day": 3}]})
-    assert out["ok"] is False
-    assert "already in the itinerary (day 1, 15:00)" in out["problems"][0] and '"op":"move"' in out["problems"][0]
+def test_adding_a_planned_place_moves_or_retimes_it() -> None:
+    ctx = _ctx()
+    out = _call(ctx, "propose_plan_change", {"ops": [{"op": "add", "new_place": "Musée d'Orsay", "day": 3}]})
+    assert out["ok"] is True, out
+    assert out["change_log"][0].startswith("Move Musée d'Orsay from day 1 to day 3")
+    longer = _call(_ctx(), "propose_plan_change", {"ops": [{"op": "add", "new_place": "Louvre", "minutes": 240}]})
+    assert longer["ok"] is True and longer["change_log"] == ["Change Louvre Museum on day 1 to 09:00-13:00"]
+    same_day = _call(_ctx(), "propose_plan_change", {"ops": [{"op": "move", "stop": "Louvre", "day": 1,
+                                                              "minutes": 240}]})
+    assert same_day["ok"] is True and same_day["change_log"] == ["Change Louvre Museum on day 1 to 09:00-13:00"]
+
+
+def test_a_suggestion_worded_as_the_tools_ask_still_needs_a_real_proposal() -> None:
+    from trip_assistant.agent.events import AnswerReset
+
+    llm = ScriptedLLMClient([
+        reply("I’d swap Musée Rodin (Day 3, 10:00-11:30) for Sainte-Chapelle: it's an excellent fit."),
+        tool_calls(("propose_plan_change", '{"ops":[{"op":"replace","stop":"Musée Rodin","new_place":"Sainte-Chapelle"}]}')),
+        reply("I'd swap Musée Rodin for Sainte-Chapelle: it's an excellent fit."),
+    ])
+    ctx = _ctx()
+    events = _turn(llm, ctx, "find something better than Rodin")
+    assert any(isinstance(e, AnswerReset) for e in events)
+    assert ctx.change_draft.summary == ["Swap Musée Rodin for Sainte-Chapelle on day 3, 10:00-11:30"]
+
+
+def _ctx_with(days: list[Day], trip: Any = None) -> ToolContext:
+    trip = trip or fx.trip()
+    return ToolContext(trip_id="trip-1", trip=trip, user_id="owner-1", db=MagicMock(),
+                       snapshot=build_snapshot(trip, days, fx.latest()), today=date(2026, 10, 30),
+                       preloaded_places=fx.recommendations())
+
+
+def test_a_visit_put_in_pushes_the_ones_after_it_later() -> None:
+    ctx = _ctx()
+    # Day 2: Eiffel Tower 10:00-12:00, Dinner Place 19:00-20:15. A café at 18:45 runs into dinner.
+    out = _call(ctx, "propose_plan_change", {"ops": [
+        {"op": "add", "new_place": "Café Sans Heures", "day": 2, "start": "18:45", "minutes": 60}]})
+    assert out["ok"] is True, out
+    cafe, dinner = _day(ctx, 2)[1:]
+    assert cafe == ("Café Sans Heures", "18:45", "19:45")
+    assert dinner[0] == "Dinner Place" and dinner[1] >= "19:45" and dinner[2] > "20:15"
+    preview = build_preview(ctx.snapshot.days, ctx.change_draft.days)  # type: ignore[union-attr, arg-type]
+    assert ("Dinner Place", "retimed") in [(v.name, v.change) for v in preview.days[0].after]
+
+
+def test_a_full_day_still_takes_a_stop_by_pushing_and_squeezing() -> None:
+    days = fx.days()
+    eiffel = days[1].activities[0].model_copy(update={"start_time": "09:00", "end_time": "23:30"})
+    days[1] = days[1].model_copy(update={"activities": [eiffel]})
+    ctx = _ctx_with(days)
+    out = _call(ctx, "propose_plan_change", {"ops": [{"op": "add", "new_place": "Café Sans Heures", "day": 2}]})
+    assert out["ok"] is True, out
+    [first, second] = _day(ctx, 2)
+    assert first[0] == "Café Sans Heures" and first[1] == "09:00"
+    assert second[0] == "Eiffel Tower" and second[2] == "23:59"
+    assert any("cut short" in w for w in out["warnings"])
+
+
+def test_a_visit_can_be_made_longer_or_shorter() -> None:
+    ctx = _ctx()
+    # Louvre 09:00-11:30, lunch 12:30: four hours runs into lunch, which moves later.
+    out = _call(ctx, "propose_plan_change", {"ops": [{"op": "retime", "stop": "Louvre", "minutes": 240}]})
+    assert out["ok"] is True, out
+    louvre, lunch = _day(ctx, 1)[:2]
+    assert louvre == ("Louvre Museum", "09:00", "13:00") and lunch[1] >= "13:00"
+    assert out["change_log"] == ["Change Louvre Museum on day 1 to 09:00-13:00"]
+
+    short = _call(_ctx(), "propose_plan_change", {"ops": [{"op": "retime", "stop": "Musée Rodin", "end": "10:45"}]})
+    assert short["ok"] is True and short["change_log"] == ["Change Musée Rodin on day 3 to 10:00-10:45"]
+    added = _call(_ctx(), "propose_plan_change", {"ops": [
+        {"op": "add", "new_place": "Sainte-Chapelle", "day": 3, "start": "13:00", "end": "16:00"}]})
+    assert added["ok"] is True and added["change_log"] == ["Add Sainte-Chapelle to day 3, 13:00-16:00"]
+    vague = _call(_ctx(), "propose_plan_change", {"ops": [
+        {"op": "add", "new_place": "Sainte-Chapelle", "day": 3, "end": "16:00"}]})
+    assert vague["ok"] is False and "start with its end" in vague["problems"][0]
+
+
+def test_an_excluded_place_the_trip_still_has_can_be_put_back_with_a_warning() -> None:
+    ctx = _ctx()
+    out = _call(ctx, "propose_plan_change", {"ops": [{"op": "add", "new_place": "Tourist Trap Diner", "day": 3}]})
+    assert out["ok"] is True, out
+    assert "Tourist Trap Diner" in [name for name, _, _ in _day(ctx, 3)]
+    assert any("excluded places" in w for w in out["warnings"])
+
+
+def test_a_place_the_trip_doesnt_have_points_to_search_or_the_excluded_list() -> None:
+    out = _call(_ctx(), "propose_plan_change", {"ops": [{"op": "add", "new_place": "Musée Picasso", "day": 3}]})
+    assert out["ok"] is False and "search_places" in out["problems"][0]
+    trip = fx.trip().model_copy(update={"excluded_locations": [PlaceItem(place_id="p_mr", name="Moulin Rouge")]})
+    out = _call(_ctx_with(fx.days(), trip), "propose_plan_change",
+                {"ops": [{"op": "add", "new_place": "Moulin Rouge", "day": 3}]})
+    assert out["ok"] is False and "remove_excluded" in out["problems"][0]

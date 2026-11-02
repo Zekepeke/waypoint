@@ -1,7 +1,8 @@
 """Turning a turn's draft into a pending change set, and the traveler's decisions on it: apply, discard or undo.
 
 Applying a plan edit does what saving a hand edit does (apply_plan_edits on the stored plan, the same function
-PUT /plan/days runs) inside one transaction that first checks the plan is still the one the change was made against.
+PUT /plan/days runs, except that a place closed at its new time doesn't stop it: the traveler asked for it, and the
+card warned them) inside one transaction that first checks the plan is still the one the change was made against.
 It keeps the days it replaces and the recommendation statuses it moves, so Undo can put them back exactly. Undo
 refuses once the trip has changed again since (a later edit would be silently thrown away).
 
@@ -49,6 +50,7 @@ def new_change_set(draft: ChangeDraft, snapshot: TripSnapshot, conversation_id: 
         created_at=_now(),
         base_version=snapshot.plan_version,
         summary=list(draft.summary),
+        warnings=list(draft.warnings),
         plan_edit=plan_edit,
         trip_changes=draft.trip_changes,
         preview=preview,
@@ -84,7 +86,7 @@ def apply_decision(caller_uid: str, config: RecommenderConfig) -> Decide:
         if change.plan_edit is None:
             raise ChangeStale("This change has nothing to apply to the itinerary. Ask the assistant again.")
         try:
-            edited, moved = apply_plan_edits(state.days, state.recs, change.plan_edit, config)
+            edited, moved = apply_plan_edits(state.days, state.recs, change.plan_edit, config, check_hours=False)
         except PlanEditInvalid as exc:  # the plan is the same, so only the places' data can have changed
             raise ChangeStale(exc.message) from exc
         changed_dates = {d.date for d in build_preview(state.days, edited).days}

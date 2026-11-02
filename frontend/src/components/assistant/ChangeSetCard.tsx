@@ -144,6 +144,16 @@ export default function ChangeSetCard({
       {change.preview.days.map((day) => (
         <DayTimeline key={day.date} day={day} />
       ))}
+      {pending && change.warnings && change.warnings.length > 0 && (
+        <div className="wp-alert wp-alert--warning mt-2.5 text-xs" aria-label="Heads up">
+          <p className="font-semibold">Heads up</p>
+          <ul className="mt-1 space-y-1 leading-snug">
+            {change.warnings.map((warning) => (
+              <li key={warning}>{warning}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       {change.replans && pending && (
         <p className="wp-alert wp-alert--info mt-2.5 text-xs">
           Applying plans your itinerary again from these settings, replacing edits made to it by hand.

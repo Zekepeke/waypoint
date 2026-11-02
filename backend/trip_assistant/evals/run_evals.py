@@ -76,9 +76,9 @@ class CaseResult:
 
 
 async def run_case(case: Case, llm: LLMClient) -> CaseResult:
-    snapshot = build_snapshot(fx.trip(), fx.days(), fx.latest())
+    snapshot = build_snapshot(fx.trip_with_hotel() if case.hotel else fx.trip(), fx.days(), fx.latest())
     ctx = ToolContext(trip_id=snapshot.trip_id, trip=snapshot.trip, user_id="eval", snapshot=snapshot,
-                      today=fx.MONDAY, preloaded_places=fx.recommendations())
+                      today=fx.MONDAY, preloaded_places=fx.recommendations(), search_places=fx.search_places)
     registry = VIEWER_TOOLS if case.viewer else EDITOR_TOOLS
     known = {a.place_id for d in snapshot.days for a in d.activities if a.place_id}
     prompt = build_messages(rules=rules_for(not case.viewer), trip_section=render_trip_section(snapshot), summary=None,

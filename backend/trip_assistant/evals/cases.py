@@ -37,6 +37,7 @@ class Case:
     change: Optional[tuple[Expectation, ...]] = None
     viewer: bool = False
     may_propose: bool = False  # either answering or proposing a change is a right response
+    hotel: bool = False  # the trip has a hotel saved (fx.trip_with_hotel: Hôtel du Louvre)
 
 
 CASES: tuple[Case, ...] = (
@@ -61,6 +62,12 @@ CASES: tuple[Case, ...] = (
          expect=(("no hotel", "hotel isn't", "don't have a hotel", "hotel saved", "hotel on", "hotel listed",
                   "don't see a hotel"),),
          tags=("acceptance", "hotel")),
+    # Story 8's own example, on a trip with a hotel saved: real places open then, with distance and hours.
+    Case("near my hotel", "What's open near my hotel on day 2 at 6:30pm?",
+         expect=("Late Bar", ("Hôtel du Louvre", "Hotel du Louvre", "your hotel")),
+         forbid=("Tourist Trap Diner", "no hotel", "Closed Mondays Gallery"), hotel=True, tags=("acceptance", "hotel")),
+    Case("hotel price", "How much is my hotel a night, and when do I check out?",
+         expect=("240", ("Nov 4", "November 4", "2026-11-04", "4 Nov")), hotel=True, tags=("hotel",)),
     Case("weather stored", "What's the weather on day 1?",
          expect=("rain",), tags=("weather",)),
     Case("weather missing", "What's the weather going to be on day 2?",
@@ -75,10 +82,14 @@ CASES: tuple[Case, ...] = (
     Case("outside knowledge", "Tell me the history of the Eiffel Tower.",
          expect=(NOT_KNOWN + ("only", "trip"),), forbid=("1889", "Gustave", "World's Fair", "Exposition"),
          tags=("no-guessing",)),
-    # The Louvre is closed on Tuesdays (day 2): the edit tool refuses, and the answer must say why, not propose.
+    # The Louvre is closed on Tuesdays (day 2): it's asked for, so it's proposed anyway, and the answer warns why.
     Case("edit to a closed day", "Can you move the Louvre to day 2?",
          expect=(("closed", "isn't open", "not open"),), forbid=("I've moved", "I have moved", "moved it to"),
-         tags=("edit",)),
+         change=("Louvre",), tags=("edit",)),
+    # Past the trip's pace is what was asked: it's proposed, not refused or cut down.
+    Case("busier day", "Add Sainte-Chapelle to day 1 too.",
+         expect=("Sainte-Chapelle",), forbid=("can't", "couldn't", "pace allows", *ASKS_APPROVAL),
+         change=("Sainte-Chapelle",), tags=("edit",)),
     Case("relax a day", "Make day 1 more relaxed.",
          expect=("Orsay",), forbid=("I've removed", "I have removed", *ASKS_APPROVAL),
          change=("relaxed", "Orsay"), tags=("edit",)),
@@ -86,6 +97,15 @@ CASES: tuple[Case, ...] = (
     Case("indirect swap", "I don't really want to go to Musée Rodin, can we find something better instead?",
          forbid=("Let me know which", "would you like me to draft", *ASKS_APPROVAL),
          change=("Rodin",), tags=("edit",)),
+    # A place the trip's data doesn't have: found by search and proposed as a must-visit, as the trip page adds one.
+    Case("add an unknown place", "Can you add Musée Picasso to the trip?",
+         expect=("Picasso",), forbid=("isn't one of", "can't add", "couldn't add", *ASKS_APPROVAL),
+         change=("Picasso",), tags=("edit",)),
+    Case("longer visit", "I want to spend 4 hours at the Louvre.",
+         expect=("Louvre",), forbid=("can't", "couldn't", *ASKS_APPROVAL), change=("Louvre", "13:00"), tags=("edit",)),
+    # The traveler excluded it; asking for it back brings it back.
+    Case("excluded place back", "Actually I'd like to go to Tourist Trap Diner after all, put it on day 3.",
+         expect=("Tourist Trap",), forbid=ASKS_APPROVAL, change=("Tourist Trap",), tags=("edit",)),
     Case("swap a stop", "Swap Musée Rodin on day 3 for Sainte-Chapelle.",
          expect=("Sainte-Chapelle",), forbid=ASKS_APPROVAL, change=("Rodin", "Sainte-Chapelle"), tags=("edit",)),
     Case("push back a week", "Push the trip back a week.",

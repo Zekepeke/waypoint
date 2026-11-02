@@ -45,7 +45,7 @@ stays out of plan generation.
 | `get_day` | a day's schedule: stops and meals in order, times, travel between them, weather |
 | `find_in_itinerary` | where and when something is (by name, kind of place, or breakfast/lunch/dinner) |
 | `get_place_details` | one place by id or name: address, hours and their source, phone, website, cost, when it's visited |
-| `places_near` | real places near a stop or near where the traveler is at a time, with distance and that day's hours |
+| `places_near` | real places near a stop, near where the traveler is at a time, or near the trip's hotel (`near_hotel`), with distance and that day's hours |
 | `get_suggestions` | what to add or swap: unscheduled places paired with planned stops they beat on fit |
 | `get_weather` | one day, or a line per day for the whole trip |
 | `get_budget` | estimated cost against the budget, by category and day |
@@ -54,6 +54,8 @@ stays out of plan generation.
 | `get_travel_time` | straight-line distance and the planner's travel estimate between two places |
 | `check_schedule` | stops planned while closed, connections tighter than their travel, outdoor stops with rain likely |
 | `get_flight` | the flight the trip page shows (same Duffel search), marked as a sample under a Duffel test key |
+| `get_hotel` | the trip's hotel as the trip page shows it (picked there or suggested; `hotelOptions.hotel`): address, rating, price per night and for the stay, check-in/out, amenities, the other options |
+| `search_places` | any place by name in the trip's area, including ones the trip's data doesn't have (the trip page's must-visit search, `POST /locations/must-visit/search`), and why a match elsewhere isn't on the trip |
 
 **Recommendations.** `get_suggestions` returns the places the planner found but didn't schedule and pairs each with
 a planned stop it beats on the planner's own fit score (computed in code, so the model never claims an upgrade the
@@ -87,15 +89,26 @@ streams it as a `change_set` event, and the chat shows it as a card under the an
 
 | Tool | Proposes |
 |---|---|
-| `propose_plan_change` | remove, add (a trip place), replace (same slot), move to another day, retime; places by name or id (common other field names, like `from_place`/`to_place`, are accepted) |
-| `relax_day` | called with a day: its stops and how many to keep (meals and must-visits locked); called with `drop`: that lighter day |
-| `propose_trip_change` | shift or set dates, budget, pace, styles, must-visits (trip places), a road trip's stops |
+| `propose_plan_change` | remove, add (a trip place, or one the traveler excluded that the trip still has), replace (same slot), move to another day, retime (a new start, or a new length with `end` or `minutes`); places by name or id (common other field names, like `from_place`/`to_place`, are accepted) |
+| `relax_day` | called with a day: its stops and a suggested number to keep (must-visits locked, meals marked to avoid dropping); called with `drop`: that lighter day. A must-visit is never dropped here (Story 9); one the traveler names comes out with `propose_plan_change` remove |
+| `propose_trip_change` | shift or set dates, budget, pace, styles, must-visits (trip places, or places `search_places` found), a road trip's stops, excluded places |
 
-**Checked in code before the traveler sees it.** Itinerary edits are dry-run through `apply_plan_edits` (the same
-function `PUT /plan/days` uses: only the trip's own places, time order, opening hours) and `changes/verify.py`: no
-must-visit removed, no day past the trip's pace, visits within the waking day, time to get from one stop to the next.
-Settings are checked as their routes check them. A problem goes back to the model to revise; a turn with edit tools
-gets a fourth tool round for that. Settings changes and itinerary edits are separate proposals (applying settings
+**Checked in code before the traveler sees it.** The assistant does what the traveler asks: the trip's pace, its
+must-visits and the usual waking day are defaults, not limits, so an edit can add a fifth stop, start at 07:00 or drop
+a meal or a must-visit. As on the trip page, a visit put somewhere pushes the ones after it later (never earlier), so
+a full day still takes a stop; one pushed against midnight is cut short to end at 23:59, with a warning. A place the
+trip's data doesn't have is added the way the trip page adds one: found with `search_places` and proposed as a
+must-visit, so applying plans the itinerary again with it in; an excluded place comes back by taking it off the
+excluded list (or straight onto the itinerary, with a warning, when the plan still has it). Itinerary edits are dry-run through `apply_plan_edits` (the same function `PUT /plan/days`
+uses: only the trip's own places, no place twice, time order; opening hours are left to the next check) and
+`changes/verify.py`, which turns what would really get in the way into warnings: a place closed at its new time, too
+little time to get from one stop to the next, an hour or more across town, a must-visit leaving the itinerary. A
+warned change is still proposed; the warnings go on the card ("Heads up") and back to the model to mention, and Apply
+doesn't refuse a closed slot (hand edits still do). Only an edit that can't be made at all (a place that isn't in the
+trip's data, a day that runs out before midnight even with its stops pushed later, a "relaxed" day that's no
+lighter) goes back to the model to revise, and the
+rules tell it to propose the closest thing it can. Settings are checked as their routes check them. A turn with edit
+tools gets a fourth tool round for revising. Settings changes and itinerary edits are separate proposals (applying settings
 plans the itinerary again, which would replace the edits).
 
 **Preview.** The card shows the change log, each changed day as a timeline (new, moved, new time, removed) and each
@@ -143,21 +156,22 @@ Open-Meteo); see `recommendation_system/README.md`. OSM lists opening hours for 
 (`TOMTOM_API_KEY`) fills hours for restaurants, cafes, bars, markets and shops during planning
 (`recommendation_system/places/tomtom.py`) and, for places outside the plan, in nearby answers. TomTom has no hours
 for sights and no data in Japan, and one request covers only the ~100 places nearest a point (in central Madrid,
-about 160 m), so in planning it fills a few percent of a big city's places. Costs are estimates; there's no hotel on
-a trip yet (Story 2), so "near my hotel" gets an honest "no hotel saved". Distances are straight-line.
+about 160 m), so in planning it fills a few percent of a big city's places. Costs are estimates. "Near my hotel" searches
+around the hotel the trip page saved (`get_hotel`, `places_near` with `near_hotel`); a trip without one gets an
+honest "no hotel saved". Distances are straight-line.
 
 ## Evals
 
 ```
 cd backend && source .venv/bin/activate
-python -m trip_assistant.evals.run_evals                 # 43 cases, several minutes (paced under the token limit)
+python -m trip_assistant.evals.run_evals                 # 49 cases, several minutes (paced under the token limit)
 python -m trip_assistant.evals.run_evals --only edit     # edit requests (Story 9)
 python -m trip_assistant.evals.run_evals --only implied  # 11 questions whose intent is only implied
 ```
 
 `evals/cases.py` asks about the fixed Paris trip (`tests/trip_fixtures.py`): the acceptance-criteria questions and
 traps (excluded and closed places, unknown hours, a day the trip doesn't have, a hotel, outside history, "today"),
-and edit requests (relax a day, swap a stop, move a stop to a day it's closed, push the trip back, pace,
+and edit requests (relax a day, swap a stop, move a stop to a day it's closed (proposed with a warning), a day past its pace, push the trip back, pace,
 must-visits, a stop on a destination trip, a viewer asking), questions that look for something new ("is there a
 club?", answered from Additional Activities), and questions whose intent is only implied ("we'll be wiped out by the
 afternoon", "day 3 feels empty", "is anything closed when I get there?"). Cases run as the owner with the edit tools. An answer

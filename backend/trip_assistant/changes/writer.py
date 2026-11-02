@@ -1,5 +1,5 @@
 """Writing a settings change the way the trip page does: each setting through the route that already changes it
-(PUT /stops, /dates, /budget, /preferences, /must-visit, so their checks and side effects apply), then generating the
+(PUT /stops, /dates, /budget, /preferences, /excluded-locations, /must-visit, so their checks and side effects apply), then generating the
 trip again from the stored trip, as the page does after each of those. The route functions are called directly,
 as the service functions behind them (the caller's edit rights were already checked)."""
 
@@ -14,6 +14,7 @@ from app.repositories import trips as trips_repo
 from app.schemas.trips import (
     BudgetUpdate,
     DatesUpdate,
+    ExcludedLocationsUpdate,
     MustVisitPlace,
     MustVisitUpdate,
     PlaceItem,
@@ -71,6 +72,12 @@ async def write_trip_changes(
             {k: v for k, v in (("pace", changes.pace), ("styles", changes.styles)) if v is not None})
         trip, version = await current()
         await plan_routes.set_preferences(prefs, trip, version, caller, db, config)
+    if changes.excluded is not None:  # before must-visits: a place taken off the list can then be one
+        trip, version = await current()
+        await plan_routes.set_excluded_locations(
+            ExcludedLocationsUpdate(excluded_locations=[PlaceItem(place_id=p.place_id, name=p.name)
+                                                        for p in changes.excluded]),
+            trip, version, caller, db)
     if changes.must_visit is not None:
         wanted = MustVisitUpdate(must_visit=[MustVisitPlace(place_id=m.place_id, name=m.name)
                                              for m in changes.must_visit])

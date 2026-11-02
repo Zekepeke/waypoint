@@ -54,6 +54,8 @@ export type AssistantChangeSet = {
   status: AssistantChangeStatus;
   /** The change log, one line per change. */
   summary: string[];
+  /** What the change runs into (a place closed then, a tight connection); it's proposed anyway, since they asked. */
+  warnings?: string[];
   preview: { days: AssistantDayDiff[]; fields: AssistantFieldDiff[] };
   /** Applying it plans the itinerary again from new trip settings (dates, budget, pace, styles, must-visits, stops). */
   replans?: boolean;
