@@ -73,6 +73,21 @@ def test_apply_writes_the_change_and_keeps_what_it_replaced(harness: Harness) ->
     assert detail["messages"][-1]["change"]["status"] == "applied"
 
 
+def test_a_change_into_a_closed_slot_carries_its_warning_and_still_applies(harness: Harness) -> None:
+    # The Louvre is closed on Tuesdays (day 2): the traveler asked for it, so it's proposed, warned about and applied.
+    _, events = _propose(harness, [
+        tool_calls(("propose_plan_change", '{"ops":[{"op":"move","stop":"Louvre","day":2}]}')),
+        reply("I'd move the Louvre to day 2. Heads up: it's closed on Tuesdays."),
+    ])
+    change = _change(events)
+    assert any("closed on Tuesdays" in w for w in change["warnings"])
+
+    applied = harness.client.post(harness.change_url(change["id"], "apply"))
+    assert applied.status_code == 200, applied.text
+    day2 = harness.changes.plan(TRIP_ID)[1].activities
+    assert "Louvre Museum" in [a.name for a in day2]
+
+
 def test_a_stale_proposal_is_refused(harness: Harness) -> None:
     _, events = _propose(harness)
     change_id = _change(events)["id"]

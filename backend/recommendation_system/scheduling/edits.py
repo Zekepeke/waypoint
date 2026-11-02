@@ -48,14 +48,15 @@ def _is_open_on_weekday(periods: list[dict], weekday: int, start_min: int, end_m
     return False
 
 
-def _check_visit_open(base: Activity, day_date: date, start_time: str, end_time: str) -> None:
-    """Verify that `base` is open on `day_date` throughout `[start_time, end_time]` when it has known opening_hours."""
+def closed_reason(base: Activity, day_date: date, start_time: str, end_time: str) -> Optional[str]:
+    """Why `base` isn't open on `day_date` throughout `[start_time, end_time]`, or None when it is (or its hours
+    aren't known)."""
     if not base.opening_hours:
-        return
+        return None
 
     periods = parse_opening_hours(base.opening_hours)
     if periods is None:
-        return
+        return None
 
     weekday = sunday_weekday(day_date)
     weekday_name = day_date.strftime("%A")
@@ -63,7 +64,7 @@ def _check_visit_open(base: Activity, day_date: date, start_time: str, end_time:
     end_min = _clock_minutes(end_time)
 
     if len(periods) == 0:
-        raise PlanEditInvalid(f"{base.name} is permanently closed ({base.opening_hours}).")
+        return f"{base.name} is permanently closed ({base.opening_hours})."
 
     if not _is_open_on_weekday(periods, weekday, start_min, end_min):
         open_on_day = any(
@@ -71,12 +72,9 @@ def _check_visit_open(base: Activity, day_date: date, start_time: str, end_time:
             for p in periods
         )
         if not open_on_day:
-            raise PlanEditInvalid(
-                f"{base.name} is closed on {weekday_name}s (Hours: {base.opening_hours})."
-            )
-        raise PlanEditInvalid(
-            f"{base.name} is not open from {start_time} to {end_time} on {weekday_name} (Hours: {base.opening_hours})."
-        )
+            return f"{base.name} is closed on {weekday_name}s (Hours: {base.opening_hours})."
+        return f"{base.name} is not open from {start_time} to {end_time} on {weekday_name} (Hours: {base.opening_hours})."
+    return None
 
 
 def activity_from_recommendation(rec: Recommendation, config: RecommenderConfig) -> Activity:
@@ -127,10 +125,13 @@ def _point(location: Optional[LatLngOut]) -> Optional[LatLng]:
 
 def apply_plan_edits(
     days: list[Day], recs: list[Recommendation], edit: PlanEditRequest, config: RecommenderConfig,
+    *, check_hours: bool = True,
 ) -> tuple[list[Day], list[Recommendation]]:
     """(the edited days, the recommendations whose status or scheduled date changed). Raises PlanEditInvalid
     when the edit doesn't fit the stored plan: a day it doesn't have, a place that isn't one of the trip's, the
-    same place twice, visits out of time order, or a visit scheduled when the place is closed."""
+    same place twice, visits out of time order, or (with `check_hours`) a visit scheduled when the place is closed.
+    The assistant's changes pass check_hours=False: the traveler asked for them, so a closed place is a warning on
+    the change's card (trip_assistant/changes/verify.py), not a refusal."""
     stored = {d.date: d for d in days}
     if len(edit.days) != len(stored) or {d.date for d in edit.days} != set(stored):
         raise PlanEditInvalid("This trip's plan changed since the page loaded. Reload the page to see it.")
@@ -163,8 +164,10 @@ def apply_plan_edits(
             if visits and visit.start_time < visits[-1].start_time:
                 raise PlanEditInvalid(f"{visit.name} starts before the visit ahead of it. Visits must be in time order.")
             unchanged_slot = was_on == day.date and base.start_time == visit.start_time and base.end_time == visit.end_time
-            if not unchanged_slot:
-                _check_visit_open(base, day.date, visit.start_time, visit.end_time)
+            if check_hours and not unchanged_slot:
+                reason = closed_reason(base, day.date, visit.start_time, visit.end_time)
+                if reason:
+                    raise PlanEditInvalid(reason)
             here, there = _point(visits[-1].location) if visits else None, _point(base.location)
             visits.append(_repriced(base.model_copy(update={
                 "start_time": visit.start_time,

@@ -169,7 +169,7 @@ def budget_view(snapshot: TripSnapshot) -> Facts:
         ],
         "cheapest_possible_plan_usd": round(budget.cheapest_plan_usd) if budget.cheapest_plan_usd else None,
         "hotels_included": False,
-        "note": "All figures are estimates for one traveler; hotels aren't planned yet.",
+        "note": "All figures are estimates for one traveler; the hotel isn't counted (get_hotel has its price).",
     })
 
 

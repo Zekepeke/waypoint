@@ -27,7 +27,7 @@ from recommendation_system.places.tomtom import TomTomHours
 from recommendation_system.schemas import Recommendation
 from trip_assistant.changes.draft import ChangeDraft
 from trip_assistant.changes.models import PlaceRef
-from trip_assistant.context.snapshot import TripSnapshot, load_places, usable_places
+from trip_assistant.context.snapshot import TripSnapshot, load_stored_places, usable_places
 from trip_assistant.llm.types import ToolCall, ToolSpec
 
 logger = logging.getLogger(__name__)
@@ -41,6 +41,29 @@ ArgsT = TypeVar("ArgsT", bound=BaseModel)
 FlightLookup = Callable[..., Awaitable[Optional[FlightRouteResult]]]
 # A town or city by name, as a trip stop (the place search the trip form uses; one geocoding call).
 StopFinder = Callable[[str], Awaitable[Optional[PlaceRef]]]
+
+
+@dataclass(frozen=True)
+class FoundPlace:
+    """A place the trip page's must-visit search found on this trip (`where`: "In Paris", "Along the route...")."""
+
+    place_id: str
+    name: str
+    where: str
+    address: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class OffTripPlace:
+    """A place the search found that isn't on this trip, and why ("Too far from the route")."""
+
+    name: str
+    reason: str
+    address: Optional[str] = None
+
+
+# Any place by name in the trip's area: the trip page's must-visit search (POST /locations/must-visit/search).
+PlaceSearcher = Callable[[TripOut, str], Awaitable[tuple[list[FoundPlace], list[OffTripPlace]]]]
 
 
 @dataclass
@@ -63,16 +86,28 @@ class ToolContext:
     config: Optional[RecommenderConfig] = None  # the planner's rules (pace, durations); defaults.yaml when unset
     change_draft: ChangeDraft = field(default_factory=ChangeDraft)
     find_stop: Optional[StopFinder] = None
+    search_places: Optional[PlaceSearcher] = None
+    # Places search_places found on the trip this turn, so an edit tool can propose one as a must-visit.
+    searched: dict[str, PlaceRef] = field(default_factory=dict)
     _places: Optional[tuple[Recommendation, ...]] = field(default=None, repr=False)
+    _stored: Optional[tuple[Recommendation, ...]] = field(default=None, repr=False)
+
+    async def stored_places(self) -> tuple[Recommendation, ...]:
+        """Every scored place the plan stored, excluded and closed ones too (only edits the traveler asks for use
+        those); `places` is what's suggested and looked up."""
+        if self._stored is None:
+            if self.preloaded_places is not None:
+                self._stored = tuple(self.preloaded_places) if self.snapshot else ()
+            elif self.snapshot is not None and self.db is not None:
+                self._stored = await load_stored_places(self.db, self.snapshot)
+            else:
+                self._stored = ()
+        return self._stored
 
     async def places(self) -> tuple[Recommendation, ...]:
         if self._places is None:
-            if self.preloaded_places is not None:
-                self._places = usable_places(self.snapshot, self.preloaded_places) if self.snapshot else ()
-            elif self.snapshot is not None and self.db is not None:
-                self._places = await load_places(self.db, self.snapshot)
-            else:
-                self._places = ()
+            stored = await self.stored_places()
+            self._places = usable_places(self.snapshot, stored) if self.snapshot else ()
         return self._places
 
     def recommender_config(self) -> RecommenderConfig:

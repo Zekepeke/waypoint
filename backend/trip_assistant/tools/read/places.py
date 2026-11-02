@@ -8,7 +8,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
-from trip_assistant.context.anchors import AnchorNotFound, resolve_anchor
+from trip_assistant.context.anchors import AnchorNotFound, hotel_anchor, resolve_anchor
 from trip_assistant.context.nearby import DEFAULT_RADIUS_KM, MAX_RADIUS_KM, nearby_view, places_near
 from trip_assistant.tools.read.itinerary import _snapshot, no_plan
 from trip_assistant.tools.registry import Tool, ToolContext
@@ -26,6 +26,7 @@ class NearbyArgs(BaseModel):
     time: Optional[str] = Field(default=None, pattern=HHMM, description="Local time HH:MM, e.g. 18:00.")
     end_time: Optional[str] = Field(default=None, pattern=HHMM, description="Must stay open until then.")
     place_id: Optional[str] = Field(default=None, max_length=512, description="Or search near this place.")
+    near_hotel: bool = Field(default=False, description="Search near the trip's hotel (give day for its hours).")
     categories: list[Category] = Field(default_factory=list, max_length=5,
                                        description="Kinds of place; empty means any.")
     radius_km: float = Field(default=DEFAULT_RADIUS_KM, gt=0, le=MAX_RADIUS_KM)
@@ -34,8 +35,8 @@ class NearbyArgs(BaseModel):
 
 class PlacesNear(Tool[NearbyArgs]):
     name = "places_near"
-    description = ("Real places near a stop, or near where the traveler is on a day and time: nearest first, with "
-                   "distance and that day's hours.")
+    description = ("Real places near a stop, near where the traveler is on a day and time, or near the trip's hotel: "
+                   "nearest first, with distance and that day's hours.")
     args_model = NearbyArgs
 
     def label(self, args: NearbyArgs) -> str:
@@ -49,7 +50,8 @@ class PlacesNear(Tool[NearbyArgs]):
             return missing
         places = await ctx.places()
         try:
-            anchor = resolve_anchor(snapshot, places, place_id=args.place_id, day=args.day, time=args.time)
+            anchor = (hotel_anchor(snapshot, args.day) if args.near_hotel else
+                      resolve_anchor(snapshot, places, place_id=args.place_id, day=args.day, time=args.time))
         except AnchorNotFound as exc:
             return {"found": False, "note": str(exc)}
         day_number = args.day or anchor.day

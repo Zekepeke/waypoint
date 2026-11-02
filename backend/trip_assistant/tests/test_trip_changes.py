@@ -172,3 +172,50 @@ def test_the_stops_route_is_for_road_trips(harness: Harness, monkeypatch: Any) -
     assert written == [["Rome", "Florence", "Venice"]]
     twice = {"stops": [body["stops"][0], body["stops"][0]]}
     assert harness.client.put(f"/trips/{TRIP_ID}/stops?expectedVersion=0", json=twice).status_code == 422
+
+
+def test_a_place_the_trips_data_lacks_can_be_found_and_proposed_as_a_must_visit() -> None:
+    ctx = _ctx()
+    ctx.search_places = fx.search_places
+    before = _call(ctx, "propose_trip_change", {"add_must_visit": ["Musée Picasso"]})
+    assert before["ok"] is False and "search_places" in before["problems"][0]
+
+    found = _call(ctx, "search_places", {"query": "Musée Picasso"})
+    assert found["found"] is True and found["on_trip"][0]["place_id"] == "osm_picasso"
+    off = _call(ctx, "search_places", {"query": "Colosseum"})
+    assert off["found"] is False and off["off_trip"][0]["why"] == "In Rome, not on this trip"
+
+    out = _call(ctx, "propose_trip_change", {"add_must_visit": ["osm_picasso"]})
+    assert out["ok"] is True and out["replans"] is True
+    changes = ctx.change_draft.trip_changes
+    assert changes is not None and "Musée Picasso" in [m.name for m in changes.must_visit or []]
+
+
+def test_excluded_places_can_be_allowed_again_or_added() -> None:
+    ctx = _ctx()
+    out = _call(ctx, "propose_trip_change", {"remove_excluded": ["Tourist Trap Diner"], "add_excluded": ["Late Bar"]})
+    assert out["ok"] is True, out
+    changes = ctx.change_draft.trip_changes
+    assert changes is not None and [p.name for p in changes.excluded or []] == ["Late Bar"]
+    assert changes.field_paths()[-2:] == ["excludedLocations", "preferences.excludedLocations"]
+    assert [(f.label, f.before, f.after) for f in ctx.change_draft.fields] == [
+        ("Excluded places", "Tourist Trap Diner", "Late Bar")]
+    missing = _call(_ctx(), "propose_trip_change", {"remove_excluded": ["Louvre"]})
+    assert missing["ok"] is False and "isn't on the excluded list" in missing["problems"][0]
+
+
+def test_allowing_an_excluded_place_again_applies_and_undoes(harness: Harness) -> None:
+    harness.llm.scripts = [
+        tool_calls(("propose_trip_change", '{"remove_excluded": ["Tourist Trap Diner"]}')),
+        reply("I'd take Tourist Trap Diner off your excluded places; applying plans the itinerary again."),
+    ]
+    conversation_id = str(harness.client.post(harness.url(), json={}).json()["id"])
+    events = parse_sse(harness.client.post(harness.url(f"/{conversation_id}/messages"),
+                                           json={"content": "Actually, Tourist Trap Diner is fine"}).text)
+    change = next(data for name, data in events if name == "change_set")["change"]
+    assert isinstance(change, dict)
+
+    assert harness.client.post(harness.change_url(change["id"], "apply")).status_code == 200
+    assert harness.changes.trips[TRIP_ID].excluded_locations == []
+    assert harness.client.post(harness.change_url(change["id"], "undo")).status_code == 200
+    assert [p.name for p in harness.changes.trips[TRIP_ID].excluded_locations] == ["Tourist Trap Diner"]

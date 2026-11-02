@@ -22,6 +22,7 @@ from trip_assistant.api.dependencies import (
     get_conversation_store,
     get_flight_lookup,
     get_llm_client,
+    get_place_searcher,
     get_stop_finder,
     get_tomtom,
     get_trip_writer,
@@ -100,6 +101,9 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> Iterator[Harness]:
             updates["preferences.styles"] = updates["preferences.tripStyles"] = applied.styles
         if applied.must_visit is not None:
             updates["mustVisit"] = [{"placeId": m.place_id, "name": m.name} for m in applied.must_visit]
+        if applied.excluded is not None:
+            updates["excludedLocations"] = updates["preferences.excludedLocations"] = [
+                {"placeId": p.place_id, "name": p.name} for p in applied.excluded]
         changes.update_trip(trip_id, updates)
         if h.trip_write_error is not None:  # the settings are written, then planning again fails
             raise h.trip_write_error
@@ -113,6 +117,7 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> Iterator[Harness]:
 
     app.dependency_overrides[get_trip_writer] = lambda: write
     app.dependency_overrides[get_stop_finder] = lambda: find_stop
+    app.dependency_overrides[get_place_searcher] = lambda: fx.search_places
     app.dependency_overrides[get_llm_client] = lambda: llm
     app.dependency_overrides[get_weather_service] = lambda: WeatherService(enabled=False)
     app.dependency_overrides[get_tomtom] = lambda: TomTomHours(None)

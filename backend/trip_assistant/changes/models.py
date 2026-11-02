@@ -82,7 +82,7 @@ class PlaceRef(CamelModel):
 
 class TripFieldChanges(CamelModel):
     """New values for the trip's settings, each written by the route that already changes it (/dates, /budget,
-    /preferences, /must-visit, /stops). Lists are the whole new list. Any of them means planning again."""
+    /preferences, /must-visit, /stops, /excluded-locations). Lists are the whole new list. Any of them means planning again."""
 
     start_date: Optional[date] = None
     end_date: Optional[date] = None
@@ -91,6 +91,7 @@ class TripFieldChanges(CamelModel):
     styles: Optional[list[str]] = None
     must_visit: Optional[list[PlaceRef]] = None
     stops: Optional[list[PlaceRef]] = None
+    excluded: Optional[list[PlaceRef]] = None  # the places the planner leaves out (PUT /excluded-locations)
 
     def field_paths(self) -> list[str]:
         """The trip document's fields those routes write (besides updatedAt), which Undo puts back."""
@@ -107,6 +108,8 @@ class TripFieldChanges(CamelModel):
             paths.append("mustVisit")
         if self.stops is not None:
             paths += ["stops", "stopsAlongWay", "stopsAlongWayPlaceIds"]
+        if self.excluded is not None:
+            paths += ["excludedLocations", "preferences.excludedLocations"]
         return paths
 
 
@@ -128,6 +131,9 @@ class ChangeSet(CamelModel):
     base_version: str  # plan_version it was made against: Apply refuses if the trip moved on
     after_version: Optional[str] = None  # plan_version right after Apply: Undo refuses if the trip moved on again
     summary: list[str] = Field(default_factory=list)  # the change log, one line per change
+    # What the change runs into that the traveler should know (a place closed then, a tight connection); it's
+    # proposed anyway, since they asked for it.
+    warnings: list[str] = Field(default_factory=list)
     plan_edit: Optional[PlanEditRequest] = None
     trip_changes: Optional[TripFieldChanges] = None  # applying these plans the trip again
     preview: ChangePreview = Field(default_factory=ChangePreview)
