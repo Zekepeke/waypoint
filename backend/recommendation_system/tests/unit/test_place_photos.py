@@ -373,6 +373,7 @@ def test_place_photos_with_a_trip_are_stored_on_its_places(monkeypatch):
             self.trip_members = members
 
     stored: list = []
+    monkeypatch.setattr(locations, "_photo_access", {})
     monkeypatch.setattr(locations, "get_db", lambda: None)
     monkeypatch.setattr(locations.repo, "save_place_photos", lambda db, trip_id, photos: stored.append((trip_id, photos)))
     app.dependency_overrides[get_photo_finder] = lambda: FakeFinder()
@@ -391,10 +392,18 @@ def test_place_photos_with_a_trip_are_stored_on_its_places(monkeypatch):
         assert photos["osm_N1"]["imageUrl"] == "https://img/x.jpg" and photos["osm_N1"]["photoChecked"]
         assert photos["osm_N2"] == {"imageUrl": None, "imageCredit": None, "imageCreditUrl": None, "photoChecked": True}
 
+        # The next batch doesn't read the trip again: who may store photos on it is remembered for a few minutes.
+        def no_read(db, trip_id):
+            raise AssertionError("the trip was read again")
+        monkeypatch.setattr(locations.trips_repo, "get_trip", no_read)
+        assert client.post("/locations/place-photos", json={"places": places, "tripId": "trip-1"}).status_code == 200
+        assert len(stored) == 2
+
         # Someone who can't see the trip doesn't write to it.
+        locations._photo_access.clear()
         monkeypatch.setattr(locations.trips_repo, "get_trip", lambda db, trip_id: Trip({}))
         assert client.post("/locations/place-photos", json={"places": places, "tripId": "trip-1"}).status_code == 200
-        assert len(stored) == 1
+        assert len(stored) == 2
     finally:
         app.dependency_overrides.clear()
 
