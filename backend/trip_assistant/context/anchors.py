@@ -1,5 +1,5 @@
-"""Where to search around for "near ..." questions: a place on the itinerary, or where the traveler is on a day
-at a given time. There is deliberately no hotel anchor: hotels aren't stored on trips yet (Story 2)."""
+"""Where to search around for "near ..." questions: a place on the itinerary, where the traveler is on a day at a
+given time, or the trip's hotel (context/hotel.py)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from typing import Optional
 
 from recommendation_system.domain.place import LatLng
 from recommendation_system.schemas import Activity, Day, Recommendation
+from trip_assistant.context.hotel import hotel_point, trip_hotel
 from trip_assistant.context.hours import minutes
 from trip_assistant.context.snapshot import TripSnapshot
 
@@ -53,6 +54,18 @@ def _at_time(day: Day, time: str) -> Optional[Activity]:
             return activity
     started = [a for a in located if minutes(a.start_time) <= at]
     return started[-1] if started else located[0]
+
+
+def hotel_anchor(snapshot: TripSnapshot, day: Optional[int] = None) -> Anchor:
+    hotel = trip_hotel(snapshot.trip)
+    if hotel is None:
+        raise AnchorNotFound("No hotel is saved on this trip. Offer to search near one of that day's planned stops.")
+    point = hotel_point(hotel)
+    if point is None:
+        raise AnchorNotFound(f"{hotel.name} has no location saved, so nothing can be searched near it.")
+    if day is not None and snapshot.day(day) is None:
+        raise AnchorNotFound(f"This trip has no day {day}; it has days {snapshot.day_numbers}.")
+    return Anchor(f"{hotel.name} (your hotel)", point, day)
 
 
 def resolve_anchor(

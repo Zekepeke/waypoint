@@ -7,15 +7,33 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from typing import Any, Optional
 
+from app.schemas.hotels import HotelLocation, HotelOption, HotelSearchResponse
 from app.schemas.trips import MustVisitPlace, PlaceItem, TripOut
 from recommendation_system.schemas import Activity, Day, Recommendation
 from recommendation_system.schemas.common import LatLngOut
 from recommendation_system.schemas.itinerary import DayWeather, StopOut
 from trip_assistant.tests.helpers import make_trip
+from trip_assistant.tools.registry import FoundPlace, OffTripPlace
 
 MONDAY = date(2026, 11, 2)
 PARIS = (48.8566, 2.3522)
 LOUVRE = (48.8606, 2.3376)
+
+
+async def search_places(trip: TripOut, query: str) -> tuple[list[FoundPlace], list[OffTripPlace]]:
+    """The must-visit search, offline: Musée Picasso is in Paris but not in the trip's data; the Colosseum isn't on
+    this trip; the excluded Tourist Trap Diner is found like any place."""
+    q = query.lower()
+    # Places the trip's data already has are found too, as the real search finds anything by name.
+    found = [FoundPlace(place_id=r.place_id, name=r.name, where="In Paris", address=r.address)
+             for r in recommendations() if q in r.name.lower()]
+    off: list[OffTripPlace] = []
+    if "picasso" in q:
+        found.append(FoundPlace(place_id="osm_picasso", name="Musée Picasso", where="In Paris",
+                                address="5 Rue de Thorigny"))
+    if "colosseum" in q:
+        off.append(OffTripPlace(name="Colosseum", reason="In Rome, not on this trip", address="Rome"))
+    return found, off
 
 
 def _activity(place_id: Optional[str], name: str, category: str, start: str, end: str, at: tuple[float, float],
@@ -97,3 +115,20 @@ def trip() -> TripOut:
         "packing_list": ["Umbrella", "Comfortable shoes"],
         "updated_at": datetime(2026, 10, 20, tzinfo=timezone.utc),
     })
+
+
+HOTEL = HotelOption(
+    id="h_louvre", name="Hôtel du Louvre", star_rating=4, review_score=8.6, review_count=1240,
+    price_per_night_usd=240, total_price_usd=480, amenities=["Free WiFi", "Breakfast"], tier="recommended",
+    location=HotelLocation(latitude=48.8625, longitude=2.3360, address="Place André Malraux", city="Paris",
+                           distance_to_center_km=1.2))
+HOSTEL = HotelOption(id="h_hostel", name="Le Petit Hostel", property_type="hostel", price_per_night_usd=45,
+                     total_price_usd=90, tier="budget",
+                     location=HotelLocation(latitude=48.8530, longitude=2.3690, city="Paris"))
+
+
+def trip_with_hotel() -> TripOut:
+    """The trip with a hotel saved, as the trip page stores it (hotelOptions.hotel), by the Louvre."""
+    return trip().model_copy(update={"hotel_options": HotelSearchResponse(
+        has_hotels=True, destination="Paris", check_in_date="2026-11-02", check_out_date="2026-11-04", nights=2,
+        hotel=HOTEL, options=[HOTEL, HOSTEL], provider="booking.com")})

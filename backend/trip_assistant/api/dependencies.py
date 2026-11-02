@@ -29,7 +29,7 @@ from trip_assistant.conversations.repository import ConversationStore, Firestore
 from trip_assistant.llm.client import GroqLLMClient, LLMClient
 from trip_assistant.tools.read import READ_TOOLS
 from trip_assistant.tools.write import WRITE_TOOLS
-from trip_assistant.tools.registry import FlightLookup, StopFinder, ToolRegistry
+from trip_assistant.tools.registry import FlightLookup, FoundPlace, OffTripPlace, PlaceSearcher, StopFinder, ToolRegistry
 
 
 # The assistant reads the whole plan and keeps private conversations, so it is for members only (not public or
@@ -135,6 +135,28 @@ def get_stop_finder(settings: Settings = Depends(get_settings)) -> Optional[Stop
         return None
 
     return find
+
+
+def get_place_searcher(
+    caller: UserOut = Depends(require_profile),
+    client: PlacesClient = Depends(get_places_client),
+    config: RecommenderConfig = Depends(get_recommender_config),
+) -> PlaceSearcher:
+    """Any place by name on the trip: the trip page's must-visit search, called as the route function (Photon,
+    free; the trip's area is cached after the first search)."""
+    from recommendation_system.api.locations import search_must_visit
+    from recommendation_system.schemas.must_visit import MustVisitSearchRequest
+    from recommendation_system.schemas.request import StopInput
+
+    async def search(trip: TripOut, query: str) -> tuple[list[FoundPlace], list[OffTripPlace]]:
+        body = MustVisitSearchRequest(
+            trip_type=trip.trip_type, stops=[StopInput(place_id=s.place_id, name=s.name) for s in trip.stops],
+            round_trip=trip.is_round_trip, detour_km=trip.preferences.detour_km, q=query)
+        found = await search_must_visit(body, caller, client, config)
+        return ([FoundPlace(place_id=p.place_id, name=p.name, where=p.hint, address=p.address) for p in found.items],
+                [OffTripPlace(name=p.name, reason=p.reason, address=p.address) for p in found.outside])
+
+    return search
 
 
 def get_trip_writer(

@@ -1,4 +1,4 @@
-"""The edit tool for the trip's settings: dates, budget, pace, styles, must-visits and stops.
+"""The edit tool for the trip's settings: dates, budget, pace, styles, must-visits, stops and excluded places.
 
 It checks the new values the way the routes that change them do (check_dates, check_budget, the configured styles,
 must-visit and stop limits), works out each setting before and after for the preview, and adds them to the turn's
@@ -37,10 +37,15 @@ class TripChangeArgs(BaseModel):
     pace: Optional[Literal["relaxed", "moderate", "packed"]] = None
     add_styles: list[str] = Field(default_factory=list, max_length=6)
     remove_styles: list[str] = Field(default_factory=list, max_length=6)
-    add_must_visit: list[str] = Field(default_factory=list, max_length=5, description="Trip places (names or ids).")
+    add_must_visit: list[str] = Field(default_factory=list, max_length=5,
+                                      description="Trip places or places search_places found (names or ids).")
     remove_must_visit: list[str] = Field(default_factory=list, max_length=5)
     add_stops: list[str] = Field(default_factory=list, max_length=4, description="Towns or cities (road trips).")
     remove_stops: list[str] = Field(default_factory=list, max_length=4)
+    add_excluded: list[str] = Field(default_factory=list, max_length=5,
+                                    description="Places the planner should leave out (names or ids).")
+    remove_excluded: list[str] = Field(default_factory=list, max_length=5,
+                                       description="Excluded places to allow again.")
 
 
 class Problem(Exception):
@@ -195,6 +200,29 @@ class _Builder:
         if remove:
             self.lines.append(f"Take {_names([r for r in remove])} off the must-visits")
 
+    def excluded(self, add: Sequence[PlaceRef], remove: Sequence[str]) -> None:
+        if not add and not remove:
+            return
+        current = self.changes.excluded if self.changes.excluded is not None else [
+            PlaceRef(place_id=p.place_id, name=p.name) for p in self.trip.excluded_locations]
+        new = list(current)
+        for ref in remove:
+            found = _match(new, ref)
+            if found is None:
+                raise Problem(f"'{ref}' isn't on the excluded list ({_names([p.name for p in new])}).")
+            new.remove(found)
+        for place in add:
+            if any(p.place_id == place.place_id for p in new):
+                raise Problem(f"{place.name} is already excluded.")
+            new.append(place)
+        self.changes.excluded = new
+        self.fields.append(FieldDiff(field="excluded", label="Excluded places",
+                                     before=_names([p.name for p in current]), after=_names([p.name for p in new])))
+        if add:
+            self.lines.append(f"Leave {_names([p.name for p in add])} out of the trip")
+        if remove:
+            self.lines.append(f"Allow {_names(list(remove))} on the trip again")
+
     def stops(self, add: Sequence[PlaceRef], remove: Sequence[str]) -> None:
         if not add and not remove:
             return
@@ -224,21 +252,24 @@ class _Builder:
 
 
 async def _trip_place(ctx: ToolContext, ref: str) -> PlaceRef:
-    """A place the trip's data has (scored, or on the itinerary), as a must-visit: no lookup needed to propose it."""
+    """A place the trip's data has (scored, excluded ones too, or on the itinerary) or that search_places found on
+    the trip this turn, as a must-visit or an excluded place: no lookup needed to propose it."""
     snapshot = _snapshot(ctx)
-    candidates: list[PlaceRef] = [PlaceRef(place_id=r.place_id, name=r.name) for r in await ctx.places()]
+    searched = list(ctx.searched.values())
+    candidates: list[PlaceRef] = [PlaceRef(place_id=r.place_id, name=r.name) for r in await ctx.stored_places()]
     candidates += [PlaceRef(place_id=a.place_id, name=a.name) for d in snapshot.days for a in d.activities if a.place_id]
-    found = _match(candidates, ref)
+    found = _match(candidates, ref) or _match(searched, ref)
     if found is None:
-        raise Problem(f"'{ref}' isn't one of this trip's places (or matches several). Look it up with "
-                      "get_place_details first.")
+        raise Problem(f"'{ref}' isn't one of this trip's places (or matches several). Find it with search_places "
+                      "first, then use the place_id it returns.")
     return found
 
 
 class ProposeTripChange(Tool[TripChangeArgs]):
     name = "propose_trip_change"
     description = ("Propose new trip settings for the traveler to approve: shift or set dates, budget, pace, styles, "
-                   "must-visits (trip places), stops (road trips). Applying plans the itinerary again.")
+                   "must-visits (trip places, or any place search_places found on the trip), stops (road trips), "
+                   "excluded places. Applying plans the itinerary again.")
     args_model = TripChangeArgs
     read_only = False
 
@@ -257,6 +288,7 @@ class ProposeTripChange(Tool[TripChangeArgs]):
                 raise Problem("This is a destination trip: it's planned around one destination, so stops can't be "
                               "added or removed. A road trip plans several stops.")
             must_add = [await _trip_place(ctx, ref) for ref in args.add_must_visit]
+            excluded_add = [await _trip_place(ctx, ref) for ref in args.add_excluded]
             stops_add: list[PlaceRef] = []
             for name in args.add_stops:
                 found = await ctx.find_stop(name) if ctx.find_stop else None
@@ -269,6 +301,7 @@ class ProposeTripChange(Tool[TripChangeArgs]):
             builder.budget(args.budget)
             builder.pace(args.pace)
             builder.styles(args.add_styles, args.remove_styles)
+            builder.excluded(excluded_add, args.remove_excluded)
             builder.must_visit(must_add, args.remove_must_visit)
         except Problem as exc:
             return {"ok": False, "problems": [str(exc)], "note": "Nothing was proposed. Fix this and call again."}

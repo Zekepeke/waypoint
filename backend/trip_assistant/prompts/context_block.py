@@ -5,6 +5,7 @@ cacheable) for as long as the trip and its schedule don't change."""
 from __future__ import annotations
 
 from recommendation_system.places.cache import TTLCache
+from trip_assistant.context.hotel import hotel_line
 from trip_assistant.context.snapshot import TripSnapshot
 from trip_assistant.context.views import overview
 
@@ -33,6 +34,7 @@ def render_trip_section(snapshot: TripSnapshot) -> str:
         lines.append(f"Must-visit: {_join(facts['must_visit'])}")
     if "excluded_places" in facts:
         lines.append(f"Not to suggest: {_join(facts['excluded_places'])}")
+    lines.append(f"Hotel: {hotel_line(snapshot.trip) or 'none saved'}")
     lines.append(f"Plan: {facts['plan']}")
     days = facts.get("days")
     if isinstance(days, list):

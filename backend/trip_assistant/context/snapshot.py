@@ -181,14 +181,19 @@ def usable_places(snapshot: TripSnapshot, recs: Sequence[Recommendation]) -> tup
     )
 
 
-async def load_places(db: FirestoreClient, snapshot: TripSnapshot) -> tuple[Recommendation, ...]:
-    """The trip's scored places (scheduled, suggested and below the suggestion bar), as usable_places."""
+async def load_stored_places(db: FirestoreClient, snapshot: TripSnapshot) -> tuple[Recommendation, ...]:
+    """Every scored place the plan stored (scheduled, suggested and below the suggestion bar), including ones the
+    traveler excluded after it was made: an edit they ask for can put one of those back."""
     if snapshot.plan_state != "ready":
         return ()
     key = (snapshot.trip_id, snapshot.generated_at)
     if (hit := _places_cache.get(key)) is not None:
         return hit
-    recs = await asyncio.to_thread(plan_repo.load_recommendations, db, snapshot.trip_id)
-    places = usable_places(snapshot, recs)
-    _places_cache.put(key, places)
-    return places
+    recs = tuple(await asyncio.to_thread(plan_repo.load_recommendations, db, snapshot.trip_id))
+    _places_cache.put(key, recs)
+    return recs
+
+
+async def load_places(db: FirestoreClient, snapshot: TripSnapshot) -> tuple[Recommendation, ...]:
+    """The trip's scored places, as usable_places (what's suggested and looked up)."""
+    return usable_places(snapshot, await load_stored_places(db, snapshot))

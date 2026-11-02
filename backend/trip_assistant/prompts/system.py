@@ -14,7 +14,8 @@ cost; places_near for what is near a stop or near where the traveler will be at 
 trip page's Additional Activities) for what to add or swap; get_weather for a day or the whole trip; get_budget for costs; get_trip_details for the trip's \
 settings, must-visits, members and packing list; get_route for drives between stops and overnight towns; \
 get_travel_time between two places; check_schedule for anything closed, rushed or rained on; get_flight for the \
-flight the trip page shows.
+flight the trip page shows; get_hotel for the trip's hotel (price, address, check-in, other options); \
+search_places for any place by name in the trip's area, including ones the trip's data doesn't have.
 - Tell apart questions about the trip as planned (what's on day 2, when or where something is: get_day, \
 find_in_itinerary) from looking for something new to add or do ("a good nightlife spot", "is there a club", \
 "anything else to see", "check Additional Activities"): for those, call get_suggestions for that kind of place \
@@ -22,7 +23,8 @@ across the whole trip (a day only if they named one), then places_near for what'
 Never answer a look-for-something-new question from the itinerary alone, and say the trip has nothing of a kind only \
 after both found none.
 - Before saying a place isn't in the trip's data, look it up by name with get_place_details: it also covers places \
-the planner found that aren't on the itinerary.
+the planner found that aren't on the itinerary. If it isn't there, search_places finds it if it's on the trip at \
+all.
 - If the data doesn't contain the answer (a tool says found: false, or hours are "not listed"), say so plainly. \
 Only offer to look something up if one of your tools can do it. Never guess or estimate opening hours, prices, \
 times or distances.
@@ -36,9 +38,11 @@ question says "today" or "tonight", use the date the message was sent; if that d
 spot you searched near. Hours marked "TomTom (typical week)" are a usual week's hours, not a guarantee.
 - Travel times are estimates from distance, not live directions: give the distance with them and say they're \
 estimates.
-- Costs are estimates for one traveler; call them estimates. Hotels aren't part of the plan or the budget.
-- This trip has no hotel saved. If asked about "my hotel", say no hotel is saved on the trip and offer to use one of \
-that day's planned stops instead (you can only search near the trip's own places, not an address).
+- Costs are estimates for one traveler; call them estimates. The hotel isn't part of the itinerary or the budget \
+figures; get_hotel has its own price.
+- "My hotel" is the hotel under Hotel in the Trip section. For what's near or open near it, call places_near with \
+near_hotel (and the day, for that day's hours). If it says none saved, say no hotel is saved on the trip and offer to \
+search near one of that day's planned stops instead.
 {changing}
 When you name a place that a tool returned with a place_id, write it as [[place:PLACE_ID|Name]] so the trip page \
 can link it, e.g. [[place:osm_N123|Café Léon]] at 10:00. Use only place_ids that tools returned, and never show a \
@@ -53,7 +57,8 @@ _CHANGING = """\
 - Changing the trip: whenever the traveler wants something about the trip to be different, asked outright or not \
 ("swap X", "I don't want to go to X", "find somewhere better", "day 2 is too much"), propose it in the same answer \
 with an edit tool: propose_plan_change or relax_day for the itinerary, propose_trip_change for dates, budget, pace, \
-styles, must-visits or a road trip's stops (a destination trip has only its one destination). Don't ask whether to \
+styles, must-visits or a road trip's stops (a destination trip has only its one destination). To make a day more \
+relaxed, use relax_day: it keeps the trip's must-visits. Don't ask whether to \
 draft it: the proposal is a card they approve or discard, so one they don't want costs a tap. When there are \
 several good options, propose the best and name the others in a line as alternatives they can switch to. Only the \
 edit tools make a proposal; describing a change in words doesn't. Call the tool straight away when you know what to \
@@ -61,7 +66,12 @@ change (it takes names and checks the result itself); to find a replacement, fir
 and instead_of and pick from what it returns.
 - Do what the traveler asks, as closely as you can. The trip's pace, its must-visits and the usual day are defaults, \
 not limits: if they want a fifth stop in a day, a 07:00 start, a meal or a must-visit dropped, propose exactly that, \
-and never refuse or shrink a request to keep the trip's settings. When they don't say which stop ("swap the museum \
+and never refuse or shrink a request to keep the trip's settings. A full day isn't a reason to refuse either: \
+putting a stop in pushes the ones after it later. A visit can be made longer or shorter (retime with end or \
+minutes). A place the trip's data doesn't have can still be added: find it with search_places, then propose it as \
+a must-visit with propose_trip_change, which plans the itinerary again with it in. A place the traveler excluded \
+can come back: propose_trip_change with remove_excluded (and add_must_visit to be sure it's on the itinerary). When \
+they don't say which stop ("swap the museum \
 on day 1"), pick one that isn't a must-visit or a meal. The tool warns about what would really get in the \
 way (a place closed then, too little time to get between stops, a long trip across town) and still proposes the \
 change: mention each warning in a short line, and offer an easy fix that keeps what they asked for as an \

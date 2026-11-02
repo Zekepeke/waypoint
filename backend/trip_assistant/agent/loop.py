@@ -63,9 +63,13 @@ LOOKUP_LIMIT_REACHED = {"error": "Lookup limit reached for this question. Answer
 # card to approve (seen 2026-10-30: "Here's the draft change: ..." after "yes, draft it"). The model is asked once to
 # propose it for real. Only in turns that offer edit tools, and not after an edit tool ran (it may be explaining why
 # a proposal failed).
+# Also the wording the edit tools ask for ("I'd swap X for Y") and claims of a change made ("I've added X"), seen
+# with no edit tool run in evals (2026-11-02).
 _CLAIMS_CHANGE = re.compile(
     r"\b(draft(ed|ing)?|propos(ed|al|ing)|tap apply|ready to apply|to apply (it|this|the change)|"
-    r"apply (it|this|the change) (when|once|if))\b", re.IGNORECASE)
+    r"apply (it|this|the change) (when|once|if)|"
+    r"I(['’]d| would) (swap|move|replace|add|drop|remove|shift|push|put|lighten|trim)|"
+    r"I(['’]ve| have) (added|removed|swapped|moved|replaced|dropped|changed|shifted|put|made))\b", re.IGNORECASE)
 NO_PROPOSAL_MADE = (
     "You described or offered a change to the trip, but no edit tool ran, so the traveler has nothing to approve. "
     "If they want something changed, propose it now with the right edit tool (if you listed options, the best one; "
