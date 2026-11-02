@@ -196,19 +196,29 @@ export function forgetSharedTripWorkspace(tripId: string): void {
 }
 
 const prefetching = new Map<string, Promise<void>>();
+// Trips this tab found with no plan yet: looked up once, not on every hover (each lookup is a full workspace read).
+const prefetchedWithoutPlan = new Set<string>();
 
 /**
  * Load a trip into the cache ahead of opening it (e.g. when the pointer rests on its card), so the planner shows it
- * on its first paint. Does nothing for a trip already cached in this tab or one with no plan yet; never throws.
+ * on its first paint. A trip this device already has a copy of (any layer, IndexedDB included) is only loaded into
+ * memory from there: the planner shows that copy at once and refreshes it from the backend, as it does on every
+ * open, so asking the backend here too would read the whole trip twice. Does nothing for a trip with no plan yet
+ * (asked once per tab); never throws.
  */
 export function prefetchTripWorkspace(tripId: string): Promise<void> {
-  if (readSharedTripWorkspace(tripId)) return Promise.resolve();
+  if (readSharedTripWorkspace(tripId) || prefetchedWithoutPlan.has(tripId)) return Promise.resolve();
   const inFlight = prefetching.get(tripId);
   if (inFlight) return inFlight;
-  const run = getTripWorkspace(tripId)
-    .then(({ trip, plan, route }) => {
-      if (plan.days && plan.days.length > 0 && !readSharedTripWorkspace(tripId)) {
-        saveSharedTripWorkspace(tripId, workspaceFromPlan(trip, plan, route ?? null));
+  const run = readSharedTripWorkspaceAsync(tripId)
+    .then((stored) => (stored ? null : getTripWorkspace(tripId)))
+    .then((workspace) => {
+      if (!workspace) return;
+      const { trip, plan, route } = workspace;
+      if (plan.days && plan.days.length > 0) {
+        if (!readSharedTripWorkspace(tripId)) saveSharedTripWorkspace(tripId, workspaceFromPlan(trip, plan, route ?? null));
+      } else {
+        prefetchedWithoutPlan.add(tripId);
       }
     })
     .catch(() => {

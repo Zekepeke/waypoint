@@ -9,6 +9,7 @@ import pytest
 
 from recommendation_system.api import service
 from recommendation_system.schemas import Day, Recommendation
+from recommendation_system.storage.repository import Pool
 from recommendation_system.tests.fakes.places import FakePlacesClient
 from recommendation_system.tests.helpers import make_request
 
@@ -33,11 +34,14 @@ class MemoryStore:
         recs = [r.model_copy(deep=True) for r in self.saved.get(trip_id, {}).get("recs", [])]
         return sorted((r for r in recs if status is None or r.status == status), key=lambda r: r.rank)
 
+    def read_pool(self, db, trip_id) -> Pool:
+        return Pool(trip_id, None, self.load_recommendations(db, trip_id))
+
 
 @pytest.fixture
 def store(monkeypatch) -> MemoryStore:
     memory = MemoryStore()
-    for name in ("save_generation", "load_latest", "load_days", "load_recommendations"):
+    for name in ("save_generation", "load_latest", "load_days", "load_recommendations", "read_pool"):
         monkeypatch.setattr(service.repo, name, getattr(memory, name))
     return memory
 

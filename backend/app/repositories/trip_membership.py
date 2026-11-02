@@ -181,6 +181,10 @@ def _set_location_in_transaction(
     sharing = location is not None
     if bool(members[uid].get("sharingLocation")) != sharing:  # the trip doc only changes on a toggle
         transaction.update(trip_ref, {FieldPath("tripMembers", uid, "sharingLocation").to_api_repr(): sharing})
+        # How many share, for the open planners (live/state); not a version bump: sharing isn't an edit.
+        after = {**members, uid: {**members[uid], "sharingLocation": sharing}}
+        transaction.set(versions.live_state_ref(trip_ref), {"sharing": versions.sharing_count({"tripMembers": after})},
+                        merge=True)
     transaction.set(
         trip_ref.collection(MEMBERS).document(uid),
         {"userId": uid, "sharingLocation": sharing, **(location or _LOCATION_CLEARED)},

@@ -1618,7 +1618,10 @@ function TripPlanningContent({
   }, [tripId]);
 
   // Other members with this trip open, named from the members the trip already carries.
-  const viewerUids = usePresence(tripId, firebaseUser?.uid, Boolean(tripId && myRole && !accessDenied));
+  // Only with someone else on the trip: alone, there's nobody to show (and every heartbeat is a Firestore write).
+  // Someone joining bumps the trip, so this page re-fetches it and presence starts then.
+  const hasOtherMembers = Object.keys(loadedTrip?.tripMembers ?? {}).length > 1;
+  const viewerUids = usePresence(tripId, firebaseUser?.uid, Boolean(tripId && myRole && !accessDenied && hasOtherMembers));
   const viewers = React.useMemo(
     () => viewerUids.map((uid) => ({ uid, username: loadedTrip?.tripMembers?.[uid]?.username ?? null })),
     [viewerUids, loadedTrip?.tripMembers],

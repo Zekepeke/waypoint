@@ -697,12 +697,15 @@ async def get_plan_for_trip(
     started = time.perf_counter()
     filled: list[str] = []
     await wait_for_pending_save(trip_id)
-    # Three independent reads, side by side; only the suggestions are read of the trip's ~1,000 places.
-    latest, days, suggestions = await asyncio.gather(
+    # Three independent reads, side by side. The pool (its chunks and the photos found since the last generation, one
+    # query) is read once: the suggestions come from it, and so does the details fill below.
+    latest, days, pool = await asyncio.gather(
         asyncio.to_thread(repo.load_latest, db, trip_id),
         asyncio.to_thread(repo.load_days, db, trip_id),
-        asyncio.to_thread(repo.load_recommendations, db, trip_id, "suggested"),
+        asyncio.to_thread(repo.read_pool, db, trip_id),
     )
+    pool.apply_photos(days)
+    suggestions = pool.places("suggested")
     if latest:
         ids, names = _extract_excluded_from_request(latest.get("request", {}))
         if ids or names:
@@ -763,8 +766,7 @@ async def get_plan_for_trip(
     if missing_act_ids or missing_sug:
         # Plans saved before places carried their details: only needed places are read.
         filled.append("details")
-        extra_recs = await asyncio.to_thread(repo.load_recommendations_by_id, db, trip_id, missing_act_ids) if missing_act_ids else []
-        recs = list(suggestions) + extra_recs
+        recs = pool.places()
         by_id = {r.place_id: r for r in recs}
         try:  # capped like the weather: whatever is still missing is looked up on the next read
             await asyncio.wait_for(_fill_details(days, recs), WEATHER_BUDGET_S)

@@ -2,6 +2,7 @@
 
 Layout (the trip doc itself is owned elsewhere and never written here):
   trips/{tripId}/pool/{0..7}                every scored place (~1,000 a plan), in 8 chunk documents
+  trips/{tripId}/pool/photos                photos the plan page found since the last generation, by place id
   trips/{tripId}/days/{YYYY-MM-DD}          the generated day plans
   trips/{tripId}/generation/latest          run metadata; status "complete" marks a usable pool
 
@@ -11,6 +12,14 @@ crc32(place id) % 8, so a lookup by id reads only its chunk. Each chunk holds it
 one bytes field (~60 KB for a typical plan; a bytes field is one index entry, so the 40,000-entries-a-document
 limit and slow indexing of every place's fields don't apply). Every change to a chunk is a read-modify-write
 inside a transaction, so two updates at once (a photo batch and an itinerary edit) can't undo each other.
+
+Photos the plan page looks up as cards scroll into view (POST /locations/place-photos, a dozen places a request,
+dozens of requests a plan) are not written into the chunks or the days: that was a transaction reading the chunks
+and every day for each dozen photos (~10-20 reads each, ~500 for a plan scrolled through). Each batch is instead
+one blind merge into pool/photos (a map of place id -> photo fields; no read), which every full read of the pool
+gets in the same query (one more document) and lays over the places and the plan's visits (Pool.photos,
+apply_photos). The next generation folds it into the new chunks and days and clears what it folded, so it never
+holds more than one plan's photos.
 
 Trips planned before this kept one document per place (trips/{tripId}/recommendations/{placeId}). They're still
 read from there until their first full read copies them into the pool; those old documents are then no longer read
@@ -38,8 +47,9 @@ from google.api_core import exceptions as gcp_exceptions
 from google.cloud import firestore
 from google.cloud.firestore import Client as FirestoreClient
 from google.cloud.firestore import CollectionReference, DocumentReference, Transaction, WriteBatch
+from google.cloud.firestore_v1.field_path import FieldPath
 
-from recommendation_system.schemas import Day, GenerateRequest, Recommendation
+from recommendation_system.schemas import Activity, Day, GenerateRequest, Recommendation
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +57,7 @@ TRIPS = "trips"
 RECOMMENDATIONS = "recommendations"  # the per-place layout of trips planned before the pool (read until copied)
 POOL = "pool"
 POOL_CHUNKS = 8
+PHOTOS = "photos"  # pool/photos: the photo overlay (see above); the chunks are pool/0..7
 # Firestore's limit is 1 MiB a document; a chunk this big means a plan far bigger than any seen (logged, not fatal).
 _CHUNK_WARN_BYTES = 900_000
 DAYS = "days"
@@ -149,6 +160,7 @@ class Pool:
     trip_id: str
     chunks: Optional[dict[int, list[Recommendation]]]  # None: the per-place layout
     legacy: list[Recommendation] = field(default_factory=list)
+    photos: dict[str, dict[str, Any]] = field(default_factory=dict)  # pool/photos as read (full reads only)
 
     @property
     def is_legacy(self) -> bool:
@@ -160,6 +172,13 @@ class Pool:
 
     def get(self, place_id: str) -> Optional[Recommendation]:
         return next((r for r in self.places() if r.place_id == place_id), None)
+
+    def apply_photos(self, days: Iterable[Day]) -> None:
+        """Lay the photos read with the pool over the plan's visits (its places already have them)."""
+        for day in days:
+            for activity in day.activities:
+                if activity.place_id and activity.place_id in self.photos:
+                    _apply_photo(activity, self.photos[activity.place_id])
 
     def queue(self, db: FirestoreClient, writer: Writer, recs: Sequence[Recommendation]) -> None:
         """Write `recs` (new versions of places in this pool) with the transaction or batch: the chunks they're in,
@@ -192,15 +211,19 @@ _migrations = ThreadPoolExecutor(max_workers=2, thread_name_prefix="pool-migrati
 
 def read_pool(db: FirestoreClient, trip_id: str, transaction: Optional[Transaction] = None,
               place_ids: Optional[Iterable[str]] = None) -> Pool:
-    """The trip's places: every chunk (at most 8 reads), or only the chunks `place_ids` hash to. A trip still in the
-    per-place layout is read from there (all its places, or those ids)."""
+    """The trip's places: every chunk and the photos found since the last generation (one query, at most 9
+    documents), or only the chunks `place_ids` hash to (no photos: callers that write chunks back don't need them,
+    and they're still laid over on the next full read). A trip still in the per-place layout is read from there
+    (all its places, or those ids)."""
     trip = _trip(db, trip_id)
     if place_ids is None:
-        snaps = [s for s in trip.collection(POOL).stream(transaction=transaction)]
+        snaps = list(trip.collection(POOL).stream(transaction=transaction))
+        chunk_snaps = [snap for snap in snaps if snap.id.isdigit()]
+        photos = next(((snap.to_dict() or {}).get("places") or {} for snap in snaps if snap.id == PHOTOS), {})
         pool: Pool
-        if snaps:
+        if chunk_snaps:
             pool = Pool(trip_id, {n: [] for n in range(POOL_CHUNKS)})
-            for snap in snaps:
+            for snap in chunk_snaps:
                 pool.chunks[int(snap.id)] = _unpack(snap.to_dict())  # type: ignore[index]
         else:
             legacy = [Recommendation.model_validate(d.to_dict())
@@ -208,6 +231,10 @@ def read_pool(db: FirestoreClient, trip_id: str, transaction: Optional[Transacti
             pool = Pool(trip_id, None, legacy)
             if legacy and transaction is None:
                 _migrations.submit(_migrate, db, trip_id, legacy)
+        pool.photos = photos
+        for rec in pool.places():
+            if rec.place_id in photos:
+                _apply_photo(rec, photos[rec.place_id])
     else:
         ids = sorted(set(place_ids))
         wanted = sorted({chunk_of(pid) for pid in ids})
@@ -259,13 +286,22 @@ def save_generation(
     latest = _latest_ref(db, trip_id)
     day_col = trip.collection(DAYS)
     new_day_ids = {d.date.isoformat() for d in days}
+    photos_ref = _photos_ref(db, trip_id)
 
-    # The "writing" marker and listing the days there now are independent round trips: done side by side.
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    # The "writing" marker, listing the days there now and the photos found since the last generation are
+    # independent round trips: done side by side.
+    with ThreadPoolExecutor(max_workers=3) as pool:
         marked = pool.submit(latest.set, {"status": "writing", "updatedAt": generated_at}, merge=True)
         old_days = pool.submit(lambda: list(_deletes(day_col)))
+        found = pool.submit(photos_ref.get)
         marked.result()
         stale = [op for op in old_days.result() if op[1].id not in new_day_ids]
+        photos: dict[str, dict[str, Any]] = (found.result().to_dict() or {}).get("places") or {}
+    # Folded into the new places and visits, so they're stored with them (and the overlay can be cleared).
+    for rec in recommendations:
+        if rec.place_id in photos:
+            _apply_photo(rec, photos[rec.place_id])
+    Pool(trip_id, None, photos=photos).apply_photos(days)
 
     def ops() -> Iterable[tuple[str, DocumentReference, Optional[dict[str, Any]]]]:
         yield from stale
@@ -283,6 +319,12 @@ def save_generation(
         "updatedAt": generated_at,
         "request": request.model_dump(by_alias=True, mode="json"),
     })
+    if photos:  # only what was read: a photo stored since is kept for the next read
+        try:
+            photos_ref.update({FieldPath("places", pid).to_api_repr(): firestore.DELETE_FIELD
+                               for pid in photos})
+        except Exception as exc:  # harmless: they're laid over again on each read until the next generation
+            logger.warning("Clearing trip %s's folded photos failed: %r", trip_id, exc)
 
 
 def load_latest(db: FirestoreClient, trip_id: str) -> Optional[dict[str, Any]]:
@@ -395,27 +437,38 @@ def _update_places(db: FirestoreClient, trip_id: str, place_ids: Iterable[str],
     return run(db.transaction())
 
 
+def _photos_ref(db: FirestoreClient, trip_id: str) -> DocumentReference:
+    return _pool_ref(db, trip_id, 0).parent.document(PHOTOS)
+
+
+def _keeps_photo(current: Union[Recommendation, Activity], new: dict[str, Any]) -> bool:
+    """Whether a place's (or visit's) photo stays over one found later: any it has, or that none was found, except an
+    expired Mapillary link (they're signed and expire) when a fresh one came in."""
+    if not (current.photo_checked or current.image_url):
+        return False
+    fresh = new.get("imageUrl")
+    expired = "Mapillary" in str(current.image_credit or "") and bool(fresh) and fresh != current.image_url
+    return not expired
+
+
+def _apply_photo(target: Union[Recommendation, Activity], photo: dict[str, Any]) -> None:
+    if _keeps_photo(target, photo):
+        return
+    target.image_url = photo.get("imageUrl")
+    target.image_credit = photo.get("imageCredit")
+    target.image_credit_url = photo.get("imageCreditUrl")
+    target.photo_checked = True
+
+
 def save_place_photos(db: FirestoreClient, trip_id: str, photos: dict[str, dict[str, Any]]) -> int:
-    """Store photos found for the trip's places (place id -> photo_fields), on its places and on the plan's visits,
-    so the trip opens with them next time instead of looking them up again. A place that already has its own image
-    keeps it, unless that's a Mapillary link (they're signed and expire) and a fresh one came in. Returns how many
-    places and days were updated."""
+    """Store photos found for the trip's places (place id -> photo_fields), so the trip opens with them next time
+    instead of looking them up again: one merge into pool/photos, no reads (see the module docstring). Each full
+    read of the pool lays them over its places and, with apply_photos, the plan's visits; a place that already has
+    its own image keeps it, unless that's an expired Mapillary link. Returns how many places were stored."""
     if not photos:
         return 0
-
-    def keep(current: dict[str, Any], new: dict[str, Any]) -> bool:
-        """Whether a place's stored photo stays: any it has, except an expired Mapillary link with a fresh one."""
-        if not (current.get("photoChecked") or current.get("imageUrl")):
-            return False
-        fresh = new.get("imageUrl")
-        expired = "Mapillary" in str(current.get("imageCredit") or "") and fresh and fresh != current.get("imageUrl")
-        return not expired
-
-    def change(current: dict[str, Any], place_id: str) -> Optional[dict[str, Any]]:
-        found = photos.get(place_id)
-        return None if found is None or keep(current, found) else found
-
-    return _update_places(db, trip_id, photos, change)
+    _photos_ref(db, trip_id).set({"places": photos}, merge=True)
+    return len(photos)
 
 
 DETAIL_FIELDS = ("about", "website", "wikipediaUrl", "summary")
