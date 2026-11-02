@@ -233,4 +233,48 @@ class GroqLLMClient:
         )
 
 
-__all__ = ["GroqLLMClient", "LLMClient", "LLMError"]
+class JSONCompleter(Protocol):
+    async def complete_json(
+        self, *, model: str, system: str, text: str, image_data_url: Optional[str] = None, max_tokens: int = 1500
+    ) -> str:
+        """One non-streamed answer in JSON mode (the raw JSON text). `image_data_url` ("data:image/jpeg;base64,...")
+        goes with `text` as an image part, for a vision model. Raises LLMBusy or LLMUnavailable."""
+        ...
+
+
+class GroqJSONCompleter:
+    """JSON-mode calls for reading shared files (trip_assistant/attachments): a different model from the chat's, so
+    it has its own rate limit, and no streaming or tools."""
+
+    def __init__(self, api_key: str, *, timeout_s: float = 45.0, http_client: Optional[httpx.AsyncClient] = None) -> None:
+        self._client = AsyncGroq(api_key=api_key, timeout=timeout_s, max_retries=1, http_client=http_client)
+
+    async def aclose(self) -> None:
+        await self._client.close()
+
+    async def complete_json(
+        self, *, model: str, system: str, text: str, image_data_url: Optional[str] = None, max_tokens: int = 1500
+    ) -> str:
+        user: object = text
+        if image_data_url is not None:
+            user = [{"type": "text", "text": text}, {"type": "image_url", "image_url": {"url": image_data_url}}]
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        try:
+            response = await self._client.chat.completions.create(
+                model=model,
+                messages=cast(list[ChatCompletionMessageParam], messages),
+                max_completion_tokens=max_tokens,
+                temperature=0,
+                response_format={"type": "json_object"},
+            )
+        except groq.RateLimitError as exc:
+            raise LLMBusy(_retry_after(exc)) from exc
+        except groq.GroqError as exc:
+            logger.warning("Groq couldn't read a shared file: %s", exc)
+            raise LLMUnavailable(str(exc)) from exc
+        if not response.choices:
+            return "{}"
+        return response.choices[0].message.content or "{}"
+
+
+__all__ = ["GroqJSONCompleter", "GroqLLMClient", "JSONCompleter", "LLMClient", "LLMError"]

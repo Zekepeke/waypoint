@@ -10,10 +10,12 @@ from typing import Annotated, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from pydantic.alias_generators import to_camel
 
+from trip_assistant.attachments.models import Attachment, AttachmentItem, AttachmentKind
 from trip_assistant.changes.models import ChangePreview, ChangeSet, ChangeStatus
 from trip_assistant.conversations.models import Conversation, StoredMessage
 
 ChangeId = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{32}$")]
+AttachmentId = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{32}$")]
 ConversationId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)]
 MAX_MESSAGE_CHARS = 2000
@@ -42,6 +44,23 @@ class ConversationOut(_CamelModel):
             message_count=conversation.message_count,
             question_count=len(conversation.turn_starts),
         )
+
+
+class AttachmentOut(_CamelModel):
+    """A shared file as the chat shows it once it's read: its chip, and what was found in it."""
+
+    id: str
+    filename: str
+    kind: AttachmentKind
+    size: int
+    items: list[AttachmentItem] = Field(default_factory=list)
+    pages: Optional[int] = None
+    note: Optional[str] = None
+
+    @classmethod
+    def of(cls, attachment: Attachment) -> AttachmentOut:
+        return cls(id=attachment.id, filename=attachment.filename, kind=attachment.kind, size=attachment.size,
+                   items=attachment.items, pages=attachment.pages, note=attachment.note)
 
 
 class ChangeSetOut(_CamelModel):

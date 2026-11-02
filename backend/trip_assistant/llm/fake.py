@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from typing import Optional, Union
@@ -70,3 +71,31 @@ def tool_calls(*calls: tuple[str, str], prompt_tokens: int = 100) -> list[LLMEve
         ToolCallsReady(tuple(ToolCall(id=f"call_{i}", name=name, arguments=args) for i, (name, args) in enumerate(calls))),
         Completed("fake-model", Usage(prompt_tokens, 10, 0), "tool_calls"),
     ]
+
+
+@dataclass
+class RecordedJSONCall:
+    model: str
+    system: str
+    text: str
+    image_data_url: Optional[str]
+
+
+@dataclass
+class ScriptedJSONCompleter:
+    """Stands in for GroqJSONCompleter: each call returns the next scripted answer (a dict, sent as JSON) or raises
+    the scripted error."""
+
+    answers: list[Union[dict[str, object], LLMError]] = field(default_factory=list)
+    calls: list[RecordedJSONCall] = field(default_factory=list)
+
+    async def complete_json(
+        self, *, model: str, system: str, text: str, image_data_url: Optional[str] = None, max_tokens: int = 1500
+    ) -> str:
+        self.calls.append(RecordedJSONCall(model, system, text, image_data_url))
+        if not self.answers:
+            raise AssertionError("ScriptedJSONCompleter ran out of scripted answers")
+        answer = self.answers.pop(0)
+        if isinstance(answer, LLMError):
+            raise answer
+        return json.dumps(answer)

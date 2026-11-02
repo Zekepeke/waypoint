@@ -62,7 +62,11 @@ class Settings(BaseSettings):
     # Used once when the primary model is rate limited (Groq counts limits per model).
     groq_fallback_model: str = "openai/gpt-oss-20b"
     groq_timeout_s: float = 20.0
+    # Reads files shared in the assistant chat (images, and bookings in a PDF's text): a vision model.
+    groq_extract_model: str = "qwen/qwen3.8-27b"
     chat_messages_per_minute: int = 6
+    # Files shared in the assistant chat: each image or PDF is one call to the extract model.
+    chat_uploads_per_minute: int = 6
 
     model_config = SettingsConfigDict(
         env_file=ENV_FILE,

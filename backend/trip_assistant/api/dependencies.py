@@ -21,12 +21,13 @@ from recommendation_system.config import RecommenderConfig, get_recommender_conf
 from recommendation_system.places import PlacesClient
 from recommendation_system.places.photos import PlacePhotoFinder
 from recommendation_system.places.tomtom import TomTomHours
+from trip_assistant.attachments.repository import AttachmentStore, FirestoreAttachmentStore
 from trip_assistant.changes.models import PlaceRef, TripFieldChanges
 from trip_assistant.changes.repository import ChangeStore, FirestoreChangeStore
 from trip_assistant.changes.service import TripWriter
 from trip_assistant.changes.writer import write_trip_changes
 from trip_assistant.conversations.repository import ConversationStore, FirestoreConversationStore
-from trip_assistant.llm.client import GroqLLMClient, LLMClient
+from trip_assistant.llm.client import GroqJSONCompleter, GroqLLMClient, JSONCompleter, LLMClient
 from trip_assistant.tools.read import READ_TOOLS
 from trip_assistant.tools.write import WRITE_TOOLS
 from trip_assistant.tools.registry import FlightLookup, FoundPlace, OffTripPlace, PlaceSearcher, StopFinder, ToolRegistry
@@ -53,6 +54,10 @@ def get_conversation_store(db: FirestoreClient = Depends(get_db)) -> Conversatio
     return FirestoreConversationStore(db)
 
 
+def get_attachment_store(db: FirestoreClient = Depends(get_db)) -> AttachmentStore:
+    return FirestoreAttachmentStore(db)
+
+
 _llm_client: Optional[GroqLLMClient] = None
 _llm_client_key: Optional[tuple[str, str, str, float]] = None
 
@@ -74,11 +79,29 @@ def get_llm_client(settings: Settings = Depends(get_settings)) -> LLMClient:
     return _llm_client
 
 
+_json_completer: Optional[GroqJSONCompleter] = None
+_json_completer_key: Optional[str] = None
+
+
+def get_json_completer(settings: Settings = Depends(get_settings)) -> JSONCompleter:
+    """Reads shared files (trip_assistant/attachments): one client per process, like the chat's."""
+    global _json_completer, _json_completer_key
+    if not settings.groq_api_key:
+        raise AssistantUnavailable("The trip assistant isn't set up on this server (GROQ_API_KEY is missing).")
+    if _json_completer is None or _json_completer_key != settings.groq_api_key:
+        _json_completer = GroqJSONCompleter(api_key=settings.groq_api_key)
+        _json_completer_key = settings.groq_api_key
+    return _json_completer
+
+
 async def close_llm_client() -> None:
-    global _llm_client, _llm_client_key
+    global _llm_client, _llm_client_key, _json_completer, _json_completer_key
     if _llm_client is not None:
         await _llm_client.aclose()
+    if _json_completer is not None:
+        await _json_completer.aclose()
     _llm_client, _llm_client_key = None, None
+    _json_completer, _json_completer_key = None, None
 
 
 @lru_cache

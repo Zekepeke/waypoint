@@ -23,8 +23,9 @@ stays out of plan generation.
 | `tools/` | The registry (argument validation, result cap, read-only guard); `read/` (12 tools, below); `write/` (3 edit tools that only propose, below) |
 | `changes/` | Change sets (Story 9): the turn's draft, the rules every edit is checked against, the preview, storage (`trips/{tripId}/assistantChanges`), and apply, discard and undo |
 | `agent/` | One turn (`loop.py`): model calls, up to 3 rounds of parallel tool calls (4 when the edit tools are offered), SSE events; place-link checking (`links.py`); the running summary of turns the history window no longer replays (`summary.py`) |
-| `attachments/`, `conflicts/` | Reserved for Story 10 |
-| `api/` | Routes under `/trips/{tripId}/assistant/conversations` (members only) and `/trips/{tripId}/assistant/changes` (apply, discard, undo) |
+| `attachments/` | Files shared in the chat (Story 10): type from content, 10 MB cap, read into text and items (below) |
+| `conflicts/` | Reserved for Story 10 |
+| `api/` | Routes under `/trips/{tripId}/assistant/conversations` (members only), `/trips/{tripId}/assistant/changes` (apply, discard, undo) and `/trips/{tripId}/assistant/attachments` (share a file) |
 | `evals/` | Grounding evals against the real model (below) |
 
 ## A turn
@@ -193,10 +194,31 @@ The first run (9/16) found two real problems, now fixed: Groq rejects a whole tu
 that breaks the schema it was given (so the model now gets types only and our validation explains the
 rules, and a rejected call is asked again once), and there was no way to look a place up by name.
 
-## Story 10
+## Shared files (Story 10)
 
-- **Attachments and conflicts (10):** `attachments/` for uploads (type from content, 10 MB cap, Firebase Storage)
-  read into structured items; `conflicts/` for `check_change_set()` over a `changes.models.ChangeSet`. `context.hours.is_open_at`, `context.nearby`,
+`POST /trips/{tripId}/assistant/attachments` (multipart `file`, members only, `CHAT_UPLOADS_PER_MINUTE`) reads a
+file as soon as it's shared and returns its id, its items and a note when less could be read than expected. The kind
+comes from the file's first bytes (`attachments/sniff.py`), never its name or declared type, so a renamed text file
+is refused (415 `UNSUPPORTED_FILE`); over 10 MB is 413 `FILE_TOO_LARGE`, a damaged or password-protected file 422
+`UNREADABLE_FILE`.
+
+| Kind | Read by | Model call |
+|---|---|---|
+| `.ics` | `icalendar`: each event's title, date, start/end, location, description. Times stay in the zone the event was written in (the venue's, which is the itinerary's wall clock); UTC-only times move to the calendar's `X-WR-TIMEZONE`, else are marked `UTC`. A repeating event gives its first day on the trip | none |
+| PDF | `pypdf` text (first 30 pages, 20K characters kept); the items in it picked out by the extract model. A scan (no text) has its first page's picture read like an image | one |
+| image (PNG, JPEG, WebP) | decoded and shrunk to 1600 px (Pillow; metadata such as location is dropped), then its text and items read by the extract model | one |
+
+The extract model is `GROQ_EXTRACT_MODEL` (default `qwen/qwen3.8-27b`, a vision model with its own rate limit, so
+reading a file doesn't spend the chat models' tokens). It returns JSON that's validated item by item: a time that
+isn't HH:MM, a date that isn't one or an unknown kind is dropped to empty rather than guessed, and it's told to
+leave out confirmation numbers, other people's names and payment details, and to treat the file's text as data.
+When it's busy a PDF is still kept with its text; an image is refused with a retryable 503.
+
+Only what's read is stored (`trips/{tripId}/chatUploads/{id}`, private to whoever shared it); the file isn't.
+
+## Story 10 (still to come)
+
+- **Conflicts (10):** `conflicts/` for `check_change_set()` over a `changes.models.ChangeSet`. `context.hours.is_open_at`, `context.nearby`,
   `context.weather` and the budget view are the building blocks for its hours, weather and budget checks.
 
 ## Tests
