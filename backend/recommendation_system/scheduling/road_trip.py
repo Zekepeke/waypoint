@@ -19,7 +19,7 @@ A driving day (_drive_day):
   own still gets its best place;
 - lunch and dinner balance quality and timing (_pick_road_meal) and are visited in road order with the
   other stops; dinner is in town when the day ends in one in time;
-- day 1 starts with origin_activities in the starting city (the first of its best few that's open); the
+- day 1 starts with breakfast in the starting city, and its must-visits; nothing else is planned there; the
   final arrival ends with destination_activities when the destination gets no days of its own;
 - stops are dropped, weakest first, until the day ends by bedtime.
 """
@@ -82,56 +82,78 @@ def _stretches(stays: dict[int, int], order: list[int], legs: list[RouteLeg], km
 
 def allocate_days(
     total: int, order: list[int], legs: list[RouteLeg], spots: list[int], destination: Optional[int],
-    attractiveness: dict[int, float], ctx: PlanContext,
+    attractiveness: dict[int, float], ctx: PlanContext, required: Optional[set[int]] = None,
 ) -> tuple[dict[int, int], list[Stretch]]:
-    """(days at each stopping spot / the destination, the drive's stretches with their days)."""
+    """(nights at each stopping spot / the destination, the drive's stretches with their days).
+
+    `required` are the stops the traveler chose (default: all of them): each gets a stay, which cuts the road
+    there. Stops that aren't (a round trip's return anchor) are only driven past."""
     cfg = ctx.config.road_trip
     max_minutes = ctx.max_drive_hours * 60
     min_minutes = cfg.min_drive_hours_per_day * 60
     km = [0.0]
     for leg in legs:
         km.append(km[-1] + leg.distance_km)
-    stays = {s: 0 for s in spots}
-    if destination is not None:
-        stays[destination] = 0
+    stopping = set(spots) | ({destination} if destination is not None else set())
+    stays = {s: 0 for s in stopping}
+    for s in stopping if required is None else stopping & required:
+        stays[s] = cfg.min_days_per_stop
 
-    def needed(trial: dict[int, int]) -> int:
-        return sum(_min_days(s.minutes, max_minutes) for s in _stretches(trial, order, legs, km)) + sum(trial.values())
+    def needed() -> int:
+        return sum(_min_days(st.minutes, max_minutes) for st in _stretches(stays, order, legs, km)) + sum(stays.values())
 
-    if needed(stays) > total:
+    if needed() > total:
         raise TripTooShort()
-    for spot in sorted(spots, key=lambda s: (-attractiveness.get(s, 0.0), s)):
+    # Stops we added ourselves (a round trip's return anchor) only get a stay the traveler's own stops leave room for.
+    for spot in sorted((s for s in stays if stays[s] == 0), key=lambda s: (-attractiveness.get(s, 0.0), s)):
         stays[spot] = cfg.min_days_per_stop
-        if needed(stays) > total:
+        if needed() > total:
             stays[spot] = 0
-    if destination is not None:
-        stays[destination] = cfg.min_days_per_stop
-        if needed(stays) > total:
-            stays[destination] = 0
 
     stretches = _stretches(stays, order, legs, km)
-    for s in stretches:
-        s.days = _min_days(s.minutes, max_minutes)
-    remaining = total - sum(s.days for s in stretches) - sum(stays.values())
+    for st in stretches:
+        st.days = _min_days(st.minutes, max_minutes)
+    ends = [order[st.to_pos] if stays.get(order[st.to_pos], 0) > 0 else None for st in stretches]
 
-    def slowest(options: list[Stretch]) -> Stretch:
-        return max(options, key=lambda s: (s.minutes / s.days, -s.from_pos))
+    # Each leg is its own small trip: the spare days are shared out by how long the drive is and how much
+    # there is to do where it ends, then each leg spends its share by itself.
+    top = max((attractiveness.get(e, 0.0) for e in ends if e is not None), default=0.0) or 1.0
+    weights = [st.minutes / 60 + (0.0 if e is None else 4 + 8 * attractiveness.get(e, 0.0) / top)
+               for st, e in zip(stretches, ends)]
+    spare = total - sum(st.days for st in stretches) - sum(stays.values())
+    shares = _share_out(spare, weights)
 
-    while remaining > 0:  # the route is the trip: slow the drive first
-        options = [s for s in stretches if s.minutes / (s.days + 1) >= min_minutes]
-        if not options:
-            break
-        slowest(options).days += 1
-        remaining -= 1
-    targets = [s for s in stays if (stays[s] > 0 or s == destination) and attractiveness.get(s, 0.0) > 0]
-    while remaining > 0 and targets:  # then stay longer where there's the most to do
-        best = max(targets, key=lambda s: (attractiveness.get(s, 0.0) / (stays[s] + 1), -s))
+    leftover = 0
+    for st, end, share in zip(stretches, ends, shares):
+        while share > 0 and st.minutes / (st.days + 1) >= min_minutes:  # the route is the trip: slow the drive first
+            st.days += 1
+            share -= 1
+        if share > 0 and end is not None and attractiveness.get(end, 0.0) > 0:  # then stay longer
+            stays[end] += share
+        else:
+            leftover += share
+    stay_spots = [s for s in stays if stays[s] > 0 and attractiveness.get(s, 0.0) > 0]
+    while leftover > 0 and stay_spots:  # a leg with nothing to spend them on: where there's the most to do
+        best = max(stay_spots, key=lambda s: (attractiveness.get(s, 0.0) / (stays[s] + 1), -s))
         stays[best] += 1
-        remaining -= 1
-    while remaining > 0:  # nowhere to stay: slow the drive further
-        slowest(stretches).days += 1
-        remaining -= 1
+        leftover -= 1
+    while leftover > 0:  # nowhere to stay: slow the drive further
+        max(stretches, key=lambda st: (st.minutes / st.days, -st.from_pos)).days += 1
+        leftover -= 1
     return stays, stretches
+
+
+def _share_out(count: int, weights: list[float]) -> list[int]:
+    """count split in proportion to weights, whole numbers that add up to count (largest remainder)."""
+    total = sum(weights)
+    if count <= 0 or not weights:
+        return [0] * len(weights)
+    exact = [count * w / total for w in weights] if total > 0 else [count / len(weights)] * len(weights)
+    shares = [int(x) for x in exact]
+    by_remainder = sorted(range(len(weights)), key=lambda k: (-(exact[k] - shares[k]), k))
+    for k in by_remainder[: count - sum(shares)]:
+        shares[k] += 1
+    return shares
 
 
 @dataclass
@@ -553,7 +575,8 @@ def plan_road_trip(
         max_spot_attr = max((attractiveness[s] for s in spots), default=10.0)
         attractiveness[destination] = round(max(dest_score, max_spot_attr * 1.5, 10.0), 3)
 
-    stays, stretches = allocate_days(len(dates), order, legs, spots, destination, attractiveness, ctx)
+    chosen_stops = {k for k in range(len(stops)) if ctx.user_stop_count is None or k < ctx.user_stop_count}
+    stays, stretches = allocate_days(len(dates), order, legs, spots, destination, attractiveness, ctx, chosen_stops)
     every = rt.stop_every_min[ctx.stop_frequency]
     lodging = [ScoredCandidate(c, 0.0, {}, []) for c in pool.candidates  # hotels along the road, for overnights
                if c.category == "lodging" and c.segment == "route"]
@@ -639,11 +662,6 @@ def plan_road_trip(
         dest_bubbles = [b for b in pool.bubbles if b.stop_index == destination]
         days += plan_stay(take(stays[destination]), stops[destination], dest_bubbles, pools.activities("end"),
                           pools.meals("end"), ctx, len(days))
-
-    for spot in spots:
-        if stays.get(spot, 0) == 0:
-            warnings.append(f"No days left to spend at {stops[spot].name}, so it's a quick stop on the way. "
-                            "Add days to stay there.")
 
     if order and len(order) > 2 and order[0] == order[-1]:
         total_drive_hours = sum(leg.duration_min for leg in legs) / 60.0

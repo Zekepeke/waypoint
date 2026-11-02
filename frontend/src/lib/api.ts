@@ -1511,6 +1511,7 @@ export interface FlightSegment {
 }
 
 export interface FlightRouteResult {
+  id?: string | null;
   originAirport: AirportLocation;
   destinationAirport: AirportLocation;
   airline: string;

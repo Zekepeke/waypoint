@@ -25,7 +25,7 @@ from app.repositories.trip_versions import mutate_trip
 from app.rate_limit import limit_location_reads, limit_location_updates, limit_places_optional
 from app.schemas.flights import FlightRouteResponse
 from app.schemas.hotels import HotelSearchResponse, HotelSelectRequest
-from app.services.hotels import search_destination_hotels
+from app.services.hotels import drop_excluded_hotels, search_destination_hotels
 from app.schemas.members import InviteCreate, InviteOut, TripMembersOut
 from app.schemas.places import TripRouteResult
 from app.services.duffel import get_destination_flight_route, get_multi_destination_flight_route
@@ -47,6 +47,11 @@ from app.services.places import PlacesService
 from app.services.weather import WeatherService
 from app.services.wikipedia import WikipediaService
 from recommendation_system.api import service as recommender_service
+from recommendation_system.api.dependencies import get_places_client
+from recommendation_system.config import get_recommender_config
+from recommendation_system.places import PlacesClient
+from recommendation_system.schemas import StopInput
+from recommendation_system.search import ExcludedArea, resolve_excluded_areas
 
 logger = logging.getLogger(__name__)
 
@@ -143,6 +148,17 @@ async def get_trip_route_query(
     return await trips_service.get_trip_route(db, caller, trip.id, places_service, trip=trip)
 
 
+def _flight_id(f: FlightRouteResult) -> str:
+    if f.id:
+        return f.id.strip().upper()
+    orig = getattr(getattr(f, "origin_airport", None), "iata", "") or ""
+    dest = getattr(getattr(f, "destination_airport", None), "iata", "") or ""
+    fn = (f.flight_number or "").strip().replace(" ", "").upper()
+    if orig and dest and fn:
+        return f"{orig}_{dest}_{fn}"
+    return fn
+
+
 @router.get(
     "/flight-route",
     response_model=FlightRouteResponse,
@@ -169,7 +185,29 @@ async def get_flight_route_preview(
         )
         if flight:
             opts = getattr(flight, "_available_options", None) or getattr(flight, "options", None) or [flight]
-            suggs = getattr(flight, "_additional_suggestions", None) or getattr(flight, "additional_suggestions", None) or (opts[1:] if len(opts) > 1 else [])
+            unique_opts: list[FlightRouteResult] = []
+            seen_ids: set[str] = set()
+            for o in opts:
+                o_id = _flight_id(o)
+                if o_id and o_id in seen_ids:
+                    continue
+                if o_id:
+                    seen_ids.add(o_id)
+                unique_opts.append(o)
+            opts = unique_opts
+
+            raw_suggs = getattr(flight, "_additional_suggestions", None) or getattr(flight, "additional_suggestions", None) or (opts[1:] if len(opts) > 1 else [])
+            active_id = _flight_id(flight)
+            sugg_seen: set[str] = {active_id} if active_id else set()
+            suggs: list[FlightRouteResult] = []
+            for s in raw_suggs:
+                s_id = _flight_id(s)
+                if s_id and s_id in sugg_seen:
+                    continue
+                if s_id:
+                    sugg_seen.add(s_id)
+                suggs.append(s)
+
             return FlightRouteResponse(
                 has_flight=True,
                 flight=flight,
@@ -213,6 +251,9 @@ async def get_trip_flight_route(
 
         # 1. Check if flight options are already saved in the trip plan
         if not refresh:
+            if isinstance(trip.flight_route, FlightRouteResponse) and trip.flight_route.has_flight:
+                logger.info("Serving stored flight route & options for trip %s from trip plan", trip_id)
+                return trip.flight_route
             try:
                 doc = db.collection("trips").document(trip_id).get()
                 if doc.exists:
@@ -249,7 +290,29 @@ async def get_trip_flight_route(
             )
         if flight:
             opts = getattr(flight, "_available_options", None) or getattr(flight, "options", None) or [flight]
-            suggs = getattr(flight, "_additional_suggestions", None) or getattr(flight, "additional_suggestions", None) or (opts[1:] if len(opts) > 1 else [])
+            unique_opts: list[FlightRouteResult] = []
+            seen_ids: set[str] = set()
+            for o in opts:
+                o_id = _flight_id(o)
+                if o_id and o_id in seen_ids:
+                    continue
+                if o_id:
+                    seen_ids.add(o_id)
+                unique_opts.append(o)
+            opts = unique_opts
+
+            raw_suggs = getattr(flight, "_additional_suggestions", None) or getattr(flight, "additional_suggestions", None) or (opts[1:] if len(opts) > 1 else [])
+            active_id = _flight_id(flight)
+            sugg_seen: set[str] = {active_id} if active_id else set()
+            suggs: list[FlightRouteResult] = []
+            for s in raw_suggs:
+                s_id = _flight_id(s)
+                if s_id and s_id in sugg_seen:
+                    continue
+                if s_id:
+                    sugg_seen.add(s_id)
+                suggs.append(s)
+
             resp = FlightRouteResponse(
                 has_flight=True,
                 flight=flight,
@@ -351,6 +414,18 @@ async def get_hotels_preview(
         return HotelSearchResponse(has_hotels=False, fallback_reason=str(exc))
 
 
+async def _excluded_areas(trip: TripOut, client: PlacesClient) -> list[ExcludedArea]:
+    """The trip's excluded locations as map areas; none if they can't be located."""
+    places = [StopInput(place_id=p.place_id, name=p.name) for p in trip.excluded_locations if p.place_id and p.name]
+    if not places:
+        return []
+    try:
+        return await resolve_excluded_areas(places, client, get_recommender_config())
+    except Exception as exc:
+        logger.warning("Couldn't locate excluded places for trip %s: %r", trip.id, exc)
+        return []
+
+
 @router.get(
     "/{trip_id}/hotels",
     response_model=HotelSearchResponse,
@@ -361,6 +436,15 @@ async def get_trip_hotels(
     trip: TripOut = Depends(require_trip_role("viewer")),
     caller: UserOut = Depends(optional_profile),
     db: FirestoreClient = Depends(get_db),
+    places_client: PlacesClient = Depends(get_places_client),
+) -> HotelSearchResponse:
+    """Hotel options for a saved trip, without any in a place the traveler excluded."""
+    resp = await _load_trip_hotels(refresh, trip, caller, db)
+    return drop_excluded_hotels(resp, await _excluded_areas(trip, places_client))
+
+
+async def _load_trip_hotels(
+    refresh: bool, trip: TripOut, caller: Optional[UserOut], db: FirestoreClient,
 ) -> HotelSearchResponse:
     """Fetch hotel accommodations for a saved trip from plan cache or live providers. refresh=true is for owners
     and editors only: it spends provider quota and replaces the stored options and the selection."""
@@ -556,6 +640,7 @@ async def get_trip_workspace(
     places_service: PlacesService = Depends(get_places_service),
     weather_service: WeatherService = Depends(get_weather_service),
     wikipedia_service: WikipediaService = Depends(get_wikipedia_service),
+    places_client: PlacesClient = Depends(get_places_client),
 ) -> TripWorkspace:
     """The trip, its plan (as GET /trips/{id}/plan) and, for road trips, its route (as GET /trips/{id}/route) in one
     round trip: what the planning page needs to show a trip. The trip and plan are read side by side."""
@@ -605,6 +690,9 @@ async def get_trip_workspace(
             except Exception as h_err:
                 logger.warning("Could not pre-fetch hotel options for workspace %s: %r", trip_id, h_err)
 
+    if trip.hotel_options is not None and trip.excluded_locations:  # only the response drops them; the stored ones stay
+        trip = trip.model_copy(update={"hotel_options": drop_excluded_hotels(
+            trip.hotel_options, await _excluded_areas(trip, places_client))})
     return TripWorkspace(trip=trip, plan=plan, route=route)
 
 

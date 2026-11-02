@@ -115,20 +115,25 @@ export default function PlanningMapArea({
     const seen = new Set<string>();
     const addOption = (opt?: FlightRouteResult | null) => {
       if (!opt) return;
-      const key = `${opt.airline}::${opt.flightNumber}::${opt.priceUsd}::${opt.segments?.[0]?.departingAt}`;
+      const orig = opt.originAirport?.iata || "";
+      const dest = opt.destinationAirport?.iata || "";
+      const num = (opt.flightNumber || "").trim().replace(/\s+/g, "").toUpperCase();
+      const routeKey = orig && dest && num ? `${orig}_${dest}_${num}` : num;
+      const flightId = (opt.id || routeKey).trim().toUpperCase();
+      const key = flightId || `${opt.airline}::${opt.flightNumber}`;
       if (!seen.has(key)) {
         seen.add(key);
         list.push(opt);
       }
     };
+    if (activeFlight) {
+      addOption(activeFlight);
+    }
     if (flightResponse?.options && flightResponse.options.length > 0) {
       flightResponse.options.forEach(addOption);
     }
     if (flightResponse?.additionalSuggestions && flightResponse.additionalSuggestions.length > 0) {
       flightResponse.additionalSuggestions.forEach(addOption);
-    }
-    if (activeFlight) {
-      addOption(activeFlight);
     }
     return list;
   }, [flightResponse, activeFlight]);
@@ -328,7 +333,10 @@ export default function PlanningMapArea({
                 <div className="p-3 max-h-[360px] overflow-y-auto space-y-2 text-xs">
                   {flightOptions.length > 0 ? (
                     flightOptions.map((opt, idx) => {
+                      const optId = (opt.id || opt.flightNumber || "").trim().replace(/\s+/g, "").toUpperCase();
+                      const activeId = (activeFlight?.id || activeFlight?.flightNumber || "").trim().replace(/\s+/g, "").toUpperCase();
                       const isSelected = Boolean(activeFlight && (
+                        (optId && activeId && optId === activeId) ||
                         (opt.flightNumber && opt.flightNumber === activeFlight.flightNumber && opt.airline === activeFlight.airline) ||
                         (opt.priceUsd === activeFlight.priceUsd && opt.airline === activeFlight.airline && opt.durationText === activeFlight.durationText)
                       ));
@@ -340,7 +348,7 @@ export default function PlanningMapArea({
 
                       return (
                         <div
-                          key={`${opt.airline}-${opt.flightNumber || idx}-${idx}`}
+                          key={opt.id || `${opt.airline}-${opt.flightNumber || idx}-${idx}`}
                           onClick={() => {
                             onFlightSelect?.(opt);
                             setIsSwappingFlight(false);

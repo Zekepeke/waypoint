@@ -32,7 +32,7 @@ def make_sample_road_trip_request() -> GenerateRequest:
     return GenerateRequest.model_validate({
         "tripType": "road_trip",
         "startDate": "2026-11-02",
-        "endDate": "2026-11-06",
+        "endDate": "2026-11-09",
         "stops": [
             stop("Chicago"),
             stop("West Lafayette"),
