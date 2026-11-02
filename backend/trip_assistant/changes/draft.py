@@ -13,6 +13,7 @@ from recommendation_system.schemas import Activity, Day, Recommendation
 from recommendation_system.schemas.plan_edit import DayEditIn, PlanEditRequest, PlannedVisitIn
 from trip_assistant.changes.models import (
     ChangePreview,
+    ConflictView,
     DayDiff,
     FieldDiff,
     TripFieldChanges,
@@ -20,6 +21,15 @@ from trip_assistant.changes.models import (
     visit_key,
     visit_view,
 )
+
+@dataclass(frozen=True)
+class Alternative:
+    """A version of the turn's plan edit without its conflicts (conflicts/alternatives.py): the whole plan as it
+    would leave it, and a line saying how it differs."""
+
+    label: str
+    days: tuple[Day, ...]
+
 
 # Applying a settings change plans the trip again, which replaces the itinerary's edits; the two can't be one change.
 MIXED = ("A change to the trip's settings plans the itinerary again, so it can't be combined with itinerary edits in "
@@ -37,6 +47,9 @@ class ChangeDraft:
     # Booked places the trip's data doesn't have (changes/booking.py), by place_id: they join the trip's places
     # when the change is applied.
     new_places: dict[str, Recommendation] = field(default_factory=dict)
+    booked: set[str] = field(default_factory=set)  # visits booked at a fixed time (visit_key): alternatives keep them
+    conflicts: list[ConflictView] = field(default_factory=list)  # the plan edit's warnings, structured
+    alternatives: list[Alternative] = field(default_factory=list)  # versions of it without the blocking ones
 
     @property
     def is_empty(self) -> bool:
@@ -54,13 +67,17 @@ class ChangeDraft:
         return self.days if self.days is not None else tuple(planned)
 
     def propose_days(self, days: Sequence[Day], lines: Sequence[str], warnings: Sequence[str] = (),
-                     notes: Sequence[str] = ()) -> None:
-        """`warnings` are for the whole plan as edited so far, so they replace the last call's; `notes` are what one
-        edit ran into (a visit cut short, an excluded place put back), kept for the rest of the turn."""
+                     notes: Sequence[str] = (), conflicts: Sequence[ConflictView] = (),
+                     alternatives: Sequence[Alternative] = ()) -> None:
+        """`warnings`, `conflicts` and `alternatives` are for the whole plan as edited so far, so they replace the
+        last call's; `notes` are what one edit ran into (a visit cut short, an excluded place put back), kept for the
+        rest of the turn."""
         self.days = tuple(days)
         self.summary.extend(lines)
         self.notes.extend(n for n in notes if n not in self.notes)
         self.warnings = [*warnings, *self.notes]
+        self.conflicts = list(conflicts)
+        self.alternatives = list(alternatives)
 
     def plan_edit(self) -> Optional[PlanEditRequest]:
         return plan_edit_from(self.days) if self.days is not None else None

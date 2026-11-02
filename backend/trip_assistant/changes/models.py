@@ -121,6 +121,16 @@ class RecStatus(CamelModel):
     scheduled_date: Optional[date] = None
 
 
+class ConflictView(CamelModel):
+    """A conflict as stored and shown on the card (conflicts/check.py): its kind, the exact reason, and the figures
+    behind it (minutes, rain chance, amount over budget)."""
+
+    kind: str
+    message: str
+    day: Optional[int] = None
+    detail: dict[str, float | int | str] = Field(default_factory=dict)
+
+
 class ChangeSet(CamelModel):
     id: str
     trip_id: str
@@ -134,6 +144,12 @@ class ChangeSet(CamelModel):
     # What the change runs into that the traveler should know (a place closed then, a tight connection); it's
     # proposed anyway, since they asked for it.
     warnings: list[str] = Field(default_factory=list)
+    conflicts: list[ConflictView] = Field(default_factory=list)  # the warnings, structured (Story 10)
+    # Story 10: versions of a conflicted change without its conflicts, each its own pending change set, offered on the
+    # same card. Applying one discards the others (and the original); applying the original discards them.
+    alternative_ids: list[str] = Field(default_factory=list)
+    alternative_of: Optional[str] = None  # set on an alternative: the change it's an alternative to
+    label: Optional[str] = None  # an alternative's one-line description ("Louvre Museum on day 3 at 09:00 instead")
     plan_edit: Optional[PlanEditRequest] = None
     # Places the plan edit books that the trip's data doesn't have yet (changes/booking.py): added on Apply.
     new_places: list[Recommendation] = Field(default_factory=list)
@@ -151,3 +167,8 @@ class ChangeSet(CamelModel):
     @property
     def replans(self) -> bool:
         return self.trip_changes is not None
+
+    @property
+    def group_root(self) -> str:
+        """The id of the change its card is for: the original, for an alternative."""
+        return self.alternative_of or self.id

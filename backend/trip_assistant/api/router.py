@@ -80,7 +80,8 @@ from trip_assistant.attachments.models import Attachment
 from trip_assistant.attachments.render import shared_file
 from trip_assistant.attachments.repository import AttachmentStore
 from trip_assistant.changes.repository import ChangeStore
-from trip_assistant.changes.service import new_change_set
+from trip_assistant.changes.models import ChangeSet
+from trip_assistant.changes.service import alternative_change_sets, new_change_set
 from trip_assistant.conversations.models import Conversation, SharedFile
 from trip_assistant.conversations.repository import ConversationStore
 from trip_assistant.llm.client import LLMClient
@@ -318,12 +319,15 @@ async def send_message(
                 continue
             result = event.result
             change = None
+            alternatives: list[ChangeSet] = []
             if not ctx.change_draft.is_empty:
                 # Saved before the answer that refers to it, so a saved answer never points at a missing change.
                 change = new_change_set(ctx.change_draft, snapshot, conversation_id, caller.uid)
+                alternatives = alternative_change_sets(ctx.change_draft, change, snapshot)
                 result.messages[-1].change_id = change.id
                 try:
-                    await run_in_threadpool(changes.create, change)
+                    for proposed in [*alternatives, change]:
+                        await run_in_threadpool(changes.create, proposed)
                 except Exception:
                     logger.exception("Couldn't save proposed change (trip %s, conversation %s)", trip.id,
                                      conversation_id)
@@ -345,11 +349,12 @@ async def send_message(
                 yield encode_event(TurnFailed(ASSISTANT_ERROR, "Couldn't save this answer. Please try again."))
                 return
             if change is not None:
-                yield encode_sse("change_set", {"change": ChangeSetOut.of(change).model_dump(by_alias=True, mode="json")})
+                yield encode_sse("change_set", {
+                    "change": ChangeSetOut.of(change, alternatives).model_dump(by_alias=True, mode="json")})
             yield encode_sse(
                 "done",
                 {
-                    "message": MessageOut.of(saved[-1], change).model_dump(by_alias=True, mode="json"),
+                    "message": MessageOut.of(saved[-1], change, alternatives).model_dump(by_alias=True, mode="json"),
                     "usage": {
                         "promptTokens": result.usage.prompt_tokens,
                         "cachedTokens": result.usage.cached_tokens,

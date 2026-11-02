@@ -1,9 +1,8 @@
 """What the traveler should know about a proposed plan edit before they apply it.
 
 The traveler asked for the edit, so the trip's own preferences (its pace, its must-visits, the usual waking day) are
-defaults, not limits: an edit can go past them. What's checked here is what would actually get in the way on the day:
-a place closed when it's visited, too little time to get from one stop to the next, a long trip across town, and a
-must-visit leaving the itinerary (it stays on the must-visit list, so the two would disagree). Those are warnings: the
+defaults, not limits: an edit can go past them. What would actually get in the way on the day (a place closed then,
+too little time between stops, rain on an outdoor visit, going over budget: conflicts/check.py) is a warning: the
 edit is still proposed, and they show on its card and go back to the model so it can mention them or offer a fix.
 The one problem, sent back to the model to revise, is an edit that doesn't do what was asked: a day being made more
 relaxed that ends up no lighter. apply_plan_edits (recommendation_system/scheduling/edits.py) already refuses what
@@ -13,19 +12,16 @@ Nothing here changes anything.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Optional
+from typing import Any, Optional
 
 from recommendation_system.config import RecommenderConfig
-from recommendation_system.scheduling.edits import closed_reason
-from recommendation_system.schemas import Activity, Day
-from trip_assistant.changes.models import visit_key
-from trip_assistant.context.hours import minutes
+from recommendation_system.schemas import Activity, Day, DayWeather
+from trip_assistant.conflicts.check import Conflict, check_change_set
 
 _NOT_ACTIVITIES = frozenset({"lodging"})
-LONG_TRAVEL_MIN = 60  # getting to a changed visit takes at least this long: worth a warning
 
 
 def counts_toward_pace(activity: Activity) -> bool:
@@ -43,58 +39,30 @@ def pace_limit(config: RecommenderConfig, pace: Optional[str]) -> int:
     return profile.activities_per_day
 
 
-def _clock(total: int) -> str:
-    return f"{total // 60:02d}:{total % 60:02d}"
-
-
 @dataclass
 class Verdict:
     problems: list[str] = field(default_factory=list)  # back to the model: the edit doesn't do what was asked
-    warnings: list[str] = field(default_factory=list)  # proposed anyway; on the card and back to the model
+    conflicts: list[Conflict] = field(default_factory=list)  # proposed anyway; on the card and back to the model
+
+    @property
+    def warnings(self) -> list[str]:
+        return [c.message for c in self.conflicts]
 
 
-def verify_plan(before: Sequence[Day], after: Sequence[Day], relaxing: Optional[date] = None) -> Verdict:
+def verify_plan(before: Sequence[Day], after: Sequence[Day], relaxing: Optional[date] = None, *,
+                latest: Optional[dict[str, Any]] = None,
+                forecasts: Optional[Mapping[date, DayWeather]] = None) -> Verdict:
     """What the traveler should know about `after` as an edit of `before`, in words the model and the traveler can
-    act on. `relaxing`: the day being made more relaxed, which must end up with fewer stops than it had."""
-    verdict = Verdict()
-    slots_before = {visit_key(a): (d.date, a.start_time, a.end_time) for d in before for a in d.activities}
-    kept = {visit_key(a) for d in after for a in d.activities}
-
-    for day in before:
-        for activity in day.activities:
-            if activity.must_visit and visit_key(activity) not in kept:
-                verdict.warnings.append(f"{activity.name} is one of the trip's must-visits; it stays on the "
-                                        "must-visit list but won't be on the itinerary.")
-
-    by_date = {d.date: d for d in before}
-    for day in after:
-        old = by_date.get(day.date)
-        label = f"Day {day.day_index + 1}"
-        if relaxing == day.date:
+    act on (conflicts/check.py). `relaxing`: the day being made more relaxed, which must end up with fewer stops
+    than it had."""
+    verdict = Verdict(conflicts=check_change_set(before, after, latest=latest, forecasts=forecasts))
+    if relaxing is not None:
+        old = next((d for d in before if d.date == relaxing), None)
+        new = next((d for d in after if d.date == relaxing), None)
+        if new is not None:
             stops_before = sum(is_stop(a) for a in old.activities) if old else 0
-            stops = sum(is_stop(a) for a in day.activities)
+            stops = sum(is_stop(a) for a in new.activities)
             if stops >= stops_before:
-                verdict.problems.append(f"{label} isn't more relaxed: it still has {stops} stops. Drop at least one.")
-
-        previous: Optional[Activity] = None
-        previous_changed = False
-        for activity in day.activities:
-            changed = slots_before.get(visit_key(activity)) != (day.date, activity.start_time, activity.end_time)
-            if changed:
-                closed = closed_reason(activity, day.date, activity.start_time, activity.end_time)
-                if closed:
-                    verdict.warnings.append(f"{closed} It's planned for {label}, "
-                                            f"{activity.start_time}-{activity.end_time}.")
-            if previous is not None and (changed or previous_changed):
-                free = minutes(activity.start_time) - minutes(previous.end_time)
-                needed = activity.travel_minutes_from_previous
-                if free < needed:
-                    verdict.warnings.append(
-                        f"Getting from {previous.name} (ends {previous.end_time}) to {activity.name} on {label} "
-                        f"takes about {needed} min, but it starts {activity.start_time}; "
-                        f"{_clock(minutes(previous.end_time) + needed)} would leave time to get there.")
-                elif needed >= LONG_TRAVEL_MIN:
-                    verdict.warnings.append(f"Getting from {previous.name} to {activity.name} on {label} takes "
-                                            f"about {needed} min.")
-            previous, previous_changed = activity, changed
+                verdict.problems.append(f"Day {new.day_index + 1} isn't more relaxed: it still has {stops} stops. "
+                                        "Drop at least one.")
     return verdict

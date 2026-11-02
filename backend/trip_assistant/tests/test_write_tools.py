@@ -155,7 +155,9 @@ def test_a_visit_without_time_to_get_there_is_proposed_with_a_warning() -> None:
     out = _call(ctx, "propose_plan_change", {"ops": [{"op": "move", "stop": "Orsay", "day": 3, "start": "11:30"}]})
     assert out["ok"] is True, out
     assert ("Musée d'Orsay", "11:30", "13:30") in _day(ctx, 3)
-    assert any("takes about" in w for w in out["warnings"])
+    # The exact reason (Story 10): how long getting there takes against the time between the stops.
+    assert any("-min trip from Musée Rodin to Musée d'Orsay on Day 3, but only 0 min between them" in w
+               for w in out["warnings"]), out["warnings"]
 
 
 def test_a_later_call_that_fixes_a_warning_clears_it() -> None:

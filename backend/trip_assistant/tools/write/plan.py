@@ -22,25 +22,27 @@ from typing import Literal, Optional, Union
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.errors import PlacesUnavailable, PlanEditInvalid
-from recommendation_system.config import RecommenderConfig
-from recommendation_system.domain import LatLng
 from recommendation_system.scheduling.edits import activity_from_recommendation, apply_plan_edits
-from recommendation_system.scheduling.timing import travel_minutes
 from recommendation_system.schemas import Activity, Day, Recommendation
 from trip_assistant.changes.draft import MIXED, build_preview, plan_edit_from
-from trip_assistant.changes.models import PlaceRef
+from trip_assistant.changes.schedule import (
+    LAST_END,
+    Plan,
+    Problem,
+    day_number_of,
+    default_minutes,
+)
+from trip_assistant.changes.models import PlaceRef, visit_key
+from trip_assistant.conflicts.alternatives import find_alternatives
+from trip_assistant.conflicts.check import conflict_view
 from trip_assistant.changes.verify import counts_toward_pace, is_stop, pace_limit, verify_plan
-from trip_assistant.context.hours import is_open_at, minutes, periods_for
+from trip_assistant.context.hours import minutes
 from trip_assistant.tools.read.itinerary import _plain, _snapshot, no_plan
 from trip_assistant.tools.read.suggestions import fit_word
 from trip_assistant.tools.registry import Tool, ToolContext
 
 HHMM = r"^([01]\d|2[0-3]):[0-5]\d$"
 MAX_OPS = 8
-FIRST_START = 9 * 60  # an added visit is placed no earlier than 09:00 unless a start is given
-LAST_END = 23 * 60 + 59
-STEP_MIN = 30
-MIN_SQUEEZED = 15  # a visit pushed against midnight keeps at least this long, or the edit can't be made
 # Shown when an op is missing what it needs, so the model's next call has the right shape.
 OP_SHAPES = ('Each op looks like {"op":"replace","stop":"Musée Rodin","new_place":"Sainte-Chapelle"}, '
              '{"op":"remove","stop":"..."}, {"op":"add","new_place":"...","day":2}, '
@@ -54,6 +56,8 @@ NOT_FOUND = ("'{ref}' isn't one of this trip's places. Pick one from get_suggest
 NEXT = ("The traveler now sees this change as a card under your answer, with its steps and an Apply button; nothing "
         "has changed yet. Answer with a short comment (why this option, alternatives in a line); word it as a "
         "suggestion (\"I'd swap X for Y: ...\"), never as done; don't repeat the steps or ask them to approve.")
+ALTERNATIVES = ("The card also offers each of these alternatives, checked to avoid those warnings, with its own Apply "
+                "next to the change as asked: name them in a line so the traveler can pick one.")
 WARNED = ("The card also shows these warnings. Mention each in a short line, and if an easy fix keeps what they asked "
           "for (a later start, a day it's open), offer it as an alternative; don't refuse or water down the change.")
 
@@ -93,182 +97,6 @@ def length_minutes(value: str) -> object:
     if match and (match.group(1) or match.group(2)):
         return int(match.group(1) or 0) * 60 + int(match.group(2) or 0)
     return value
-
-
-class Problem(Exception):
-    """An edit that can't be made as asked; the message goes back to the model."""
-
-
-def _clock(total: int) -> str:
-    return f"{total // 60:02d}:{total % 60:02d}"
-
-
-def _point(activity: Activity) -> Optional[LatLng]:
-    return LatLng(activity.location.lat, activity.location.lng) if activity.location else None
-
-
-def _travel(a: Activity, b: Activity, config: RecommenderConfig) -> int:
-    here, there = _point(a), _point(b)
-    return travel_minutes(here, there, config) if here and there else 0
-
-
-def _duration(activity: Activity, config: RecommenderConfig) -> int:
-    category = config.categories.get(activity.category)
-    return category.duration_min if category and category.duration_min else config.default_category_duration_min
-
-
-class Plan:
-    """The days being edited, as mutable lists of visits."""
-
-    def __init__(self, days: Sequence[Day], config: RecommenderConfig) -> None:
-        self.days = list(days)
-        self.visits = [list(d.activities) for d in days]
-        self.config = config
-        self.notes: list[str] = []  # warnings the edits themselves run into (a visit cut short, an excluded place)
-
-    def day_at(self, number: int) -> int:
-        for i, day in enumerate(self.days):
-            if day.day_index + 1 == number:
-                return i
-        raise Problem(f"This trip has no day {number}; it has days {[d.day_index + 1 for d in self.days]}.")
-
-    def day_on(self, on: date) -> int:
-        """The day number of a date of the trip."""
-        for day in self.days:
-            if day.date == on:
-                return day.day_index + 1
-        raise Problem(f"{on.isoformat()} isn't a day of this trip; it runs {self.days[0].date.isoformat()} to "
-                      f"{self.days[-1].date.isoformat()}.")
-
-    def find(self, ref: str, on_day: Optional[int] = None) -> tuple[int, Activity]:
-        """A planned visit by place_id or name (exact, then partial), optionally only on one day."""
-        indices = [self.day_at(on_day)] if on_day else range(len(self.days))
-        found = [(i, a) for i in indices for a in self.visits[i] if a.place_id == ref]
-        if not found:
-            wanted = _plain(ref)
-            found = [(i, a) for i in indices for a in self.visits[i] if _plain(a.name) == wanted] or [
-                (i, a) for i in indices for a in self.visits[i] if wanted and wanted in _plain(a.name)]
-        if len(found) == 1:
-            return found[0]
-        where = f" on day {on_day}" if on_day else ""
-        if not found:
-            raise Problem(f"No stop called '{ref}' is in the itinerary{where}. Check it with find_in_itinerary.")
-        names = ", ".join(f"{a.name} (day {self.days[i].day_index + 1}, place_id {a.place_id})" for i, a in found[:5])
-        raise Problem(f"Several stops match '{ref}'{where}: {names}. Use the place_id.")
-
-    def is_planned(self, place_id: Optional[str]) -> bool:
-        return bool(place_id) and any(a.place_id == place_id for day in self.visits for a in day)
-
-    def remove(self, i: int, activity: Activity) -> None:
-        self.visits[i] = [a for a in self.visits[i] if a is not activity]
-
-    def put(self, i: int, activity: Activity) -> None:
-        """Into day i in time order; ahead of a visit that starts at the same time, which then gets pushed later."""
-        self.visits[i] = sorted([*self.visits[i], activity], key=lambda a: (a.start_time, a is not activity))
-
-    def settle(self, i: int, anchor: Activity) -> list[str]:
-        """Push the visits after `anchor` on day i later where they'd start before there's time to get to them, as
-        the trip page does (nothing is pulled earlier, so free time stays). One pushed against midnight is cut short
-        to end at 23:59; those names come back. Raises Problem when one can't fit before midnight at all."""
-        visits = self.visits[i]
-        squeezed: list[str] = []
-        at = next(k for k, a in enumerate(visits) if a is anchor)
-        for k in range(at + 1, len(visits)):
-            before, visit = visits[k - 1], visits[k]
-            earliest = minutes(before.end_time) + _travel(before, visit, self.config)
-            start = minutes(visit.start_time)
-            if start >= earliest:
-                break
-            end = earliest + minutes(visit.end_time) - start
-            if end > LAST_END:
-                end = LAST_END
-                if end - earliest < MIN_SQUEEZED:
-                    raise Problem(f"Day {_day(self, i)} runs out before midnight: pushing the stops after "
-                                  f"{anchor.name} later leaves no time for {visit.name}. Drop or move a stop on day "
-                                  f"{_day(self, i)}, or put {anchor.name} on another day.")
-                squeezed.append(visit.name)
-            visits[k] = visit.model_copy(update={"start_time": _clock(earliest), "end_time": _clock(end)})
-        return squeezed
-
-    def fits(self, i: int, visit: Activity, start: int, end: int, *, latest: int, mind_hours: bool) -> bool:
-        """`visit` at start..end on day i ends by `latest`, leaves time to get there and on to the next stop, and
-        (with `mind_hours`) it's open then (unknown hours count as open, as the planner treats them)."""
-        if end > latest:
-            return False
-        for other in self.visits[i]:
-            o_start, o_end = minutes(other.start_time), minutes(other.end_time)
-            if o_end <= start:
-                if start < o_end + _travel(other, visit, self.config):
-                    return False
-            elif o_start >= end:
-                if o_start < end + _travel(visit, other, self.config):
-                    return False
-            else:
-                return False
-        if not mind_hours:
-            return True
-        periods = periods_for(visit.opening_hours)
-        return is_open_at(periods, self.days[i].date, _clock(start), _clock(end)) is not False
-
-    def first_slot(self, i: int, visit: Activity, length: int) -> Optional[int]:
-        """The earliest start from 09:00 on day i where `visit` fits without moving anything, trying right after
-        each stop and then every half hour: while it's open within the waking day if it can be, else while it's
-        open later in the evening, else whenever the day has room (the closure is then a warning on the card)."""
-        buffer = self.config.day.buffer_min
-        starts = {FIRST_START + k * STEP_MIN for k in range((LAST_END - FIRST_START) // STEP_MIN)}
-        for other in self.visits[i]:
-            starts.add(minutes(other.end_time) + _travel(other, visit, self.config) + buffer)
-        ordered = sorted(s for s in starts if s >= FIRST_START)
-        waking = min(LAST_END, self.config.day.sleep)
-        for latest, mind_hours in ((waking, True), (LAST_END, True), (waking, False), (LAST_END, False)):
-            for start in ordered:
-                if self.fits(i, visit, start, start + length, latest=latest, mind_hours=mind_hours):
-                    return start
-        return None
-
-    def _pushing_in(self, i: int, visit: Activity, length: int) -> int:
-        """A day with no free slot: the start that puts `visit` right after a stop (the latest one first, so the
-        fewest visits move) and pushes the rest later: while it's open and nothing is cut short if it can be."""
-        buffer = self.config.day.buffer_min
-        starts = [minutes(o.end_time) + _travel(o, visit, self.config) + buffer for o in reversed(self.visits[i])]
-        starts = [s for s in [*starts, FIRST_START] if s + length <= LAST_END]
-        periods = periods_for(visit.opening_hours)
-        saved = list(self.visits[i])
-        for mind_hours, allow_squeeze in ((True, False), (False, False), (True, True), (False, True)):
-            for start in starts:
-                if mind_hours and is_open_at(periods, self.days[i].date, _clock(start),
-                                             _clock(start + length)) is False:
-                    continue
-                trial = visit.model_copy(update={"start_time": _clock(start), "end_time": _clock(start + length)})
-                self.put(i, trial)
-                try:
-                    squeezed = self.settle(i, trial)
-                except Problem:
-                    squeezed = None
-                self.visits[i] = list(saved)
-                if squeezed is not None and (allow_squeeze or not squeezed):
-                    return start
-        raise Problem(f"Day {_day(self, i)} runs out before midnight even with its other stops pushed later, so "
-                      f"{visit.name} ({length} min) doesn't fit. Drop or move a stop on day {_day(self, i)}, make "
-                      "it shorter (minutes), or pick another day.")
-
-    def place(self, i: int, visit: Activity, start: Optional[str], length: int) -> Activity:
-        """`visit` on day i at `start` (else the first free slot, else pushed in), the visits after it pushed later
-        if they'd overlap."""
-        if start:
-            begin = minutes(start)
-        else:
-            free = self.first_slot(i, visit, length)
-            begin = free if free is not None else self._pushing_in(i, visit, length)
-        end = min(begin + length, LAST_END)
-        if end <= begin:
-            raise Problem(f"{visit.name} can't start at {start}: it would run past midnight.")
-        placed = visit.model_copy(update={"start_time": _clock(begin), "end_time": _clock(end)})
-        self.put(i, placed)
-        for name in self.settle(i, placed):
-            self.notes.append(f"{name} on day {_day(self, i)} is cut short to end at 23:59 to fit the stops "
-                              "pushed ahead of it.")
-        return placed
 
 
 # One edit. The names models reach for when they don't read the schema closely ("type", "remove", "add") are accepted
@@ -365,7 +193,7 @@ async def _new_visit(ctx: ToolContext, plan: Plan, ref: str, places: Sequence[Re
     found = unique[0]
     if plan.is_planned(found.place_id):
         day, planned = plan.find(found.place_id or found.name)
-        raise Problem(f"{found.name} is already in the itinerary (day {_day(plan, day)}, {planned.start_time}). To "
+        raise Problem(f"{found.name} is already in the itinerary (day {day_number_of(plan, day)}, {planned.start_time}). To "
                       f'put it on another day or time, move it: {{"op":"move","stop":"{found.name}","day":N}}.')
     if isinstance(found, Recommendation):
         if found.category == "lodging":
@@ -423,9 +251,6 @@ def _planned(plan: Plan, ref: str, places: Sequence[Recommendation]) -> Optional
     return next(iter(planned)) if len(planned) == 1 else None
 
 
-def _day(plan: Plan, i: int) -> int:
-    return plan.days[i].day_index + 1
-
 
 def _length(op: PlanOp, name: str, start: Optional[str], default: int) -> int:
     """How long the visit lasts: `minutes`, else `end` minus its start, else `default`."""
@@ -454,12 +279,14 @@ async def _run_op(ctx: ToolContext, plan: Plan, op: PlanOp, places: Sequence[Rec
         i = plan.day_at(op.day)
         planned = _planned(plan, ref, places)
         if planned is not None:  # already on the itinerary: booking it means moving it to the booked time
+            ctx.change_draft.booked.add(planned)
             same_day = plan.find(planned)[0] == i
             return await _run_op(ctx, plan, op.model_copy(update={
                 "op": "retime" if same_day else "move", "stop": planned, "new_place": None,
                 "day": None if same_day else op.day}), places)
         visit = await _booked_visit(ctx, plan, ref)
-        placed = plan.place(i, visit, op.start, _length(op, visit.name, op.start, _duration(visit, config)))
+        placed = plan.place(i, visit, op.start, _length(op, visit.name, op.start, default_minutes(visit, config)))
+        ctx.change_draft.booked.add(visit_key(placed))
         return f"Book {placed.name} on day {op.day}, {placed.start_time}-{placed.end_time}"
     if op.op == "add":
         ref = op.new_place or op.stop
@@ -474,7 +301,7 @@ async def _run_op(ctx: ToolContext, plan: Plan, op: PlanOp, places: Sequence[Rec
             raise Problem(f"Say which day to add {ref} to. {OP_SHAPES}")
         i = plan.day_at(op.day)
         visit = await _new_visit(ctx, plan, ref, places)
-        placed = plan.place(i, visit, op.start, _length(op, visit.name, op.start, _duration(visit, config)))
+        placed = plan.place(i, visit, op.start, _length(op, visit.name, op.start, default_minutes(visit, config)))
         return f"Add {placed.name} to day {op.day}, {placed.start_time}-{placed.end_time}"
 
     if not op.stop:
@@ -482,7 +309,7 @@ async def _run_op(ctx: ToolContext, plan: Plan, op: PlanOp, places: Sequence[Rec
     i, current = plan.find(op.stop)
     if op.op == "remove":
         plan.remove(i, current)
-        return f"Remove {current.name} from day {_day(plan, i)}"
+        return f"Remove {current.name} from day {day_number_of(plan, i)}"
     if op.op == "replace":
         if not op.new_place:
             raise Problem(f"Say which place should replace {current.name} (new_place). {OP_SHAPES}")
@@ -490,7 +317,7 @@ async def _run_op(ctx: ToolContext, plan: Plan, op: PlanOp, places: Sequence[Rec
         plan.remove(i, current)
         # Into the same slot even if it's closed then or a stretch to reach: verify_plan warns about either.
         plan.put(i, visit.model_copy(update={"start_time": current.start_time, "end_time": current.end_time}))
-        return (f"Swap {current.name} for {visit.name} on day {_day(plan, i)}, "
+        return (f"Swap {current.name} for {visit.name} on day {day_number_of(plan, i)}, "
                 f"{current.start_time}-{current.end_time}")
 
     length = minutes(current.end_time) - minutes(current.start_time)
@@ -501,7 +328,7 @@ async def _run_op(ctx: ToolContext, plan: Plan, op: PlanOp, places: Sequence[Rec
         start = op.start or current.start_time
         new_length = _length(op, current.name, start, length)
         if (start, new_length) == (current.start_time, length):
-            raise Problem(f"That leaves {current.name} as it is (day {_day(plan, i)}, "
+            raise Problem(f"That leaves {current.name} as it is (day {day_number_of(plan, i)}, "
                           f"{current.start_time}-{current.end_time}).")
         saved = list(plan.visits[i])
         plan.remove(i, current)
@@ -511,13 +338,13 @@ async def _run_op(ctx: ToolContext, plan: Plan, op: PlanOp, places: Sequence[Rec
             plan.visits[i] = saved
             raise
         verb = "Move" if start != current.start_time else "Change"
-        return f"{verb} {current.name} on day {_day(plan, i)} to {placed.start_time}-{placed.end_time}"
+        return f"{verb} {current.name} on day {day_number_of(plan, i)} to {placed.start_time}-{placed.end_time}"
     # move
     target = plan.day_at(op.day) if op.day is not None else i
     if target == i and op.start is None and (op.end is not None or op.minutes is not None):
         return await _run_op(ctx, plan, op.model_copy(update={"op": "retime"}), places)  # a new length, same day
     if target == i and op.start is None:  # the first free slot could be earlier than "a bit later"
-        raise Problem(f"Say what time {current.name} should start on day {_day(plan, i)} (start, HH:MM); it's at "
+        raise Problem(f"Say what time {current.name} should start on day {day_number_of(plan, i)} (start, HH:MM); it's at "
                       f"{current.start_time} now. {OP_SHAPES}")
     length = _length(op, current.name, op.start, length)
     saved = [list(v) for v in plan.visits]
@@ -528,9 +355,9 @@ async def _run_op(ctx: ToolContext, plan: Plan, op: PlanOp, places: Sequence[Rec
         plan.visits = saved
         raise
     if target == i and (placed.start_time, placed.end_time) == (current.start_time, current.end_time):
-        raise Problem(f"That leaves {current.name} where it is (day {_day(plan, i)}, {current.start_time}). "
+        raise Problem(f"That leaves {current.name} where it is (day {day_number_of(plan, i)}, {current.start_time}). "
                       "Give the day or time it should move to.")
-    return (f"Move {current.name} from day {_day(plan, i)} to day {_day(plan, target)}, "
+    return (f"Move {current.name} from day {day_number_of(plan, i)} to day {day_number_of(plan, target)}, "
             f"{placed.start_time}-{placed.end_time}")
 
 
@@ -548,6 +375,7 @@ async def propose(ctx: ToolContext, ops: Sequence[PlanOp], relaxing: Optional[in
     config = ctx.recommender_config()
     places = await ctx.places()
     stored = await ctx.stored_places()
+    forecasts = await ctx.forecasts()
     # Everything below is synchronous: two edit calls in one round can't interleave on the draft.
     draft = ctx.change_draft
     if draft.trip_changes is not None:
@@ -572,17 +400,24 @@ async def propose(ctx: ToolContext, ops: Sequence[PlanOp], relaxing: Optional[in
     relaxing_date: Optional[date] = None
     if relaxing is not None:
         relaxing_date = plan.days[plan.day_at(relaxing)].date
-    verdict = verify_plan(snapshot.days, edited, relaxing_date)
+    verdict = verify_plan(snapshot.days, edited, relaxing_date, latest=snapshot.latest, forecasts=forecasts)
     if verdict.problems:
         return {"ok": False, "problems": verdict.problems,
                 "note": "Nothing was proposed. Revise the edit and call again."}
-    draft.propose_days(edited, [line] if line else lines, verdict.warnings, plan.notes)
+    alternatives = find_alternatives(before=snapshot.days, proposed=edited, conflicts=verdict.conflicts,
+                                     stored=[*stored, *draft.new_places.values()], places=places,
+                                     booked=draft.booked, config=config, latest=snapshot.latest, forecasts=forecasts)
+    draft.propose_days(edited, [line] if line else lines, verdict.warnings, plan.notes,
+                       conflicts=[conflict_view(c) for c in verdict.conflicts], alternatives=alternatives)
     changed = {diff.day_number for diff in build_preview(snapshot.days, edited).days}
     out: dict[str, object] = {"ok": True, "change_log": draft.summary, "proposed_days": _day_lines(edited, changed),
                               "next": NEXT}
     if draft.warnings:
         out["warnings"] = draft.warnings
         out["next"] = f"{NEXT} {WARNED}"
+    if alternatives:
+        out["alternatives"] = [a.label for a in alternatives]
+        out["next"] = f"{out['next']} {ALTERNATIVES}"
     return out
 
 

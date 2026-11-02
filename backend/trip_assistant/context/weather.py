@@ -7,11 +7,28 @@ from datetime import date
 from typing import Optional
 
 from app.services.weather import WeatherService
+from recommendation_system.schemas import DayWeather
 from trip_assistant.context.anchors import day_center
 from trip_assistant.context.snapshot import TripSnapshot
 from trip_assistant.context.views import Facts, activity_weather_view, compact, day_weather_view
 
 FORECAST_DAYS = 16  # Open-Meteo's forecast range
+# Categories that are mostly outdoors: a rainy forecast is worth mentioning for these.
+OUTDOOR = frozenset({"park", "nature", "beach", "viewpoint", "plaza", "adventure"})
+RAIN_LIKELY_PCT = 60
+
+
+async def forecasts_for(snapshot: TripSnapshot, service: Optional[WeatherService], today: date) -> dict[date, DayWeather]:
+    """Open-Meteo's forecast for the trip's days that have no weather stored (one lookup, around the first such
+    day's center), for checking a change against the weather. Empty when none are in forecast range."""
+    missing = [d for d in snapshot.days if d.weather is None and 0 <= (d.date - today).days < FORECAST_DAYS]
+    if not missing or service is None or not service.is_configured():
+        return {}
+    center = day_center(snapshot, missing[0])
+    if center is None:
+        return {}
+    forecast = await service.lookup_daily_forecast(center.lat, center.lng, days=FORECAST_DAYS)
+    return {d.date: forecast[d.date] for d in missing if d.date in forecast}
 
 
 async def weather_for_day(

@@ -7,6 +7,10 @@
 A change is private to the member it was proposed to, like its conversation: anyone else is told it doesn't exist.
 Applying refuses (409) when the trip changed after the proposal, undoing when it changed after the change was
 applied, and both when the change isn't in the state they need. None of these call the model.
+
+A conflicted change can come with alternatives (Story 10), each a change of its own on the same card: applying any
+one of them, or the original, discards the others; discarding the original discards them too. Every decision returns
+the card's change (the original) with its alternatives as they now stand.
 """
 
 from __future__ import annotations
@@ -18,7 +22,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from app.config import Settings, get_settings
 from app.dependencies import require_profile
-from app.errors import ChangeNotFound
+from app.errors import ChangeAlreadyDecided, ChangeNotFound
 from app.schemas.trips import TripOut
 from app.schemas.users import UserOut
 from recommendation_system.api import service as plan_service
@@ -50,6 +54,32 @@ def _mine(store: ChangeStore, trip_id: str, change_id: str, uid: str) -> ChangeS
     return change
 
 
+def _group(store: ChangeStore, trip_id: str, change: ChangeSet) -> tuple[ChangeSet, list[ChangeSet]]:
+    """The card's change (the original) and its alternatives, as stored now."""
+    root = change if change.alternative_of is None else (store.get(trip_id, change.alternative_of) or change)
+    alternatives = [a for a in (store.get(trip_id, i) for i in root.alternative_ids) if a is not None]
+    return root, alternatives
+
+
+def _discard_others(store: ChangeStore, trip_id: str, change: ChangeSet) -> ChangeSetOut:
+    """Once `change` is decided, the other options on its card that are still pending are discarded; the card as it
+    now stands."""
+    root, alternatives = _group(store, trip_id, change)
+    for other in [root, *alternatives]:
+        if other.id != change.id and other.status == "pending":
+            try:
+                store.transact(trip_id, other.id, discard_decision())
+            except ChangeAlreadyDecided:
+                pass
+    root, alternatives = _group(store, trip_id, change)
+    return ChangeSetOut.of(root, alternatives)
+
+
+def _card(store: ChangeStore, trip_id: str, change: ChangeSet) -> ChangeSetOut:
+    root, alternatives = _group(store, trip_id, change)
+    return ChangeSetOut.of(root, alternatives)
+
+
 @router.post("/{trip_id}/assistant/changes/{change_id}/apply", response_model=ChangeSetOut,
              responses=_DECISION_ERRORS)
 async def apply_change(
@@ -71,7 +101,7 @@ async def apply_change(
         return ChangeSetOut.of(await apply_trip_change(store, trip.id, change_id, caller.uid, write))
     change = await run_in_threadpool(
         store.transact, trip.id, change_id, apply_decision(caller.uid, config), rec_ids=touched_places)
-    return ChangeSetOut.of(change)
+    return await run_in_threadpool(_discard_others, store, trip.id, change)
 
 
 @router.post("/{trip_id}/assistant/changes/{change_id}/discard", response_model=ChangeSetOut,
@@ -82,10 +112,12 @@ async def discard_change(
     caller: UserOut = Depends(require_profile),
     store: ChangeStore = Depends(get_change_store),
 ) -> ChangeSetOut:
-    """Drop a proposed change. Nothing about the trip changes."""
+    """Drop a proposed change (the original drops its alternatives with it). Nothing about the trip changes."""
     await run_in_threadpool(_mine, store, trip.id, change_id, caller.uid)
     change = await run_in_threadpool(store.transact, trip.id, change_id, discard_decision())
-    return ChangeSetOut.of(change)
+    if change.alternative_of is None:
+        return await run_in_threadpool(_discard_others, store, trip.id, change)
+    return await run_in_threadpool(_card, store, trip.id, change)
 
 
 @router.post("/{trip_id}/assistant/changes/{change_id}/undo", response_model=ChangeSetOut,
@@ -102,4 +134,4 @@ async def undo_change(
     await plan_service.wait_for_pending_save(trip.id)
     change = await run_in_threadpool(store.transact, trip.id, change_id, undo_decision(caller.uid),
                                      rec_ids=touched_places)
-    return ChangeSetOut.of(change)
+    return await run_in_threadpool(_card, store, trip.id, change)

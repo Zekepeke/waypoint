@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Annotated, Literal, Optional
 
@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from pydantic.alias_generators import to_camel
 
 from trip_assistant.attachments.models import Attachment, AttachmentItem, AttachmentKind
-from trip_assistant.changes.models import ChangePreview, ChangeSet, ChangeStatus
+from trip_assistant.changes.models import ChangePreview, ChangeSet, ChangeStatus, ConflictView
 from trip_assistant.conversations.models import Conversation, SharedFile, StoredMessage
 
 ChangeId = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{32}$")]
@@ -64,14 +64,32 @@ class AttachmentOut(_CamelModel):
                    items=attachment.items, pages=attachment.pages, note=attachment.note)
 
 
+class AlternativeOut(_CamelModel):
+    """A version of a conflicted change without its conflicts (Story 10), offered on the same card."""
+
+    id: str
+    label: str
+    status: ChangeStatus
+    preview: ChangePreview
+    applied_at: Optional[datetime] = None
+    undone_at: Optional[datetime] = None
+
+    @classmethod
+    def of(cls, change: ChangeSet) -> AlternativeOut:
+        return cls(id=change.id, label=change.label or "; ".join(change.summary), status=change.status,
+                   preview=change.preview, applied_at=change.applied_at, undone_at=change.undone_at)
+
+
 class ChangeSetOut(_CamelModel):
     """A proposed change as the chat's preview card shows it: the change log, each changed day before and after,
-    and where it stands."""
+    what it runs into and the alternatives without that, and where it stands."""
 
     id: str
     status: ChangeStatus
     summary: list[str]
     warnings: list[str] = Field(default_factory=list)  # proposed anyway; the card shows them
+    conflicts: list[ConflictView] = Field(default_factory=list)  # the warnings, with their kind and figures
+    alternatives: list[AlternativeOut] = Field(default_factory=list)
     preview: ChangePreview
     replans: bool = False  # applying it plans the itinerary again from the new settings
     created_at: datetime
@@ -80,8 +98,9 @@ class ChangeSetOut(_CamelModel):
     undone_at: Optional[datetime] = None
 
     @classmethod
-    def of(cls, change: ChangeSet) -> ChangeSetOut:
+    def of(cls, change: ChangeSet, alternatives: Sequence[ChangeSet] = ()) -> ChangeSetOut:
         return cls(id=change.id, status=change.status, summary=change.summary, warnings=change.warnings,
+                   conflicts=change.conflicts, alternatives=[AlternativeOut.of(a) for a in alternatives],
                    preview=change.preview,
                    replans=change.replans, created_at=change.created_at, applied_at=change.applied_at,
                    discarded_at=change.discarded_at, undone_at=change.undone_at)
@@ -111,11 +130,12 @@ class MessageOut(_CamelModel):
     attachments: list[SharedFileOut] = Field(default_factory=list)  # files shared with a question
 
     @classmethod
-    def of(cls, message: StoredMessage, change: Optional[ChangeSet] = None) -> MessageOut:
+    def of(cls, message: StoredMessage, change: Optional[ChangeSet] = None,
+           alternatives: Sequence[ChangeSet] = ()) -> MessageOut:
         role: Literal["user", "assistant"] = "user" if message.role == "user" else "assistant"
         return cls(
             id=message.id, seq=message.seq, role=role, content=message.content or "", created_at=message.created_at,
-            change=ChangeSetOut.of(change) if change is not None else None,
+            change=ChangeSetOut.of(change, alternatives) if change is not None else None,
             attachments=[SharedFileOut.of(f) for f in message.attachments],
         )
 
@@ -124,11 +144,13 @@ def visible_messages(messages: list[StoredMessage], changes: Mapping[str, Change
     """Each turn's question and final answer, without tool results or assistant messages that only called tools.
     `changes` (by id) are attached to the answers that proposed them."""
     found = changes or {}
-    return [
-        MessageOut.of(message, found.get(message.change_id) if message.change_id else None)
-        for message in messages
-        if message.role == "user" or (message.role == "assistant" and not message.tool_calls)
-    ]
+
+    def shown(message: StoredMessage) -> MessageOut:
+        change = found.get(message.change_id) if message.change_id else None
+        alternatives = [found[i] for i in change.alternative_ids if i in found] if change else []
+        return MessageOut.of(message, change, alternatives)
+
+    return [shown(m) for m in messages if m.role == "user" or (m.role == "assistant" and not m.tool_calls)]
 
 
 class ConversationDetailOut(_CamelModel):

@@ -24,11 +24,12 @@ from app.schemas.trips import TripOut
 from app.services.weather import WeatherService
 from recommendation_system.config import RecommenderConfig, get_recommender_config
 from recommendation_system.places.tomtom import TomTomHours
-from recommendation_system.schemas import Recommendation
+from recommendation_system.schemas import DayWeather, Recommendation
 from trip_assistant.attachments.models import Attachment
 from trip_assistant.changes.draft import ChangeDraft
 from trip_assistant.changes.models import PlaceRef
 from trip_assistant.context.snapshot import TripSnapshot, load_stored_places, usable_places
+from trip_assistant.context.weather import forecasts_for
 from trip_assistant.conversations.models import SharedFile
 from trip_assistant.llm.types import ToolCall, ToolSpec
 
@@ -99,6 +100,7 @@ class ToolContext:
     # Files shared in the conversation's replayed history and with this question, by id; read_shared_file loads one.
     shared_files: dict[str, SharedFile] = field(default_factory=dict)
     load_attachment: Optional[AttachmentLoader] = None
+    _forecasts: Optional[dict[date, DayWeather]] = field(default=None, repr=False)
     _places: Optional[tuple[Recommendation, ...]] = field(default=None, repr=False)
     _stored: Optional[tuple[Recommendation, ...]] = field(default=None, repr=False)
 
@@ -119,6 +121,19 @@ class ToolContext:
             stored = await self.stored_places()
             self._places = usable_places(self.snapshot, stored) if self.snapshot else ()
         return self._places
+
+    async def forecasts(self) -> dict[date, DayWeather]:
+        """Forecasts for the trip's days without weather stored (one lookup a turn), for checking a change against
+        the weather."""
+        if self._forecasts is None:
+            self._forecasts = {}
+            if self.snapshot is not None and self.today is not None:
+                try:
+                    self._forecasts = await forecasts_for(self.snapshot, self.weather, self.today)
+                except Exception:  # weather is a nice-to-have for a warning; never a reason to fail the edit
+                    logger.warning("Couldn't get forecasts for checking a change (trip %s)", self.trip_id,
+                                   exc_info=True)
+        return self._forecasts
 
     def recommender_config(self) -> RecommenderConfig:
         return self.config or get_recommender_config()

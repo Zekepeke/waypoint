@@ -16,12 +16,10 @@ from recommendation_system.scheduling.timing import travel_minutes
 from recommendation_system.schemas.itinerary import LegOut
 from trip_assistant.context.hours import hours_on, is_open_at, minutes, periods_for
 from trip_assistant.context.views import compact, day_number, scheduled_at
+from trip_assistant.context.weather import OUTDOOR, RAIN_LIKELY_PCT
 from trip_assistant.tools.read.itinerary import _snapshot, find_place, no_plan
 from trip_assistant.tools.registry import Tool, ToolContext
 
-# Categories that are mostly outdoors: a rainy forecast is worth mentioning for these.
-OUTDOOR = frozenset({"park", "nature", "beach", "viewpoint", "plaza", "adventure"})
-RAIN_LIKELY_PCT = 60
 # A connection is tight when the planned travel takes longer than the gap before the next stop by more than this.
 TIGHT_SLACK_MIN = 5
 MAX_WARNINGS = 6

@@ -24,7 +24,7 @@ stays out of plan generation.
 | `changes/` | Change sets (Story 9): the turn's draft, the rules every edit is checked against, the preview, storage (`trips/{tripId}/assistantChanges`), and apply, discard and undo |
 | `agent/` | One turn (`loop.py`): model calls, up to 3 rounds of parallel tool calls (4 when the edit tools are offered), SSE events; place-link checking (`links.py`); the running summary of turns the history window no longer replays (`summary.py`) |
 | `attachments/` | Files shared in the chat (Story 10): type from content, 10 MB cap, read into text and items (below) |
-| `conflicts/` | Reserved for Story 10 |
+| `conflicts/` | What a proposed edit runs into, with the exact reason (`check.py`), and versions of it without that (`alternatives.py`) (Story 10) |
 | `api/` | Routes under `/trips/{tripId}/assistant/conversations` (members only), `/trips/{tripId}/assistant/changes` (apply, discard, undo) and `/trips/{tripId}/assistant/attachments` (share a file) |
 | `evals/` | Grounding evals against the real model (below) |
 
@@ -237,10 +237,36 @@ when the model hasn't), loaded by id like a must-visit (`get_place_loader`) and 
 "below_threshold", so Undo takes it off the itinerary without making it a suggestion. No re-planning, unlike a
 must-visit. A booking on a date the trip doesn't have can't be made (the problem names the trip's dates).
 
-## Story 10 (still to come)
+## Conflicts and alternatives (Story 10)
 
-- **Conflicts (10):** `conflicts/` for `check_change_set()` over a `changes.models.ChangeSet`. `context.hours.is_open_at`, `context.nearby`,
-  `context.weather` and the budget view are the building blocks for its hours, weather and budget checks.
+Every itinerary edit the assistant proposes is checked by `conflicts/check.check_change_set(before, after)`, which
+`changes/verify.py` calls (it used to hold the closed and travel checks itself). For what the edit changed (a visit
+moved, retimed or added, and the stops on either side), each conflict comes with its exact reason and figures:
+
+| Kind | Message, e.g. |
+|---|---|
+| `closed` | "Louvre Museum is closed on Tuesdays (Hours: We-Mo 09:00-18:00). It's planned for Day 2, 14:00-16:30." |
+| `overlap` | "Septime (19:30-21:15) overlaps Dinner Place (19:00-20:15) on Day 2." |
+| `travel` | "20-min trip from Musée Rodin to Musée d'Orsay on Day 3, but only 0 min between them (...); starting at 11:50 leaves time to get there." |
+| `far` | an hour or more to get to a changed visit (worth knowing; not blocking) |
+| `rain` | "Tuileries Garden is outdoors, and Day 1 has a 60% chance of rain around 13:45 (light rain)." (outdoor categories, rain at least 60%: the hour's forecast stored with the plan, else the day's; a day with none stored gets Open-Meteo's, one lookup a turn) |
+| `budget` | "This puts the plan's estimated cost at $269, $69 over the $200 budget (it was $149)." (the plan's own budget summary on the edited days; only when the edit adds to an overspend) |
+| `must_visit` | a must-visit leaving the itinerary (what the traveler asked for; not blocking) |
+
+They're still warnings: the change is proposed as asked, the card shows them ("Heads up", with `conflicts` carrying
+the kind and figures), and the model gets them to mention. `conflicts/alternatives.py` then looks for versions of the
+change with no blocking conflict (closed, overlap, travel, rain, budget), the way a planner would fix each: another
+time that day when it's open, another day, a later start that leaves time to get there, a dry day, a nearby place
+indoors or a cheaper one of the same kind in the same slot (trip places only, open then, within 3 km). Each candidate
+is saved the way the change would be (`apply_plan_edits`, travel worked out again) and checked again; when a fix
+clears one conflict but not another, a second fix is tried on top. A booking is never moved (a planned meal at the
+same time as a booked one is dropped instead). At most two are offered, of different shapes, and never one that
+leaves the plan as it was.
+
+Each alternative is its own pending change set (`alternativeOf` the original, `label` saying how it differs), so
+Apply, Discard and Undo work on it unchanged. Applying any option on the card discards the others; discarding the
+original discards its alternatives; every decision returns the original with its alternatives as they now stand. The
+tool result lists the alternatives so the answer can name them.
 
 ## Tests
 
