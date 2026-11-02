@@ -4,16 +4,22 @@ import React, { useCallback, useEffect, useImperativeHandle, useRef, useState } 
 import { Button } from "@/components/ui";
 import { ApiError } from "@/lib/api";
 import {
+  MAX_FILES_PER_MESSAGE,
   applyAssistantChange,
   createConversation,
+  decidedOption,
   deleteConversation,
   discardAssistantChange,
+  fileKind,
+  fileProblem,
   renameConversation,
   undoAssistantChange,
   streamAssistantMessage,
+  uploadAttachment,
   type AssistantChangeSet,
   type AssistantConversation,
   type AssistantMessage,
+  type AssistantSharedFile,
 } from "@/lib/assistant";
 import {
   cachedConversation,
@@ -24,7 +30,7 @@ import {
   prefetchConversation,
   storeConversations,
 } from "@/lib/assistantCache";
-import Composer from "./Composer";
+import Composer, { type PendingFile } from "./Composer";
 import ConversationSwitcher from "./ConversationSwitcher";
 import type { ChangeAction } from "./ChangeSetCard";
 import MessageList, { type PlaceLinkHandlers } from "./MessageList";
@@ -56,6 +62,16 @@ function without<T>(record: Record<string, T>, key: string): Record<string, T> {
   const next = { ...record };
   delete next[key];
   return next;
+}
+
+let fileCounter = 0;
+
+function sharedFiles(files: PendingFile[]): AssistantSharedFile[] {
+  return files.flatMap((f) => (f.attachment ? [{ id: f.attachment.id, filename: f.attachment.filename, kind: f.attachment.kind }] : []));
+}
+
+function hasFiles(event: React.DragEvent): boolean {
+  return Array.from(event.dataTransfer?.types ?? []).includes("Files");
 }
 
 function messageOf(error: unknown): string {
@@ -93,6 +109,11 @@ export default function AssistantPanel({
   const [loadingConversation, setLoadingConversation] = useState(false);
   const [deciding, setDeciding] = useState<Record<string, ChangeAction>>({});
   const [changeErrors, setChangeErrors] = useState<Record<string, string>>({});
+  // Files for the next question (Story 10): each sent and read as soon as it's picked, so Send only waits for those.
+  const [files, setFiles] = useState<PendingFile[]>([]);
+  const [pendingFiles, setPendingFiles] = useState<AssistantSharedFile[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const uploadsRef = useRef<Map<string, AbortController>>(new Map());
   const abortRef = useRef<AbortController | null>(null);
   const selectionRef = useRef(0); // the latest selection, so a slower earlier load can't replace it
   const busy = pendingQuestion !== null || loadingConversation;
@@ -134,7 +155,52 @@ export default function AssistantPanel({
     };
   }, [tripId]);
 
-  useEffect(() => () => abortRef.current?.abort(), []);
+  useEffect(() => {
+    const uploads = uploadsRef.current;
+    return () => {
+      abortRef.current?.abort();
+      uploads.forEach((controller) => controller.abort());
+    };
+  }, []);
+
+  const updateFile = (key: string, change: Partial<PendingFile>) =>
+    setFiles((list) => list.map((f) => (f.key === key ? { ...f, ...change } : f)));
+
+  /** Pick files for the next question: each is checked here first (a clear error at once), then sent and read. Their
+   * chips are added before any upload starts, so the first progress report has a chip to land on. */
+  const addFiles = (picked: File[]) => {
+    let room = MAX_FILES_PER_MESSAGE - files.filter((f) => !f.error).length;
+    const added: PendingFile[] = [];
+    const toSend: { key: string; file: File }[] = [];
+    for (const file of picked) {
+      const key = `file-${++fileCounter}`;
+      const base = { key, filename: file.name, kind: fileKind(file), progress: 0 };
+      const problem = room <= 0 ? `Up to ${MAX_FILES_PER_MESSAGE} files can go with one message.` : fileProblem(file);
+      if (problem) {
+        added.push({ ...base, error: problem });
+        continue;
+      }
+      room -= 1;
+      added.push(base);
+      toSend.push({ key, file });
+    }
+    setFiles((list) => [...list, ...added]);
+    for (const { key, file } of toSend) {
+      const controller = new AbortController();
+      uploadsRef.current.set(key, controller);
+      uploadAttachment(tripId, file, (sent) => updateFile(key, { progress: sent }), controller.signal)
+        .then((attachment) => updateFile(key, { attachment, progress: 1, kind: attachment.kind }))
+        .catch((error: unknown) => {
+          if (!controller.signal.aborted) updateFile(key, { error: messageOf(error) });
+        })
+        .finally(() => uploadsRef.current.delete(key));
+    }
+  };
+
+  const removeFile = (key: string) => {
+    uploadsRef.current.get(key)?.abort();
+    setFiles((list) => list.filter((f) => f.key !== key));
+  };
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -169,8 +235,10 @@ export default function AssistantPanel({
   };
 
   const ask = async (question: string) => {
+    const shared = sharedFiles(files);
     setFailure(null);
     setDraft("");
+    setPendingFiles(shared);
     setPendingQuestion(question);
     setStreamedText("");
     setToolStatus(null);
@@ -180,8 +248,9 @@ export default function AssistantPanel({
     const fail = (message: string, retryable: boolean) => {
       // The question goes back in the box, so Retry (or an edit) needs no retyping.
       setFailure({ message, retryable, question });
-      setDraft(question);
+      setDraft(question); // the files stay picked too
       setPendingQuestion(null);
+      setPendingFiles([]);
       setStreamedText("");
       setToolStatus(null);
     };
@@ -207,9 +276,13 @@ export default function AssistantPanel({
               role: "user",
               content: question,
               createdAt: answer.createdAt,
+              attachments: shared,
             };
             setMessages((previous) => [...previous, asked, answer]);
             forgetConversation(tripId, conversationId ?? "");
+            const sent = new Set(shared.map((f) => f.id));
+            setFiles((list) => list.filter((f) => !(f.attachment && sent.has(f.attachment.id))));
+            setPendingFiles([]);
             setPendingQuestion(null);
             setStreamedText("");
             setToolStatus(null);
@@ -218,6 +291,7 @@ export default function AssistantPanel({
           onError: (error) => fail(error.message, error.retryable),
         },
         controller.signal,
+        shared.map((f) => f.id),
       );
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -225,7 +299,8 @@ export default function AssistantPanel({
     }
   };
 
-  /** Apply, discard or undo a proposed change, then show its new status on its card (and in the cache). */
+  /** Apply, discard or undo a proposed change or one of its alternatives (by its own id), then show the card's new
+   * state: every decision returns the card's change with its alternatives as they now stand. */
   const decide = async (change: AssistantChangeSet, action: ChangeAction) => {
     setDeciding((now) => ({ ...now, [change.id]: action }));
     setChangeErrors((now) => without(now, change.id));
@@ -236,7 +311,7 @@ export default function AssistantPanel({
       setMessages((list) => list.map((m) => (m.change?.id === updated.id ? { ...m, change: updated } : m)));
       if (activeId) forgetConversation(tripId, activeId);
       if (previewingId === change.id) onPreviewChange?.(null);
-      if (action !== "discard") onTripChanged?.(updated);
+      if (action !== "discard") onTripChanged?.(decidedOption(updated) ?? updated);
     } catch (error) {
       setChangeErrors((now) => ({ ...now, [change.id]: messageOf(error) }));
     } finally {
@@ -268,9 +343,31 @@ export default function AssistantPanel({
 
   return (
     <section
-      className="flex h-full min-h-0 w-full flex-col"
+      className="relative flex h-full min-h-0 w-full flex-col"
       aria-labelledby="assistant-title"
+      onDragOver={(event) => {
+        if (!hasFiles(event)) return;
+        event.preventDefault(); // lets the files be dropped here
+        setDragging(true);
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
+      }}
+      onDrop={(event) => {
+        if (!hasFiles(event)) return;
+        event.preventDefault();
+        setDragging(false);
+        addFiles(Array.from(event.dataTransfer.files));
+      }}
     >
+      {dragging && (
+        <div
+          className="pointer-events-none absolute inset-2 z-10 flex items-center justify-center rounded-xl border-2 border-dashed border-(--color-accent) bg-(--color-accent-subtle)/90 text-sm font-semibold text-(--color-accent)"
+          aria-hidden="true"
+        >
+          Drop a booking, ticket, screenshot or calendar file
+        </div>
+      )}
       <div className="flex items-start justify-between gap-3 border-b border-border bg-surface/50 px-4 pt-3.5 pb-3">
         <div className="min-w-0">
           <span className="wp-eyebrow">Trip assistant</span>
@@ -309,6 +406,7 @@ export default function AssistantPanel({
           <MessageList
             messages={messages}
             pendingQuestion={pendingQuestion}
+            pendingFiles={pendingFiles}
             streamedText={streamedText}
             toolStatus={toolStatus}
             canOpenPlace={canOpenPlace}
@@ -347,6 +445,9 @@ export default function AssistantPanel({
           onSend={() => void ask(draft.trim())}
           busy={busy}
           focusKey={activeId ?? "new"}
+          files={files}
+          onAddFiles={addFiles}
+          onRemoveFile={removeFile}
         />
       </div>
     </section>

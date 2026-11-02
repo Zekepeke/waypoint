@@ -3,7 +3,14 @@
 import React from "react";
 import { Button } from "@/components/ui";
 import { cx } from "@/components/ui/cx";
-import type { AssistantChangeSet, AssistantChangeStatus, AssistantDayDiff, AssistantVisit } from "@/lib/assistant";
+import {
+  alternativeAsChange,
+  decidedOption,
+  type AssistantChangeSet,
+  type AssistantChangeStatus,
+  type AssistantDayDiff,
+  type AssistantVisit,
+} from "@/lib/assistant";
 
 export type ChangeAction = "apply" | "discard" | "undo";
 
@@ -21,7 +28,18 @@ export type ChangeSetCardProps = {
   previewing?: boolean;
   /** Show (or stop showing) this change on the trip page. */
   onPreview?: () => void;
+  /** Story 10: the card's alternatives (each passed as a change of its own, by its id): applying one, undoing it,
+   * showing it on the trip page; the action in flight and the last error, per id; the id previewed now. */
+  onApplyAlternative?: (alternative: AssistantChangeSet) => void;
+  onUndoAlternative?: (alternative: AssistantChangeSet) => void;
+  onPreviewAlternative?: (alternative: AssistantChangeSet) => void;
+  decidingOptions?: Record<string, ChangeAction>;
+  optionErrors?: Record<string, string>;
+  previewingId?: string | null;
 };
+
+// Conflicts that make the change worth reconsidering (a long trip across town or a dropped must-visit is only noted).
+const BLOCKING = new Set(["closed", "overlap", "travel", "rain", "budget"]);
 
 type Row = { visit: AssistantVisit; note: string | null; tone: "new" | "moved" | "gone" | null };
 
@@ -75,8 +93,8 @@ const STATUS_LABEL: Record<AssistantChangeStatus, string> = {
   undone: "Undone",
 };
 
-/** A change the assistant proposed, in a green box right under the answer that proposed it: what it changes, then
- * Apply or Discard. Once applied it greys out and Apply becomes Undo; decided either way, it stays in the conversation
+/** A change the assistant proposed, in a green box right under the answer that proposed it: what it changes, what it
+ * runs into ("Heads up", with the exact reasons) and the alternatives that avoid it, then Apply (anyway) or Discard. Once applied it greys out and Apply becomes Undo; decided either way, it stays in the conversation
  * as a record of what happened. */
 export default function ChangeSetCard({
   change,
@@ -88,19 +106,33 @@ export default function ChangeSetCard({
   onUndo,
   previewing = false,
   onPreview,
+  onApplyAlternative,
+  onUndoAlternative,
+  onPreviewAlternative,
+  decidingOptions = {},
+  optionErrors = {},
+  previewingId = null,
 }: ChangeSetCardProps) {
   const pending = change.status === "pending";
+  // Once an alternative is applied, the card shows it: what changed, its status, its Undo.
+  const option = decidedOption(change);
+  const viaAlternative = option !== null && option.id !== change.id;
+  const shown = viaAlternative ? option : change;
+  const alternatives = pending ? (change.alternatives ?? []).filter((a) => a.status === "pending") : [];
+  const conflicted = (change.conflicts ?? []).some((c) => BLOCKING.has(c.kind)) || alternatives.length > 0;
+  const busy = deciding !== null || Object.keys(decidingOptions).length > 0;
+  const shownError = viaAlternative ? optionErrors[shown.id] ?? null : error;
   return (
     <section
       className={cx(
         "w-full rounded-xl border-[1.5px] p-3 text-sm",
         // Green while it's a live proposal or applied; a discarded or undone one is just a record.
-        change.status === "discarded" || change.status === "undone"
+        shown.status === "discarded" || shown.status === "undone"
           ? "border-border bg-panel"
           : "border-(--color-success) bg-(--color-success-subtle)",
       )}
       aria-label="Proposed change"
-      data-status={change.status}
+      data-status={shown.status}
     >
       {/* A decided change stays as a record, greyed; its Undo button doesn't. */}
       <div className={cx("transition-opacity", !pending && "opacity-60")} data-testid="change-record">
@@ -109,15 +141,15 @@ export default function ChangeSetCard({
           <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8">
             <path d="m10.5 2.5 3 3L6 13H3v-3l7.5-7.5Z" />
           </svg>
-          Proposed change
+          {viaAlternative ? "Alternative" : "Proposed change"}
         </span>
-        <span className={cx("wp-meta inline-flex gap-1 font-semibold", change.status === "applied" && "text-(--color-success)")}>
-          {change.status === "applied" && <span aria-hidden="true">✓</span>}
-          <span>{STATUS_LABEL[change.status]}</span>
+        <span className={cx("wp-meta inline-flex gap-1 font-semibold", shown.status === "applied" && "text-(--color-success)")}>
+          {shown.status === "applied" && <span aria-hidden="true">✓</span>}
+          <span>{STATUS_LABEL[shown.status]}</span>
         </span>
       </div>
       <ul className="mt-2 space-y-1 leading-snug text-ink">
-        {change.summary.map((line) => (
+        {shown.summary.map((line) => (
           <li key={line} className="flex gap-2">
             <span aria-hidden="true" className="text-muted">
               •
@@ -126,9 +158,9 @@ export default function ChangeSetCard({
           </li>
         ))}
       </ul>
-      {change.preview.fields.length > 0 && (
+      {shown.preview.fields.length > 0 && (
         <dl className="mt-2.5 space-y-1.5">
-          {change.preview.fields.map((field) => (
+          {shown.preview.fields.map((field) => (
             <div key={field.field}>
               <dt className="wp-meta font-semibold">{field.label}</dt>
               <dd className="leading-snug">
@@ -141,7 +173,7 @@ export default function ChangeSetCard({
           ))}
         </dl>
       )}
-      {change.preview.days.map((day) => (
+      {shown.preview.days.map((day) => (
         <DayTimeline key={day.date} day={day} />
       ))}
       {pending && change.warnings && change.warnings.length > 0 && (
@@ -160,18 +192,52 @@ export default function ChangeSetCard({
         </p>
       )}
       </div>
-      {error && (
+      {alternatives.length > 0 && (
+        <div className="mt-2.5 rounded-lg border border-border bg-panel p-2.5" aria-label="Alternatives">
+          <p className="wp-meta font-semibold">{alternatives.length > 1 ? "Or, to avoid that:" : "Or, to avoid that"}</p>
+          <ul className="mt-1.5 space-y-2">
+            {alternatives.map((alternative) => {
+              const asChange = alternativeAsChange(change, alternative);
+              return (
+                <li key={alternative.id}>
+                  <p className="leading-snug text-ink">{alternative.label}</p>
+                  {optionErrors[alternative.id] && (
+                    <p className="wp-helper wp-helper--error mt-1" role="alert">
+                      {optionErrors[alternative.id]}
+                    </p>
+                  )}
+                  {canDecide && onApplyAlternative && (
+                    <div className="mt-1.5 flex flex-wrap gap-2">
+                      <Button size="sm" variant="secondary" onClick={() => onApplyAlternative(asChange)}
+                        loading={decidingOptions[alternative.id] === "apply"} disabled={busy}>
+                        Apply this instead
+                      </Button>
+                      {onPreviewAlternative && alternative.preview.days.length > 0 && (
+                        <Button size="sm" variant="ghost" onClick={() => onPreviewAlternative(asChange)}
+                          aria-pressed={previewingId === alternative.id}>
+                          {previewingId === alternative.id ? "Hide preview" : "Preview"}
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+      {shownError && (
         <p className="wp-helper wp-helper--error mt-2" role="alert">
-          {error}
+          {shownError}
         </p>
       )}
       {pending && canDecide && (
         <>
           <div className="mt-3 flex flex-wrap gap-2">
-            <Button size="sm" onClick={onApply} loading={deciding === "apply"} disabled={deciding !== null}>
-              Apply change
+            <Button size="sm" onClick={onApply} loading={deciding === "apply"} disabled={busy}>
+              {conflicted ? "Apply anyway" : "Apply change"}
             </Button>
-            <Button size="sm" variant="ghost" onClick={onDiscard} loading={deciding === "discard"} disabled={deciding !== null}>
+            <Button size="sm" variant="ghost" onClick={onDiscard} loading={deciding === "discard"} disabled={busy}>
               Discard
             </Button>
             {onPreview && change.preview.days.length > 0 && (
@@ -182,6 +248,15 @@ export default function ChangeSetCard({
           </div>
           <p className="wp-meta mt-2">Nothing changes until you apply it.</p>
         </>
+      )}
+      {viaAlternative && shown.status === "applied" && canDecide && onUndoAlternative && (
+        <div className="mt-3 flex items-center gap-2">
+          <Button size="sm" variant="secondary" onClick={() => onUndoAlternative(shown)}
+            loading={decidingOptions[shown.id] === "undo"} disabled={busy}>
+            Undo
+          </Button>
+          <span className="wp-meta">Puts your trip back as it was before this change.</span>
+        </div>
       )}
       {change.status === "applied" && canDecide && onUndo && (
         <div className="mt-3 flex items-center gap-2">

@@ -65,7 +65,7 @@ describe("AssistantPanel", () => {
     expect(screen.getByRole("heading", { name: "Ask about this trip" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "What's the weather on day 2?" }));
     expect(api.streamAssistantMessage).toHaveBeenCalledWith(
-      "trip-1", "c1", "What's the weather on day 2?", expect.anything(), expect.anything());
+      "trip-1", "c1", "What's the weather on day 2?", expect.anything(), expect.anything(), []);
     expect(await screen.findByText("Day 2 looks sunny, around 18°C.")).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Ask about this trip" })).toHaveValue(""); // nothing left to send
   });
@@ -88,7 +88,7 @@ describe("AssistantPanel", () => {
 
     expect(await screen.findByText(/Checking day 3/)).toBeInTheDocument();
     expect(api.createConversation).toHaveBeenCalledWith("trip-1");
-    expect(api.streamAssistantMessage).toHaveBeenCalledWith("trip-1", "c1", "First stop on day 3?", expect.anything(), expect.anything());
+    expect(api.streamAssistantMessage).toHaveBeenCalledWith("trip-1", "c1", "First stop on day 3?", expect.anything(), expect.anything(), []);
     finish?.();
     const link = await screen.findByRole("button", { name: "Musée Rodin" });
     await userEvent.click(link);
@@ -114,7 +114,7 @@ describe("AssistantPanel", () => {
     });
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("Day 2 starts at the Eiffel Tower.")).toBeInTheDocument();
-    expect(api.streamAssistantMessage).toHaveBeenLastCalledWith("trip-1", "c1", "What's on day 2?", expect.anything(), expect.anything());
+    expect(api.streamAssistantMessage).toHaveBeenLastCalledWith("trip-1", "c1", "What's on day 2?", expect.anything(), expect.anything(), []);
   });
 
   it("opens an earlier conversation from the switcher", async () => {

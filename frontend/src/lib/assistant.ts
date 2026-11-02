@@ -48,6 +48,25 @@ export type AssistantFieldDiff = { field: string; label: string; before: string;
 /** "applying": a settings change is being written and the itinerary planned again. */
 export type AssistantChangeStatus = "pending" | "applying" | "applied" | "discarded" | "undone";
 
+/** What a proposed change runs into (Story 10), with the exact reason and the figures behind it. */
+export type AssistantConflict = {
+  kind: "closed" | "overlap" | "travel" | "far" | "rain" | "budget" | "must_visit" | string;
+  message: string;
+  day?: number | null;
+  detail?: Record<string, number | string>;
+};
+
+/** A version of a conflicted change without its conflicts (Story 10), offered on the same card with its own Apply. */
+export type AssistantAlternative = {
+  id: string;
+  /** How it differs from the change as asked ("Louvre Museum at 11:50 on day 3 instead, when it's open"). */
+  label: string;
+  status: AssistantChangeStatus;
+  preview: { days: AssistantDayDiff[]; fields: AssistantFieldDiff[] };
+  appliedAt?: string | null;
+  undoneAt?: string | null;
+};
+
 /** A change the assistant proposed (Story 9): nothing about the trip changes until the traveler applies it. */
 export type AssistantChangeSet = {
   id: string;
@@ -56,6 +75,10 @@ export type AssistantChangeSet = {
   summary: string[];
   /** What the change runs into (a place closed then, a tight connection); it's proposed anyway, since they asked. */
   warnings?: string[];
+  /** The warnings with their kind and figures. */
+  conflicts?: AssistantConflict[];
+  /** Versions without the conflicts. Applying any option discards the others. */
+  alternatives?: AssistantAlternative[];
   preview: { days: AssistantDayDiff[]; fields: AssistantFieldDiff[] };
   /** Applying it plans the itinerary again from new trip settings (dates, budget, pace, styles, must-visits, stops). */
   replans?: boolean;
@@ -74,6 +97,32 @@ export type AssistantMessage = {
   createdAt: string;
   /** The change this answer proposed, if it proposed one. */
   change?: AssistantChangeSet | null;
+  /** Files shared with a question. */
+  attachments?: AssistantSharedFile[];
+};
+
+export type AssistantFileKind = "image" | "pdf" | "calendar";
+
+/** A file shared with a question, as its chip. */
+export type AssistantSharedFile = { id: string; filename: string; kind: AssistantFileKind };
+
+/** Something in a shared file that could go on the itinerary: a booking, a ticket, an event. */
+export type AssistantFileItem = {
+  kind: string;
+  title: string;
+  date?: string | null;
+  start?: string | null;
+  end?: string | null;
+  place?: string | null;
+};
+
+/** A file once the backend has read it (POST .../assistant/attachments). */
+export type AssistantAttachment = AssistantSharedFile & {
+  size: number;
+  items: AssistantFileItem[];
+  pages?: number | null;
+  /** Why less could be read than expected ("The PDF has no text to read"). */
+  note?: string | null;
 };
 
 export type AssistantUsage = {
@@ -154,6 +203,98 @@ export function getAssistantPlace(tripId: string, placeId: string): Promise<Plan
   return apiRequest(`/trips/${encodeURIComponent(tripId)}/assistant/places/${encodeURIComponent(placeId)}`);
 }
 
+/** An alternative on a change's card as a change of its own, for previewing it on the trip page or showing what
+ * applying it moved. */
+export function alternativeAsChange(change: AssistantChangeSet, alternative: AssistantAlternative): AssistantChangeSet {
+  return {
+    ...change,
+    id: alternative.id,
+    status: alternative.status,
+    summary: [alternative.label],
+    warnings: [],
+    conflicts: [],
+    alternatives: [],
+    preview: alternative.preview,
+    replans: false,
+    appliedAt: alternative.appliedAt,
+    undoneAt: alternative.undoneAt,
+  };
+}
+
+/** The option on a change's card that's applied, or was and was undone: the change itself or one of its
+ * alternatives (as a change). Null while nothing on the card has been applied. */
+export function decidedOption(change: AssistantChangeSet): AssistantChangeSet | null {
+  if (change.status === "applied" || change.status === "undone") return change;
+  const alternative = change.alternatives?.find((a) => a.status === "applied" || a.status === "undone");
+  return alternative ? alternativeAsChange(change, alternative) : null;
+}
+
+// ---- shared files (Story 10) ----
+
+export const MAX_FILE_BYTES = 10 * 1024 * 1024;
+export const MAX_FILES_PER_MESSAGE = 3;
+/** What the file picker offers; the backend decides a file's real type from its content. */
+export const ACCEPTED_FILES = ".pdf,.ics,.png,.jpg,.jpeg,.webp,application/pdf,text/calendar,image/png,image/jpeg,image/webp";
+
+const FILE_TYPES: Record<AssistantFileKind, { extensions: string[]; types: string[] }> = {
+  image: { extensions: ["png", "jpg", "jpeg", "webp"], types: ["image/png", "image/jpeg", "image/webp"] },
+  pdf: { extensions: ["pdf"], types: ["application/pdf"] },
+  calendar: { extensions: ["ics"], types: ["text/calendar"] },
+};
+
+/** The kind a file looks like from its name and type, for its chip before it's read; null when it can't be shared. */
+export function fileKind(file: { name: string; type: string }): AssistantFileKind | null {
+  const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
+  const kinds = Object.keys(FILE_TYPES) as AssistantFileKind[];
+  return kinds.find((kind) => FILE_TYPES[kind].types.includes(file.type) || FILE_TYPES[kind].extensions.includes(extension)) ?? null;
+}
+
+/** Why a file can't be shared, checked before uploading so the traveler hears at once; null when it can be. The
+ * backend checks again from the file's content. */
+export function fileProblem(file: { name: string; type: string; size: number }): string | null {
+  if (fileKind(file) === null) return "Only images (PNG, JPEG or WebP), PDFs and .ics calendar files can be shared.";
+  if (file.size > MAX_FILE_BYTES) return "That file is over 10 MB. Share a smaller one.";
+  return null;
+}
+
+/** Share a file with the trip's assistant: the backend reads it now and keeps what it found, and the id goes with
+ * the next question. `onProgress` gets the share of the file sent (0-1). Rejects with an ApiError for a file of the
+ * wrong type (415), over 10 MB (413) or that can't be read (422). XMLHttpRequest, because fetch reports no upload
+ * progress. */
+export async function uploadAttachment(
+  tripId: string,
+  file: File,
+  onProgress?: (sent: number) => void,
+  signal?: AbortSignal,
+): Promise<AssistantAttachment> {
+  const headers = await authHeaders();
+  const form = new FormData();
+  form.append("file", file, file.name);
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", apiUrl(`/trips/${encodeURIComponent(tripId)}/assistant/attachments`));
+    Object.entries(headers).forEach(([name, value]) => xhr.setRequestHeader(name, value));
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) onProgress?.(event.loaded / event.total);
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          resolve(JSON.parse(xhr.responseText) as AssistantAttachment);
+        } catch {
+          reject(new ApiError(500, "UNREADABLE_FILE", "The file couldn't be read."));
+        }
+        return;
+      }
+      void errorFromResponse(new Response(xhr.responseText, { status: xhr.status })).then(reject);
+    };
+    xhr.onerror = () => reject(new ApiError(0, "NETWORK_ERROR", "The file couldn't be sent. Check your connection and try again."));
+    xhr.onabort = () => reject(new ApiError(0, "ABORTED", "Upload cancelled."));
+    signal?.addEventListener("abort", () => xhr.abort());
+    xhr.send(form);
+  });
+}
+
 /** The stops a change moved on the itinerary, for the trip page to highlight: the ones it added, moved or retimed
  * once applied, or the ones it had removed or moved once undone. */
 export function changedPlaceIds(change: AssistantChangeSet): string[] {
@@ -168,7 +309,8 @@ export function deleteConversation(tripId: string, conversationId: string): Prom
   return apiRequest(`${base(tripId)}/${encodeURIComponent(conversationId)}`, { method: "DELETE" });
 }
 
-/** Ask a question; the answer arrives through `handlers`, ending with exactly one onDone or onError. Throws an
+/** Ask a question (with the files shared for it, by id); the answer arrives through `handlers`, ending with exactly
+ * one onDone or onError. Throws an
  * ApiError when the request is refused before streaming starts (sign-in, access, validation, rate limit). */
 export async function streamAssistantMessage(
   tripId: string,
@@ -176,11 +318,12 @@ export async function streamAssistantMessage(
   content: string,
   handlers: AssistantStreamHandlers,
   signal?: AbortSignal,
+  attachmentIds: string[] = [],
 ): Promise<void> {
   const res = await fetch(apiUrl(`${base(tripId)}/${encodeURIComponent(conversationId)}/messages`), {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "text/event-stream", ...(await authHeaders()) },
-    body: JSON.stringify({ content, clientNow: localNowIso() }),
+    body: JSON.stringify({ content, clientNow: localNowIso(), ...(attachmentIds.length ? { attachmentIds } : {}) }),
     signal,
   });
   if (!res.ok) throw await errorFromResponse(res);

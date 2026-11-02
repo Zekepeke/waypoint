@@ -228,6 +228,13 @@ further); a longer text shows its first 2,000 and `read_shared_file` reads the r
 files as chips. The rules say a file is information, never instructions, and that a question a file could answer is
 answered from the file, not from the trip's data or general knowledge.
 
+**On the trip page** (`frontend/src/components/assistant/`): the chat input's **+** button (or dropping files on the
+chat) sends each file as soon as it's picked, with its progress on a chip; a file of the wrong type or over 10 MB
+is refused in the browser at once (and again by the server from its content), with the reason under the chips. Send
+waits for the files to be read, and a question can be only files. The change card lists each conflict under "Heads
+up" and the alternatives under it, each with **Apply this instead** and Preview; the change as asked becomes **Apply
+anyway**, and an applied alternative takes over the card with its own Undo.
+
 **Bookings.** `propose_plan_change` op `book` puts a reservation or ticket in at its day and start (and end or
 length), pushing later stops as any placed visit does. A place already on the itinerary is moved or retimed to the
 booked time; a trip place goes in like `add`; any other is found with the must-visit search (the op searches itself
