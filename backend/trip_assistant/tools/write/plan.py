@@ -357,6 +357,8 @@ async def _run_op(ctx: ToolContext, plan: Plan, op: PlanOp, places: Sequence[Rec
     if target == i and (placed.start_time, placed.end_time) == (current.start_time, current.end_time):
         raise Problem(f"That leaves {current.name} where it is (day {day_number_of(plan, i)}, {current.start_time}). "
                       "Give the day or time it should move to.")
+    if target == i:
+        return f"Move {current.name} on day {day_number_of(plan, i)} to {placed.start_time}-{placed.end_time}"
     return (f"Move {current.name} from day {day_number_of(plan, i)} to day {day_number_of(plan, target)}, "
             f"{placed.start_time}-{placed.end_time}")
 
