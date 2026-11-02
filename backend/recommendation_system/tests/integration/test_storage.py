@@ -36,18 +36,38 @@ def test_found_photos_are_stored_with_the_trip_and_kept_on_replan(emulator_db, c
         visit.place_id: repository.photo_fields("https://img/x.jpg", "Someone · CC BY-SA", "https://c/x"),
         other.place_id: repository.photo_fields(None, None, None),
     })
-    stored = {a.place_id: a for d in repository.load_days(emulator_db, trip_id) for a in d.activities if a.place_id}
+    # Stored in pool/photos, not on the days: a full read of the pool lays them over its places and the visits.
+    assert repository.load_days(emulator_db, trip_id)[0].model_dump() == response.days[0].model_dump()
+    pool = repository.read_pool(emulator_db, trip_id)
+    days = repository.load_days(emulator_db, trip_id)
+    pool.apply_photos(days)
+    stored = {a.place_id: a for d in days for a in d.activities if a.place_id}
     assert stored[visit.place_id].image_url == "https://img/x.jpg" and stored[visit.place_id].photo_checked
     assert stored[other.place_id].image_url is None and stored[other.place_id].photo_checked
-    recs = {r.place_id: r for r in repository.load_recommendations(emulator_db, trip_id)}
+    recs = {r.place_id: r for r in pool.places()}
     assert recs[visit.place_id].image_credit == "Someone · CC BY-SA"
+    plan = asyncio.run(service.get_plan_for_trip(emulator_db, trip_id))
+    assert next(a for d in plan.days for a in d.activities if a.place_id == visit.place_id).image_url == "https://img/x.jpg"
 
-    # Re-planning from the stored search keeps them.
+    # Re-planning from the stored search keeps them, folded into the new places (and the overlay cleared).
     again = asyncio.run(service.generate_for_trip(emulator_db, trip_id, make_request(endDate="2026-11-03"),
                                                   FakePlacesClient(config), config))
     assert again.reused_search_pool
-    recs = {r.place_id: r for r in repository.load_recommendations(emulator_db, trip_id)}
+    recs = {r.place_id: r for r in repository.read_pool(emulator_db, trip_id).places()}
     assert recs[visit.place_id].image_url == "https://img/x.jpg"
+    overlay = emulator_db.collection("trips").document(trip_id).collection("pool").document("photos").get()
+    assert not (overlay.to_dict() or {}).get("places")
+
+
+def test_photo_batches_merge_into_one_overlay(emulator_db, config):
+    """Batches stored one after another (or side by side) add to pool/photos rather than replacing it."""
+    trip_id = "t-" + uuid.uuid4().hex[:10]
+    response = asyncio.run(service.generate_for_trip(emulator_db, trip_id, make_request(), FakePlacesClient(config), config))
+    ids = [a.place_id for d in response.days for a in d.activities if a.place_id and not a.image_url][:4]
+    for pid in ids:
+        repository.save_place_photos(emulator_db, trip_id, {pid: repository.photo_fields(f"https://img/{pid}.jpg", None, None)})
+    recs = {r.place_id: r for r in repository.read_pool(emulator_db, trip_id).places()}
+    assert [recs[pid].image_url for pid in ids] == [f"https://img/{pid}.jpg" for pid in ids]
 
 
 def test_late_place_details_fill_only_what_is_missing(emulator_db, config):

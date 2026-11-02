@@ -4,7 +4,9 @@ The trip doc carries version (an int, 0 for a trip that never had one), updatedA
 trip or its plan goes through mutate_trip: in one Firestore transaction it reads the trip, refuses the edit if the
 trip is no longer at the version the editor saw (TripConflict, 409), applies the edit, and bumps the version on the
 trip and on trips/{id}/live/state. Clients may read live/state (see firestore.rules) to learn that the trip changed
-without being able to read the trip doc itself.
+without being able to read the trip doc itself. live/state also says how many members share their location
+(`sharing`), so an open planner only polls the shared positions while someone shares them: it's set from the trip doc
+on every bump, and on its own (no bump) when someone turns sharing on or off.
 
 What does NOT bump: location sharing, and the background fills of weather, photos and place details. They don't
 change what an editor decided, so they must not cause conflicts.
@@ -39,8 +41,15 @@ def live_state_ref(trip_ref: firestore.DocumentReference) -> firestore.DocumentR
     return trip_ref.collection(LIVE).document(STATE)
 
 
-def live_state(version: int, now: datetime, updated_by: Optional[str]) -> dict[str, Any]:
-    return {"version": version, "updatedAt": now, "updatedBy": updated_by}
+def sharing_count(data: dict[str, Any]) -> int:
+    """How many of the trip's members share their location (tripMembers.{uid}.sharingLocation on the trip doc)."""
+    members = data.get("tripMembers") or {}
+    entries = members.values() if isinstance(members, dict) else members  # old trips stored a list
+    return sum(1 for m in entries if isinstance(m, dict) and m.get("sharingLocation"))
+
+
+def live_state(version: int, now: datetime, updated_by: Optional[str], sharing: int = 0) -> dict[str, Any]:
+    return {"version": version, "updatedAt": now, "updatedBy": updated_by, "sharing": sharing}
 
 
 def check_version(current: int, expected: Optional[int]) -> None:
@@ -62,7 +71,9 @@ def queue_bump(
     now = datetime.now(timezone.utc)
     version = stored_version(data) + 1
     transaction.update(trip_ref, {**(fields or {}), "version": version, "updatedAt": now, "updatedBy": updated_by})
-    transaction.set(live_state_ref(trip_ref), live_state(version, now, updated_by))
+    # Counted before `fields` apply: a member removed while sharing is counted until the next bump, which only means
+    # the others poll a little longer than needed.
+    transaction.set(live_state_ref(trip_ref), live_state(version, now, updated_by, sharing_count(data)))
     return version
 
 

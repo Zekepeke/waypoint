@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query
@@ -44,6 +45,12 @@ from recommendation_system.search.must_visit import Placement, TripArea, build_t
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/locations", tags=["recommendations"])
+
+# Who was found allowed to store photos on which trip, and until when: a plan scrolled through sends dozens of photo
+# batches, and checking each against the trip doc was a read apiece. Someone taken off the trip can store photos
+# (only ones the backend found) for at most this long after.
+_PHOTO_ACCESS_S = 300.0
+_photo_access: dict[tuple[str, str], float] = {}
 
 # Offered when autocomplete is unavailable or finds nothing. OpenStreetMap relation ids, as the frontend's
 # popular destinations and Photon autocomplete use.
@@ -265,13 +272,18 @@ def _store_trip_photos(trip_id: str, photos: dict[str, PlacePhotoOut], caller: U
     try:
         service.wait_for_pending_save_sync(trip_id)  # a plan still being saved: store onto that one
         db = get_db()
-        trip = trips_repo.get_trip(db, trip_id)
-        if trip is None:
-            return
-        try:
-            access.check_trip_role(trip, caller, "viewer")
-        except DomainError:
-            return
+        key = (trip_id, caller.uid)
+        if _photo_access.get(key, 0.0) < time.monotonic():
+            trip = trips_repo.get_trip(db, trip_id)
+            if trip is None:
+                return
+            try:
+                access.check_trip_role(trip, caller, "viewer")
+            except DomainError:
+                return
+            if len(_photo_access) > 10_000:
+                _photo_access.clear()
+            _photo_access[key] = time.monotonic() + _PHOTO_ACCESS_S
         repo.save_place_photos(db, trip_id, {
             pid: repo.photo_fields(p.image_url, p.credit, p.credit_url) for pid, p in photos.items()})
     except Exception as exc:

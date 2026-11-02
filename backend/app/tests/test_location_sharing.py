@@ -10,6 +10,7 @@ from app import dependencies
 from app.firebase import get_db
 from app.main import app
 from app.repositories import trip_membership
+from app.repositories import trip_versions as versions
 from app.schemas.users import UserOut
 
 T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -293,3 +294,32 @@ def test_get_locations_missing_trip(client, monkeypatch):
 
 def test_get_locations_requires_sign_in():
     assert TestClient(app).get("/trips/t1/locations").status_code == 401
+
+
+def _sharing(db, trip_id: str):
+    return (db.collection("trips").document(trip_id).collection("live").document("state").get().to_dict() or {}).get(
+        "sharing")
+
+
+def test_live_state_counts_who_shares_without_bumping_the_version(emulator_db, ids):
+    """Open planners poll shared positions only while live/state says someone shares (useTripLocations)."""
+    seed_trip(emulator_db, ids.trip, {ids.owner: "owner", ids.viewer: "viewer"})
+    share(emulator_db, ids.trip, ids.owner)
+    assert _sharing(emulator_db, ids.trip) == 1
+    share(emulator_db, ids.trip, ids.viewer)
+    share(emulator_db, ids.trip, ids.viewer, lat=40.0)  # a position update, not a toggle: nothing changes
+    assert _sharing(emulator_db, ids.trip) == 2
+    trip_membership.clear_member_location(emulator_db, ids.trip, ids.owner)
+    assert _sharing(emulator_db, ids.trip) == 1
+    trip_membership.clear_member_location(emulator_db, ids.trip, ids.viewer)
+    assert _sharing(emulator_db, ids.trip) == 0
+    trip = emulator_db.collection("trips").document(ids.trip).get().to_dict()
+    assert not trip.get("version")  # sharing isn't an edit
+
+
+def test_an_edit_keeps_the_sharing_count(emulator_db, ids):
+    seed_trip(emulator_db, ids.trip, {ids.owner: "owner", ids.viewer: "viewer"})
+    share(emulator_db, ids.trip, ids.viewer)
+    versions.bump_version(emulator_db, ids.trip, ids.owner)
+    live = emulator_db.collection("trips").document(ids.trip).collection("live").document("state").get().to_dict()
+    assert live["version"] == 1 and live["sharing"] == 1
