@@ -93,6 +93,13 @@ def get_settings() -> Settings:
                 if err["type"] == "missing"
             }
         )
+        invalid = [
+            f"{_ENV_VAR_NAMES.get(str(err['loc'][0]), str(err['loc'][0]))} ({err['msg']})"
+            for err in exc.errors()
+            if err["type"] != "missing"
+        ]
+        if invalid and not missing:
+            raise RuntimeError(f"Invalid environment variable value(s) in {ENV_FILE}: {'; '.join(invalid)}.") from exc
         names = ", ".join(missing) if missing else ", ".join(_ENV_VAR_NAMES.values())
         raise RuntimeError(
             f"Missing required environment variable(s): {names}. "

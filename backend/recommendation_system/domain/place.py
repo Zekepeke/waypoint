@@ -54,6 +54,7 @@ class Place:
     image_credit_url: Optional[str] = None
     photo_checked: bool = False
     includes: tuple[str, ...] = ()  # famous things inside it, folded into this visit (the Pietà in St. Peter's)
+    population: Optional[int] = None  # settlements found by the destination search (Wikidata)
     area: bool = False  # a town or region rather than a specific place (must-visit lookups set this)
 
     def merge(self, other: "Place") -> None:

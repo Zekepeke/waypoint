@@ -6,8 +6,8 @@ from typing import Annotated, Any, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from pydantic.alias_generators import to_camel
 
-from app.schemas.flights import FlightRouteResponse
-from app.schemas.hotels import HotelSearchResponse
+from app.schemas.flights import FlightRouteResponse, SideTripFlights
+from app.schemas.hotels import HotelSearchResponse, StayHotels
 from recommendation_system.config import get_recommender_config
 from recommendation_system.schemas.request import check_off_path
 
@@ -450,6 +450,10 @@ class TripOut(_CamelModel):
     image_credit_url: Optional[str] = None
     flight_route: Optional[FlightRouteResponse] = None
     hotel_options: Optional[HotelSearchResponse] = None
+    # A road trip's hotels for each place it sleeps (GET /trips/{id}/hotels/stays), saved with the traveler's picks.
+    stay_hotels: list[StayHotels] = Field(default_factory=list)
+    # A destination trip's flights to its extra destinations (GET /trips/{id}/flights/side-trips), or why it drives.
+    side_trip_flights: Optional[SideTripFlights] = None
 
     @model_validator(mode="before")
     @classmethod

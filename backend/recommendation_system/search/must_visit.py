@@ -120,9 +120,11 @@ def classify(place: Place, area: TripArea, config: RecommenderConfig) -> Union[P
         return Rejection(f"{place.name} is a town or region. Add it as a stop instead.", is_area=True)
 
     if area.trip_type == "destination":
-        stop = area.stops[0]
-        if _inside(stop, place):
-            return Placement(f"stop:{stop.index}", f"In {stop.name}")
+        # The main destination and any extra destinations: a place in any of them is on the trip.
+        for at in area.stops:
+            if _inside(at, place):
+                return Placement(f"stop:{at.index}", f"In {at.name}")
+        stop = min(area.stops, key=lambda at: geo.haversine_km(at.location, place.location))
         km = geo.haversine_km(stop.location, place.location)
         bounds = area.must_visit_bounds(stop)
         if bounds is not None and geo.within(bounds, place.location):
@@ -192,6 +194,11 @@ async def build_trip_area(
         return cached[1]
 
     resolved = list(await asyncio.gather(*(resolve_stop(client, s, i, config) for i, s in enumerate(stops))))
+    if trip_type == "road_trip" and len(resolved) == 1:
+        # A round trip with only its start named: its destination is chosen when it is planned, so for now the
+        # places it can include are the start's own area.
+        mark_area(resolved[0], config, 0.0)
+        return TripArea("destination", resolved, [], None, buffer_km=buffer_km(resolved[0], config))
     # A destination's area includes the surroundings the traveler will go to, as in destination search.
     surroundings = off_path_km(trip_type, detour_km, config) if trip_type == "destination" else 0.0
     for stop in resolved:

@@ -4,6 +4,7 @@ import inspect
 from functools import partial
 from typing import Annotated, Optional
 
+from pydantic import ValidationError
 from fastapi import APIRouter, Depends, Query, Response
 from google.cloud.firestore import Client as FirestoreClient
 from starlette.concurrency import run_in_threadpool
@@ -21,6 +22,7 @@ from app.errors import (
     MustVisitTooMany,
     PreferencesInvalid,
     StopsInvalid,
+    TripTooShort,
     TripNotFound,
 )
 from app.firebase import get_db
@@ -106,7 +108,12 @@ async def generate(
         trip = await run_in_threadpool(trips_repo.get_trip, db, trip_id) or trip
     versions.check_version(trip.version, expected_version)  # the plan itself is saved, and the version bumped, later
     if payload is None:
-        payload = trip_json_to_generate_request(trip.model_dump(by_alias=True))
+        try:
+            payload = trip_json_to_generate_request(trip.model_dump(by_alias=True))
+        except ValidationError as exc:  # the trip's stops can't make a plan: say so, not a 500
+            raise StopsInvalid(str(exc.errors()[0]["msg"]).removeprefix("Value error, ")) from exc
+
+    payload = await _with_side_trip_flights(db, trip, payload)
 
     timings: dict[str, float] = {}
     result = await service.generate_for_trip(
@@ -128,6 +135,27 @@ async def generate(
         # The plan is returned before it is saved; the trip will be at the next version once it is.
         result.plan = result.plan.model_copy(update={"version": trip.version + 1})
     return result
+
+
+async def _with_side_trip_flights(db: FirestoreClient, trip: TripOut, payload: GenerateRequest) -> GenerateRequest:
+    """A destination trip with extra destinations: are they flown to, or (no flight found) driven? Searches the flights
+    (or reuses the stored answer for the same search) and sets how the plan reaches them, with the reason."""
+    if payload.trip_type != "destination" or len(payload.stops) < 2:
+        return payload.model_copy(update={"additional_mode": "flight", "additional_note": None})
+    from datetime import timedelta
+
+    from app.services.flights.side_trips import resolve_side_trips
+
+    dates = [payload.start_date + timedelta(days=i) for i in range(payload.day_count)]
+    try:
+        found = await resolve_side_trips(
+            db, trip.id, trip.side_trip_flights, payload.stops[0].name, [s.name for s in payload.stops[1:]], dates,
+            getattr(trip.preferences, "preferred_airline", None))
+    except TripTooShort:
+        return payload  # the plan says so, with its own error
+    if found is None or found.mode == "flight":
+        return payload.model_copy(update={"additional_mode": "flight", "additional_note": None})
+    return payload.model_copy(update={"additional_mode": "road", "additional_note": found.note})
 
 
 @router.get(

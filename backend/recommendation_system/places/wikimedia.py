@@ -39,6 +39,7 @@ logger = logging.getLogger(__name__)
 
 WIKIPEDIA_API = "https://{lang}.wikipedia.org/w/api.php"
 WIKIDATA_API = "https://www.wikidata.org/w/api.php"
+WIKIDATA_SPARQL = "https://query.wikidata.org/sparql"
 BATCH = 50  # wbgetentities ids per call
 # Concurrent landmark searches (a road trip runs dozens) pool their fame lookups: ids asked for within this
 # window go out together, 50 per call, instead of one small call per search.
@@ -110,6 +111,54 @@ async def direct_commons_urls(http: httpx.AsyncClient, user_agent: str, urls: It
         else:
             by_title.update(part)
     return {url: by_title[f"File:{name}"] for url, name in names.items() if f"File:{name}" in by_title}
+
+
+def is_region(description: str, region_words: Iterable[str]) -> bool:
+    """Whether a lowercase description names a region, not a place to go: its head noun (what comes before "in", "of",
+    a comma...) is a county, state, department and the like. "French department" and "region of Italy" are regions;
+    "capital city of Colorado" and "city in the department of Isere" are not."""
+    head = re.split(r"\b(?:in|of|and|within|located)\b|[,(;]", description, maxsplit=1)[0].strip()
+    if not head:  # "of ..." or "in ...": nothing before it to go on
+        head = description
+    words = set(region_words)
+    # Whole words only: "consolidated city-county" (Denver) is a city, not a county.
+    return any(token.strip(".,") in words for token in head.split())
+
+
+def destination_places(rows: Iterable[dict[str, Any]], config: RecommenderConfig) -> list[Place]:
+    """Places from Wikidata Query Service rows (item, itemLabel, itemDescription, sl, lat, lng, and pop for
+    settlements), most famous first: regions (counties, states, departments) dropped, each tagged city, national
+    park or tourist attraction, with its population and how many Wikipedia editions cover it."""
+    excluded = tuple(config.road_trip.round_trip.exclude_descriptions)
+    found: dict[str, Place] = {}
+    for row in rows:
+        qid = str((row.get("item") or {}).get("value", "")).rsplit("/", 1)[-1]
+        if not re.fullmatch(r"Q\d+", qid) or qid in found:
+            continue
+        description = (row.get("itemDescription") or {}).get("value", "")
+        text = description.lower()
+        if is_region(text, excluded) or "list of" in text:
+            continue
+        try:
+            lat, lng = float(row["lat"]["value"]), float(row["lng"]["value"])
+            links = int(row["sl"]["value"])
+        except (KeyError, ValueError):
+            continue
+        name = (row.get("itemLabel") or {}).get("value") or qid
+        if "national park" in text or "national monument" in text or "world heritage" in text:
+            kind = "national_park"
+        elif row.get("pop"):
+            kind = "city"
+        else:
+            kind = "tourist_attraction"
+        try:
+            population = int(float(row["pop"]["value"])) if row.get("pop") else None
+        except (KeyError, ValueError):
+            population = None
+        found[qid] = Place(id=place_id(qid, None, None, f"wd{qid}"), name=clean_title(name),
+                           location=LatLng(lat, lng), types=(kind,), primary_type=kind, summary=description or None,
+                           wikidata=qid, notability=links, population=population)
+    return sorted(found.values(), key=lambda p: -p.notability)
 
 
 def clean_title(title: str) -> str:
@@ -270,6 +319,72 @@ class WikimediaClient:
             "ppprop": "wikibase_item|page_image_free", "colimit": 500,
         })
         return list((data.get("query") or {}).get("pages") or [])
+
+    async def _sparql(self, query: str, timeout_s: float) -> list[dict[str, Any]]:
+        """Rows of one Wikidata Query Service request. A throttled or briefly failing answer is tried once more; a
+        timeout is not (the caller asks again over a smaller area)."""
+        for attempt in range(2):
+            self.request_count += 1
+            try:
+                res = await self._http.get(WIKIDATA_SPARQL, params={"query": query, "format": "json"},
+                                           headers={**self._headers, "Accept": "application/sparql-results+json"},
+                                           timeout=timeout_s)
+            except httpx.TimeoutException as exc:
+                raise PlacesUnavailable() from exc
+            except httpx.HTTPError as exc:
+                logger.warning("Wikidata destination query failed: %r", exc)
+                raise PlacesUnavailable() from exc
+            if res.status_code in (403, 429, 502, 503) and attempt == 0:  # 403: Wikimedia's way of throttling
+                await asyncio.sleep(self._retry_delay_s * 2)
+                continue
+            if res.status_code != 200:  # 504: the service gave up on a query that was too big
+                raise PlacesUnavailable()
+            return list((res.json().get("results") or {}).get("bindings") or [])
+        raise PlacesUnavailable()
+
+    async def destinations(self, center: LatLng, radius_km: float) -> list[Place]:
+        """Places worth a trip of their own anywhere within radius_km, most famous first: settlements of at least
+        road_trip.round_trip.min_population, and national parks, protected areas, World Heritage Sites and tourist
+        attractions, all covered by at least min_notability Wikipedia editions. Regions (counties, states) are dropped.
+
+        Two small queries side by side (one big one is several times slower). Dense areas can take longer than the
+        timeout; then the same search is made over half, then a quarter of the area. The settlements are what a
+        route home needs: parks failing alone doesn't fail the search."""
+        cfg = self._config.road_trip.round_trip
+        classes = " ".join(f"wd:{c}" for c in cfg.classes if re.fullmatch(r"Q\d+", c))
+        point = f"Point({center.lng} {center.lat})"
+
+        def area(r: float) -> str:
+            return (f'SERVICE wikibase:around {{ ?item wdt:P625 ?c . bd:serviceParam wikibase:center "{point}"'
+                    f'^^geo:wktLiteral . bd:serviceParam wikibase:radius "{r:.0f}" . }}')
+
+        def tail(editions: int) -> str:
+            return (f'?item wikibase:sitelinks ?sl . FILTER(?sl >= {editions}) '
+                    f'?item rdfs:label ?itemLabel . FILTER(LANG(?itemLabel) = "{self._language}") '
+                    f'OPTIONAL {{ ?item schema:description ?itemDescription . FILTER(LANG(?itemDescription) = "{self._language}") }} '
+                    f'?item wdt:P625 ?co . BIND(geof:latitude(?co) AS ?lat) BIND(geof:longitude(?co) AS ?lng)')
+        settlements = lambda r: (f"SELECT ?item ?itemLabel ?itemDescription ?sl ?pop ?lat ?lng WHERE {{ {area(r)} "
+                                 f"?item wdt:P1082 ?pop . FILTER(?pop >= {cfg.min_population}) "
+                                 f"{tail(cfg.min_notability)} }} LIMIT 300")
+        sights = lambda r: (f"SELECT ?item ?itemLabel ?itemDescription ?sl ?lat ?lng WHERE {{ {area(r)} "
+                            f"VALUES ?type {{ {classes} }} ?item wdt:P31 ?type . "
+                            f"{tail(cfg.min_sight_notability)} }} LIMIT 200")
+
+        rows: list[dict[str, Any]] = []
+        for r in (radius_km, radius_km / 2, radius_km / 4):
+            if r < 40:
+                break
+            towns, parks = await asyncio.gather(self._sparql(settlements(r), cfg.query_timeout_s),
+                                                self._sparql(sights(r), cfg.query_timeout_s), return_exceptions=True)
+            if isinstance(towns, BaseException):
+                logger.warning("Wikidata settlement query over %.0f km failed: %r", r, towns)
+                continue
+            rows = [*towns, *([] if isinstance(parks, BaseException) else parks)]
+            break
+        else:
+            raise PlacesUnavailable()
+
+        return destination_places(rows, self._config)
 
     async def landmarks(self, center: LatLng, radius_km: float) -> list[Place]:
         """Notable places near the point, most famous first: Wikipedia articles with coordinates (nearest, and

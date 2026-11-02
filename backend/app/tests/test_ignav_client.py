@@ -142,3 +142,24 @@ async def test_ignav_rate_limiting_429():
         with pytest.raises(IgnavError) as exc_info:
             await client.search_one_way(origin="JFK", destination="LAX", departure_date="2026-09-01")
         assert exc_info.value.status_code == 429
+
+
+@pytest.mark.anyio
+async def test_ignav_request_bodies_only_use_accepted_fields():
+    # Ignav answers 400 invalid_request_body for fields it doesn't know (it rejected `direct_only`).
+    seen: dict[str, dict] = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        import json
+        seen[request.url.path] = json.loads(request.read())
+        return httpx.Response(200, json={"itineraries": []})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+        client = IgnavClient(api_key="k", http_client=http_client)
+        await client.search_round_trip("sfo", "lhr", "2026-08-10", "2026-08-20")
+        await client.search_one_way("sfo", "lhr", "2026-08-10")
+
+    allowed = {"origin", "destination", "departure_date", "return_date", "cabin_class"}
+    assert {p.rsplit("/fares/", 1)[1] for p in seen} == {"round-trip", "one-way"}
+    for body in seen.values():
+        assert set(body) <= allowed

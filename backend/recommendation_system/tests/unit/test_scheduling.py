@@ -128,19 +128,69 @@ def test_slots_freed_by_unfittable_places_are_backfilled(config):
     assert all(m.status == "suggested" for m in museums)
 
 
-def test_spare_days_slow_the_drive_then_go_to_the_more_attractive_stop(config):
+def test_spare_days_go_to_the_more_attractive_stop_not_to_a_slower_drive(config):
     legs = [RouteLeg(500, 300), RouteLeg(400, 240)]  # 5h and 4h of driving
     stays, stretches = allocate_days(10, [0, 1, 2], legs, [1], 2, {1: 30.0, 2: 10.0}, ctx(config))
-    assert [s.days for s in stretches] == [2, 1]  # the 5h stretch is split in two (2.5h a day), the 4h one can't be
-    assert stays[1] > stays[2] >= 1  # the rest goes where there's more to do
+    assert [s.days for s in stretches] == [1, 1]  # each drive fits in a day, so it takes one
+    assert stays[1] >= 1 and stays[2] >= 1
+    assert stays[1] <= max(1, stays[2] * 2 // 3)  # the more appealing stop still stays at most 2/3 of the destination
     assert sum(stays.values()) + sum(s.days for s in stretches) == 10
 
 
-def test_a_long_drive_takes_several_days_and_spare_days_slow_it_down(config):
+def test_a_long_drive_takes_only_the_days_it_needs_and_the_rest_is_a_stay(config):
     legs = [RouteLeg(1500, 13 * 60)]
     stays, stretches = allocate_days(10, [0, 1], legs, [], 1, {1: 5.0}, ctx(config, max_drive=6))
-    assert stretches[0].days == 5  # 13h at 6h/day needs 3; spare days slow it to 2.6h/day
-    assert stays[1] == 5  # then the destination gets what's left
+    assert stretches[0].days == 3  # 13h at 6h a day, not slowed to fill the trip
+    assert stays[1] == 7
+
+
+def test_an_added_stops_stay_is_at_most_two_thirds_of_the_destinations(config):
+    legs = [RouteLeg(200, 120)] * 3  # short hops: nothing to slow, every spare day is a stay
+    for total in (8, 11, 14, 20):
+        stays, _ = allocate_days(total, [0, 1, 2, 3], legs, [1, 2], 3, {1: 50.0, 2: 50.0, 3: 5.0}, ctx(config))
+        assert all(stays[s] <= max(1, stays[3] * 2 // 3) for s in (1, 2)), (total, stays)
+        assert all(n >= 1 for n in stays.values())
+
+
+def test_more_added_stops_share_the_days_and_the_cap_follows_the_destination(config):
+    one = allocate_days(14, [0, 1, 2], [RouteLeg(200, 120)] * 2, [1], 2, {1: 10.0, 2: 10.0}, ctx(config))[0]
+    two = allocate_days(14, [0, 1, 2, 3], [RouteLeg(200, 120)] * 3, [1, 2], 3, {1: 10.0, 2: 10.0, 3: 10.0},
+                        ctx(config))[0]
+    assert one[2] > two[3] >= max(two[1], two[2])  # with another stop the destination keeps the most, just fewer
+    assert two[3] * 2 // 3 >= max(two[1], two[2])
+
+
+def test_a_round_trips_turning_point_is_its_main_destination(config):
+    legs = [RouteLeg(300, 180), RouteLeg(300, 180), RouteLeg(300, 180)]  # 0 -> 1 -> 2 -> 0
+    stays, _ = allocate_days(12, [0, 1, 2, 0], legs, [1, 2], None, {1: 20.0, 2: 20.0}, ctx(config))
+    big, small = max(stays[1], stays[2]), min(stays[1], stays[2])
+    assert small <= max(1, big * 2 // 3)
+
+
+def test_each_driving_day_goes_as_far_as_the_daily_maximum_and_ends_at_a_hotel(config):
+    from recommendation_system.scheduling.road_trip import Stretch, place_overnights
+
+    def hotel(km: float) -> ScoredCandidate:
+        place = Place(id=f"h{km}", name=f"h{km}", location=LatLng(35.0, -100.0), types=("lodging",),
+                      primary_type="lodging", town=f"Town{km:.0f}")
+        return ScoredCandidate(Candidate(place, "lodging", "route", along_route_km=km), 0.0, {}, [])
+
+    stretch = Stretch(0, 1, 13 * 60, 0.0, 1170.0, days=3)  # 90 km/h; 6h a day is 540 km
+    nights = place_overnights(stretch, [hotel(100), hotel(480), hotel(530), hotel(800)], [], ctx(config, max_drive=6))
+    assert nights[0].km == 530 and nights[0].name == "Town530"  # the best-served town just short of the limit
+    assert nights[1].km == pytest.approx(1070)  # no hotel in reach: still as far as the limit allows
+    assert all(b - a <= 540 + 1e-6 for a, b in zip([0.0] + [n.km for n in nights], [n.km for n in nights]))
+
+
+def test_must_visit_stops_shorten_the_drive_that_day_when_later_days_can_make_it_up(config):
+    from recommendation_system.scheduling.road_trip import Stretch, place_overnights
+
+    place = Place(id="m", name="m", location=LatLng(35.0, -100.0), types=("museum",), primary_type="museum")
+    must = ScoredCandidate(Candidate(place, "museum", "route", along_route_km=300, must_visit=True), 5.0, {}, [])
+    stretch = Stretch(0, 1, 800 / 90 * 60, 0.0, 800.0, days=2)  # 90 km/h, 6h a day is 540 km: 260 km of slack
+    plain = place_overnights(stretch, [], [], ctx(config, max_drive=6))
+    with_must = place_overnights(stretch, [], [], ctx(config, max_drive=6), [must])
+    assert with_must[0].km < plain[0].km
 
 
 def test_every_added_stop_needs_a_night_so_two_days_are_too_few(config):
@@ -161,7 +211,7 @@ def test_each_leg_spends_its_own_share_of_the_spare_days(config):
     legs = [RouteLeg(200, 120), RouteLeg(200, 120)]  # two short hops: 1 driving day + 1 night each
     stays, stretches = allocate_days(8, [0, 1, 2], legs, [1], 2, {1: 20.0, 2: 20.0}, ctx(config, max_drive=6))
     assert [s.days for s in stretches] == [1, 1]  # too short to slow down
-    assert stays[1] == stays[2] == 3  # an equal share each
+    assert stays[1] == 2 and stays[2] == 4  # an equal share each, then the stop is capped at 2/3 of the destination
     assert sum(stays.values()) + sum(s.days for s in stretches) == 8
 
 

@@ -80,6 +80,34 @@ class FlightRouteResponse(_CamelModel):
     trip_version: Optional[int] = None
 
 
+class SideTripLeg(_CamelModel):
+    """One flight of a destination trip's side trips: the round trip from the main destination to a single extra
+    destination, or one hop of a chain that ends back at the main destination."""
+
+    index: int  # in the loop main destination -> extra 1 -> ... -> extra n -> main destination
+    kind: str  # "round_trip" or "one_way"
+    origin: str
+    destination: str
+    depart_date: str
+    return_date: Optional[str] = None  # round trips only
+    has_flight: bool = False
+    flight: Optional[FlightRouteResult] = None
+    options: list[FlightRouteResult] = Field(default_factory=list)
+    provider: Optional[str] = None
+    fallback_reason: Optional[str] = None
+
+
+class SideTripFlights(_CamelModel):
+    """How a destination trip's extra destinations are reached: by flight (every leg has one), or by road when one
+    doesn't, with the reason to tell the traveler."""
+
+    mode: str = "flight"  # "flight" or "road"
+    note: Optional[str] = None
+    signature: str = ""  # what it was searched for: a stored answer is reused only for the same one
+    searched_at: Optional[str] = None  # ISO time: an answer of "no flight" is only trusted for a few hours
+    legs: list[SideTripLeg] = Field(default_factory=list)
+
+
 FlightRouteResult.model_rebuild()
 
 

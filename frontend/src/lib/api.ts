@@ -1063,6 +1063,12 @@ export interface PlanDay {
   activities: PlanActivity[];
   pillarPlaceId?: string | null;
   pillarName?: string | null;
+  /** Driving days: the stretch of the route covered, in km from the trip's start. */
+  routeFromKm?: number | null;
+  routeToKm?: number | null;
+  /** The town a driving day ends in when it ends out on the road, and where its hotels are. */
+  overnight?: string | null;
+  overnightLocation?: { lat: number; lng: number } | null;
   weather?: PlanDayWeather | null;
   transitWeather?: PlanTransitWeather | null;
   imageUrl?: string | null;
@@ -1677,6 +1683,78 @@ export async function getTripHotels(
   );
   rememberTripVersion(tripId, hotels.tripVersion);
   return hotels;
+}
+
+/** One flight of a destination trip's side trips (see backend services/flights/side_trips.py). */
+export interface SideTripLeg {
+  index: number;
+  kind: "round_trip" | "one_way" | string;
+  origin: string;
+  destination: string;
+  departDate: string;
+  returnDate?: string | null;
+  hasFlight: boolean;
+  flight?: FlightRouteResult | null;
+  options?: FlightRouteResult[];
+  provider?: string | null;
+  fallbackReason?: string | null;
+}
+
+/** How a destination trip's extra destinations are reached: flown (every leg has a flight) or driven (one doesn't,
+ * with `note` saying why). Empty `legs` when the trip has none or flights can't be searched. */
+export interface SideTripFlights {
+  mode: "flight" | "road" | string;
+  note?: string | null;
+  legs: SideTripLeg[];
+}
+
+/** The flights to a destination trip's extra destinations, or why they are driven. */
+export async function getTripSideTripFlights(tripId: string, token?: string): Promise<SideTripFlights> {
+  return request<SideTripFlights>(`/trips/${encodeURIComponent(tripId)}/flights/side-trips`, { method: "GET" }, token);
+}
+
+/** Hotel suggestions for one place a road trip sleeps: a stop it stays at, or a night on the road. */
+export interface StayHotels {
+  kind: "stop" | "road" | string;
+  stopIndex?: number | null;
+  placeId?: string | null;
+  name: string;
+  latitude: number;
+  longitude: number;
+  checkInDate: string;
+  checkOutDate: string;
+  nights: number;
+  /** The days (YYYY-MM-DD) whose night is spent here. */
+  dates: string[];
+  hotels: HotelSearchResponse;
+}
+
+export interface TripStayHotels {
+  stays: StayHotels[];
+}
+
+/** Hotel options for every place a road trip sleeps, with coordinates and the nights each covers. */
+export async function getTripStayHotels(tripId: string, token?: string): Promise<TripStayHotels> {
+  return request<TripStayHotels>(
+    `/trips/${encodeURIComponent(tripId)}/hotels/stays`,
+    { method: "GET" },
+    token,
+  );
+}
+
+/** Save the hotel picked for the stay (a stop's, or a night on the road) that starts on checkInDate. */
+export async function selectStayHotel(
+  tripId: string,
+  payload: { checkInDate: string; kind: string; hotelId: string },
+  token?: string,
+): Promise<StayHotels> {
+  const stay = await request<StayHotels>(
+    `/trips/${encodeURIComponent(tripId)}/hotels/stays/select?${expectedVersion(tripId)}`,
+    { method: "PUT", body: JSON.stringify(payload) },
+    token,
+  );
+  rememberTripVersion(tripId, stay.hotels.tripVersion);
+  return stay;
 }
 
 /** Select active hotel option for a saved trip */

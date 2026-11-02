@@ -170,6 +170,61 @@ class SearchConfig(BaseModel):
     excluded_buffer_km: float = 3.0  # kept off the trip around an excluded place, beyond its own bounds
 
 
+class RoundTripConfig(BaseModel):
+    """How a round trip finds a distinct way home (search/round_trip.py)."""
+
+    # An anchor must be worth a trip of its own: this many Wikipedia editions cover it (a national park ~45, a
+    # city ~100, a small museum 3). Settlements also need min_population.
+    min_notability: int = 40
+    min_population: int = 50000
+    min_sight_notability: int = 30  # parks and sights are places to go by nature: a lower bar than a city's
+    # Outside the places with a stored destination list (the United States for now), a live Wikidata search for the way
+    # home is slow and often fails. Off: a round trip there comes home by the same route (with different stops on the
+    # way back), without any search. On: search live, as for the stored regions.
+    search_outside_stored_regions: bool = False
+    # The anchor query: one wide Wikidata search centered between the turning point and home.
+    search_radius_ratio: float = 0.6  # of the way home
+    min_search_radius_km: float = 80
+    max_search_radius_km: float = 450
+    query_timeout_s: float = 12  # each of the two queries; a dense area then retries over half the radius
+    # What makes an anchor a distinct way home: not much longer than going straight, off the straight line
+    # (a share of the way home, and at least min_offset_km), and between the two ends rather than past one.
+    max_return_ratio: float = 1.5
+    # The way home heads home: an anchor is no further from the start than the destination is, plus at most this share.
+    max_farther_than_destination: float = 0.10
+    min_offset_ratio: float = 0.12
+    min_offset_km: float = 35
+    min_along_ratio: float = 0.15
+    # Several of the traveler's own locations: a circular route exists when the best tour's way back bows away from
+    # the way out by at least this share of its length.
+    loop_min_separation: float = 0.12
+    # A round trip with no destination added gets one chosen for it, as far out as the days and the daily drive allow
+    # (at most max_destination_reach_km, at least min_destination_reach_km), nearer the far end of that.
+    max_destination_reach_km: float = 700
+    min_destination_reach_km: float = 120
+    road_speed_kmh: float = 75
+    # A road driven twice (the way home retraces the way out) gives each pass its own places; two stretches of the route
+    # closer together than this along it are one pass.
+    pass_gap_km: float = 60
+    max_loop_stops: int = 7  # tried in every order up to this many; more use a nearest-neighbor tour, improved
+    keep_user_order_within: float = 1.02  # the traveler's own order stays when it's this close to the best tour
+    # Which cities are worth routing home through. A big one has plenty to do. A smaller one (min_population and up)
+    # only if something draws people to it: a historic center (its description says so, or historic_words), a
+    # national park or famous sight within sight_near_km (found by the same search), or fame of its own.
+    large_city_population: int = 250000
+    interesting_city_notability: int = 90
+    sight_near_km: float = 25
+    historic_words: list[str] = ["historic", "ancient", "medieval", "old town", "unesco", "world heritage", "colonial",
+                                 "roman", "castle", "abbey", "cathedral"]
+    # Wikidata classes worth a trip of their own wherever they are, if famous enough (national park, protected area,
+    # tourist attraction, World Heritage Site). Towns and cities are not listed: only those with min_population
+    # qualify, however many editions cover a small one.
+    classes: list[str] = ["Q46169", "Q473972", "Q570116", "Q9259"]
+    # Entries whose description's head noun is one of these are regions, not places to go (a county has 59 editions).
+    exclude_descriptions: list[str] = ["county", "state", "province", "region", "district", "prefecture", "department",
+                                       "country", "territory", "continent", "administrative", "canton", "parish",
+                                       "federal", "autonomous", "metropolitan"]
+
 class RoadTripConfig(BaseModel):
     route_resolution_km: float
     max_drive_hours_per_day: float
@@ -184,6 +239,8 @@ class RoadTripConfig(BaseModel):
     origin_activities: int
     origin_activity_options: int
     destination_activities: int
+    quick_stop_max_drive_min: float = 150  # a stop this close to where the day starts can be a same-day visit
+    quick_stop_activities: int = 3  # sights at such a stop before the night there
     always_styles: list[str]
     route_query_every_km: float
     max_route_landmark_searches: int
@@ -197,6 +254,7 @@ class RoadTripConfig(BaseModel):
     town_radius_km: float
     scenic_max_extra_time: float
     scenic_probe_every_km: float
+    round_trip: RoundTripConfig = RoundTripConfig()
 
 
 class KeywordRule(BaseModel):

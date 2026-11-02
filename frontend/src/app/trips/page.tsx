@@ -147,6 +147,7 @@ export default function TripsPage() {
   const [loading, setLoading] = useState<boolean>(true);
   const [activeTab, setActiveTab] = useState<"featured" | "my_trips">("my_trips");
   const [subFilter, setSubFilter] = useState<"all" | "created" | "shared">("all");
+  const [renamingTripId, setRenamingTripId] = useState<string | null>(null);
   const [tripToDelete, setTripToDelete] = useState<{ id: string; name: string } | null>(null);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
   const [deleteNotification, setDeleteNotification] = useState<string | null>(null);
@@ -583,25 +584,41 @@ export default function TripsPage() {
                   </Card.Image>
 
                   <Card.Body className="flex flex-col flex-1">
-                    <div className="flex items-baseline justify-between gap-3">
-                      <h3 className="min-w-0">
-                        <EditableTripTitle
-                          title={trip.name}
-                          canEdit={Boolean(trip.canEdit)}
-                          onRename={(name) => handleRenameTrip(trip.id, name)}
-                          editWith="pencil"
-                          textClassName="wp-h4"
-                          inputClassName="wp-h4 w-full max-w-[16rem]"
-                        />
-                      </h3>
-                      <span className="wp-h4 shrink-0">{price}</span>
-                    </div>
-
-                    <div className="wp-meta flex items-center gap-1.5 mt-2">
-                      {pinIcon}
-                      <span className="truncate">{trip.destination || "Flexible Route"}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="shrink-0">{days} days</span>
+                    <h3 className="min-w-0">
+                      <EditableTripTitle
+                        title={trip.name}
+                        canEdit={Boolean(trip.canEdit)}
+                        onRename={(name) => handleRenameTrip(trip.id, name)}
+                        editWith="external"
+                        editing={renamingTripId === trip.id}
+                        onEditingChange={(on) => setRenamingTripId(on ? trip.id : null)}
+                        textClassName="wp-h4"
+                        inputClassName="wp-h4 w-full max-w-[16rem]"
+                      />
+                    </h3>
+                    <div className="mt-1 flex items-center justify-between gap-3">
+                      <span className="wp-h4">{price}</span>
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        <span className="wp-meta">{days} days</span>
+                        {trip.canEdit && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setRenamingTripId(trip.id);
+                            }}
+                            onKeyDown={(e) => e.stopPropagation()}
+                            title="Rename trip"
+                            aria-label={`Rename trip: ${trip.name}`}
+                            className="wp-icon-button shrink-0"
+                          >
+                            <svg width="13" height="13" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                              <path d="m13.5 3.5 3 3L7 16H4v-3L13.5 3.5Z" />
+                            </svg>
+                          </button>
+                        )}
+                      </span>
                     </div>
 
                     {/* Owner attribution for shared trips */}
@@ -611,13 +628,12 @@ export default function TripsPage() {
                       </p>
                     )}
 
-                    <p className="wp-body-sm line-clamp-2 mt-3" style={{ color: "var(--color-text-secondary)" }}>
-                      {trip.type === "road_trip"
-                        ? "Scenic road trip route with curated waypoints, detours, and driving pacing."
-                        : "Personalized itinerary with curated daily activities, pacing, and accommodations."}
-                    </p>
+                    <div className="wp-meta mt-auto pt-6 flex items-center justify-start gap-1.5 min-w-0">
+                      {pinIcon}
+                      <span className="truncate">{trip.destination || "Flexible Route"}</span>
+                    </div>
 
-                    <div className="mt-auto pt-6 flex items-center gap-2">
+                    <div className="pt-3 flex items-center gap-2">
                       <Button
                         href={`/trip-planning?id=${encodeURIComponent(trip.id)}`}
                         variant="secondary"

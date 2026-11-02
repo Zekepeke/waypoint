@@ -128,6 +128,24 @@ runs 07:00–23:00 with breakfast, lunch and dinner planned automatically.
   a bubble grid; the start gets one landmark search, the end its landmark and food searches. Road trips
   always include the `roadside` style (landmarks, viewpoints, nature, parks). Places are tagged `route`
   (with their km along the drive), `start`, `end` or `stop:<i>`.
+- *Round trips* (`search/round_trip.py`): the way home is a trip of its own. The traveler's places are ordered into the
+  shortest loop from the distances between every pair, and the loop is used when its way back bows away from the
+  way out (`round_trip.loop_min_separation`). Otherwise (one place, or places along one road) one wide Wikidata
+  query (`PlacesClient.search_destinations`, a single SPARQL request, cached a day) finds cities, national parks and
+  other places worth a trip of their own (`round_trip.min_notability` Wikipedia editions, `min_population` for towns;
+  counties and small sights are dropped) between the turning point and home. The best one off the straight line, not
+  much longer than going straight, becomes a stop to route home through. With none, the way home is the same road and
+  the places along it are shared out between the way out and the way back (`share_road_between_legs`), so the return
+  has stops of its own. The route order is stored with the search so a re-plan keeps it. A city only counts as
+  worth a trip if it is big (`large_city_population`) or has something to see: a historic center, a park or
+  sight within `sight_near_km`, or fame of its own (`places/destinations.py`).
+- *Stored destination list:* for the United States the anchors come from a list scanned from Wikidata once, not a live
+  query (which takes 4 to 55 s). `python scripts/refresh_destinations.py` writes it to
+  `data/destinations_us.json` and, with `--firestore`, to one Firestore document (`datasets/destinations_us`, one
+  write). The API reads that document at most once a day per process (`DestinationStore`), falls back to the file,
+  and refresh it every month or two. Outside the United States there is no list, and the live query is slow and
+  often fails, so a round trip there comes home by the same route, with different stops on the way back, and no
+  search is made. `road_trip.round_trip.search_outside_stored_regions: true` turns the live search back on.
 - *Days:* driving needs `ceil(drive hours / maxDriveHoursPerDay)` days. Each stopping spot gets a day
   if there's room (most attractive first; one without room is a quick stop on the way, its best place
   visited as you pass). Spare days slow the drive down to `min_drive_hours_per_day`, then go to the

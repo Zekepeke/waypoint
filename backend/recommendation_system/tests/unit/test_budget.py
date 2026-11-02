@@ -202,3 +202,41 @@ def test_summary_over_budget_says_what_the_trip_needs(config):
 def test_summary_without_a_budget(config):
     summary = budget.summarize([_day([(20, False)])], TransportCost(kind="none"), None, 0)
     assert summary.status == "no_budget" and summary.remaining_usd is None
+
+
+def test_a_destination_trips_side_trips_are_in_its_transport_cost(config):
+    from recommendation_system.budget.transport import side_trip_cost
+    from recommendation_system.domain import LatLng, ResolvedStop, RouteLeg, SearchPool
+    from recommendation_system.tests.helpers import make_request, stop
+
+    stops = [ResolvedStop(index=i, query=n, name=n, place_id=n, location=LatLng(40 + i, 2), radius_km=5)
+             for i, n in enumerate(["Paris", "Nice", "Rome"])]
+    one = make_request(stops=[stop("Barcelona"), stop("Paris")])
+    pool1 = SearchPool(stops=stops[:2], legs=[RouteLeg(700, 60), RouteLeg(700, 60)], candidates=[])
+    usd, what = side_trip_cost(one, pool1, config)
+    assert usd > 0 and "round-trip" in what  # one extra: one round-trip fare
+
+    two = make_request(stops=[stop("Barcelona"), stop("Paris"), stop("Madrid")])
+    pool2 = SearchPool(stops=stops, legs=[RouteLeg(700, 60)] * 3, candidates=[])
+    chained, what2 = side_trip_cost(two, pool2, config)
+    assert chained > usd and "one-way" in what2  # three one-way hops cost more than one round trip
+
+    driven = two.model_copy(update={"additional_mode": "road"})
+    fuel, what3 = side_trip_cost(driven, pool2, config)
+    assert fuel == pytest.approx(round(2100 * config.budget.fuel_usd_per_km / 10) * 10) and "fuel" in what3
+    assert side_trip_cost(make_request(), SearchPool(stops=stops[:1], legs=[], candidates=[]), config) == (0.0, "")
+
+
+def test_side_trips_add_to_the_main_flights_cost_and_are_named_in_its_note(config):
+    from recommendation_system.budget.transport import transport_cost
+    from recommendation_system.tests.helpers import make_request, stop
+
+    stops = [ResolvedStop(index=i, query=n, name=n, place_id=n, location=LatLng(40 + i * 3, 2 + i), radius_km=5)
+             for i, n in enumerate(["Paris", "Nice"])]
+    pool = SearchPool(stops=stops, legs=[RouteLeg(700, 60)] * 2, candidates=[])
+    departure = ResolvedStop(index=-1, query="NYC", name="New York", place_id="nyc", location=LatLng(40.7, -74.0), radius_km=5)
+    request = make_request(stops=[stop("Paris"), stop("Nice")])
+    with_extra = transport_cost(request, pool, departure, config)
+    alone = transport_cost(make_request(stops=[stop("Paris")]), SearchPool(stops=stops[:1], legs=[], candidates=[]),
+                           departure, config)
+    assert with_extra.usd > alone.usd and "plus a round-trip flight" in with_extra.note

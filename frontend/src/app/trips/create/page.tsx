@@ -283,8 +283,22 @@ function getTodayDateString(): string {
   return toLocalDateString(new Date());
 }
 
-/** A new trip starts today and returns this many days later, unless the link asks for a length. */
-const DEFAULT_RETURN_AFTER_DAYS = 3;
+/** A new trip nobody has chosen dates or a length for starts this many days from today (time to plan and book)... */
+const DEFAULT_START_IN_DAYS = 14;
+/** ...and is this many days long, counting its first and last day (so it ends 4 days after it starts). */
+const DEFAULT_TRIP_DAYS = 5;
+
+/** A local date from YYYY-MM-DD (new Date("2026-11-02") would be UTC midnight, a day off west of UTC). */
+function parseLocalDate(value: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  return match ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])) : null;
+}
+
+function addDays(date: Date, days: number): Date {
+  const next = new Date(date);
+  next.setDate(next.getDate() + days);
+  return next;
+}
 
 function computeDefaultDates(
   durationParam?: string | null,
@@ -295,21 +309,22 @@ function computeDefaultDates(
     return { start: startDateParam, end: endDateParam };
   }
 
-  const start = new Date();
-  const end = new Date(start);
-
-  let days = DEFAULT_RETURN_AFTER_DAYS;
-  if (durationParam === "weekend") days = 3;
-  else if (durationParam === "short") days = 5;
-  else if (durationParam === "week") days = 7;
-  else if (durationParam === "extended") days = 10;
-  else if (durationParam && !isNaN(Number(durationParam))) days = Number(durationParam);
-
-  end.setDate(start.getDate() + days);
+  // Only a trip nobody has said anything about gets the preset: two weeks out, 5 days long. Dates in the link win,
+  // and so does a length the traveler picked (the landing page's Duration filter): that trip starts today and is as
+  // long as asked, days after the start, as it has always been.
+  const picked = Boolean(durationParam);
+  const start = (startDateParam ? parseLocalDate(startDateParam) : null)
+    ?? (picked ? new Date() : addDays(new Date(), DEFAULT_START_IN_DAYS));
+  let daysAfterStart = DEFAULT_TRIP_DAYS - 1;
+  if (durationParam === "weekend") daysAfterStart = 3;
+  else if (durationParam === "short") daysAfterStart = 5;
+  else if (durationParam === "week") daysAfterStart = 7;
+  else if (durationParam === "extended") daysAfterStart = 10;
+  else if (durationParam && !isNaN(Number(durationParam))) daysAfterStart = Number(durationParam);
 
   return {
     start: startDateParam || toLocalDateString(start),
-    end: endDateParam || toLocalDateString(end),
+    end: endDateParam || toLocalDateString(addDays(start, daysAfterStart)),
   };
 }
 
@@ -767,11 +782,12 @@ function getRegionBucket(text: string): string | null {
     roundTrip: boolean,
   ): Promise<{ valid: boolean; error?: string }> {
     if (tripType !== "road_trip") return { valid: true };
-    const effectiveEnd = roundTrip ? start : end;
+    // A round trip's destination is where it turns around; with none chosen the trip just comes back to the start.
+    const effectiveEnd = end ?? (roundTrip ? start : null);
     const allStops = [
       ...(start ? [start] : []),
       ...stops,
-      ...(effectiveEnd && (!roundTrip || stops.length > 0) ? [effectiveEnd] : []),
+      ...(effectiveEnd && (effectiveEnd.placeId !== start?.placeId || stops.length > 0) ? [effectiveEnd] : []),
     ];
     if (allStops.length < 2) {
       setRouteError(null);
@@ -838,7 +854,7 @@ function getRegionBucket(text: string): string | null {
     roundTrip: boolean,
   ): Promise<{ valid: boolean; error?: string }> {
     if (tripType !== "road_trip") return { valid: true };
-    const effectiveEnd = roundTrip ? start : end;
+    const effectiveEnd = end ?? (roundTrip ? start : null);
     const hasStart = !!start;
     const hasEnd = !!effectiveEnd;
 
@@ -1000,7 +1016,7 @@ function getRegionBucket(text: string): string | null {
     } else if (!startingCity?.placeId || (!isRoundTrip && !endingCity?.placeId)) {
       return null;
     }
-    const finalEnd = tripType === "road_trip" && isRoundTrip ? startingCity : endingCity;
+    const finalEnd = endingCity;
     return {
       tripType,
       roundTrip: tripType === "road_trip" ? isRoundTrip : false,
@@ -1010,6 +1026,8 @@ function getRegionBucket(text: string): string | null {
         roundTrip: isRoundTrip,
         primaryDestination: primaryDestination?.name,
         primaryDestinationPlaceId: primaryDestination?.placeId,
+        additionalStops: additionalStops.map((s) => s.name),
+        additionalStopPlaceIds: additionalStops.map((s) => s.placeId),
         startingCity: startingCity?.name,
         startingCityPlaceId: startingCity?.placeId,
         endingCity: finalEnd?.name,
@@ -1018,7 +1036,7 @@ function getRegionBucket(text: string): string | null {
         stopsAlongWayPlaceIds: stopsAlongWay.map((s) => s.placeId),
       }),
     };
-  }, [tripType, primaryDestination, startingCity, endingCity, stopsAlongWay, isRoundTrip, detourKm]);
+  }, [tripType, primaryDestination, additionalStops, startingCity, endingCity, stopsAlongWay, isRoundTrip, detourKm]);
 
   // When the destination or route changes, drop must-visits that are no longer on the trip.
   const mustVisitContextKey = mustVisitContext ? JSON.stringify(mustVisitContext) : null;
@@ -1090,7 +1108,13 @@ function getRegionBucket(text: string): string | null {
           );
           setAdditionalStops(places(trip.additionalStops, trip.additionalStopPlaceIds));
         } else {
-          setEndingCity(place(trip.endingCityPlaceId, trip.endingCity));
+          // Older round trips saved their starting city as the ending city: that is no destination.
+          const isRound = Boolean(trip.roundTrip ?? trip.isRoundTrip);
+          setEndingCity(
+            isRound && trip.endingCityPlaceId === trip.startingCityPlaceId
+              ? null
+              : place(trip.endingCityPlaceId, trip.endingCity)
+          );
           setStopsAlongWay(places(trip.stopsAlongWay, trip.stopsAlongWayPlaceIds));
           setIsRoundTrip(Boolean(trip.roundTrip ?? trip.isRoundTrip));
         }
@@ -1296,26 +1320,26 @@ function getRegionBucket(text: string): string | null {
           ? `"${startingCityQuery.trim()}" is not a verified location. Please search and select a valid starting city from the list.`
           : "Please choose a verified starting city from the location search.";
       }
-      if (!isRoundTrip && !isVerifiedPlace(endingCity)) {
+      if (isRoundTrip) {
+        // The destination is where the trip turns around. Optional: with none, one is chosen (where we can).
+        if (endingCityQuery.trim() && !isVerifiedPlace(endingCity)) {
+          errors.endingCity = `"${endingCityQuery.trim()}" is not a verified location. Please search and select a valid destination from the list.`;
+        } else if (endingCity?.placeId && endingCity.placeId === startingCity?.placeId) {
+          errors.endingCity = "A round trip's destination must be somewhere other than the starting city.";
+        } else if (stopsAlongWay.length + 2 > 10) {
+          errors.endingCity = "Road trips are limited to at most 10 total stops.";
+        }
+      } else if (!isVerifiedPlace(endingCity)) {
         errors.endingCity = endingCityQuery.trim()
           ? `"${endingCityQuery.trim()}" is not a verified location. Please search and select a valid ending city from the list.`
           : "Please choose a verified ending city (or turn on Round Trip).";
       } else if (
-        !isRoundTrip &&
         startingCity?.placeId &&
         endingCity?.placeId &&
         startingCity.placeId === endingCity.placeId &&
         stopsAlongWay.length === 0
       ) {
-        errors.endingCity =
-          "Ending city must be different from starting city unless Round Trip is enabled with stops along the way.";
-      } else if (
-        isRoundTrip &&
-        stopsAlongWay.length === 0 &&
-        (!endingCity?.placeId || endingCity.placeId === startingCity?.placeId)
-      ) {
-        errors.endingCity =
-          "Please add at least one stop along the way for a round trip starting and ending in the same city.";
+        errors.endingCity = "Ending city must be different from starting city.";
       } else if (stopsAlongWay.length + 2 > 10) {
         errors.endingCity = "Road trips are limited to at most 10 total stops.";
       }
@@ -1325,7 +1349,7 @@ function getRegionBucket(text: string): string | null {
       if (stopCandidateError) {
         errors.stopsAlongWay = stopCandidateError;
       }
-      const effectiveEnd = isRoundTrip ? startingCity : endingCity;
+      const effectiveEnd = endingCity ?? (isRoundTrip ? startingCity : null);
       for (const stop of stopsAlongWay) {
         const stopName = stop.description || stop.name;
         const stopReg = getRegionBucket(stopName);
@@ -1498,6 +1522,8 @@ function getRegionBucket(text: string): string | null {
         roundTrip: isRoundTrip,
         primaryDestination: primaryDestination?.name,
         primaryDestinationPlaceId: primaryDestination?.placeId,
+        additionalStops: additionalStops.map((s) => s.name),
+        additionalStopPlaceIds: additionalStops.map((s) => s.placeId),
         startingCity: startingCity?.name,
         startingCityPlaceId: startingCity?.placeId,
         endingCity: finalEndingCity?.name,
@@ -2233,7 +2259,7 @@ function getRegionBucket(text: string): string | null {
                           setStartingCity(place);
                           setFieldErrors((prev) => ({ ...prev, startingCity: undefined, general: undefined }));
                           if (place && tripType === "road_trip") {
-                            const effectiveEnd = isRoundTrip ? place : endingCity;
+                            const effectiveEnd = endingCity ?? (isRoundTrip ? place : null);
                             if (effectiveEnd || stopsAlongWay.length > 0) {
                               const res = await checkRoadTripRoute(place, effectiveEnd, stopsAlongWay, isRoundTrip);
                               if (!res.valid) {
@@ -2280,10 +2306,9 @@ function getRegionBucket(text: string): string | null {
                     <div>
                       <LocationPicker
                         id="ending-city"
-                        label="Ending City"
+                        label={isRoundTrip ? "Destination" : "Ending City"}
                         required={!isRoundTrip}
-                        disabled={isRoundTrip}
-                        value={isRoundTrip ? startingCity : endingCity}
+                        value={endingCity}
                         onQueryChange={setEndingCityQuery}
                         onChange={async (place) => {
                           setEndingCity(place);
@@ -2318,11 +2343,15 @@ function getRegionBucket(text: string): string | null {
                             }
                           }
                         }}
-                        placeholder={isRoundTrip ? "Same as starting city (Round Trip)" : "e.g. New Orleans, LA"}
+                        placeholder={isRoundTrip ? "Where the trip turns around, e.g. New Orleans, LA" : "e.g. New Orleans, LA"}
                         error={fieldErrors.endingCity}
-                        helperText={isRoundTrip ? "Automatic for round trips" : "Ending city for your road trip"}
+                        helperText={
+                          isRoundTrip
+                            ? "The far end of your round trip. Leave it empty and we'll choose one; you come back to your starting city."
+                            : "Ending city for your road trip"
+                        }
                       />
-                      {!isRoundTrip && isLocationExcluded(endingCity, excludedLocations) && (
+                      {isLocationExcluded(endingCity, excludedLocations) && (
                         <p className="text-xs text-(color:--color-warning) bg-(color:--color-warning-subtle) border border-(color:--color-sun) rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
                           <span>⚠️</span>
                           <span>Note: You have this location on your do not suggest list.</span>
@@ -2387,7 +2416,7 @@ function getRegionBucket(text: string): string | null {
                       const remaining = stopsAlongWay.filter((p) => p.placeId !== placeId);
                       setStopsAlongWay(remaining);
                       if (tripType === "road_trip") {
-                        const effectiveEnd = isRoundTrip ? startingCity : endingCity;
+                        const effectiveEnd = endingCity ?? (isRoundTrip ? startingCity : null);
                         const res = await checkRoadTripRoute(
                           startingCity,
                           effectiveEnd,
@@ -2480,7 +2509,9 @@ function getRegionBucket(text: string): string | null {
                   <div>
                     <div className="text-xs sm:text-sm font-medium text-(color:--color-text-primary)">Round Trip</div>
                     <div className="text-[11px] text-(color:--color-text-secondary) mt-0.5 leading-snug">
-                      End your road trip back in your starting city
+                      {isRoundTrip
+                        ? "Your destination is the turning point; the trip comes back to your starting city"
+                        : "Come back to your starting city after reaching your destination"}
                     </div>
                   </div>
                   <button
@@ -2491,14 +2522,12 @@ function getRegionBucket(text: string): string | null {
                     onClick={async () => {
                       const next = !isRoundTrip;
                       setIsRoundTrip(next);
-                      if (next && startingCity && !endingCity) {
-                        setEndingCity(startingCity);
-                        if (fieldErrors.endingCity) {
-                          setFieldErrors((prev) => ({ ...prev, endingCity: undefined, general: undefined }));
-                        }
+                      if (fieldErrors.endingCity) {
+                        setFieldErrors((prev) => ({ ...prev, endingCity: undefined, general: undefined }));
                       }
                       if (tripType === "road_trip" && startingCity) {
-                        const effectiveEnd = next ? startingCity : (endingCity || startingCity);
+                        // The destination stays as chosen: turning the toggle on only adds the way home.
+                        const effectiveEnd = endingCity || startingCity;
                         const res = await checkRoadTripRoute(startingCity, effectiveEnd, stopsAlongWay, next);
                         if (!res.valid) {
                           setFieldErrors((prev) => ({
@@ -3145,16 +3174,14 @@ function getRegionBucket(text: string): string | null {
                         <span className="text-(color:--color-text-secondary) font-medium">Ending City</span>
                         <div className="text-(color:--color-text-primary)">
                           {isRoundTrip ? (
-                            startingCity ? (
-                              <div>
-                                <span className="font-semibold">{startingCity.name}</span>
-                                <span className="text-xs text-(color:--color-accent) font-medium block">
-                                  Round trip back to starting city
-                                </span>
-                              </div>
-                            ) : (
-                              "—"
-                            )
+                            <div>
+                              <span className="font-semibold">{endingCity ? endingCity.name : "Chosen for you"}</span>
+                              <span className="text-xs text-(color:--color-accent) font-medium block">
+                                {startingCity
+                                  ? `Round trip: turns around here, then back to ${startingCity.name}`
+                                  : "Round trip back to the starting city"}
+                              </span>
+                            </div>
                           ) : endingCity ? (
                             <div>
                               <span className="font-semibold">{endingCity.name}</span>

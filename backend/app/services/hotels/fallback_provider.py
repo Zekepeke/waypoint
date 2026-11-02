@@ -9,6 +9,7 @@ from typing import Any, Optional
 from app.schemas.hotels import HotelLocation, HotelOption, HotelSearchResponse
 from recommendation_system.config import get_recommender_config
 from recommendation_system.domain import LatLng
+from recommendation_system.geo import haversine_km
 from recommendation_system.places import OpenDataPlacesClient
 from recommendation_system.places.http import shared_http
 
@@ -62,6 +63,12 @@ CITY_PRICE_FACTORS = {
 }
 
 
+def _km_between(center: LatLng, where: Optional[HotelLocation]) -> float:
+    if where is None:
+        return float("inf")
+    return haversine_km(center, LatLng(where.latitude, where.longitude))
+
+
 def _get_city_multiplier(destination: str) -> float:
     dest_lower = destination.lower()
     for city, factor in CITY_PRICE_FACTORS.items():
@@ -105,19 +112,21 @@ def _format_currency(usd: float) -> str:
     return f"${round(usd):,}"
 
 
+# What each type of place to stay is called in Geoapify's categories (it has no camping under "accommodation" and no
+# resort category: campsites are "camping.*", and a resort is listed as a hotel).
 ACCOMMODATION_TYPE_TO_CATEGORIES: dict[str, list[str]] = {
     "hotel": ["accommodation.hotel"],
     "motel": ["accommodation.motel"],
     "hostel": ["accommodation.hostel"],
     "boutique inn": ["accommodation.guest_house", "accommodation.hotel"],
     "boutique_inn": ["accommodation.guest_house", "accommodation.hotel"],
-    "vacation rental": ["accommodation.apartment", "accommodation.chalet"],
-    "vacation_rental": ["accommodation.apartment", "accommodation.chalet"],
-    "camping": ["accommodation.camping"],
-    "glamping": ["accommodation.camping", "accommodation.chalet"],
-    "resort": ["accommodation.hotel", "leisure.resort"],
-    "bed & breakfast": ["accommodation.guest_house", "accommodation.bed_and_breakfast"],
-    "bed_and_breakfast": ["accommodation.guest_house", "accommodation.bed_and_breakfast"],
+    "vacation rental": ["accommodation.apartment", "accommodation.chalet", "accommodation.hut"],
+    "vacation_rental": ["accommodation.apartment", "accommodation.chalet", "accommodation.hut"],
+    "camping": ["camping.camp_site", "camping.caravan_site"],
+    "glamping": ["camping.camp_site", "accommodation.chalet", "accommodation.hut"],
+    "resort": ["accommodation.hotel"],
+    "bed & breakfast": ["accommodation.guest_house"],
+    "bed_and_breakfast": ["accommodation.guest_house"],
 }
 
 DEFAULT_LODGING_CATEGORIES: list[str] = [
@@ -182,6 +191,11 @@ def _matches_preference(property_type: str, preference: str, name: str = "") -> 
     return norm_pref in pt or pt in norm_pref
 
 
+SEARCH_RADII_KM = (25.0, 60.0, 120.0)  # tried in turn until there are MIN_REAL_OPTIONS lodgings
+MIN_REAL_OPTIONS = 3
+ENOUGH_OPTIONS = 8  # with fewer than this from the preferred types, everyday lodging is added
+
+
 class OsmHotelFallbackProvider:
     """Provides hotel options from OpenStreetMap (Geoapify) with market benchmark pricing and deep booking links."""
 
@@ -210,49 +224,35 @@ class OsmHotelFallbackProvider:
             return []
         try:
             client = self._open_data()
-            query_categories: list[str] = []
-            if accommodations:
-                seen_cats: set[str] = set()
-                for acc in accommodations:
-                    norm = _normalize_pref(acc)
-                    for key, cats in ACCOMMODATION_TYPE_TO_CATEGORIES.items():
-                        if key in norm or norm in key:
-                            for c in cats:
-                                if c not in seen_cats:
-                                    seen_cats.add(c)
-                                    query_categories.append(c)
+            excluded_cats: set[str] = set()
+            for exc in excluded_accommodations or []:
+                norm = _normalize_pref(exc)
+                for key, cats in ACCOMMODATION_TYPE_TO_CATEGORIES.items():
+                    if key in norm or norm in key:
+                        excluded_cats.update(cats)
 
-            if not query_categories:
-                query_categories = list(DEFAULT_LODGING_CATEGORIES)
+            preferred: list[str] = []
+            for acc in accommodations or []:
+                norm = _normalize_pref(acc)
+                for key, cats in ACCOMMODATION_TYPE_TO_CATEGORIES.items():
+                    if key in norm or norm in key:
+                        preferred += [c for c in cats if c not in preferred and c not in excluded_cats]
+            everyday = [c for c in DEFAULT_LODGING_CATEGORIES if c not in excluded_cats] or list(DEFAULT_LODGING_CATEGORIES)
 
-            if excluded_accommodations:
-                excluded_cats: set[str] = set()
-                for exc in excluded_accommodations:
-                    norm = _normalize_pref(exc)
-                    for key, cats in ACCOMMODATION_TYPE_TO_CATEGORIES.items():
-                        if key in norm or norm in key:
-                            excluded_cats.update(cats)
-                filtered = [c for c in query_categories if c not in excluded_cats]
-                if filtered:
-                    query_categories = filtered
+            async def look(categories: list[str]) -> list[dict[str, Any]]:
+                places = await client.geoapify.search(center=center, radius_km=radius_km, categories=categories, limit=limit)
+                return [{
+                    "id": p.id, "name": p.name, "lat": p.location.lat, "lng": p.location.lng, "address": p.address,
+                    "types": list(p.types), "primary_type": p.primary_type,
+                } for p in places]
 
-            places = await client.geoapify.search(
-                center=center,
-                radius_km=radius_km,
-                categories=query_categories,
-                limit=limit,
-            )
-            results: list[dict[str, Any]] = []
-            for p in places:
-                results.append({
-                    "id": p.id,
-                    "name": p.name,
-                    "lat": p.location.lat,
-                    "lng": p.location.lng,
-                    "address": p.address,
-                    "types": list(p.types),
-                    "primary_type": p.primary_type,
-                })
+            # What the traveler prefers is looked for first and ranked first, but it only ranks: a place with no
+            # campsites or vacation rentals still has hotels and motels, and a night with nothing to book is worse
+            # than one with something other than the first choice.
+            results: list[dict[str, Any]] = await look(preferred) if preferred else []
+            if len(results) < ENOUGH_OPTIONS:
+                seen = {r["id"] for r in results}
+                results += [r for r in await look(everyday) if r["id"] not in seen]
             return results
         except Exception as exc:
             logger.warning("Could not fetch OSM lodging from Geoapify: %r", exc)
@@ -481,11 +481,16 @@ class OsmHotelFallbackProvider:
 
         osm_places: list[dict[str, Any]] = []
         if center:
-            osm_places = await self._fetch_osm_lodgings(
-                center,
-                accommodations=accommodations,
-                excluded_accommodations=excluded_accommodations,
-            )
+            # A small town may have one motel: widen the search before settling for few options.
+            for radius_km in SEARCH_RADII_KM:
+                osm_places = await self._fetch_osm_lodgings(
+                    center,
+                    radius_km=radius_km,
+                    accommodations=accommodations,
+                    excluded_accommodations=excluded_accommodations,
+                )
+                if len(osm_places) >= MIN_REAL_OPTIONS:
+                    break
 
         options: list[HotelOption] = []
 
@@ -597,8 +602,9 @@ class OsmHotelFallbackProvider:
                     )
                 )
 
-        # If OSM returned fewer than 3 options, supplement with synthetic templates
-        if len(options) < 3:
+        # With no lodging source configured at all (offline, demos, tests) stand-in options keep the page working. With
+        # one, real results are never padded with invented hotels: a place with few hotels shows the few it has.
+        if len(options) < MIN_REAL_OPTIONS and not self.geoapify_key:
             synths = self._build_synthetic_options(
                 destination,
                 nights=nights,
@@ -634,11 +640,24 @@ class OsmHotelFallbackProvider:
             if any(_matches_preference(o.property_type, pref, name=o.name) for pref in (accommodations or []))
         ] if accommodations else []
 
+        def nearest(pool: list[HotelOption]) -> Optional[HotelOption]:
+            """The closest to where the night is: a hotel 100 km from it is no use to someone arriving there."""
+            if not pool:
+                return None
+            if center is None:
+                return pool[0]
+            return min(pool, key=lambda o: _km_between(center, o.location))
+
+        if center is not None:
+            for o in options:
+                if o.location is not None:
+                    o.location.distance_to_center_km = round(_km_between(center, o.location), 2)
+
         if preferred_opts:
             rec_pref = [o for o in preferred_opts if o.tier == "recommended"]
-            primary = rec_pref[0] if rec_pref else preferred_opts[0]
+            primary = nearest(rec_pref) or nearest(preferred_opts)
         else:
-            primary = rec_opts[0] if rec_opts else (options[0] if options else None)
+            primary = nearest(rec_opts) or nearest(options)
 
         return HotelSearchResponse(
             has_hotels=bool(options),

@@ -25,6 +25,11 @@ import {
   updateTripPreferences,
   selectTripFlightOption,
   getTripHotels,
+  getTripStayHotels,
+  getTripSideTripFlights,
+  type SideTripFlights,
+  selectStayHotel,
+  type StayHotels,
   selectTripHotel,
   type MustVisitPlace,
   type MustVisitTripContext,
@@ -38,6 +43,7 @@ import {
   type TripResponse,
   type TripType,
 } from "@/lib/api";
+import { buildFlightLegs } from "@/lib/flightLegs";
 import { auth } from "@/lib/firebase";
 import { Button, Modal, Toast } from "@/components/ui";
 import TripMembersPanel from "@/components/planning/TripMembersPanel";
@@ -1357,22 +1363,162 @@ function TripPlanningContent({
   }, []);
 
   const hotelsEnabled = (loadedTrip?.preferences?.suggestHotels ?? profile?.preferences?.suggestHotels) !== false;
+  // A destination trip's extra destinations: side trips from its main one.
+  const extraDestinations = loadedTrip?.additionalStops?.length ?? 0;
+
+  // Road trips sleep somewhere new most nights: the hotels for each night (a stop's stay, or a night on the road)
+  // come from one request per generated plan, and the picked day's go on the map.
+  // `failed`: the request itself failed. Either way the lookup is over, which is what "hotels can't be located" needs.
+  const [stayHotelsFor, setStayHotelsFor] = useState<{ tripId: string; stays: StayHotels[]; failed?: boolean } | null>(null);
+  // The trip whose (single, destination-trip) hotel lookup has finished, with hotels or without.
+  const [tripHotelsLookedUp, setTripHotelsLookedUp] = useState<string | null>(null);
+  const stayHotels = React.useMemo(
+    () => (stayHotelsFor && stayHotelsFor.tripId === tripId ? stayHotelsFor.stays : []),
+    [stayHotelsFor, tripId]
+  );
+  const stayHotelsKey = React.useMemo(
+    () => rawPlanDays.map((d) => `${d.date}:${d.stopIndex ?? ""}:${d.overnight ?? ""}`).join("|"),
+    [rawPlanDays]
+  );
+  useEffect(() => {
+    const perStay =
+      (loadedTrip?.tripType ?? tripType) === "road_trip" ||
+      ((loadedTrip?.tripType ?? tripType) === "destination" && extraDestinations > 0);
+    if (!hotelsEnabled || !perStay || !tripId || pageLoading || stayHotelsKey === "") return;
+    let cancelled = false;
+    getTripStayHotels(tripId)
+      .then((res) => {
+        if (!cancelled) setStayHotelsFor({ tripId, stays: res.stays ?? [] });
+      })
+      .catch(() => {
+        // non-blocking: the map shows no hotel pins and the days say hotels can't be located
+        if (!cancelled) setStayHotelsFor({ tripId, stays: [], failed: true });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [hotelsEnabled, tripId, pageLoading, stayHotelsKey, loadedTrip?.tripType, tripType, extraDestinations]);
+
+  // A destination trip's flights to its extra destinations (or the notice that they are driven), once it has a plan.
+  const [sideTripFlightsFor, setSideTripFlightsFor] = useState<{ tripId: string; flights: SideTripFlights } | null>(null);
+  const sideTripFlights = sideTripFlightsFor && sideTripFlightsFor.tripId === tripId ? sideTripFlightsFor.flights : null;
+  // The flights of a destination trip (A to B, B to C, C to B, B to A…), each a pseudo-day in the day bar: no itinerary
+  // day, just that flight's path highlighted on the map.
+  const [pickedFlightLeg, setPickedFlightLeg] = useState<number | null>(null);
+  const isDestinationTrip = (loadedTrip?.tripType ?? tripType) === "destination";
+  const flightLegs = React.useMemo(
+    () =>
+      isDestinationTrip
+        ? buildFlightLegs({
+            origin: loadedTrip?.startingCity,
+            hub: loadedTrip?.primaryDestination,
+            extras: loadedTrip?.additionalStops,
+            homeFlightExists: loadedTrip?.flightRoute?.hasFlight !== false,
+            extrasFlown: sideTripFlights?.mode !== "road",
+          })
+        : [],
+    [isDestinationTrip, loadedTrip?.startingCity, loadedTrip?.primaryDestination, loadedTrip?.additionalStops,
+      loadedTrip?.flightRoute?.hasFlight, sideTripFlights?.mode],
+  );
+  const activeFlightLeg = pickedFlightLeg != null && pickedFlightLeg < flightLegs.length ? pickedFlightLeg : null;
+  useEffect(() => {
+    if ((loadedTrip?.tripType ?? tripType) !== "destination" || extraDestinations === 0) return;
+    if (!tripId || pageLoading || stayHotelsKey === "") return;
+    let cancelled = false;
+    getTripSideTripFlights(tripId)
+      .then((flights) => {
+        if (!cancelled) setSideTripFlightsFor({ tripId, flights });
+      })
+      .catch(() => {
+        // non-blocking: the plan stands without the panel
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tripId, pageLoading, stayHotelsKey, loadedTrip?.tripType, tripType, extraDestinations]);
+
+  // The stay (a stop's, or a night on the road) the given day sleeps in, once the road trip's hotels have loaded.
+  const stayForDayNumber = React.useCallback(
+    (dayNumber: number): StayHotels | null => {
+      const date = planDaysState.find((d) => d.dayNumber === dayNumber)?.planDate;
+      return date ? stayHotels.find((st) => st.dates.includes(date)) ?? null : null;
+    },
+    [planDaysState, stayHotels]
+  );
+  // A road trip with its own hotels per night never falls back to the trip-wide hotel (the final destination's).
+  // Each night's hotel comes from the place that night is slept: on a road trip, and on a destination trip with extra
+  // destinations (the main one and each side trip). A single destination keeps the one trip-wide hotel.
+  const isRoadTripHotels =
+    (loadedTrip?.tripType ?? tripType) === "road_trip" ||
+    ((loadedTrip?.tripType ?? tripType) === "destination" && extraDestinations > 0);
+
+  // Whether to say "Hotels cannot be located currently" for a day: the lookup has finished and found no lodging for it.
+  // While it is still looking, the day says nothing (no flash of the message before the hotels arrive).
+  const hotelsUnavailableForDay = React.useCallback(
+    (dayNumber: number): boolean => {
+      if (!hotelsEnabled || !tripId) return false;
+      if (isRoadTripHotels) {
+        if (stayHotelsFor?.tripId !== tripId) return false;
+        const stay = stayForDayNumber(dayNumber);
+        return !stay || !stay.hotels.hasHotels || stay.hotels.options.length === 0;
+      }
+      return tripHotelsLookedUp === tripId && (loadedTrip?.hotelOptions?.options?.length ?? 0) === 0 && !selectedHotel;
+    },
+    [hotelsEnabled, tripId, isRoadTripHotels, stayHotelsFor, stayForDayNumber, tripHotelsLookedUp, loadedTrip, selectedHotel]
+  );
 
   // Retrieve hotel for a specific day: checks day override, city hotel, or default trip hotel
   const getHotelForDay = React.useCallback(
     (dayGroup: DayGroupedLocations): HotelOption | null => {
       if (!hotelsEnabled) return null;
       if (dayHotels[dayGroup.dayNumber]) return dayHotels[dayGroup.dayNumber];
+      if (isRoadTripHotels) {
+        // Each night is somewhere new: this day's hotel is the one at the place it ends, never the trip-wide one
+        // (the final destination's). Nothing until that place's hotels are found.
+        const stay = stayForDayNumber(dayGroup.dayNumber);
+        return stay ? stay.hotels.hotel ?? stay.hotels.options[0] ?? null : null;
+      }
       const city = getDayCity(dayGroup, loadedTrip);
       if (city && cityHotels[city]) return cityHotels[city];
       return selectedHotel ?? loadedTrip?.hotelOptions?.hotel ?? null;
     },
-    [hotelsEnabled, dayHotels, cityHotels, selectedHotel, loadedTrip, getDayCity]
+    [hotelsEnabled, dayHotels, cityHotels, selectedHotel, loadedTrip, getDayCity, isRoadTripHotels, stayForDayNumber]
   );
 
   // When a user selects a hotel for a day, update the hotel for that day AND all days in that same city/town
   const handleHotelSelectForDay = React.useCallback(
     (dayNumber: number, hotel: HotelOption) => {
+      const stay = isRoadTripHotels ? stayForDayNumber(dayNumber) : null;
+      if (isRoadTripHotels && !stay) return; // no stay found for this day: nothing to pick for
+      if (stay) {
+        // A pick for one place the road trip sleeps: every night of that stay, and no other place's. It is saved
+        // with the trip, so it is there next visit.
+        setStayHotelsFor((prev) =>
+          prev && prev.tripId === tripId
+            ? {
+                ...prev,
+                stays: prev.stays.map((st) =>
+                  st.checkInDate === stay.checkInDate && st.kind === stay.kind
+                    ? { ...st, hotels: { ...st.hotels, hotel } }
+                    : st
+                ),
+              }
+            : prev
+        );
+        if (tripId && canEditPlan) {
+          selectStayHotel(tripId, { checkInDate: stay.checkInDate, kind: stay.kind, hotelId: hotel.id }).catch(() => {
+            // The pick still holds for this visit; saving it again happens on the next pick.
+          });
+        }
+        setDayHotels((prev) => {
+          const next = { ...prev };
+          for (const g of planDaysState) {
+            if (g.planDate && stay.dates.includes(g.planDate)) next[g.dayNumber] = hotel;
+          }
+          return next;
+        });
+        return;
+      }
       setSelectedHotel(hotel);
       const dayGroup = dayGroups.find((g) => g.dayNumber === dayNumber);
       const city = dayGroup ? getDayCity(dayGroup, loadedTrip) : "";
@@ -1400,12 +1546,12 @@ function TripPlanningContent({
         });
       }
     },
-    [dayGroups, loadedTrip, tripId, getDayCity, canEditPlan]
+    [dayGroups, loadedTrip, tripId, getDayCity, canEditPlan, isRoadTripHotels, stayForDayNumber, planDaysState]
   );
 
   // Pre-select suggested hotel across days/cities when trip hotelOptions are loaded
   useEffect(() => {
-    if (!hotelsEnabled) return;
+    if (!hotelsEnabled || isRoadTripHotels) return; // a road trip's days each get their own (see getHotelForDay)
     const defaultHotel = loadedTrip?.hotelOptions?.hotel;
     if (!defaultHotel) return;
 
@@ -1431,7 +1577,7 @@ function TripPlanningContent({
       }
       return prev;
     });
-  }, [loadedTrip?.hotelOptions?.hotel, hotelsEnabled, dayGroups, loadedTrip?.primaryDestination, selectedHotel]);
+  }, [loadedTrip?.hotelOptions?.hotel, hotelsEnabled, isRoadTripHotels, dayGroups, loadedTrip?.primaryDestination, selectedHotel]);
 
   // If hotels are enabled but not yet fetched for this saved trip, pre-fetch them so they are pre-selected. Once
   // per trip per visit: a trip with no hotels answers with an empty list, which mustn't ask again (each ask costs a
@@ -1449,9 +1595,11 @@ function TripPlanningContent({
         if (!res || hotelsAskedFor.current !== askedFor) return;
         if (res.hotel) setSelectedHotel((current) => current ?? res.hotel ?? null);
         setLoadedTrip((prev) => (prev ? { ...prev, hotelOptions: res } : prev));
+        setTripHotelsLookedUp(askedFor);
       })
       .catch(() => {
-        // Non-blocking
+        // Non-blocking: the days say hotels can't be located
+        if (hotelsAskedFor.current === askedFor) setTripHotelsLookedUp(askedFor);
       });
   }, [hotelsEnabled, tripId, pageLoading, loadedTrip]);
 
@@ -1543,9 +1691,36 @@ function TripPlanningContent({
 
   const activeDayHotel = React.useMemo(() => {
     if (!hotelsEnabled) return null;
-    if (!activeDayGroup) return selectedHotel ?? loadedTrip?.hotelOptions?.hotel ?? null;
+    if (!activeDayGroup) return isRoadTripHotels ? null : selectedHotel ?? loadedTrip?.hotelOptions?.hotel ?? null;
     return getHotelForDay(activeDayGroup);
-  }, [hotelsEnabled, activeDayGroup, getHotelForDay, selectedHotel, loadedTrip]);
+  }, [hotelsEnabled, activeDayGroup, getHotelForDay, selectedHotel, loadedTrip, isRoadTripHotels]);
+
+  // The picked day's drive on the route (km from the start) and the hotels for the night it ends in.
+  const activeDayPlan = React.useMemo(() => {
+    if (activeDayFilter === null) return null;
+    const date = planDaysState.find((d) => d.dayNumber === activeDayFilter)?.planDate;
+    return date ? rawPlanDays.find((d) => d.date === date) ?? null : null;
+  }, [activeDayFilter, planDaysState, rawPlanDays]);
+  const dayRouteSpan = React.useMemo(() => {
+    if (activeDayFilter === null || !activeDayPlan) return null;
+    const { routeFromKm: from, routeToKm: to } = activeDayPlan;
+    if (from == null || to == null) return null;
+    const totalKm = Math.max(0, ...rawPlanDays.map((d) => d.routeToKm ?? 0));
+    return totalKm > 0 ? { fromKm: from, toKm: to, totalKm } : null;
+  }, [activeDayFilter, activeDayPlan, rawPlanDays]);
+  // The hotel the night before the picked day: where the day's route starts from.
+  const dayStartHotel = React.useMemo(() => {
+    if (!hotelsEnabled || activeDayFilter === null) return null;
+    const before = dayGroups
+      .filter((g) => g.dayNumber < activeDayFilter)
+      .sort((a, b) => b.dayNumber - a.dayNumber)[0];
+    return before ? getHotelForDay(before) : null;
+  }, [hotelsEnabled, activeDayFilter, dayGroups, getHotelForDay]);
+  const dayHotelOptions = React.useMemo(() => {
+    if (activeDayFilter === null || !activeDayPlan) return [];
+    const stay = stayHotels.find((s) => s.dates.includes(activeDayPlan.date));
+    return stay ? stay.hotels.options.slice(0, 6) : [];
+  }, [activeDayFilter, activeDayPlan, stayHotels]);
     selectedDayFilter !== null && dayGroups.some((g) => g.dayNumber === selectedDayFilter)
       ? selectedDayFilter
       : null;
@@ -2585,7 +2760,15 @@ function TripPlanningContent({
     [sidebarWidth, clampSidebarWidth]
   );
 
+  const handleSelectFlightLeg = (index: number) => {
+    setPickedFlightLeg(index);
+    setSelectedDayFilter(null);
+    setSelectedId(null);
+    setShowDetails(false);
+  };
+
   const handleSelectDay = (dayNum: number | null) => {
+    setPickedFlightLeg(null);
     setSelectedDayFilter(dayNum);
     setSelectedId(null);
     setShowDetails(false);
@@ -2655,6 +2838,9 @@ function TripPlanningContent({
         dayItems={dayNavItems}
         selectedDay={activeDayFilter}
         onSelectDay={handleSelectDay}
+        flightLegs={flightLegs}
+        activeFlightLeg={activeFlightLeg}
+        onSelectFlightLeg={handleSelectFlightLeg}
         members={loadedTrip?.tripMembers ? Object.values(loadedTrip.tripMembers) : []}
         budgetSummary={planBudget}
         onOpenBudget={toggleBudgetModal}
@@ -2975,8 +3161,9 @@ function TripPlanningContent({
                             dayTitle={dayGroup.dayTitle}
                             dayDate={dayGroup.dayDate}
                             hotel={getHotelForDay(dayGroup)}
-                            hotelResponse={loadedTrip?.hotelOptions}
-                            destinationCity={getDayCity(dayGroup, loadedTrip) || loadedTrip?.primaryDestination}
+                            unavailable={hotelsUnavailableForDay(dayGroup.dayNumber)}
+                            hotelResponse={isRoadTripHotels ? stayForDayNumber(dayGroup.dayNumber)?.hotels : loadedTrip?.hotelOptions}
+                            destinationCity={stayForDayNumber(dayGroup.dayNumber)?.name ?? (getDayCity(dayGroup, loadedTrip) || loadedTrip?.primaryDestination)}
                             onHotelSelect={(hotel) => handleHotelSelectForDay(dayGroup.dayNumber, hotel)}
                           />
                         </header>
@@ -3654,6 +3841,9 @@ function TripPlanningContent({
           endDate={tripEndDate}
           selectedFlight={selectedFlight ?? loadedTrip?.flightRoute?.flight}
           flightResponse={loadedTrip?.flightRoute}
+          sideTripFlights={sideTripFlights}
+          flightLegs={flightLegs}
+          activeFlightLeg={activeFlightLeg}
           onFlightSelect={(f) => {
             setSelectedFlight(f);
             if (tripId && canEditPlan) {
@@ -3685,6 +3875,9 @@ function TripPlanningContent({
           isFlightOpen={isFlightOpen}
           onToggleFlight={toggleFlightModal}
           onCloseFlight={() => setIsFlightOpen(false)}
+          dayRouteSpan={dayRouteSpan}
+          dayHotelOptions={hotelsEnabled ? dayHotelOptions : []}
+          dayStartHotel={dayStartHotel}
           hotel={hotelsEnabled ? activeDayHotel : null}
           onSelectHotel={(h) => {
             if (activeDayFilter != null) {
@@ -3733,8 +3926,14 @@ function TripPlanningContent({
                 endDate={tripEndDate}
                 preferredAirline={loadedTrip?.preferences?.preferredAirline ?? profile?.preferences?.preferredAirline}
                 onFlightSelect={(flight: FlightRouteResult) => setSelectedFlight(flight)}
-                hotel={activeDayHotel ?? selectedHotel ?? loadedTrip?.hotelOptions?.hotel}
-                hotelResponse={loadedTrip?.hotelOptions}
+                hotel={isRoadTripHotels ? activeDayHotel : activeDayHotel ?? selectedHotel ?? loadedTrip?.hotelOptions?.hotel}
+                hotelResponse={
+                  isRoadTripHotels
+                    ? activeDayFilter !== null
+                      ? stayForDayNumber(activeDayFilter)?.hotels
+                      : undefined
+                    : loadedTrip?.hotelOptions
+                }
                 onHotelSelect={(hotel: HotelOption) => {
                   if (activeDayFilter != null) {
                     handleHotelSelectForDay(activeDayFilter, hotel);

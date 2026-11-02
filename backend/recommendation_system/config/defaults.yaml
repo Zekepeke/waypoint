@@ -204,7 +204,7 @@ search:
 road_trip:
   route_resolution_km: 2       # polyline is thinned to this spacing before projecting places onto it
   max_drive_hours_per_day: 6   # preferences.maxDriveHoursPerDay overrides
-  min_drive_hours_per_day: 2.5 # spare days slow the drive down to this before going to stopping spots
+  min_drive_hours_per_day: 2.5 # no longer used: spare days lengthen stays, the drive isn't slowed to fill them
   min_days_per_stop: 1         # every location the traveler added is a stop with at least this many nights
   attractiveness_top_k: 10     # a stop's pull = sum of its top-k candidate scores
   # How often to stop on driving days (preferences.stopFrequency): at most one stop per this many
@@ -217,6 +217,11 @@ road_trip:
   origin_activities: 0         # things to do in the starting city before setting off: none, only breakfast
   origin_activity_options: 3   # its best this-many sights are tried in order, so a late opener doesn't cost it
   destination_activities: 2    # things to do on arrival when the destination gets no days of its own
+  # A trip too short for a full day at every added stop makes the ones closest to the start of their day a
+  # same-day visit instead: drive there (at most quick_stop_max_drive_min), see quick_stop_activities sights, sleep
+  # there, and move on the next morning.
+  quick_stop_max_drive_min: 150
+  quick_stop_activities: 3
   always_styles: [roadside]    # styles every road trip includes, whatever the traveler picked
   # Landmark searches every route_query_every_km along the chosen route (radius search.landmark_radius_km),
   # so famous roadside stops and restaurants get the same "top sight" / "local pick" credit city places get.
@@ -237,6 +242,28 @@ road_trip:
   lodging_types: [lodging]
   overnight_flex_min: 60
   town_radius_km: 8            # places this close to an overnight count as in that town
+  # Round trips (search/round_trip.py): the way home is a trip of its own. With several locations the stops are
+  # ordered into a loop when the best tour bows away from itself; otherwise one wide Wikidata query finds a city,
+  # national park or landmark worth a trip on its own (round_trip.min_notability / min_population) to route home
+  # through. When none fits, the same road home gets different stops than the way out.
+  round_trip:
+    min_notability: 40
+    # false: outside the stored destination list (the United States), a round trip comes home the same way, no search.
+    search_outside_stored_regions: false
+    min_population: 50000
+    min_sight_notability: 30
+    large_city_population: 250000     # a big city has plenty to do; a smaller one needs a historic center,
+    interesting_city_notability: 90   # a park or famous sight nearby (sight_near_km), or this much fame
+    sight_near_km: 25
+    search_radius_ratio: 0.6
+    min_search_radius_km: 80
+    max_search_radius_km: 450
+    max_return_ratio: 1.5
+    max_farther_than_destination: 0.10   # an anchor is at most 10% further from the start than the destination is
+    min_offset_ratio: 0.12
+    min_offset_km: 35
+    loop_min_separation: 0.12
+    max_loop_stops: 7
   # preferences.routeStyle = scenic: each leg's alternatives (and an avoid-highways route) are sampled for
   # notable sights every scenic_probe_every_km and the one with the most to see wins, if it's at most
   # scenic_max_extra_time slower than the fastest.

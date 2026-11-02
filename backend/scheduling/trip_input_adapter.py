@@ -102,6 +102,22 @@ def _load_dict(source: Union[dict[str, Any], str, Path]) -> dict[str, Any]:
     raise TypeError(f"Unsupported source type: {type(source)}")
 
 
+def _extra_destinations(data: dict[str, Any], main: StopInput) -> list[StopInput]:
+    """A destination trip's additional destinations (names and place IDs), in the order given, without the main
+    destination if it was listed again."""
+    names = data.get("additionalStops") or data.get("additional_stops") or []
+    ids = data.get("additionalStopPlaceIds") or data.get("additional_stop_place_ids") or []
+    extras: list[StopInput] = []
+    seen = {main.place_id}
+    for idx, name in enumerate(names if isinstance(names, list) else []):
+        pid = str(ids[idx]) if idx < len(ids) and ids[idx] else f"additional_{idx + 1}"
+        if pid in seen:
+            continue
+        seen.add(pid)
+        extras.append(StopInput(place_id=pid, name=str(name).split(",")[0].strip()))
+    return extras
+
+
 def extract_stops_from_trip_json(trip_data: Union[dict[str, Any], str, Path]) -> list[StopInput]:
     """Extracts and formats places from trip creation JSON into the StopInput array format.
 
@@ -131,6 +147,8 @@ def extract_stops_from_trip_json(trip_data: Union[dict[str, Any], str, Path]) ->
                 if pid:
                     parsed_stops.append(StopInput(place_id=str(pid), name=str(name).split(",")[0].strip()))
         if parsed_stops:
+            if trip_type == "destination" and len(parsed_stops) == 1:
+                parsed_stops += _extra_destinations(data, parsed_stops[0])
             return parsed_stops
 
     # 2. Destination trip: primary destination and any additional stops
@@ -148,15 +166,10 @@ def extract_stops_from_trip_json(trip_data: Union[dict[str, Any], str, Path]) ->
         )
         clean_name = str(dest_name).split(",")[0].strip()
 
-        add_names = data.get("additionalStops") or data.get("additional_stops") or []
-        add_pids = data.get("additionalStopPlaceIds") or data.get("additional_stop_place_ids") or []
-        if isinstance(add_names, list) and len(add_names) > 0:
-            dest_stops: list[StopInput] = []
-            for idx, a_name in enumerate(add_names):
-                a_pid = add_pids[idx] if idx < len(add_pids) else f"additional_{idx + 1}"
-                dest_stops.append(StopInput(place_id=str(a_pid), name=str(a_name).split(",")[0].strip()))
-            dest_stops.append(StopInput(place_id=str(dest_pid), name=clean_name))
-            return dest_stops
+        main = StopInput(place_id=str(dest_pid), name=clean_name)
+        extras = _extra_destinations(data, main)
+        if extras:
+            return [main, *extras]
 
         return [StopInput(place_id=str(dest_pid), name=clean_name)]
 

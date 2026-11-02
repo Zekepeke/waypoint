@@ -143,7 +143,11 @@ def _stored_pool(
     bubbles = [Bubble(b["index"], b["stopIndex"], LatLng(b["lat"], b["lng"]), b["radiusKm"])
                for b in latest.get("bubbles", [])]
     candidates = [candidate_from_recommendation(r) for r in repo.load_recommendations(db, trip_id)]
-    pool = SearchPool(stops=stops, legs=legs, candidates=candidates, bubbles=bubbles, places_requests=0)
+    route = latest.get("routeOrder")  # a round trip's loop or anchor route: re-planning keeps the order it searched
+    pool = SearchPool(stops=stops, legs=legs, candidates=candidates, bubbles=bubbles, places_requests=0,
+                      order=route.get("order") if route else None, spots=route.get("spots") if route else None,
+                      destination=route.get("destination") if route else None,
+                      user_stops=route.get("userStops") if route else None)
     return pool, list(searched)
 
 
@@ -162,6 +166,9 @@ def _metadata(result: GenerationResult, fingerprint: str, config: RecommenderCon
         "routeLegs": [{"distanceKm": l.distance_km, "durationMin": l.duration_min} for l in result.pool.legs],
         "bubbles": [{"index": b.index, "stopIndex": b.stop_index, "lat": b.center.lat, "lng": b.center.lng,
                      "radiusKm": b.radius_km} for b in result.pool.bubbles],
+        # The order the road trip drives its stops in (a loop, or via a return anchor), which re-planning needs.
+        "routeOrder": ({"order": result.pool.order, "spots": result.pool.spots, "destination": result.pool.destination,
+                        "userStops": result.pool.user_stops} if result.pool.order is not None else None),
         "counts": result.counts.model_dump(by_alias=True),
         "warnings": result.warnings,
         # What the plan cost when generated; get_plan adds the plan up again from these after the traveler's edits.

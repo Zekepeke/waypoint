@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import Field, field_validator, model_validator
 
@@ -113,6 +113,11 @@ class GenerateRequest(CamelModel):
     # never searched.
     departure: Optional[StopInput] = None
     real_flight_cost_usd: Optional[float] = None
+    # Destination trips with more than one stop: the first is the main destination (the hub); the rest are side trips
+    # from it. How they are reached: "flight" (the default), or "road" when no flight was found for one of them, in
+    # which case the side trips are driven and `additional_note` tells the traveler why.
+    additional_mode: Literal["flight", "road"] = "flight"
+    additional_note: Optional[str] = Field(default=None, max_length=500)
     refresh_search: bool = False
 
     @field_validator("must_visit")
@@ -138,8 +143,10 @@ class GenerateRequest(CamelModel):
             raise ValueError(f"trips are limited to {limits.max_trip_days} days")
         if self.trip_type == "destination" and len(self.stops) < 1:
             raise ValueError("a destination trip needs at least one stop")
-        if self.trip_type == "road_trip" and len(self.stops) < 2:
-            raise ValueError("a road trip needs at least two stops")
+        if self.trip_type == "road_trip" and len(self.stops) < (1 if self.round_trip else 2):
+            # A round trip may name only where it starts: the destination is then chosen for it.
+            raise ValueError("a road trip needs at least two stops" if not self.round_trip
+                             else "a round trip needs a starting place")
         if len(self.stops) > limits.max_stops:
             raise ValueError(f"trips are limited to {limits.max_stops} stops")
         check_off_path(self.trip_type, self.preferences.detour_km)

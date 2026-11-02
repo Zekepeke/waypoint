@@ -35,66 +35,43 @@ def test_allocate_destination_days():
     assert sum(alloc_5_2) == 5
 
 
-def test_multi_destination_plan_scheduling():
-    config = get_recommender_config()
-    start_date = date(2026, 6, 1)
-    end_date = date(2026, 6, 7)  # 7 days
-
-    req = GenerateRequest(
-        trip_type="destination",
-        start_date=start_date,
-        end_date=end_date,
-        round_trip=False,
-        stops=[
-            StopInput(place_id="stop_nice", name="Nice"),
-            StopInput(place_id="stop_paris", name="Paris"),
-        ],
-        preferences=TripPreferences(styles=["sightseeing", "food"]),
-    )
-
-    stop_nice = ResolvedStop(
-        index=0, query="Nice", name="Nice", place_id="stop_nice",
-        location=LatLng(43.7102, 7.2620), radius_km=10.0, bubble_count=1, country_code="FR"
-    )
+def _nice_paris_pool():
     stop_paris = ResolvedStop(
-        index=1, query="Paris", name="Paris", place_id="stop_paris",
+        index=0, query="Paris", name="Paris", place_id="stop_paris",
         location=LatLng(48.8566, 2.3522), radius_km=10.0, bubble_count=1, country_code="FR"
     )
-
-    c_nice = Candidate(
-        place=Place(id="p_nice_1", name="Promenade des Anglais", location=LatLng(43.695, 7.25), types=["promenade", "attraction"], primary_type="attraction"),
-        category="sightseeing",
-        segment="stop:0",
-        stop_index=0,
-        distance_from_center_km=1.0,
-        area_radius_km=10.0,
+    stop_nice = ResolvedStop(
+        index=1, query="Nice", name="Nice", place_id="stop_nice",
+        location=LatLng(43.7102, 7.2620), radius_km=10.0, bubble_count=1, country_code="FR"
     )
-    c_paris = Candidate(
-        place=Place(id="p_paris_1", name="Eiffel Tower", location=LatLng(48.8584, 2.2945), types=["monument", "attraction"], primary_type="attraction"),
-        category="sightseeing",
-        segment="stop:1",
-        stop_index=1,
-        distance_from_center_km=1.0,
-        area_radius_km=10.0,
-    )
+    def candidate(i, name, segment, stop_index, lat, lng):
+        return Candidate(
+            place=Place(id=f"p_{i}", name=name, location=LatLng(lat, lng), types=["attraction"], primary_type="attraction"),
+            category="sightseeing", segment=segment, stop_index=stop_index, distance_from_center_km=1.0, area_radius_km=10.0)
+    candidates = [candidate(f"paris{i}", f"Paris sight {i}", "stop:0", 0, 48.85 + i * 0.002, 2.35) for i in range(12)]
+    candidates += [candidate(f"nice{i}", f"Nice sight {i}", "stop:1", 1, 43.70 + i * 0.002, 7.26) for i in range(12)]
+    legs = [RouteLeg(distance_km=685.0, duration_min=50.0), RouteLeg(distance_km=685.0, duration_min=50.0)]
+    return SearchPool(stops=[stop_paris, stop_nice], legs=legs, candidates=candidates, bubbles=[])
 
-    pool = SearchPool(
-        stops=[stop_nice, stop_paris],
-        legs=[RouteLeg(distance_km=685.0, duration_min=90.0)],
-        candidates=[c_nice, c_paris],
-        bubbles=[],
-    )
 
-    result = plan(req, pool, config)
+def test_multi_destination_plan_scheduling():
+    config = get_recommender_config()
+    req = GenerateRequest(
+        trip_type="destination", start_date=date(2026, 6, 1), end_date=date(2026, 6, 7), round_trip=False,
+        stops=[StopInput(place_id="stop_paris", name="Paris"), StopInput(place_id="stop_nice", name="Nice")],
+        preferences=TripPreferences(styles=["sightseeing", "food"]),
+    )
+    result = plan(req, _nice_paris_pool(), config)
     assert len(result.days) == 7
-    # Verify days are split between Nice and Paris
-    nice_days = [d for d in result.days if d.stop_name == "Nice"]
-    paris_days = [d for d in result.days if d.stop_name == "Paris"]
-    assert len(nice_days) >= 1, "Nice (additional stop) must have time for activities"
-    assert len(paris_days) > len(nice_days), "Paris (final destination) must have the most amount of days"
-    assert len(nice_days) + len(paris_days) == 7
-    assert len(result.legs) == 1
-    assert result.legs[0].from_stop == 0 and result.legs[0].to_stop == 1
+    names = [d.stop_name for d in result.days]
+    nice_days, paris_days = names.count("Nice"), names.count("Paris")
+    assert nice_days >= 1, "the extra destination must have a day of activities"
+    assert paris_days > nice_days, "the main destination has the most days"
+    assert nice_days + paris_days == 7
+    # Paris first, a side trip to Nice, and back to Paris for the way home
+    assert names[0] == "Paris" and names[-1] == "Paris" and "Nice" in names[1:-1]
+    assert [(l.from_stop, l.to_stop) for l in result.legs] == [(0, 1), (1, 0)]
+    assert result.stops[0].days == paris_days and result.stops[1].days == nice_days
 
 
 @pytest.mark.anyio
@@ -155,26 +132,24 @@ async def test_round_trip_anchor_location_generated_for_2_stops():
     assert 2 in stop_indices or "stop:2" in anchor_segments or any("anchor" in (a.name.lower()) for d in result.days for a in d.activities)
 
 
-def test_round_trip_loop_with_multiple_user_stops():
-    from recommendation_system.search.road_trip import build_round_trip_loop_order
-    from recommendation_system import geo
-    
-    # 4 stops: Dallas (0), Amarillo (1), Albuquerque (2), Durango (3)
+@pytest.mark.anyio
+async def test_round_trip_with_stops_in_a_line_gets_a_distinct_way_home():
+    from recommendation_system.search.round_trip import plan_round_trip
+    from recommendation_system.tests.fakes.places import FakePlacesClient
+
+    config = get_recommender_config()
     stops = [
         ResolvedStop(index=0, query="Dallas", name="Dallas", location=LatLng(32.7767, -96.7970), radius_km=15.0, place_id="s0"),
         ResolvedStop(index=1, query="Amarillo", name="Amarillo", location=LatLng(35.2220, -101.8313), radius_km=15.0, place_id="s1"),
         ResolvedStop(index=2, query="Albuquerque", name="Albuquerque", location=LatLng(35.0844, -106.6504), radius_km=15.0, place_id="s2"),
         ResolvedStop(index=3, query="Durango", name="Durango", location=LatLng(37.2753, -107.8801), radius_km=15.0, place_id="s3"),
     ]
-    
-    order, spots, destination = build_round_trip_loop_order(stops)
-    # Durango is the furthest point (primary destination)
-    # Intermediate stops (Amarillo, Albuquerque) partitioned into outbound and return
-    assert order[0] == 0 and order[-1] == 0
-    assert 3 in order  # Destination visited in loop
-    assert order == [0, 1, 3, 2, 0]  # Outbound via Amarillo, return via Albuquerque
-    assert destination is None  # Round trip returns home
-    assert set(spots) == {1, 2, 3}
+    plan = await plan_round_trip(stops, FakePlacesClient(config), config)
+    # Dallas, Amarillo, Albuquerque and Durango lie along one road: not a circle, so home is through another city
+    assert plan.mode == "anchor"
+    assert plan.order[:4] == [0, 1, 2, 3] and plan.order[-1] == 0 and plan.order[4] == 4  # the anchor comes last
+    assert plan.stops[4].name not in {s.name for s in stops}
+    assert set(plan.spots) == {1, 2, 3, 4}
 
 
 @pytest.mark.anyio
@@ -205,3 +180,49 @@ async def test_round_trip_timing_warning():
     assert any("Round-trip timing notice" in w or "limited" in w.lower() for w in result.warnings)
 
 
+
+
+def test_a_round_trips_route_is_driven_back_to_the_start():
+    from app.services.trips import drive_order
+
+    # a return stop was added: start, destination, return stop, home
+    assert drive_order({"routeOrder": {"order": [0, 1, 2, 0]}}, 3, True) == [0, 1, 2, 0]
+    # a loop through the places: the order it drives, not the order they were listed in
+    assert drive_order({"routeOrder": {"order": [0, 2, 1, 3, 0]}}, 4, True) == [0, 2, 1, 3, 0]
+    # a plan saved before the order was stored: a round trip still comes home
+    assert drive_order({}, 3, True) == [0, 1, 2, 0]
+    assert drive_order({"routeOrder": None}, 2, True) == [0, 1, 0]
+    # a one-way trip ends where it ends
+    assert drive_order({}, 3, False) == [0, 1, 2]
+    # a stored order that doesn't fit the stops is ignored rather than trusted
+    assert drive_order({"routeOrder": {"order": [0, 7, 0]}}, 3, True) == [0, 1, 2, 0]
+
+
+def test_a_driven_side_trip_has_travel_days_and_says_why():
+    config = get_recommender_config()
+    pool = _nice_paris_pool()
+    pool.legs = [RouteLeg(distance_km=950.0, duration_min=600.0), RouteLeg(distance_km=950.0, duration_min=600.0)]
+    req = GenerateRequest(
+        trip_type="destination", start_date=date(2026, 6, 1), end_date=date(2026, 6, 10), round_trip=False,
+        stops=[StopInput(place_id="stop_paris", name="Paris"), StopInput(place_id="stop_nice", name="Nice")],
+        preferences=TripPreferences(styles=["sightseeing"], max_drive_hours_per_day=6),
+        additional_mode="road", additional_note="No flights were found to Nice, so it is planned as a road trip.",
+    )
+    result = plan(req, pool, config)
+    assert len(result.days) == 10
+    kinds = [d.kind for d in result.days]
+    assert kinds.count("transit") == 4  # 10 h at 6 h a day is two days each way
+    assert all(l.mode == "road" and l.transit_days == 2 for l in result.legs)
+    assert any("No flights were found to Nice" in w for w in result.warnings)
+    assert result.days[-1].stop_name == "Paris" and result.days[-1].kind == "explore"
+
+
+def test_flown_side_trips_use_no_travel_days_and_say_nothing():
+    config = get_recommender_config()
+    req = GenerateRequest(
+        trip_type="destination", start_date=date(2026, 6, 1), end_date=date(2026, 6, 7), round_trip=False,
+        stops=[StopInput(place_id="stop_paris", name="Paris"), StopInput(place_id="stop_nice", name="Nice")],
+        preferences=TripPreferences(styles=["sightseeing"]),
+    )
+    result = plan(req, _nice_paris_pool(), config)
+    assert all(d.kind == "explore" for d in result.days) and all(l.mode == "flight" for l in result.legs)

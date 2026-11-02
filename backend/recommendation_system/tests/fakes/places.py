@@ -11,6 +11,7 @@ import random
 from typing import Any, Optional
 
 from recommendation_system import geo
+from recommendation_system.places.wikimedia import is_region
 from recommendation_system.config import RecommenderConfig, get_recommender_config
 from recommendation_system.domain import LatLng, LocationOption, Place, ResolvedStop, Route, RouteLeg
 
@@ -79,6 +80,47 @@ KNOWN_FOOD: dict[str, list[tuple[str, str, float, float, str, int]]] = {
         ("Granja M. Viader", "Q11930364", 41.3833, 2.1716, "cafe", 3),
     ],
 }
+
+# Cities, parks and landmarks worth a trip of their own, roughly with their real Wikidata fame (Wikipedia editions):
+# what search_destinations finds, as the Wikidata query does. (name, wikidata, lat, lng, type, sitelinks, description)
+KNOWN_DESTINATIONS: list[tuple[str, str, float, float, str, int, str]] = [
+    ("Oklahoma City", "Q34863", 35.4676, -97.5164, "city", 130, "capital city of Oklahoma, United States"),
+    ("Amarillo", "Q128306", 35.2220, -101.8313, "city", 62, "city in Texas, United States"),
+    ("Lubbock", "Q16739", 33.5779, -101.8552, "city", 70, "city in Texas, United States"),
+    ("Albuquerque", "Q34804", 35.0844, -106.6504, "city", 138, "city and county seat in New Mexico, United States"),
+    ("Santa Fe", "Q38555", 35.6870, -105.9378, "city", 138, "capital city of New Mexico, United States"),
+    ("Carlsbad Caverns National Park", "Q205469", 32.1479, -104.5567, "national_park", 51,
+     "national park in New Mexico, United States"),
+    ("Mesa Verde National Park", "Q237128", 37.2309, -108.4618, "national_park", 60,
+     "national park in Colorado, United States"),
+    ("Denver", "Q16554", 39.7392, -104.9903, "city", 180, "capital city of Colorado, United States"),
+    ("Fort Worth", "Q16568", 32.7555, -97.3308, "city", 100, "city in Texas, United States"),
+    ("Austin", "Q16559", 30.2672, -97.7431, "city", 190, "capital city of Texas, United States"),
+    ("Phoenix", "Q16556", 33.4484, -112.0740, "city", 190, "capital city of Arizona, United States"),
+    ("Flagstaff", "Q79866", 35.1983, -111.6513, "city", 60, "city in Arizona, United States"),
+    ("Las Vegas", "Q23768", 36.1699, -115.1398, "city", 190, "city in Nevada, United States"),
+    ("Joshua Tree National Park", "Q179100", 33.8734, -115.9010, "national_park", 60,
+     "national park in California, United States"),
+    ("San Francisco", "Q62", 37.7749, -122.4194, "city", 250, "city in California, United States"),
+    ("Fresno", "Q49240", 36.7378, -119.7871, "city", 90, "city in California, United States"),
+    ("Indianapolis", "Q6346", 39.7684, -86.1581, "city", 160, "capital city of Indiana, United States"),
+    ("Milwaukee", "Q37836", 43.0389, -87.9065, "city", 150, "city in Wisconsin, United States"),
+    ("Cincinnati", "Q43196", 39.1031, -84.5120, "city", 150, "city in Ohio, United States"),
+    ("Lyon", "Q456", 45.7640, 4.8357, "city", 200, "city in France"),
+    ("Girona", "Q8783", 41.9794, 2.8214, "city", 90, "city in Catalonia, Spain"),
+    ("Manhattan (Kansas)", "Q500123", 39.1836, -96.5717, "city", 46, "city in Kansas, United States"),
+    ("Montserrat", "Q9253", 41.5934, 1.8370, "tourist_attraction", 55, "mountain range in Catalonia, Spain"),
+    # Not places to go, or too small to be worth a trip of their own: the query's own filters drop these.
+    ("Bernalillo County", "Q61000", 35.0, -106.6, "city", 59, "county in New Mexico, United States"),
+    ("Old Route 66 Museum", "Q99999999", 35.3, -102.4, "tourist_attraction", 6, "museum in Texas"),
+]
+
+# People living in the fake cities, roughly, so the "big city or something to see" rule has something to work on.
+_POPULATION = {"Oklahoma City": 700_000, "Amarillo": 200_000, "Lubbock": 260_000, "Albuquerque": 560_000,
+               "Santa Fe": 90_000, "Denver": 710_000, "Fort Worth": 960_000, "Austin": 960_000, "Phoenix": 1_600_000,
+               "Flagstaff": 77_000, "Las Vegas": 640_000, "San Francisco": 870_000, "Fresno": 540_000,
+               "Indianapolis": 880_000, "Milwaukee": 570_000, "Cincinnati": 310_000, "Lyon": 520_000,
+               "Girona": 103_000, "Manhattan (Kansas)": 54_000}
 
 # What OSM says Barcelona's restaurants serve, sampled (cuisine-less "restaurant" included: most have no tag).
 _CUISINES = ["restaurant", "restaurant", "restaurant", "tapas_restaurant", "spanish_restaurant", "italian_restaurant",
@@ -226,6 +268,27 @@ class FakePlacesClient:
         return ResolvedStop(index=index, query=query, name=match, place_id=place_id, location=center,
                             radius_km=radius, viewport=viewport, types=list(types) + ["area"],
                             country_code=_country_near(center))
+
+    async def stored_destinations_cover(self, *points: LatLng) -> bool:
+        """The United States, like the real stored list."""
+        from recommendation_system.places.destinations import US_BOXES
+        return all(any(s <= p.lat <= n and w <= p.lng <= e for s, w, n, e in US_BOXES) for p in points)
+
+    async def search_destinations(self, center: LatLng, radius_km: float) -> list[Place]:
+        """Offline stand-in for the wide Wikidata query: known cities and parks within radius_km, most famous first.
+        Regions and small places are left out here as the real query's filters leave them out."""
+        self.request_count += 1
+        self.calls.append(("search_destinations", (center, radius_km)))
+        cfg = self.config.road_trip.round_trip
+        places = [
+            Place(id=f"wd_{qid}", name=name, location=LatLng(lat, lng), types=(kind,), primary_type=kind,
+                  summary=description, wikidata=qid, notability=links, country_code=_country_near(LatLng(lat, lng)),
+                  population=_POPULATION.get(name))
+            for name, qid, lat, lng, kind, links, description in KNOWN_DESTINATIONS
+            if links >= (cfg.min_sight_notability if kind != "city" else cfg.min_notability) and not is_region(description.lower(), cfg.exclude_descriptions)
+            and geo.haversine_km(center, LatLng(lat, lng)) <= radius_km
+        ]
+        return sorted(places, key=lambda p: -p.notability)
 
     async def search_landmarks(self, center: LatLng, radius_km: float) -> list[Place]:
         """What Wikipedia knows near the point: a known city's real headline sights and famous restaurants,

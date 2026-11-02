@@ -19,13 +19,14 @@ from app.dependencies import (
     require_profile,
     require_trip_role,
 )
-from app.errors import ErrorResponse
+from app.errors import ErrorResponse, TripTooShort
 from app.firebase import get_db
 from app.repositories.trip_versions import mutate_trip
 from app.rate_limit import limit_location_reads, limit_location_updates, limit_places_optional
-from app.schemas.flights import FlightRouteResponse
-from app.schemas.hotels import HotelSearchResponse, HotelSelectRequest
+from app.schemas.flights import FlightRouteResponse, SideTripFlights
+from app.schemas.hotels import HotelSearchResponse, HotelSelectRequest, StayHotels, StayHotelSelect, TripStayHotels
 from app.services.hotels import drop_excluded_hotels, search_destination_hotels
+from app.services.hotels.stays import key_of_saved, key_of_stay, pick_hotel, stays_from_plan
 from app.schemas.members import InviteCreate, InviteOut, TripMembersOut
 from app.schemas.places import TripRouteResult
 from app.services.duffel import get_destination_flight_route, get_multi_destination_flight_route
@@ -50,7 +51,8 @@ from recommendation_system.api import service as recommender_service
 from recommendation_system.api.dependencies import get_places_client
 from recommendation_system.config import get_recommender_config
 from recommendation_system.places import PlacesClient
-from recommendation_system.schemas import StopInput
+from recommendation_system.schemas import StopInput, StopOut
+from recommendation_system.storage import repository as recommender_repo
 from recommendation_system.search import ExcludedArea, resolve_excluded_areas
 
 logger = logging.getLogger(__name__)
@@ -267,7 +269,12 @@ async def get_trip_flight_route(
 
         departure = trip.starting_city or getattr(trip.preferences, "starting_city", None)
         destination = trip.primary_destination or trip.ending_city or (trip.stops[0].name if trip.stops else None)
-        dest_cities = [s.name for s in trip.stops] if len(trip.stops) > 1 else ([destination] if destination else [])
+        # A destination trip flies to its main destination and home again as one round trip; its extra destinations
+        # are side trips from there (GET /trips/{id}/flights/side-trips), not stops of this flight.
+        if trip.trip_type == "destination":
+            dest_cities = [destination] if destination else []
+        else:
+            dest_cities = [s.name for s in trip.stops] if len(trip.stops) > 1 else ([destination] if destination else [])
         if not departure or not dest_cities:
             return FlightRouteResponse(has_flight=False, fallback_reason="Departure or destination city missing")
         airline = getattr(trip.preferences, "preferred_airline", None)
@@ -519,6 +526,159 @@ async def _load_trip_hotels(
     except Exception as exc:
         logger.warning("Error fetching trip hotels for %s: %r", trip_id, exc)
         return HotelSearchResponse(has_hotels=False, fallback_reason=str(exc))
+
+
+async def _route_points(db: FirestoreClient, caller: Optional[UserOut], trip: TripOut,
+                        places_service: PlacesService) -> list[tuple[float, float]]:
+    """The trip's drawn route as (lat, lng) points, for placing nights on the road where the plan knows no town. The
+    route is kept with the trip, so this is usually a read; no route is no points, and those nights fall back to
+    what the plan knows."""
+    try:
+        route = await trips_service.get_trip_route(db, caller, trip.id, places_service, trip=trip)
+    except Exception as exc:
+        logger.info("No route to place road nights on for trip %s: %r", trip.id, exc)
+        return []
+    return [(float(p["lat"]), float(p["lng"])) for p in route.points if "lat" in p and "lng" in p]
+
+
+@router.get(
+    "/{trip_id}/flights/side-trips",
+    response_model=SideTripFlights,
+    summary="Flights to a destination trip's extra destinations, or why they are driven",
+)
+async def get_trip_side_trip_flights(
+    refresh: Annotated[bool, Query(description="Search the flights again (owners and editors)")] = False,
+    trip: TripOut = Depends(require_trip_role("viewer")),
+    caller: UserOut = Depends(optional_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> SideTripFlights:
+    """For a destination trip with more than one destination: the main destination is the hub, and each extra is a
+    flight from it (one extra: a round trip; several: one-way hops, the last back to the hub). If any leg has no flight
+    the extras are driven instead, `mode` is "road", and `note` says why. Searched once and kept with the trip."""
+    if refresh:
+        access.check_trip_role(trip, caller, "editor")
+    from datetime import timedelta
+
+    from scheduling.trip_input_adapter import extract_stops_from_trip_json
+
+    # The stops as the plan sees them: the main destination, then the extras the trip was saved with.
+    names = [s.name for s in extract_stops_from_trip_json(trip.model_dump(by_alias=True))]
+    if trip.trip_type != "destination" or len(names) < 2:
+        return SideTripFlights()
+
+    from app.services.flights.side_trips import resolve_side_trips
+
+    days = (trip.end_date - trip.start_date).days + 1
+    try:
+        found = await resolve_side_trips(
+            db, trip.id, trip.side_trip_flights, names[0], names[1:],
+            [trip.start_date + timedelta(days=i) for i in range(days)],
+            getattr(trip.preferences, "preferred_airline", None), refresh=refresh)
+    except TripTooShort:
+        return SideTripFlights()
+    return found or SideTripFlights()
+
+
+@router.get(
+    "/{trip_id}/hotels/stays",
+    response_model=TripStayHotels,
+    summary="Get hotel options for each place a road trip sleeps",
+)
+async def get_trip_stay_hotels(
+    refresh: Annotated[bool, Query(description="Search every stay again (owners and editors; keeps no picks)")] = False,
+    trip: TripOut = Depends(require_trip_role("viewer")),
+    caller: UserOut = Depends(optional_profile),
+    db: FirestoreClient = Depends(get_db),
+    places_client: PlacesClient = Depends(get_places_client),
+    places_service: PlacesService = Depends(get_places_service),
+) -> TripStayHotels:
+    """Hotel options for every place the plan sleeps, with coordinates for the map and the dates each covers. A road
+    trip: each stop it spends days or a night at and each night on the road. A destination trip: each destination, the
+    main one and every extra (the main one is two stays when a side trip splits its days). Saved on the trip, with the
+    traveler's picks: a stay the plan still has (same place and nights) is read back, and only new ones are searched.
+    Needs a generated plan; without one there are no stays."""
+    if not getattr(trip.preferences, "suggest_hotels", True):
+        return TripStayHotels()
+    if refresh:
+        access.check_trip_role(trip, caller, "editor")
+    latest = await asyncio.to_thread(recommender_repo.load_latest, db, trip.id)
+    if latest is None:
+        return TripStayHotels()
+    days = await asyncio.to_thread(recommender_repo.load_days, db, trip.id)
+    stops = [StopOut.model_validate(s) for s in latest.get("stops", [])]
+    areas = await _excluded_areas(trip, places_client)
+    saved = {} if refresh else {key_of_saved(h): h for h in trip.stay_hotels}
+    route_points = await _route_points(db, caller, trip, places_service) if trip.trip_type == "road_trip" else []
+
+    async def hotels_for(stay) -> Optional[StayHotels]:
+        kept = saved.get(key_of_stay(stay))
+        if kept is not None:
+            return kept
+        try:
+            resp = await search_destination_hotels(
+                destination=stay.name, check_in_date=stay.check_in.isoformat(), check_out_date=stay.check_out.isoformat(),
+                adults=1, lat=stay.lat, lng=stay.lng,
+                accommodations=trip.preferences.accommodations,
+                excluded_accommodations=getattr(trip.preferences, "excluded_accommodations", None),
+            )
+        except Exception as exc:  # one place without hotels doesn't hide the others
+            logger.warning("Hotel lookup for %s on trip %s failed: %r", stay.name, trip.id, exc)
+            resp = HotelSearchResponse(has_hotels=False, destination=stay.name, fallback_reason=str(exc))
+        lat, lng = stay.lat, stay.lng
+        if lat is None or lng is None:  # found by name: the map pin goes where its hotels are
+            where = next((o.location for o in resp.options if o.location is not None), None)
+            if where is None:
+                return None
+            lat, lng = where.latitude, where.longitude
+        return StayHotels(kind=stay.kind, stop_index=stay.stop_index, place_id=stay.place_id, name=stay.name,
+                          latitude=lat, longitude=lng, check_in_date=stay.check_in.isoformat(),
+                          check_out_date=stay.check_out.isoformat(), nights=stay.nights,
+                          dates=[d.isoformat() for d in stay.dates], hotels=resp)
+
+    found = [h for h in await asyncio.gather(*(hotels_for(s) for s in stays_from_plan(days, stops, route_points, trip.trip_type))) if h is not None]
+    # Saved as found (a failed search is not saved, so the next read tries it again); excluded places are left out
+    # of the response only, so changing them needs no new search.
+    to_save = [h for h in found if h.hotels.has_hotels]
+    if sorted(map(key_of_saved, to_save)) != sorted(map(key_of_saved, trip.stay_hotels)):
+        try:
+            payload = [h.model_dump(by_alias=True, mode="json") for h in to_save]
+            await asyncio.to_thread(
+                lambda: db.collection("trips").document(trip.id).set({"stayHotels": payload}, merge=True))
+            logger.info("Saved %d stay hotel sets for trip %s", len(payload), trip.id)
+        except Exception as store_err:
+            logger.warning("Could not save stayHotels for trip %s: %r", trip.id, store_err)
+    return TripStayHotels(stays=[
+        h.model_copy(update={"hotels": drop_excluded_hotels(h.hotels, areas)}) for h in found])
+
+
+@router.put(
+    "/{trip_id}/hotels/stays/select",
+    response_model=StayHotels,
+    summary="Pick the hotel for one place a road trip sleeps",
+)
+async def select_trip_stay_hotel(
+    payload: StayHotelSelect,
+    trip: TripOut = Depends(require_trip_role("editor")),
+    expected_version: int = Depends(require_expected_version),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> StayHotels:
+    """Save the traveler's pick for the stay that starts on checkInDate. Owners and editors only; 409 if the trip
+    changed since expectedVersion. The response carries the trip's new version in hotels.tripVersion."""
+    chosen: dict[str, StayHotels] = {}
+
+    def apply(transaction: object, trip_ref: object, data: dict) -> dict:
+        saved = [StayHotels.model_validate(h) for h in data.get("stayHotels") or []]
+        updated = pick_hotel(saved, payload.check_in_date, payload.kind, payload.hotel_id)
+        if updated is None:
+            raise HTTPException(status_code=400, detail="No such stay or hotel option saved for this trip")
+        chosen["value"] = next(h for h in updated if h.check_in_date == payload.check_in_date and h.kind == payload.kind)
+        return {"stayHotels": [h.model_dump(by_alias=True, mode="json") for h in updated]}
+
+    version = await asyncio.to_thread(mutate_trip, db, trip.id, expected_version, caller.uid, apply)
+    result = chosen["value"]
+    result.hotels.trip_version = version
+    return result
 
 
 @router.put(

@@ -22,6 +22,7 @@ from recommendation_system.places.mapbox import MapboxDirections
 from recommendation_system.places.mapbox_geocoding import MapboxGeocoder, MapboxSuggestion, geoapify_type
 from recommendation_system.places.photon import PhotonClient, photon_available, photon_unreliable
 from recommendation_system.places.tomtom import HOURS_CATEGORIES, LivePlace, TomTomHours, fill_hours
+from recommendation_system.places.destinations import DestinationStore, bundled_store
 from recommendation_system.places.wikimedia import WikimediaClient
 
 logger = logging.getLogger(__name__)
@@ -87,11 +88,13 @@ class OpenDataPlacesClient:
         http: Optional[httpx.AsyncClient] = None,
         owns_http: Optional[bool] = None,
         tomtom_key: Optional[str] = None,
+        destinations: Optional[DestinationStore] = None,
     ) -> None:
         """Pass a long-lived `http` (owns_http=False) to reuse its connections across requests; by default
         a client passed in is still closed on exit, as before."""
         settings = get_recommender_settings()
         self._config = config or get_recommender_config()
+        self._destinations = destinations or bundled_store()
         self._owns_http = owns_http if owns_http is not None else True
         self._http = http or httpx.AsyncClient(timeout=self._config.search.timeout_s)
         limit = asyncio.Semaphore(self._config.search.concurrency)
@@ -373,6 +376,25 @@ class OpenDataPlacesClient:
         if (hit := _search_cache.get(key)) is not None:
             return _copies(hit)
         places = await self.wikimedia.landmarks(center, radius_km)
+        _search_cache.put(key, _copies(places))
+        return places
+
+    async def stored_destinations_cover(self, *points: LatLng) -> bool:
+        stored = await self._destinations.get()
+        return stored is not None and all(stored.covers(p) for p in points)
+
+    async def search_destinations(self, center: LatLng, radius_km: float) -> list[Place]:
+        """Places worth a trip of their own near the center. From the stored list (places/destinations.py) where it
+        covers the center: no request at all. Elsewhere one live Wikidata query over the whole area (see
+        WikimediaClient.destinations), cached for a day, the center and radius rounded so a trip generated again
+        reuses it."""
+        stored = await self._destinations.get()
+        if stored is not None and stored.covers(center):
+            return stored.near(center, radius_km)
+        key = ("destinations", self._config.version, point_key(center.lat, center.lng), round(radius_km / 10) * 10)
+        if (hit := _search_cache.get(key)) is not None:
+            return _copies(hit)
+        places = await self.wikimedia.destinations(center, radius_km)
         _search_cache.put(key, _copies(places))
         return places
 

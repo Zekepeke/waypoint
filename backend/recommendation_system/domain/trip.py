@@ -84,3 +84,4 @@ class SearchPool:
     order: Optional[list[int]] = None
     spots: Optional[list[int]] = None
     destination: Optional[int] = None
+    user_stops: Optional[int] = None  # road trips: the first this-many stops are the traveler's (or chosen for them)

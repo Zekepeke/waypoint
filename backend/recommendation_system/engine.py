@@ -12,6 +12,7 @@ from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import Candidate, Place, ResolvedStop, ScoredCandidate, SearchPool
 from recommendation_system.places import PlacesClient
 from recommendation_system.scheduling import PlanContext, plan_road_trip, plan_stay
+from recommendation_system.scheduling.hub_trip import plan_hub_trip
 from recommendation_system.schemas import (
     BudgetSummary,
     Counts,
@@ -265,37 +266,11 @@ def _plan_once(
             )
             legs: list[LegOut] = []
         else:
-            allocations = allocate_destination_days(len(dates), num_stops)
-            stop_days = {i: allocations[i] for i in range(num_stops)}
-            days = []
-            curr_day_idx = 0
-            curr_date_idx = 0
-            for i in range(num_stops):
-                stop_count = allocations[i]
-                if stop_count <= 0:
-                    continue
-                stop_dates = dates[curr_date_idx : curr_date_idx + stop_count]
-                stop_bubbles = [b for b in pool.bubbles if b.stop_index == i]
-                stop_acts = segments.activities(f"stop:{i}")
-                stop_meals = segments.meals(f"stop:{i}")
-                stop_plan_days = plan_stay(
-                    stop_dates, pool.stops[i], stop_bubbles, stop_acts, stop_meals, ctx, curr_day_idx
-                )
-                days.extend(stop_plan_days)
-                curr_day_idx += len(stop_plan_days)
-                curr_date_idx += stop_count
-
-            legs = []
-            for i in range(num_stops - 1):
-                pool_legs = getattr(pool, "legs", None) or []
-                if i < len(pool_legs):
-                    leg_dist = pool_legs[i].distance_km
-                    leg_dur = pool_legs[i].duration_min
-                else:
-                    from recommendation_system import geo
-                    leg_dist = round(geo.haversine_km(pool.stops[i].location, pool.stops[i + 1].location), 1)
-                    leg_dur = round(leg_dist / 800.0 * 60.0, 1)
-                legs.append(LegOut(index=i, from_stop=i, to_stop=i + 1, distance_km=leg_dist, duration_min=leg_dur, transit_days=0))
+            # The main destination first, a side trip to each extra, and back (scheduling/hub_trip.py).
+            days, legs, stop_days = plan_hub_trip(
+                pool, dates, segments.activities, segments.meals, ctx, request.additional_mode)
+            if request.additional_note:
+                warnings.append(request.additional_note)
     else:
         if getattr(pool, "order", None) is not None:
             order = pool.order

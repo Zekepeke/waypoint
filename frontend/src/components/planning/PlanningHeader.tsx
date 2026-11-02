@@ -46,6 +46,10 @@ export interface PlanningHeaderProps {
   dayItems?: DayNavItem[];
   selectedDay?: number | null;
   onSelectDay?: (dayNumber: number | null) => void;
+  /** Destination trips: a pseudo-day after All Days for each flight, picking one highlights its path on the map. */
+  flightLegs?: { id: string; label: string }[];
+  activeFlightLeg?: number | null;
+  onSelectFlightLeg?: (index: number) => void;
   members?: TripMember[];
   /** Trip budget summary displayed simply in the middle of header */
   budgetSummary?: BudgetSummary | null;
@@ -94,6 +98,9 @@ export default function PlanningHeader({
   dayItems,
   selectedDay = null,
   onSelectDay,
+  flightLegs,
+  activeFlightLeg = null,
+  onSelectFlightLeg,
   members,
   budgetSummary,
   onOpenBudget,
@@ -274,13 +281,33 @@ export default function PlanningHeader({
             type="button"
             onClick={() => onSelectDay?.(null)}
             className={`text-xs uppercase tracking-wider font-mono transition-colors shrink-0 cursor-pointer ${
-              selectedDay === null
+              selectedDay === null && activeFlightLeg === null
                 ? "text-stone-900 font-bold border-b-2 border-stone-900 pb-0.5"
                 : "text-stone-400 font-medium hover:text-stone-700"
             }`}
           >
             All Days
           </button>
+
+          {(flightLegs ?? []).map((leg, i) => {
+            const isActive = activeFlightLeg === i;
+            return (
+              <button
+                key={leg.id}
+                type="button"
+                onClick={() => onSelectFlightLeg?.(i)}
+                aria-pressed={isActive}
+                className={`text-xs uppercase tracking-wider font-mono transition-colors shrink-0 cursor-pointer flex items-center gap-1.5 ${
+                  isActive
+                    ? "text-stone-900 font-bold border-b-2 border-stone-900 pb-0.5"
+                    : "text-stone-400 font-medium hover:text-stone-700"
+                }`}
+              >
+                <span aria-hidden="true">✈️</span>
+                {leg.label}
+              </button>
+            );
+          })}
 
           {dayItems.map((item) => {
             const isActive = selectedDay === item.dayNumber;
