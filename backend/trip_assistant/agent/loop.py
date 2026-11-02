@@ -90,8 +90,9 @@ def _fallback_answer(ctx: ToolContext, edit_problems: Sequence[str]) -> Optional
     drafted, or why the edit it tried can't be made. None when they don't settle it (the turn then fails)."""
     draft = ctx.change_draft
     if not draft.is_empty:
+        heads_up = " Heads up: " + " ".join(draft.warnings) if draft.warnings else ""
         return ("I've drafted this change: " + "; ".join(draft.summary)
-                + ". Nothing changes until you tap Apply.")
+                + "." + heads_up + " Nothing changes until you tap Apply.")
     if edit_problems:
         return "I couldn't make that change: " + edit_problems[0]
     return None

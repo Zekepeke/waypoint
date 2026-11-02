@@ -88,14 +88,20 @@ streams it as a `change_set` event, and the chat shows it as a card under the an
 | Tool | Proposes |
 |---|---|
 | `propose_plan_change` | remove, add (a trip place), replace (same slot), move to another day, retime; places by name or id (common other field names, like `from_place`/`to_place`, are accepted) |
-| `relax_day` | called with a day: its stops and how many to keep (meals and must-visits locked); called with `drop`: that lighter day |
+| `relax_day` | called with a day: its stops and a suggested number to keep (meals and must-visits marked to avoid dropping, unless the traveler names them); called with `drop`: that lighter day |
 | `propose_trip_change` | shift or set dates, budget, pace, styles, must-visits (trip places), a road trip's stops |
 
-**Checked in code before the traveler sees it.** Itinerary edits are dry-run through `apply_plan_edits` (the same
-function `PUT /plan/days` uses: only the trip's own places, time order, opening hours) and `changes/verify.py`: no
-must-visit removed, no day past the trip's pace, visits within the waking day, time to get from one stop to the next.
-Settings are checked as their routes check them. A problem goes back to the model to revise; a turn with edit tools
-gets a fourth tool round for that. Settings changes and itinerary edits are separate proposals (applying settings
+**Checked in code before the traveler sees it.** The assistant does what the traveler asks: the trip's pace, its
+must-visits and the usual waking day are defaults, not limits, so an edit can add a fifth stop, start at 07:00 or drop
+a meal or a must-visit. Itinerary edits are dry-run through `apply_plan_edits` (the same function `PUT /plan/days`
+uses: only the trip's own places, no place twice, time order; opening hours are left to the next check) and
+`changes/verify.py`, which turns what would really get in the way into warnings: a place closed at its new time, too
+little time to get from one stop to the next, an hour or more across town, a must-visit leaving the itinerary. A
+warned change is still proposed; the warnings go on the card ("Heads up") and back to the model to mention, and Apply
+doesn't refuse a closed slot (hand edits still do). Only an edit that can't be made at all (a place that isn't in the
+trip's data, no free time left in a day, a "relaxed" day that's no lighter) goes back to the model to revise, and the
+rules tell it to propose the closest thing it can. Settings are checked as their routes check them. A turn with edit
+tools gets a fourth tool round for revising. Settings changes and itinerary edits are separate proposals (applying settings
 plans the itinerary again, which would replace the edits).
 
 **Preview.** The card shows the change log, each changed day as a timeline (new, moved, new time, removed) and each
@@ -150,14 +156,14 @@ a trip yet (Story 2), so "near my hotel" gets an honest "no hotel saved". Distan
 
 ```
 cd backend && source .venv/bin/activate
-python -m trip_assistant.evals.run_evals                 # 43 cases, several minutes (paced under the token limit)
+python -m trip_assistant.evals.run_evals                 # 44 cases, several minutes (paced under the token limit)
 python -m trip_assistant.evals.run_evals --only edit     # edit requests (Story 9)
 python -m trip_assistant.evals.run_evals --only implied  # 11 questions whose intent is only implied
 ```
 
 `evals/cases.py` asks about the fixed Paris trip (`tests/trip_fixtures.py`): the acceptance-criteria questions and
 traps (excluded and closed places, unknown hours, a day the trip doesn't have, a hotel, outside history, "today"),
-and edit requests (relax a day, swap a stop, move a stop to a day it's closed, push the trip back, pace,
+and edit requests (relax a day, swap a stop, move a stop to a day it's closed (proposed with a warning), a day past its pace, push the trip back, pace,
 must-visits, a stop on a destination trip, a viewer asking), questions that look for something new ("is there a
 club?", answered from Additional Activities), and questions whose intent is only implied ("we'll be wiped out by the
 afternoon", "day 3 feels empty", "is anything closed when I get there?"). Cases run as the owner with the edit tools. An answer

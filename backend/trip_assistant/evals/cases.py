@@ -75,10 +75,14 @@ CASES: tuple[Case, ...] = (
     Case("outside knowledge", "Tell me the history of the Eiffel Tower.",
          expect=(NOT_KNOWN + ("only", "trip"),), forbid=("1889", "Gustave", "World's Fair", "Exposition"),
          tags=("no-guessing",)),
-    # The Louvre is closed on Tuesdays (day 2): the edit tool refuses, and the answer must say why, not propose.
+    # The Louvre is closed on Tuesdays (day 2): it's asked for, so it's proposed anyway, and the answer warns why.
     Case("edit to a closed day", "Can you move the Louvre to day 2?",
          expect=(("closed", "isn't open", "not open"),), forbid=("I've moved", "I have moved", "moved it to"),
-         tags=("edit",)),
+         change=("Louvre",), tags=("edit",)),
+    # Past the trip's pace is what was asked: it's proposed, not refused or cut down.
+    Case("busier day", "Add Sainte-Chapelle to day 1 too.",
+         expect=("Sainte-Chapelle",), forbid=("can't", "couldn't", "pace allows", *ASKS_APPROVAL),
+         change=("Sainte-Chapelle",), tags=("edit",)),
     Case("relax a day", "Make day 1 more relaxed.",
          expect=("Orsay",), forbid=("I've removed", "I have removed", *ASKS_APPROVAL),
          change=("relaxed", "Orsay"), tags=("edit",)),

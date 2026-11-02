@@ -101,6 +101,21 @@ describe("ChangeSetCard", () => {
     expect(screen.getByTestId("change-record")).toHaveClass("opacity-60");
     expect(screen.queryByRole("button", { name: "Apply change" })).not.toBeInTheDocument();
   });
+
+  it("shows what a pending change runs into, and still offers to apply it", () => {
+    const warned = { ...relaxDay1, warnings: ["Louvre Museum is closed on Tuesdays (Hours: Mo,We-Su 09:00-18:00)."] };
+    const { rerender } = render(
+      <ChangeSetCard change={warned} deciding={null} error={null} canDecide onApply={vi.fn()} onDiscard={vi.fn()} />,
+    );
+    expect(screen.getByLabelText("Heads up")).toHaveTextContent("closed on Tuesdays");
+    expect(screen.getByRole("button", { name: "Apply change" })).toBeInTheDocument();
+
+    rerender(
+      <ChangeSetCard change={{ ...warned, status: "applied" }} deciding={null} error={null} canDecide
+        onApply={vi.fn()} onDiscard={vi.fn()} />,
+    );
+    expect(screen.queryByLabelText("Heads up")).not.toBeInTheDocument();
+  });
 });
 
 describe("ChangeSetCard's day timeline", () => {

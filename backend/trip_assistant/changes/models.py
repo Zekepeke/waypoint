@@ -128,6 +128,9 @@ class ChangeSet(CamelModel):
     base_version: str  # plan_version it was made against: Apply refuses if the trip moved on
     after_version: Optional[str] = None  # plan_version right after Apply: Undo refuses if the trip moved on again
     summary: list[str] = Field(default_factory=list)  # the change log, one line per change
+    # What the change runs into that the traveler should know (a place closed then, a tight connection); it's
+    # proposed anyway, since they asked for it.
+    warnings: list[str] = Field(default_factory=list)
     plan_edit: Optional[PlanEditRequest] = None
     trip_changes: Optional[TripFieldChanges] = None  # applying these plans the trip again
     preview: ChangePreview = Field(default_factory=ChangePreview)

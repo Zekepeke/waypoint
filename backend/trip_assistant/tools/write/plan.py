@@ -1,9 +1,11 @@
 """Edit tools for the itinerary: remove, add, swap, move or retime visits, and make a day more relaxed.
 
-Each call works out the new days, checks them the way saving a hand edit would (apply_plan_edits, run without
-saving) and against the planner's own rules (changes/verify.py), and adds them to the turn's change draft. A
-problem comes back to the model to revise. Nothing is written to the trip: the traveler sees the draft as a
-preview card and applies or discards it.
+Each call does what the traveler asked as closely as it can: their pace, must-visits and usual day are defaults,
+not limits. It works out the new days, checks them the way saving a hand edit would (apply_plan_edits, run without
+saving; opening hours aside) and for what would get in the way on the day (changes/verify.py), and adds them to the
+turn's change draft. A closed place or a tight connection is a warning that goes on the card; only an edit that
+can't be made at all (a place the trip doesn't have, no free time left in a day) comes back to the model to revise.
+Nothing is written to the trip: the traveler sees the draft as a preview card and applies or discards it.
 """
 
 from __future__ import annotations
@@ -21,8 +23,8 @@ from recommendation_system.scheduling.edits import activity_from_recommendation,
 from recommendation_system.scheduling.timing import travel_minutes
 from recommendation_system.schemas import Activity, Day, Recommendation
 from trip_assistant.changes.draft import MIXED, build_preview, plan_edit_from
-from trip_assistant.changes.verify import counts_toward_pace, pace_limit, verify_plan
-from trip_assistant.context.hours import hours_on, is_open_at, minutes, periods_for
+from trip_assistant.changes.verify import counts_toward_pace, is_stop, pace_limit, verify_plan
+from trip_assistant.context.hours import is_open_at, minutes, periods_for
 from trip_assistant.tools.read.itinerary import _plain, _snapshot, no_plan
 from trip_assistant.tools.read.suggestions import fit_word
 from trip_assistant.tools.registry import Tool, ToolContext
@@ -39,6 +41,8 @@ OP_SHAPES = ('Each op looks like {"op":"replace","stop":"Musée Rodin","new_plac
 NEXT = ("The traveler now sees this change as a card under your answer, with its steps and an Apply button; nothing "
         "has changed yet. Answer with a short comment (why this option, alternatives in a line); word it as a "
         "suggestion (\"I'd swap X for Y: ...\"), never as done; don't repeat the steps or ask them to approve.")
+WARNED = ("The card also shows these warnings. Mention each in a short line, and if an easy fix keeps what they asked "
+          "for (a later start, a day it's open), offer it as an alternative; don't refuse or water down the change.")
 
 
 class Problem(Exception):
@@ -102,10 +106,10 @@ class Plan:
     def put(self, i: int, activity: Activity) -> None:
         self.visits[i] = sorted([*self.visits[i], activity], key=lambda a: a.start_time)
 
-    def fits(self, i: int, visit: Activity, start: int, end: int) -> bool:
-        """`visit` at start..end on day i leaves time to get there and on to the next stop, and it's open then
-        (unknown hours count as open, as the planner treats them)."""
-        if end > min(LAST_END, self.config.day.sleep) or start < self.config.day.wake:
+    def fits(self, i: int, visit: Activity, start: int, end: int, *, latest: int, mind_hours: bool) -> bool:
+        """`visit` at start..end on day i ends by `latest`, leaves time to get there and on to the next stop, and
+        (with `mind_hours`) it's open then (unknown hours count as open, as the planner treats them)."""
+        if end > latest:
             return False
         for other in self.visits[i]:
             o_start, o_end = minutes(other.start_time), minutes(other.end_time)
@@ -117,25 +121,29 @@ class Plan:
                     return False
             else:
                 return False
+        if not mind_hours:
+            return True
         periods = periods_for(visit.opening_hours)
         return is_open_at(periods, self.days[i].date, _clock(start), _clock(end)) is not False
 
     def first_slot(self, i: int, visit: Activity, length: int) -> int:
         """The earliest start from 09:00 on day i where `visit` fits, trying right after each stop and then every
-        half hour."""
+        half hour: while it's open within the waking day if it can be, else while it's open later in the evening,
+        else whenever the day has room (the closure is then a warning on the card)."""
         buffer = self.config.day.buffer_min
         starts = {FIRST_START + k * STEP_MIN for k in range((LAST_END - FIRST_START) // STEP_MIN)}
         for other in self.visits[i]:
             starts.add(minutes(other.end_time) + _travel(other, visit, self.config) + buffer)
-        for start in sorted(s for s in starts if s >= FIRST_START):
-            if self.fits(i, visit, start, start + length):
-                return start
+        ordered = sorted(s for s in starts if s >= FIRST_START)
+        waking = min(LAST_END, self.config.day.sleep)
+        for latest, mind_hours in ((waking, True), (LAST_END, True), (waking, False), (LAST_END, False)):
+            for start in ordered:
+                if self.fits(i, visit, start, start + length, latest=latest, mind_hours=mind_hours):
+                    return start
         day = self.days[i]
-        if hours_on(periods_for(visit.opening_hours), day.date) == []:
-            raise Problem(f"{visit.name} is closed on {day.date:%A}s, so it can't go on day {day.day_index + 1} "
-                          f"(hours: {visit.opening_hours}). Pick another day.")
-        raise Problem(f"{visit.name} doesn't fit anywhere on day {day.day_index + 1} while it's open "
-                      f"(hours: {visit.opening_hours or 'unknown'}). Free up time first or pick another day.")
+        raise Problem(f"Day {day.day_index + 1} has no free {length} min between 09:00 and midnight for "
+                      f"{visit.name}. Give it a start time, move or drop another stop to make room, or pick another "
+                      "day.")
 
     def place(self, i: int, visit: Activity, start: Optional[str], length: int) -> Activity:
         begin = minutes(start) if start else self.first_slot(i, visit, length)
@@ -227,12 +235,7 @@ async def _run_op(ctx: ToolContext, plan: Plan, op: PlanOp, places: Sequence[Rec
             raise Problem(f"Say which place should replace {current.name} (new_place). {OP_SHAPES}")
         visit = await _new_visit(ctx, plan, op.new_place, places)
         plan.remove(i, current)
-        start, end = minutes(current.start_time), minutes(current.end_time)
-        if not plan.fits(i, visit, start, end):
-            plan.put(i, current)
-            raise Problem(f"{visit.name} isn't open (or can't be reached in time) for {current.name}'s slot, "
-                          f"{current.start_time}-{current.end_time} on day {_day(plan, i)} "
-                          f"(hours: {visit.opening_hours or 'unknown'}). Pick another place.")
+        # Into the same slot even if it's closed then or a stretch to reach: verify_plan warns about either.
         plan.put(i, visit.model_copy(update={"start_time": current.start_time, "end_time": current.end_time}))
         return (f"Swap {current.name} for {visit.name} on day {_day(plan, i)}, "
                 f"{current.start_time}-{current.end_time}")
@@ -246,6 +249,9 @@ async def _run_op(ctx: ToolContext, plan: Plan, op: PlanOp, places: Sequence[Rec
         return f"Move {current.name} on day {_day(plan, i)} to {placed.start_time}-{placed.end_time}"
     # move
     target = plan.day_at(op.day) if op.day is not None else i
+    if target == i and op.start is None:  # the first free slot could be earlier than "a bit later"
+        raise Problem(f"Say what time {current.name} should start on day {_day(plan, i)} (start, HH:MM); it's at "
+                      f"{current.start_time} now. {OP_SHAPES}")
     plan.remove(i, current)
     try:
         placed = plan.place(target, current, op.start, length)
@@ -285,7 +291,8 @@ async def propose(ctx: ToolContext, ops: Sequence[PlanOp], relaxing: Optional[in
         return {"ok": False, "problems": [str(exc)], "note": "Nothing was proposed. Fix this and call again."}
     candidate = [day.model_copy(update={"activities": acts}) for day, acts in zip(plan.days, plan.visits)]
     try:
-        edited, _ = apply_plan_edits(list(snapshot.days), list(places), plan_edit_from(candidate), config)
+        edited, _ = apply_plan_edits(list(snapshot.days), list(places), plan_edit_from(candidate), config,
+                                     check_hours=False)
     except PlanEditInvalid as exc:
         return {"ok": False, "problems": [exc.message or "That edit can't be saved."],
                 "note": "Nothing was proposed. Fix this and call again."}
@@ -295,19 +302,26 @@ async def propose(ctx: ToolContext, ops: Sequence[PlanOp], relaxing: Optional[in
     relaxing_date: Optional[date] = None
     if relaxing is not None:
         relaxing_date = plan.days[plan.day_at(relaxing)].date
-    problems = verify_plan(snapshot.days, edited, config, snapshot.trip.preferences.pace, relaxing_date)
-    if problems:
-        return {"ok": False, "problems": problems, "note": "Nothing was proposed. Revise the edit and call again."}
-    draft.propose_days(edited, [line] if line else lines)
+    verdict = verify_plan(snapshot.days, edited, relaxing_date)
+    if verdict.problems:
+        return {"ok": False, "problems": verdict.problems,
+                "note": "Nothing was proposed. Revise the edit and call again."}
+    draft.propose_days(edited, [line] if line else lines, verdict.warnings)
     changed = {diff.day_number for diff in build_preview(snapshot.days, edited).days}
-    return {"ok": True, "change_log": draft.summary, "proposed_days": _day_lines(edited, changed), "next": NEXT}
+    out: dict[str, object] = {"ok": True, "change_log": draft.summary, "proposed_days": _day_lines(edited, changed),
+                              "next": NEXT}
+    if verdict.warnings:
+        out["warnings"] = verdict.warnings
+        out["next"] = f"{NEXT} {WARNED}"
+    return out
 
 
 class ProposePlanChange(Tool[PlanChangeArgs]):
     name = "propose_plan_change"
     description = ("Propose itinerary edits for the traveler to approve: remove, add (a trip place from "
                    "get_suggestions/places_near), replace (swap into the same slot), move to another day, retime. "
-                   "Checked against hours, must-visits and pace; problems come back to fix. "
+                   "Does what's asked even past the trip's pace or must-visits; closed hours and tight or long "
+                   "travel come back as warnings, and only edits that can't be made come back as problems. "
                    'E.g. {"ops":[{"op":"replace","stop":"Musée Rodin","new_place":"Sainte-Chapelle"}]}')
     args_model = PlanChangeArgs
     read_only = False
@@ -327,8 +341,9 @@ class RelaxDayArgs(BaseModel):
 
 class RelaxDay(Tool[RelaxDayArgs]):
     name = "relax_day"
-    description = ("Make a day more relaxed. Call with just day to get its stops and how many to keep, choose which "
-                   "to drop, then call again with drop to propose it.")
+    description = ("Make a day more relaxed. Call with just day to get its stops and a suggested number to keep, "
+                   "choose which to drop (exactly the ones the traveler named, if they did), then call again with "
+                   "drop to propose it.")
     args_model = RelaxDayArgs
     read_only = False
 
@@ -346,24 +361,26 @@ class RelaxDay(Tool[RelaxDayArgs]):
         except Problem as exc:
             return {"ok": False, "problems": [str(exc)]}
         visits = plan.visits[i]
+        if not any(is_stop(a) for a in visits):
+            return {"ok": False, "note": f"Day {args.day} has no stops to drop. Offer to start it later or give "
+                                         "its visits more time instead."}
         count = sum(counts_toward_pace(a) for a in visits)
-        if count <= 1:
-            return {"ok": False, "note": f"Day {args.day} has {count} activity; there's nothing to drop. Offer "
-                                         "to move it later or give it more time instead."}
         relaxed = pace_limit(config, "relaxed")
-        keep_at_most = max(count - 2, min(relaxed, count - 1))
+        suggest_keep = max(count - 2, min(relaxed, count - 1), 0)
         if not args.drop:
             return {
                 "day": args.day,
                 "stops": [{"place_id": a.place_id, "name": a.name, "start": a.start_time, "end": a.end_time,
                            "category": a.category,
-                           "locked": "must-visit" if a.must_visit else "meal" if not counts_toward_pace(a) else None,
+                           "avoid_dropping": "must-visit" if a.must_visit else "meal" if not counts_toward_pace(a)
+                           else None,
                            "fit": fit_word(a.score) if a.score is not None else None}
                           for a in visits],
                 "activities_now": count,
-                "keep_at_most": keep_at_most,
-                "rules": "Drop activities until at most keep_at_most remain. Never drop a locked stop. Prefer the "
-                         "lowest fit and stops far from the rest of the day. Then call relax_day with drop.",
+                "suggest_keep": suggest_keep,
+                "rules": "If the traveler named what to drop, drop exactly that, whatever it is. Otherwise drop "
+                         "activities until about suggest_keep remain, preferring the lowest fit and stops far from "
+                         "the rest of the day, and keep avoid_dropping stops. Then call relax_day with drop.",
             }
         names: list[str] = []
         ops: list[PlanOp] = []
@@ -372,13 +389,7 @@ class RelaxDay(Tool[RelaxDayArgs]):
                 _, activity = plan.find(ref, on_day=args.day)
             except Problem as exc:
                 return {"ok": False, "problems": [str(exc)]}
-            if not counts_toward_pace(activity):
-                return {"ok": False, "problems": [f"{activity.name} is a meal; keep it and drop an activity."]}
             names.append(activity.name)
             ops.append(PlanOp(op="remove", stop=activity.place_id or activity.name))
-        left = count - len(ops)
-        if left > keep_at_most:
-            return {"ok": False, "problems": [f"That leaves {left} activities; drop {left - keep_at_most} more to "
-                                              f"reach {keep_at_most}."]}
         line = f"Make day {args.day} more relaxed: drop {', '.join(names)}"
         return await propose(ctx, ops, relaxing=args.day, line=line)

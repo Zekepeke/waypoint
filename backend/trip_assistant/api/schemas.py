@@ -51,6 +51,7 @@ class ChangeSetOut(_CamelModel):
     id: str
     status: ChangeStatus
     summary: list[str]
+    warnings: list[str] = Field(default_factory=list)  # proposed anyway; the card shows them
     preview: ChangePreview
     replans: bool = False  # applying it plans the itinerary again from the new settings
     created_at: datetime
@@ -60,7 +61,8 @@ class ChangeSetOut(_CamelModel):
 
     @classmethod
     def of(cls, change: ChangeSet) -> ChangeSetOut:
-        return cls(id=change.id, status=change.status, summary=change.summary, preview=change.preview,
+        return cls(id=change.id, status=change.status, summary=change.summary, warnings=change.warnings,
+                   preview=change.preview,
                    replans=change.replans, created_at=change.created_at, applied_at=change.applied_at,
                    discarded_at=change.discarded_at, undone_at=change.undone_at)
 

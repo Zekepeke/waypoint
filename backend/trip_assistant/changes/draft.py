@@ -32,6 +32,7 @@ class ChangeDraft:
     summary: list[str] = field(default_factory=list)  # the change log so far
     trip_changes: Optional[TripFieldChanges] = None  # new trip settings so far
     fields: list[FieldDiff] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)  # what the plan edits so far run into (changes/verify.py)
 
     @property
     def is_empty(self) -> bool:
@@ -48,9 +49,11 @@ class ChangeDraft:
         """The plan as the draft would leave it: `planned` (the stored plan) with the edits so far."""
         return self.days if self.days is not None else tuple(planned)
 
-    def propose_days(self, days: Sequence[Day], lines: Sequence[str]) -> None:
+    def propose_days(self, days: Sequence[Day], lines: Sequence[str], warnings: Sequence[str] = ()) -> None:
+        """`warnings` are for the whole plan as edited so far, so they replace the last call's."""
         self.days = tuple(days)
         self.summary.extend(lines)
+        self.warnings = list(warnings)
 
     def plan_edit(self) -> Optional[PlanEditRequest]:
         return plan_edit_from(self.days) if self.days is not None else None
