@@ -10,3 +10,5 @@ export { default as ConversationSwitcher } from "./ConversationSwitcher";
 export type { ConversationSwitcherProps } from "./ConversationSwitcher";
 export { default as AssistantPlaceCard } from "./AssistantPlaceCard";
 export type { AssistantPlaceCardProps } from "./AssistantPlaceCard";
+export { default as ResizeHandles } from "./ResizeHandles";
+export type { BoxSize, ResizeHandlesProps } from "./ResizeHandles";
