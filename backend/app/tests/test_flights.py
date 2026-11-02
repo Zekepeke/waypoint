@@ -614,3 +614,43 @@ async def test_seaplane_is_not_used_as_default_flight():
     assert is_seaplane_flight(results[0]) is False
     assert results[0].origin_airport.iata == "YVR"
     assert results[0].airline == "Air Canada"
+
+
+def test_deduplicate_flights_based_on_flight_id():
+    from app.services.flights.service import deduplicate_flight_options
+    f1 = FlightRouteResult(
+        id="FLIGHT-123",
+        origin_airport=AirportLocation(iata="ORD", name="O'Hare", latitude=41.97, longitude=-87.91),
+        destination_airport=AirportLocation(iata="CDG", name="Charles de Gaulle", latitude=49.01, longitude=2.55),
+        airline="Air France",
+        flight_number="AF123",
+        duration_text="8h 20m",
+        stops=0,
+        price_usd=850.0,
+    )
+    # Duplicate with same flight id (even with slightly different price/formatting)
+    f1_dup = FlightRouteResult(
+        id="FLIGHT-123",
+        origin_airport=AirportLocation(iata="ORD", name="O'Hare", latitude=41.97, longitude=-87.91),
+        destination_airport=AirportLocation(iata="CDG", name="Charles de Gaulle", latitude=49.01, longitude=2.55),
+        airline="Air France",
+        flight_number="AF123",
+        duration_text="8h 20m",
+        stops=0,
+        price_usd=890.0,
+    )
+    # Different flight
+    f2 = FlightRouteResult(
+        id="FLIGHT-456",
+        origin_airport=AirportLocation(iata="ORD", name="O'Hare", latitude=41.97, longitude=-87.91),
+        destination_airport=AirportLocation(iata="CDG", name="Charles de Gaulle", latitude=49.01, longitude=2.55),
+        airline="United Airlines",
+        flight_number="UA456",
+        duration_text="8h 30m",
+        stops=0,
+        price_usd=820.0,
+    )
+    deduped = deduplicate_flight_options([f1, f1_dup, f2])
+    assert len(deduped) == 2
+    assert deduped[0].id == "FLIGHT-123"
+    assert deduped[1].id == "FLIGHT-456"

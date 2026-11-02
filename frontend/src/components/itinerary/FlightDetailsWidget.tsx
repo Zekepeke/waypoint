@@ -250,12 +250,35 @@ export default function FlightDetailsWidget({
     }
   }
 
+  const allAvailableOptions = React.useMemo(() => {
+    const list: FlightRouteResult[] = [];
+    const seen = new Set<string>();
+    const add = (opt?: FlightRouteResult | null) => {
+      if (!opt) return;
+      const orig = opt.originAirport?.iata || "";
+      const dest = opt.destinationAirport?.iata || "";
+      const num = (opt.flightNumber || "").trim().replace(/\s+/g, "").toUpperCase();
+      const routeKey = orig && dest && num ? `${orig}_${dest}_${num}` : num;
+      const flightId = (opt.id || routeKey).trim().toUpperCase();
+      const key = flightId || `${opt.airline}::${opt.flightNumber}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        list.push(opt);
+      }
+    };
+    if (liveFlight) add(liveFlight);
+    options.forEach(add);
+    if (flightResponse?.options) flightResponse.options.forEach(add);
+    if (flightResponse?.additionalSuggestions) flightResponse.additionalSuggestions.forEach(add);
+    return list.filter(isLiveProviderFlight);
+  }, [liveFlight, options, flightResponse]);
+
   const effectiveOptions =
-    options.length > 1
-      ? options
+    allAvailableOptions.length > 1
+      ? allAvailableOptions
       : liveFlight
       ? buildAlternativeFlightOptions(liveFlight)
-      : options;
+      : allAvailableOptions;
 
   // State 1: When searching for flights and no real flight is ready yet
   if (loading && !liveFlight) {
@@ -604,7 +627,7 @@ export default function FlightDetailsWidget({
                     <path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z" />
                   </svg>
                   <h4 className="text-xs font-bold text-ink truncate">
-                    Alternative Flights ({options.length})
+                    Alternative Flights ({effectiveOptions.length})
                   </h4>
                 </div>
                 <p className="text-[10px] text-muted mt-0.5">
@@ -623,7 +646,9 @@ export default function FlightDetailsWidget({
             {/* List of options */}
             <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
                 {effectiveOptions.map((opt, idx) => {
-                  const isSelected = selectedOptionIdx === idx;
+                  const optId = (opt.id || opt.flightNumber || "").trim().replace(/\s+/g, "").toUpperCase();
+                  const liveId = (liveFlight?.id || liveFlight?.flightNumber || "").trim().replace(/\s+/g, "").toUpperCase();
+                  const isSelected = selectedOptionIdx === idx || Boolean(optId && liveId && optId === liveId);
                   const optFirstSeg = opt.segments[0];
                   const optLastSeg = opt.segments[opt.segments.length - 1] ?? optFirstSeg;
                   const optDepTime = formatFlightTime(optFirstSeg?.departingAt);
@@ -645,7 +670,7 @@ export default function FlightDetailsWidget({
 
                   return (
                     <div
-                      key={idx}
+                      key={opt.id || `${opt.airline}-${opt.flightNumber || idx}-${idx}`}
                       className={`p-2.5 rounded-xl border transition-all ${
                         isSelected
                           ? "border-teal-500 bg-teal-500/5 shadow-sm ring-1 ring-teal-500/30"

@@ -150,6 +150,7 @@ def parse_duffel_offers(
 
             results.append(
                 FlightRouteResult(
+                    id=offer.get("id") or first_seg.flight_number.strip().replace(" ", "").upper(),
                     origin_airport=first_seg.origin,
                     destination_airport=last_seg.destination,
                     airline=primary_airline,
@@ -171,6 +172,23 @@ def parse_duffel_offers(
 
     if not results:
         return []
+
+    unique_results: list[FlightRouteResult] = []
+    seen_ids: set[str] = set()
+    for r in results:
+        flight_id = r.id
+        if not flight_id:
+            orig = getattr(getattr(r, "origin_airport", None), "iata", "") or ""
+            dest = getattr(getattr(r, "destination_airport", None), "iata", "") or ""
+            fn = (r.flight_number or "").strip().replace(" ", "").upper()
+            flight_id = f"{orig}_{dest}_{fn}" if orig and dest and fn else fn
+        flight_id = flight_id.strip().upper() if flight_id else ""
+        if flight_id and flight_id in seen_ids:
+            continue
+        if flight_id:
+            seen_ids.add(flight_id)
+        unique_results.append(r)
+    results = unique_results
 
     if preferred_airline:
         target = preferred_airline.strip().lower()

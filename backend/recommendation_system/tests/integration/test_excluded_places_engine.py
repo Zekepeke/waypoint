@@ -7,7 +7,7 @@ import pytest
 
 from recommendation_system import engine
 from recommendation_system.tests.fakes.places import FakePlacesClient, poi_id
-from recommendation_system.tests.helpers import make_request
+from recommendation_system.tests.helpers import make_request, road_trip_request
 
 NOW = datetime(2026, 10, 1, tzinfo=timezone.utc)
 
@@ -122,3 +122,32 @@ def test_must_visit_is_scheduled_even_when_style_is_excluded(config, fake_client
     assert "Park Güell" in planned_names(res)
 
 
+
+
+def test_everything_in_an_excluded_area_is_left_out(config, fake_client):
+    from recommendation_system import geo
+    from recommendation_system.domain import LatLng
+    from recommendation_system.tests.fakes.places import STADIUM_ID
+
+    center = LatLng(41.3809, 2.1228)
+    reach = 1.4 + config.search.excluded_buffer_km
+
+    def distances(res):
+        where = {c.place.id: c.place.location for c in res.pool.candidates}
+        return [geo.haversine_km(center, where[r.place_id]) for r in res.recommendations]
+
+    assert any(d <= reach for d in distances(run(make_request(), fake_client, config)))  # places to leave out
+
+    result = run(make_request(excludedPlaces=[{"placeId": STADIUM_ID, "name": "Spotify Camp Nou"}]),
+                 FakePlacesClient(config), config)
+    assert all(d > reach for d in distances(result))
+    assert result.days  # the rest of the city is still planned
+
+
+def test_a_road_trips_starting_city_only_has_breakfast(config, fake_client):
+    result = run(road_trip_request(), fake_client, config)
+    assert any(c.segment == "start" for c in result.pool.candidates)  # searched, but not planned
+    start_ids = {c.place.id for c in result.pool.candidates if c.segment == "start"}
+    first = result.days[0].activities
+    assert first[0].is_meal and first[0].name  # breakfast comes from the starting city
+    assert not any(a.place_id in start_ids and not a.is_meal for d in result.days for a in d.activities)

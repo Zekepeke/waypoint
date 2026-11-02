@@ -142,14 +142,26 @@ def test_round_trip_adds_a_leg_home(config, fake_client):
     assert result.stops[1].days >= 1 and result.stops[2].days >= 1  # the far end is a stopping spot too
 
 
-def test_a_stopping_spot_without_room_is_a_quick_stop_on_the_way(config, fake_client):
-    result = run(road_trip_request(roundTrip=True, endDate="2026-11-14"), fake_client, config)
-    skipped = [s for s in result.stops[1:] if s.days == 0]
-    assert len(skipped) == 1
-    assert any(skipped[0].name in w for w in result.warnings)
-    by_id = {r.place_id: r for r in result.recommendations}
-    visited = {by_id[a.place_id].segment for d in result.days for a in d.activities if a.place_id}
-    assert f"stop:{skipped[0].index}" in visited  # its best place is still a stop on the drive past
+def test_every_added_location_needs_a_night(config, fake_client):
+    with pytest.raises(TripTooShort):  # the drive fits in 14 days, but not with a night at each of the stops
+        run(road_trip_request(roundTrip=True, endDate="2026-11-13"), fake_client, config)
+
+
+def test_every_added_location_is_a_stay(config, fake_client):
+    result = run(road_trip_request(roundTrip=True, endDate="2026-11-16"), fake_client, config)
+    assert all(s.days >= 1 for s in result.stops[1:])
+    stayed = {d.stop_index for d in result.days if d.kind == "explore"}
+    assert {1, 2} <= stayed
+
+
+def test_a_round_trip_listing_home_as_the_last_stop_is_the_same_trip(config, fake_client):
+    from recommendation_system.tests.helpers import stop
+    stops = [stop("Dallas"), stop("Grand Canyon National Park")]
+    plain = run(road_trip_request(roundTrip=True, endDate="2026-11-16", stops=stops), fake_client, config)
+    listed = run(road_trip_request(roundTrip=True, endDate="2026-11-16", stops=stops + [stops[0]]),
+                 FakePlacesClient(config), config)
+    assert [s.name for s in listed.stops] == [s.name for s in plain.stops]
+    assert [d.kind for d in listed.days] == [d.kind for d in plain.days]
 
 
 def test_trip_too_short_for_the_drive(config, fake_client):
@@ -241,3 +253,18 @@ def test_fastest_route_is_the_default_and_scenic_compares_alternatives(config):
     assert (True, False) in leg_calls and (False, True) in leg_calls  # alternatives and avoid-highways, per leg
     for slow, fast in zip(scenic.legs, fastest.legs):
         assert slow.duration_min <= fast.duration_min * (1 + config.road_trip.scenic_max_extra_time) + 0.5
+
+
+def test_off_path_distance_only_narrows_the_road_never_the_added_stops(config):
+    """Each added stop is planned like a trip's own destination: its whole area, whatever detourKm is."""
+    def segments(detour_km: float) -> dict[str, int]:
+        request = road_trip_request(endDate="2026-11-16", preferences={"styles": ["nature"], "detourKm": detour_km})
+        result = run(request, FakePlacesClient(config), config)
+        counts: dict[str, int] = {}
+        for r in result.recommendations:
+            counts[r.segment] = counts.get(r.segment, 0) + 1
+        return counts
+
+    tight, wide = segments(1), segments(50)
+    assert tight["route"] < wide["route"]
+    assert {k: v for k, v in tight.items() if k != "route"} == {k: v for k, v in wide.items() if k != "route"}

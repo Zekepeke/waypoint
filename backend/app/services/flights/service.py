@@ -15,6 +15,26 @@ from app.services.flights.nearby_search import search_flight_with_nearby_expansi
 logger = logging.getLogger(__name__)
 
 
+def deduplicate_flight_options(options: list[FlightRouteResult]) -> list[FlightRouteResult]:
+    """Remove duplicate flight options based on their flight ID or normalized flight number."""
+    seen: set[str] = set()
+    unique: list[FlightRouteResult] = []
+    for opt in options:
+        flight_id = opt.id
+        if not flight_id:
+            orig = getattr(getattr(opt, "origin_airport", None), "iata", "") or ""
+            dest = getattr(getattr(opt, "destination_airport", None), "iata", "") or ""
+            fn = (opt.flight_number or "").strip().replace(" ", "").upper()
+            flight_id = f"{orig}_{dest}_{fn}" if orig and dest and fn else fn
+        flight_id = flight_id.strip().upper() if flight_id else ""
+        if flight_id and flight_id in seen:
+            continue
+        if flight_id:
+            seen.add(flight_id)
+        unique.append(opt)
+    return unique
+
+
 async def _search_single_pair(
     departure_city: str,
     destination_city: str,
@@ -73,6 +93,7 @@ async def _search_single_pair(
                 )
 
             if ignav_options:
+                ignav_options = deduplicate_flight_options(ignav_options)
                 logger.info("Tier 1 (Ignav) returned %d flight options", len(ignav_options))
                 # Ensure public land airport flights are prioritized and seaplanes are not default
                 ignav_options.sort(key=lambda f: (1 if is_seaplane_flight(f) else 0, f.price_usd or 999999.0))
@@ -103,6 +124,7 @@ async def _search_single_pair(
                 client=duffel_c,
             )
             if duffel_options:
+                duffel_options = deduplicate_flight_options(duffel_options)
                 logger.info("Tier 2 (Duffel) returned %d flight options", len(duffel_options))
                 # Ensure public land airport flights are prioritized and seaplanes are not default
                 duffel_options.sort(key=lambda f: (1 if is_seaplane_flight(f) else 0, f.price_usd or 999999.0))

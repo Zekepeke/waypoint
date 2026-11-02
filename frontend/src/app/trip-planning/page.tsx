@@ -1438,8 +1438,8 @@ function TripPlanningContent({
   // provider search and Firestore reads).
   const hotelsAskedFor = useRef<string | null>(null);
   useEffect(() => {
-    if (!hotelsEnabled || !tripId) return;
-    if (loadedTrip?.hotelOptions?.options && loadedTrip.hotelOptions.options.length > 0) return;
+    if (!hotelsEnabled || !tripId || pageLoading || !loadedTrip) return;
+    if (loadedTrip.hotelOptions?.options && loadedTrip.hotelOptions.options.length > 0) return;
     if (hotelsAskedFor.current === tripId) return;
     hotelsAskedFor.current = tripId;
     const askedFor = tripId;
@@ -1453,7 +1453,7 @@ function TripPlanningContent({
       .catch(() => {
         // Non-blocking
       });
-  }, [hotelsEnabled, tripId, loadedTrip?.hotelOptions]);
+  }, [hotelsEnabled, tripId, pageLoading, loadedTrip]);
 
   const [selectedDayFilter, setSelectedDayFilter] = useState<number | null>(null);
   const defaultPreviewStart = React.useMemo(() => getTodayDateString(), []);
@@ -3655,12 +3655,19 @@ function TripPlanningContent({
             setSelectedFlight(f);
             if (tripId && canEditPlan) {
               const opts = loadedTrip?.flightRoute?.options || [];
-              const idx = opts.findIndex(
-                (o) =>
-                  o.airline === f.airline &&
-                  o.priceUsd === f.priceUsd &&
-                  o.segments?.[0]?.origin?.iata === f.segments?.[0]?.origin?.iata
-              );
+              const fId = (f.id || f.flightNumber || "").trim().replace(/\s+/g, "").toUpperCase();
+              let idx = opts.findIndex((o) => {
+                const oId = (o.id || o.flightNumber || "").trim().replace(/\s+/g, "").toUpperCase();
+                return Boolean(oId && fId && oId === fId);
+              });
+              if (idx < 0) {
+                idx = opts.findIndex(
+                  (o) =>
+                    o.airline === f.airline &&
+                    o.priceUsd === f.priceUsd &&
+                    o.segments?.[0]?.origin?.iata === f.segments?.[0]?.origin?.iata
+                );
+              }
               if (idx >= 0) {
                 void selectTripFlightOption(tripId, idx);
               }

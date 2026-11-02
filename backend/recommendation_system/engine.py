@@ -93,16 +93,18 @@ async def generate(
     """Full pipeline. Pass `pool` to re-plan from a stored search (no Places calls). The departure city, which
     only prices the flight, is looked up alongside the search."""
     departure = budget.resolve_departure(request, client, config)
+    excluded = search.resolve_excluded_areas(
+        list(request.excluded_places) + list(request.preferences.excluded_places), client, config)
     if pool is None:
-        pool, resolved = await asyncio.gather(search.build_pool(request, client, config), departure)
+        pool, resolved, areas = await asyncio.gather(search.build_pool(request, client, config), departure, excluded)
     else:
-        resolved = await departure
-    return plan(request, pool, config, now, resolved)
+        resolved, areas = await asyncio.gather(departure, excluded)
+    return plan(request, pool, config, now, resolved, areas)
 
 
 def plan(
     request: GenerateRequest, pool: SearchPool, config: RecommenderConfig, now: Optional[datetime] = None,
-    departure: Optional[ResolvedStop] = None,
+    departure: Optional[ResolvedStop] = None, excluded_areas: Optional[list[search.ExcludedArea]] = None,
 ) -> GenerationResult:
     """Plan the trip, then fit it to the budget: while it costs more than preferences.budgetUsd, plan again
     with expensive places scoring lower, a step stronger each time (budget.fit_strengths). Each pass is pure
@@ -114,12 +116,12 @@ def plan(
     transit = budget.local_transit_per_day(request, pool, config)
     limit = request.preferences.budget_usd
 
-    result = _plan_once(request, pool, config, now, transport, transit, strength=0.0)
+    result = _plan_once(request, pool, config, now, transport, transit, 0.0, excluded_areas or [])
     if limit is None or result.budget is None or result.budget.total_usd <= limit:
         return result
     cheapest = result.budget.total_usd
     for strength in config.budget.fit_strengths:
-        attempt = _plan_once(request, pool, config, now, transport, transit, strength)
+        attempt = _plan_once(request, pool, config, now, transport, transit, strength, excluded_areas or [])
         if attempt.budget is None:
             continue
         if attempt.budget.total_usd <= limit:
@@ -189,7 +191,7 @@ def _is_candidate_style_excluded(
 
 def _plan_once(
     request: GenerateRequest, pool: SearchPool, config: RecommenderConfig, now: datetime,
-    transport: TransportCost, transit: float, strength: float,
+    transport: TransportCost, transit: float, strength: float, excluded_areas: list[search.ExcludedArea],
 ) -> GenerationResult:
     ctx = PlanContext.for_request(request, config)
     warnings = list(pool.warnings)
@@ -219,9 +221,14 @@ def _plan_once(
 
     meal_categories = set(config.meals.categories)
 
+    area_keep = frozenset(explicit_stop_ids)
+    road_trip = request.trip_type == "road_trip"
     candidates = [
         c for c in pool.candidates
-        if (
+        if (c.must_visit or not (excluded_areas and search.in_excluded_area(c.place.location, excluded_areas, area_keep)))
+        # A road trip's starting city is where the traveler already is: only breakfast is planned there.
+        and (c.must_visit or c.category in meal_categories or not (road_trip and c.segment == "start"))
+        and (
             not (excluded_ids or excluded_names)
             or not _is_candidate_excluded(
                 c, excluded_ids, excluded_names, explicit_stop_ids, explicit_stop_names, pool.stops

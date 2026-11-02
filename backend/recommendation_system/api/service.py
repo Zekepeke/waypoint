@@ -758,11 +758,13 @@ async def get_plan_for_trip(
             except Exception as wiki_exc:
                 logger.warning("Wikipedia photo enrichment on get_plan failed: %s", wiki_exc)
 
-    if any(a.place_id and a.about is None for d in days for a in d.activities) or any(
-            s.about is None for s in suggestions):
-        # Plans saved before places carried their details: every place is needed for the visits' facts.
+    missing_act_ids = {a.place_id for d in days for a in d.activities if a.place_id and a.about is None}
+    missing_sug = any(s.about is None for s in suggestions)
+    if missing_act_ids or missing_sug:
+        # Plans saved before places carried their details: only needed places are read.
         filled.append("details")
-        recs = await asyncio.to_thread(repo.load_recommendations, db, trip_id)
+        extra_recs = await asyncio.to_thread(repo.load_recommendations_by_id, db, trip_id, missing_act_ids) if missing_act_ids else []
+        recs = list(suggestions) + extra_recs
         by_id = {r.place_id: r for r in recs}
         try:  # capped like the weather: whatever is still missing is looked up on the next read
             await asyncio.wait_for(_fill_details(days, recs), WEATHER_BUDGET_S)

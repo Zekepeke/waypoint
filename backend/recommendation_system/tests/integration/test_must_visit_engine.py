@@ -29,7 +29,7 @@ def planned(result):
 
 def dallas_durango(**overrides):
     body = {
-        "tripType": "road_trip", "startDate": "2026-11-02", "endDate": "2026-11-04",
+        "tripType": "road_trip", "startDate": "2026-11-02", "endDate": "2026-11-07",
         "stops": [stop("Dallas"), stop("Durango")], "preferences": {"styles": ["sightseeing"], "pace": "moderate"},
     }
     body.update(overrides)

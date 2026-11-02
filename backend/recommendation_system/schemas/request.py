@@ -128,6 +128,10 @@ class GenerateRequest(CamelModel):
     @model_validator(mode="after")
     def _check_shape(self) -> "GenerateRequest":
         limits = get_recommender_config().limits
+        if self.trip_type == "road_trip" and self.round_trip and len(self.stops) > 1 \
+                and self.stops[-1].place_id == self.stops[0].place_id:
+            # The trip form lists the way home as a last stop; a round trip already drives back to the start.
+            self.stops = self.stops[:-1]
         if self.end_date < self.start_date:
             raise ValueError("endDate must be on or after startDate")
         if self.day_count > limits.max_trip_days:

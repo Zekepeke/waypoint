@@ -242,6 +242,7 @@ def parse_ignav_itineraries(
 
             results.append(
                 FlightRouteResult(
+                    id=ignav_id or overall_flight_num.strip().replace(" ", "").upper(),
                     origin_airport=first_origin,
                     destination_airport=final_destination,
                     airline=carrier_name,
@@ -263,6 +264,23 @@ def parse_ignav_itineraries(
 
     if not results:
         return []
+
+    unique_results: list[FlightRouteResult] = []
+    seen_ids: set[str] = set()
+    for r in results:
+        flight_id = r.id
+        if not flight_id:
+            orig = getattr(getattr(r, "origin_airport", None), "iata", "") or ""
+            dest = getattr(getattr(r, "destination_airport", None), "iata", "") or ""
+            fn = (r.flight_number or "").strip().replace(" ", "").upper()
+            flight_id = f"{orig}_{dest}_{fn}" if orig and dest and fn else fn
+        flight_id = flight_id.strip().upper() if flight_id else ""
+        if flight_id and flight_id in seen_ids:
+            continue
+        if flight_id:
+            seen_ids.add(flight_id)
+        unique_results.append(r)
+    results = unique_results
 
     # Sort: Preferred airline first (if matching), then by price ascending
     if preferred_airline:

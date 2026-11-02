@@ -199,7 +199,7 @@ export default function TripsPage() {
     const timer = setTimeout(() => {
       prefetchTimer.current.delete(tripId);
       void prefetchTripWorkspace(tripId);
-    }, 200);
+    }, 600);
     prefetchTimer.current.set(tripId, timer);
   }
 

@@ -205,7 +205,7 @@ road_trip:
   route_resolution_km: 2       # polyline is thinned to this spacing before projecting places onto it
   max_drive_hours_per_day: 6   # preferences.maxDriveHoursPerDay overrides
   min_drive_hours_per_day: 2.5 # spare days slow the drive down to this before going to stopping spots
-  min_days_per_stop: 1         # each stopping spot gets this many days if the trip has room
+  min_days_per_stop: 1         # every location the traveler added is a stop with at least this many nights
   attractiveness_top_k: 10     # a stop's pull = sum of its top-k candidate scores
   # How often to stop on driving days (preferences.stopFrequency): at most one stop per this many
   # minutes of driving. A stretch with nothing scoring min_stop_score is driven straight through.
@@ -214,7 +214,7 @@ road_trip:
   max_stop_min: 90             # a stop on a driving day is at most this long...
   max_highlight_stop_min: 150  # ...unless it's a top sight (found by a "famous attractions" search)
   detour_kmh: 60               # speed off the highway, to a stop and back
-  origin_activities: 1         # things to do in the starting city before setting off
+  origin_activities: 0         # things to do in the starting city before setting off: none, only breakfast
   origin_activity_options: 3   # its best this-many sights are tried in order, so a late opener doesn't cost it
   destination_activities: 2    # things to do on arrival when the destination gets no days of its own
   always_styles: [roadside]    # styles every road trip includes, whatever the traveler picked

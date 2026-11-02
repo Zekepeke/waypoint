@@ -250,11 +250,13 @@ async def get_multi_destination_flight_route(
     tot_mins = total_duration_minutes % 60
     duration_summary = f"{tot_hours}h {tot_mins}m" if tot_hours > 0 else f"{tot_mins}m"
 
+    f_num = " / ".join(s.flight_number for s in segments[:3])
     result = FlightRouteResult(
+        id=f_num.strip().replace(" ", "").upper() if f_num else None,
         origin_airport=segments[0].origin,
         destination_airport=segments[-1].destination,
         airline=preferred_airline or segments[0].airline,
-        flight_number=" / ".join(s.flight_number for s in segments[:3]),
+        flight_number=f_num,
         price_usd=round(total_price, 2),
         price_formatted=f"${int(total_price):,}",
         duration_text=duration_summary if total_duration_minutes > 0 else segments[0].duration,

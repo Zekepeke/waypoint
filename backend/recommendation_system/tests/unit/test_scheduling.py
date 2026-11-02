@@ -143,11 +143,26 @@ def test_a_long_drive_takes_several_days_and_spare_days_slow_it_down(config):
     assert stays[1] == 5  # then the destination gets what's left
 
 
-def test_a_stopping_spot_that_does_not_fit_is_passed_through(config):
+def test_every_added_stop_needs_a_night_so_two_days_are_too_few(config):
     legs = [RouteLeg(500, 330), RouteLeg(500, 330)]  # 5.5h each: one day each
-    stays, stretches = allocate_days(2, [0, 1, 2], legs, [1], 2, {1: 30.0, 2: 1.0}, ctx(config, max_drive=6))
-    assert stays[1] == 0  # no room for a day there: 11h of driving needs both days
-    assert [s.days for s in stretches] == [2]  # one stretch straight through
+    with pytest.raises(TripTooShort):  # 2 driving days + a night at the stop and at the destination
+        allocate_days(2, [0, 1, 2], legs, [1], 2, {1: 30.0, 2: 1.0}, ctx(config, max_drive=6))
+
+
+def test_a_stop_we_added_ourselves_is_only_driven_past_without_room(config):
+    legs = [RouteLeg(500, 330), RouteLeg(500, 330)]
+    stays, stretches = allocate_days(3, [0, 1, 2], legs, [1], 2, {1: 30.0, 2: 1.0}, ctx(config, max_drive=6),
+                                     required={0, 2})
+    assert stays[1] == 0 and stays[2] == 1  # the traveler's destination gets its night, the extra stop doesn't
+    assert [s.days for s in stretches] == [2]
+
+
+def test_each_leg_spends_its_own_share_of_the_spare_days(config):
+    legs = [RouteLeg(200, 120), RouteLeg(200, 120)]  # two short hops: 1 driving day + 1 night each
+    stays, stretches = allocate_days(8, [0, 1, 2], legs, [1], 2, {1: 20.0, 2: 20.0}, ctx(config, max_drive=6))
+    assert [s.days for s in stretches] == [1, 1]  # too short to slow down
+    assert stays[1] == stays[2] == 3  # an equal share each
+    assert sum(stays.values()) + sum(s.days for s in stretches) == 8
 
 
 def test_trip_too_short_for_the_drive(config):

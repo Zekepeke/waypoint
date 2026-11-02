@@ -26,6 +26,26 @@ EARTH_RADIUS_KM = 6371.0088
 MAX_SEARCH_RADIUS_KM = 165.0
 
 
+def deduplicate_flight_options(options: list[FlightRouteResult]) -> list[FlightRouteResult]:
+    """Remove duplicate flight options based on their flight ID or normalized flight number."""
+    seen: set[str] = set()
+    unique: list[FlightRouteResult] = []
+    for opt in options:
+        flight_id = opt.id
+        if not flight_id:
+            orig = getattr(getattr(opt, "origin_airport", None), "iata", "") or ""
+            dest = getattr(getattr(opt, "destination_airport", None), "iata", "") or ""
+            fn = (opt.flight_number or "").strip().replace(" ", "").upper()
+            flight_id = f"{orig}_{dest}_{fn}" if orig and dest and fn else fn
+        flight_id = flight_id.strip().upper() if flight_id else ""
+        if flight_id and flight_id in seen:
+            continue
+        if flight_id:
+            seen.add(flight_id)
+        unique.append(opt)
+    return unique
+
+
 def is_seaplane_flight(flight: FlightRouteResult) -> bool:
     """Return True if flight departs from or arrives at a seaplane base or water airport."""
     seaplane_keywords = (
@@ -484,6 +504,7 @@ async def search_flight_with_nearby_expansion(
                     break
 
         if found_origin_options:
+            found_origin_options = deduplicate_flight_options(found_origin_options)
             found_origin_options.sort(key=lambda f: (1 if is_seaplane_flight(f) else 0, f.price_usd or 999999.0))
             primary = found_origin_options[0]
             return FlightRouteResponse(
@@ -546,6 +567,7 @@ async def search_flight_with_nearby_expansion(
                     break
 
         if found_dest_options:
+            found_dest_options = deduplicate_flight_options(found_dest_options)
             found_dest_options.sort(key=lambda f: (1 if is_seaplane_flight(f) else 0, f.price_usd or 999999.0))
             primary = found_dest_options[0]
             return FlightRouteResponse(
@@ -619,6 +641,7 @@ async def search_flight_with_nearby_expansion(
             break
 
     if found_combo_options:
+        found_combo_options = deduplicate_flight_options(found_combo_options)
         found_combo_options.sort(key=lambda f: (1 if is_seaplane_flight(f) else 0, f.price_usd or 999999.0))
         primary = found_combo_options[0]
         return FlightRouteResponse(
