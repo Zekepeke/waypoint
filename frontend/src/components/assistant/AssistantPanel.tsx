@@ -50,6 +50,10 @@ export type AssistantPanelProps = PlaceLinkHandlers & {
   onPreviewChange?: (change: AssistantChangeSet | null) => void;
   /** Lets the trip page's preview banner apply or discard the change it shows, the same way the card does. */
   ref?: React.Ref<AssistantPanelHandle>;
+  /** Whether the chat is shown large (the trip page sizes it), and switching that. Without onToggleExpanded there's
+   * no expand button. */
+  expanded?: boolean;
+  onToggleExpanded?: () => void;
 };
 
 export type AssistantPanelHandle = {
@@ -94,6 +98,8 @@ export default function AssistantPanel({
   previewingId = null,
   onPreviewChange,
   ref,
+  expanded = false,
+  onToggleExpanded,
 }: AssistantPanelProps) {
   // Usually already loaded: the trip page prefetches them (lib/assistantCache).
   const [conversations, setConversations] = useState<AssistantConversation[]>(() => cachedConversations(tripId) ?? []);
@@ -204,12 +210,15 @@ export default function AssistantPanel({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      // A dialog over the page (the delete confirmation) closes on its own Escape; the assistant stays open.
-      if (event.key === "Escape" && !document.querySelector(".wp-modal-overlay")) onClose();
+      // A dialog over the page (the delete confirmation) closes on its own Escape; the assistant stays open. A large
+      // chat goes back to its usual size first.
+      if (event.key !== "Escape" || document.querySelector(".wp-modal-overlay")) return;
+      if (expanded && onToggleExpanded) onToggleExpanded();
+      else onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, expanded, onToggleExpanded]);
 
   const selectConversation = async (id: string | null) => {
     const selection = ++selectionRef.current;
@@ -376,11 +385,31 @@ export default function AssistantPanel({
           </h2>
           <p className="wp-meta mt-0.5">Answers come from your itinerary and its places.</p>
         </div>
-        <button type="button" onClick={onClose} className="wp-icon-button -mr-1.5 -mt-1 shrink-0" aria-label="Minimize the assistant" title="Minimize">
-          <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
-            <path d="M4 4l8 8M12 4l-8 8" />
-          </svg>
-        </button>
+        <div className="-mr-1.5 -mt-1 flex shrink-0 items-center gap-0.5">
+          {onToggleExpanded && (
+            <button
+              type="button"
+              onClick={onToggleExpanded}
+              className="wp-icon-button"
+              aria-label={expanded ? "Make the assistant smaller" : "Make the assistant larger"}
+              aria-pressed={expanded}
+              title={expanded ? "Smaller" : "Larger"}
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                {expanded ? (
+                  <path d="M6.5 2.5v4h-4M9.5 13.5v-4h4M6.5 6.5 2 2M9.5 9.5 14 14" />
+                ) : (
+                  <path d="M10 2.5h3.5V6M6 13.5H2.5V10M13.5 2.5 9 7M2.5 13.5 7 9" />
+                )}
+              </svg>
+            </button>
+          )}
+          <button type="button" onClick={onClose} className="wp-icon-button" aria-label="Minimize the assistant" title="Minimize">
+            <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+              <path d="M4 4l8 8M12 4l-8 8" />
+            </svg>
+          </button>
+        </div>
       </div>
 
       <div className="border-b border-border px-4 py-2.5">

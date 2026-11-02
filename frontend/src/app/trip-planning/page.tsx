@@ -147,6 +147,7 @@ function crumbMask(edges: { left: boolean; right: boolean }): React.CSSPropertie
 
 /** Suggestions whose photos load with the plan; the rest load as their cards are scrolled to. */
 const PREFETCHED_SUGGESTIONS = 24;
+const ASSISTANT_EXPANDED_KEY = "waypoint_assistant_expanded";
 
 function addDaysIso(baseIso: string, offsetDays: number): string {
   const d = new Date(`${baseIso.slice(0, 10)}T12:00:00Z`);
@@ -353,6 +354,16 @@ function TripPlanningContent({
   const [linkedPlaces, setLinkedPlaces] = useState<Record<string, SwapSuggestion>>({});
   const openingLinkRef = useRef<string | null>(null); // the link opened last, so a slower fetch can't replace it
   const [assistantOpen, setAssistantOpen] = useState(false);
+  // The chat widened to most of the map, for reading longer answers and change cards; remembered between openings.
+  const [assistantExpanded, setAssistantExpanded] = useState<boolean>(
+    () => typeof window !== "undefined" && localStorage.getItem(ASSISTANT_EXPANDED_KEY) === "1",
+  );
+  const toggleAssistantExpanded = () => {
+    setAssistantExpanded((prev) => {
+      localStorage.setItem(ASSISTANT_EXPANDED_KEY, prev ? "0" : "1");
+      return !prev;
+    });
+  };
   // An assistant change shown on the itinerary and map before it's applied ("Preview on trip"); editing is off
   // meanwhile, so what's previewed is what Apply writes.
   const [previewChange, setPreviewChange] = useState<AssistantChangeSet | null>(null);
@@ -4429,7 +4440,9 @@ function TripPlanningContent({
                 </div>
               ) : tripId && myRole && assistantOpen ? (
                 /* The chat, and a place it linked to beside it (on narrower screens, in its place until closed) */
-                <div className="flex min-h-0 max-h-[42rem] flex-1 items-start justify-end gap-2">
+                <div
+                  className={`flex min-h-0 flex-1 items-start justify-end gap-2 ${assistantExpanded ? "" : "max-h-[42rem]"}`}
+                >
                   {(assistantStop ?? assistantSuggestion) && (
                     <div
                       key={assistantPlaceId}
@@ -4456,8 +4469,11 @@ function TripPlanningContent({
                     </div>
                   )}
                   <div
-                    className={`h-full min-h-0 w-80 flex-col overflow-hidden rounded-2xl border border-border bg-panel/95 shadow-xl backdrop-blur-md animate-in fade-in zoom-in-95 duration-150 origin-top-right sm:w-96 ${
-                      assistantStop ?? assistantSuggestion ? "hidden xl:flex" : "flex"
+                    className={`h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-border bg-panel/95 shadow-xl backdrop-blur-md transition-[width] duration-200 origin-top-right ${
+                      assistantExpanded ? "w-[min(48rem,calc(100vw-5rem))]" : "w-80 sm:w-96 animate-in fade-in zoom-in-95 duration-150"
+                    } ${
+                      // A linked place opens beside the chat where there's room, else in its place until closed.
+                      assistantStop ?? assistantSuggestion ? (assistantExpanded ? "hidden 2xl:flex" : "hidden xl:flex") : "flex"
                     }`}
                   >
                     <AssistantPanel
@@ -4471,6 +4487,8 @@ function TripPlanningContent({
                       onTripChanged={(change) => void handleAssistantChange(change)}
                       previewingId={previewChange?.id ?? null}
                       onPreviewChange={setPreviewChange}
+                      expanded={assistantExpanded}
+                      onToggleExpanded={toggleAssistantExpanded}
                     />
                   </div>
                 </div>

@@ -205,3 +205,24 @@ describe("AssistantPanel", () => {
     await waitFor(() => expect(props.onClose).toHaveBeenCalled());
   });
 });
+
+describe("AssistantPanel's size", () => {
+  it("offers a larger view, and Escape goes back to the usual size before closing", async () => {
+    const onToggleExpanded = vi.fn();
+    const { onClose } = renderPanel({ expanded: true, onToggleExpanded });
+    const toggle = screen.getByRole("button", { name: "Make the assistant smaller" });
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await userEvent.click(toggle);
+    expect(onToggleExpanded).toHaveBeenCalledTimes(1);
+    await userEvent.keyboard("{Escape}");
+    expect(onToggleExpanded).toHaveBeenCalledTimes(2);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("closes on Escape at its usual size, and has no size button when the page can't resize it", async () => {
+    const { onClose } = renderPanel();
+    expect(screen.queryByRole("button", { name: /Make the assistant/ })).not.toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalled();
+  });
+});
