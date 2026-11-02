@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic.alias_generators import to_camel
 
 
@@ -30,6 +30,7 @@ class FlightSegment(_CamelModel):
 
 
 class FlightRouteResult(_CamelModel):
+    id: Optional[str] = None
     origin_airport: AirportLocation
     destination_airport: AirportLocation
     airline: str
@@ -45,6 +46,25 @@ class FlightRouteResult(_CamelModel):
     provider: Optional[str] = None  # "ignav" or "duffel"
     nearby_origin_used: Optional[str] = None
     nearby_destination_used: Optional[str] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _ensure_flight_id(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            flight_id = data.get("id") or data.get("flightId") or data.get("flight_id")
+            if not flight_id:
+                fn = (data.get("flightNumber") or data.get("flight_number") or "").strip().replace(" ", "").upper()
+                orig = data.get("originAirport") or data.get("origin_airport") or {}
+                dest = data.get("destinationAirport") or data.get("destination_airport") or {}
+                orig_iata = orig.get("iata", "") if isinstance(orig, dict) else getattr(orig, "iata", "")
+                dest_iata = dest.get("iata", "") if isinstance(dest, dict) else getattr(dest, "iata", "")
+                if orig_iata and dest_iata and fn:
+                    flight_id = f"{orig_iata}_{dest_iata}_{fn}".upper()
+                elif fn:
+                    flight_id = fn
+            if flight_id:
+                data["id"] = flight_id
+        return data
 
 
 class FlightRouteResponse(_CamelModel):

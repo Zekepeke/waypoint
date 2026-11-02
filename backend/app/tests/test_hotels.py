@@ -242,3 +242,23 @@ async def test_osm_fallback_accommodations_exclusion():
     for opt in resp.options:
         assert opt.property_type not in ("hostel", "motel")
     assert resp.hotel.property_type not in ("hostel", "motel")
+
+
+def test_hotels_in_an_excluded_area_are_dropped():
+    from app.schemas.hotels import HotelLocation, HotelOption, HotelSearchResponse
+    from app.services.hotels import drop_excluded_hotels
+    from recommendation_system.domain import LatLng
+    from recommendation_system.search import ExcludedArea
+
+    def option(id: str, lat: float) -> HotelOption:
+        return HotelOption(id=id, name=id, price_per_night_usd=100, total_price_usd=100,
+                           location=HotelLocation(latitude=lat, longitude=2.0))
+
+    near, far = option("near", 41.0), option("far", 41.5)
+    resp = HotelSearchResponse(has_hotels=True, hotel=near, options=[near, far], recommended_options=[near, far])
+    kept = drop_excluded_hotels(resp, [ExcludedArea("x", "Old Town", LatLng(41.0, 2.0), 5.0)])
+    assert [o.id for o in kept.options] == ["far"] and kept.hotel.id == "far"
+    assert [o.id for o in kept.recommended_options] == ["far"]
+    assert [o.id for o in resp.options] == ["near", "far"]  # the stored response is left whole
+    gone = drop_excluded_hotels(resp, [ExcludedArea("x", "Everywhere", LatLng(41.2, 2.0), 100.0)])
+    assert not gone.has_hotels and gone.hotel is None

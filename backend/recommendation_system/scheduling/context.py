@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Optional
 
 from recommendation_system.config import MealWindow, RecommenderConfig
 from recommendation_system.schemas import GenerateRequest
@@ -21,6 +22,7 @@ class PlanContext:
     used_meals: set[str] = field(default_factory=set)  # restaurants already on the plan
     food_excluded: bool = False
     food_preferred: bool = False
+    user_stop_count: Optional[int] = None  # road trips: the first this-many stops are the traveler's, the rest ours
 
     @classmethod
     def for_request(cls, request: GenerateRequest, config: RecommenderConfig) -> "PlanContext":
@@ -34,6 +36,7 @@ class PlanContext:
             stop_frequency=prefs.stop_frequency,
             food_excluded="food" in excluded_styles,
             food_preferred="food" in preferred_styles,
+            user_stop_count=len(request.stops),
         )
 
     @property

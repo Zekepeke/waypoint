@@ -167,6 +167,7 @@ class SearchConfig(BaseModel):
     max_radius_km: float
     concurrency: int
     timeout_s: float
+    excluded_buffer_km: float = 3.0  # kept off the trip around an excluded place, beyond its own bounds
 
 
 class RoadTripConfig(BaseModel):
