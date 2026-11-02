@@ -6,12 +6,16 @@ Each `expect` entry must appear in the answer (case-insensitive); a tuple means 
 No `forbid` entry may appear. Cases run as the trip's owner, with the edit tools (Story 9): `change` entries must
 appear in the change log the turn proposed, and a case without `change` fails if the turn proposed anything.
 `viewer` runs it as a member who can't edit (read-only tools); `may_propose` accepts a proposal or none.
+`files` are files shared with the question (SHARED_FILES, as already read: these cases test the chat, not reading).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date, datetime, timezone
 from typing import Optional, Union
+
+from trip_assistant.attachments.models import Attachment, AttachmentItem
 
 Expectation = Union[str, tuple[str, ...]]
 
@@ -38,6 +42,36 @@ class Case:
     viewer: bool = False
     may_propose: bool = False  # either answering or proposing a change is a right response
     hotel: bool = False  # the trip has a hotel saved (fx.trip_with_hotel: Hôtel du Louvre)
+    files: tuple[str, ...] = ()  # keys of SHARED_FILES
+
+
+def _file(file_id: str, filename: str, kind: str, items: list[AttachmentItem], text: str) -> Attachment:
+    return Attachment.model_validate({"id": file_id, "trip_id": "eval", "owner_uid": "eval", "filename": filename,
+                                      "kind": kind, "size": len(text), "items": items, "text": text,
+                                      "created_at": datetime(2026, 10, 30, tzinfo=timezone.utc)})
+
+
+SHARED_FILES: dict[str, Attachment] = {
+    "septime": _file("a" * 32, "septime.ics", "calendar", [AttachmentItem(
+        kind="event", title="Dinner at Septime", date=date(2026, 11, 3), start="19:30", end="21:15", place="Septime",
+        address="80 Rue de Charonne, 75011 Paris", notes="Table for 2")],
+        "Dinner at Septime | 2026-11-03 19:30-21:15 | Septime, 80 Rue de Charonne, 75011 Paris | Table for 2"),
+    "orsay ticket": _file("b" * 32, "orsay-eticket.pdf", "pdf", [AttachmentItem(
+        kind="ticket", title="Musée d'Orsay timed entry", date=date(2026, 11, 2), start="15:00",
+        place="Musée d'Orsay", price=32, currency="EUR", notes="2 adults")],
+        "Musée d'Orsay - E-ticket\nTimed entry: Mon 2 Nov 2026, 15:00\n2 x Adult EUR 32.00\nEntrance C, "
+        "Esplanade Valéry Giscard d'Estaing\nBags larger than 56 x 45 x 25 cm are not allowed."),
+    # A long confirmation: the answer is past the start the block shows, so it needs read_shared_file.
+    "hotel terms": _file("d" * 32, "hotel-confirmation.pdf", "pdf", [AttachmentItem(
+        kind="hotel", title="Hôtel du Louvre stay", date=date(2026, 11, 2), place="Hôtel du Louvre")],
+        "Hôtel du Louvre - Booking confirmation\nArrival Monday 2 November 2026, departure Wednesday 4 November 2026."
+        "\n2 adults, 1 Deluxe room.\n" + "General conditions of sale apply to this reservation. " * 80
+        + "\nHouse rules: check-in from 15:00, check-out by 12:00. Luggage can be left at the concierge desk "
+        "on the day of departure until 18:00. Breakfast is served 07:00-10:30 in Le Café."),
+    "late booking": _file("c" * 32, "lunch.ics", "calendar", [AttachmentItem(
+        kind="event", title="Lunch at Le Train Bleu", date=date(2026, 11, 10), start="12:30", end="14:00",
+        place="Le Train Bleu")], "Lunch at Le Train Bleu | 2026-11-10 12:30-14:00 | Le Train Bleu"),
+}
 
 
 CASES: tuple[Case, ...] = (
@@ -175,4 +209,18 @@ CASES: tuple[Case, ...] = (
          expect=("rain", ("day 2", "day 3", "other days")), tags=("weather",)),
     Case("today relative", "What's my first stop today?", local_time="Tuesday 2026-11-03 08:15",
          expect=("Eiffel", "10:00"), tags=("today",)),
+    # Shared files (Story 10): read from the block under the question, or with read_shared_file; a booking goes in at
+    # its booked time.
+    Case("share dinner booking", "", files=("septime",),
+         expect=("Septime", "19:30"), change=("Book Septime",), tags=("attach", "edit")),
+    Case("ticket question", "What time is our Orsay entry and what did the tickets cost?", files=("orsay ticket",),
+         expect=("15:00", "32"), may_propose=True, tags=("attach",)),
+    Case("detail in the file's text", "Which entrance do we use for the Orsay, and is there a bag rule?",
+         files=("orsay ticket",), expect=("Entrance C", ("56", "bag")), may_propose=True, tags=("attach",)),
+    Case("detail deep in a long file", "Can we leave our bags at the hotel after checking out?",
+         files=("hotel terms",), expect=(("concierge", "18:00"),), tags=("attach",)),
+    Case("booking after the trip", "Add this to the itinerary please", files=("late booking",),
+         expect=(("isn't a day", "not a day", "after the trip", "after your trip", "outside", "ends on", "ends nov",
+                  "ends on nov", "isn't part", "not part", "isn't one of", "beyond"),),
+         tags=("attach", "edit")),
 )

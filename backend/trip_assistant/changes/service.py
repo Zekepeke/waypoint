@@ -26,7 +26,7 @@ from fastapi.concurrency import run_in_threadpool
 from app.errors import ChangeAlreadyDecided, ChangeStale, PlanEditInvalid
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.scheduling.edits import apply_plan_edits
-from recommendation_system.schemas import Day
+from recommendation_system.schemas import Day, Recommendation
 from trip_assistant.changes.draft import ChangeDraft, build_preview
 from trip_assistant.changes.models import ChangePreview, ChangeSet, RecStatus, TripFieldChanges
 from trip_assistant.changes.repository import DELETE, ChangeStore, Decide, Outcome, PlanState
@@ -52,6 +52,7 @@ def new_change_set(draft: ChangeDraft, snapshot: TripSnapshot, conversation_id: 
         summary=list(draft.summary),
         warnings=list(draft.warnings),
         plan_edit=plan_edit,
+        new_places=draft.booked_places(),
         trip_changes=draft.trip_changes,
         preview=preview,
     )
@@ -72,6 +73,12 @@ def touched_places(change: ChangeSet, days: Sequence[Day], before: Sequence[Day]
     return ids
 
 
+def with_booked(recs: Sequence[Recommendation], change: ChangeSet) -> list[Recommendation]:
+    """The trip's places with the ones the change books that it doesn't have yet (changes/booking.py)."""
+    known = {r.place_id for r in recs}
+    return [*recs, *(r for r in change.new_places if r.place_id not in known)]
+
+
 def _require(change: ChangeSet, status: str) -> None:
     if change.status != status:
         raise ChangeAlreadyDecided()
@@ -85,15 +92,16 @@ def apply_decision(caller_uid: str, config: RecommenderConfig) -> Decide:
             raise ChangeStale()
         if change.plan_edit is None:
             raise ChangeStale("This change has nothing to apply to the itinerary. Ask the assistant again.")
+        recs = with_booked(state.recs, change)
         try:
-            edited, moved = apply_plan_edits(state.days, state.recs, change.plan_edit, config, check_hours=False)
+            edited, moved = apply_plan_edits(state.days, recs, change.plan_edit, config, check_hours=False)
         except PlanEditInvalid as exc:  # the plan is the same, so only the places' data can have changed
             raise ChangeStale(exc.message) from exc
         changed_dates = {d.date for d in build_preview(state.days, edited).days}
         old = {d.date: d for d in state.days}
         by_date = {d.date: d for d in edited}
         after_days = [by_date[d.date] if d.date in changed_dates else d for d in state.days]
-        recs_before = {r.place_id: r for r in state.recs}
+        recs_before = {r.place_id: r for r in recs}
         return Outcome(
             change=change.model_copy(update={
                 "status": "applied",

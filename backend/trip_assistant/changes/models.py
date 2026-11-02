@@ -12,7 +12,7 @@ from typing import Literal, Optional
 
 from pydantic import Field
 
-from recommendation_system.schemas import Activity
+from recommendation_system.schemas import Activity, Recommendation
 from recommendation_system.schemas.common import CamelModel, LatLngOut
 from recommendation_system.schemas.plan_edit import PlanEditRequest
 
@@ -135,6 +135,8 @@ class ChangeSet(CamelModel):
     # proposed anyway, since they asked for it.
     warnings: list[str] = Field(default_factory=list)
     plan_edit: Optional[PlanEditRequest] = None
+    # Places the plan edit books that the trip's data doesn't have yet (changes/booking.py): added on Apply.
+    new_places: list[Recommendation] = Field(default_factory=list)
     trip_changes: Optional[TripFieldChanges] = None  # applying these plans the trip again
     preview: ChangePreview = Field(default_factory=ChangePreview)
     # Set on Apply, for Undo: the places' statuses a plan edit moved (the days it replaced, and a settings change's

@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Optional
 
-from recommendation_system.schemas import Activity, Day
+from recommendation_system.schemas import Activity, Day, Recommendation
 from recommendation_system.schemas.plan_edit import DayEditIn, PlanEditRequest, PlannedVisitIn
 from trip_assistant.changes.models import (
     ChangePreview,
@@ -34,6 +34,9 @@ class ChangeDraft:
     fields: list[FieldDiff] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)  # what the plan edits so far run into (changes/verify.py)
     notes: list[str] = field(default_factory=list)  # warnings from the edits themselves, part of `warnings`
+    # Booked places the trip's data doesn't have (changes/booking.py), by place_id: they join the trip's places
+    # when the change is applied.
+    new_places: dict[str, Recommendation] = field(default_factory=dict)
 
     @property
     def is_empty(self) -> bool:
@@ -61,6 +64,11 @@ class ChangeDraft:
 
     def plan_edit(self) -> Optional[PlanEditRequest]:
         return plan_edit_from(self.days) if self.days is not None else None
+
+    def booked_places(self) -> list[Recommendation]:
+        """The new places the proposed days still have (an edit later in the turn may have taken one out again)."""
+        planned = {a.place_id for d in self.days or () for a in d.activities if a.place_id}
+        return [rec for place_id, rec in self.new_places.items() if place_id in planned]
 
 
 def plan_edit_from(days: Sequence[Day]) -> PlanEditRequest:

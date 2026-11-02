@@ -30,7 +30,15 @@ from trip_assistant.conversations.repository import ConversationStore, Firestore
 from trip_assistant.llm.client import GroqJSONCompleter, GroqLLMClient, JSONCompleter, LLMClient
 from trip_assistant.tools.read import READ_TOOLS
 from trip_assistant.tools.write import WRITE_TOOLS
-from trip_assistant.tools.registry import FlightLookup, FoundPlace, OffTripPlace, PlaceSearcher, StopFinder, ToolRegistry
+from trip_assistant.tools.registry import (
+    FlightLookup,
+    FoundPlace,
+    OffTripPlace,
+    PlaceLoader,
+    PlaceSearcher,
+    StopFinder,
+    ToolRegistry,
+)
 
 
 # The assistant reads the whole plan and keeps private conversations, so it is for members only (not public or
@@ -180,6 +188,25 @@ def get_place_searcher(
                 [OffTripPlace(name=p.name, reason=p.reason, address=p.address) for p in found.outside])
 
     return search
+
+
+def get_place_loader(
+    client: PlacesClient = Depends(get_places_client),
+    config: RecommenderConfig = Depends(get_recommender_config),
+) -> PlaceLoader:
+    """A place search_places found, loaded by id as the planner loads a must-visit (one details call), made into a
+    place the plan can hold for a booking (changes/booking.py). None for a town or region, or one that's gone."""
+    from recommendation_system.search.must_visit import is_settlement
+    from recommendation_system.schemas import Recommendation
+    from trip_assistant.changes.booking import booked_recommendation
+
+    async def load(place_id: str) -> Optional[Recommendation]:
+        place = await client.place_details(place_id)
+        if place is None or is_settlement(place, config):
+            return None
+        return booked_recommendation(place, config)
+
+    return load
 
 
 def get_trip_writer(

@@ -33,8 +33,10 @@ from trip_assistant.agent.loop import (
     TurnCompleted,
     run_turn,
 )
+from trip_assistant.attachments.models import Attachment
+from trip_assistant.attachments.render import shared_file
 from trip_assistant.context.snapshot import build_snapshot
-from trip_assistant.evals.cases import CASES, Case
+from trip_assistant.evals.cases import CASES, SHARED_FILES, Case
 from trip_assistant.evals.scoring import score
 from trip_assistant.llm.client import GroqLLMClient, LLMClient
 from trip_assistant.llm.types import Usage
@@ -77,16 +79,24 @@ class CaseResult:
 
 async def run_case(case: Case, llm: LLMClient) -> CaseResult:
     snapshot = build_snapshot(fx.trip_with_hotel() if case.hotel else fx.trip(), fx.days(), fx.latest())
+    shared = [SHARED_FILES[key] for key in case.files]
+    files = [shared_file(a, snapshot.trip.start_date, snapshot.trip.end_date) for a in shared]
+
+    async def load_attachment(attachment_id: str) -> Optional[Attachment]:
+        return next((a for a in shared if a.id == attachment_id), None)
+
     ctx = ToolContext(trip_id=snapshot.trip_id, trip=snapshot.trip, user_id="eval", snapshot=snapshot,
-                      today=fx.MONDAY, preloaded_places=fx.recommendations(), search_places=fx.search_places)
+                      today=fx.MONDAY, preloaded_places=fx.recommendations(), search_places=fx.search_places,
+                      load_place=fx.load_place, shared_files={f.id: f for f in files},
+                      load_attachment=load_attachment)
     registry = VIEWER_TOOLS if case.viewer else EDITOR_TOOLS
     known = {a.place_id for d in snapshot.days for a in d.activities if a.place_id}
     prompt = build_messages(rules=rules_for(not case.viewer), trip_section=render_trip_section(snapshot), summary=None,
-                            history=[], question=case.question, local_time=case.local_time)
+                            history=[], question=case.question, local_time=case.local_time, files=files)
     result = CaseResult(name=case.name, passed=False, answer="")
     async for event in run_turn(llm=llm, registry=registry, ctx=ctx, prompt=prompt,
                                 question=case.question, conversation_id=f"eval-{case.name}",
-                                local_time=case.local_time, known_place_ids=known,
+                                local_time=case.local_time, files=files, known_place_ids=known,
                                 known_place_names={a.name: a.place_id for d in snapshot.days for a in d.activities
                                                    if a.place_id},
                                 max_tool_rounds=MAX_EDIT_TOOL_ROUNDS if registry.has_writes else MAX_TOOL_ROUNDS,

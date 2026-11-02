@@ -7,24 +7,28 @@ turn's change draft. As on the trip page, a visit put somewhere pushes the ones 
 refused for lack of room. A closed place or a tight connection is a warning that goes on the card; only an edit that
 can't be made at all (a place the trip's data doesn't have, a day that runs out before midnight) comes back to the
 model to revise.
+A booking (from a file the traveler shared, or one they mention) goes in at its fixed day and time, at a place of the
+trip's or any place search_places finds on the trip (changes/booking.py), without planning the trip again.
 Nothing is written to the trip: the traveler sees the draft as a preview card and applies or discards it.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from datetime import date
 from typing import Literal, Optional, Union
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.errors import PlanEditInvalid
+from app.errors import PlacesUnavailable, PlanEditInvalid
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import LatLng
 from recommendation_system.scheduling.edits import activity_from_recommendation, apply_plan_edits
 from recommendation_system.scheduling.timing import travel_minutes
 from recommendation_system.schemas import Activity, Day, Recommendation
 from trip_assistant.changes.draft import MIXED, build_preview, plan_edit_from
+from trip_assistant.changes.models import PlaceRef
 from trip_assistant.changes.verify import counts_toward_pace, is_stop, pace_limit, verify_plan
 from trip_assistant.context.hours import is_open_at, minutes, periods_for
 from trip_assistant.tools.read.itinerary import _plain, _snapshot, no_plan
@@ -41,7 +45,9 @@ MIN_SQUEEZED = 15  # a visit pushed against midnight keeps at least this long, o
 OP_SHAPES = ('Each op looks like {"op":"replace","stop":"Musée Rodin","new_place":"Sainte-Chapelle"}, '
              '{"op":"remove","stop":"..."}, {"op":"add","new_place":"...","day":2}, '
              '{"op":"move","stop":"...","day":3,"start":"14:00"}, {"op":"retime","stop":"...","start":"15:00"} or '
-             '{"op":"retime","stop":"...","minutes":180} (add/move/retime take "end" or "minutes" for how long).')
+             '{"op":"retime","stop":"...","minutes":180}, or {"op":"book","new_place":"...","day":2,"start":"19:30",'
+             '"end":"21:00"} for a reservation or ticket at its booked time (add/move/retime/book take "end" or '
+             '"minutes" for how long).')
 NOT_FOUND = ("'{ref}' isn't one of this trip's places. Pick one from get_suggestions or places_near; for a place the "
              "trip's data doesn't have, find it with search_places and propose it as a must-visit with "
              "propose_trip_change (applying plans the itinerary again with it in).")
@@ -50,6 +56,43 @@ NEXT = ("The traveler now sees this change as a card under your answer, with its
         "suggestion (\"I'd swap X for Y: ...\"), never as done; don't repeat the steps or ask them to approve.")
 WARNED = ("The card also shows these warnings. Mention each in a short line, and if an easy fix keeps what they asked "
           "for (a later start, a day it's open), offer it as an alternative; don't refuse or water down the change.")
+
+
+_CLOCK = re.compile(r"^(?:\d{4}-\d{2}-\d{2}[T ])?(\d{1,2})(?::?(\d{2}))?(?::\d{2})?\s*([ap]\.?m\.?)?$", re.I)
+
+
+def clock_text(value: str) -> str:
+    """A time as models and booking files write it ("19:30:00", "7:30 PM", "7pm", "1930", "2026-11-03T19:30") as
+    HH:MM; anything else is left for the pattern to refuse (seen in evals, 2026-11-02)."""
+    match = _CLOCK.match(value.strip())
+    if not match:
+        return value
+    hours, mins, half = int(match.group(1)), int(match.group(2) or 0), (match.group(3) or "").lower()
+    if half.startswith("p") and hours < 12:
+        hours += 12
+    elif half.startswith("a") and hours == 12:
+        hours = 0
+    return f"{hours:02d}:{mins:02d}" if hours < 24 and mins < 60 else value
+
+
+_CLOCK_PART = r"\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\.?)?"
+_RANGE = re.compile(rf"^\s*({_CLOCK_PART})\s*(?:-|–|—|to)\s*({_CLOCK_PART})\s*$", re.I)
+_LENGTH = re.compile(r"^(?:(\d+)\s*h(?:ours?|rs?)?)?\s*(?:(\d+)\s*m(?:in(?:ute)?s?)?)?$", re.I)
+
+
+def length_minutes(value: str) -> object:
+    """A length as written ("105", "105 min", "1h45m", "1 hour 45 minutes", "1:45") in minutes; anything else is
+    left for validation to refuse."""
+    text = value.strip()
+    if text.isdigit():
+        return int(text)
+    hours, _, mins = text.partition(":")
+    if hours.isdigit() and mins.isdigit():
+        return int(hours) * 60 + int(mins)
+    match = _LENGTH.match(text)
+    if match and (match.group(1) or match.group(2)):
+        return int(match.group(1) or 0) * 60 + int(match.group(2) or 0)
+    return value
 
 
 class Problem(Exception):
@@ -88,6 +131,14 @@ class Plan:
             if day.day_index + 1 == number:
                 return i
         raise Problem(f"This trip has no day {number}; it has days {[d.day_index + 1 for d in self.days]}.")
+
+    def day_on(self, on: date) -> int:
+        """The day number of a date of the trip."""
+        for day in self.days:
+            if day.date == on:
+                return day.day_index + 1
+        raise Problem(f"{on.isoformat()} isn't a day of this trip; it runs {self.days[0].date.isoformat()} to "
+                      f"{self.days[-1].date.isoformat()}.")
 
     def find(self, ref: str, on_day: Optional[int] = None) -> tuple[int, Activity]:
         """A planned visit by place_id or name (exact, then partial), optionally only on one day."""
@@ -221,11 +272,12 @@ class Plan:
 
 
 # One edit. The names models reach for when they don't read the schema closely ("type", "remove", "add") are accepted
-# too (seen in evals, 2026-10-30), so a call isn't refused over wording. (No docstring: it would be sent to the model.)
+# too (seen in evals, 2026-10-30), so a call isn't refused over wording; so are a date for the day, "time" for the
+# start and "1h45m" for a length, as a booking is written (2026-11-02). (No docstring: it would be sent to the model.)
 class PlanOp(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    op: Literal["remove", "add", "replace", "move", "retime"] = Field(
+    op: Literal["remove", "add", "replace", "move", "retime", "book"] = Field(
         validation_alias=AliasChoices("op", "type", "action"))
     stop: Optional[str] = Field(default=None, max_length=512,
                                 validation_alias=AliasChoices("stop", "place", "remove", "target", "from_place",
@@ -234,15 +286,41 @@ class PlanOp(BaseModel):
     new_place: Optional[str] = Field(default=None, max_length=512,
                                      validation_alias=AliasChoices("new_place", "add", "with", "replacement",
                                                                    "to_place", "to", "replace_with"),
-                                     description="add/replace: the place to put in (name or place_id).")
-    day: Optional[int] = Field(default=None, ge=1, description="add/move: the day it goes on.")
+                                     description="add/replace/book: the place to put in (name or place_id).")
+    day: Optional[int] = Field(default=None, ge=1, description="add/move/book: the day it goes on.")
+    on_date: Optional[date] = Field(default=None, validation_alias=AliasChoices("on_date", "date"),
+                                    description="add/move/book: the date it goes on, instead of day.")
     start: Optional[str] = Field(default=None, pattern=HHMM,
-                                 description="add/move/retime: HH:MM; else the first free slot.")
-    end: Optional[str] = Field(default=None, pattern=HHMM,
-                               description="add/move/retime: HH:MM it ends (with start; retime keeps its start).")
+                                 validation_alias=AliasChoices("start", "time", "start_time", "at"),
+                                 description="add/move/retime: HH:MM; else the first free slot. book: required.")
+    end: Optional[str] = Field(default=None, pattern=HHMM, validation_alias=AliasChoices("end", "end_time", "until"),
+                               description="add/move/retime/book: HH:MM it ends (with start; retime keeps its start).")
     minutes: Optional[int] = Field(default=None, ge=5, le=LAST_END,
                                    validation_alias=AliasChoices("minutes", "duration", "duration_min", "length"),
-                                   description="add/move/retime: how long it lasts, instead of end.")
+                                   description="add/move/retime/book: how long it lasts, instead of end.")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _split_range(cls, data: object) -> object:
+        """A time written as a range ("time": "19:30-21:00") is a start and an end."""
+        if not isinstance(data, dict):
+            return data
+        for key in ("start", "time", "start_time", "at", "slot"):
+            match = _RANGE.match(data[key]) if isinstance(data.get(key), str) else None
+            if match:
+                return {**{k: v for k, v in data.items() if k not in ("start", "time", "start_time", "at", "slot")},
+                        "start": match.group(1), "end": data.get("end") or data.get("end_time") or match.group(2)}
+        return data
+
+    @field_validator("start", "end", mode="before")
+    @classmethod
+    def _as_clock(cls, value: object) -> object:
+        return clock_text(value) if isinstance(value, str) else value
+
+    @field_validator("minutes", mode="before")
+    @classmethod
+    def _as_minutes(cls, value: object) -> object:
+        return length_minutes(value) if isinstance(value, str) else value
 
 
 class PlanChangeArgs(BaseModel):
@@ -296,6 +374,43 @@ async def _new_visit(ctx: ToolContext, plan: Plan, ref: str, places: Sequence[Re
     return found
 
 
+async def _booked_visit(ctx: ToolContext, plan: Plan, ref: str) -> Activity:
+    """The place a booking is at: one of the trip's (by place_id or exact name), else one search_places finds on the
+    trip (found this turn, or searched here), loaded as a new place for the trip (changes/booking.py)."""
+    wanted = _plain(ref)
+    stored = await ctx.stored_places()
+    known = [r for r in stored if r.place_id == ref] or [r for r in stored if _plain(r.name) == wanted]
+    if len(known) == 1:
+        if known[0].category == "lodging":
+            raise Problem(f"{known[0].name} is lodging, not a stop to schedule.")
+        return activity_from_recommendation(known[0], plan.config)
+    found = [p for p in ctx.searched.values() if p.place_id == ref or _plain(p.name) == wanted]
+    if not found and ctx.search_places is not None:
+        try:
+            on_trip, off_trip = await ctx.search_places(_snapshot(ctx).trip, ref)
+        except PlacesUnavailable:
+            raise Problem("Place search isn't available right now, so a place the trip's data doesn't have can't "
+                          "be booked. Try again in a moment.") from None
+        for place in on_trip:
+            ctx.searched[place.place_id] = PlaceRef(place_id=place.place_id, name=place.name)
+        found = [p for p in on_trip if _plain(p.name) == wanted] or (on_trip if len(on_trip) == 1 else [])
+        if not on_trip and off_trip:
+            raise Problem(f"{off_trip[0].name} isn't on this trip: {off_trip[0].reason}.")
+        if len(found) != 1 and on_trip:
+            names = ", ".join(f"{p.name} ({p.address or p.place_id}, place_id {p.place_id})" for p in on_trip[:5])
+            raise Problem(f"Several places match '{ref}': {names}. Book it by its place_id.")
+    if len(found) != 1:
+        raise Problem(f"'{ref}' isn't one of this trip's places and search_places didn't find it on the trip. Search "
+                      "for it by its name as the file or traveler gives it, then book it by the place_id it returns.")
+    if ctx.load_place is None:
+        raise Problem("Places can't be looked up right now; try again in a moment.")
+    rec = ctx.change_draft.new_places.get(found[0].place_id) or await ctx.load_place(found[0].place_id)
+    if rec is None:
+        raise Problem(f"{found[0].name} couldn't be loaded; try again in a moment.")
+    ctx.change_draft.new_places[rec.place_id] = rec
+    return activity_from_recommendation(rec, plan.config)
+
+
 def _planned(plan: Plan, ref: str, places: Sequence[Recommendation]) -> Optional[str]:
     """The place_id of the planned stop `ref` names, if it names exactly one already on the itinerary."""
     by_id = [a for day in plan.visits for a in day if a.place_id and a.place_id == ref]
@@ -328,6 +443,24 @@ def _length(op: PlanOp, name: str, start: Optional[str], default: int) -> int:
 
 async def _run_op(ctx: ToolContext, plan: Plan, op: PlanOp, places: Sequence[Recommendation]) -> str:
     config = plan.config
+    if op.day is None and op.on_date is not None:
+        op = op.model_copy(update={"day": plan.day_on(op.on_date)})
+    if op.op == "book":
+        ref = op.new_place or op.stop
+        if not ref:
+            raise Problem(f"Say which place the booking is at (new_place). {OP_SHAPES}")
+        if op.day is None or op.start is None:
+            raise Problem(f"A booking is at a fixed time: give its day and start (HH:MM) as booked. {OP_SHAPES}")
+        i = plan.day_at(op.day)
+        planned = _planned(plan, ref, places)
+        if planned is not None:  # already on the itinerary: booking it means moving it to the booked time
+            same_day = plan.find(planned)[0] == i
+            return await _run_op(ctx, plan, op.model_copy(update={
+                "op": "retime" if same_day else "move", "stop": planned, "new_place": None,
+                "day": None if same_day else op.day}), places)
+        visit = await _booked_visit(ctx, plan, ref)
+        placed = plan.place(i, visit, op.start, _length(op, visit.name, op.start, _duration(visit, config)))
+        return f"Book {placed.name} on day {op.day}, {placed.start_time}-{placed.end_time}"
     if op.op == "add":
         ref = op.new_place or op.stop
         if not ref:
@@ -428,8 +561,8 @@ async def propose(ctx: ToolContext, ops: Sequence[PlanOp], relaxing: Optional[in
         return {"ok": False, "problems": [str(exc)], "note": "Nothing was proposed. Fix this and call again."}
     candidate = [day.model_copy(update={"activities": acts}) for day, acts in zip(plan.days, plan.visits)]
     try:
-        edited, _ = apply_plan_edits(list(snapshot.days), list(stored), plan_edit_from(candidate), config,
-                                     check_hours=False)
+        edited, _ = apply_plan_edits(list(snapshot.days), [*stored, *draft.new_places.values()],
+                                     plan_edit_from(candidate), config, check_hours=False)
     except PlanEditInvalid as exc:
         return {"ok": False, "problems": [exc.message or "That edit can't be saved."],
                 "note": "Nothing was proposed. Fix this and call again."}
@@ -457,8 +590,8 @@ class ProposePlanChange(Tool[PlanChangeArgs]):
     name = "propose_plan_change"
     description = ("Propose itinerary edits for the traveler to approve: remove, add (a trip place from "
                    "get_suggestions/places_near), replace (swap into the same slot), move to another day, retime "
-                   "(a new start, or a new length with end or minutes). Stops after a visit are pushed later to make "
-                   "room. "
+                   "(a new start, or a new length with end or minutes), book (a reservation or ticket at its booked "
+                   "day and time, at any place on the trip). Stops after a visit are pushed later to make room. "
                    "Does what's asked even past the trip's pace or must-visits; closed hours and tight or long "
                    "travel come back as warnings, and only edits that can't be made come back as problems. "
                    'E.g. {"ops":[{"op":"replace","stop":"Musée Rodin","new_place":"Sainte-Chapelle"}]}')

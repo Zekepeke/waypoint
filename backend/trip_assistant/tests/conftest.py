@@ -24,6 +24,7 @@ from trip_assistant.api.dependencies import (
     get_flight_lookup,
     get_json_completer,
     get_llm_client,
+    get_place_loader,
     get_place_searcher,
     get_stop_finder,
     get_tomtom,
@@ -123,6 +124,7 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> Iterator[Harness]:
     app.dependency_overrides[get_trip_writer] = lambda: write
     app.dependency_overrides[get_stop_finder] = lambda: find_stop
     app.dependency_overrides[get_place_searcher] = lambda: fx.search_places
+    app.dependency_overrides[get_place_loader] = lambda: fx.load_place
     app.dependency_overrides[get_llm_client] = lambda: llm
     app.dependency_overrides[get_weather_service] = lambda: WeatherService(enabled=False)
     app.dependency_overrides[get_tomtom] = lambda: TomTomHours(None)

@@ -16,10 +16,11 @@ from trip_assistant.tools.registry import Tool, ToolContext
 
 MAX_FOUND = 6
 
-NEXT = ("A place marked in_trip_data is already one of the trip's places: use it with the edit tools directly. To put "
-        "any other one on the trip, propose it as a must-visit: propose_trip_change with add_must_visit and its "
-        "place_id (applying plans the itinerary again with it in). Places under off_trip are outside this trip and "
-        "can't be added; say why.")
+NEXT = ("A place marked in_trip_data is already one of the trip's places: use it with the edit tools directly. A "
+        "booking (a reservation or ticket at a set time) goes in with propose_plan_change op book and the place_id. "
+        "To put any other one on the trip, propose it as a must-visit: propose_trip_change with add_must_visit and "
+        "its place_id (applying plans the itinerary again with it in). Places under off_trip are outside this trip "
+        "and can't be added; say why.")
 
 
 class SearchArgs(BaseModel):

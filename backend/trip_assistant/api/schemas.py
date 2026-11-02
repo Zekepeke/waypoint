@@ -7,18 +7,19 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from pydantic.alias_generators import to_camel
 
 from trip_assistant.attachments.models import Attachment, AttachmentItem, AttachmentKind
 from trip_assistant.changes.models import ChangePreview, ChangeSet, ChangeStatus
-from trip_assistant.conversations.models import Conversation, StoredMessage
+from trip_assistant.conversations.models import Conversation, SharedFile, StoredMessage
 
 ChangeId = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{32}$")]
 AttachmentId = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{32}$")]
 ConversationId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)]
 MAX_MESSAGE_CHARS = 2000
+MAX_FILES_PER_MESSAGE = 3
 TITLE_FROM_MESSAGE_CHARS = 60
 
 
@@ -86,6 +87,18 @@ class ChangeSetOut(_CamelModel):
                    discarded_at=change.discarded_at, undone_at=change.undone_at)
 
 
+class SharedFileOut(_CamelModel):
+    """A file shared with a question, as its chip in the chat."""
+
+    id: str
+    filename: str
+    kind: AttachmentKind
+
+    @classmethod
+    def of(cls, shared: SharedFile) -> SharedFileOut:
+        return cls(id=shared.id, filename=shared.filename, kind=shared.kind)
+
+
 class MessageOut(_CamelModel):
     """A message as the chat shows it. Tool calls and results are stored but not shown."""
 
@@ -95,6 +108,7 @@ class MessageOut(_CamelModel):
     content: str
     created_at: datetime
     change: Optional[ChangeSetOut] = None  # the change this answer proposed
+    attachments: list[SharedFileOut] = Field(default_factory=list)  # files shared with a question
 
     @classmethod
     def of(cls, message: StoredMessage, change: Optional[ChangeSet] = None) -> MessageOut:
@@ -102,6 +116,7 @@ class MessageOut(_CamelModel):
         return cls(
             id=message.id, seq=message.seq, role=role, content=message.content or "", created_at=message.created_at,
             change=ChangeSetOut.of(change) if change is not None else None,
+            attachments=[SharedFileOut.of(f) for f in message.attachments],
         )
 
 
@@ -130,9 +145,19 @@ class RenameConversationIn(_CamelModel):
 
 
 class SendMessageIn(_CamelModel):
-    content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_MESSAGE_CHARS)]
+    # May be empty when files are shared: the files are the question.
+    content: Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_MESSAGE_CHARS)] = ""
     # The browser's current local time, so "today" and "tonight" mean the traveler's day.
     client_now: Optional[datetime] = Field(default=None)
+    # Files shared with this message: ids from POST .../assistant/attachments.
+    attachment_ids: list[AttachmentId] = Field(default_factory=list, max_length=MAX_FILES_PER_MESSAGE)
+
+    @model_validator(mode="after")
+    def _says_something(self) -> SendMessageIn:
+        if not self.content and not self.attachment_ids:
+            raise ValueError("Type a question or share a file.")
+        self.attachment_ids = list(dict.fromkeys(self.attachment_ids))
+        return self
 
 
 def title_from_message(text: str) -> str:

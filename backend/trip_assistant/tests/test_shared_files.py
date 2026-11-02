@@ -1,0 +1,170 @@
+"""Files shared in the chat (Story 10): a question carries them to the model as a short block (replayed with it),
+the chat shows them as chips, read_shared_file reads their text, and a booking in one goes on the itinerary at its
+booked time, at a place the trip's data didn't have, and comes off again with Undo."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from trip_assistant.llm.fake import reply, tool_calls
+from trip_assistant.prompts.builder import SHARED_FILES_HEADER
+from trip_assistant.tests.helpers import EDITOR, TRIP_ID, Harness, parse_sse
+from trip_assistant.tests.test_attachments import DINNER_ICS, upload
+
+SEPTIME_ICS = DINNER_ICS.replace(b"Dinner at Le Comptoir", b"Dinner at Septime").replace(
+    b"Le Comptoir du Relais, 9 Carrefour de l'Odeon, 75006 Paris", b"Septime, 80 Rue de Charonne, 75011 Paris")
+
+
+def _share(harness: Harness, data: bytes = SEPTIME_ICS, name: str = "septime.ics") -> str:
+    response = upload(harness, data, name, "text/calendar")
+    assert response.status_code == 201, response.text
+    return str(response.json()["id"])
+
+
+def _ask(harness: Harness, conversation_id: str, content: str, ids: list[str]) -> list[tuple[str, dict[str, Any]]]:
+    response = harness.client.post(harness.url(f"/{conversation_id}/messages"),
+                                   json={"content": content, "attachmentIds": ids})
+    assert response.status_code == 200, response.text
+    return parse_sse(response.text)
+
+
+def _conversation(harness: Harness) -> str:
+    return str(harness.client.post(harness.url(), json={}).json()["id"])
+
+
+def test_a_shared_file_reaches_the_model_and_shows_as_a_chip(harness: Harness) -> None:
+    file_id = _share(harness)
+    harness.llm.scripts = [reply("That's dinner at Septime on day 2 at 19:30.")]
+    conversation_id = _conversation(harness)
+    events = _ask(harness, conversation_id, "", [file_id])
+
+    question = harness.llm.calls[0].messages[-1].content or ""
+    assert SHARED_FILES_HEADER in question
+    assert f'[Shared file "septime.ics" (calendar file), file_id {file_id}]' in question
+    assert "- event: Dinner at Septime | 2026-11-03 (Day 2) 19:30-21:15 | Septime, 80 Rue de Charonne" in question
+
+    done = events[-1][1]["message"]
+    detail = harness.client.get(harness.url(f"/{conversation_id}")).json()
+    assert detail["conversation"]["title"] == "septime.ics"  # named after the file when nothing was typed
+    assert detail["messages"][0]["attachments"] == [{"id": file_id, "filename": "septime.ics", "kind": "calendar"}]
+    assert detail["messages"][0]["content"] == ""
+    assert done["content"] == "That's dinner at Septime on day 2 at 19:30."
+
+
+def test_the_files_block_is_replayed_with_its_question(harness: Harness) -> None:
+    file_id = _share(harness)
+    harness.llm.scripts = [reply("Dinner at Septime, day 2."), reply("At 19:30.")]
+    conversation_id = _conversation(harness)
+    _ask(harness, conversation_id, "What's this?", [file_id])
+    first = harness.llm.calls[0].messages[-1].content
+    _ask(harness, conversation_id, "What time was that?", [])
+    replayed = [m.content for m in harness.llm.calls[1].messages if m.role == "user"]
+    assert replayed[0] == first  # byte-identical: the stored block, not a new rendering
+    assert SHARED_FILES_HEADER not in (replayed[-1] or "")
+
+
+def test_a_message_needs_text_or_a_file(harness: Harness) -> None:
+    conversation_id = _conversation(harness)
+    response = harness.client.post(harness.url(f"/{conversation_id}/messages"), json={"content": "  "})
+    assert response.status_code == 422
+    assert harness.llm.calls == []
+
+
+def test_someone_elses_file_or_an_unknown_one_is_not_found(harness: Harness) -> None:
+    file_id = _share(harness)
+    harness.as_user(EDITOR)
+    conversation_id = _conversation(harness)
+    response = harness.client.post(harness.url(f"/{conversation_id}/messages"),
+                                   json={"content": "Add this", "attachmentIds": [file_id]})
+    assert response.status_code == 404 and response.json()["error"]["code"] == "ATTACHMENT_NOT_FOUND"
+    response = harness.client.post(harness.url(f"/{conversation_id}/messages"),
+                                   json={"content": "Add this", "attachmentIds": ["0" * 32]})
+    assert response.status_code == 404
+    assert harness.llm.calls == []
+
+
+def test_read_shared_file_pages_through_its_text(harness: Harness) -> None:
+    file_id = _share(harness)
+    harness.llm.scripts = [tool_calls(("read_shared_file", '{"file": "septime.ics"}')), reply("It says table for 2.")]
+    _ask(harness, _conversation(harness), "How many people is the booking for?", [file_id])
+    result = harness.llm.calls[1].messages[-1].content or ""
+    assert '"found":true' in result and "Table for 2" in result
+
+
+def test_read_shared_file_only_reads_files_from_this_conversation(harness: Harness) -> None:
+    other = _share(harness)
+    harness.llm.scripts = [tool_calls(("read_shared_file", f'{{"file": "{other}"}}')), reply("I can't see that file.")]
+    _ask(harness, _conversation(harness), "What did my other file say?", [])
+    assert '"found":false' in (harness.llm.calls[1].messages[-1].content or "")
+
+
+def _book(harness: Harness, ops: str) -> dict[str, Any]:
+    file_id = _share(harness)
+    harness.llm.scripts = [tool_calls(("propose_plan_change", ops)), reply("I'd put your Septime booking on day 2.")]
+    events = _ask(harness, _conversation(harness), "Add this to my trip", [file_id])
+    change = next((data["change"] for name, data in events if name == "change_set"), None)
+    assert change is not None, harness.llm.calls[-1].messages[-1].content
+    return change
+
+
+def _day2(harness: Harness) -> list[tuple[str, str, str]]:
+    return [(a.name, a.start_time, a.end_time) for a in harness.changes.plan(TRIP_ID)[1].activities]
+
+
+def test_a_booking_at_a_place_the_trip_doesnt_have_goes_in_at_its_time_and_undoes(harness: Harness) -> None:
+    before = _day2(harness)
+    change = _book(harness, '{"ops":[{"op":"remove","stop":"Dinner Place"},'
+                            '{"op":"book","new_place":"Septime","day":2,"start":"19:30","end":"21:15"}]}')
+    assert change["summary"] == ["Remove Dinner Place from day 2", "Book Septime on day 2, 19:30-21:15"]
+    [day] = change["preview"]["days"]
+    assert [(v["name"], v.get("change")) for v in day["after"]] == [("Eiffel Tower", None), ("Septime", "added")]
+    assert "osm_septime" not in harness.changes.recs[TRIP_ID]  # nothing joins the trip until Apply
+
+    assert harness.client.post(harness.change_url(change["id"], "apply")).status_code == 200
+    assert _day2(harness) == [("Eiffel Tower", "10:00", "12:00"), ("Septime", "19:30", "21:15")]
+    booked = harness.changes.recs[TRIP_ID]["osm_septime"]
+    assert booked.status == "scheduled" and booked.category == "restaurant"
+
+    assert harness.client.post(harness.change_url(change["id"], "undo")).status_code == 200
+    assert _day2(harness) == before
+    assert harness.changes.recs[TRIP_ID]["osm_septime"].status == "below_threshold"  # off the plan, not suggested
+
+
+def test_booking_a_planned_place_moves_it_to_the_booked_time(harness: Harness) -> None:
+    change = _book(harness, '{"ops":[{"op":"book","new_place":"Eiffel Tower","day":2,"start":"15:00"}]}')
+    assert change["summary"] == ["Move Eiffel Tower on day 2 to 15:00-17:00"]
+
+
+def test_a_booking_needs_its_day_and_time(harness: Harness) -> None:
+    file_id = _share(harness)
+    harness.llm.scripts = [tool_calls(("propose_plan_change", '{"ops":[{"op":"book","new_place":"Septime","day":2}]}')),
+                           reply("Which time is it booked for?")]
+    events = _ask(harness, _conversation(harness), "Add this", [file_id])
+    assert "change_set" not in [name for name, _ in events]
+    assert "fixed time" in (harness.llm.calls[1].messages[-1].content or "")
+
+
+def test_a_booking_off_the_trip_is_refused_with_the_reason(harness: Harness) -> None:
+    file_id = _share(harness)
+    harness.llm.scripts = [
+        tool_calls(("propose_plan_change", '{"ops":[{"op":"book","new_place":"Colosseum","day":2,"start":"10:00"}]}')),
+        reply("The Colosseum is in Rome, not on this trip.")]
+    _ask(harness, _conversation(harness), "Add this", [file_id])
+    assert "In Rome, not on this trip" in (harness.llm.calls[1].messages[-1].content or "")
+
+
+def test_a_booking_written_the_way_models_write_it_is_understood(harness: Harness) -> None:
+    # As gpt-oss wrote it in an eval run (2026-11-02): a date for the day, "time", "duration" as text.
+    change = _book(harness, '{"ops":[{"date":"2026-11-03","duration":"1h45m","op":"book","stop":"Septime",'
+                            '"time":"19:30"}]}')
+    assert change["summary"] == ["Book Septime on day 2, 19:30-21:15"]
+
+
+def test_a_booking_on_a_date_off_the_trip_says_which_dates_it_has(harness: Harness) -> None:
+    file_id = _share(harness)
+    harness.llm.scripts = [
+        tool_calls(("propose_plan_change", '{"ops":[{"op":"book","stop":"Septime","date":"2026-11-10","time":"7pm"}]}')),
+        reply("That's after the trip.")]
+    _ask(harness, _conversation(harness), "Add this", [file_id])
+    assert "2026-11-10 isn't a day of this trip; it runs 2026-11-02 to 2026-11-04" in (
+        harness.llm.calls[1].messages[-1].content or "")

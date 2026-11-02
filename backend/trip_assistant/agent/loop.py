@@ -30,7 +30,7 @@ from trip_assistant.agent.events import (
     TurnFailed,
 )
 from trip_assistant.agent.links import clean_links, ids_in_tool_result, link_names, merge_names, names_in_tool_result
-from trip_assistant.conversations.models import MessageUsage, NewMessage, StoredToolCall
+from trip_assistant.conversations.models import MessageUsage, NewMessage, SharedFile, StoredToolCall
 from trip_assistant.llm.client import LLMClient
 from trip_assistant.llm.types import (
     ChatMessage,
@@ -140,12 +140,14 @@ async def run_turn(
     question: str,
     conversation_id: str,
     local_time: Optional[str] = None,
+    files: Sequence[SharedFile] = (),
     known_place_ids: Optional[set[str]] = None,
     known_place_names: Optional[Mapping[str, str]] = None,
     deadline_s: float = TURN_DEADLINE_S,
     max_tool_rounds: int = MAX_TOOL_ROUNDS,
 ) -> AsyncIterator[AgentEvent]:
-    """`prompt` already ends with the question (see prompts.builder); `question` is the text to save for it.
+    """`prompt` already ends with the question (see prompts.builder); `question` is the text to save for it, and
+    `files` the files shared with it.
     `known_place_ids` are the ids a place link may use besides those this turn's tools return (the itinerary's,
     and links in the replayed history); others are reduced to plain names in the saved answer."""
     known = set(known_place_ids or ())
@@ -173,7 +175,8 @@ async def run_turn(
         )
 
     messages = list(prompt)
-    saved: list[NewMessage] = [NewMessage(role="user", content=question, local_time=local_time)]
+    saved: list[NewMessage] = [NewMessage(role="user", content=question, local_time=local_time,
+                                          attachments=list(files))]
     tools = registry.specs()
     answer_parts: list[str] = []
     rejected_calls = 0

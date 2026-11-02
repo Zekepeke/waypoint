@@ -25,9 +25,11 @@ from app.services.weather import WeatherService
 from recommendation_system.config import RecommenderConfig, get_recommender_config
 from recommendation_system.places.tomtom import TomTomHours
 from recommendation_system.schemas import Recommendation
+from trip_assistant.attachments.models import Attachment
 from trip_assistant.changes.draft import ChangeDraft
 from trip_assistant.changes.models import PlaceRef
 from trip_assistant.context.snapshot import TripSnapshot, load_stored_places, usable_places
+from trip_assistant.conversations.models import SharedFile
 from trip_assistant.llm.types import ToolCall, ToolSpec
 
 logger = logging.getLogger(__name__)
@@ -64,6 +66,10 @@ class OffTripPlace:
 
 # Any place by name in the trip's area: the trip page's must-visit search (POST /locations/must-visit/search).
 PlaceSearcher = Callable[[TripOut, str], Awaitable[tuple[list[FoundPlace], list[OffTripPlace]]]]
+# A place search_places found, by place_id, as a scored place the plan can hold (for a booking at a fixed time).
+PlaceLoader = Callable[[str], Awaitable[Optional[Recommendation]]]
+# A file this traveler shared in the conversation, by id, with everything read from it.
+AttachmentLoader = Callable[[str], Awaitable[Optional[Attachment]]]
 
 
 @dataclass
@@ -89,6 +95,10 @@ class ToolContext:
     search_places: Optional[PlaceSearcher] = None
     # Places search_places found on the trip this turn, so an edit tool can propose one as a must-visit.
     searched: dict[str, PlaceRef] = field(default_factory=dict)
+    load_place: Optional[PlaceLoader] = None
+    # Files shared in the conversation's replayed history and with this question, by id; read_shared_file loads one.
+    shared_files: dict[str, SharedFile] = field(default_factory=dict)
+    load_attachment: Optional[AttachmentLoader] = None
     _places: Optional[tuple[Recommendation, ...]] = field(default=None, repr=False)
     _stored: Optional[tuple[Recommendation, ...]] = field(default=None, repr=False)
 

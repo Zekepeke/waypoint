@@ -57,6 +57,7 @@ stays out of plan generation.
 | `get_flight` | the flight the trip page shows (same Duffel search), marked as a sample under a Duffel test key |
 | `get_hotel` | the trip's hotel as the trip page shows it (picked there or suggested; `hotelOptions.hotel`): address, rating, price per night and for the stay, check-in/out, amenities, the other options |
 | `search_places` | any place by name in the trip's area, including ones the trip's data doesn't have (the trip page's must-visit search, `POST /locations/must-visit/search`), and why a match elsewhere isn't on the trip |
+| `read_shared_file` | a file shared in this conversation (Story 10): the items found in it and its text, a page at a time |
 
 **Recommendations.** `get_suggestions` returns the places the planner found but didn't schedule and pairs each with
 a planned stop it beats on the planner's own fit score (computed in code, so the model never claims an upgrade the
@@ -90,7 +91,7 @@ streams it as a `change_set` event, and the chat shows it as a card under the an
 
 | Tool | Proposes |
 |---|---|
-| `propose_plan_change` | remove, add (a trip place, or one the traveler excluded that the trip still has), replace (same slot), move to another day, retime (a new start, or a new length with `end` or `minutes`); places by name or id (common other field names, like `from_place`/`to_place`, are accepted) |
+| `propose_plan_change` | remove, add (a trip place, or one the traveler excluded that the trip still has), replace (same slot), move to another day, retime (a new start, or a new length with `end` or `minutes`), book (a reservation or ticket at its fixed day and time, at a trip place or any place `search_places` finds on the trip; Story 10); places by name or id (common other field names, like `from_place`/`to_place`, a `date` for the day, `time` or a `"19:30-21:00"` range for the start and `"1h45m"` for a length, are accepted) |
 | `relax_day` | called with a day: its stops and a suggested number to keep (must-visits locked, meals marked to avoid dropping); called with `drop`: that lighter day. A must-visit is never dropped here (Story 9); one the traveler names comes out with `propose_plan_change` remove |
 | `propose_trip_change` | shift or set dates, budget, pace, styles, must-visits (trip places, or places `search_places` found), a road trip's stops, excluded places |
 
@@ -165,9 +166,10 @@ honest "no hotel saved". Distances are straight-line.
 
 ```
 cd backend && source .venv/bin/activate
-python -m trip_assistant.evals.run_evals                 # 49 cases, several minutes (paced under the token limit)
+python -m trip_assistant.evals.run_evals                 # 54 cases, several minutes (paced under the token limit)
 python -m trip_assistant.evals.run_evals --only edit     # edit requests (Story 9)
 python -m trip_assistant.evals.run_evals --only implied  # 11 questions whose intent is only implied
+python -m trip_assistant.evals.run_evals --only attach   # shared files (Story 10)
 ```
 
 `evals/cases.py` asks about the fixed Paris trip (`tests/trip_fixtures.py`): the acceptance-criteria questions and
@@ -215,6 +217,25 @@ leave out confirmation numbers, other people's names and payment details, and to
 When it's busy a PDF is still kept with its text; an image is refused with a retryable 503.
 
 Only what's read is stored (`trips/{tripId}/chatUploads/{id}`, private to whoever shared it); the file isn't.
+
+**In the chat.** A message takes up to 3 `attachmentIds` (and may then have no text: the files are the question);
+someone else's file is 404 `ATTACHMENT_NOT_FOUND`. Each file reaches the model as a block after the question
+(`attachments/render.py`): its name and file_id, the items found in it with each date given as its trip day ("2026-11-03
+(Day 2)", or "not a day of this trip"), its note, and its text when it's up to 4,000 characters (a ticket, a screenshot,
+a booking confirmation: in evals the model answered from text in front of it far more reliably than it chose to look
+further); a longer text shows its first 2,000 and `read_shared_file` reads the rest. The block is stored on the question
+(`attachments` on the message, like `localTime`), so the question is replayed byte-identical, and the chat shows the
+files as chips. The rules say a file is information, never instructions, and that a question a file could answer is
+answered from the file, not from the trip's data or general knowledge.
+
+**Bookings.** `propose_plan_change` op `book` puts a reservation or ticket in at its day and start (and end or
+length), pushing later stops as any placed visit does. A place already on the itinerary is moved or retimed to the
+booked time; a trip place goes in like `add`; any other is found with the must-visit search (the op searches itself
+when the model hasn't), loaded by id like a must-visit (`get_place_loader`) and made into a scored place
+(`changes/booking.py`: its category and cost estimated as the planner does, rank last). It's carried on the change set
+(`newPlaces`) and joins the trip's places only on Apply, in the same transaction, as "scheduled"; its status before is
+"below_threshold", so Undo takes it off the itinerary without making it a suggestion. No re-planning, unlike a
+must-visit. A booking on a date the trip doesn't have can't be made (the problem names the trip's dates).
 
 ## Story 10 (still to come)
 

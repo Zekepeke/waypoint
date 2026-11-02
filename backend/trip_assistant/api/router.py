@@ -8,6 +8,8 @@
   POST   /trips/{tripId}/assistant/conversations/{id}/messages         ask; the answer streams back (agent/events.py)
   GET    /trips/{tripId}/assistant/places/{placeId}                    a place an answer links to, for its card
 
+A question can carry files the asker shared (POST .../assistant/attachments, api/attachments.py) by id.
+
 Trip members only. Anything that fails before the answer starts (auth, membership, validation, rate limit) is an
 ordinary JSON error; once streaming, failures arrive as an `error` event. An answer that proposed a change to the
 trip comes with a `change_set` event just before `done`; applying it is api/changes.py.
@@ -28,7 +30,7 @@ from google.cloud.firestore import Client as FirestoreClient
 
 from app.config import Settings, get_settings
 from app.dependencies import get_weather_service, require_profile
-from app.errors import ConversationNotFound, ErrorResponse, PlaceNotFound
+from app.errors import AttachmentNotFound, ConversationNotFound, ErrorResponse, PlaceNotFound
 from app.firebase import get_db
 from app.rate_limit import limit_chat_messages
 from app.schemas.trips import TripOut
@@ -50,10 +52,12 @@ from trip_assistant.agent.loop import (
 )
 from trip_assistant.agent.summary import summarize
 from trip_assistant.api.dependencies import (
+    get_attachment_store,
     get_change_store,
     get_conversation_store,
     get_llm_client,
     get_flight_lookup,
+    get_place_loader,
     get_place_searcher,
     get_stop_finder,
     get_tomtom,
@@ -72,16 +76,26 @@ from trip_assistant.api.schemas import (
     title_from_message,
     visible_messages,
 )
+from trip_assistant.attachments.models import Attachment
+from trip_assistant.attachments.render import shared_file
+from trip_assistant.attachments.repository import AttachmentStore
 from trip_assistant.changes.repository import ChangeStore
 from trip_assistant.changes.service import new_change_set
-from trip_assistant.conversations.models import Conversation
+from trip_assistant.conversations.models import Conversation, SharedFile
 from trip_assistant.conversations.repository import ConversationStore
 from trip_assistant.llm.client import LLMClient
 from trip_assistant.prompts.builder import build_messages, format_local_time, history_window_start
 from trip_assistant.context.snapshot import TripSnapshot, load_trip_snapshot
 from trip_assistant.prompts.context_block import render_trip_section
 from trip_assistant.prompts.system import rules_for
-from trip_assistant.tools.registry import FlightLookup, PlaceSearcher, StopFinder, ToolContext, ToolRegistry
+from trip_assistant.tools.registry import (
+    FlightLookup,
+    PlaceLoader,
+    PlaceSearcher,
+    StopFinder,
+    ToolContext,
+    ToolRegistry,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +115,15 @@ def _itinerary_ids(snapshot: TripSnapshot) -> set[str]:
 
 def _itinerary_names(snapshot: TripSnapshot) -> dict[str, str]:
     return {a.name: a.place_id for d in snapshot.days for a in d.activities if a.place_id}
+
+
+def _my_files(store: AttachmentStore, trip_id: str, ids: list[str], uid: str) -> list[Attachment]:
+    """The files with these ids if the caller shared them all. Someone else's is reported missing, like a
+    conversation."""
+    found = [a for a in store.get_many(trip_id, ids) if a.owner_uid == uid]
+    if len(found) != len(ids):
+        raise AttachmentNotFound()
+    return found
 
 
 def _owned(store: ConversationStore, trip_id: str, conversation_id: str, uid: str) -> Conversation:
@@ -227,8 +250,12 @@ async def send_message(
     flight_lookup: tuple[Optional[FlightLookup], bool] = Depends(get_flight_lookup),
     find_stop: Optional[StopFinder] = Depends(get_stop_finder),
     search_places: PlaceSearcher = Depends(get_place_searcher),
+    load_place: PlaceLoader = Depends(get_place_loader),
+    attachments: AttachmentStore = Depends(get_attachment_store),
 ) -> StreamingResponse:
     conversation = await run_in_threadpool(_owned, store, trip.id, conversation_id, caller.uid)
+    shared = await run_in_threadpool(_my_files, attachments, trip.id, payload.attachment_ids, caller.uid)
+    files = [shared_file(a, trip.start_date, trip.end_date) for a in shared]
     snapshot = await load_trip_snapshot(db, trip)
     turn_starts = conversation.turn_starts
     window_start = history_window_start(len(turn_starts))
@@ -236,9 +263,20 @@ async def send_message(
     history = await run_in_threadpool(store.list_messages, trip.id, conversation_id, from_seq=from_seq)
     local_time = format_local_time(payload.client_now)
     today = payload.client_now.date() if payload.client_now else datetime.now(timezone.utc).date()
+    loaded = {a.id: a for a in shared}
+
+    async def load_attachment(attachment_id: str) -> Optional[Attachment]:
+        if attachment_id not in loaded:
+            found = await run_in_threadpool(attachments.get_many, trip.id, [attachment_id])
+            if found and found[0].owner_uid == caller.uid:
+                loaded[attachment_id] = found[0]
+        return loaded.get(attachment_id)
+
+    in_history: dict[str, SharedFile] = {f.id: f for m in history for f in m.attachments}
     ctx = ToolContext(trip_id=trip.id, trip=trip, user_id=caller.uid, db=db, snapshot=snapshot, today=today,
                       weather=weather, tomtom=tomtom, flights=flight_lookup[0], flights_test_mode=flight_lookup[1],
-                      find_stop=find_stop, search_places=search_places)
+                      find_stop=find_stop, search_places=search_places, load_place=load_place,
+                      shared_files={**in_history, **{f.id: f for f in files}}, load_attachment=load_attachment)
     known_ids = _itinerary_ids(snapshot) | ids_in_links(m.content or "" for m in history)
 
     async def events() -> AsyncIterator[bytes]:
@@ -259,6 +297,7 @@ async def send_message(
             history=history,
             question=payload.content,
             local_time=local_time,
+            files=files,
         )
         async for event in run_turn(
             llm=llm,
@@ -268,6 +307,7 @@ async def send_message(
             question=payload.content,
             conversation_id=conversation_id,
             local_time=local_time,
+            files=files,
             known_place_ids=known_ids,
             known_place_names=_itinerary_names(snapshot),
             max_tool_rounds=MAX_EDIT_TOOL_ROUNDS if registry.has_writes else MAX_TOOL_ROUNDS,
@@ -295,7 +335,7 @@ async def send_message(
                     trip.id,
                     conversation_id,
                     result.messages,
-                    title_if_empty=title_from_message(payload.content),
+                    title_if_empty=title_from_message(payload.content or files[0].filename),
                 )
             except ConversationNotFound:
                 yield encode_event(TurnFailed(ASSISTANT_ERROR, "This conversation was deleted.", retryable=False))

@@ -1,0 +1,59 @@
+"""How a shared file appears to the chat model: a short block after the question, with the items found in it (each
+date given as the trip day it falls on) and the file's text when it's short (a ticket, a screenshot), so a question
+about it needs no lookup. A long text is cut, and read_shared_file pages through the rest. Kept small: it's replayed
+with its question for as long as the question is in the history window. A calendar file's text is its items again,
+so it isn't repeated.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import Optional
+
+from trip_assistant.attachments.models import Attachment, AttachmentItem
+from trip_assistant.conversations.models import SharedFile
+
+MAX_BLOCK_ITEMS = 8
+# A ticket, a screenshot or a booking confirmation goes in whole (up to ~1K tokens): asked about a file, the model
+# answers from what's in front of it far more reliably than it decides to look further (evals, 2026-11-02).
+SHORT_TEXT_CHARS = 4000
+CUT_TEXT_CHARS = 2000  # a longer text (a whole itinerary, terms): its start
+_KIND_WORDS = {"image": "image", "pdf": "PDF", "calendar": "calendar file"}
+
+
+def _day_label(on: Optional[date], trip_start: date, trip_end: date) -> Optional[str]:
+    if on is None:
+        return None
+    if trip_start <= on <= trip_end:
+        return f"{on.isoformat()} (Day {(on - trip_start).days + 1})"
+    return f"{on.isoformat()} (not a day of this trip)"
+
+
+def item_line(item: AttachmentItem, trip_start: date, trip_end: date) -> str:
+    times = f"{item.start}-{item.end}" if item.start and item.end else item.start
+    when = " ".join(p for p in (_day_label(item.date, trip_start, trip_end), times, item.time_zone) if p)
+    where = ", ".join(p for p in (item.place, item.address) if p)
+    price = f"{item.price:g} {item.currency or ''}".strip() if item.price is not None else None
+    return " | ".join(p for p in (f"{item.kind}: {item.title}", when, where, price, item.notes) if p)
+
+
+def shared_file(attachment: Attachment, trip_start: date, trip_end: date) -> SharedFile:
+    lines = [f'[Shared file "{attachment.filename}" ({_KIND_WORDS[attachment.kind]}), file_id {attachment.id}]']
+    if attachment.items:
+        lines.append("Found in it:")
+        lines += [f"- {item_line(item, trip_start, trip_end)}" for item in attachment.items[:MAX_BLOCK_ITEMS]]
+        if len(attachment.items) > MAX_BLOCK_ITEMS:
+            lines.append(f"- and {len(attachment.items) - MAX_BLOCK_ITEMS} more (read_shared_file lists them)")
+    else:
+        lines.append("Nothing in it that could go on an itinerary was found.")
+    if attachment.note:
+        lines.append(f"Note: {attachment.note}")
+    text = attachment.text.strip() if attachment.kind != "calendar" else ""
+    if len(text) <= SHORT_TEXT_CHARS and text:
+        lines.append(f"What it says:\n{text}")
+    elif text:
+        rest = len(text) - CUT_TEXT_CHARS
+        lines.append(f"What it says, only the start: {rest} more characters follow, which read_shared_file (file_id "
+                     f"{attachment.id}, offset {CUT_TEXT_CHARS}) reads. Read them before saying this file doesn't "
+                     f"cover something:\n{text[:CUT_TEXT_CHARS]}…")
+    return SharedFile(id=attachment.id, filename=attachment.filename, kind=attachment.kind, block="\n".join(lines))

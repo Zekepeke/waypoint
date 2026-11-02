@@ -8,6 +8,8 @@ from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
+from trip_assistant.attachments.models import AttachmentKind
+
 MessageRole = Literal["user", "assistant", "tool"]
 
 
@@ -31,6 +33,16 @@ class MessageUsage(_CamelModel):
     latency_ms: int = 0
 
 
+class SharedFile(_CamelModel):
+    """A file shared with a question (trip_assistant/attachments): its chip, and the block the model read about it.
+    The block is stored rather than re-rendered, like local_time, so a replayed question is byte-identical."""
+
+    id: str
+    filename: str
+    kind: AttachmentKind
+    block: str = ""
+
+
 class NewMessage(_CamelModel):
     """A message about to be saved; the store assigns its id, seq and createdAt."""
 
@@ -44,6 +56,7 @@ class NewMessage(_CamelModel):
     name: Optional[str] = None
     usage: Optional[MessageUsage] = None
     change_id: Optional[str] = None  # an answer that proposed a change set (trip_assistant/changes)
+    attachments: list[SharedFile] = Field(default_factory=list)  # questions: the files shared with them
 
 
 class StoredMessage(NewMessage):
