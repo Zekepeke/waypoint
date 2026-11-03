@@ -1,7 +1,7 @@
 """How a shared file appears to the chat model: a short block after the question, with the items found in it (each
 date given as the trip day it falls on) and the file's text when it's short (a ticket, a screenshot), so a question
-about it needs no lookup. A long text is cut, and read_shared_file pages through the rest. Kept small: it's replayed
-with its question for as long as the question is in the history window. A calendar file's text is its items again,
+about it needs no lookup. A long text is cut, and read_shared_file pages through the rest. Later turns replay a shorter
+block (the items, not the text), since it goes with every question while its own is in the history window. A calendar file's text is its items again,
 so it isn't repeated.
 """
 
@@ -48,6 +48,7 @@ def shared_file(attachment: Attachment, trip_start: date, trip_end: date) -> Sha
         lines.append("Nothing in it that could go on an itinerary was found.")
     if attachment.note:
         lines.append(f"Note: {attachment.note}")
+    replay = [*lines, "Its text: read_shared_file."] if attachment.text else list(lines)
     text = attachment.text.strip() if attachment.kind != "calendar" else ""
     if len(text) <= SHORT_TEXT_CHARS and text:
         lines.append(f"What it says:\n{text}")
@@ -56,4 +57,5 @@ def shared_file(attachment: Attachment, trip_start: date, trip_end: date) -> Sha
         lines.append(f"What it says, only the start: {rest} more characters follow, which read_shared_file (file_id "
                      f"{attachment.id}, offset {CUT_TEXT_CHARS}) reads. Read them before saying this file doesn't "
                      f"cover something:\n{text[:CUT_TEXT_CHARS]}…")
-    return SharedFile(id=attachment.id, filename=attachment.filename, kind=attachment.kind, block="\n".join(lines))
+    return SharedFile(id=attachment.id, filename=attachment.filename, kind=attachment.kind, block="\n".join(lines),
+                      replay="\n".join(replay))

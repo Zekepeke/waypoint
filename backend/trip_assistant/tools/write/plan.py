@@ -428,7 +428,7 @@ class ProposePlanChange(Tool[PlanChangeArgs]):
     description = ("Propose itinerary edits for the traveler to approve: remove, add (a trip place from "
                    "get_suggestions/places_near), replace (swap into the same slot), move to another day, retime "
                    "(a new start, or a new length with end or minutes), book (a reservation or ticket at its booked "
-                   "day and time, at any place on the trip). Stops after a visit are pushed later to make room. "
+                   "day and time, by the venue's name: it finds the place on the trip itself, no search first). Stops after a visit are pushed later to make room. "
                    "Does what's asked even past the trip's pace or must-visits; closed hours and tight or long "
                    "travel come back as warnings, and only edits that can't be made come back as problems. "
                    'E.g. {"ops":[{"op":"replace","stop":"Musée Rodin","new_place":"Sainte-Chapelle"}]}')

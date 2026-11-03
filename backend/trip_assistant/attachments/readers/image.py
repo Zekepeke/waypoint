@@ -11,7 +11,10 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 
 from app.errors import AttachmentUnreadable
 
-MAX_SIDE = 1600  # enough to read a booking screenshot's small print; keeps the model's image tokens down
+# Groq shrinks images for the model itself (a 1600 px and a 1024 px screenshot both read as ~790 tokens), but counts
+# a larger upload against the vision model's per-minute limit: ~3,800 of its 8,000 tokens at 1600 px against ~2,700 at
+# 1024 px (measured 2026-11-02). So 1024 px: the same picture for the model, more files read a minute.
+MAX_SIDE = 1024
 _JPEG_QUALITY = 85
 
 

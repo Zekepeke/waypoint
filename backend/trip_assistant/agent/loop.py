@@ -145,6 +145,7 @@ async def run_turn(
     known_place_names: Optional[Mapping[str, str]] = None,
     deadline_s: float = TURN_DEADLINE_S,
     max_tool_rounds: int = MAX_TOOL_ROUNDS,
+    hidden_tools: frozenset[str] = frozenset(),
 ) -> AsyncIterator[AgentEvent]:
     """`prompt` already ends with the question (see prompts.builder); `question` is the text to save for it, and
     `files` the files shared with it.
@@ -177,7 +178,9 @@ async def run_turn(
     messages = list(prompt)
     saved: list[NewMessage] = [NewMessage(role="user", content=question, local_time=local_time,
                                           attachments=list(files))]
-    tools = registry.specs()
+    # Tools this turn can't use (read_shared_file without a shared file) aren't offered: every one is sent with
+    # every call.
+    tools = [spec for spec in registry.specs() if spec.name not in hidden_tools]
     answer_parts: list[str] = []
     rejected_calls = 0
     write_tools = {spec.name for spec in tools} - registry.read_only_names()

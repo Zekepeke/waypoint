@@ -34,13 +34,16 @@ class MessageUsage(_CamelModel):
 
 
 class SharedFile(_CamelModel):
-    """A file shared with a question (trip_assistant/attachments): its chip, and the block the model read about it.
-    The block is stored rather than re-rendered, like local_time, so a replayed question is byte-identical."""
+    """A file shared with a question (trip_assistant/attachments): its chip, the block the model read about it with
+    that question (with the file's text when it's short), and the shorter one later turns replay (without the text,
+    which read_shared_file reads when it's needed). Stored rather than re-rendered, like local_time, so a replayed
+    question is the same every time."""
 
     id: str
     filename: str
     kind: AttachmentKind
     block: str = ""
+    replay: str = ""
 
 
 class NewMessage(_CamelModel):

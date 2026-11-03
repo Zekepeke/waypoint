@@ -229,7 +229,7 @@ def test_large_images_are_shrunk_for_the_model(harness: Harness) -> None:
     upload(harness, make_png(4000, 3000), "big.png", "image/png")
     import base64
     sent = base64.b64decode(harness.reader.calls[0].image_data_url.split(",", 1)[1])
-    assert max(Image.open(io.BytesIO(sent)).size) == 1600
+    assert max(Image.open(io.BytesIO(sent)).size) == 1024
 
 
 def test_the_models_items_are_checked() -> None:

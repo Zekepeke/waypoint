@@ -204,7 +204,8 @@ def test_a_turn_answers_from_the_tool_and_keeps_only_real_links(harness: Harness
     assert tool_message.role == "tool" and '"name":"Musée Rodin"' in (tool_message.content or "")
     # The system prompt carries the trip section; tools are offered on every call.
     assert "Days:\n- Day 1 (Mon 2026-11-02, Paris)" in (harness.llm.calls[0].messages[0].content or "")
-    assert [len(call.tools) for call in harness.llm.calls] == [15, 15]
+    # Every tool but read_shared_file, which only comes with a shared file.
+    assert [len(call.tools) for call in harness.llm.calls] == [14, 14]
 
 
 def test_links_to_places_a_tool_returned_are_kept(harness: Harness) -> None:

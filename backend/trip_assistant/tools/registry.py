@@ -190,12 +190,32 @@ def _model_facing(node: object, in_properties: bool = False) -> object:
     return node
 
 
+def _nullable(node: object) -> object:
+    """`Optional[X] = None` the short way: pydantic writes {"anyOf":[{"type":X},{"type":"null"}],"default":null};
+    {"type":[X,"null"]} says the same in half the characters, on every optional field of every tool in every call."""
+    if isinstance(node, list):
+        return [_nullable(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    node = {key: _nullable(value) for key, value in node.items()}
+    options = node.get("anyOf")
+    if isinstance(options, list) and len(options) == 2 and {"type": "null"} in options:
+        other = next(o for o in options if o != {"type": "null"})
+        if isinstance(other, dict) and isinstance(other.get("type"), str) and "anyOf" not in other:
+            node = {**{k: v for k, v in node.items() if k != "anyOf"}, **other, "type": [other["type"], "null"]}
+            if isinstance(node.get("enum"), list):
+                node["enum"] = [*node["enum"], None]
+    if "default" in node and node["default"] is None:
+        del node["default"]  # leaving a field out means the same
+    return node
+
+
 def _compact_schema(model: type[BaseModel]) -> dict[str, object]:
     """The JSON Schema the model sees: types, enums, defaults and descriptions, without pydantic's titles (they
-    repeat the field names) or the validation keywords above. Nested objects (an edit's list of operations) don't
+    repeat the field names) or the validation keywords above, and optional fields written the short way. Nested objects (an edit's list of operations) don't
     mark fields required either: Groq rejected whole turns over one missing field (2026-10-30), where dispatch would
     have told the model which field to add."""
-    schema = _model_facing(model.model_json_schema())
+    schema = _nullable(_model_facing(model.model_json_schema()))
     assert isinstance(schema, dict)
     for nested in (schema.get("$defs") or {}).values():
         if isinstance(nested, dict):

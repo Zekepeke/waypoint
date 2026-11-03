@@ -9,7 +9,7 @@ from typing import Any
 from trip_assistant.llm.fake import reply, tool_calls
 from trip_assistant.prompts.builder import SHARED_FILES_HEADER
 from trip_assistant.tests.helpers import EDITOR, TRIP_ID, Harness, parse_sse
-from trip_assistant.tests.test_attachments import DINNER_ICS, upload
+from trip_assistant.tests.test_attachments import DINNER_ICS, make_pdf, upload
 
 SEPTIME_ICS = DINNER_ICS.replace(b"Dinner at Le Comptoir", b"Dinner at Septime").replace(
     b"Le Comptoir du Relais, 9 Carrefour de l'Odeon, 75006 Paris", b"Septime, 80 Rue de Charonne, 75011 Paris")
@@ -51,16 +51,23 @@ def test_a_shared_file_reaches_the_model_and_shows_as_a_chip(harness: Harness) -
     assert done["content"] == "That's dinner at Septime on day 2 at 19:30."
 
 
-def test_the_files_block_is_replayed_with_its_question(harness: Harness) -> None:
-    file_id = _share(harness)
-    harness.llm.scripts = [reply("Dinner at Septime, day 2."), reply("At 19:30.")]
+def test_later_turns_replay_a_shorter_block_the_same_every_time(harness: Harness) -> None:
+    pdf = make_pdf(["Musee d'Orsay - Timed entry ticket", "Tuesday 3 November 2026, 14:00", "Entrance C"])
+    harness.reader.answers = [{"text": "", "items": [{"kind": "ticket", "title": "Orsay entry", "date": "2026-11-03",
+                                                      "start": "14:00", "place": "Musee d'Orsay"}]}]
+    file_id = str(upload(harness, pdf, "orsay.pdf", "application/pdf").json()["id"])
+    harness.llm.scripts = [reply("Orsay at 14:00 on day 2."), reply("At 14:00."), reply("Entrance C.")]
     conversation_id = _conversation(harness)
     _ask(harness, conversation_id, "What's this?", [file_id])
-    first = harness.llm.calls[0].messages[-1].content
+    first = harness.llm.calls[0].messages[-1].content or ""
+    assert "What it says:" in first and "Entrance C" in first  # the text, with the question that shared it
     _ask(harness, conversation_id, "What time was that?", [])
-    replayed = [m.content for m in harness.llm.calls[1].messages if m.role == "user"]
-    assert replayed[0] == first  # byte-identical: the stored block, not a new rendering
-    assert SHARED_FILES_HEADER not in (replayed[-1] or "")
+    _ask(harness, conversation_id, "And which entrance?", [])
+    replays = [[m.content or "" for m in call.messages if m.role == "user"][0] for call in harness.llm.calls[1:]]
+    assert "- ticket: Orsay entry | 2026-11-03 (Day 2) 14:00" in replays[0]
+    assert "What it says:" not in replays[0] and "Its text: read_shared_file." in replays[0]
+    assert replays[0] == replays[1]  # stored, so each later prompt still begins with the one before
+    assert "read_shared_file" in [t.name for t in harness.llm.calls[1].tools]  # the file is in the conversation
 
 
 def test_a_message_needs_text_or_a_file(harness: Harness) -> None:

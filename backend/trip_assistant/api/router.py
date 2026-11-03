@@ -100,6 +100,9 @@ from trip_assistant.tools.registry import (
 
 logger = logging.getLogger(__name__)
 
+# Offered only in a conversation with a shared file in the replayed history or with the question.
+FILE_TOOLS = frozenset({"read_shared_file"})
+
 router = APIRouter(prefix="/trips", tags=["assistant"])
 
 _ERRORS: dict[int | str, dict[str, Any]] = {
@@ -324,6 +327,7 @@ async def send_message(
             known_place_names=_itinerary_names(snapshot),
             max_tool_rounds=MAX_EDIT_TOOL_ROUNDS if registry.has_writes else MAX_TOOL_ROUNDS,
             deadline_s=EDIT_TURN_DEADLINE_S if registry.has_writes else TURN_DEADLINE_S,
+            hidden_tools=frozenset() if ctx.shared_files else FILE_TOOLS,
         ):
             if not isinstance(event, TurnCompleted):
                 yield encode_event(event)

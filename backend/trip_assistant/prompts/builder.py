@@ -55,11 +55,14 @@ def format_local_time(client_now: Optional[datetime]) -> Optional[str]:
     return client_now.strftime("%A %Y-%m-%d %H:%M") if client_now is not None else None
 
 
-def user_message(text: str, local_time: Optional[str], files: Sequence[SharedFile] = ()) -> ChatMessage:
+def user_message(text: str, local_time: Optional[str], files: Sequence[SharedFile] = (),
+                 replayed: bool = False) -> ChatMessage:
+    """The question as the model reads it. `replayed`: an earlier question, whose files get their shorter block."""
     content = text if local_time is None else f"(Sent {local_time} traveler's local time)\n{text}"
     if files:
         head = [content.rstrip()] if content.strip() else []  # a file can be shared without a question
-        content = "\n\n".join([*head, SHARED_FILES_HEADER, *(f.block for f in files)])
+        blocks = [(f.replay or f.block) if replayed else f.block for f in files]
+        content = "\n\n".join([*head, SHARED_FILES_HEADER, *blocks])
     return ChatMessage(role="user", content=content)
 
 
@@ -72,7 +75,8 @@ def history_messages(stored: Sequence[StoredMessage]) -> list[ChatMessage]:
 
     def flush() -> None:
         if question is not None and answer is not None:
-            messages.append(user_message(question.content or "", question.local_time, question.attachments))
+            messages.append(user_message(question.content or "", question.local_time, question.attachments,
+                                         replayed=True))
             messages.append(ChatMessage(role="assistant", content=answer.content))
 
     for message in stored:
