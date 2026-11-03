@@ -86,7 +86,8 @@ A destination trip's buffer is the traveler's off-path distance (`preferences.de
 `off_path.destination.max_km`): how far past the destination's own bounds they'll go for day trips.
 Places outside the covered rectangle (the place's own bounds plus any buffer) are dropped, even
 when an edge bubble or a landmark search reached them, so a neighboring town never gets planned into the
-trip. Each bubble gets one OSM category search for activities and one for meal spots, and landmark
+trip. Each bubble gets one OSM category search for activities and meal spots together (capped at both caps
+together; where one kind crowds the other out of a full circle, that kind is asked for again on its own), and landmark
 searches make sure headline sights are found even when a bubble's result cap cut them off; they also carry
 fame and photos for those sights. Wikipedia's geosearch returns at most 500 articles: sorted by distance
 those cover only ~1 km of a dense city, so each landmark search asks twice, by distance (the core around
@@ -119,7 +120,9 @@ runs 07:00–23:00 with breakfast, lunch and dinner planned automatically.
 **Road trips** (`search/road_trip.py`, `scheduling/road_trip.py`). The drive is the trip.
 - *Route:* the fastest, or with `routeStyle: scenic`, each leg's alternatives and an avoid-highways
   route are sampled for sights and the one with the most to see wins if it's at most
-  `scenic_max_extra_time` slower.
+  `scenic_max_extra_time` slower. Scenic only chooses among the roads the router offers: at most
+  `scenic_max_probes` landmark searches per leg, shared by its alternatives, none when there is only one, and the
+  chosen road then gets the usual route landmark searches.
 - *Search:* meal searches in circles covering a continuous band `detourKm` (default and bounds `off_path.road_trip`)
   either side of the road; every `route_query_every_km`, a landmark search (notable places from Wikipedia),
   which is where driving-day stops come from (only notable places reach `min_stop_score`), so roadside

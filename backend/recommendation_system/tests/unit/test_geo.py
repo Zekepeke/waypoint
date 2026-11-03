@@ -122,7 +122,7 @@ def test_the_bubble_budget_grows_bubbles_instead_of_adding_more(config):
     stop = ResolvedStop(0, "Barcelona", "Barcelona", "id", LatLng(41.3874, 2.1686), 0, BARCELONA_VIEWPORT)
     bubbles, areas = cover_stop(stop, 0, ["museums"], config)  # 23 bubbles without the budget
     assert len(bubbles) <= config.search.max_bubbles_per_stop
-    assert len(areas) == 2 * len(bubbles)
+    assert len(areas) == len(bubbles)  # one search per bubble, for things to do and places to eat
     assert bubbles[0].radius_km > config.search.bubble_reference_radius_km
 
 
@@ -153,7 +153,7 @@ def test_a_huge_area_is_cut_around_the_place_and_never_exceeds_the_bubble_budget
     assert ns == ew == 120 and center == tokyo
     stop = ResolvedStop(0, "Tokyo", "Tokyo", "osm_R1543125", tokyo, 0, with_islands)
     bubbles, areas = cover_stop(stop, 0, ["museums"], config)
-    assert len(bubbles) <= config.search.max_bubbles_per_stop and len(areas) == 2 * len(bubbles)
+    assert len(bubbles) <= config.search.max_bubbles_per_stop and len(areas) == len(bubbles)
     assert stop.area_bounds is not None and stop.area_bounds[0].lat > 34  # the islands are out of scope
 
 

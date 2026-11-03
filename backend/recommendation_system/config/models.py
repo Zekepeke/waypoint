@@ -249,6 +249,7 @@ class EnRouteConfig(BaseModel):
     min_gap_km: float = 200              # and well apart from each other
     search_every_km: float = 150         # the stored list is searched in circles along the route, this far apart
     search_radius_km: float = 110
+    max_bubbles: int = 3                 # an added city's search: this many bubbles (not max_bubbles_per_stop)
 
 
 class RoadTripConfig(BaseModel):
@@ -280,6 +281,7 @@ class RoadTripConfig(BaseModel):
     town_radius_km: float
     scenic_max_extra_time: float
     scenic_probe_every_km: float
+    scenic_max_probes: int = 12  # landmark searches per leg to compare its alternative roads by, all of them together
     round_trip: RoundTripConfig = RoundTripConfig()
     en_route: EnRouteConfig = EnRouteConfig()
 

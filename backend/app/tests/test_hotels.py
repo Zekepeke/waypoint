@@ -10,6 +10,14 @@ from app.services.hotels.fallback_provider import OsmHotelFallbackProvider
 from app.services.hotels.service import HotelService
 
 
+@pytest.fixture(autouse=True)
+def _no_live_lodging_search(monkeypatch):
+    """Settings read the repo's .env, whose Geoapify key would send these tests to the real API (costing quota, and
+    failing whenever it is slow or throttling). Without a key the fallback answers with its stand-in hotels."""
+    monkeypatch.setenv("GEOAPIF_API_KEY", "")
+    monkeypatch.setenv("GEOAPIFY_API_KEY", "")
+
+
 @pytest.fixture
 def mock_settings():
     return Settings(

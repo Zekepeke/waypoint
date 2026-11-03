@@ -400,10 +400,48 @@ class OpenDataPlacesClient:
 
     async def search_nearby(self, center: LatLng, radius_km: float, included_types: list[str]) -> list[Place]:
         """OSM places of these types. Meal searches and activity searches get their own result caps
-        (search.max_meal_results / max_activity_results)."""
+        (search.max_meal_results / max_activity_results).
+
+        Both at once (a bubble's things to do and places to eat) are one request, capped at the two caps together:
+        half the requests for the same results wherever the circle holds fewer places than that. Where it holds more
+        (a dense city), the nearest of one kind can crowd out the other, so a kind that got under half its own cap
+        is asked for again on its own."""
         s = self._config.search
         meal_types = set(self._config.meal_types())
-        limit = s.max_meal_results if set(included_types) <= meal_types else s.max_activity_results
+        meals = [t for t in included_types if t in meal_types]
+        acts = [t for t in included_types if t not in meal_types]
+        if not meals or not acts:
+            limit = s.max_meal_results if not acts else s.max_activity_results
+            return await self._search_once(center, radius_km, included_types, limit)
+
+        limit = s.max_meal_results + s.max_activity_results
+        found = await self._search_once(center, radius_km, included_types, limit)
+        if len(found) < limit:
+            return found
+
+        def is_meal(place: Place) -> bool:
+            return place.primary_type in meal_types or bool(meal_types & set(place.types))
+
+        ate = sum(is_meal(p) for p in found)
+        short = [(kind, cap) for kind, got, cap in ((meals, ate, s.max_meal_results),
+                                                     (acts, len(found) - ate, s.max_activity_results))
+                 if got < cap / 2]
+        if not short:
+            return found
+        seen = {p.id for p in found}
+        for kind, cap in short:
+            try:
+                more = await self._search_once(center, radius_km, kind, cap)
+            except PlacesUnavailable:
+                continue  # the combined answer still stands
+            found += [p for p in more if p.id not in seen]
+            seen |= {p.id for p in more}
+        return found
+
+    async def _search_once(self, center: LatLng, radius_km: float, included_types: list[str],
+                           limit: int) -> list[Place]:
+        """One Geoapify search for these types, at most `limit` places, with opening hours and fame filled in."""
+        s = self._config.search
         categories = self._config.sources.geoapify_categories(included_types)
         key = ("nearby", self._config.version, point_key(center.lat, center.lng), round(radius_km, 2),
                tuple(categories), limit)

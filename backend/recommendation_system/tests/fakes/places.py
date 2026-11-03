@@ -364,8 +364,10 @@ class FakePlacesClient:
         country = _country_near(center)
         # Like the real search, a bigger circle finds more places (about one per km², at least
         # results_per_call), up to the per-call result cap.
-        count = min(self.config.search.max_activity_results,
-                    max(self.results_per_call, round(math.pi * radius_km ** 2)))
+        meal_types = set(self.config.meal_types())
+        mixed = bool(meal_types & set(included_types)) and bool(set(included_types) - meal_types)
+        cap = self.config.search.max_activity_results + (self.config.search.max_meal_results if mixed else 0)
+        count = min(cap, max(self.results_per_call, round(math.pi * radius_km ** 2)))
         for i in range(count):
             place_type = rng.choice(included_types)
             if place_type == "restaurant":

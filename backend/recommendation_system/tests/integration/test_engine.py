@@ -52,14 +52,14 @@ def test_whole_city_is_covered_by_bubbles(config, fake_client):
     nearby = [c for c in fake_client.calls if c[0] == "search_nearby"]
     centers = {(round(args[0].lat, 4), round(args[0].lng, 4)) for _, args in nearby}
     assert len(centers) == result.stops[0].bubbles > 1
-    assert len(nearby) == 2 * len(centers)  # one activity + one meal search per bubble
+    assert len(nearby) == len(centers)  # one search per bubble, things to do and places to eat together
     landmark_searches = sum(c[0] == "search_landmarks" for c in fake_client.calls)
     assert landmark_searches >= 1
     # Landmark searches are 10 km circles (Wikipedia's geosearch limit) laid over the whole covered area.
     assert all(args[1] == config.search.landmark_radius_km for kind, args in fake_client.calls
                if kind == "search_landmarks")
     # Every bubble is searched; nothing is dropped to fit a budget.
-    assert fake_client.request_count == 1 + landmark_searches + 2 * len(centers)  # + place details
+    assert fake_client.request_count == 1 + landmark_searches + len(centers)  # + place details
     assert all(r.bubble_index is not None for r in result.recommendations)
 
 

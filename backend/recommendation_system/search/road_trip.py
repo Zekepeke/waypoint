@@ -131,8 +131,15 @@ async def _scenic_leg(
         raise PlacesUnavailable()
     fastest = min(r.legs[0].duration_min for r in options)
     allowed = [r for r in options if r.legs[0].duration_min <= fastest * (1 + rt.scenic_max_extra_time)]
+    if len(allowed) == 1:  # nothing to choose between: no probing
+        return allowed[0], []
     frames = [RouteFrame.build(r, rt.route_resolution_km) for r in allowed]
-    probes = [route_landmark_areas(f, config, every_km=rt.scenic_probe_every_km) for f in frames]
+    # Scenic picks among the roads the router offers; it doesn't go looking. The probes are a sample to compare them
+    # by: at most scenic_max_probes for the whole leg, shared between its alternatives (each at least
+    # scenic_probe_every_km apart), however long the leg is.
+    per_route = max(1, rt.scenic_max_probes // len(frames))
+    probes = [route_landmark_areas(f, config, every_km=max(rt.scenic_probe_every_km, f.cum[-1] / per_route))
+              for f in frames]
     try:
         results = await run_searches(client, [a for areas in probes for a in areas], config.search.deadline_s,
                                      config.search.landmark_grace_s)
@@ -251,7 +258,9 @@ async def road_trip_pool(request: GenerateRequest, client: PlacesClient, config:
         stops, order, spots, route, request.day_count,
         request.preferences.max_drive_hours_per_day or rt.max_drive_hours_per_day, client, config,
         stays=len([s for s in spots if s < user_count]) + (1 if destination is not None else 0))
+    on_the_way: set[int] = set()  # cities added on the way: searched lighter than the traveler's own stops
     if en_route is not None:
+        on_the_way = set(range(len(stops), len(en_route[0])))
         stops, order, spots, note = en_route
         warnings.append(note)
         points = [stops[i].location for i in order]
@@ -274,16 +283,21 @@ async def road_trip_pool(request: GenerateRequest, client: PlacesClient, config:
     areas: list[SearchArea] = []
     excluded = list(set(request.excluded_styles) | set(request.preferences.excluded_styles))
     for i in spots:
-        stop_bubbles, stop_areas = cover_stop(stops[i], len(bubbles), styles, config, excluded_styles=excluded)
+        # A city added on the way gets a night or two at most: a few bubbles and one landmark search at its center.
+        light = i in on_the_way
+        stop_bubbles, stop_areas = cover_stop(stops[i], len(bubbles), styles, config, excluded_styles=excluded,
+                                              max_bubbles=rt.en_route.max_bubbles if light else None)
         bubbles += stop_bubbles
-        areas += landmark_areas(stops[i], config) + stop_areas
+        areas += landmark_areas(stops[i], config, center_only=light) + stop_areas
     areas += landmark_areas(stops[0], config, center_only=True)  # one thing to do before leaving; meals come from the corridor
     if destination is not None:
         dest_bubbles, dest_areas = cover_stop(stops[destination], len(bubbles), styles, config, excluded_styles=excluded)
         bubbles += dest_bubbles
         areas += landmark_areas(stops[destination], config) + dest_areas
     areas += corridor_areas(frame, half_width, config.meal_types(), [stops[i] for i in spots], config)
-    areas += (route_landmark_areas(frame, config) if not sampled else []) + lodging_areas(frame, config)
+    # The chosen road's landmarks as for any route: a scenic choice's few probes only compared the roads, so they add
+    # to these rather than stand in for them.
+    areas += route_landmark_areas(frame, config) + lodging_areas(frame, config)
     route_km = sum(leg.distance_km for leg in route.legs)
     deadline = config.search.long_trip_deadline_s if route_km >= config.search.long_trip_km else config.search.deadline_s
     results = sampled + await run_searches(client, areas, deadline, config.search.landmark_grace_s)
