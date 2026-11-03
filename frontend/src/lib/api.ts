@@ -165,18 +165,37 @@ async function currentToken(): Promise<string | null> {
   }
 }
 
-async function request<T>(path: string, init: RequestInit = {}, explicitToken?: string): Promise<T> {
+/** How long a request may take before it's given up (a request may pass its own `timeoutMs`). */
+const REQUEST_TIMEOUT_MS = 10_000;
+// Generating a plan searches every stop and the whole road: a long road trip, with the place services slow, takes
+// longer than an ordinary request. Given up early, the plan is still made and saved, but the page says it failed.
+const GENERATE_TIMEOUT_MS = 60_000;
+
+async function request<T>(
+  path: string,
+  init: RequestInit & { timeoutMs?: number } = {},
+  explicitToken?: string,
+): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body) headers.set("Content-Type", "application/json");
   const token = explicitToken ?? (await currentToken());
   if (token) headers.set("Authorization", `Bearer ${token}`);
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 10000);
+  const timeoutId = setTimeout(() => controller.abort(), init.timeoutMs ?? REQUEST_TIMEOUT_MS);
   const signal = init.signal || controller.signal;
 
+  let res: Response;
   try {
-    const res = await fetch(`${API_BASE_URL}${path}`, { ...init, headers, signal });
+    res = await fetch(`${API_BASE_URL}${path}`, { ...init, headers, signal });
+  } catch (err: unknown) {
+    clearTimeout(timeoutId);
+    // A request the caller cancelled stays an AbortError (callers check for it and say nothing). One that timed out
+    // here ("The operation was aborted.") or never reached the backend is a connection problem.
+    if (init.signal?.aborted) throw err;
+    throw new ApiError(0, API_CONNECTION_CODE, API_CONNECTION_MESSAGE);
+  }
+  try {
     if (res.ok) {
       if (res.status === 204 || res.headers.get("content-length") === "0") {
         return undefined as T;
@@ -186,10 +205,23 @@ async function request<T>(path: string, init: RequestInit = {}, explicitToken?: 
     const err = await errorFromResponse(res);
     if (isTripConflict(err)) reportTripConflict(path, err);
     throw err;
+  } catch (err: unknown) {
+    if (err instanceof DOMException && err.name === "AbortError" && !init.signal?.aborted) {
+      throw new ApiError(0, API_CONNECTION_CODE, API_CONNECTION_MESSAGE); // timed out reading the answer
+    }
+    throw err;
   } finally {
     clearTimeout(timeoutId);
   }
 }
+
+/** What the traveler is told when a request timed out, never reached the backend, or the services behind it (places,
+ * routing) were unreachable or over their limits. */
+export const API_CONNECTION_MESSAGE = "Error: API connection error. Try Again Later.";
+export const API_CONNECTION_CODE = "API_CONNECTION_ERROR";
+// Backend error codes that mean an outside service didn't answer (a timeout, its rate or daily limit), not a mistake
+// in what was asked.
+const CONNECTION_ERROR_CODES = new Set(["PLACES_UNAVAILABLE", "SERVICE_UNAVAILABLE", "RATE_LIMITED"]);
 
 /** The ApiError (or subclass) a failed response's error envelope describes. */
 export async function errorFromResponse(res: Response): Promise<ApiError> {
@@ -200,7 +232,9 @@ export async function errorFromResponse(res: Response): Promise<ApiError> {
     // Non-JSON error (e.g. a proxy 502): fall through to the generic error below.
   }
   const code = body.error?.code ?? "INTERNAL_ERROR";
-  const message = body.error?.message ?? "Something went wrong. Please try again.";
+  // A gateway that gave up waiting (502-504 without the backend's envelope) is a connection problem too.
+  const unreachable = CONNECTION_ERROR_CODES.has(code) || (!body.error && res.status >= 502 && res.status <= 504);
+  const message = unreachable ? API_CONNECTION_MESSAGE : body.error?.message ?? "Something went wrong. Please try again.";
   // Before the generic 401: a stale login is not a bad session.
   if (res.status === 401 && code === RECENT_LOGIN_CODE) return new RecentLoginRequiredError(message);
   if (res.status === 401) return new UnauthorizedError(code, message);
@@ -1354,6 +1388,7 @@ export async function generateTripPlan(
     {
       method: "POST",
       body: payload ? JSON.stringify(payload) : undefined,
+      timeoutMs: GENERATE_TIMEOUT_MS,
     },
     token,
   ).then((generated) => {
@@ -1503,6 +1538,7 @@ export async function validateRoadTripRoute(
       {
         method: "POST",
         body: JSON.stringify(payload),
+        timeoutMs: 30_000, // looks up every stop and routes between them
       },
       token,
     );
