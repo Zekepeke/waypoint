@@ -71,7 +71,7 @@ def test_prompt_has_rules_trip_and_history_in_order(harness: Harness) -> None:
     assert system.content.startswith("You are Waypoint's trip assistant.")
     assert "Name: Paris Long Weekend" in system.content
     assert "Dates: 2026-11-02 to 2026-11-04 (3 days)" in system.content
-    assert "- Day 3 (Wed 2026-11-04, Paris): 1 stops and 0 meals, 10:00-11:30" in system.content
+    assert "- Day 3 (Wed 2026-11-04, Paris): 10:00-11:30 Musée Rodin" in system.content
     # The system message is identical turn to turn, so the provider can serve it from cache.
     assert first.messages[0] == system
     assert [(m.role, m.content) for m in second.messages[1:]] == [
@@ -223,7 +223,8 @@ def test_history_window_moves_in_jumps_and_summarizes_what_it_drops(harness: Har
     app.dependency_overrides[get_settings] = lambda: Settings(chat_messages_per_minute=100, groq_api_key="test",
                                                               groq_fallback_model="small-model")
     turns = 13
-    # The window moves before turns 8 and 12: each time, one summary call comes before that turn's answer.
+    # The window moves before turns 8 and 12: each time, the turns it moves past are summarized in one call right
+    # after the answer before (turns 7 and 11), so the next question doesn't wait on it.
     scripts: list[Script] = [reply(f"Answer {n}.") for n in range(8)]
     scripts += [reply("- Asked about questions 0 to 3.")]
     scripts += [reply(f"Answer {n}.") for n in range(8, 12)]

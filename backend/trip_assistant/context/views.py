@@ -6,9 +6,10 @@ Day numbers are the planner page's: Day N is dayIndex N-1. Times are the plan's 
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Optional, Union
 
+from recommendation_system.budget.pricing import meal_kind_at
 from recommendation_system.schemas import Activity, Day, Recommendation
 from recommendation_system.schemas.itinerary import ActivityWeather, DayWeather
 from trip_assistant.context.hours import hours_on, periods_for
@@ -89,20 +90,48 @@ def day_view(snapshot: TripSnapshot, number: int) -> Optional[Facts]:
     })
 
 
-def day_line(day: Day) -> str:
-    """One line per day for the prompt's trip section: enough to know where each day is and how it starts."""
+SCHEDULE_MAX_CHARS = 3000  # the days' schedules in the trip section (~750 tokens); later days get the short line
+
+
+def _visit(activity: Activity) -> str:
+    tags = [meal_kind_at(activity.start_time)] if activity.is_meal else []
+    if activity.must_visit:
+        tags.append("must-visit")
+    return f"{activity.start_time}-{activity.end_time} {activity.name}" + (f" ({', '.join(tags)})" if tags else "")
+
+
+def day_line(day: Day, detailed: bool = True) -> str:
+    """One line per day for the prompt's trip section: where the day is and, `detailed`, every visit with its times
+    (meals marked breakfast, lunch or dinner), so what's planned when is answered without a lookup. Not detailed:
+    how many stops and when the day starts and ends."""
     head = f"Day {day_number(day)} ({day.date.strftime('%a')} {day.date.isoformat()}, {day.stop_name}"
     if day.kind == "transit":
         head += f", driving{f' {day.drive_minutes} min' if day.drive_minutes else ''}"
     if day.overnight:
         head += f", overnight in {day.overnight}"
     head += ")"
-    stops = [a for a in day.activities if not a.is_meal]
     if not day.activities:
         return f"{head}: nothing planned"
+    if detailed:
+        return f"{head}: " + "; ".join(_visit(a) for a in day.activities)
+    stops = [a for a in day.activities if not a.is_meal]
     first = day.activities[0]
     last = day.activities[-1]
-    return f"{head}: {len(stops)} stops and {len(day.activities) - len(stops)} meals, {first.start_time}-{last.end_time}"
+    return (f"{head}: {len(stops)} stops and {len(day.activities) - len(stops)} meals, "
+            f"{first.start_time}-{last.end_time} (get_day for its schedule)")
+
+
+def day_lines(days: Sequence[Day]) -> list[str]:
+    """Every day's schedule while they fit in SCHEDULE_MAX_CHARS, then the short line for the rest."""
+    lines: list[str] = []
+    used = 0
+    for day in days:
+        line = day_line(day)
+        if used + len(line) > SCHEDULE_MAX_CHARS:
+            line = day_line(day, detailed=False)
+        used += len(line)
+        lines.append(line)
+    return lines
 
 
 def scheduled_at(snapshot: TripSnapshot, place_id: str) -> list[Facts]:
@@ -191,5 +220,5 @@ def overview(snapshot: TripSnapshot) -> Facts:
             "not_generated": "no itinerary generated yet",
             "placeholder": "the itinerary couldn't be built from real places (placeholder plan); regenerate it",
         }[snapshot.plan_state],
-        "days": [day_line(day) for day in snapshot.days] if snapshot.plan_state == "ready" else None,
+        "days": day_lines(snapshot.days) if snapshot.plan_state == "ready" else None,
     })

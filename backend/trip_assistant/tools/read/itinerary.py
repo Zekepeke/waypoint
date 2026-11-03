@@ -39,7 +39,8 @@ class DayArgs(BaseModel):
 
 class GetDay(Tool[DayArgs]):
     name = "get_day"
-    description = "One day's schedule: stops and meals in order with times, travel between them, and weather."
+    description = ("One day in detail: travel between its stops, weather, costs. Its stops and their times are already "
+                   "in the Trip section; don't call this just for those.")
     args_model = DayArgs
 
     def label(self, args: DayArgs) -> str:
@@ -71,7 +72,8 @@ _MEALS = {"breakfast": ("05:00", "10:59"), "brunch": ("09:00", "12:59"), "lunch"
 
 class FindInItinerary(Tool[FindArgs]):
     name = "find_in_itinerary"
-    description = "Where and when something is on the itinerary, by name, kind of place, or breakfast/lunch/dinner."
+    description = ("Where and when something is on the itinerary, by name or kind of place, with its address. For what's "
+                   "on a day and when (meals included), the Trip section already says.")
     args_model = FindArgs
 
     def label(self, args: FindArgs) -> str:

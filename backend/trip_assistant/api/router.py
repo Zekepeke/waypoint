@@ -254,11 +254,14 @@ async def send_message(
     load_place: PlaceLoader = Depends(get_place_loader),
     attachments: AttachmentStore = Depends(get_attachment_store),
 ) -> StreamingResponse:
-    conversation = await run_in_threadpool(_owned, store, trip.id, conversation_id, caller.uid)
-    shared = await run_in_threadpool(_my_files, attachments, trip.id, payload.attachment_ids, caller.uid)
+    # Independent reads, together: the conversation, the files shared with the question and the trip's plan.
+    conversation, shared, snapshot = await asyncio.gather(
+        run_in_threadpool(_owned, store, trip.id, conversation_id, caller.uid),
+        run_in_threadpool(_my_files, attachments, trip.id, payload.attachment_ids, caller.uid),
+        load_trip_snapshot(db, trip),
+    )
     files = [shared_file(a, trip.start_date, trip.end_date) for a in shared]
-    snapshot = await load_trip_snapshot(db, trip)
-    turn_starts = conversation.turn_starts
+    turn_starts = list(conversation.turn_starts)  # as it was when asked (saving the turn adds to the stored one)
     window_start = history_window_start(len(turn_starts))
     from_seq = turn_starts[window_start] if turn_starts else 0
     history = await run_in_threadpool(store.list_messages, trip.id, conversation_id, from_seq=from_seq)
@@ -280,17 +283,25 @@ async def send_message(
                       shared_files={**in_history, **{f.id: f for f in files}}, load_attachment=load_attachment)
     known_ids = _itinerary_ids(snapshot) | ids_in_links(m.content or "" for m in history)
 
+    async def fold_into_summary(summary: Optional[str], through: int, until: int, starts: list[int]) -> Optional[str]:
+        """The summary with turns `through`..`until` (exclusive) folded in, saved; None if the call failed."""
+        dropped = await run_in_threadpool(store.list_messages, trip.id, conversation_id, from_seq=starts[through])
+        end_seq = starts[until] if until < len(starts) else None
+        refreshed = await summarize(llm, summary, [m for m in dropped if end_seq is None or m.seq < end_seq],
+                                    model=settings.groq_fallback_model)
+        if refreshed is not None:
+            await run_in_threadpool(store.update_summary, trip.id, conversation_id, refreshed, until)
+        return refreshed
+
     async def events() -> AsyncIterator[bytes]:
         summary = conversation.summary
-        if window_start > conversation.summary_through_turn:
-            # The window just moved past some turns: fold them into the summary (one small call, every few turns).
-            dropped = await run_in_threadpool(
-                store.list_messages, trip.id, conversation_id, from_seq=turn_starts[conversation.summary_through_turn])
-            refreshed = await summarize(llm, summary, [m for m in dropped if m.seq < from_seq],
-                                        model=settings.groq_fallback_model)
+        summary_through = conversation.summary_through_turn
+        if window_start > summary_through:
+            # The window moved past turns the summary doesn't have yet (normally they're folded in after the turn
+            # before, below, so this only runs when that failed): fold them in now.
+            refreshed = await fold_into_summary(summary, summary_through, window_start, turn_starts)
             if refreshed is not None:
-                summary = refreshed
-                await run_in_threadpool(store.update_summary, trip.id, conversation_id, refreshed, window_start)
+                summary, summary_through = refreshed, window_start
         prompt = build_messages(
             rules=rules_for(registry.has_writes),
             trip_section=render_trip_section(snapshot),
@@ -364,6 +375,16 @@ async def send_message(
                     },
                 },
             )
+            # The answer is out. If the next question's history window will move past some turns, fold them into
+            # the summary now, so that question doesn't wait on it.
+            starts = [*turn_starts, saved[0].seq]
+            next_window = history_window_start(len(starts))
+            if next_window > summary_through:
+                try:
+                    await fold_into_summary(summary, summary_through, next_window, starts)
+                except Exception:  # the next question folds them in itself
+                    logger.warning("Couldn't update the summary after a turn (trip %s, conversation %s)", trip.id,
+                                   conversation_id, exc_info=True)
 
     return StreamingResponse(
         events(),
