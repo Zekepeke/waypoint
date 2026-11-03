@@ -16,8 +16,9 @@ from trip_assistant.conversations.models import SharedFile
 MAX_BLOCK_ITEMS = 8
 # A ticket, a screenshot or a booking confirmation goes in whole (up to ~1K tokens): asked about a file, the model
 # answers from what's in front of it far more reliably than it decides to look further (evals, 2026-11-02).
-SHORT_TEXT_CHARS = 4000
-CUT_TEXT_CHARS = 2000  # a longer text (a whole itinerary, terms): its start
+# Later turns replay the shorter block, so only the question that shared it pays for this (up to ~2K tokens).
+SHORT_TEXT_CHARS = 8000
+CUT_TEXT_CHARS = 4000  # a longer text (a whole itinerary, terms): its start
 _KIND_WORDS = {"image": "image", "pdf": "PDF", "calendar": "calendar file"}
 
 
@@ -54,8 +55,8 @@ def shared_file(attachment: Attachment, trip_start: date, trip_end: date) -> Sha
         lines.append(f"What it says:\n{text}")
     elif text:
         rest = len(text) - CUT_TEXT_CHARS
-        lines.append(f"What it says, only the start: {rest} more characters follow, which read_shared_file (file_id "
-                     f"{attachment.id}, offset {CUT_TEXT_CHARS}) reads. Read them before saying this file doesn't "
-                     f"cover something:\n{text[:CUT_TEXT_CHARS]}…")
+        lines.append(f"What it says, only the start: {rest} more characters follow. Before saying this file doesn't "
+                     f"cover something, look in the rest with read_shared_file (file_id {attachment.id}, find: the "
+                     f"words to look for):\n{text[:CUT_TEXT_CHARS]}…")
     return SharedFile(id=attachment.id, filename=attachment.filename, kind=attachment.kind, block="\n".join(lines),
                       replay="\n".join(replay))

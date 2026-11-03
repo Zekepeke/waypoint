@@ -175,3 +175,36 @@ def test_a_booking_on_a_date_off_the_trip_says_which_dates_it_has(harness: Harne
     _ask(harness, _conversation(harness), "Add this", [file_id])
     assert "2026-11-10 isn't a day of this trip; it runs 2026-11-02 to 2026-11-04" in (
         harness.llm.calls[1].messages[-1].content or "")
+
+
+def test_a_retime_written_with_new_start_and_new_end_is_understood(harness: Harness) -> None:
+    # As gpt-oss wrote it in an eval run (2026-11-02), which cost a model call to fix before.
+    from trip_assistant.tools.write.plan import PlanOp
+
+    op = PlanOp.model_validate({"new_end": "21:45", "new_start": "20:30", "op": "retime", "stop": "Dinner Place"})
+    assert (op.start, op.end) == ("20:30", "21:45")
+
+
+def test_read_shared_file_finds_the_passage_that_answers_deep_in_a_long_file() -> None:
+    from trip_assistant.tools.read.attachments import matching_passages
+
+    text = ("Booking confirmation. " + "General conditions of sale apply. " * 300
+            + "House rules: check-out by 12:00. Luggage can be left at the concierge desk until 18:00. Breakfast at 7.")
+    [passage] = matching_passages(text, "can we leave bags after checking out")
+    assert "concierge desk until 18:00" in passage
+    assert matching_passages(text, "swimming pool") == []
+
+
+def test_a_booking_that_names_the_planned_stop_it_replaces_books_the_venue_instead(harness: Harness) -> None:
+    # As gpt-oss wrote it in an eval run (2026-11-02): the venue, and the planned dinner it takes the place of.
+    change = _book(harness, '{"ops":[{"date":"2026-11-03","op":"book","stop":"Dinner Place",'
+                            '"time":"19:30-21:15","venue":"Septime"}]}')
+    assert change["summary"] == ["Book Septime on day 2, 19:30-21:15 instead of Dinner Place"]
+    [day] = change["preview"]["days"]
+    assert [v["name"] for v in day["after"]] == ["Eiffel Tower", "Septime"]
+
+
+def test_a_booking_whose_start_carries_its_date_needs_no_day(harness: Harness) -> None:
+    change = _book(harness, '{"ops":[{"op":"book","new_place":"Septime","start":"2026-11-03T20:30",'
+                            '"end":"2026-11-03T22:00"}]}')
+    assert change["summary"] == ["Book Septime on day 2, 20:30-22:00"]

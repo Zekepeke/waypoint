@@ -81,9 +81,15 @@ def _tool_payload(tool: ToolSpec) -> ChatCompletionToolParam:
     }
 
 
+# Groq's words when it refuses a tool call the model wrote (one that breaks its schema, or isn't JSON at all: seen in
+# evals, 2026-11-02): asking again usually gets a good one.
+_REJECTED_TOOL_CALL = ("tool_use_failed", "tool call validation failed", "failed to call a function",
+                       "failed to parse tool call")
+
+
 def _tool_call_rejected(message: str) -> bool:
     text = message.lower()
-    return "tool_use_failed" in text or "tool call validation failed" in text or "failed to call a function" in text
+    return any(words in text for words in _REJECTED_TOOL_CALL)
 
 
 def _retry_after(exc: groq.APIStatusError) -> Optional[float]:

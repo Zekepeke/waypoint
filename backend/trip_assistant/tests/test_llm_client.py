@@ -192,6 +192,16 @@ def test_a_rejected_tool_call_is_told_apart() -> None:
         _collect(handler)
 
 
+def test_a_tool_call_that_isnt_json_is_a_rejected_tool_call() -> None:
+    # As Groq answered an eval run (2026-11-02): asked again, the model usually writes it right.
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"message": "Failed to parse tool call arguments as JSON",
+                                                   "type": "invalid_request_error"}})
+
+    with pytest.raises(LLMToolCallRejected):
+        _collect(handler)
+
+
 def test_connection_failure_is_unavailable() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("no route", request=request)

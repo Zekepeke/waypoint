@@ -65,7 +65,7 @@ SHARED_FILES: dict[str, Attachment] = {
     "hotel terms": _file("d" * 32, "hotel-confirmation.pdf", "pdf", [AttachmentItem(
         kind="hotel", title="Hôtel du Louvre stay", date=date(2026, 11, 2), place="Hôtel du Louvre")],
         "Hôtel du Louvre - Booking confirmation\nArrival Monday 2 November 2026, departure Wednesday 4 November 2026."
-        "\n2 adults, 1 Deluxe room.\n" + "General conditions of sale apply to this reservation. " * 80
+        "\n2 adults, 1 Deluxe room.\n" + "General conditions of sale apply to this reservation. " * 160
         + "\nHouse rules: check-in from 15:00, check-out by 12:00. Luggage can be left at the concierge desk "
         "on the day of departure until 18:00. Breakfast is served 07:00-10:30 in Le Café."),
     "late booking": _file("c" * 32, "lunch.ics", "calendar", [AttachmentItem(

@@ -76,8 +76,8 @@ and never refuse or shrink a request to keep the trip's settings. A full day isn
 putting a stop in pushes the ones after it later. A visit can be made longer or shorter (retime with end or \
 minutes). A place the trip's data doesn't have can still be added: find it with search_places, then propose it as \
 a must-visit with propose_trip_change, which plans the itinerary again with it in. A booking they share or mention \
-(a reservation, a ticket) goes in at its booked day and time with propose_plan_change op "book", by the venue's \
-name as the file gives it (it finds the place on the trip itself: don't search for it first), with the end or \
+(a reservation, a ticket) goes in at its booked day and time with propose_plan_change op "book" at the venue it \
+names (never by moving a planned stop to that time), by the venue's name as the file gives it (it finds the place on the trip itself: don't search for it first), with the end or \
 length when the file has one; an overlap with a planned stop comes back as a warning with an alternative. A booking \
 on a date that isn't a trip day can't go on the itinerary: say so. A place the traveler excluded \
 can come back: propose_trip_change with remove_excluded (and add_must_visit to be sure it's on the itinerary). When \
