@@ -18,7 +18,7 @@ export type ResizeHandlesProps = {
   min: BoxSize;
   /** Each move of a drag (or arrow-key step), with the new size already kept within `min` and `limits()`. */
   onResize: (size: BoxSize) => void;
-  /** The drag ended: a good time to remember the size. */
+  /** A drag ended (after moving): a good time to keep and remember the size. */
   onResizeEnd?: (size: BoxSize) => void;
 };
 
@@ -31,7 +31,7 @@ function clamp(value: number, low: number, high: number): number {
 /** Drag handles on a box's left edge, bottom edge and bottom-left corner. They're also focusable separators that
  * the arrow keys resize, for people not using a pointer. Put them inside the (relatively positioned) box. */
 export default function ResizeHandles({ box, limits, min, onResize, onResizeEnd }: ResizeHandlesProps) {
-  const drag = useRef<{ edge: Edge; x: number; y: number; start: BoxSize; last: BoxSize } | null>(null);
+  const drag = useRef<{ edge: Edge; x: number; y: number; start: BoxSize; last: BoxSize; moved: boolean } | null>(null);
 
   const sizeNow = (): BoxSize | null => {
     const rect = box.current?.getBoundingClientRect();
@@ -48,7 +48,7 @@ export default function ResizeHandles({ box, limits, min, onResize, onResizeEnd 
     if (!size || event.button !== 0) return;
     event.preventDefault(); // no text selection while dragging
     event.currentTarget.setPointerCapture?.(event.pointerId);
-    drag.current = { edge, x: event.clientX, y: event.clientY, start: size, last: size };
+    drag.current = { edge, x: event.clientX, y: event.clientY, start: size, last: size, moved: false };
   };
 
   const move = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -61,6 +61,7 @@ export default function ResizeHandles({ box, limits, min, onResize, onResizeEnd 
       height: current.edge === "left" ? current.start.height : current.start.height + dy,
     });
     current.last = next;
+    current.moved = true;
     onResize(next);
   };
 
@@ -69,7 +70,7 @@ export default function ResizeHandles({ box, limits, min, onResize, onResizeEnd 
     if (!current) return;
     drag.current = null;
     event.currentTarget.releasePointerCapture?.(event.pointerId);
-    onResizeEnd?.(current.last);
+    if (current.moved) onResizeEnd?.(current.last); // a click on an edge isn't a resize
   };
 
   const key = (edge: Edge) => (event: React.KeyboardEvent<HTMLDivElement>) => {

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef, Suspense, type DragEvent, type ReactNode } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef, Suspense, type DragEvent, type ReactNode } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   ApiError,
@@ -152,6 +152,8 @@ const ASSISTANT_SIZE_KEY = "waypoint_assistant_size";
 // the traveler can drag its edges to any size the map has room for.
 const ASSISTANT_EXPANDED_WIDTH = 640;
 const ASSISTANT_MIN_SIZE = { width: 320, height: 360 };
+const ASSISTANT_RESIZE_MS = 260;
+const ASSISTANT_RESIZE_EASING = "cubic-bezier(0.2, 0, 0, 1)"; // eases out: quick to move, gentle to settle
 /** The chat's size when the traveler changed it (null: its usual size). `height` null: the map's full height. */
 type AssistantSize = { width: number; height: number | null };
 
@@ -381,20 +383,48 @@ function TripPlanningContent({
   const [assistantSize, setAssistantSize] = useState<AssistantSize | null>(storedAssistantSize);
   const assistantExpanded = assistantSize !== null;
   const assistantBoxRef = useRef<HTMLDivElement>(null);
+  // The chat's size just before its button changed it, so the change can be animated from there (below).
+  const assistantResizeFrom = useRef<DOMRect | null>(null);
   const toggleAssistantExpanded = () => {
+    assistantResizeFrom.current = assistantBoxRef.current?.getBoundingClientRect() ?? null;
     const next = assistantSize ? null : { width: ASSISTANT_EXPANDED_WIDTH, height: null };
     setAssistantSize(next);
     storeAssistantSize(next);
   };
-  /** The largest the chat can be: up to the map's left edge (with a margin) and the height of its column. */
+  // Larger or back to its usual size: the new size comes from the page's layout (a CSS class, the map's height), so
+  // it's measured once laid out and the chat animates from its old size to it before anything is painted.
+  useLayoutEffect(() => {
+    const from = assistantResizeFrom.current;
+    const box = assistantBoxRef.current;
+    assistantResizeFrom.current = null;
+    if (!from || !box || typeof box.animate !== "function") return;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const to = box.getBoundingClientRect();
+    box.animate(
+      [{ width: `${from.width}px`, height: `${from.height}px` }, { width: `${to.width}px`, height: `${to.height}px` }],
+      { duration: ASSISTANT_RESIZE_MS, easing: ASSISTANT_RESIZE_EASING },
+    );
+  }, [assistantSize]);
+  /** The largest the chat can be: up to the map's left and bottom edges (with a margin). */
   const assistantLimits = () => {
     const box = assistantBoxRef.current;
     const area = (box?.closest("[data-assistant-area]") as HTMLElement | null)?.offsetParent;
     if (!box || !area) return { width: window.innerWidth, height: window.innerHeight };
-    return {
-      width: box.getBoundingClientRect().right - area.getBoundingClientRect().left - 16,
-      height: box.parentElement?.clientHeight ?? window.innerHeight,
-    };
+    const boxRect = box.getBoundingClientRect();
+    const areaRect = area.getBoundingClientRect();
+    return { width: boxRect.right - areaRect.left - 16, height: areaRect.bottom - boxRect.top - 16 };
+  };
+  /** While dragging, the chat's element is resized directly (re-rendering the whole page on every pointer move
+   * would stutter); the size is kept in state, and remembered, once the drag ends. */
+  const dragAssistantTo = (size: { width: number; height: number }) => {
+    const box = assistantBoxRef.current;
+    if (!box) return;
+    box.style.width = `${size.width}px`;
+    box.style.height = `${size.height}px`;
+  };
+  const endAssistantDrag = (size: { width: number; height: number }) => {
+    setAssistantSize(size);
+    storeAssistantSize(size);
   };
   // An assistant change shown on the itinerary and map before it's applied ("Preview on trip"); editing is off
   // meanwhile, so what's previewed is what Apply writes.
@@ -4509,9 +4539,12 @@ function TripPlanningContent({
                       width: assistantSize.width,
                       maxWidth: "calc(100vw - 5rem)",
                       height: assistantSize.height ?? undefined,
+                      // Within the map if the window gets smaller: its column stops 9rem above the map's bottom.
+                      maxHeight: "calc(100% + 8rem)",
                     } : undefined}
-                    className={`relative min-h-0 max-h-full flex-col overflow-hidden rounded-2xl border border-border bg-panel/95 shadow-xl backdrop-blur-md origin-top-right ${
-                      assistantSize ? (assistantSize.height === null ? "h-full" : "") : "h-full w-80 sm:w-96 animate-in fade-in zoom-in-95 duration-150"
+                    className={`relative min-h-0 flex-col overflow-hidden rounded-2xl border border-border bg-panel/95 shadow-xl backdrop-blur-md origin-top-right animate-in fade-in zoom-in-95 duration-150 ${
+                      // Its opening animation stays on in every size, so it plays once, when the chat opens.
+                      assistantSize ? (assistantSize.height === null ? "h-full" : "") : "h-full w-80 sm:w-96"
                     } ${
                       // A linked place opens beside the chat where there's room, else in its place until closed.
                       assistantStop ?? assistantSuggestion ? (assistantExpanded ? "hidden 2xl:flex" : "hidden xl:flex") : "flex"
@@ -4535,8 +4568,8 @@ function TripPlanningContent({
                       box={assistantBoxRef}
                       min={ASSISTANT_MIN_SIZE}
                       limits={assistantLimits}
-                      onResize={(size) => setAssistantSize(size)}
-                      onResizeEnd={(size) => storeAssistantSize(size)}
+                      onResize={dragAssistantTo}
+                      onResizeEnd={endAssistantDrag}
                     />
                   </div>
                 </div>

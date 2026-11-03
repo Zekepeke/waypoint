@@ -63,3 +63,14 @@ describe("ResizeHandles", () => {
     expect(onResize).toHaveBeenLastCalledWith({ width: 400, height: 524 });
   });
 });
+
+describe("ResizeHandles, clicked without dragging", () => {
+  it("doesn't count a click on an edge as a resize", () => {
+    const onResizeEnd = vi.fn();
+    render(<Box onResize={vi.fn()} onResizeEnd={onResizeEnd} />);
+    const edge = screen.getByTestId("resize-bottom");
+    fireEvent.pointerDown(edge, { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.pointerUp(edge, { clientX: 10, clientY: 10, pointerId: 1 });
+    expect(onResizeEnd).not.toHaveBeenCalled();
+  });
+});
