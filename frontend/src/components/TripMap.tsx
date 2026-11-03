@@ -34,6 +34,9 @@ export type TripMapProps = {
   selectedDay?: number | null;
   tripId?: string;
   className?: string;
+  /** A road trip's route is still on its way: no line is drawn (not a guess through the pins), and the map stays
+   * covered until it arrives. */
+  routePending?: boolean;
   routePoints?: { lat: number; lng: number }[] | null;
   routeDistance?: string | null;
   routeDuration?: string | null;
@@ -53,6 +56,9 @@ export type TripMapProps = {
   startDate?: string | null;
   endDate?: string | null;
   selectedFlight?: FlightRouteResult | null;
+  /** False while the day's hotels are still being looked up: a picked day's route waits for them (up to a limit)
+   * rather than being drawn once without them and again with. Unset: nothing to wait for. */
+  dayDataReady?: boolean;
   /** How the additional destinations are reached: flown legs are not drawn as a road on a day's route. */
   sideTripFlights?: SideTripFlights | null;
   /** A destination trip's flights, city to city, each drawn as an arc (see lib/flightLegs). */
@@ -443,6 +449,16 @@ function updateMemberPin(pin: MemberPin, loc: MemberLocation, now: number): void
 }
 
 /** Add a line (route, flight path) or replace its data if it's already on the map. */
+const pendingLineRequests = new WeakMap<mapboxgl.Map, Map<string, { points: LatLng[] | null; paint: LineLayerSpecification["paint"] }>>();
+function pendingLines(map: mapboxgl.Map) {
+  let pending = pendingLineRequests.get(map);
+  if (!pending) {
+    pending = new Map();
+    pendingLineRequests.set(map, pending);
+  }
+  return pending;
+}
+
 function setLine(
   map: mapboxgl.Map,
   id: string,
@@ -473,18 +489,37 @@ function setLine(
       }
       return;
     }
+    // `isStyleLoaded()` is false whenever any source is still loading tiles, which is most of the time just after the
+    // map moves: waiting for the next "styledata" could mean never (the line was missing until the next click). Adding
+    // the line works as soon as the style itself exists, so try it, and only when that fails wait for the map to be idle.
+    // The wait draws the latest request for this line, not the one that began it.
+    pendingLines(map).set(id, { points, paint });
     if (!map.isStyleLoaded()) {
-      map.once("styledata", () => {
-        try {
-          if (map && !map._removed) {
-            setLine(map, id, points, paint);
+      try {
+        map.addSource(id, { type: "geojson", data });
+      } catch {
+        map.once("idle", () => {
+          try {
+            const latest = pendingLines(map).get(id);
+            if (map && !map._removed && latest) setLine(map, id, latest.points, latest.paint);
+          } catch {
+            // ignore
           }
-        } catch {
-          // ignore
-        }
+        });
+        return;
+      }
+      pendingLines(map).delete(id);
+      map.addLayer({
+        id,
+        type: "line",
+        source: id,
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint,
+        ...(ROUTE_SLOT ? { slot: ROUTE_SLOT } : {}),
       });
       return;
     }
+    pendingLines(map).delete(id);
     map.addSource(id, { type: "geojson", data });
     map.addLayer({
       id,
@@ -546,14 +581,20 @@ const FLIGHT_PAINT: LineLayerSpecification["paint"] = {
 const FLOWN_CITY_APART_KM = 100;
 
 /** How long a day switch waits for its props to settle before the routes are drawn. */
-const ROUTE_SETTLE_MS = 80;
+const ROUTE_SETTLE_MS = 150;
+/** How long a picked day's route waits for its hotels to be looked up before it is drawn without them. */
+const DATA_WAIT_MS = 4000;
+/** The same wait before the camera moves to a newly picked day. */
+const FRAME_SETTLE_MS = 150;
 
 const DEFAULT_CENTER = { lat: 39.8283, lng: -98.5795 }; // Geographic center of USA
 // Road-trip pins combine into clusters only when zoomed far out (< 7.5); destination city clusters only below zoom 10.
 const OVERVIEW_ZOOM_THRESHOLD = 7.5;
 const DESTINATION_OVERVIEW_ZOOM_THRESHOLD = 10;
 const FIT_PADDING = { top: 60, bottom: 90, left: 60, right: 60 };
-const GLIDE_MS = 600; // camera moves the traveler asked for (a day, back to all stops) glide rather than jump
+// A day frames no closer than this: the closest zooms need the most map detail, which is what arrives last (blank map).
+const DAY_MAX_ZOOM = 13.5;
+const GLIDE_MS = 1100; // camera moves the traveler asked for (a day, back to all stops) glide rather than jump
 
 /** The pins to frame: the picked day's, else every stop's. Null when none has coordinates. */
 function pinBounds(
@@ -571,7 +612,7 @@ function pinBounds(
       any = true;
     }
   }
-  if (hotel && hotel.location && hotel.location.latitude && hotel.location.longitude) {
+  if (selectedDay != null && hotel && hotel.location && hotel.location.latitude && hotel.location.longitude) {
     bounds.extend([hotel.location.longitude, hotel.location.latitude]);
     any = true;
   }
@@ -585,6 +626,7 @@ export default function TripMap({
   selectedDay,
   tripId = "default-trip",
   className = "w-full h-full",
+  routePending = false,
   routePoints,
   routeDistance,
   routeDuration,
@@ -600,6 +642,7 @@ export default function TripMap({
   memberLocations,
   diffs,
   selectedFlight,
+  dayDataReady,
   sideTripFlights,
   flightLegs,
   activeFlightLeg,
@@ -695,6 +738,42 @@ export default function TripMap({
     [locations, selectedDay, activeFlightLeg, hotelKey]
   );
 
+  // Everything the routes drawn on the map depend on, as one value: a draw happens when this changes, not when a prop
+  // merely arrives again unchanged (see the route effect).
+  const routeKey = React.useMemo(() => {
+    const hotelPoint = (h: HotelOption | null | undefined) =>
+      h ? `${h.id || h.name}@${h.location?.latitude},${h.location?.longitude}` : "-";
+    return [
+      tripType,
+      selectedDay ?? "all",
+      locations
+        .map((loc) => {
+          const c = getNormalizedCoords(loc);
+          return `${loc.id}:${loc.dayNumber ?? 1}@${c ? `${c.lat.toFixed(5)},${c.lng.toFixed(5)}` : "-"}`;
+        })
+        .join("|"),
+      routePoints && routePoints.length > 0
+        ? `${routePoints.length}:${routePoints[0].lat},${routePoints[0].lng}:${routePoints[routePoints.length - 1].lat},${routePoints[routePoints.length - 1].lng}`
+        : "noroute",
+      routeDistance ?? "",
+      routePending ? "route-pending" : "",
+      hotelPoint(hotel),
+      hotelPoint(dayStartHotel),
+      dayRouteSpan ? `${dayRouteSpan.fromKm}-${dayRouteSpan.toKm}/${dayRouteSpan.totalKm}` : "nospan",
+      sideTripFlights?.mode ?? "",
+      previewLocation?.id ?? "",
+      startCityName ?? "",
+    ].join("::");
+  }, [tripType, selectedDay, locations, routePoints, routeDistance, routePending, hotel, dayStartHotel, dayRouteSpan, sideTripFlights?.mode, previewLocation?.id, startCityName]);
+  // The route draw in progress or done, by the inputs it was made for, and how to stop it.
+  const routeJobRef = useRef<{ key: string; cancel: () => void } | null>(null);
+  useEffect(
+    () => () => {
+      routeJobRef.current?.cancel();
+      routeJobRef.current = null;
+    },
+    [mapInstance],
+  );
   const framingKeyRef = useRef(framingKey);
   useEffect(() => {
     framingKeyRef.current = framingKey;
@@ -759,7 +838,7 @@ export default function TripMap({
           if (coords) extend(coords);
         });
 
-        if (hotelRef.current?.location?.latitude && hotelRef.current?.location?.longitude) {
+        if (isDayFiltered && hotelRef.current?.location?.latitude && hotelRef.current?.location?.longitude) {
           extend({ lat: hotelRef.current.location.latitude, lng: hotelRef.current.location.longitude });
         }
 
@@ -778,7 +857,11 @@ export default function TripMap({
         if (!hasCoordinates) return;
 
         // Generous padding so pins & routes clear header, floating route badges, and breadcrumb bar
-        currentMap.fitBounds(bounds, { padding: FIT_PADDING, maxZoom: 15, duration: currentOptions.animate ? GLIDE_MS : 0 });
+        currentMap.fitBounds(bounds, {
+          padding: FIT_PADDING,
+          maxZoom: isDayFiltered ? DAY_MAX_ZOOM : 15,
+          duration: currentOptions.animate ? GLIDE_MS : 0,
+        });
 
         // Re-check once layout has settled (the panel can still be sizing itself), unless the traveler
         // has started moving the map by then. Not after a glide: jumping to the end would cut it short.
@@ -803,13 +886,12 @@ export default function TripMap({
     let isMounted = true;
     // Open where the traveler left this trip if its stops and day are the same; otherwise already framed on the
     // trip (not a default view that then jumps across the world).
-    const savedViewport = getMapViewport(tripId);
-    const restored = savedViewport && savedViewport.framing === framingKeyRef.current ? savedViewport : null;
-    restoredViewRef.current = Boolean(restored);
-    userMovedRef.current = Boolean(restored); // late arrivals (the route line) keep the restored view too
-    const initialBounds = restored ? null : pinBounds(locationsRef.current, selectedDayRef.current, hotelRef.current);
-    const center = restored?.center ?? DEFAULT_CENTER;
-    const zoom = restored?.zoom ?? 5;
+    // A trip always opens on the whole trip, zoomed out to show all of it, not where it was last left.
+    restoredViewRef.current = false;
+    userMovedRef.current = false;
+    const initialBounds = pinBounds(locationsRef.current, selectedDayRef.current, hotelRef.current);
+    const center = DEFAULT_CENTER;
+    const zoom = 5;
 
     if (!MAPBOX_TOKEN) {
       queueMicrotask(() => {
@@ -831,6 +913,11 @@ export default function TripMap({
         pitchWithRotate: false,
         dragRotate: false,
         maxPitch: 0,
+        // Keep more tiles (the default holds a few dozen), so going between days (and back to all days) reuses what was already loaded.
+        maxTileCacheSize: 200,
+        // Picking a day swaps a lot of the page in the same frame; without this the canvas can be shown empty for a frame
+        // while the browser recomposites. Keeping the drawn frame in its buffer avoids that blank.
+        preserveDrawingBuffer: true,
       });
     } catch (err) {
       queueMicrotask(() => {
@@ -849,6 +936,12 @@ export default function TripMap({
     map.on("load", () => {
       if (!isMounted) return;
       initialStyleLoaded = true;
+      // The map is flat (no tilt), so the Standard style's 3D buildings add load time and nothing to see.
+      try {
+        map.setConfigProperty("basemap", "show3dObjects", false);
+      } catch {
+        // another style: no such setting
+      }
       setMapInstance(map);
       setLoading(false);
     });
@@ -894,16 +987,22 @@ export default function TripMap({
 
     // While the sidebar is dragged or animates, the container changes size many times a frame: resize the map's
     // canvas once per frame at most, so it follows smoothly instead of redrawing on every change.
+    // Resizing clears the canvas until the next frame draws, which shows as a flash of blank map, so it is only done
+    // when the container's size really changed (the observer also fires for layout changes that leave it as it was).
     let resizeFrame: number | null = null;
+    let lastSize = "";
     const resizeObserver =
       typeof ResizeObserver !== "undefined"
         ? new ResizeObserver(() => {
             if (resizeFrame != null) return;
             resizeFrame = window.requestAnimationFrame(() => {
               resizeFrame = null;
-              if (isMounted && mapRef.current) {
-                mapRef.current.resize();
-              }
+              const box = containerRef.current;
+              if (!box || !isMounted || !mapRef.current) return;
+              const size = `${Math.round(box.clientWidth)}x${Math.round(box.clientHeight)}`;
+              if (size === lastSize) return;
+              lastSize = size;
+              mapRef.current.resize();
             });
           })
         : null;
@@ -1193,7 +1292,20 @@ export default function TripMap({
     if (first && restoredViewRef.current) return;
     userMovedRef.current = false;
     if (activeFlightLegRef.current != null) return; // the picked flight frames itself (flight effect)
-    fitMapToRouteAndPins({ animate: !first });
+    // The previous day's route is still held here until the new day's is drawn. Framing with it would fit the whole
+    // of that drive, the day after a long one most of all, and the new day's short route would then be skipped as
+    // "already in view" and leave the map zoomed out.
+    currentDayRoutePointsRef.current = null;
+    if (first) {
+      fitMapToRouteAndPins({ animate: false });
+      return;
+    }
+    // Clicks in quick succession would each start a glide that the next one cuts off, the camera sweeping over map
+    // that hasn't loaded (blank) on the way: only the day the clicking stops on is framed.
+    const timer = setTimeout(() => {
+      if (activeFlightLegRef.current == null) fitMapToRouteAndPins({ animate: true });
+    }, FRAME_SETTLE_MS);
+    return () => clearTimeout(timer);
   }, [mapInstance, framingKey, fitMapToRouteAndPins]);
 
   // 3. Pan and zoom in to selected location when clicked, or re-frame the trip when going back to all stops
@@ -1284,7 +1396,8 @@ export default function TripMap({
     }
   }, [mapInstance, previewLocation, onSelectPreviewLocation, fitMapToRouteAndPins]);
 
-  // 3b-2. Hotel Marker Pin: displays the selected accommodation on the map
+  // 3b-2. Hotel Marker Pin: displays the selected accommodation on the map, on a picked day only (the whole trip's
+  // view shows its stops and route, not one night's hotel)
   useEffect(() => {
     const map = mapInstance;
     if (!map) return;
@@ -1294,7 +1407,7 @@ export default function TripMap({
       hotelMarkerRef.current = null;
     }
 
-    if (hotel && hotel.location?.latitude && hotel.location?.longitude) {
+    if (selectedDay != null && hotel && hotel.location?.latitude && hotel.location?.longitude) {
       const lat = hotel.location.latitude;
       const lng = hotel.location.longitude;
       const el = createHotelPinElement({
@@ -1313,7 +1426,7 @@ export default function TripMap({
 
       hotelMarkerRef.current = marker;
     }
-  }, [mapInstance, hotel, onSelectHotel]);
+  }, [mapInstance, hotel, onSelectHotel, selectedDay]);
 
   // 3b-3. The picked day's other hotel pins: the hotel it starts from (dimmer) and, only while the night has no
   // chosen hotel, the options for it (a chosen hotel is the main hotel pin above)
@@ -1340,7 +1453,7 @@ export default function TripMap({
     };
     // Only the hotel the traveler has (or was given) is pinned; the other options are for choosing from the day's
     // accommodation bar, and show here only while the night has no hotel yet.
-    if (!hotel) for (const option of dayHotelOptions ?? []) add(option, false);
+    if (!hotel && selectedDay != null) for (const option of dayHotelOptions ?? []) add(option, false);
     if (dayStartHotel && selectedDay != null) add(dayStartHotel, true);
     return () => {
       dayHotelMarkersRef.current.forEach((m) => m.remove());
@@ -1417,16 +1530,18 @@ export default function TripMap({
     const map = mapInstance;
     if (!map) return;
 
-    // Switching days changes several props one after another (the day, then its hotels); drawing waits a beat for
-    // them to settle so the map shows one route, not a flicker of partial ones.
-    let inner: void | (() => void);
+    // A route is drawn once for what it depends on (the day, its hotels, its stretch of the route, the stops). The
+    // props that make it up arrive one after another when a day is picked, so drawing waits for the hotels to be
+    // looked up (at most DATA_WAIT_MS) and for the rest to settle, and a draw whose inputs are the same as the one
+    // already drawn (or under way) is skipped.
+    const waitingForHotels = selectedDay != null && dayDataReady === false;
     const timer = setTimeout(() => {
-      inner = drawRoutes(map);
-    }, ROUTE_SETTLE_MS);
-    return () => {
-      clearTimeout(timer);
-      if (typeof inner === "function") inner();
-    };
+      if (routeJobRef.current?.key === routeKey) return;
+      routeJobRef.current?.cancel();
+      const cancel = drawRoutes(map);
+      routeJobRef.current = { key: routeKey, cancel: typeof cancel === "function" ? cancel : () => {} };
+    }, waitingForHotels ? DATA_WAIT_MS : ROUTE_SETTLE_MS);
+    return () => clearTimeout(timer);
 
     function drawRoutes(map: mapboxgl.Map): void | (() => void) {
     // Filter valid stops with coordinates
@@ -1646,6 +1761,7 @@ export default function TripMap({
     }
 
     // Case 2: Road Trips (requires at least 2 stops for the corridor route)
+    if (routePending && !(routePoints && routePoints.length > 0)) return; // drawn once the planner's route is here
     if (validStops.length < 2) {
       if (map.getSource("route")) setLine(map, "route", null, ROUTE_PAINT_SOLID);
       if (map.getSource("route-day")) setLine(map, "route-day", null, ROUTE_PAINT_DAY_HIGHLIGHT);
@@ -1746,7 +1862,7 @@ export default function TripMap({
     };
     }
 
-  }, [mapInstance, locations, fitMapToRouteAndPins, routePoints, routeDistance, routeDuration, tripType, selectedDay, hotel, dayRouteSpan, dayStartHotel, startCoords, startCityName, sideTripFlights]);
+  }, [mapInstance, locations, fitMapToRouteAndPins, routePoints, routeDistance, routeDuration, tripType, routeKey, dayDataReady]);
 
   // 5. The trip's flights, drawn city to city (see lib/flightLegs): one arc per flight. They don't wait for, or depend
   // on, any flight having been found. On the all-days view every arc is highlighted; with one flight picked in the day
@@ -1773,31 +1889,36 @@ export default function TripMap({
     if (tripType !== "destination" || selectedDay != null || legs.length === 0) return clear;
 
     let isCancelled = false;
-    const cityPoint = async (name: string): Promise<LatLng | null> => {
-      try {
-        return lookupKnownAirportOrCityCoords(name) ?? (await geocodeViaBackend(name)) ?? null;
-      } catch {
-        return null;
-      }
+    const picked = activeFlightLeg != null ? legs[activeFlightLeg] : null;
+    const names = [...new Set(legs.flatMap((leg) => [leg.from, leg.to]))];
+
+    // The cities already known (the trip's own, the built-in list, the places looked up before) are drawn at once, as
+    // the map opens; any others are looked up and added when found.
+    const fromPlan = new Map<string, LatLng>();
+    for (const leg of legs) {
+      if (leg.fromCoords) fromPlan.set(leg.from, leg.fromCoords);
+      if (leg.toCoords) fromPlan.set(leg.to, leg.toCoords);
+    }
+    const known = (name: string): LatLng | null => {
+      const planned = fromPlan.get(name);
+      if (planned) return planned;
+      if (startCityName && name === startCityName && startCoords) return startCoords;
+      if (destinationCityName && name === destinationCityName && destinationCoords) return destinationCoords;
+      return lookupKnownAirportOrCityCoords(name);
     };
+    const points = new Map<string, LatLng | null>(names.map((name) => [name, known(name)]));
 
-    (async () => {
-      const names = [...new Set(legs.flatMap((leg) => [leg.from, leg.to]))];
-      const found = await Promise.all(names.map(async (name) => [name, await cityPoint(name)] as const));
-      if (isCancelled) return;
-      const points = new Map(found);
-      const picked = activeFlightLeg != null ? legs[activeFlightLeg] : null;
-
+    const draw = () => {
+      clear();
       legs.forEach((leg, i) => {
         const from = points.get(leg.from);
         const to = points.get(leg.to);
-        if (!from || !to) {
-          console.warn(`Flight arc skipped: couldn't locate ${!from ? leg.from : leg.to}`);
-          return;
-        }
+        if (!from || !to) return;
         const id = `flight-leg-${i}`;
         flightLineIdsRef.current.push(id);
-        const grayed = picked != null && picked !== leg;
+        // A flight and its return are one route: picking either one highlights both, and everything else is grayed.
+        const grayed = picked != null && !(picked.from === leg.from && picked.to === leg.to) &&
+          !(picked.from === leg.to && picked.to === leg.from);
         setLine(
           map,
           id,
@@ -1805,6 +1926,17 @@ export default function TripMap({
           grayed ? { ...FLIGHT_PAINT, "line-color": "#94a3b8", "line-opacity": 0.35 } : FLIGHT_PAINT,
         );
       });
+      // The picked route is drawn above the rest.
+      if (picked) {
+        legs.forEach((leg, i) => {
+          const sameRoute = (picked.from === leg.from && picked.to === leg.to) || (picked.from === leg.to && picked.to === leg.from);
+          try {
+            if (sameRoute && map.getLayer(`flight-leg-${i}`)) map.moveLayer(`flight-leg-${i}`);
+          } catch {
+            // style still changing
+          }
+        });
+      }
 
       // One pin per city the flights join (grayed when the picked flight doesn't touch it).
       for (const [name, pt] of points) {
@@ -1826,22 +1958,54 @@ export default function TripMap({
           new mapboxgl.Marker({ element: el, anchor: "bottom" }).setLngLat([pt.lng, pt.lat]).addTo(map),
         );
       }
+    };
 
-      // The picked flight fills the view.
+    // The picked flight fills the view.
+    const frame = () => {
       const from = picked ? points.get(picked.from) : null;
       const to = picked ? points.get(picked.to) : null;
-      if (from && to) {
-        const bounds = new mapboxgl.LngLatBounds();
-        for (const p of greatCirclePoints(from, to, 12)) bounds.extend([p.lng, p.lat]);
-        map.fitBounds(bounds, { padding: FIT_PADDING, maxZoom: 8, duration: GLIDE_MS });
-      }
-    })();
+      if (!from || !to) return;
+      const bounds = new mapboxgl.LngLatBounds();
+      for (const p of greatCirclePoints(from, to, 12)) bounds.extend([p.lng, p.lat]);
+      map.fitBounds(bounds, { padding: FIT_PADDING, maxZoom: 8, duration: GLIDE_MS });
+    };
+
+    // With no flight picked, the all-days view shows the whole trip: its pins and every city the flights join.
+    const frameWholeTrip = () => {
+      if (picked) return;
+      const cities = [...points.values()].filter((pt): pt is LatLng => Boolean(pt));
+      if (cities.length > 0) fitMapToRouteAndPins({ extraRoutePoints: cities, onlyIfUntouched: true, animate: false });
+    };
+
+    draw();
+    frame();
+    frameWholeTrip();
+
+    const missing = names.filter((name) => !points.get(name));
+    if (missing.length > 0) {
+      (async () => {
+        await Promise.all(
+          missing.map(async (name) => {
+            try {
+              points.set(name, (await geocodeViaBackend(name)) ?? null);
+            } catch {
+              points.set(name, null);
+            }
+            if (!points.get(name)) console.warn(`Flight arc skipped: couldn't locate ${name}`);
+          }),
+        );
+        if (isCancelled) return;
+        draw();
+        frame();
+        frameWholeTrip();
+      })();
+    }
 
     return () => {
       isCancelled = true;
       clear();
     };
-  }, [mapInstance, tripType, selectedDay, flightLegs, activeFlightLeg]);
+  }, [mapInstance, tripType, selectedDay, flightLegs, activeFlightLeg, startCityName, destinationCityName, startCoords, destinationCoords, fitMapToRouteAndPins]);
 
   // 6. The viewer's own position while sharing: one marker, created when a fix first arrives and moved on
   // later ones. The map doesn't pan to it, since the traveler may be far from the trip while planning.
@@ -1977,6 +2141,22 @@ export default function TripMap({
     <div className={`relative isolate w-full h-full ${className}`}>
       {/* Map Canvas */}
       <div ref={containerRef} className="w-full h-full" />
+
+      {/* A road trip's route on its way: the map stays covered rather than drawing a guess and correcting it, and
+          uncovers a moment after the route arrives, once the line has been drawn. */}
+      {!loading && !error && tripType !== "destination" && (
+        <div
+          aria-hidden={!routePending}
+          className={`absolute inset-0 z-10 flex items-center justify-center bg-surface transition-opacity duration-300 ${
+            routePending ? "opacity-100" : "pointer-events-none opacity-0 delay-500"
+          }`}
+        >
+          <div className="flex items-center gap-3 bg-panel border border-border px-4 py-2.5 rounded-xl shadow-md">
+            <div className="w-4 h-4 rounded-full border-2 border-amber border-t-transparent animate-spin" />
+            <span className="text-xs font-medium text-ink">Loading route…</span>
+          </div>
+        </div>
+      )}
 
       {/* Loading Spinner */}
       {loading && (

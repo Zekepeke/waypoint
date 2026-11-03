@@ -35,3 +35,10 @@ def road_trip_request(**overrides: Any) -> GenerateRequest:
     }
     body.update(overrides)
     return make_request(**body)
+
+
+def without_en_route(config):
+    """The config with cities on the way not added: for tests of other things that compare a road trip's exact stops
+    and legs (search/en_route.py adds some to a long trip with days to spare)."""
+    return config.model_copy(update={"road_trip": config.road_trip.model_copy(
+        update={"en_route": config.road_trip.en_route.model_copy(update={"enabled": False})})})

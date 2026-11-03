@@ -43,7 +43,7 @@ import {
   type TripResponse,
   type TripType,
 } from "@/lib/api";
-import { buildFlightLegs } from "@/lib/flightLegs";
+import { buildFlightLegs, placeFlightLegs } from "@/lib/flightLegs";
 import { auth } from "@/lib/firebase";
 import { Button, Modal, Toast } from "@/components/ui";
 import TripMembersPanel from "@/components/planning/TripMembersPanel";
@@ -468,6 +468,9 @@ function TripPlanningContent({
   const [routeData, setRouteData] = useState<TripRouteResult | null>(
     () => initialCachedWorkspace?.routeData ?? null
   );
+  // The trip whose route came from the server on this visit. Until then a road trip's map waits for it (see
+  // routePending below) rather than drawing a kept copy, or a line routed through every pin, and correcting itself.
+  const [freshRouteFor, setFreshRouteFor] = useState<string | null>(null);
   // What the generated plan costs against the trip's budget; the tracker adds up edits on top of it.
   const [planBudget, setPlanBudget] = useState<BudgetSummary | null>(
     () => initialCachedWorkspace?.planBudget ?? null
@@ -1177,6 +1180,7 @@ function TripPlanningContent({
       }
       const fresh = workspaceFromPlan(trip, plan, route);
       showWorkspace(fresh);
+      setFreshRouteFor(tripId);
       saveSharedTripWorkspace(tripId, fresh);
       setCurrentSaveStatus("Saved to cloud");
       if (plan.status === "enriching") followUpWhileEnriching(plan);
@@ -1364,7 +1368,19 @@ function TripPlanningContent({
 
   const hotelsEnabled = (loadedTrip?.preferences?.suggestHotels ?? profile?.preferences?.suggestHotels) !== false;
   // A destination trip's extra destinations: side trips from its main one.
-  const extraDestinations = loadedTrip?.additionalStops?.length ?? 0;
+  // The extra destinations' names as the traveler gave them (`additionalStops`, or the stops after the first), else
+  // the names the plan's days carry.
+  const extraDestinationNames = React.useMemo(() => {
+    if (loadedTrip?.additionalStops?.length) return loadedTrip.additionalStops;
+    const saved = (loadedTrip?.stops ?? []).slice(1).map((st) => st.name).filter((n): n is string => Boolean(n));
+    if (saved.length > 0) return saved;
+    const fromPlan = new Map<number, string>();
+    for (const d of rawPlanDays) {
+      if (d.stopIndex != null && d.stopIndex >= 1 && d.stopName && !fromPlan.has(d.stopIndex)) fromPlan.set(d.stopIndex, d.stopName);
+    }
+    return [...fromPlan.entries()].sort((x, y) => x[0] - y[0]).map(([, name]) => name);
+  }, [rawPlanDays, loadedTrip?.additionalStops, loadedTrip?.stops]);
+  const extraDestinations = extraDestinationNames.length;
 
   // Road trips sleep somewhere new most nights: the hotels for each night (a stop's stay, or a night on the road)
   // come from one request per generated plan, and the picked day's go on the map.
@@ -1372,9 +1388,12 @@ function TripPlanningContent({
   const [stayHotelsFor, setStayHotelsFor] = useState<{ tripId: string; stays: StayHotels[]; failed?: boolean } | null>(null);
   // The trip whose (single, destination-trip) hotel lookup has finished, with hotels or without.
   const [tripHotelsLookedUp, setTripHotelsLookedUp] = useState<string | null>(null);
+  // The stays' hotels as last seen on this trip, so the map shows its hotel pins the moment it opens, until the
+  // request for fresh ones answers.
+  const remembered = React.useMemo(() => readRememberedStays(tripId), [tripId]);
   const stayHotels = React.useMemo(
-    () => (stayHotelsFor && stayHotelsFor.tripId === tripId ? stayHotelsFor.stays : []),
-    [stayHotelsFor, tripId]
+    () => (stayHotelsFor && stayHotelsFor.tripId === tripId ? stayHotelsFor.stays : remembered),
+    [stayHotelsFor, tripId, remembered]
   );
   const stayHotelsKey = React.useMemo(
     () => rawPlanDays.map((d) => `${d.date}:${d.stopIndex ?? ""}:${d.overnight ?? ""}`).join("|"),
@@ -1388,7 +1407,9 @@ function TripPlanningContent({
     let cancelled = false;
     getTripStayHotels(tripId)
       .then((res) => {
-        if (!cancelled) setStayHotelsFor({ tripId, stays: res.stays ?? [] });
+        if (cancelled) return;
+        setStayHotelsFor({ tripId, stays: res.stays ?? [] });
+        rememberStays(tripId, res.stays ?? []);
       })
       .catch(() => {
         // non-blocking: the map shows no hotel pins and the days say hotels can't be located
@@ -1406,19 +1427,56 @@ function TripPlanningContent({
   // day, just that flight's path highlighted on the map.
   const [pickedFlightLeg, setPickedFlightLeg] = useState<number | null>(null);
   const isDestinationTrip = (loadedTrip?.tripType ?? tripType) === "destination";
+
+  // A road trip's route is the planner's own order (a round trip's way home, the cities added on the way): until the
+  // server's arrives, a kept copy may be out of date and a line drawn through the pins takes the wrong roads, so the
+  // map waits for it, briefly covered, and draws the right route once. It stops waiting after ROUTE_WAIT_MS.
+  const [routeWaitOverFor, setRouteWaitOverFor] = useState<string | null>(null);
+  const routePending =
+    Boolean(tripId) && !isDestinationTrip && freshRouteFor !== tripId && routeWaitOverFor !== tripId;
+  useEffect(() => {
+    if (!routePending || !tripId) return;
+    const timer = setTimeout(() => setRouteWaitOverFor(tripId), ROUTE_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [routePending, tripId]);
+  // Where each stop of the plan is: the middle of the places its days visit, which is what the plan itself placed there.
+  const stopCenters = React.useMemo(() => {
+    const dayStop = new Map<number, number>();
+    rawPlanDays.forEach((d, i) => {
+      if (d.stopIndex != null) dayStop.set((d.dayIndex ?? i) + 1, d.stopIndex);
+    });
+    const sums = new Map<number, { lat: number; lng: number; n: number }>();
+    for (const loc of locations) {
+      const stop = dayStop.get(loc.dayNumber ?? 1);
+      const at = getNormalizedCoords(loc);
+      if (stop == null || !at) continue;
+      const acc = sums.get(stop) ?? { lat: 0, lng: 0, n: 0 };
+      sums.set(stop, { lat: acc.lat + at.lat, lng: acc.lng + at.lng, n: acc.n + 1 });
+    }
+    return new Map([...sums].map(([stop, v]) => [stop, { lat: v.lat / v.n, lng: v.lng / v.n }]));
+  }, [rawPlanDays, locations]);
   const flightLegs = React.useMemo(
     () =>
       isDestinationTrip
         ? buildFlightLegs({
+            coordsByName: Object.fromEntries([
+              [loadedTrip?.primaryDestination || loadedTrip?.stops?.[0]?.name || "", stopCenters.get(0)],
+              ...extraDestinationNames.map((name, i) => [name, stopCenters.get(i + 1)] as const),
+            ]),
             origin: loadedTrip?.startingCity,
-            hub: loadedTrip?.primaryDestination,
-            extras: loadedTrip?.additionalStops,
+            hub: loadedTrip?.primaryDestination || loadedTrip?.stops?.[0]?.name || rawPlanDays.find((d) => d.stopIndex === 0)?.stopName,
+            extras: extraDestinationNames,
             homeFlightExists: loadedTrip?.flightRoute?.hasFlight !== false,
             extrasFlown: sideTripFlights?.mode !== "road",
           })
         : [],
-    [isDestinationTrip, loadedTrip?.startingCity, loadedTrip?.primaryDestination, loadedTrip?.additionalStops,
+    [isDestinationTrip, loadedTrip?.startingCity, loadedTrip?.primaryDestination, loadedTrip?.stops, rawPlanDays, extraDestinationNames, stopCenters,
       loadedTrip?.flightRoute?.hasFlight, sideTripFlights?.mode],
+  );
+  // Each flight where it happens among the days (the day bar), in the same order as the map's.
+  const placedFlightLegs = React.useMemo(
+    () => placeFlightLegs(flightLegs, rawPlanDays.map((d) => d.stopIndex)),
+    [flightLegs, rawPlanDays],
   );
   const activeFlightLeg = pickedFlightLeg != null && pickedFlightLeg < flightLegs.length ? pickedFlightLeg : null;
   useEffect(() => {
@@ -1466,6 +1524,14 @@ function TripPlanningContent({
     },
     [hotelsEnabled, tripId, isRoadTripHotels, stayHotelsFor, stayForDayNumber, tripHotelsLookedUp, loadedTrip, selectedHotel]
   );
+
+  // Whether the hotels a day's route starts and ends at have been looked up (found or not), so the map can draw it once.
+  const dayRouteDataReady =
+    !hotelsEnabled ||
+    !tripId ||
+    (isRoadTripHotels
+      ? stayHotelsFor?.tripId === tripId || stayHotels.length > 0
+      : tripHotelsLookedUp === tripId || (loadedTrip?.hotelOptions?.options?.length ?? 0) > 0 || Boolean(selectedHotel));
 
   // Retrieve hotel for a specific day: checks day override, city hotel, or default trip hotel
   const getHotelForDay = React.useCallback(
@@ -2767,12 +2833,35 @@ function TripPlanningContent({
     setShowDetails(false);
   };
 
-  const handleSelectDay = (dayNum: number | null) => {
+  // Switching from one day to another waits for the previous switch to finish drawing (its route, hotels and the
+  // camera's move): a click that comes sooner is held, and only the latest held click is applied. All Days is immediate.
+  const lastDaySwitchAt = useRef(0);
+  const heldDaySwitch = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (heldDaySwitch.current) clearTimeout(heldDaySwitch.current);
+  }, []);
+  const applyDaySelection = (dayNum: number | null) => {
+    lastDaySwitchAt.current = Date.now();
     setPickedFlightLeg(null);
     setSelectedDayFilter(dayNum);
     setSelectedId(null);
     setShowDetails(false);
     scrollSidebarToTop();
+  };
+  const handleSelectDay = (dayNum: number | null) => {
+    if (heldDaySwitch.current) {
+      clearTimeout(heldDaySwitch.current);
+      heldDaySwitch.current = null;
+    }
+    const wait = DAY_SWITCH_MIN_MS - (Date.now() - lastDaySwitchAt.current);
+    if (dayNum === null || wait <= 0 || selectedDayFilter === null) {
+      applyDaySelection(dayNum);
+      return;
+    }
+    heldDaySwitch.current = setTimeout(() => {
+      heldDaySwitch.current = null;
+      applyDaySelection(dayNum);
+    }, wait);
   };
 
   useEffect(() => {
@@ -2838,7 +2927,7 @@ function TripPlanningContent({
         dayItems={dayNavItems}
         selectedDay={activeDayFilter}
         onSelectDay={handleSelectDay}
-        flightLegs={flightLegs}
+        flightLegs={placedFlightLegs}
         activeFlightLeg={activeFlightLeg}
         onSelectFlightLeg={handleSelectFlightLeg}
         members={loadedTrip?.tripMembers ? Object.values(loadedTrip.tripMembers) : []}
@@ -3832,7 +3921,8 @@ function TripPlanningContent({
           onSelectLocation={selectLocation}
           selectedDay={activeDayFilter}
           tripId={tripId}
-          routeData={routeData}
+          routeData={routePending ? null : routeData}
+          routePending={routePending}
           tripType={loadedTrip?.tripType ?? tripType}
           startCityName={loadedTrip?.startingCity}
           destinationCityName={loadedTrip?.primaryDestination}
@@ -3842,6 +3932,7 @@ function TripPlanningContent({
           selectedFlight={selectedFlight ?? loadedTrip?.flightRoute?.flight}
           flightResponse={loadedTrip?.flightRoute}
           sideTripFlights={sideTripFlights}
+          dayDataReady={dayRouteDataReady}
           flightLegs={flightLegs}
           activeFlightLeg={activeFlightLeg}
           onFlightSelect={(f) => {
@@ -4805,6 +4896,33 @@ function TripPlanningContent({
     </div>
   );
 }
+
+const STAYS_MEMORY_KEY = (tripId: string) => `waypoint:stay-hotels:${tripId}`;
+
+function readRememberedStays(tripId: string | null | undefined): StayHotels[] {
+  if (!tripId || typeof window === "undefined") return [];
+  try {
+    const raw = window.sessionStorage.getItem(STAYS_MEMORY_KEY(tripId));
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? (parsed as StayHotels[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberStays(tripId: string, stays: StayHotels[]): void {
+  try {
+    if (stays.length > 0) window.sessionStorage.setItem(STAYS_MEMORY_KEY(tripId), JSON.stringify(stays));
+  } catch {
+    // storage full or unavailable: the pins just wait for the request
+  }
+}
+
+/** The least time between one day's view being picked and the next one being applied. */
+const DAY_SWITCH_MIN_MS = 700;
+
+/** The longest a road trip's map waits for its route from the server before drawing without it. */
+const ROUTE_WAIT_MS = 8000;
 
 export default function TripPlanningPage() {
   return (

@@ -8,7 +8,7 @@ from recommendation_system import engine
 from recommendation_system.domain import LatLng, ResolvedStop, SearchPool
 from recommendation_system.schemas.conversion import candidate_from_recommendation
 from recommendation_system.tests.fakes.places import STADIUM_ID, FakePlacesClient
-from recommendation_system.tests.helpers import make_request, road_trip_request
+from recommendation_system.tests.helpers import make_request, road_trip_request, without_en_route
 
 NOW = datetime(2026, 10, 1, tzinfo=timezone.utc)
 
@@ -96,6 +96,7 @@ def test_driving_days_stop_along_the_way_in_route_order(config, fake_client):
 
 
 def test_stop_frequency_sets_how_often_the_drive_stops(config):
+    config = without_en_route(config)
     def road_stops(frequency: str) -> int:
         request = road_trip_request(preferences={"styles": ["nature", "sightseeing"], "stopFrequency": frequency})
         result = run(request, FakePlacesClient(config), config)
@@ -136,6 +137,8 @@ def test_off_path_distance_is_bounded_per_trip_type(config):
 
 
 def test_round_trip_adds_a_leg_home(config, fake_client):
+    config = without_en_route(config)
+    fake_client = FakePlacesClient(config)
     result = run(road_trip_request(roundTrip=True, endDate="2026-11-16"), fake_client, config)
     # Yosemite lies out past the Grand Canyon on the same road, so home goes through a city worth a trip of its own
     # (stop 3, added), not back through the Grand Canyon.
@@ -248,6 +251,7 @@ def test_the_starting_city_gets_one_search_the_drive_gets_its_own(config, fake_c
 
 
 def test_fastest_route_is_the_default_and_scenic_compares_alternatives(config):
+    config = without_en_route(config)
     fastest_client, scenic_client = FakePlacesClient(config), FakePlacesClient(config)
     fastest = run(road_trip_request(), fastest_client, config)
     scenic = run(road_trip_request(preferences={"styles": ["nature"], "routeStyle": "scenic"}), scenic_client, config)
@@ -282,6 +286,8 @@ def test_every_added_stop_is_guaranteed_a_day_of_its_own_activities(config, fake
 
 
 def test_each_stay_gets_its_own_hotel_window_from_the_plan(config, fake_client):
+    config = without_en_route(config)
+    fake_client = FakePlacesClient(config)
     from datetime import timedelta
 
     from app.services.hotels.stays import stays_from_plan
@@ -400,6 +406,8 @@ def _dallas_durango_round_trip(end_date="2026-11-16"):
 
 
 def test_a_round_trip_home_goes_through_a_city_worth_a_trip_of_its_own(config, fake_client):
+    config = without_en_route(config)
+    fake_client = FakePlacesClient(config)
     result = run(_dallas_durango_round_trip(), fake_client, config)
     assert [(l.from_stop, l.to_stop) for l in result.legs] == [(0, 1), (1, 2), (2, 0)]
     anchor = result.stops[2]
@@ -409,6 +417,7 @@ def test_a_round_trip_home_goes_through_a_city_worth_a_trip_of_its_own(config, f
 
 
 def test_a_round_trip_through_a_circle_of_places_adds_nothing_and_asks_nothing(config):
+    config = without_en_route(config)
     from recommendation_system.tests.helpers import stop
     client = FakePlacesClient(config)
     request = road_trip_request(stops=[stop("Dallas"), stop("Los Angeles"), stop("Chicago")], roundTrip=True,
@@ -553,3 +562,23 @@ def test_budget_includes_the_side_trip(config, fake_client):
     plain = run(make_request(endDate="2026-11-11", departure={"placeId": "fake_paris", "name": "Paris"}), fake_client, config)
     with_extra = run(_hub_request(departure={"placeId": "fake_paris", "name": "Paris"}), FakePlacesClient(config), config)
     assert with_extra.budget.transport.usd > plain.budget.transport.usd
+
+
+def test_a_long_road_trip_gives_its_searches_the_longer_deadline(config, monkeypatch):
+    from recommendation_system.search import road_trip as road_trip_search
+
+    deadlines: list[float] = []
+    real = road_trip_search.run_searches
+
+    async def recording(client, areas, deadline_s=None, landmark_grace_s=0.0):
+        deadlines.append(deadline_s)
+        return await real(client, areas, deadline_s, landmark_grace_s)
+
+    monkeypatch.setattr(road_trip_search, "run_searches", recording)
+    run(road_trip_request(), FakePlacesClient(config), config)  # Dallas to Yosemite: well over long_trip_km
+    assert deadlines[-1] == config.search.long_trip_deadline_s
+
+    short_enough = config.model_copy(update={"search": config.search.model_copy(update={"long_trip_km": 1e9})})
+    deadlines.clear()
+    run(road_trip_request(), FakePlacesClient(short_enough), short_enough)
+    assert deadlines[-1] == config.search.deadline_s

@@ -161,6 +161,8 @@ class SearchConfig(BaseModel):
     max_landmark_searches_per_stop: int
     deadline_s: float
     landmark_grace_s: float
+    long_trip_deadline_s: float = 5.0
+    long_trip_km: float = 1000.0
     max_activity_results: int
     max_meal_results: int
     max_types_per_call: int
@@ -195,6 +197,13 @@ class RoundTripConfig(BaseModel):
     min_offset_ratio: float = 0.12
     min_offset_km: float = 35
     min_along_ratio: float = 0.15
+    # The way home must not be the road out again: an anchor at least the offset above from the road actually driven
+    # out (not only the straight line), and the road home through it, once routed, within overlap_km of the road out
+    # for at most max_return_overlap of its length (some sharing near home and the turning point is unavoidable). The
+    # best anchor_route_checks anchors are routed in turn; when none passes, the way home is the same road.
+    overlap_km: float = 8
+    max_return_overlap: float = 0.35
+    anchor_route_checks: int = 3
     # Several of the traveler's own locations: a circular route exists when the best tour's way back bows away from
     # the way out by at least this share of its length.
     loop_min_separation: float = 0.12
@@ -224,6 +233,23 @@ class RoundTripConfig(BaseModel):
     exclude_descriptions: list[str] = ["county", "state", "province", "region", "district", "prefecture", "department",
                                        "country", "territory", "continent", "administrative", "canton", "parish",
                                        "federal", "autonomous", "metropolitan"]
+
+class EnRouteConfig(BaseModel):
+    """Cities worth a stop just off a road trip's route, added as stops when the trip has days to spare
+    (search/en_route.py)."""
+    enabled: bool = True
+    min_route_km: float = 400            # shorter drives pass nothing far enough from both ends to be its own stop
+    # Spare days needed for each city added: its night, and the day a drive cut in two can cost.
+    days_per_city: int = 3
+    # Spare days kept for the traveler's own stops first: a city on the way never shortens the stay they came for.
+    keep_spare_days: int = 2
+    max_cities: int = 3
+    max_off_route_km: float = 30         # on the way: at most this far off the road
+    min_gap_from_stops_km: float = 120   # not a suburb of a stop the trip already has
+    min_gap_km: float = 200              # and well apart from each other
+    search_every_km: float = 150         # the stored list is searched in circles along the route, this far apart
+    search_radius_km: float = 110
+
 
 class RoadTripConfig(BaseModel):
     route_resolution_km: float
@@ -255,6 +281,7 @@ class RoadTripConfig(BaseModel):
     scenic_max_extra_time: float
     scenic_probe_every_km: float
     round_trip: RoundTripConfig = RoundTripConfig()
+    en_route: EnRouteConfig = EnRouteConfig()
 
 
 class KeywordRule(BaseModel):

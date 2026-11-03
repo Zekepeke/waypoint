@@ -146,6 +146,12 @@ runs 07:00–23:00 with breakfast, lunch and dinner planned automatically.
   and refresh it every month or two. Outside the United States there is no list, and the live query is slow and
   often fails, so a round trip there comes home by the same route, with different stops on the way back, and no
   search is made. `road_trip.round_trip.search_outside_stored_regions: true` turns the live search back on.
+- *Cities on the way (`search/en_route.py`):* a road trip of at least `en_route.min_route_km` with days to spare
+  gets the best cities just off its route (`max_off_route_km`) as stops of their own: worth a trip by the same rules
+  as a return anchor, from the same stored list (so only where it covers the trip), `min_gap_from_stops_km` from the
+  traveler's places and `min_gap_km` from each other. One per `days_per_city` spare days after `keep_spare_days`,
+  at most `max_cities`, and the traveler is told. They are stops the planner added, so they only get days the
+  traveler's own stops leave, and at most 2/3 of the main destination's.
 - *Days:* driving needs `ceil(drive hours / maxDriveHoursPerDay)` days. Each stopping spot gets a day
   if there's room (most attractive first; one without room is a quick stop on the way, its best place
   visited as you pass). Spare days slow the drive down to `min_drive_hours_per_day`, then go to the

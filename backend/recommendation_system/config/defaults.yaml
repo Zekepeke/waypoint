@@ -173,6 +173,10 @@ search:
   max_landmark_searches_per_stop: 3
   deadline_s: 3.5
   landmark_grace_s: 0.75       # landmark searches (the sights a trip is built around) may run this much longer
+  # A road trip of at least long_trip_km runs many more searches (the whole route's meals and landmarks) in the same
+  # budget, so more were dropped: it gets long_trip_deadline_s instead.
+  long_trip_deadline_s: 5.0
+  long_trip_km: 1000
   # When resolving what the user typed, only areas count (a city, region or park), never businesses
   # that share the name ("Barcelona" -> the city, not FC Barcelona's stadium). These are Geoapify
   # result types (autocomplete) and category prefixes (place details).
@@ -229,7 +233,7 @@ road_trip:
   # come from, so they stay dense; at most max_route_landmark_searches, spread out on very long drives. The
   # corridor's meal circles are at most max_corridor_circles (spaced further apart than detour_km on long routes).
   route_query_every_km: 40
-  max_route_landmark_searches: 40
+  max_route_landmark_searches: 25  # each is 2 Wikipedia geosearches and a Wikidata fame lookup: Wikimedia throttles more
   max_corridor_circles: 16
   max_lodging_searches: 8
   # Meals on driving days balance quality and timing: each spot is valued at its score minus this much

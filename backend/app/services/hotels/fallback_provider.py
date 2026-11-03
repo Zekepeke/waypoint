@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import urllib.parse
@@ -11,6 +12,7 @@ from recommendation_system.config import get_recommender_config
 from recommendation_system.domain import LatLng
 from recommendation_system.geo import haversine_km
 from recommendation_system.places import OpenDataPlacesClient
+from app.errors import PlacesUnavailable
 from recommendation_system.places.http import shared_http
 
 logger = logging.getLogger(__name__)
@@ -191,6 +193,26 @@ def _matches_preference(property_type: str, preference: str, name: str = "") -> 
     return norm_pref in pt or pt in norm_pref
 
 
+# A road trip asks for every night's lodging at once (and each ask can be several searches): unthrottled that is dozens
+# of Geoapify requests in the same second, which it refuses past its rate limit. One limit shared by every search,
+# and a refused request tried again after a pause, keep a long trip's nights from coming back empty.
+_LODGING_SEARCHES_AT_ONCE = 3
+_lodging_limits: dict[int, asyncio.Semaphore] = {}  # one per event loop (a semaphore can't be shared across loops)
+
+
+def _lodging_limit() -> asyncio.Semaphore:
+    loop_id = id(asyncio.get_running_loop())
+    if loop_id not in _lodging_limits:
+        _lodging_limits.clear()  # an old loop's is no use any more
+        _lodging_limits[loop_id] = asyncio.Semaphore(_LODGING_SEARCHES_AT_ONCE)
+    return _lodging_limits[loop_id]
+LOOKUP_RETRY_DELAYS_S = (1.0, 2.5)
+
+
+class LodgingLookupFailed(Exception):
+    """The lodging search itself failed (as opposed to finding nothing there)."""
+
+
 SEARCH_RADII_KM = (25.0, 60.0, 120.0)  # tried in turn until there are MIN_REAL_OPTIONS lodgings
 MIN_REAL_OPTIONS = 3
 ENOUGH_OPTIONS = 8  # with fewer than this from the preferred types, everyday lodging is added
@@ -240,7 +262,18 @@ class OsmHotelFallbackProvider:
             everyday = [c for c in DEFAULT_LODGING_CATEGORIES if c not in excluded_cats] or list(DEFAULT_LODGING_CATEGORIES)
 
             async def look(categories: list[str]) -> list[dict[str, Any]]:
-                places = await client.geoapify.search(center=center, radius_km=radius_km, categories=categories, limit=limit)
+                for attempt, pause in enumerate((0.0, *LOOKUP_RETRY_DELAYS_S)):
+                    if pause:
+                        await asyncio.sleep(pause)
+                    try:
+                        async with _lodging_limit():
+                            places = await client.geoapify.search(
+                                center=center, radius_km=radius_km, categories=categories, limit=limit)
+                        break
+                    except PlacesUnavailable:
+                        if attempt == len(LOOKUP_RETRY_DELAYS_S):
+                            raise
+                        logger.info("Lodging search near %s refused or failed; trying again", center)
                 return [{
                     "id": p.id, "name": p.name, "lat": p.location.lat, "lng": p.location.lng, "address": p.address,
                     "types": list(p.types), "primary_type": p.primary_type,
@@ -256,7 +289,7 @@ class OsmHotelFallbackProvider:
             return results
         except Exception as exc:
             logger.warning("Could not fetch OSM lodging from Geoapify: %r", exc)
-            return []
+            raise LodgingLookupFailed() from exc
 
     async def _resolve_center(self, destination: str) -> Optional[LatLng]:
         if not self.geoapify_key:
@@ -482,13 +515,22 @@ class OsmHotelFallbackProvider:
         osm_places: list[dict[str, Any]] = []
         if center:
             # A small town may have one motel: widen the search before settling for few options.
+            # A failed search is not "no lodging here": it isn't widened (more of the same requests) and its answer
+            # says the lookup failed, so it isn't saved and is asked again next time.
             for radius_km in SEARCH_RADII_KM:
-                osm_places = await self._fetch_osm_lodgings(
-                    center,
-                    radius_km=radius_km,
-                    accommodations=accommodations,
-                    excluded_accommodations=excluded_accommodations,
-                )
+                try:
+                    found = await self._fetch_osm_lodgings(
+                        center,
+                        radius_km=radius_km,
+                        accommodations=accommodations,
+                        excluded_accommodations=excluded_accommodations,
+                    )
+                except LodgingLookupFailed:
+                    if osm_places:
+                        break
+                    return HotelSearchResponse(has_hotels=False, destination=destination,
+                                               fallback_reason="The lodging search failed; try again shortly")
+                osm_places = found
                 if len(osm_places) >= MIN_REAL_OPTIONS:
                     break
 

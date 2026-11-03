@@ -54,6 +54,7 @@ from recommendation_system.search.must_visit import (
 )
 from recommendation_system.search.round_trip import (
     anchor_stop, choose_trip_destination, plan_round_trip, share_overlapping_roads)
+from recommendation_system.search.en_route import add_en_route_cities
 from recommendation_system.search.route_frame import RouteFrame
 
 logger = logging.getLogger(__name__)
@@ -244,6 +245,18 @@ async def road_trip_pool(request: GenerateRequest, client: PlacesClient, config:
     points = [stops[i].location for i in order]
     route, sampled = await choose_route(request, client, points, half_width, config,
                                         alt_return=round_plan is not None and round_plan.mode == "same_road")
+    # Days to spare on a long drive: cities worth a stop on the way become stops too (search/en_route.py).
+    user_count = len(request.stops) + (1 if chosen_destination else 0)
+    en_route = await add_en_route_cities(
+        stops, order, spots, route, request.day_count,
+        request.preferences.max_drive_hours_per_day or rt.max_drive_hours_per_day, client, config,
+        stays=len([s for s in spots if s < user_count]) + (1 if destination is not None else 0))
+    if en_route is not None:
+        stops, order, spots, note = en_route
+        warnings.append(note)
+        points = [stops[i].location for i in order]
+        route, sampled = await choose_route(request, client, points, half_width, config,
+                                            alt_return=round_plan is not None and round_plan.mode == "same_road")
     frame = RouteFrame.build(route, rt.route_resolution_km)
     # Must-visits picked when the traveler would go further off the road stay on the trip after they narrow it.
     must_visit_range = must_visit_range_km(request, config)
@@ -271,7 +284,9 @@ async def road_trip_pool(request: GenerateRequest, client: PlacesClient, config:
         areas += landmark_areas(stops[destination], config) + dest_areas
     areas += corridor_areas(frame, half_width, config.meal_types(), [stops[i] for i in spots], config)
     areas += (route_landmark_areas(frame, config) if not sampled else []) + lodging_areas(frame, config)
-    results = sampled + await run_searches(client, areas, config.search.deadline_s, config.search.landmark_grace_s)
+    route_km = sum(leg.distance_km for leg in route.legs)
+    deadline = config.search.long_trip_deadline_s if route_km >= config.search.long_trip_km else config.search.deadline_s
+    results = sampled + await run_searches(client, areas, deadline, config.search.landmark_grace_s)
 
     total_km = sum(leg.distance_km for leg in route.legs)
     spot_locators = [stop_locator(stops[i], [b for b in bubbles if b.stop_index == i], config) for i in spots]

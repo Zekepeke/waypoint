@@ -8,6 +8,7 @@ from recommendation_system.search.round_trip import (
     best_tour,
     closing_separation,
     plan_round_trip,
+    return_overlap,
     share_overlapping_roads,
     tour_km,
     viable_anchors,
@@ -408,3 +409,38 @@ def test_every_real_anchor_the_stored_list_picks_heads_home():
         ranked = viable_anchors(data.near(mid, 500), turn, home, [turn, home], config)
         direct = geo.haversine_km(turn, home)
         assert all(geo.haversine_km(p.location, home) <= 1.10 * direct for _, p in ranked), turn_name
+
+
+def test_an_anchor_beside_the_road_actually_driven_out_is_no_different_way_home(config):
+    # The road out from Dallas to Durango bows north through Oklahoma City: a city on it is off the straight line,
+    # but going home through it is going home the same way.
+    turn, home = LatLng(*CITIES["Durango"]), LatLng(*CITIES["Dallas"])
+    okc = Place(id="wd_okc", name="Oklahoma City", location=LatLng(35.4676, -97.5164), notability=100,
+                primary_type="city", types=("city",))
+    straight_only = viable_anchors([okc], turn, home, [], config)
+    assert [p.name for _, p in straight_only] == ["Oklahoma City"]
+    road_out = drive(CITIES["Dallas"], (35.4676, -97.5164), CITIES["Durango"]).polyline
+    assert viable_anchors([okc], turn, home, [], config, outbound=road_out) == []
+
+
+def test_how_much_of_the_way_home_retraces_the_way_out():
+    out = drive(CITIES["Dallas"], CITIES["Amarillo"], CITIES["Durango"]).polyline
+    same = list(reversed(out))
+    assert return_overlap(same, out, 8) > 0.95
+    other = drive(CITIES["Durango"], CITIES["Albuquerque"], (33.5, -99.0), CITIES["Dallas"]).polyline
+    assert return_overlap(other, out, 8) < 0.35
+
+
+def test_an_anchor_whose_road_home_retraces_the_road_out_is_passed_over(config):
+    """The router may take the way home through an anchor back onto the road out (a highway is a highway): the routed
+    way home is checked, and an anchor that mostly retraces it is not used."""
+
+    class Retracing(FakePlacesClient):
+        async def compute_route(self, stops):
+            if len(stops) == 3:  # the way home through the anchor: the router sends it back along the road out
+                return drive((stops[0].lat, stops[0].lng), CITIES["Amarillo"], (stops[2].lat, stops[2].lng))
+            return drive(*((p.lat, p.lng) for p in [stops[0], LatLng(*CITIES["Amarillo"]), stops[-1]]))
+
+    retracing = plan(config, "Dallas", "Durango", client=Retracing(config))
+    assert retracing.mode == "same_road"
+    assert plan(config, "Dallas", "Durango").mode == "anchor"  # the same trip, routed home a different way

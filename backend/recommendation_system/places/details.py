@@ -25,6 +25,7 @@ from urllib.parse import quote, unquote
 import httpx
 
 from recommendation_system.places.cache import TTLCache
+from recommendation_system.places.wikimedia import WIKIDATA_AT_ONCE, WIKIPEDIA_AT_ONCE, throttled_get
 from recommendation_system.schemas import Day, Recommendation
 
 logger = logging.getLogger(__name__)
@@ -201,7 +202,8 @@ class WikiDetailsClient:
         """(English Wikipedia title, English description) by Wikidata id, from Wikidata's API (fast, unlike its
         query service); ids it couldn't look up are left out."""
         try:
-            res = await self._http.get(WIKIDATA_API, timeout=self._timeout_s, headers=self._headers, params={
+            res = await throttled_get(self._http, WIKIDATA_API, "wikidata", WIKIDATA_AT_ONCE,
+                                      timeout=self._timeout_s, headers=self._headers, params={
                 "action": "wbgetentities", "format": "json", "ids": "|".join(qids),
                 "props": "sitelinks|descriptions", "sitefilter": "enwiki", "languages": "en",
             })
@@ -223,7 +225,8 @@ class WikiDetailsClient:
     async def _extracts(self, titles: list[str]) -> Optional[dict[str, str]]:
         """The opening sentences of each article, by title; None if Wikipedia failed."""
         try:
-            res = await self._http.get(WIKIPEDIA_API, timeout=self._timeout_s, headers=self._headers, params={
+            res = await throttled_get(self._http, WIKIPEDIA_API, "wikipedia", WIKIPEDIA_AT_ONCE,
+                                      timeout=self._timeout_s, headers=self._headers, params={
                 "action": "query", "format": "json", "formatversion": 2, "prop": "extracts", "exintro": 1,
                 "explaintext": 1, "exsentences": EXTRACT_SENTENCES, "exlimit": EXTRACT_BATCH,
                 "titles": "|".join(titles),

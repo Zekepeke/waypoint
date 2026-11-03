@@ -47,7 +47,7 @@ export interface PlanningHeaderProps {
   selectedDay?: number | null;
   onSelectDay?: (dayNumber: number | null) => void;
   /** Destination trips: a pseudo-day after All Days for each flight, picking one highlights its path on the map. */
-  flightLegs?: { id: string; label: string }[];
+  flightLegs?: { id: string; label: string; beforeDayIndex?: number }[];
   activeFlightLeg?: number | null;
   onSelectFlightLeg?: (index: number) => void;
   members?: TripMember[];
@@ -274,42 +274,48 @@ export default function PlanningHeader({
         </div>
       </div>
 
-      {/* Row 2: Top Bar Horizontal Day Navigation Bar spanning full width across the page (matching user image) */}
+      {/* Row 2: Top Bar Horizontal Day Navigation Bar. Fixed height: if picking a day changed it, the map below would
+          resize, and each resize blanks the map until it redraws (the day-switch flicker). */}
       {dayItems && dayItems.length > 0 && (
-        <div className="w-full border-t border-border/60 py-2 px-4 md:px-6 flex items-center gap-6 overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden scroll-smooth select-none bg-panel">
+        <div className="w-full h-10 shrink-0 border-t border-border/60 px-4 md:px-6 flex items-center gap-6 overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden scroll-smooth select-none bg-panel">
           <button
             type="button"
             onClick={() => onSelectDay?.(null)}
-            className={`text-xs uppercase tracking-wider font-mono transition-colors shrink-0 cursor-pointer ${
+            className={`text-xs uppercase tracking-wider font-mono transition-colors shrink-0 cursor-pointer border-b-2 pb-0.5 ${
               selectedDay === null && activeFlightLeg === null
-                ? "text-stone-900 font-bold border-b-2 border-stone-900 pb-0.5"
-                : "text-stone-400 font-medium hover:text-stone-700"
+                ? "text-stone-900 font-bold border-stone-900"
+                : "text-stone-400 font-medium hover:text-stone-700 border-transparent"
             }`}
           >
             All Days
           </button>
 
-          {(flightLegs ?? []).map((leg, i) => {
-            const isActive = activeFlightLeg === i;
-            return (
-              <button
-                key={leg.id}
-                type="button"
-                onClick={() => onSelectFlightLeg?.(i)}
-                aria-pressed={isActive}
-                className={`text-xs uppercase tracking-wider font-mono transition-colors shrink-0 cursor-pointer flex items-center gap-1.5 ${
-                  isActive
-                    ? "text-stone-900 font-bold border-b-2 border-stone-900 pb-0.5"
-                    : "text-stone-400 font-medium hover:text-stone-700"
-                }`}
-              >
-                <span aria-hidden="true">✈️</span>
-                {leg.label}
-              </button>
-            );
-          })}
 
-          {dayItems.map((item) => {
+          {[...dayItems, null].map((item, dayIndex) => {
+            // Flights sit in the bar where they happen: just before the day they come ahead of, the last ones after it.
+            const flightsHere = (flightLegs ?? [])
+              .map((leg, i) => ({ leg, i }))
+              .filter(({ leg }) => Math.min(leg.beforeDayIndex ?? dayItems.length, dayItems.length) === dayIndex);
+            const flightButtons = flightsHere.map(({ leg, i }) => {
+              const isFlightActive = activeFlightLeg === i;
+              return (
+                <button
+                  key={leg.id}
+                  type="button"
+                  onClick={() => onSelectFlightLeg?.(i)}
+                  aria-pressed={isFlightActive}
+                  className={`text-xs uppercase tracking-wider font-mono transition-colors shrink-0 cursor-pointer flex items-center gap-1.5 border-b-2 pb-0.5 ${
+                    isFlightActive
+                      ? "text-stone-900 font-bold border-stone-900"
+                      : "text-stone-400 font-medium hover:text-stone-700 border-transparent"
+                  }`}
+                >
+                  <span aria-hidden="true">✈️</span>
+                  {leg.label}
+                </button>
+              );
+            });
+            if (!item) return <React.Fragment key="flights-end">{flightButtons}</React.Fragment>;
             const isActive = selectedDay === item.dayNumber;
             const subtitleMatch = item.dayTitle.match(/(?:·|:|-)\s*([^·:-]+)$/);
             const destinationLabel = subtitleMatch && subtitleMatch[1]
@@ -317,14 +323,15 @@ export default function PlanningHeader({
               : item.dayTitle.replace(/^Day\s*\d+\s*(?:·|:|-)?\s*/i, "").trim();
 
             return (
+              <React.Fragment key={item.dayNumber}>
+              {flightButtons}
               <button
-                key={item.dayNumber}
                 type="button"
                 onClick={() => onSelectDay?.(isActive ? null : item.dayNumber)}
-                className={`text-xs tracking-wide transition-all shrink-0 cursor-pointer flex items-baseline gap-1.5 ${
+                className={`text-xs tracking-wide transition-colors shrink-0 cursor-pointer flex items-baseline gap-1.5 border-b-2 pb-0.5 ${
                   isActive
-                    ? "text-stone-900 font-bold border-b-2 border-stone-900 pb-0.5"
-                    : "text-stone-400 font-medium hover:text-stone-700"
+                    ? "text-stone-900 font-bold border-stone-900"
+                    : "text-stone-400 font-medium hover:text-stone-700 border-transparent"
                 }`}
               >
                 <span className="font-mono text-[11px] uppercase tracking-wider">
@@ -336,6 +343,7 @@ export default function PlanningHeader({
                   </span>
                 )}
               </button>
+              </React.Fragment>
             );
           })}
         </div>

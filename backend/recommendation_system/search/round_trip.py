@@ -5,7 +5,9 @@
    (`closing_separation`); then the trip goes round and nothing else is needed.
 2. Otherwise (one place added, or places that lie out and back along one line) the way home is routed through an
    anchor: a city, national park or other place worth a trip of its own, found with one wide query between the
-   turning point and home (`choose_anchor`), off the straight line so the road home is a different one.
+   turning point and home (`choose_anchor`), off the road driven out so the road home is a different one: the anchor
+   is checked against the route out itself, and the way home through it is routed and turned down if it mostly
+   retraces the way out (`return_overlap`).
 3. When no such place exists, the way home is the same road, and the places along it are shared out between the way
    out and the way back so each gets different ones (`share_overlapping_roads`).
 """
@@ -119,13 +121,16 @@ def draws_people(place: Place, pool: list[Place], config: RecommenderConfig) -> 
 
 def viable_anchors(
     candidates: list[Place], turn: LatLng, home: LatLng, avoid: list[LatLng], config: RecommenderConfig,
+    outbound: Optional[list[LatLng]] = None,
 ) -> list[tuple[float, Place]]:
     """The candidates that make a distinct way home from `turn` to `home`, best first with their score: worth a trip
     of their own (fame, and for a city, something to do there), between the two ends, off the straight line, not much
     longer than going straight, and heading home: no further from `home` than `turn` is, by more than
-    max_farther_than_destination."""
+    max_farther_than_destination. With `outbound` (the road driven out), also as far off that road as off the line:
+    a road out that bows to one side would otherwise make an anchor on that side the same way home."""
     cfg = config.road_trip.round_trip
     direct = geo.haversine_km(turn, home)
+    out_cum = geo.cumulative_km(outbound) if outbound else None
     scored: list[tuple[float, Place]] = []
     for place in candidates:
         bar = cfg.min_sight_notability if place.primary_type in SIGHTS else cfg.min_notability
@@ -141,10 +146,31 @@ def viable_anchors(
         if (ratio > cfg.max_return_ratio or off < max(cfg.min_offset_km, cfg.min_offset_ratio * direct)
                 or not cfg.min_along_ratio <= along <= 1 - cfg.min_along_ratio):
             continue
+        if outbound and out_cum is not None:
+            off_road, _ = geo.project_onto_route(place.location, outbound, out_cum)
+            if off_road < max(cfg.min_offset_km, cfg.min_offset_ratio * direct):
+                continue  # on (or by) the road out: going home through it is going home the same way
         bonus = {"national_park": 0.6, "city": 0.3}.get(place.primary_type or "", 0.0)
         bonus += 0.4 * near_sight + 0.3 * ((place.population or 0) >= cfg.large_city_population)
         scored.append((math.log1p(place.notability) + bonus - 2.5 * (ratio - 1), place))
     return sorted(scored, key=lambda s: -s[0])
+
+
+def return_overlap(way_home: list[LatLng], outbound: list[LatLng], within_km: float) -> float:
+    """The share of the way home (by length) that runs within `within_km` of the road out."""
+    home_pts = geo.thin(way_home, 5.0)
+    out_pts = geo.thin(outbound, 5.0)
+    if len(home_pts) < 2 or len(out_pts) < 2:
+        return 0.0
+    out_cum = geo.cumulative_km(out_pts)
+    shared = total = 0.0
+    for a, b in zip(home_pts, home_pts[1:]):
+        seg = geo.haversine_km(a, b)
+        mid = LatLng((a.lat + b.lat) / 2, (a.lng + b.lng) / 2)
+        total += seg
+        if geo.project_onto_route(mid, out_pts, out_cum)[0] <= within_km:
+            shared += seg
+    return shared / total if total > 0 else 0.0
 
 
 def sideways_centers(turn: LatLng, home: LatLng, direct: float) -> list[tuple[LatLng, float]]:
@@ -163,9 +189,11 @@ def sideways_centers(turn: LatLng, home: LatLng, direct: float) -> list[tuple[La
 
 async def choose_anchor(
     turn: ResolvedStop, home: ResolvedStop, avoid: list[LatLng], client: PlacesClient, config: RecommenderConfig,
+    outbound: Optional[list[LatLng]] = None,
 ) -> Optional[Place]:
     """The best place to route home through. One wide query centered between the turning point and home; when that
-    finds nothing that makes a distinct way home (or can't be answered), a query on each side of the road."""
+    finds nothing that makes a distinct way home (or can't be answered), a query on each side of the road. With
+    `outbound` (the road out), the best few are routed and the first whose way home doesn't retrace it is taken."""
     cfg = config.road_trip.round_trip
     direct = geo.haversine_km(turn.location, home.location)
     if direct < 10:
@@ -180,11 +208,26 @@ async def choose_anchor(
             logger.warning("Return anchor search failed: %r", exc)
             return []
 
-    ranked = viable_anchors(await ask(mid, wide), turn.location, home.location, avoid, config)
+    ranked = viable_anchors(await ask(mid, wide), turn.location, home.location, avoid, config, outbound)
     if not ranked:
         sides = await asyncio.gather(*(ask(c, r) for c, r in sideways_centers(turn.location, home.location, direct)))
-        ranked = viable_anchors([p for found in sides for p in found], turn.location, home.location, avoid, config)
-    return ranked[0][1] if ranked else None
+        ranked = viable_anchors([p for found in sides for p in found], turn.location, home.location, avoid, config,
+                                outbound)
+    if not ranked:
+        return None
+    if not outbound:
+        return ranked[0][1]
+    for _, place in ranked[: cfg.anchor_route_checks]:
+        try:
+            way_home = await client.compute_route([turn.location, place.location, home.location])
+        except Exception as exc:  # can't route through it: try the next
+            logger.warning("Could not route home through %s: %r", place.name, exc)
+            continue
+        shared = return_overlap(way_home.polyline, outbound, cfg.overlap_km)
+        if shared <= cfg.max_return_overlap:
+            return place
+        logger.info("Return anchor %s skipped: %.0f%% of the way home retraces the way out", place.name, shared * 100)
+    return None
 
 
 def anchor_stop(place: Place, home: ResolvedStop, index: int, config: RecommenderConfig) -> ResolvedStop:
@@ -262,7 +305,14 @@ async def plan_round_trip(
 
     turn = stops[order[-1]]
     avoid = [s.location for s in stops]
-    place = await choose_anchor(turn, stops[0], avoid, client, config)
+    # The road actually driven out, so the way home can be kept off it (the straight line alone misses a road that
+    # bows to one side). Without it, the anchor is judged against the straight line only.
+    outbound: Optional[list[LatLng]] = None
+    try:
+        outbound = (await client.compute_route([stops[0].location, *(stops[i].location for i in order)])).polyline
+    except Exception as exc:
+        logger.warning("Could not route the way out to check the way home against it: %r", exc)
+    place = await choose_anchor(turn, stops[0], avoid, client, config, outbound)
     if place is not None:
         anchor = anchor_stop(place, stops[0], n, config)
         return RoundTripPlan("anchor", [0, *order, n, 0], [*order, n], [*stops, anchor], notes)

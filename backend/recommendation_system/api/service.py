@@ -13,7 +13,7 @@ from typing import Any, Awaitable, Iterable, Optional, Union
 from google.cloud.firestore import Client as FirestoreClient
 from starlette.concurrency import run_in_threadpool
 
-from app.errors import RecommendationsNotGenerated
+from app.errors import RecommendationsNotGenerated, TripNotFound
 from app.repositories import trip_versions as versions
 from app.services.weather import WeatherService
 from app.services.wikipedia import WikipediaService
@@ -57,7 +57,10 @@ WEATHER_BUDGET_S = 2.5
 ENRICH_BUDGET_S = 1.2
 # Photos looked up while generating: every scheduled visit, then the best suggestions (what the plan page shows
 # first; frontend PREFETCHED_SUGGESTIONS). The rest are looked up when their cards come into view.
-PHOTO_SUGGESTIONS = 24
+PHOTO_SUGGESTIONS = 6
+# Card photos looked up while a plan is generated: its first days' visits only, the ones opened first. The plan page
+# asks for the rest as they're viewed (and slowly in the background), so a long trip isn't hundreds of lookups at once.
+PHOTO_DAYS_AT_GENERATION = 2
 # The API answers generate before the plan is saved (saving ~1,000 places takes a second or two) and every read or
 # write of the plan waits for it (wait_for_pending_save). That works because the backend is one process; with
 # several workers, a request could reach one that isn't holding the save, so set this False there. Tests set it
@@ -378,15 +381,18 @@ async def generate_for_trip(
         except Exception as wiki_exc:
             logger.warning("Wikipedia photo enrichment failed: %s", wiki_exc)
 
+    details = asyncio.ensure_future(_fill_details(result.days, result.recommendations))
+
     async def place_photos() -> dict[str, dict[str, Any]]:
+        # Pictures only once the places are chosen and their details are in: one burst of Wikimedia requests at a
+        # time, not the details, image links and photo searches together (Wikimedia throttles a server per burst).
+        await asyncio.wait({details})
+        await _direct_images(result.days, result.recommendations)
         if photo_finder is None:
             return {}
-        found, _ = await asyncio.gather(_find_plan_photos(result.days, result.recommendations, photo_finder),
-                                        _direct_images(result.days, result.recommendations))
-        return found
+        return await _find_plan_photos(result.days, result.recommendations, photo_finder)
 
     photos = asyncio.ensure_future(place_photos())
-    details = asyncio.ensure_future(_fill_details(result.days, result.recommendations))
     others = [asyncio.ensure_future(t) for t in (weather(), wikipedia_photos())]
     enrichment = {photos, details, *others}
     metadata = _metadata(result, fingerprint, config, reused, activity_types)
@@ -402,6 +408,8 @@ async def generate_for_trip(
             # Only now is the plan complete for anyone reading it, so this is when other members' pages are told.
             try:
                 versions.bump_version(db, trip_id, updated_by)
+            except TripNotFound:  # deleted while it was being planned: nobody is left to tell
+                logger.info("Trip %s was deleted while its plan was being made", trip_id)
             except Exception:
                 logger.exception("Couldn't bump trip %s's version after saving its plan", trip_id)
 
@@ -527,12 +535,13 @@ def _generate_response(trip_id: str, now: datetime, config: RecommenderConfig, r
 
 async def _find_plan_photos(days: list[Day], recommendations: list[Recommendation],
                             finder: PlacePhotoFinder) -> dict[str, dict[str, Any]]:
-    """A photo for each scheduled visit and the best suggestions that lack one (places/photos.py), set on the visits
+    """A photo for each visit of the first PHOTO_DAYS_AT_GENERATION days and the best suggestions that lack one
+    (places/photos.py), set on the visits
     and recommendations in place as POST /locations/place-photos would store them. Scheduled visits are asked for
     first. A lookup that failed (not one that found nothing) is left for the plan page to try again. Returns what
     was found, as stored (repo.photo_fields) by place id."""
     wanted: dict[str, tuple[str, LatLngOut]] = {}
-    for day in days:
+    for day in days[:PHOTO_DAYS_AT_GENERATION]:
         for act in day.activities:
             if act.place_id and act.location and not act.image_url and not act.photo_checked:
                 wanted.setdefault(act.place_id, (act.name, act.location))
@@ -568,11 +577,13 @@ async def _find_plan_photos(days: list[Day], recommendations: list[Recommendatio
 
 async def _direct_images(days: list[Day], recommendations: list[Recommendation]) -> None:
     """Point the plan's Wikipedia images (Special:FilePath links, two uncacheable redirects each) straight at the
-    same files on Wikimedia's CDN, for every place the plan page shows, and drop images deleted from Commons (the
+    same files on Wikimedia's CDN, for the places the plan chose and its first suggestions, and drop images deleted from Commons (the
     card then finds a photo of the place or shows a map, as it would after the broken image). Never fails: a link
     it can't look up still works, just slower."""
     shown: list[Union[Activity, Recommendation]] = [a for d in days for a in d.activities if a.image_url]
-    shown += [r for r in recommendations if r.image_url and r.status in ("scheduled", "suggested")]
+    # The places the plan chose (and the first suggestions), not every suggestion: those resolve when shown.
+    suggested = sorted((r for r in recommendations if r.image_url and r.status == "suggested"), key=lambda r: r.rank)
+    shown += [r for r in recommendations if r.image_url and r.status == "scheduled"] + suggested[:PHOTO_SUGGESTIONS]
     try:
         direct = await direct_commons_urls(shared_http(), get_recommender_settings().wikimedia_user_agent,
                                            [p.image_url for p in shown if p.image_url])

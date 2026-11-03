@@ -539,3 +539,45 @@ def test_road_trips_are_unchanged_by_the_destination_rule():
     from app.services.hotels.stays import stays_from_plan
     # the default trip type is a road trip: its start (stop 0) is never a stay
     assert all(s.stop_index != 0 for s in stays_from_plan(_destination_days(), _stop_outs()))
+
+
+class _RefusingGeoapify(_FakeGeoapify):
+    """Refuses the first `refusals` searches (as Geoapify does past its rate limit), then answers."""
+
+    def __init__(self, by_category, refusals):
+        super().__init__(by_category)
+        self.refusals = refusals
+
+    async def search(self, center, radius_km, categories, limit):
+        from app.errors import PlacesUnavailable
+        if self.refusals > 0:
+            self.refusals -= 1
+            self.asked.append(["refused"])
+            raise PlacesUnavailable()
+        return await super().search(center, radius_km, categories, limit)
+
+
+def _refusing_provider(by_category, refusals, monkeypatch):
+    from app.services.hotels import fallback_provider
+    monkeypatch.setattr(fallback_provider, "LOOKUP_RETRY_DELAYS_S", (0.0, 0.0))
+    provider = fallback_provider.OsmHotelFallbackProvider(geoapify_key="key")
+    geo = _RefusingGeoapify(by_category, refusals)
+    provider._open_data = lambda: type("C", (), {"geoapify": geo})()  # type: ignore[method-assign]
+    return provider, geo
+
+
+def test_a_refused_lodging_search_is_asked_again_rather_than_taken_as_no_hotels(monkeypatch):
+    import asyncio
+    motels = {"accommodation.motel": [(f"Motel {i}", i) for i in range(4)]}
+    provider, geo = _refusing_provider(motels, refusals=1, monkeypatch=monkeypatch)
+    result = asyncio.run(provider.search_hotels("En route", "2026-11-10", "2026-11-11", 1, 35.0, -103.0))
+    assert result.has_hotels and len(result.options) == 4
+    assert geo.asked[0] == ["refused"]
+
+
+def test_a_lodging_search_that_keeps_failing_says_so_and_is_not_widened(monkeypatch):
+    import asyncio
+    provider, geo = _refusing_provider({}, refusals=99, monkeypatch=monkeypatch)
+    result = asyncio.run(provider.search_hotels("En route", "2026-11-10", "2026-11-11", 1, 35.0, -103.0))
+    assert result.has_hotels is False and "failed" in (result.fallback_reason or "")
+    assert len(geo.asked) == 3  # the first try and its two retries, at the first radius only

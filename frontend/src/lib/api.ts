@@ -396,6 +396,12 @@ export function peekPlacePhoto(name: string, lat: number, lng: number): PlacePho
  */
 const PHOTO_BATCH = 12; // backend: MAX_PHOTOS_PER_BATCH
 const PHOTO_BATCHES_IN_FLIGHT = 2;
+// Background lookups (places not on screen: other days, further suggestions) are passive: one small batch at a
+// time, a pause between them, and only while nothing on screen is waiting. Each lookup asks Wikimedia, which
+// throttles a server that asks too much, and the cards being viewed come first.
+const BACKGROUND_PHOTO_BATCH = 4;
+const BACKGROUND_PHOTO_GAP_MS = 1500;
+let lastBackgroundBatchAt = 0;
 
 type PhotoPriority = "visible" | "background";
 interface PhotoJob {
@@ -421,7 +427,12 @@ export function setPhotoTrip(tripId: string | null): void {
 let photoPumpTimer: ReturnType<typeof setTimeout> | null = null;
 
 function schedulePhotoPump(): void {
-  // A frame's worth of cards mounting at once go out together.
+  // A frame's worth of cards mounting at once go out together. A card coming on screen doesn't wait out a
+  // background pause.
+  if (photoPumpTimer != null && [...photoQueue.values()].some((job) => job.priority === "visible")) {
+    clearTimeout(photoPumpTimer);
+    photoPumpTimer = null;
+  }
   if (photoPumpTimer == null) photoPumpTimer = setTimeout(pumpPhotoQueue, 16);
 }
 
@@ -429,14 +440,24 @@ function pumpPhotoQueue(): void {
   photoPumpTimer = null;
   while (photoBatchesInFlight.size < PHOTO_BATCHES_IN_FLIGHT && photoQueue.size > 0) {
     const waiting = [...photoQueue.values()];
-    const ordered = [
-      ...waiting.filter((job) => job.priority === "visible"),
-      ...waiting.filter((job) => job.priority === "background"),
-    ];
+    const visible = waiting.filter((job) => job.priority === "visible");
+    if (visible.length === 0) {
+      // Only background left: one batch at a time, spaced out.
+      if (photoBatchesInFlight.size > 0) return; // sendPhotoBatch pumps again when it's answered
+      const wait = lastBackgroundBatchAt + BACKGROUND_PHOTO_GAP_MS - Date.now();
+      if (wait > 0) {
+        photoPumpTimer = setTimeout(pumpPhotoQueue, wait);
+        return;
+      }
+      lastBackgroundBatchAt = Date.now();
+    }
+    const ordered = visible.length > 0 ? visible : waiting;
     // One trip per batch, since what's found is stored with that trip.
-    const batch = ordered.filter((job) => job.tripId === ordered[0].tripId).slice(0, PHOTO_BATCH);
+    const size = visible.length > 0 ? PHOTO_BATCH : BACKGROUND_PHOTO_BATCH;
+    const batch = ordered.filter((job) => job.tripId === ordered[0].tripId).slice(0, size);
     for (const job of batch) photoQueue.delete(job.key);
     void sendPhotoBatch(batch);
+    if (visible.length === 0) return;
   }
 }
 
@@ -488,7 +509,10 @@ export function fetchPlacePhoto(
   const pending = placePhotoRequests.get(key);
   if (pending) {
     const queued = photoQueue.get(key);
-    if (queued && priority === "visible") queued.priority = "visible";
+    if (queued && priority === "visible" && queued.priority !== "visible") {
+      queued.priority = "visible";
+      schedulePhotoPump();
+    }
     return pending;
   }
   const lookup = new Promise<PlacePhoto | null>((resolve) => {

@@ -1,10 +1,19 @@
 /** One flight of a destination trip, from city to city (the legs in the day bar and on the map). */
+export type FlightPoint = { lat: number; lng: number };
+
 export interface FlightLegView {
   id: string;
   from: string;
   to: string;
   /** "Flight Chicago → Barcelona" */
   label: string;
+  /** Where the two cities are, when the trip's own plan says (the map looks them up by name otherwise). */
+  fromCoords?: FlightPoint | null;
+  toCoords?: FlightPoint | null;
+  /** Home to the main destination, between destinations, or the main destination back home. */
+  kind: "out" | "between" | "back";
+  /** Where the flight sits in the day bar: just before the day at this index (the number of days: after the last). */
+  beforeDayIndex?: number;
 }
 
 const city = (name: string): string => name.split(",")[0].trim();
@@ -21,18 +30,43 @@ export function buildFlightLegs(opts: {
   extras?: string[] | null;
   homeFlightExists?: boolean;
   extrasFlown?: boolean;
+  /** Known places by name, e.g. from the plan's stops: used for the legs' ends instead of a lookup. */
+  coordsByName?: Record<string, FlightPoint | null | undefined>;
 }): FlightLegView[] {
-  const { origin, hub, extras = [], homeFlightExists = true, extrasFlown = true } = opts;
+  const { origin, hub, extras = [], homeFlightExists = true, extrasFlown = true, coordsByName = {} } = opts;
   if (!hub) return [];
-  const pairs: [string, string][] = [];
-  if (origin && homeFlightExists) pairs.push([origin, hub]);
+  const pairs: [string, string, FlightLegView["kind"]][] = [];
+  if (origin && homeFlightExists) pairs.push([origin, hub, "out"]);
   if (extrasFlown) {
     const stops = (extras ?? []).filter((e) => e && city(e).toLowerCase() !== city(hub).toLowerCase());
     if (stops.length > 0) {
       const chain = [hub, ...stops, hub];
-      for (let i = 0; i < chain.length - 1; i++) pairs.push([chain[i], chain[i + 1]]);
+      for (let i = 0; i < chain.length - 1; i++) pairs.push([chain[i], chain[i + 1], "between"]);
     }
   }
-  if (origin && homeFlightExists) pairs.push([hub, origin]);
-  return pairs.map(([from, to], i) => ({ id: `${i}:${city(from)}>${city(to)}`, from, to, label: `Flight ${city(from)} → ${city(to)}` }));
+  if (origin && homeFlightExists) pairs.push([hub, origin, "back"]);
+  return pairs.map(([from, to, kind], i) => ({
+    id: `${i}:${city(from)}>${city(to)}`, from, to, kind, label: `Flight ${city(from)} → ${city(to)}`,
+    fromCoords: coordsByName[from] ?? null, toCoords: coordsByName[to] ?? null,
+  }));
+}
+
+/**
+ * Puts each flight where it happens among the plan's days. `dayStops` is each day's stop (0 the main destination, 1… the
+ * extras): the flight out is before the first day, the one home after the last, and each flight between destinations
+ * where the days move from one stop to another. A flight with no such change to match goes after the last day.
+ */
+export function placeFlightLegs(legs: FlightLegView[], dayStops: (number | null | undefined)[]): FlightLegView[] {
+  const changes: number[] = [];
+  for (let i = 1; i < dayStops.length; i++) {
+    const a = dayStops[i - 1];
+    const b = dayStops[i];
+    if (a != null && b != null && a !== b) changes.push(i);
+  }
+  let between = 0;
+  return legs.map((leg) => {
+    if (leg.kind === "out") return { ...leg, beforeDayIndex: 0 };
+    if (leg.kind === "back") return { ...leg, beforeDayIndex: dayStops.length };
+    return { ...leg, beforeDayIndex: changes[between++] ?? dayStops.length };
+  });
 }

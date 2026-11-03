@@ -689,8 +689,9 @@ def plan_road_trip(
             lo, hi = bounds[j], bounds[j + 1]
             last = j == stretch.days - 1
             quick_arrival = last and to_stop in quick
-            chosen = [] if quick_arrival else _choose_stops(
+            road = [] if quick_arrival else _choose_stops(
                 pools.activities("route"), lo, hi, (hi - lo) * rate, every, taken, rt.min_stop_score)
+            chosen = list(road)
             for spot, at_km in passing:  # a stopping spot with no days of its own: still see its best place
                 if lo <= at_km < hi or (last and at_km >= hi):
                     there = [sc for sc in pools.activities(pool_name(spot)) if id(sc) not in taken]
@@ -717,6 +718,27 @@ def plan_road_trip(
                 must_visit_on_arrival=last and not stays.get(to_stop),
             )
             clock = _fit_day(d, lo, hi, rate, chosen, pools, ends, ctx)
+            # More windows pick more stops than a day may hold, and trimming the weakest until it fits can leave fewer
+            # than wider windows would have: the stop frequency is a most, so the day takes whichever spacing (this
+            # one or a sparser one) gets the most roadside stops in.
+            if road:
+                def placed_road(c: _RouteDay, picks: list[_Stop]) -> int:
+                    ids = {id(sc) for sc in c.placed}
+                    return sum(id(s.sc) in ids for s in picks)
+
+                best = placed_road(clock, road)
+                for wider in sorted(v for v in set(rt.stop_every_min.values()) if v > every):
+                    others = taken - {id(s.sc) for s in road}
+                    alt_taken = set(others)
+                    alt_road = _choose_stops(pools.activities("route"), lo, hi, (hi - lo) * rate, wider, alt_taken,
+                                             rt.min_stop_score)
+                    alt_chosen = alt_road + [s for s in chosen if s not in road]
+                    alt_clock = _fit_day(d, lo, hi, rate, alt_chosen, pools, ends, ctx)
+                    if placed_road(alt_clock, alt_road) > best:
+                        best, clock, chosen = placed_road(alt_clock, alt_road), alt_clock, alt_chosen
+                        taken.clear()
+                        taken.update(alt_taken)
+                        road = alt_road
             # A must-visit restaurant on today's road that didn't make lunch or dinner is still a stop.
             missed = [sc for sc in must_road_meals if in_day(sc) and sc.place.id not in clock.used_meals
                       and sc.place.id not in ctx.used_meals]

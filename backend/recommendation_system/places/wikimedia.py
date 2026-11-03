@@ -47,6 +47,50 @@ BATCH_WINDOW_S = 0.05
 COMMONS_FILE = "https://commons.wikimedia.org/wiki/Special:FilePath/{name}?width=800"
 MAX_GEOSEARCH_M = 10_000
 RETRIES = 2
+MAX_RETRY_WAIT_S = 5.0  # a Retry-After longer than this isn't waited out: the search is given up instead
+# Requests at a time from this process, shared by every trip being planned.
+WIKIPEDIA_AT_ONCE = 12
+WIKIDATA_AT_ONCE = 4
+COMMONS_AT_ONCE = 2
+
+# Wikimedia limits requests per server, not per trip: every generation (and trip) running at once shares these.
+_shared_limits: dict[tuple[int, str, int], asyncio.Semaphore] = {}
+
+
+def _shared_limit(kind: str, size: int) -> asyncio.Semaphore:
+    """The one semaphore for this kind of Wikimedia request in this event loop (a semaphore can't cross loops)."""
+    loop_id = id(asyncio.get_running_loop())
+    key = (loop_id, kind, size)
+    if key not in _shared_limits:
+        for old in [k for k in _shared_limits if k[0] != loop_id]:  # an old loop's are no use any more
+            del _shared_limits[old]
+        _shared_limits[key] = asyncio.Semaphore(size)
+    return _shared_limits[key]
+
+
+async def throttled_get(http: httpx.AsyncClient, url: str, kind: str, size: int, **kwargs: Any) -> httpx.Response:
+    """GET from Wikimedia inside the process-wide limit for `kind` ("wikipedia" or "wikidata"), waiting out one 429 if
+    the wait it asks for is short. For callers outside WikimediaClient (place details), so their bursts count against
+    the same limit as the searches."""
+    for attempt in range(2):
+        async with _shared_limit(kind, size):
+            res = await http.get(url, **kwargs)
+        if res.status_code != 429 or attempt == 1:
+            return res
+        wait = _retry_wait(res, 0.5)
+        if wait > MAX_RETRY_WAIT_S:
+            return res
+        await asyncio.sleep(wait)
+    return res
+
+
+def _retry_wait(res: httpx.Response, fallback_s: float) -> float:
+    """How long Wikimedia asks to wait (its Retry-After, in seconds), else the backoff."""
+    try:
+        asked = float(res.headers.get("retry-after", ""))
+    except ValueError:
+        asked = 0.0
+    return max(asked, fallback_s)
 
 
 COMMONS_API = "https://commons.wikimedia.org/w/api.php"
@@ -85,7 +129,8 @@ async def direct_commons_urls(http: httpx.AsyncClient, user_agent: str, urls: It
     titles = list(dict.fromkeys(f"File:{n}" for n in names.values()))
 
     async def batch(part: list[str]) -> dict[str, Optional[str]]:
-        res = await http.get(COMMONS_API, headers={"User-Agent": user_agent}, timeout=timeout_s, params={
+        res = await throttled_get(http, COMMONS_API, "commons", COMMONS_AT_ONCE, headers={"User-Agent": user_agent},
+                                  timeout=timeout_s, params={
             "action": "query", "format": "json", "formatversion": 2, "titles": "|".join(part),
             "prop": "imageinfo", "iiprop": "url", "iiurlwidth": 800,
         })
@@ -239,15 +284,17 @@ def fold_nearby(places: list[Place], within_m: float) -> list[Place]:
 
 class WikimediaClient:
     def __init__(self, http: httpx.AsyncClient, config: RecommenderConfig, user_agent: str,
-                 language: str = "en", wikipedia_concurrency: int = 12, wikidata_concurrency: int = 4,
+                 language: str = "en", wikipedia_concurrency: int = WIKIPEDIA_AT_ONCE,
+                 wikidata_concurrency: int = WIKIDATA_AT_ONCE,
                  retry_delay_s: float = 0.5) -> None:
         self._http = http
         self._config = config
         self._headers = {"User-Agent": user_agent}
         self._language = language
-        # Geosearch is light and Wikipedia tolerates bursts; Wikidata rate-limits sooner (429s past ~40 at once).
-        self._wikipedia_limit = asyncio.Semaphore(wikipedia_concurrency)
-        self._wikidata_limit = asyncio.Semaphore(wikidata_concurrency)
+        # Geosearch is light and Wikipedia tolerates bursts; Wikidata rate-limits sooner (429s past ~40 at once). The
+        # limits are shared by every client in the process (see _shared_limit), since Wikimedia counts per server.
+        self._wikipedia_concurrency = wikipedia_concurrency
+        self._wikidata_concurrency = wikidata_concurrency
         self._retry_delay_s = retry_delay_s
         # Sitelink counts by Wikidata id, fetched or in flight: overlapping landmark searches share them.
         self._sitelinks: dict[str, asyncio.Future[int]] = {}
@@ -256,7 +303,8 @@ class WikimediaClient:
         self.request_count = 0
 
     async def _get(self, url: str, params: dict[str, Any]) -> dict[str, Any]:
-        limit = self._wikidata_limit if url == WIKIDATA_API else self._wikipedia_limit
+        limit = (_shared_limit("wikidata", self._wikidata_concurrency) if url == WIKIDATA_API
+                 else _shared_limit("wikipedia", self._wikipedia_concurrency))
         for attempt in range(RETRIES + 1):
             async with limit:
                 self.request_count += 1
@@ -266,7 +314,11 @@ class WikimediaClient:
                     logger.warning("Wikimedia request failed: %r", exc)
                     raise PlacesUnavailable() from exc
             if res.status_code == 429 and attempt < RETRIES:
-                await asyncio.sleep(self._retry_delay_s * 2 ** attempt)
+                wait = _retry_wait(res, self._retry_delay_s * 2 ** attempt)
+                if wait > MAX_RETRY_WAIT_S:
+                    logger.warning("Wikimedia asks to wait %.0fs; giving this search up", wait)
+                    raise PlacesUnavailable()
+                await asyncio.sleep(wait)
                 continue
             if res.status_code != 200:
                 logger.warning("Wikimedia %s returned %s: %s", url, res.status_code, res.text[:200])

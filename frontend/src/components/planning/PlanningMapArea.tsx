@@ -23,6 +23,8 @@ export interface PlanningMapAreaProps {
   selectedDay?: number | null;
   tripId?: string | null;
   routeData?: TripRouteResult | null;
+  /** A road trip's route is still on its way from the server: the map waits for it, covered, instead of guessing. */
+  routePending?: boolean;
   tripType?: string | null;
   startCityName?: string | null;
   destinationCityName?: string | null;
@@ -33,6 +35,8 @@ export interface PlanningMapAreaProps {
   flightResponse?: FlightRouteResponse | null;
   /** The flights to a destination trip's additional destinations, one per leg; listed under the main flight. */
   sideTripFlights?: SideTripFlights | null;
+  /** False while the picked day's hotels are still being looked up (its route waits for them). */
+  dayDataReady?: boolean;
   /** A destination trip's flights, city to city, and the one picked in the day bar (its path alone is highlighted). */
   flightLegs?: FlightLegView[];
   activeFlightLeg?: number | null;
@@ -197,6 +201,7 @@ export default function PlanningMapArea({
   selectedDay,
   tripId,
   routeData,
+  routePending,
   tripType,
   startCityName,
   destinationCityName,
@@ -206,6 +211,7 @@ export default function PlanningMapArea({
   selectedFlight,
   flightResponse,
   sideTripFlights,
+  dayDataReady,
   flightLegs,
   activeFlightLeg,
   onFlightSelect,
@@ -379,6 +385,7 @@ export default function PlanningMapArea({
             selectedDay={selectedDay}
             tripId={tripId ?? undefined}
             routePoints={routeData?.points}
+            routePending={routePending}
             routeDistance={routeData?.distanceText}
             routeDuration={routeData?.durationText}
             tripType={tripType ?? undefined}
@@ -389,6 +396,7 @@ export default function PlanningMapArea({
             endDate={endDate ?? undefined}
             selectedFlight={selectedFlight}
             sideTripFlights={sideTripFlights}
+            dayDataReady={dayDataReady}
             flightLegs={flightLegs}
             activeFlightLeg={activeFlightLeg}
             selfPosition={selfPosition}
