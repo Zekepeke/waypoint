@@ -1,9 +1,15 @@
 "use client";
 
 import React, { useEffect, useRef } from "react";
-import { splitPlaceLinks, type AssistantChangeSet, type AssistantMessage } from "@/lib/assistant";
+import {
+  splitPlaceLinks,
+  type AssistantChangeSet,
+  type AssistantMessage,
+  type AssistantSharedFile,
+} from "@/lib/assistant";
 import { splitBold } from "@/lib/assistantFormat";
 import ChangeSetCard, { type ChangeAction } from "./ChangeSetCard";
+import FileChip from "./FileChip";
 
 export type PlaceLinkHandlers = {
   /** Whether a place id is on the trip page (an itinerary card or a suggestion) and can be opened. */
@@ -66,14 +72,31 @@ export type ChangeHandlers = {
 
 export type MessageListProps = PlaceLinkHandlers & {
   messages: AssistantMessage[];
-  /** The question being answered right now, and the answer so far. */
+  /** The question being answered right now (and the files shared with it), and the answer so far. */
   pendingQuestion: string | null;
+  pendingFiles?: AssistantSharedFile[];
   streamedText: string;
   /** What the assistant is looking up ("Checking day 2"), while a lookup runs. */
   toolStatus: string | null;
   onPickSuggestion: (question: string) => void;
   changes?: ChangeHandlers;
 };
+
+/** A question's bubble: its text, and the files shared with it as chips (a question can be only files). */
+function Question({ text, files = [] }: { text: string; files?: AssistantSharedFile[] }) {
+  return (
+    <div className="wp-bubble wp-bubble--user whitespace-pre-wrap leading-relaxed">
+      {files.length > 0 && (
+        <span className={`flex flex-wrap gap-1.5 ${text ? "mb-1.5" : ""}`} aria-label="Shared files">
+          {files.map((file) => (
+            <FileChip key={file.id} filename={file.filename} kind={file.kind} />
+          ))}
+        </span>
+      )}
+      {text}
+    </div>
+  );
+}
 
 function Status({ text }: { text: string }) {
   return (
@@ -87,6 +110,7 @@ function Status({ text }: { text: string }) {
 export default function MessageList({
   messages,
   pendingQuestion,
+  pendingFiles = [],
   streamedText,
   toolStatus,
   canOpenPlace,
@@ -123,9 +147,13 @@ export default function MessageList({
     <div className="wp-chat" aria-live="polite">
       {messages.map((message) => (
         <React.Fragment key={message.id}>
-          <div className={`wp-bubble whitespace-pre-wrap leading-relaxed ${message.role === "user" ? "wp-bubble--user" : ""}`}>
-            {message.role === "assistant" ? <AnswerText text={message.content} links={links} /> : message.content}
-          </div>
+          {message.role === "user" ? (
+            <Question text={message.content} files={message.attachments} />
+          ) : (
+            <div className="wp-bubble whitespace-pre-wrap leading-relaxed">
+              <AnswerText text={message.content} links={links} />
+            </div>
+          )}
           {message.change && changes && (
             <ChangeSetCard
               change={message.change}
@@ -137,13 +165,20 @@ export default function MessageList({
               onUndo={() => message.change && changes.onUndo(message.change)}
               previewing={changes.previewingId === message.change.id}
               onPreview={changes.onPreview && (() => message.change && changes.onPreview?.(message.change))}
+              onApplyAlternative={changes.onApply}
+              onUndoAlternative={changes.onUndo}
+              onPreviewAlternative={changes.onPreview}
+              decidingOptions={Object.fromEntries((message.change.alternatives ?? [])
+                .filter((a) => changes.deciding[a.id]).map((a) => [a.id, changes.deciding[a.id]]))}
+              optionErrors={changes.errors}
+              previewingId={changes.previewingId ?? null}
             />
           )}
         </React.Fragment>
       ))}
       {pendingQuestion !== null && (
         <>
-          <div className="wp-bubble wp-bubble--user whitespace-pre-wrap leading-relaxed">{pendingQuestion}</div>
+          <Question text={pendingQuestion} files={pendingFiles} />
           <div className="wp-bubble whitespace-pre-wrap leading-relaxed">
             {streamedText ? <AnswerText text={streamedText} links={links} /> : <Status text={toolStatus ?? "Thinking"} />}
             {streamedText && toolStatus && (

@@ -54,6 +54,7 @@ generation_window = SlidingWindow(3600.0)
 location_window = SlidingWindow(60.0)
 location_reads_window = SlidingWindow(60.0)
 chat_window = SlidingWindow(60.0)
+upload_window = SlidingWindow(60.0)
 
 
 def _client_key(request: Request, caller: UserOut) -> str:
@@ -125,4 +126,14 @@ def limit_chat_messages(
 ) -> UserOut:
     """At most CHAT_MESSAGES_PER_MINUTE trip-assistant messages a minute: every one spends the shared Groq quota."""
     chat_window.hit(f"user:{caller.uid}", settings.chat_messages_per_minute)
+    return caller
+
+
+def limit_chat_uploads(
+    caller: UserOut = Depends(require_profile),
+    settings: Settings = Depends(get_settings),
+) -> UserOut:
+    """At most CHAT_UPLOADS_PER_MINUTE files shared with the trip assistant a minute: reading an image or a PDF's
+    bookings spends the shared Groq quota."""
+    upload_window.hit(f"user:{caller.uid}", settings.chat_uploads_per_minute)
     return caller

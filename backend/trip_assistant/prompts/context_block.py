@@ -1,5 +1,6 @@
-"""The "Trip" section of the prompt: the trip's overview and one line per day, enough to know where each day is
-and what to look up. Details come from tools. Rendered once per plan version, so it's byte-identical (and
+"""The "Trip" section of the prompt: the trip's overview and one line per day with its visits and their times, so
+what's planned when (the most common question) is answered without a lookup. Details (travel, weather, hours, costs)
+come from tools. Rendered once per plan version, so it's byte-identical (and
 cacheable) for as long as the trip and its schedule don't change."""
 
 from __future__ import annotations

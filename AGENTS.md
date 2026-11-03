@@ -85,8 +85,8 @@ real APIs and spends the shared Geoapify quota (3,000 credits/day, roughly 60-10
 
 After changing anything in `backend/trip_assistant/` that shapes answers (the rules in `prompts/`, the tools in
 `tools/read/`, the views in `context/`, the model), run its grounding evals:
-`cd backend && python -m trip_assistant.evals.run_evals` (49 questions with known answers about a fixed trip, including
-edit requests and questions whose intent is only implied; real Groq calls paced under the free tier's tokens-per-minute limit; `--only edit` runs just the
+`cd backend && python -m trip_assistant.evals.run_evals` (54 questions with known answers about a fixed trip, including
+edit requests, questions about shared files (`--only attach`) and questions whose intent is only implied; real Groq calls paced under the free tier's tokens-per-minute limit; `--only edit` runs just the
 edits; an edit case costs about 10K tokens, so run a subset when that's what changed). Changes to
 `changes/` (apply, undo) are covered by `pytest`, including Firestore emulator tests. See
 `backend/trip_assistant/README.md`.

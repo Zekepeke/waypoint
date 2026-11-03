@@ -18,10 +18,13 @@ from app.dependencies import get_weather_service
 from app.services.weather import WeatherService
 from recommendation_system.places.tomtom import TomTomHours
 from trip_assistant.api.dependencies import (
+    get_attachment_store,
     get_change_store,
     get_conversation_store,
     get_flight_lookup,
+    get_json_completer,
     get_llm_client,
+    get_place_loader,
     get_place_searcher,
     get_stop_finder,
     get_tomtom,
@@ -50,6 +53,7 @@ def _fresh_limits() -> None:
     from app import rate_limit
 
     rate_limit.chat_window.reset()
+    rate_limit.upload_window.reset()
     from trip_assistant.context.snapshot import clear_places_cache
     from trip_assistant.prompts.context_block import clear_rendered
     clear_places_cache()
@@ -85,6 +89,8 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> Iterator[Harness]:
     app.dependency_overrides[dependencies.require_profile] = lambda: make_profile(h._current["uid"])
     app.dependency_overrides[get_conversation_store] = lambda: store
     app.dependency_overrides[get_change_store] = lambda: changes
+    app.dependency_overrides[get_attachment_store] = lambda: h.attachments
+    app.dependency_overrides[get_json_completer] = lambda: h.reader
 
     async def write(trip_id: str, applied: TripFieldChanges) -> None:
         """The trip's routes and planning again, in memory: settings are stored, and the plan is "made again" by
@@ -118,6 +124,7 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> Iterator[Harness]:
     app.dependency_overrides[get_trip_writer] = lambda: write
     app.dependency_overrides[get_stop_finder] = lambda: find_stop
     app.dependency_overrides[get_place_searcher] = lambda: fx.search_places
+    app.dependency_overrides[get_place_loader] = lambda: fx.load_place
     app.dependency_overrides[get_llm_client] = lambda: llm
     app.dependency_overrides[get_weather_service] = lambda: WeatherService(enabled=False)
     app.dependency_overrides[get_tomtom] = lambda: TomTomHours(None)

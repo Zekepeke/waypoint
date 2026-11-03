@@ -13,6 +13,7 @@ from recommendation_system.api import locations
 from recommendation_system.api import router as recommendations
 from recommendation_system.api import service as recommendation_service
 from recommendation_system.places.http import close_shared_http
+from trip_assistant.api import attachments as assistant_attachments
 from trip_assistant.api import changes as assistant_changes
 from trip_assistant.api import router as assistant
 from trip_assistant.api.dependencies import close_llm_client
@@ -50,6 +51,7 @@ app.include_router(recommendations.router)
 app.include_router(locations.router)
 app.include_router(assistant.router)
 app.include_router(assistant_changes.router)
+app.include_router(assistant_attachments.router)
 
 
 @app.get("/health")

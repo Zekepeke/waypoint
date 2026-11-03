@@ -31,6 +31,9 @@ async def search_places(trip: TripOut, query: str) -> tuple[list[FoundPlace], li
     if "picasso" in q:
         found.append(FoundPlace(place_id="osm_picasso", name="Musée Picasso", where="In Paris",
                                 address="5 Rue de Thorigny"))
+    if "septime" in q:  # a restaurant from a shared reservation
+        found.append(FoundPlace(place_id="osm_septime", name="Septime", where="In Paris",
+                                address="80 Rue de Charonne"))
     if "colosseum" in q:
         off.append(OffTripPlace(name="Colosseum", reason="In Rome, not on this trip", address="Rome"))
     return found, off
@@ -132,3 +135,20 @@ def trip_with_hotel() -> TripOut:
     return trip().model_copy(update={"hotel_options": HotelSearchResponse(
         has_hotels=True, destination="Paris", check_in_date="2026-11-02", check_out_date="2026-11-04", nights=2,
         hotel=HOTEL, options=[HOTEL, HOSTEL], provider="booking.com")})
+
+
+async def load_place(place_id: str) -> Optional[Recommendation]:
+    """The place details lookup, offline: the places search_places finds that the trip's data doesn't have."""
+    from recommendation_system.config import get_recommender_config
+    from recommendation_system.domain import LatLng, Place
+    from trip_assistant.changes.booking import booked_recommendation
+
+    places = {
+        "osm_septime": Place(id="osm_septime", name="Septime", location=LatLng(48.8536, 2.3807), types=("restaurant",),
+                             primary_type="restaurant", address="80 Rue de Charonne, Paris", country_code="FR",
+                             opening_hours="Mo-Fr 19:30-22:00"),
+        "osm_picasso": Place(id="osm_picasso", name="Musée Picasso", location=LatLng(48.8599, 2.3624),
+                             types=("museum",), primary_type="museum", address="5 Rue de Thorigny", country_code="FR"),
+    }
+    place = places.get(place_id)
+    return booked_recommendation(place, get_recommender_config()) if place else None

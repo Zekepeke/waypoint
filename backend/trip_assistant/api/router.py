@@ -8,6 +8,8 @@
   POST   /trips/{tripId}/assistant/conversations/{id}/messages         ask; the answer streams back (agent/events.py)
   GET    /trips/{tripId}/assistant/places/{placeId}                    a place an answer links to, for its card
 
+A question can carry files the asker shared (POST .../assistant/attachments, api/attachments.py) by id.
+
 Trip members only. Anything that fails before the answer starts (auth, membership, validation, rate limit) is an
 ordinary JSON error; once streaming, failures arrive as an `error` event. An answer that proposed a change to the
 trip comes with a `change_set` event just before `done`; applying it is api/changes.py.
@@ -28,7 +30,7 @@ from google.cloud.firestore import Client as FirestoreClient
 
 from app.config import Settings, get_settings
 from app.dependencies import get_weather_service, require_profile
-from app.errors import ConversationNotFound, ErrorResponse, PlaceNotFound
+from app.errors import AttachmentNotFound, ConversationNotFound, ErrorResponse, PlaceNotFound
 from app.firebase import get_db
 from app.rate_limit import limit_chat_messages
 from app.schemas.trips import TripOut
@@ -50,10 +52,12 @@ from trip_assistant.agent.loop import (
 )
 from trip_assistant.agent.summary import summarize
 from trip_assistant.api.dependencies import (
+    get_attachment_store,
     get_change_store,
     get_conversation_store,
     get_llm_client,
     get_flight_lookup,
+    get_place_loader,
     get_place_searcher,
     get_stop_finder,
     get_tomtom,
@@ -72,18 +76,32 @@ from trip_assistant.api.schemas import (
     title_from_message,
     visible_messages,
 )
+from trip_assistant.attachments.models import Attachment
+from trip_assistant.attachments.render import shared_file
+from trip_assistant.attachments.repository import AttachmentStore
 from trip_assistant.changes.repository import ChangeStore
-from trip_assistant.changes.service import new_change_set
-from trip_assistant.conversations.models import Conversation
+from trip_assistant.changes.models import ChangeSet
+from trip_assistant.changes.service import alternative_change_sets, new_change_set
+from trip_assistant.conversations.models import Conversation, SharedFile
 from trip_assistant.conversations.repository import ConversationStore
 from trip_assistant.llm.client import LLMClient
 from trip_assistant.prompts.builder import build_messages, format_local_time, history_window_start
 from trip_assistant.context.snapshot import TripSnapshot, load_trip_snapshot
 from trip_assistant.prompts.context_block import render_trip_section
 from trip_assistant.prompts.system import rules_for
-from trip_assistant.tools.registry import FlightLookup, PlaceSearcher, StopFinder, ToolContext, ToolRegistry
+from trip_assistant.tools.registry import (
+    FlightLookup,
+    PlaceLoader,
+    PlaceSearcher,
+    StopFinder,
+    ToolContext,
+    ToolRegistry,
+)
 
 logger = logging.getLogger(__name__)
+
+# Offered only in a conversation with a shared file in the replayed history or with the question.
+FILE_TOOLS = frozenset({"read_shared_file"})
 
 router = APIRouter(prefix="/trips", tags=["assistant"])
 
@@ -101,6 +119,15 @@ def _itinerary_ids(snapshot: TripSnapshot) -> set[str]:
 
 def _itinerary_names(snapshot: TripSnapshot) -> dict[str, str]:
     return {a.name: a.place_id for d in snapshot.days for a in d.activities if a.place_id}
+
+
+def _my_files(store: AttachmentStore, trip_id: str, ids: list[str], uid: str) -> list[Attachment]:
+    """The files with these ids if the caller shared them all. Someone else's is reported missing, like a
+    conversation."""
+    found = [a for a in store.get_many(trip_id, ids) if a.owner_uid == uid]
+    if len(found) != len(ids):
+        raise AttachmentNotFound()
+    return found
 
 
 def _owned(store: ConversationStore, trip_id: str, conversation_id: str, uid: str) -> Conversation:
@@ -227,31 +254,57 @@ async def send_message(
     flight_lookup: tuple[Optional[FlightLookup], bool] = Depends(get_flight_lookup),
     find_stop: Optional[StopFinder] = Depends(get_stop_finder),
     search_places: PlaceSearcher = Depends(get_place_searcher),
+    load_place: PlaceLoader = Depends(get_place_loader),
+    attachments: AttachmentStore = Depends(get_attachment_store),
 ) -> StreamingResponse:
-    conversation = await run_in_threadpool(_owned, store, trip.id, conversation_id, caller.uid)
-    snapshot = await load_trip_snapshot(db, trip)
-    turn_starts = conversation.turn_starts
+    # Independent reads, together: the conversation, the files shared with the question and the trip's plan.
+    conversation, shared, snapshot = await asyncio.gather(
+        run_in_threadpool(_owned, store, trip.id, conversation_id, caller.uid),
+        run_in_threadpool(_my_files, attachments, trip.id, payload.attachment_ids, caller.uid),
+        load_trip_snapshot(db, trip),
+    )
+    files = [shared_file(a, trip.start_date, trip.end_date) for a in shared]
+    turn_starts = list(conversation.turn_starts)  # as it was when asked (saving the turn adds to the stored one)
     window_start = history_window_start(len(turn_starts))
     from_seq = turn_starts[window_start] if turn_starts else 0
     history = await run_in_threadpool(store.list_messages, trip.id, conversation_id, from_seq=from_seq)
     local_time = format_local_time(payload.client_now)
     today = payload.client_now.date() if payload.client_now else datetime.now(timezone.utc).date()
+    loaded = {a.id: a for a in shared}
+
+    async def load_attachment(attachment_id: str) -> Optional[Attachment]:
+        if attachment_id not in loaded:
+            found = await run_in_threadpool(attachments.get_many, trip.id, [attachment_id])
+            if found and found[0].owner_uid == caller.uid:
+                loaded[attachment_id] = found[0]
+        return loaded.get(attachment_id)
+
+    in_history: dict[str, SharedFile] = {f.id: f for m in history for f in m.attachments}
     ctx = ToolContext(trip_id=trip.id, trip=trip, user_id=caller.uid, db=db, snapshot=snapshot, today=today,
                       weather=weather, tomtom=tomtom, flights=flight_lookup[0], flights_test_mode=flight_lookup[1],
-                      find_stop=find_stop, search_places=search_places)
+                      find_stop=find_stop, search_places=search_places, load_place=load_place,
+                      shared_files={**in_history, **{f.id: f for f in files}}, load_attachment=load_attachment)
     known_ids = _itinerary_ids(snapshot) | ids_in_links(m.content or "" for m in history)
+
+    async def fold_into_summary(summary: Optional[str], through: int, until: int, starts: list[int]) -> Optional[str]:
+        """The summary with turns `through`..`until` (exclusive) folded in, saved; None if the call failed."""
+        dropped = await run_in_threadpool(store.list_messages, trip.id, conversation_id, from_seq=starts[through])
+        end_seq = starts[until] if until < len(starts) else None
+        refreshed = await summarize(llm, summary, [m for m in dropped if end_seq is None or m.seq < end_seq],
+                                    model=settings.groq_fallback_model)
+        if refreshed is not None:
+            await run_in_threadpool(store.update_summary, trip.id, conversation_id, refreshed, until)
+        return refreshed
 
     async def events() -> AsyncIterator[bytes]:
         summary = conversation.summary
-        if window_start > conversation.summary_through_turn:
-            # The window just moved past some turns: fold them into the summary (one small call, every few turns).
-            dropped = await run_in_threadpool(
-                store.list_messages, trip.id, conversation_id, from_seq=turn_starts[conversation.summary_through_turn])
-            refreshed = await summarize(llm, summary, [m for m in dropped if m.seq < from_seq],
-                                        model=settings.groq_fallback_model)
+        summary_through = conversation.summary_through_turn
+        if window_start > summary_through:
+            # The window moved past turns the summary doesn't have yet (normally they're folded in after the turn
+            # before, below, so this only runs when that failed): fold them in now.
+            refreshed = await fold_into_summary(summary, summary_through, window_start, turn_starts)
             if refreshed is not None:
-                summary = refreshed
-                await run_in_threadpool(store.update_summary, trip.id, conversation_id, refreshed, window_start)
+                summary, summary_through = refreshed, window_start
         prompt = build_messages(
             rules=rules_for(registry.has_writes),
             trip_section=render_trip_section(snapshot),
@@ -259,6 +312,7 @@ async def send_message(
             history=history,
             question=payload.content,
             local_time=local_time,
+            files=files,
         )
         async for event in run_turn(
             llm=llm,
@@ -268,22 +322,27 @@ async def send_message(
             question=payload.content,
             conversation_id=conversation_id,
             local_time=local_time,
+            files=files,
             known_place_ids=known_ids,
             known_place_names=_itinerary_names(snapshot),
             max_tool_rounds=MAX_EDIT_TOOL_ROUNDS if registry.has_writes else MAX_TOOL_ROUNDS,
             deadline_s=EDIT_TURN_DEADLINE_S if registry.has_writes else TURN_DEADLINE_S,
+            hidden_tools=frozenset() if ctx.shared_files else FILE_TOOLS,
         ):
             if not isinstance(event, TurnCompleted):
                 yield encode_event(event)
                 continue
             result = event.result
             change = None
+            alternatives: list[ChangeSet] = []
             if not ctx.change_draft.is_empty:
                 # Saved before the answer that refers to it, so a saved answer never points at a missing change.
                 change = new_change_set(ctx.change_draft, snapshot, conversation_id, caller.uid)
+                alternatives = alternative_change_sets(ctx.change_draft, change, snapshot)
                 result.messages[-1].change_id = change.id
                 try:
-                    await run_in_threadpool(changes.create, change)
+                    for proposed in [*alternatives, change]:
+                        await run_in_threadpool(changes.create, proposed)
                 except Exception:
                     logger.exception("Couldn't save proposed change (trip %s, conversation %s)", trip.id,
                                      conversation_id)
@@ -295,7 +354,7 @@ async def send_message(
                     trip.id,
                     conversation_id,
                     result.messages,
-                    title_if_empty=title_from_message(payload.content),
+                    title_if_empty=title_from_message(payload.content or files[0].filename),
                 )
             except ConversationNotFound:
                 yield encode_event(TurnFailed(ASSISTANT_ERROR, "This conversation was deleted.", retryable=False))
@@ -305,11 +364,12 @@ async def send_message(
                 yield encode_event(TurnFailed(ASSISTANT_ERROR, "Couldn't save this answer. Please try again."))
                 return
             if change is not None:
-                yield encode_sse("change_set", {"change": ChangeSetOut.of(change).model_dump(by_alias=True, mode="json")})
+                yield encode_sse("change_set", {
+                    "change": ChangeSetOut.of(change, alternatives).model_dump(by_alias=True, mode="json")})
             yield encode_sse(
                 "done",
                 {
-                    "message": MessageOut.of(saved[-1], change).model_dump(by_alias=True, mode="json"),
+                    "message": MessageOut.of(saved[-1], change, alternatives).model_dump(by_alias=True, mode="json"),
                     "usage": {
                         "promptTokens": result.usage.prompt_tokens,
                         "cachedTokens": result.usage.cached_tokens,
@@ -319,6 +379,16 @@ async def send_message(
                     },
                 },
             )
+            # The answer is out. If the next question's history window will move past some turns, fold them into
+            # the summary now, so that question doesn't wait on it.
+            starts = [*turn_starts, saved[0].seq]
+            next_window = history_window_start(len(starts))
+            if next_window > summary_through:
+                try:
+                    await fold_into_summary(summary, summary_through, next_window, starts)
+                except Exception:  # the next question folds them in itself
+                    logger.warning("Couldn't update the summary after a turn (trip %s, conversation %s)", trip.id,
+                                   conversation_id, exc_info=True)
 
     return StreamingResponse(
         events(),

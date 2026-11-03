@@ -155,7 +155,9 @@ def test_a_visit_without_time_to_get_there_is_proposed_with_a_warning() -> None:
     out = _call(ctx, "propose_plan_change", {"ops": [{"op": "move", "stop": "Orsay", "day": 3, "start": "11:30"}]})
     assert out["ok"] is True, out
     assert ("Musée d'Orsay", "11:30", "13:30") in _day(ctx, 3)
-    assert any("takes about" in w for w in out["warnings"])
+    # The exact reason (Story 10): how long getting there takes against the time between the stops.
+    assert any("-min trip from Musée Rodin to Musée d'Orsay on Day 3, but only 0 min between them" in w
+               for w in out["warnings"]), out["warnings"]
 
 
 def test_a_later_call_that_fixes_a_warning_clears_it() -> None:
@@ -206,14 +208,11 @@ def test_edits_in_one_turn_add_up_to_one_change_set() -> None:
 
 
 def test_relax_day_keeps_must_visits_and_drops_what_its_told() -> None:
+    # Told nothing, it picks in one call: not the must-visit (Louvre), not the meal; Orsay is what's left.
+    picked = _call(_ctx(), "relax_day", {"day": 1})
+    assert picked["ok"] is True, picked
+    assert picked["change_log"] == ["Make day 1 more relaxed: drop Musée d'Orsay"]
     ctx = _ctx()
-    rules = _call(ctx, "relax_day", {"day": 1})
-    locked = {s["name"]: s.get("locked") for s in rules["stops"]}
-    assert locked == {"Louvre Museum": "must-visit", "Bistro Lunch": None, "Musée d'Orsay": None}
-    avoid = {s["name"]: s.get("avoid_dropping") for s in rules["stops"]}
-    assert avoid == {"Louvre Museum": None, "Bistro Lunch": "meal", "Musée d'Orsay": None}
-    assert rules["activities_now"] == 2 and rules["suggest_keep"] == 1
-    assert ctx.change_draft.is_empty
 
     # A meal goes if that's what the traveler wants dropped; a must-visit stays (Story 9: relaxing keeps them).
     meal = _call(_ctx(), "relax_day", {"day": 1, "drop": ["Bistro Lunch"]})
@@ -225,6 +224,15 @@ def test_relax_day_keeps_must_visits_and_drops_what_its_told() -> None:
     assert done["ok"] is True
     assert done["change_log"] == ["Make day 1 more relaxed: drop Musée d'Orsay"]
     assert [name for name, _, _ in _day(ctx, 1)] == ["Louvre Museum", "Bistro Lunch"]
+
+
+def test_relax_day_picks_the_least_fitting_stop_and_never_a_must_visit() -> None:
+    from trip_assistant.tools.write.plan import _least_fitting
+
+    louvre, lunch, orsay = fx.days()[0].activities
+    weak = orsay.model_copy(update={"place_id": "p_weak", "name": "Weak Stop", "score": 1.0})
+    assert _least_fitting([louvre, lunch, orsay, weak], 1) == ["p_weak"]
+    assert _least_fitting([louvre, lunch], 1) == []  # a must-visit and a meal: nothing it would drop
 
 
 def test_pace_is_no_limit_but_relaxing_must_lighten_the_day() -> None:
@@ -254,8 +262,7 @@ def test_suggestions_for_a_slot_are_open_then() -> None:
 
 def test_a_turn_with_the_fake_model_builds_the_draft() -> None:
     llm = ScriptedLLMClient([
-        tool_calls(("relax_day", '{"day": 1}')),
-        tool_calls(("relax_day", '{"day": 1, "drop": ["Musée d\'Orsay"]}')),
+        tool_calls(("relax_day", '{"day": 1}')),  # one call: the tool picks what to drop
         reply("I've drafted a lighter day 1: Musée d'Orsay comes out. Apply it when you're happy."),
     ])
     ctx = _ctx()

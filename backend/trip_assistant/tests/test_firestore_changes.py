@@ -200,3 +200,36 @@ def test_a_failed_settings_change_leaves_the_trip_as_it_was(db: firestore.Client
 
     retried = asyncio.run(apply_trip_change(store, trip_id, change_id, "owner-1", write_ok))
     assert retried.status == "applied"
+
+
+@pytest.mark.parametrize("pooled", [False, True])
+def test_a_booking_at_a_new_place_joins_the_trip_on_apply_and_undoes(
+        db: firestore.Client, trip_id: str, pooled: bool) -> None:
+    """Story 10: a place the trip's data doesn't have is added to its places in Apply's own transaction, in either
+    storage layout (a pool chunk it hashes to, or its own document), and Undo takes it off the itinerary."""
+    if pooled:
+        plan_repo._migrate(db, trip_id, fx.recommendations())
+    store = FirestoreChangeStore(db)
+    trip = trips_repo.get_trip(db, trip_id)
+    assert trip is not None
+    snapshot = build_snapshot(trip, plan_repo.load_days(db, trip_id), plan_repo.load_latest(db, trip_id))
+    ctx = ToolContext(trip_id=trip_id, trip=trip, user_id="owner-1", db=db, snapshot=snapshot,
+                      search_places=fx.search_places, load_place=fx.load_place)
+    out = asyncio.run(propose(ctx, [PlanOp(op="book", new_place="Septime", day=2, start="20:30", end="22:00")]))
+    assert out["ok"] is True, out
+    change = new_change_set(ctx.change_draft, snapshot, "conv-1", "owner-1")
+    assert [r.place_id for r in change.new_places] == ["osm_septime"]
+    store.create(change)
+    assert plan_repo.load_recommendation(db, trip_id, "osm_septime") is None
+
+    store.transact(trip_id, change.id, apply_decision("owner-1", get_recommender_config()), rec_ids=touched_places)
+    days = plan_repo.load_days(db, trip_id)
+    assert [(a.name, a.start_time) for a in days[1].activities][-1] == ("Septime", "20:30")
+    booked = plan_repo.load_recommendation(db, trip_id, "osm_septime")
+    assert booked is not None and booked.status == "scheduled"
+    assert len(plan_repo.load_recommendations(db, trip_id)) == len(fx.recommendations()) + 1
+
+    store.transact(trip_id, change.id, undo_decision("owner-1"), rec_ids=touched_places)
+    assert "Septime" not in [a.name for a in plan_repo.load_days(db, trip_id)[1].activities]
+    after = plan_repo.load_recommendation(db, trip_id, "osm_septime")
+    assert after is not None and after.status == "below_threshold"

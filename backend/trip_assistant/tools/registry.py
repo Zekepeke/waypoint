@@ -24,10 +24,13 @@ from app.schemas.trips import TripOut
 from app.services.weather import WeatherService
 from recommendation_system.config import RecommenderConfig, get_recommender_config
 from recommendation_system.places.tomtom import TomTomHours
-from recommendation_system.schemas import Recommendation
+from recommendation_system.schemas import DayWeather, Recommendation
+from trip_assistant.attachments.models import Attachment
 from trip_assistant.changes.draft import ChangeDraft
 from trip_assistant.changes.models import PlaceRef
 from trip_assistant.context.snapshot import TripSnapshot, load_stored_places, usable_places
+from trip_assistant.context.weather import forecasts_for
+from trip_assistant.conversations.models import SharedFile
 from trip_assistant.llm.types import ToolCall, ToolSpec
 
 logger = logging.getLogger(__name__)
@@ -64,6 +67,10 @@ class OffTripPlace:
 
 # Any place by name in the trip's area: the trip page's must-visit search (POST /locations/must-visit/search).
 PlaceSearcher = Callable[[TripOut, str], Awaitable[tuple[list[FoundPlace], list[OffTripPlace]]]]
+# A place search_places found, by place_id, as a scored place the plan can hold (for a booking at a fixed time).
+PlaceLoader = Callable[[str], Awaitable[Optional[Recommendation]]]
+# A file this traveler shared in the conversation, by id, with everything read from it.
+AttachmentLoader = Callable[[str], Awaitable[Optional[Attachment]]]
 
 
 @dataclass
@@ -89,6 +96,11 @@ class ToolContext:
     search_places: Optional[PlaceSearcher] = None
     # Places search_places found on the trip this turn, so an edit tool can propose one as a must-visit.
     searched: dict[str, PlaceRef] = field(default_factory=dict)
+    load_place: Optional[PlaceLoader] = None
+    # Files shared in the conversation's replayed history and with this question, by id; read_shared_file loads one.
+    shared_files: dict[str, SharedFile] = field(default_factory=dict)
+    load_attachment: Optional[AttachmentLoader] = None
+    _forecasts: Optional[dict[date, DayWeather]] = field(default=None, repr=False)
     _places: Optional[tuple[Recommendation, ...]] = field(default=None, repr=False)
     _stored: Optional[tuple[Recommendation, ...]] = field(default=None, repr=False)
 
@@ -109,6 +121,19 @@ class ToolContext:
             stored = await self.stored_places()
             self._places = usable_places(self.snapshot, stored) if self.snapshot else ()
         return self._places
+
+    async def forecasts(self) -> dict[date, DayWeather]:
+        """Forecasts for the trip's days without weather stored (one lookup a turn), for checking a change against
+        the weather."""
+        if self._forecasts is None:
+            self._forecasts = {}
+            if self.snapshot is not None and self.today is not None:
+                try:
+                    self._forecasts = await forecasts_for(self.snapshot, self.weather, self.today)
+                except Exception:  # weather is a nice-to-have for a warning; never a reason to fail the edit
+                    logger.warning("Couldn't get forecasts for checking a change (trip %s)", self.trip_id,
+                                   exc_info=True)
+        return self._forecasts
 
     def recommender_config(self) -> RecommenderConfig:
         return self.config or get_recommender_config()
@@ -165,12 +190,32 @@ def _model_facing(node: object, in_properties: bool = False) -> object:
     return node
 
 
+def _nullable(node: object) -> object:
+    """`Optional[X] = None` the short way: pydantic writes {"anyOf":[{"type":X},{"type":"null"}],"default":null};
+    {"type":[X,"null"]} says the same in half the characters, on every optional field of every tool in every call."""
+    if isinstance(node, list):
+        return [_nullable(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    node = {key: _nullable(value) for key, value in node.items()}
+    options = node.get("anyOf")
+    if isinstance(options, list) and len(options) == 2 and {"type": "null"} in options:
+        other = next(o for o in options if o != {"type": "null"})
+        if isinstance(other, dict) and isinstance(other.get("type"), str) and "anyOf" not in other:
+            node = {**{k: v for k, v in node.items() if k != "anyOf"}, **other, "type": [other["type"], "null"]}
+            if isinstance(node.get("enum"), list):
+                node["enum"] = [*node["enum"], None]
+    if "default" in node and node["default"] is None:
+        del node["default"]  # leaving a field out means the same
+    return node
+
+
 def _compact_schema(model: type[BaseModel]) -> dict[str, object]:
     """The JSON Schema the model sees: types, enums, defaults and descriptions, without pydantic's titles (they
-    repeat the field names) or the validation keywords above. Nested objects (an edit's list of operations) don't
+    repeat the field names) or the validation keywords above, and optional fields written the short way. Nested objects (an edit's list of operations) don't
     mark fields required either: Groq rejected whole turns over one missing field (2026-10-30), where dispatch would
     have told the model which field to add."""
-    schema = _model_facing(model.model_json_schema())
+    schema = _nullable(_model_facing(model.model_json_schema()))
     assert isinstance(schema, dict)
     for nested in (schema.get("$defs") or {}).values():
         if isinstance(nested, dict):

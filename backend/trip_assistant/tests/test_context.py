@@ -143,12 +143,24 @@ def test_budget_view_without_estimates_says_so() -> None:
 
 def test_overview_lists_each_day() -> None:
     view = overview(_snapshot())
+    # Each visit with its times, so what's planned when is answered without a lookup.
     assert view["days"] == [
-        "Day 1 (Mon 2026-11-02, Paris): 2 stops and 1 meals, 09:00-17:00",
-        "Day 2 (Tue 2026-11-03, Paris): 1 stops and 1 meals, 10:00-20:15",
-        "Day 3 (Wed 2026-11-04, Paris): 1 stops and 0 meals, 10:00-11:30",
+        "Day 1 (Mon 2026-11-02, Paris): 09:00-11:30 Louvre Museum (must-visit); 12:30-13:30 Bistro Lunch (lunch); "
+        "15:00-17:00 Musée d'Orsay",
+        "Day 2 (Tue 2026-11-03, Paris): 10:00-12:00 Eiffel Tower; 19:00-20:15 Dinner Place (dinner)",
+        "Day 3 (Wed 2026-11-04, Paris): 10:00-11:30 Musée Rodin",
     ]
     assert view["excluded_places"] == ["Tourist Trap Diner"]
+
+
+def test_a_long_trips_later_days_get_the_short_line() -> None:
+    from trip_assistant.context.views import SCHEDULE_MAX_CHARS, day_lines
+
+    days = fx.days() * 40  # far more visits than the section holds
+    lines = day_lines(days)
+    detailed = [line for line in lines if not line.endswith("(get_day for its schedule)")]
+    assert 0 < sum(len(line) for line in detailed) <= SCHEDULE_MAX_CHARS
+    assert lines[0].endswith("Musée d'Orsay") and lines[-1].endswith("(get_day for its schedule)")
 
 
 def test_anchor_by_place_and_by_time() -> None:

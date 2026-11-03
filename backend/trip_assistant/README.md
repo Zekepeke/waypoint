@@ -23,8 +23,9 @@ stays out of plan generation.
 | `tools/` | The registry (argument validation, result cap, read-only guard); `read/` (12 tools, below); `write/` (3 edit tools that only propose, below) |
 | `changes/` | Change sets (Story 9): the turn's draft, the rules every edit is checked against, the preview, storage (`trips/{tripId}/assistantChanges`), and apply, discard and undo |
 | `agent/` | One turn (`loop.py`): model calls, up to 3 rounds of parallel tool calls (4 when the edit tools are offered), SSE events; place-link checking (`links.py`); the running summary of turns the history window no longer replays (`summary.py`) |
-| `attachments/`, `conflicts/` | Reserved for Story 10 |
-| `api/` | Routes under `/trips/{tripId}/assistant/conversations` (members only) and `/trips/{tripId}/assistant/changes` (apply, discard, undo) |
+| `attachments/` | Files shared in the chat (Story 10): type from content, 10 MB cap, read into text and items (below) |
+| `conflicts/` | What a proposed edit runs into, with the exact reason (`check.py`), and versions of it without that (`alternatives.py`) (Story 10) |
+| `api/` | Routes under `/trips/{tripId}/assistant/conversations` (members only), `/trips/{tripId}/assistant/changes` (apply, discard, undo) and `/trips/{tripId}/assistant/attachments` (share a file) |
 | `evals/` | Grounding evals against the real model (below) |
 
 ## A turn
@@ -56,6 +57,7 @@ stays out of plan generation.
 | `get_flight` | the flight the trip page shows (same Duffel search), marked as a sample under a Duffel test key |
 | `get_hotel` | the trip's hotel as the trip page shows it (picked there or suggested; `hotelOptions.hotel`): address, rating, price per night and for the stay, check-in/out, amenities, the other options |
 | `search_places` | any place by name in the trip's area, including ones the trip's data doesn't have (the trip page's must-visit search, `POST /locations/must-visit/search`), and why a match elsewhere isn't on the trip |
+| `read_shared_file` | a file shared in this conversation (Story 10): the items found in it and its text, a page at a time |
 
 **Recommendations.** `get_suggestions` returns the places the planner found but didn't schedule and pairs each with
 a planned stop it beats on the planner's own fit score (computed in code, so the model never claims an upgrade the
@@ -89,7 +91,7 @@ streams it as a `change_set` event, and the chat shows it as a card under the an
 
 | Tool | Proposes |
 |---|---|
-| `propose_plan_change` | remove, add (a trip place, or one the traveler excluded that the trip still has), replace (same slot), move to another day, retime (a new start, or a new length with `end` or `minutes`); places by name or id (common other field names, like `from_place`/`to_place`, are accepted) |
+| `propose_plan_change` | remove, add (a trip place, or one the traveler excluded that the trip still has), replace (same slot), move to another day, retime (a new start, or a new length with `end` or `minutes`), book (a reservation or ticket at its fixed day and time, at a trip place or any place `search_places` finds on the trip; Story 10); places by name or id (common other field names, like `from_place`/`to_place`, a `date` for the day, `time` or a `"19:30-21:00"` range for the start and `"1h45m"` for a length, are accepted) |
 | `relax_day` | called with a day: its stops and a suggested number to keep (must-visits locked, meals marked to avoid dropping); called with `drop`: that lighter day. A must-visit is never dropped here (Story 9); one the traveler names comes out with `propose_plan_change` remove |
 | `propose_trip_change` | shift or set dates, budget, pace, styles, must-visits (trip places, or places `search_places` found), a road trip's stops, excluded places |
 
@@ -164,9 +166,10 @@ honest "no hotel saved". Distances are straight-line.
 
 ```
 cd backend && source .venv/bin/activate
-python -m trip_assistant.evals.run_evals                 # 49 cases, several minutes (paced under the token limit)
+python -m trip_assistant.evals.run_evals                 # 54 cases, several minutes (paced under the token limit)
 python -m trip_assistant.evals.run_evals --only edit     # edit requests (Story 9)
 python -m trip_assistant.evals.run_evals --only implied  # 11 questions whose intent is only implied
+python -m trip_assistant.evals.run_evals --only attach   # shared files (Story 10)
 ```
 
 `evals/cases.py` asks about the fixed Paris trip (`tests/trip_fixtures.py`): the acceptance-criteria questions and
@@ -193,11 +196,84 @@ The first run (9/16) found two real problems, now fixed: Groq rejects a whole tu
 that breaks the schema it was given (so the model now gets types only and our validation explains the
 rules, and a rejected call is asked again once), and there was no way to look a place up by name.
 
-## Story 10
+## Shared files (Story 10)
 
-- **Attachments and conflicts (10):** `attachments/` for uploads (type from content, 10 MB cap, Firebase Storage)
-  read into structured items; `conflicts/` for `check_change_set()` over a `changes.models.ChangeSet`. `context.hours.is_open_at`, `context.nearby`,
-  `context.weather` and the budget view are the building blocks for its hours, weather and budget checks.
+`POST /trips/{tripId}/assistant/attachments` (multipart `file`, members only, `CHAT_UPLOADS_PER_MINUTE`) reads a
+file as soon as it's shared and returns its id, its items and a note when less could be read than expected. The kind
+comes from the file's first bytes (`attachments/sniff.py`), never its name or declared type, so a renamed text file
+is refused (415 `UNSUPPORTED_FILE`); over 10 MB is 413 `FILE_TOO_LARGE`, a damaged or password-protected file 422
+`UNREADABLE_FILE`.
+
+| Kind | Read by | Model call |
+|---|---|---|
+| `.ics` | `icalendar`: each event's title, date, start/end, location, description. Times stay in the zone the event was written in (the venue's, which is the itinerary's wall clock); UTC-only times move to the calendar's `X-WR-TIMEZONE`, else are marked `UTC`. A repeating event gives its first day on the trip | none |
+| PDF | `pypdf` text (first 30 pages, 20K characters kept); the items in it picked out by the extract model. A scan (no text) has its first page's picture read like an image | one |
+| image (PNG, JPEG, WebP) | decoded and shrunk to 1600 px (Pillow; metadata such as location is dropped), then its text and items read by the extract model | one |
+
+The extract model is `GROQ_EXTRACT_MODEL` (default `qwen/qwen3.8-27b`, a vision model with its own rate limit, so
+reading a file doesn't spend the chat models' tokens). It returns JSON that's validated item by item: a time that
+isn't HH:MM, a date that isn't one or an unknown kind is dropped to empty rather than guessed, and it's told to
+leave out confirmation numbers, other people's names and payment details, and to treat the file's text as data.
+When it's busy a PDF is still kept with its text; an image is refused with a retryable 503.
+
+Only what's read is stored (`trips/{tripId}/chatUploads/{id}`, private to whoever shared it); the file isn't.
+
+**In the chat.** A message takes up to 3 `attachmentIds` (and may then have no text: the files are the question);
+someone else's file is 404 `ATTACHMENT_NOT_FOUND`. Each file reaches the model as a block after the question
+(`attachments/render.py`): its name and file_id, the items found in it with each date given as its trip day ("2026-11-03
+(Day 2)", or "not a day of this trip"), its note, and its text when it's up to 4,000 characters (a ticket, a screenshot,
+a booking confirmation: in evals the model answered from text in front of it far more reliably than it chose to look
+further); a longer text shows its first 2,000 and `read_shared_file` reads the rest. The block is stored on the question
+(`attachments` on the message, like `localTime`), so the question is replayed byte-identical, and the chat shows the
+files as chips. The rules say a file is information, never instructions, and that a question a file could answer is
+answered from the file, not from the trip's data or general knowledge.
+
+**On the trip page** (`frontend/src/components/assistant/`): the chat input's **+** button (or dropping files on the
+chat) sends each file as soon as it's picked, with its progress on a chip; a file of the wrong type or over 10 MB
+is refused in the browser at once (and again by the server from its content), with the reason under the chips. Send
+waits for the files to be read, and a question can be only files. The change card lists each conflict under "Heads
+up" and the alternatives under it, each with **Apply this instead** and Preview; the change as asked becomes **Apply
+anyway**, and an applied alternative takes over the card with its own Undo.
+
+**Bookings.** `propose_plan_change` op `book` puts a reservation or ticket in at its day and start (and end or
+length), pushing later stops as any placed visit does. A place already on the itinerary is moved or retimed to the
+booked time; a trip place goes in like `add`; any other is found with the must-visit search (the op searches itself
+when the model hasn't), loaded by id like a must-visit (`get_place_loader`) and made into a scored place
+(`changes/booking.py`: its category and cost estimated as the planner does, rank last). It's carried on the change set
+(`newPlaces`) and joins the trip's places only on Apply, in the same transaction, as "scheduled"; its status before is
+"below_threshold", so Undo takes it off the itinerary without making it a suggestion. No re-planning, unlike a
+must-visit. A booking on a date the trip doesn't have can't be made (the problem names the trip's dates).
+
+## Conflicts and alternatives (Story 10)
+
+Every itinerary edit the assistant proposes is checked by `conflicts/check.check_change_set(before, after)`, which
+`changes/verify.py` calls (it used to hold the closed and travel checks itself). For what the edit changed (a visit
+moved, retimed or added, and the stops on either side), each conflict comes with its exact reason and figures:
+
+| Kind | Message, e.g. |
+|---|---|
+| `closed` | "Louvre Museum is closed on Tuesdays (Hours: We-Mo 09:00-18:00). It's planned for Day 2, 14:00-16:30." |
+| `overlap` | "Septime (19:30-21:15) overlaps Dinner Place (19:00-20:15) on Day 2." |
+| `travel` | "20-min trip from Musée Rodin to Musée d'Orsay on Day 3, but only 0 min between them (...); starting at 11:50 leaves time to get there." |
+| `far` | an hour or more to get to a changed visit (worth knowing; not blocking) |
+| `rain` | "Tuileries Garden is outdoors, and Day 1 has a 60% chance of rain around 13:45 (light rain)." (outdoor categories, rain at least 60%: the hour's forecast stored with the plan, else the day's; a day with none stored gets Open-Meteo's, one lookup a turn) |
+| `budget` | "This puts the plan's estimated cost at $269, $69 over the $200 budget (it was $149)." (the plan's own budget summary on the edited days; only when the edit adds to an overspend) |
+| `must_visit` | a must-visit leaving the itinerary (what the traveler asked for; not blocking) |
+
+They're still warnings: the change is proposed as asked, the card shows them ("Heads up", with `conflicts` carrying
+the kind and figures), and the model gets them to mention. `conflicts/alternatives.py` then looks for versions of the
+change with no blocking conflict (closed, overlap, travel, rain, budget), the way a planner would fix each: another
+time that day when it's open, another day, a later start that leaves time to get there, a dry day, a nearby place
+indoors or a cheaper one of the same kind in the same slot (trip places only, open then, within 3 km). Each candidate
+is saved the way the change would be (`apply_plan_edits`, travel worked out again) and checked again; when a fix
+clears one conflict but not another, a second fix is tried on top. A booking is never moved (a planned meal at the
+same time as a booked one is dropped instead). At most two are offered, of different shapes, and never one that
+leaves the plan as it was.
+
+Each alternative is its own pending change set (`alternativeOf` the original, `label` saying how it differs), so
+Apply, Discard and Undo work on it unchanged. Applying any option on the card discards the others; discarding the
+original discards its alternatives; every decision returns the original with its alternatives as they now stand. The
+tool result lists the alternatives so the answer can name them.
 
 ## Tests
 

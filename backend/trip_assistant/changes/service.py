@@ -26,8 +26,8 @@ from fastapi.concurrency import run_in_threadpool
 from app.errors import ChangeAlreadyDecided, ChangeStale, PlanEditInvalid
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.scheduling.edits import apply_plan_edits
-from recommendation_system.schemas import Day
-from trip_assistant.changes.draft import ChangeDraft, build_preview
+from recommendation_system.schemas import Day, Recommendation
+from trip_assistant.changes.draft import ChangeDraft, build_preview, plan_edit_from
 from trip_assistant.changes.models import ChangePreview, ChangeSet, RecStatus, TripFieldChanges
 from trip_assistant.changes.repository import DELETE, ChangeStore, Decide, Outcome, PlanState
 from trip_assistant.context.snapshot import TripSnapshot, build_snapshot
@@ -38,7 +38,8 @@ def _now() -> datetime:
 
 
 def new_change_set(draft: ChangeDraft, snapshot: TripSnapshot, conversation_id: str, created_by: str) -> ChangeSet:
-    """The turn's draft as a pending change set, made against the plan the turn read."""
+    """The turn's draft as a pending change set, made against the plan the turn read. Its alternatives
+    (alternative_change_sets) get their ids here."""
     plan_edit = draft.plan_edit()
     preview = build_preview(snapshot.days, draft.days) if draft.days is not None else ChangePreview()
     preview = preview.model_copy(update={"fields": list(draft.fields)})
@@ -51,10 +52,36 @@ def new_change_set(draft: ChangeDraft, snapshot: TripSnapshot, conversation_id: 
         base_version=snapshot.plan_version,
         summary=list(draft.summary),
         warnings=list(draft.warnings),
+        conflicts=list(draft.conflicts),
+        alternative_ids=[uuid.uuid4().hex for _ in draft.alternatives],
         plan_edit=plan_edit,
+        new_places=draft.booked_places(),
         trip_changes=draft.trip_changes,
         preview=preview,
     )
+
+
+def alternative_change_sets(draft: ChangeDraft, change: ChangeSet, snapshot: TripSnapshot) -> list[ChangeSet]:
+    """The draft's alternatives (conflicts/alternatives.py) as pending change sets of their own, offered with
+    `change` (new_change_set gave them their ids): each is the whole edit with its fix, against the same plan."""
+    sets: list[ChangeSet] = []
+    for change_id, alternative in zip(change.alternative_ids, draft.alternatives):
+        planned = {a.place_id for d in alternative.days for a in d.activities if a.place_id}
+        sets.append(change.model_copy(update={
+            "id": change_id,
+            "summary": [alternative.label],
+            "warnings": [],
+            "conflicts": [],
+            "alternative_ids": [],
+            "alternative_of": change.id,
+            "label": alternative.label,
+            "plan_edit": plan_edit_from(alternative.days),
+            "new_places": [r for r in change.new_places if r.place_id in planned]
+            + [r for pid, r in draft.new_places.items() if pid in planned
+               and pid not in {n.place_id for n in change.new_places}],
+            "preview": build_preview(snapshot.days, alternative.days),
+        }))
+    return sets
 
 
 def plan_version(state: PlanState, days: Optional[Sequence[Day]] = None, *, after_bump: bool = False) -> str:
@@ -72,6 +99,12 @@ def touched_places(change: ChangeSet, days: Sequence[Day], before: Sequence[Day]
     return ids
 
 
+def with_booked(recs: Sequence[Recommendation], change: ChangeSet) -> list[Recommendation]:
+    """The trip's places with the ones the change books that it doesn't have yet (changes/booking.py)."""
+    known = {r.place_id for r in recs}
+    return [*recs, *(r for r in change.new_places if r.place_id not in known)]
+
+
 def _require(change: ChangeSet, status: str) -> None:
     if change.status != status:
         raise ChangeAlreadyDecided()
@@ -85,15 +118,16 @@ def apply_decision(caller_uid: str, config: RecommenderConfig) -> Decide:
             raise ChangeStale()
         if change.plan_edit is None:
             raise ChangeStale("This change has nothing to apply to the itinerary. Ask the assistant again.")
+        recs = with_booked(state.recs, change)
         try:
-            edited, moved = apply_plan_edits(state.days, state.recs, change.plan_edit, config, check_hours=False)
+            edited, moved = apply_plan_edits(state.days, recs, change.plan_edit, config, check_hours=False)
         except PlanEditInvalid as exc:  # the plan is the same, so only the places' data can have changed
             raise ChangeStale(exc.message) from exc
         changed_dates = {d.date for d in build_preview(state.days, edited).days}
         old = {d.date: d for d in state.days}
         by_date = {d.date: d for d in edited}
         after_days = [by_date[d.date] if d.date in changed_dates else d for d in state.days]
-        recs_before = {r.place_id: r for r in state.recs}
+        recs_before = {r.place_id: r for r in recs}
         return Outcome(
             change=change.model_copy(update={
                 "status": "applied",

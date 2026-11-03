@@ -65,7 +65,7 @@ describe("AssistantPanel", () => {
     expect(screen.getByRole("heading", { name: "Ask about this trip" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "What's the weather on day 2?" }));
     expect(api.streamAssistantMessage).toHaveBeenCalledWith(
-      "trip-1", "c1", "What's the weather on day 2?", expect.anything(), expect.anything());
+      "trip-1", "c1", "What's the weather on day 2?", expect.anything(), expect.anything(), []);
     expect(await screen.findByText("Day 2 looks sunny, around 18°C.")).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Ask about this trip" })).toHaveValue(""); // nothing left to send
   });
@@ -88,7 +88,7 @@ describe("AssistantPanel", () => {
 
     expect(await screen.findByText(/Checking day 3/)).toBeInTheDocument();
     expect(api.createConversation).toHaveBeenCalledWith("trip-1");
-    expect(api.streamAssistantMessage).toHaveBeenCalledWith("trip-1", "c1", "First stop on day 3?", expect.anything(), expect.anything());
+    expect(api.streamAssistantMessage).toHaveBeenCalledWith("trip-1", "c1", "First stop on day 3?", expect.anything(), expect.anything(), []);
     finish?.();
     const link = await screen.findByRole("button", { name: "Musée Rodin" });
     await userEvent.click(link);
@@ -114,7 +114,7 @@ describe("AssistantPanel", () => {
     });
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("Day 2 starts at the Eiffel Tower.")).toBeInTheDocument();
-    expect(api.streamAssistantMessage).toHaveBeenLastCalledWith("trip-1", "c1", "What's on day 2?", expect.anything(), expect.anything());
+    expect(api.streamAssistantMessage).toHaveBeenLastCalledWith("trip-1", "c1", "What's on day 2?", expect.anything(), expect.anything(), []);
   });
 
   it("opens an earlier conversation from the switcher", async () => {
@@ -203,5 +203,26 @@ describe("AssistantPanel", () => {
     const props = renderPanel();
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(props.onClose).toHaveBeenCalled());
+  });
+});
+
+describe("AssistantPanel's size", () => {
+  it("offers a larger view, and Escape goes back to the usual size before closing", async () => {
+    const onToggleExpanded = vi.fn();
+    const { onClose } = renderPanel({ expanded: true, onToggleExpanded });
+    const toggle = screen.getByRole("button", { name: "Make the assistant smaller" });
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await userEvent.click(toggle);
+    expect(onToggleExpanded).toHaveBeenCalledTimes(1);
+    await userEvent.keyboard("{Escape}");
+    expect(onToggleExpanded).toHaveBeenCalledTimes(2);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("closes on Escape at its usual size, and has no size button when the page can't resize it", async () => {
+    const { onClose } = renderPanel();
+    expect(screen.queryByRole("button", { name: /Make the assistant/ })).not.toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalled();
   });
 });

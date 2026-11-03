@@ -11,9 +11,10 @@ from fastapi.testclient import TestClient
 
 from app.schemas.trips import PlaceItem, TripMember, TripOut, TripPreferencesOut
 from app.schemas.users import UserOut
+from trip_assistant.attachments.repository import InMemoryAttachmentStore
 from trip_assistant.changes.repository import InMemoryChangeStore
 from trip_assistant.conversations.repository import InMemoryConversationStore
-from trip_assistant.llm.fake import ScriptedLLMClient
+from trip_assistant.llm.fake import ScriptedJSONCompleter, ScriptedLLMClient
 
 Role = Literal["owner", "editor", "viewer"]
 
@@ -64,6 +65,8 @@ class Harness:
     llm: ScriptedLLMClient
     trips: dict[str, TripOut]
     changes: InMemoryChangeStore = field(default_factory=InMemoryChangeStore)
+    attachments: InMemoryAttachmentStore = field(default_factory=InMemoryAttachmentStore)
+    reader: ScriptedJSONCompleter = field(default_factory=ScriptedJSONCompleter)  # reads shared images and PDFs
     # The settings changes applied (as the trip writer got them), and an error the next one should raise instead.
     trip_writes: list[object] = field(default_factory=list)
     trip_write_error: Optional[Exception] = None
@@ -77,6 +80,9 @@ class Harness:
 
     def change_url(self, change_id: str, action: str, trip_id: str = TRIP_ID) -> str:
         return f"/trips/{trip_id}/assistant/changes/{change_id}/{action}"
+
+    def attachment_url(self, trip_id: str = TRIP_ID) -> str:
+        return f"/trips/{trip_id}/assistant/attachments"
 
 
 def parse_sse(body: str) -> list[tuple[str, dict[str, object]]]:

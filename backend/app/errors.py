@@ -183,6 +183,18 @@ class ChangeStale(DomainError): ...
 class ChangeAlreadyDecided(DomainError): ...
 
 
+class AttachmentUnsupported(DomainError): ...
+
+
+class AttachmentTooLarge(DomainError): ...
+
+
+class AttachmentUnreadable(DomainError): ...
+
+
+class AttachmentNotFound(DomainError): ...
+
+
 # (HTTP status, code, message, field)
 _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     MissingToken: (401, "MISSING_TOKEN", "Authentication is required.", None),
@@ -231,6 +243,12 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     PlaceNotFound: (404, "PLACE_NOT_FOUND", "That place isn't one of this trip's places.", None),
     ChangeStale: (409, "CHANGE_STALE", "The trip changed after this was proposed, so it wasn't applied. Ask the assistant again for an up-to-date change.", None),
     ChangeAlreadyDecided: (409, "CHANGE_ALREADY_DECIDED", "This change was already applied, discarded or undone.", None),
+    # Files shared in the assistant chat (trip_assistant/attachments): the type is decided from the file's content.
+    AttachmentUnsupported: (415, "UNSUPPORTED_FILE", "Only images (PNG, JPEG or WebP), PDFs and .ics calendar files can be shared.", "file"),
+    AttachmentTooLarge: (413, "FILE_TOO_LARGE", "That file is over 10 MB. Share a smaller one.", "file"),
+    AttachmentUnreadable: (422, "UNREADABLE_FILE", "We couldn't read that file.", "file"),
+    # Like conversations, a shared file is private to the member who shared it.
+    AttachmentNotFound: (404, "ATTACHMENT_NOT_FOUND", "That file was not found.", None),
 }
 
 # Transient Firestore failures are our fault, not the caller's.
