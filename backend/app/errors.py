@@ -88,6 +88,15 @@ class MustVisitIsArea(DomainError): ...
 class MustVisitTooMany(DomainError): ...
 
 
+class MustVisitExists(DomainError): ...
+
+
+class MustVisitEntryNotFound(DomainError): ...
+
+
+class NotYourMustVisit(DomainError): ...
+
+
 class PlanEditInvalid(DomainError): ...
 
 
@@ -214,6 +223,9 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     MustVisitOutsideTrip: (422, "MUST_VISIT_OUTSIDE_TRIP", "One of your must-visit places isn't on this trip.", "mustVisit"),
     MustVisitIsArea: (422, "MUST_VISIT_IS_AREA", "Must-visit places are specific places like sights or restaurants. Add towns and cities as stops instead.", "mustVisit"),
     MustVisitTooMany: (422, "MUST_VISIT_TOO_MANY", "That's more must-visit places than a trip can hold.", "mustVisit"),
+    MustVisitExists: (400, "must_visit_exists", "That place is already on the must-visit list.", "mustVisit"),
+    MustVisitEntryNotFound: (404, "must_visit_entry_not_found", "That must-visit place isn't on this trip's list.", None),
+    NotYourMustVisit: (403, "not_your_must_visit", "Only the person who added a must-visit place can remove it.", None),
     BudgetTooLow: (422, "BUDGET_TOO_LOW", "That budget is too low to plan this trip around.", "budget"),
     PreferencesInvalid: (422, "PREFERENCES_INVALID", "Those trip preferences can't be used for this trip.", "preferences"),
     StopsInvalid: (422, "STOPS_INVALID", "Those stops can't be used for this trip.", "stops"),

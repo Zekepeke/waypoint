@@ -82,6 +82,17 @@ class SearchArea:
 
 
 @dataclass
+class MustVisitSkip:
+    """A must-visit the search could not use: why, and the sentence that explains it (the wording the route that
+    checks a must-visit when it is picked uses). Planning reports it as unscheduled instead of failing the trip."""
+
+    place_id: str
+    name: str
+    code: str  # "not_found" | "is_area" | "outside_trip"
+    message: str
+
+
+@dataclass
 class SearchPool:
     """Everything the search step produced. Re-planning from a stored pool skips search entirely."""
 
@@ -94,4 +105,8 @@ class SearchPool:
     order: Optional[list[int]] = None
     spots: Optional[list[int]] = None
     destination: Optional[int] = None
+    must_visit_skips: list[MustVisitSkip] = field(default_factory=list)  # must-visits the search had to leave out
+    # The id a must-visit was picked by -> the id of the place planned for it (a place search also found under a
+    # Wikidata id is planned under that one).
+    must_visit_ids: dict[str, str] = field(default_factory=dict)
     user_stops: Optional[int] = None  # road trips: the first this-many stops are the traveler's (or chosen for them)

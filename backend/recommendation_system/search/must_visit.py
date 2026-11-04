@@ -25,7 +25,7 @@ from typing import Callable, Optional, Union
 from app.errors import MustVisitIsArea, MustVisitNotFound, MustVisitOutsideTrip
 from recommendation_system import geo
 from recommendation_system.config import RecommenderConfig
-from recommendation_system.domain import Candidate, LatLng, Place, ResolvedStop
+from recommendation_system.domain import Candidate, LatLng, MustVisitSkip, Place, ResolvedStop
 from recommendation_system.places import PlacesClient
 from recommendation_system.schemas import MustVisitInput, StopInput, TripType
 from recommendation_system.search.common import (
@@ -217,23 +217,60 @@ async def build_trip_area(
     return area
 
 
+async def load_must_visits_leniently(
+    must_visit: list[MustVisitInput], client: PlacesClient, config: RecommenderConfig, warnings: list[str],
+) -> tuple[list[tuple[MustVisitInput, Place]], list[MustVisitSkip]]:
+    """Load each must-visit by ID. One that can't be used (not found, or a town or region) is returned as a skip
+    instead of failing the others; any other failure (the places service being down) still raises."""
+    places = await asyncio.gather(*(client.place_details(m.place_id) for m in must_visit))
+    loaded: list[tuple[MustVisitInput, Place]] = []
+    skipped: list[MustVisitSkip] = []
+    for wanted, place in zip(must_visit, places):
+        if place is None:
+            skipped.append(MustVisitSkip(
+                wanted.place_id, wanted.name, "not_found",
+                f"We couldn't find {wanted.name}. Remove it from your must-visit places and pick it again."))
+        elif is_settlement(place, config):
+            skipped.append(MustVisitSkip(
+                wanted.place_id, wanted.name, "is_area",
+                f"{place.name} is a town or region. Add it as a stop instead of a must-visit place."))
+        else:
+            if place.business_status not in (None, "OPERATIONAL"):
+                warnings.append(f"{place.name} is marked as closed on OpenStreetMap. It's kept on your plan because "
+                                "it's a must-visit; check before you go.")
+            loaded.append((wanted, place))
+    return loaded, skipped
+
+
+_SKIP_ERRORS: dict[str, type[Exception]] = {
+    "not_found": MustVisitNotFound, "is_area": MustVisitIsArea, "outside_trip": MustVisitOutsideTrip}
+
+
 async def load_must_visits(
     must_visit: list[MustVisitInput], client: PlacesClient, config: RecommenderConfig, warnings: list[str],
 ) -> list[Place]:
-    """Load each must-visit by ID (before any searching, so a bad one fails fast). Raises MustVisitNotFound
-    or MustVisitIsArea naming the place."""
-    places = await asyncio.gather(*(client.place_details(m.place_id) for m in must_visit))
-    loaded: list[Place] = []
-    for wanted, place in zip(must_visit, places):
-        if place is None:
-            raise MustVisitNotFound(f"We couldn't find {wanted.name}. Remove it from your must-visit places and pick it again.")
-        if is_settlement(place, config):
-            raise MustVisitIsArea(f"{place.name} is a town or region. Add it as a stop instead of a must-visit place.")
-        if place.business_status not in (None, "OPERATIONAL"):
-            warnings.append(f"{place.name} is marked as closed on OpenStreetMap. It's kept on your plan because "
-                            "it's a must-visit; check before you go.")
-        loaded.append(place)
-    return loaded
+    """Load each must-visit by ID, for checking one as it is picked (the add routes): raises MustVisitNotFound
+    or MustVisitIsArea naming the first that can't be used. Planning uses load_must_visits_leniently."""
+    loaded, skipped = await load_must_visits_leniently(must_visit, client, config, warnings)
+    if skipped:
+        raise _SKIP_ERRORS[skipped[0].code](skipped[0].message)
+    return [place for _, place in loaded]
+
+
+def split_on_trip(
+    pairs: list[tuple[MustVisitInput, Place]], area: TripArea, config: RecommenderConfig,
+) -> tuple[list[tuple[MustVisitInput, Place]], list[MustVisitSkip]]:
+    """The must-visits that are on the trip, and a skip for each that isn't."""
+    kept: list[tuple[MustVisitInput, Place]] = []
+    skipped: list[MustVisitSkip] = []
+    for wanted, place in pairs:
+        verdict = classify(place, area, config)
+        if isinstance(verdict, Rejection):
+            skipped.append(MustVisitSkip(wanted.place_id, wanted.name, "outside_trip",
+                                         f"{place.name} isn't on this trip: {verdict.reason}."))
+        else:
+            kept.append((wanted, place))
+    return kept, skipped
 
 
 def fits_route(places: list[Place], area: TripArea, config: RecommenderConfig) -> bool:
@@ -250,12 +287,20 @@ def check_on_trip(places: list[Place], area: TripArea, config: RecommenderConfig
 
 
 def add_must_visits(
-    collector: CandidateCollector, places: list[Place], area: TripArea, locate: LocateFn, config: RecommenderConfig,
-) -> None:
-    """Make sure the pool has every must-visit, flagged. `locate` is the search's own locator (on road trips
-    with the must-visit allowance for the route), so a must-visit gets the same segment, bubble and distances
-    as if search had found it. Raises MustVisitOutsideTrip naming the place."""
-    check_on_trip(places, area, config)
-    for place in places:
-        if collector.add_must_visit(place, locate) is None:  # locator and classify only disagree at an area's very edge
-            raise MustVisitOutsideTrip(f"{place.name} isn't on this trip: it's outside {area.name}.")
+    collector: CandidateCollector, pairs: list[tuple[MustVisitInput, Place]], locate: LocateFn,
+    planned_ids: dict[str, str],
+) -> list[MustVisitSkip]:
+    """Make sure the pool has every must-visit (already checked with split_on_trip), flagged. `locate` is the
+    search's own locator (on road trips with the must-visit allowance for the route), so a must-visit gets the same
+    segment, bubble and distances as if search had found it. The locator and classify only disagree at an area's
+    very edge: that must-visit is returned as a skip. `planned_ids` gets, for each one added, the id it was picked by
+    -> the id of the candidate planned for it."""
+    skipped: list[MustVisitSkip] = []
+    for wanted, place in pairs:
+        candidate = collector.add_must_visit(place, locate)
+        if candidate is not None:
+            planned_ids[wanted.place_id] = candidate.place.id
+        else:
+            skipped.append(MustVisitSkip(wanted.place_id, wanted.name, "outside_trip",
+                                         f"{place.name} isn't on this trip: it's outside the area it covers."))
+    return skipped

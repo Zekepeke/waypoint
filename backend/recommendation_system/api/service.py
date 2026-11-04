@@ -20,7 +20,7 @@ from app.services.wikipedia import WikipediaService
 from recommendation_system import engine, search
 from recommendation_system.budget import summarize
 from recommendation_system.config import RecommenderConfig, get_recommender_settings
-from recommendation_system.domain import Bubble, LatLng, ResolvedStop, RouteLeg, SearchPool
+from recommendation_system.domain import Bubble, LatLng, MustVisitSkip, ResolvedStop, RouteLeg, SearchPool
 from recommendation_system.engine import GenerationResult
 from recommendation_system.places import PlacesClient
 from recommendation_system.places.details import WikiDetailsClient, fill_plan_details
@@ -36,6 +36,7 @@ from recommendation_system.schemas import (
     GenerateResponse,
     LatLngOut,
     LegOut,
+    MustVisitResult,
     Recommendation,
     RecommendationList,
     StopOut,
@@ -136,6 +137,8 @@ def _stored_pool(
     searched = latest.get("searchedActivityTypes")
     if searched is None or not set(activity_types) <= set(searched):
         return None
+    if "mustVisitPlaceIds" not in latest and (latest.get("request") or {}).get("mustVisit"):
+        return None  # searched before the planner kept which place each must-visit became: search once more
     stops = [
         ResolvedStop(index=s["index"], query=s["query"], name=s["name"], place_id=s.get("placeId"),
                      location=LatLng(s["location"]["lat"], s["location"]["lng"]), radius_km=s["radiusKm"],
@@ -146,11 +149,15 @@ def _stored_pool(
     bubbles = [Bubble(b["index"], b["stopIndex"], LatLng(b["lat"], b["lng"]), b["radiusKm"])
                for b in latest.get("bubbles", [])]
     candidates = [candidate_from_recommendation(r) for r in repo.load_recommendations(db, trip_id)]
+    # The must-visits the search had to leave out stay left out while the search is reused (a trip's stops and
+    # distances are part of the fingerprint, so what made them unusable hasn't changed).
+    skips = [MustVisitSkip(k["placeId"], k["name"], k["code"], k["message"]) for k in latest.get("mustVisitSkips") or []]
     route = latest.get("routeOrder")  # a round trip's loop or anchor route: re-planning keeps the order it searched
     pool = SearchPool(stops=stops, legs=legs, candidates=candidates, bubbles=bubbles, places_requests=0,
                       order=route.get("order") if route else None, spots=route.get("spots") if route else None,
                       destination=route.get("destination") if route else None,
-                      user_stops=route.get("userStops") if route else None)
+                      user_stops=route.get("userStops") if route else None,
+                      must_visit_skips=skips, must_visit_ids=dict(latest.get("mustVisitPlaceIds") or {}))
     return pool, list(searched)
 
 
@@ -190,6 +197,11 @@ def _metadata(result: GenerationResult, fingerprint: str, config: RecommenderCon
                         "userStops": result.pool.user_stops} if result.pool.order is not None else None),
         "counts": result.counts.model_dump(by_alias=True),
         "warnings": result.warnings,
+        # What became of each must-visit, replaced by every generation; the skips are what a reused search remembers.
+        "mustVisitResults": [r.model_dump(by_alias=True, mode="json") for r in result.must_visit_results],
+        "mustVisitPlaceIds": dict(result.pool.must_visit_ids),
+        "mustVisitSkips": [{"placeId": k.place_id, "name": k.name, "code": k.code, "message": k.message}
+                           for k in result.pool.must_visit_skips],
         # What the plan cost when generated; get_plan adds the plan up again from these after the traveler's edits.
         "budget": result.budget.model_dump(by_alias=True, mode="json") if result.budget else None,
         "transitPerDayUsd": result.transit_per_day,
@@ -542,7 +554,7 @@ def _generate_response(trip_id: str, now: datetime, config: RecommenderConfig, r
         trip_id=trip_id, generated_at=now, config_version=config.version, reused_search_pool=reused,
         places_requests=result.places_requests, stops=result.stops, legs=result.legs, days=result.days,
         counts=result.counts, suggestions=result.suggestions(config.selection.suggestions_in_response),
-        warnings=result.warnings, budget=result.budget,
+        warnings=result.warnings, budget=result.budget, must_visit_results=result.must_visit_results,
     )
     if include_plan:
         suggested = sorted((r for r in result.recommendations if r.status == "suggested"), key=lambda r: r.rank)
@@ -629,6 +641,7 @@ def plan_response(trip_id: str, latest: Optional[dict[str, Any]], days: list[Day
         stops=[StopOut.model_validate(s) for s in latest.get("stops", [])],
         suggestions=suggestions,
         warnings=list(latest.get("warnings") or []),
+        must_visit_results=[MustVisitResult.model_validate(r) for r in latest.get("mustVisitResults") or []],
         budget=current_budget(latest, days),
     )
 

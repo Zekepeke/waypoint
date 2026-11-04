@@ -8,6 +8,7 @@ import ViewingNow, { type Viewer } from "./ViewingNow";
 import type { LocationSharingStatus } from "@/lib/useLocationSharing";
 import type { DayNavItem } from "./DayNavigationRow";
 import type { TripMember, BudgetSummary } from "@/lib/api";
+import { Button } from "@/components/ui";
 
 export interface PlanningHeaderProps {
   tripTitle?: string | null;
@@ -32,6 +33,10 @@ export interface PlanningHeaderProps {
   onShare: () => void;
   /** Opens the members panel. Omitted for anyone who isn't a member of the trip. */
   onMembers?: () => void;
+  /** Opens the trip's must-visit places. Omitted for anyone who isn't a member of the trip. */
+  onMustVisits?: () => void;
+  /** How many must-visit places the trip has, shown on the button. */
+  mustVisitCount?: number;
   /** The signed-in user's role on this trip, shown as a badge by the title. */
   role?: "owner" | "editor" | null;
   /** Other members with the trip open right now. */
@@ -93,6 +98,8 @@ export default function PlanningHeader({
   onDateValidationError,
   onShare,
   onMembers,
+  onMustVisits,
+  mustVisitCount = 0,
   role = null,
   viewers = [],
   onSettings,
@@ -255,6 +262,12 @@ export default function PlanningHeader({
             >
               <span>Regenerate</span>
             </Link>
+          )}
+
+          {onMustVisits && (
+            <Button variant="secondary" size="sm" onClick={onMustVisits}>
+              Must-visits ({mustVisitCount})
+            </Button>
           )}
 
           {onMembers && (

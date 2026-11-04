@@ -22,6 +22,7 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 from app.repositories import trip_versions as versions
 from app.repositories.member_records import MEMBERS, write_member_added, write_member_removed, write_role_changed
 from app.repositories.trips import TRIPS
+from app.services import must_visit_rules
 
 Outcome = Literal["not_a_member", "sole_member", "member_removed", "ownership_transferred"]
 
@@ -132,7 +133,10 @@ def _leave_in_transaction(
             )
 
     write_member_removed(transaction, trip_ref, uid, now, legacy_member_uids="memberUids" in data)
-    versions.queue_bump(transaction, trip_ref, data, uid)  # the members left see it, with no conflict check
+    # Their must-visit places go with them (judged on the members as they were: an old entry is the owner's).
+    kept = must_visit_rules.without_member(list(data.get("mustVisit") or []), members, uid)
+    versions.queue_bump(  # the members left see it, with no conflict check
+        transaction, trip_ref, data, uid, None if kept is None else {"mustVisit": kept})
     return ("ownership_transferred" if new_owner else "member_removed"), new_owner
 
 

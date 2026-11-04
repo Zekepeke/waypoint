@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import type { SwapSuggestion } from "@/app/trip-planning/page";
 import PlaceImage from "@/components/PlaceImage";
+import { Button } from "@/components/ui";
 import { getNormalizedCoords } from "@/lib/mapCache";
 
 type Option = SwapSuggestion & { distanceKm: number | null };
@@ -23,10 +24,13 @@ export interface InsertStopPickerProps {
   options: Option[];
   onPick: (option: SwapSuggestion) => void;
   onClose: () => void;
+  /** Search every place on the trip, not only the suggestions, for what was typed, to add it as a must-visit.
+   * Omitted for anyone who can't change the trip's must-visits. */
+  onAddAsMustVisit?: (query: string) => void;
 }
 
 /** Pick one of the trip's suggested places to add at a spot in the itinerary. */
-export default function InsertStopPicker({ label, options, onPick, onClose }: InsertStopPickerProps) {
+export default function InsertStopPicker({ label, options, onPick, onClose, onAddAsMustVisit }: InsertStopPickerProps) {
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<Kind>("all");
 
@@ -94,9 +98,22 @@ export default function InsertStopPicker({ label, options, onPick, onClose }: In
       </div>
 
       {matches.length === 0 ? (
-        <p className="text-xs text-muted py-2 text-center">
-          {options.length === 0 ? "Every suggested place is already in your plan." : "No suggestions match."}
-        </p>
+        <div className="py-2 text-center space-y-2">
+          <p className="text-xs text-muted">
+            {options.length === 0 ? "Every suggested place is already in your plan." : "No suggestions match."} This only
+            searches the places suggested for this trip.
+          </p>
+          {onAddAsMustVisit && query.trim() && (
+            <Button
+              variant="secondary"
+              size="sm"
+              title={`Search every place on your trip for "${query.trim()}"`}
+              onClick={() => onAddAsMustVisit(query.trim())}
+            >
+              Add as a must-visit
+            </Button>
+          )}
+        </div>
       ) : (
         <ul className="space-y-1.5 max-h-72 overflow-y-auto list-none p-0 m-0">
           {matches.slice(0, SHOWN).map((option) => {

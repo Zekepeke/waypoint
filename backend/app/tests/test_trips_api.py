@@ -930,10 +930,19 @@ def test_create_trip_stores_must_visit_places_with_who_added_them():
         res = client.post("/trips", json=payload)
         assert res.status_code == 201, res.text
         stored = mock_batch.set.call_args_list[0].args[1]["mustVisit"]
-        assert stored == [{"placeId": "osm_W23762981", "name": "Sagrada Família",
-                           "address": "C/ de Mallorca, 401, Barcelona", "location": {"lat": 41.4036, "lng": 2.1744},
-                           "types": [], "addedBy": user.uid}]
+        entry = stored[0]
+        assert {k: v for k, v in entry.items() if k not in ("id", "addedAt")} == {
+            "placeId": "osm_W23762981", "name": "Sagrada Família",
+            "address": "C/ de Mallorca, 401, Barcelona", "location": {"lat": 41.4036, "lng": 2.1744},
+            "types": [], "addedBy": user.uid, "addedByUsername": user.username}
+        assert entry["id"] and entry["addedAt"]
         assert res.json()["mustVisit"][0]["addedBy"] == user.uid
+
+        # Who added a place is the caller, whatever the request says.
+        spoofed = {**payload, "mustVisit": [{**payload["mustVisit"][0], "addedBy": "someone-else", "addedByUsername": "x"}]}
+        assert client.post("/trips", json=spoofed).status_code == 201
+        forced = [c.args[1] for c in mock_batch.set.call_args_list if "mustVisit" in c.args[1]][-1]["mustVisit"][0]
+        assert forced["addedBy"] == user.uid and forced["addedByUsername"] == user.username
 
         bad = {**payload, "mustVisit": [{"placeId": "has spaces", "name": "x"}]}
         assert client.post("/trips", json=bad).status_code == 422

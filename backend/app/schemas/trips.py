@@ -8,6 +8,7 @@ from pydantic.alias_generators import to_camel
 
 from app.schemas.flights import FlightRouteResponse, SideTripFlights, sync_preferred_airlines
 from app.schemas.hotels import HotelSearchResponse, StayHotels
+from app.services import must_visit_rules as rules
 from recommendation_system.config import get_recommender_config
 from recommendation_system.schemas.request import check_off_path
 
@@ -137,7 +138,27 @@ class MustVisitPlace(_CamelModel):
     location: Optional[LatLngIn] = None
     types: list[str] = Field(default_factory=list)
     primary_type: Optional[str] = None
-    added_by: Optional[str] = None  # uid of the trip member who asked for it
+    # Set by the backend, never taken from a request: who added it and when. Read from a trip, an old entry without
+    # them is filled in (id = its place id, added by the owner) by TripOut.
+    id: Optional[str] = None
+    added_by: Optional[str] = None  # uid of the trip member who added it
+    added_by_username: Optional[str] = None
+    added_at: Optional[datetime] = None
+
+
+class MustVisitAdd(_CamelModel):
+    """Body of POST /trips/{tripId}/must-visit: one place picked from the must-visit search. The backend loads the
+    place itself, so only its id is used (the name is for messages)."""
+
+    place_id: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,512}$")]
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+
+
+class MustVisitList(_CamelModel):
+    """GET /trips/{tripId}/must-visit: the trip's shared list, each entry with who added it."""
+
+    must_visit: list[MustVisitPlace] = Field(default_factory=list)
+    version: int = 0
 
 
 class MustVisitUpdate(_CamelModel):
@@ -510,6 +531,23 @@ class TripOut(_CamelModel):
                         norm[uid] = m
                 data["trip_members"] = norm
         return data
+
+    @model_validator(mode="after")
+    def _attribute_must_visits(self) -> "TripOut":
+        """Fill in what entries stored before Story 13 lack (id, who added them: the owner) and show each adder's
+        current username."""
+        if not self.must_visit:
+            return self
+        members = {uid: {"role": m.role, "username": m.username} for uid, m in self.trip_members.items()}
+        self.must_visit = [
+            m.model_copy(update={
+                "id": rules.entry_id(m.model_dump()),
+                "added_by": rules.entry_added_by(m.model_dump(), members),
+                "added_by_username": rules.entry_username(m.model_dump(), members),
+            })
+            for m in self.must_visit
+        ]
+        return self
 
     @model_validator(mode="after")
     def _without_avoided_airlines(self) -> "TripOut":

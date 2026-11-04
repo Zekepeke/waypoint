@@ -47,9 +47,9 @@ from recommendation_system.search.common import (
 )
 from recommendation_system.search.must_visit import (
     add_must_visits,
-    check_on_trip,
     fits_route,
-    load_must_visits,
+    load_must_visits_leniently,
+    split_on_trip,
     trip_area_from,
 )
 from recommendation_system.search.round_trip import (
@@ -224,9 +224,9 @@ async def road_trip_pool(
     half_width = off_path_km("road_trip", request.preferences.detour_km, config)
     warnings: list[str] = []
 
-    resolved, must_visit = await asyncio.gather(
+    resolved, (must_visit, skips) = await asyncio.gather(
         asyncio.gather(*(resolve_stop(client, s, i, config) for i, s in enumerate(request.stops))),
-        load_must_visits(request.must_visit, client, config, warnings),
+        load_must_visits_leniently(request.must_visit, client, config, warnings),
     )
     stops = list(resolved)
     for stop in stops:
@@ -276,14 +276,16 @@ async def road_trip_pool(
     # Must-visits picked when the traveler would go further off the road stay on the trip after they narrow it.
     must_visit_range = must_visit_range_km(request, config)
     area = trip_area_from("road_trip", stops, request.round_trip, frame, must_visit_range, config)
-    if request.preferences.route_style == "scenic" and not fits_route(must_visit, area, config):
+    if request.preferences.route_style == "scenic" and not fits_route([p for _, p in must_visit], area, config):
         # Must-visits were checked against the fastest route when they were picked; keep them on the trip.
         warnings.append("The scenic route would leave out some of your must-visit places, so this trip takes the "
                         "fastest route instead.")
         route, sampled = await client.compute_route(points), []
         frame = RouteFrame.build(route, rt.route_resolution_km)
         area = trip_area_from("road_trip", stops, request.round_trip, frame, must_visit_range, config)
-    check_on_trip(must_visit, area, config)  # before the searches, so a place outside the trip fails fast
+    # One outside the trip is left out (reported as unscheduled), not a reason to fail the others' plan.
+    must_visit, outside = split_on_trip(must_visit, area, config)
+    skips = skips + outside
 
     bubbles: list[Bubble] = []
     areas: list[SearchArea] = []
@@ -335,10 +337,11 @@ async def road_trip_pool(
     if round_plan is not None:  # however the way home goes, a road driven twice gives each pass its own places
         share_overlapping_roads(collector.candidates, frame, half_width, rt.round_trip.pass_gap_km)
     # Must-visits may sit further off the road than suggestions (must_visit.road_trip_off_route).
-    add_must_visits(collector, must_visit, area, locate_within(area.allowance_km), config)
+    planned_ids: dict[str, str] = {}
+    skips += add_must_visits(collector, must_visit, locate_within(area.allowance_km), planned_ids)
     return SearchPool(
         stops=stops, legs=route.legs, candidates=collector.candidates, bubbles=bubbles,
         places_requests=client.request_count, warnings=warnings,
-        order=order, spots=spots, destination=destination,
+        order=order, spots=spots, destination=destination, must_visit_skips=skips, must_visit_ids=planned_ids,
         user_stops=len(request.stops) + (1 if chosen_destination else 0),
     )

@@ -22,11 +22,13 @@ from recommendation_system.schemas import (
     GenerateRequest,
     LatLngOut,
     LegOut,
+    MustVisitResult,
     Recommendation,
     StopOut,
     TransportCost,
 )
 from recommendation_system.schemas.conversion import to_recommendation
+from recommendation_system.scheduling.timing import sunday_weekday
 from recommendation_system.scoring import eligible, score_candidates
 
 
@@ -64,6 +66,7 @@ class GenerationResult:
     warnings: list[str] = field(default_factory=list)
     budget: Optional[BudgetSummary] = None  # what the plan costs one traveler, against their budget
     transit_per_day: float = 0.0  # getting around a destination each day, kept to re-add the plan up after edits
+    must_visit_results: list[MustVisitResult] = field(default_factory=list)  # what became of each must-visit
 
     def suggestions(self, limit: int) -> list[Recommendation]:
         return [r for r in self.recommendations if r.status == "suggested"][:limit]
@@ -313,6 +316,9 @@ def _plan_once(
         if sc.candidate.must_visit and sc.status != "scheduled" and sc.place.id not in ctx.used_meals:
             warnings.append(f"Couldn't fit {sc.place.name} into your plan: it isn't open while you're nearby. "
                             "Try other dates or a slower pace.")
+    must_visit_results = _must_visit_results(request, pool, scored, days, dates)
+    warnings += [f"Couldn't fit {r.name} into your plan: {r.reason_text}" for r in must_visit_results
+                 if r.status == "unscheduled" and r.reason in ("not_found", "is_area", "outside_trip")]
     warnings += _crowded_must_visit_days(days, request, ctx)
     if strength > 0:
         budget.note_free_places(scored, costs, config)
@@ -336,7 +342,37 @@ def _plan_once(
     summary = budget.summarize(days, transport, request.preferences.budget_usd, transit, fitted=strength > 0)
     return GenerationResult(stops=stops, legs=legs, days=days, recommendations=recommendations,
                             counts=counts, places_requests=pool.places_requests, pool=pool, warnings=warnings,
-                            budget=summary, transit_per_day=transit)
+                            budget=summary, transit_per_day=transit, must_visit_results=must_visit_results)
+
+
+def _open_some_time(place: Place, day: date) -> bool:
+    """Whether the place is open for any half hour of the day (a place with no hours is always open)."""
+    weekday = sunday_weekday(day)
+    return any(place.is_open_for(weekday, start, start + 30) for start in range(0, 24 * 60 - 30 + 1, 30))
+
+
+def _must_visit_results(
+    request: GenerateRequest, pool: SearchPool, scored: list[ScoredCandidate], days: list[Day], dates: list[date],
+) -> list[MustVisitResult]:
+    """One result per must-visit the trip has, in the trip's order: on the itinerary, or why not. The reasons are the
+    planner's own facts: the search left it out (not found, a town or region, off the trip), it is closed on every
+    day of the trip, or it was open but no day had room."""
+    skipped = {skip.place_id: skip for skip in pool.must_visit_skips}
+    planned = {a.place_id for d in days for a in d.activities if a.place_id}
+    places = {sc.place.id: sc.place for sc in scored if sc.candidate.must_visit}
+    results: list[MustVisitResult] = []
+    for wanted in request.must_visit:
+        if wanted.place_id in skipped:
+            results.append(MustVisitResult.unscheduled(wanted.place_id, wanted.name, skipped[wanted.place_id].code))  # type: ignore[arg-type]
+        elif pool.must_visit_ids.get(wanted.place_id, wanted.place_id) in planned:
+            results.append(MustVisitResult.scheduled(
+                wanted.place_id, wanted.name, pool.must_visit_ids.get(wanted.place_id, wanted.place_id)))
+        else:
+            place = places.get(pool.must_visit_ids.get(wanted.place_id, wanted.place_id))
+            closed = place is not None and not any(_open_some_time(place, d) for d in dates)
+            results.append(MustVisitResult.unscheduled(
+                wanted.place_id, wanted.name, "closed_on_trip_dates" if closed else "no_room"))
+    return results
 
 
 def _crowded_must_visit_days(days: list[Day], request: GenerateRequest, ctx: PlanContext) -> list[str]:

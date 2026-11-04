@@ -70,7 +70,7 @@ def test_every_trip_doc_edit_goes_through_the_check(emulator_db, trip):
         lambda v: trips_repo.set_dates(emulator_db, created.id, date(2026, 11, 3), date(2026, 11, 5), v, caller.uid),
         lambda v: trips_repo.set_preferences(emulator_db, created.id, {"pace": "relaxed"}, v, caller.uid),
         lambda v: trips_repo.set_excluded_locations(emulator_db, created.id, [], v, caller.uid),
-        lambda v: trips_repo.set_must_visit(emulator_db, created.id, [], caller.uid, v),
+        lambda v: trips_repo.set_must_visit(emulator_db, created.id, [], {}, caller.uid, v, 15),
     ]
     for version, edit in enumerate(edits):
         with pytest.raises(TripConflict):

@@ -717,7 +717,12 @@ export interface MustVisitPlace {
   location?: { lat: number; lng: number } | null;
   types?: string[];
   primaryType?: string | null;
+  /** Stable id of the entry; the id of the remove call. An older entry has its place id here. */
+  id?: string | null;
+  /** The member who added it (the owner, for an entry from before attribution), and their current username. */
   addedBy?: string | null;
+  addedByUsername?: string | null;
+  addedAt?: string | null;
   /** Where it sits on the trip, e.g. "In Barcelona" (shown in the picker; not stored by the backend). */
   hint?: string | null;
 }
@@ -808,7 +813,75 @@ export async function validateMustVisitPlaces(
   return res.results;
 }
 
-/** Replace a saved trip's must-visit places (each is re-checked by the backend). Regenerate afterwards. */
+/**
+ * Add one place to the trip's shared must-visit list (any owner or editor). Needs no version, and does not plan again.
+ * Resolves to the trip at its new version, which is remembered, so the next edit from this tab isn't refused.
+ * Fails with 400 must_visit_exists ("Already added by ...") for a place that is on the list.
+ */
+export async function addTripMustVisit(
+  tripId: string,
+  place: { placeId: string; name: string },
+  token?: string,
+): Promise<TripResponse> {
+  return request<TripResponse>(
+    `/trips/${encodeURIComponent(tripId)}/must-visit`,
+    { method: "POST", body: JSON.stringify({ placeId: place.placeId, name: place.name }) },
+    token,
+  ).then(trackTrip);
+}
+
+/**
+ * Remove a must-visit place you added (by its entry id). Fails with 403 not_your_must_visit for anyone else's, the
+ * trip's owner included. Like adding, it needs no version and resolves to the trip at its new one.
+ */
+export async function removeTripMustVisit(tripId: string, mustVisitId: string, token?: string): Promise<TripResponse> {
+  return request<TripResponse>(
+    `/trips/${encodeURIComponent(tripId)}/must-visit/${encodeURIComponent(mustVisitId)}`,
+    { method: "DELETE" },
+    token,
+  ).then(trackTrip);
+}
+
+export const MUST_VISIT_EXISTS_CODE = "must_visit_exists";
+export const NOT_YOUR_MUST_VISIT_CODE = "not_your_must_visit";
+
+/** What the last generation did with one must-visit place. */
+export interface MustVisitResult {
+  /** The id the place was picked by: the one on the trip's must-visit list. */
+  placeId: string;
+  name: string;
+  status: "scheduled" | "unscheduled";
+  /** When unscheduled: a code, and short text to show. */
+  reason?: "not_found" | "is_area" | "outside_trip" | "closed_on_trip_dates" | "no_room" | null;
+  reasonText?: string | null;
+  /** When scheduled: the id of its stop on the itinerary (can differ from `placeId`). */
+  plannedPlaceId?: string | null;
+}
+
+// The results of the last generation, per trip, from every plan this tab reads or generates. A page shows them
+// without each place that reads a plan handing them on (like the trip version above).
+const mustVisitResults = new Map<string, MustVisitResult[]>();
+const mustVisitResultListeners = new Set<() => void>();
+const NO_RESULTS: MustVisitResult[] = [];
+
+function rememberMustVisitResults(tripId: string, plan: { mustVisitResults?: MustVisitResult[] } | null | undefined): void {
+  if (!plan) return;
+  mustVisitResults.set(tripId, plan.mustVisitResults ?? NO_RESULTS);
+  mustVisitResultListeners.forEach((listener) => listener());
+}
+
+/** The last generation's results for the trip (none before the tab has read a plan, or for an older plan). */
+export function mustVisitResultsFor(tripId: string | null | undefined): MustVisitResult[] {
+  return (tripId && mustVisitResults.get(tripId)) || NO_RESULTS;
+}
+
+export function subscribeMustVisitResults(listener: () => void): () => void {
+  mustVisitResultListeners.add(listener);
+  return () => mustVisitResultListeners.delete(listener);
+}
+
+/** Replace a saved trip's whole must-visit list (each is re-checked by the backend). Regenerate afterwards. Only
+ * the trip form's edit mode uses this; the planner adds and removes one place at a time. */
 export async function updateTripMustVisit(
   tripId: string,
   mustVisit: MustVisitPlace[],
@@ -1251,6 +1324,8 @@ export interface TripPlanResponse {
   stops: PlanStop[];
   suggestions: PlanSuggestion[];
   warnings?: string[];
+  /** What the last generation did with each must-visit place (missing in a plan from before they were kept). */
+  mustVisitResults?: MustVisitResult[];
   budget?: BudgetSummary | null;
   /** The trip's version when this was read (after a generate: the version it will have once saved). */
   version?: number;
@@ -1267,6 +1342,7 @@ export interface GenerateResponse {
   days: PlanDay[];
   suggestions: PlanSuggestion[];
   warnings?: string[];
+  mustVisitResults?: MustVisitResult[];
   budget?: BudgetSummary | null;
   /** With includePlan: the plan exactly as GET /plan returns it. Status "enriching" while weather, photos or
    * place details are still coming in (GET /plan, or the trip's workspace, has them a few seconds later). */
@@ -1412,6 +1488,7 @@ export async function generateTripPlan(
     token,
   ).then((generated) => {
     rememberTripVersion(tripId, generated.plan?.version);
+    rememberMustVisitResults(tripId, generated.plan ?? generated);
     return generated;
   });
 }
@@ -1466,6 +1543,7 @@ export function getTripPlan(tripId: string, token?: string): Promise<TripPlanRes
     token,
   ).then((plan) => {
     rememberTripVersion(tripId, plan.version);
+    rememberMustVisitResults(tripId, plan);
     return plan;
   });
 }
@@ -1513,6 +1591,7 @@ export function getTripWorkspace(tripId: string, token?: string): Promise<TripWo
   )
     .then((workspace) => {
       trackTrip(workspace.trip);
+      rememberMustVisitResults(tripId, workspace.plan);
       return workspace;
     })
     .finally(() => {

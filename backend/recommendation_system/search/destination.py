@@ -25,17 +25,17 @@ from recommendation_system.search.common import (
 )
 from recommendation_system.search.must_visit import (
     add_must_visits,
-    check_on_trip,
-    load_must_visits,
+    load_must_visits_leniently,
+    split_on_trip,
     trip_area_from,
 )
 
 
 async def destination_pool(request: GenerateRequest, client: PlacesClient, config: RecommenderConfig) -> SearchPool:
     warnings: list[str] = []
-    resolved_stops, must_visit = await asyncio.gather(
+    resolved_stops, (must_visit, skips) = await asyncio.gather(
         asyncio.gather(*(resolve_stop(client, s, i, config) for i, s in enumerate(request.stops))),
-        load_must_visits(request.must_visit, client, config, warnings),
+        load_must_visits_leniently(request.must_visit, client, config, warnings),
     )
     stops = list(resolved_stops)
     surroundings = off_path_km("destination", request.preferences.detour_km, config)
@@ -54,7 +54,9 @@ async def destination_pool(request: GenerateRequest, client: PlacesClient, confi
     area = trip_area_from("destination", stops, False, None, request.preferences.detour_km, config)
     # Must-visits picked when the traveler would go further out stay on the trip after they narrow it.
     area.buffer_km += must_visit_range_km(request, config) - surroundings
-    check_on_trip(must_visit, area, config)  # before the searches, so a place outside the trip fails fast
+    # One outside the trip is left out (reported as unscheduled), not a reason to fail the others' plan.
+    must_visit, outside = split_on_trip(must_visit, area, config)
+    skips = skips + outside
     # Landmark searches first: they find the sights (and famous restaurants) a city is known for.
     results = await run_searches(client, areas, config.search.deadline_s, config.search.landmark_grace_s)
 
@@ -87,7 +89,8 @@ async def destination_pool(request: GenerateRequest, client: PlacesClient, confi
         return None
 
     # Must-visits may sit a little past the destination's bounds (must_visit.destination_buffer).
-    add_must_visits(collector, must_visit, area, locate_mv, config)
+    planned_ids: dict[str, str] = {}
+    skips += add_must_visits(collector, must_visit, locate_mv, planned_ids)
 
     # With extra destinations the main one (stops[0]) is the hub: each extra is a side trip from it and back, so the
     # legs are the loop hub -> extra 1 -> ... -> extra n -> hub. By air (a ~800 km/h estimate, the default), or by road
@@ -107,5 +110,5 @@ async def destination_pool(request: GenerateRequest, client: PlacesClient, confi
 
     return SearchPool(
         stops=stops, legs=legs, candidates=collector.candidates, bubbles=bubbles,
-        places_requests=client.request_count, warnings=warnings
+        places_requests=client.request_count, warnings=warnings, must_visit_skips=skips, must_visit_ids=planned_ids,
     )
