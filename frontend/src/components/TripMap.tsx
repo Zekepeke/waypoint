@@ -25,7 +25,7 @@ import { getRoadTripClusters, type ClusteredStop } from "@/lib/mapClustering";
 import { SELF_COLOR, formatAgo, isStale, memberColor } from "@/lib/memberDisplay";
 import LocationsPanel from "@/components/LocationsPanel";
 import type { FlightLegView } from "@/lib/flightLegs";
-import { buildDaySequence, coversEnds, haversineKm, sliceRouteByKm, usesRouteAsDriven } from "@/lib/dayRoute";
+import { buildDaySequence, coversEnds, haversineKm, sliceRouteByKm, usesRouteAsDriven, withHotelEnds } from "@/lib/dayRoute";
 
 export type TripMapProps = {
   locations: TripLocation[];
@@ -34,6 +34,8 @@ export type TripMapProps = {
   selectedDay?: number | null;
   tripId?: string;
   className?: string;
+  /** A suggested city or park picked from the Locations tab: a pin there, and the map zoomed to its area. */
+  focusPlace?: { id: string; name: string; lat: number; lng: number } | null;
   /** A road trip's route is still on its way: no line is drawn (not a guess through the pins), and the map stays
    * covered until it arrives. */
   routePending?: boolean;
@@ -586,6 +588,8 @@ const ROUTE_SETTLE_MS = 150;
 const DATA_WAIT_MS = 4000;
 /** The same wait before the camera moves to a newly picked day. */
 const FRAME_SETTLE_MS = 150;
+// The route cover's fade (delay-500, then duration-300): pins come back only once it has gone.
+const PIN_REVEAL_MS = 800;
 
 const DEFAULT_CENTER = { lat: 39.8283, lng: -98.5795 }; // Geographic center of USA
 // Road-trip pins combine into clusters only when zoomed far out (< 7.5); destination city clusters only below zoom 10.
@@ -594,7 +598,9 @@ const DESTINATION_OVERVIEW_ZOOM_THRESHOLD = 10;
 const FIT_PADDING = { top: 60, bottom: 90, left: 60, right: 60 };
 // A day frames no closer than this: the closest zooms need the most map detail, which is what arrives last (blank map).
 const DAY_MAX_ZOOM = 13.5;
-const GLIDE_MS = 1100; // camera moves the traveler asked for (a day, back to all stops) glide rather than jump
+const GLIDE_MS = 1100;
+/** How close a suggested city or park is shown: its area, with the roads in and around it. */
+const FOCUS_PLACE_ZOOM = 10.5; // camera moves the traveler asked for (a day, back to all stops) glide rather than jump
 
 /** The pins to frame: the picked day's, else every stop's. Null when none has coordinates. */
 function pinBounds(
@@ -626,6 +632,7 @@ export default function TripMap({
   selectedDay,
   tripId = "default-trip",
   className = "w-full h-full",
+  focusPlace = null,
   routePending = false,
   routePoints,
   routeDistance,
@@ -685,14 +692,25 @@ export default function TripMap({
   });
 
   // Calculate connected-component pin clusters dynamically scaled by road trip span
-  const {
-    isRoadTrip,
-    clusters,
-    combiningRadiusMiles,
-    combinedClustersCount,
-  } = React.useMemo(() => {
+  const { isRoadTrip, clusters } = React.useMemo(() => {
     return getRoadTripClusters(locations, tripType, routeDistance);
   }, [locations, tripType, routeDistance]);
+
+  // While a road trip's route loads the map is covered, and its pins (markers sit above that cover) and grouped pins
+  // stay hidden until the cover has gone (its fade: PIN_REVEAL_MS), so nothing shows before the route it belongs to.
+  const routeCovered = tripType !== "destination" && routePending;
+  const [revealedFor, setRevealedFor] = useState<boolean>(!routeCovered); // pins shown after the last cover went
+  const [wasCovered, setWasCovered] = useState(routeCovered);
+  if (wasCovered !== routeCovered) {
+    setWasCovered(routeCovered);
+    if (routeCovered) setRevealedFor(false);
+  }
+  useEffect(() => {
+    if (routeCovered || revealedFor) return;
+    const timer = window.setTimeout(() => setRevealedFor(true), PIN_REVEAL_MS);
+    return () => window.clearTimeout(timer);
+  }, [routeCovered, revealedFor]);
+  const pinsHidden = routeCovered || !revealedFor;
 
   const hasMapData =
     locations.length > 0 ||
@@ -839,7 +857,12 @@ export default function TripMap({
         });
 
         if (isDayFiltered && hotelRef.current?.location?.latitude && hotelRef.current?.location?.longitude) {
-          extend({ lat: hotelRef.current.location.latitude, lng: hotelRef.current.location.longitude });
+          const at = { lat: hotelRef.current.location.latitude, lng: hotelRef.current.location.longitude };
+          // The night's hotel is framed with the day only when it's in the day's city: one in another (a side trip's
+          // first night back at the main destination, a hotel kept from before the plan changed) would zoom the day
+          // out to both cities.
+          const dayPins = dayLocations.map((loc) => getNormalizedCoords(loc)).filter((c): c is LatLng => c != null);
+          if (dayPins.length === 0 || dayPins.some((p) => haversineKm(p, at) <= FLOWN_CITY_APART_KM)) extend(at);
         }
 
         // 2. Include driving route polyline points (full trip route when viewing all days, or day route when viewing a specific day)
@@ -1339,6 +1362,44 @@ export default function TripMap({
     }
   }, [mapInstance, selectedLocation, fitMapToRouteAndPins]);
 
+  // 3a-2. A suggested city or park picked from the Locations tab: a standout pin on it, and the camera on its area
+  // (a city's worth of map, not a street). Picking none glides back to where the map was, unless it was moved since.
+  const focusMarkerRef = useRef<mapboxgl.Marker | null>(null);
+  const beforeFocusRef = useRef<{ center: mapboxgl.LngLat; zoom: number } | null>(null);
+  const focusId = focusPlace?.id ?? null;
+  useEffect(() => {
+    const map = mapInstance;
+    if (!map) return;
+    focusMarkerRef.current?.remove();
+    focusMarkerRef.current = null;
+    if (focusPlace) {
+      if (!beforeFocusRef.current) {
+        beforeFocusRef.current = { center: map.getCenter(), zoom: map.getZoom() };
+        movedWhilePreviewRef.current = false;
+      }
+      focusMarkerRef.current = new mapboxgl.Marker({ element: createPreviewPinElement({ title: focusPlace.name }),
+        anchor: "bottom" })
+        .setLngLat([focusPlace.lng, focusPlace.lat])
+        .addTo(map);
+      map.easeTo({ center: [focusPlace.lng, focusPlace.lat], zoom: FOCUS_PLACE_ZOOM, duration: GLIDE_MS });
+      return;
+    }
+    const before = beforeFocusRef.current;
+    beforeFocusRef.current = null;
+    if (before && !movedWhilePreviewRef.current) {
+      map.easeTo({ center: before.center, zoom: before.zoom, duration: GLIDE_MS });
+    }
+    // The pin and the place it stands for change together: the id is enough to know which.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mapInstance, focusId]);
+  useEffect(
+    () => () => {
+      focusMarkerRef.current?.remove();
+      focusMarkerRef.current = null;
+    },
+    [mapInstance],
+  );
+
   // 3b. Preview Pin for Additional Activities: draws a standout pin and glides camera to it
   useEffect(() => {
     const map = mapInstance;
@@ -1629,9 +1690,11 @@ export default function TripMap({
       const days = validStops.map((s) => s.loc.dayNumber ?? 1);
       const route = fullPoints ?? routePoints ?? null;
       const pins = validStops.filter((s) => (s.loc.dayNumber ?? 1) === selectedDay).map((s) => s.coords);
-      // A day that begins or ends in another city than its pins (the morning flight to an additional destination, or
-      // the one back) is flown, not driven: the hotel in the other city is left out so no road is drawn between them.
-      const flownBetweenCities = tripType === "destination" && sideTripFlights?.mode === "flight";
+      // A destination trip's day is spent in one city. One that begins or ends at a hotel in another (the morning
+      // flight to an additional destination, the one back, or hotels from before the plan was regenerated) leaves
+      // that hotel out, so no road is drawn between the cities. A day with no pins of its own (a driven travel day)
+      // keeps its hotels: that drive is the day.
+      const flownBetweenCities = tripType === "destination" && pins.length > 0;
       const sameCity = (h: LatLng | null, pin: LatLng | undefined) =>
         !flownBetweenCities || !h || !pin || haversineKm(h, pin) <= FLOWN_CITY_APART_KM;
       const before = useHotels ? toPoint(dayStartHotel) : null;
@@ -1683,8 +1746,10 @@ export default function TripMap({
 
       let shownQuick = false;
       if (fullPoints && tripType !== "destination" && dayRouteSpan) {
-        // A driving day: its own stretch of the route, at once, until the routed line replaces it.
-        const quick = sliceRouteByKm(fullPoints, dayRouteSpan.fromKm, dayRouteSpan.toKm, dayRouteSpan.totalKm);
+        // A driving day: its own stretch of the route, joined to its hotels, at once, until the routed line
+        // replaces it.
+        const stretch = sliceRouteByKm(fullPoints, dayRouteSpan.fromKm, dayRouteSpan.toKm, dayRouteSpan.totalKm);
+        const quick = withHotelEnds(stretch, toPoint(dayStartHotel), toPoint(hotel));
         if (quick.length >= 2) {
           renderDayPolyline(quick, false);
           shownQuick = true;
@@ -1718,6 +1783,11 @@ export default function TripMap({
             const dayData = await computeDrivingRoute(cand.map((p) => ({ latitude: p.lat, longitude: p.lng })));
             if (isCancelled) return;
             if (dayData && dayData.points && dayData.points.length > 0 && coversEnds(dayData.points, cand)) {
+              // Routed without the hotels (they couldn't be routed to): still joined up to them, so the day
+              // reaches tonight's hotel area.
+              if (cand === withoutHotels && tripType !== "destination") {
+                dayData.points = withHotelEnds(dayData.points, toPoint(dayStartHotel), toPoint(hotel));
+              }
               setCachedRouteData(dayCacheKey, {
                 points: dayData.points,
                 overviewPolyline: dayData.overviewPolyline,
@@ -2138,7 +2208,11 @@ export default function TripMap({
   return (
     // `isolate`: the pins' z-indexes (up to 120, to stack them among themselves) stay inside the map, so
     // the page's overlays on top of it (route bar, suggested stops) are never covered by a pin.
-    <div className={`relative isolate w-full h-full ${className}`}>
+    <div
+      className={`relative isolate w-full h-full ${className} ${
+        pinsHidden ? "[&_.mapboxgl-marker]:invisible" : ""
+      }`}
+    >
       {/* Map Canvas */}
       <div ref={containerRef} className="w-full h-full" />
 
@@ -2256,14 +2330,6 @@ export default function TripMap({
                 {routeInfo.distance && <span>{routeInfo.distance}</span>}
                 {routeInfo.distance && routeInfo.duration && <span className="mx-1 text-muted">•</span>}
                 {routeInfo.duration && <span className="text-muted">{routeInfo.duration} drive</span>}
-              </div>
-            )}
-            {isRoadTrip && combinedClustersCount > 0 && isOverview && selectedDay == null && (
-              <div className="bg-panel/90 backdrop-blur border border-border px-2.5 py-1 rounded-full shadow-sm text-[10px] font-medium text-muted flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-amber" />
-                <span>
-                  {combinedClustersCount} destination cluster{combinedClustersCount > 1 ? "s" : ""} combined ({combiningRadiusMiles.toFixed(0)}mi radius)
-                </span>
               </div>
             )}
           </div>

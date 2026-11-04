@@ -38,6 +38,17 @@ def detour_minutes(sc: ScoredCandidate, config: RecommenderConfig) -> int:
     return round_up(km / config.travel.city_drive_kmh * 60, config.travel.round_to_min)
 
 
+def visit_minutes(sc: ScoredCandidate, config: RecommenderConfig) -> int:
+    """How long seeing the place takes, by what it is (config visit_minutes: a statue is seen in minutes, a castle
+    takes an hour and a half). A world-famous one (strong_notability Wikipedia editions) is given at least its
+    category's time: the Statue of Liberty is a statue, but not a quarter-hour stop."""
+    place = sc.place
+    minutes = config.visit_minutes(sc.category, place.primary_type, place.summary, place.name)
+    if place.notability >= config.scoring.strong_notability:
+        minutes = max(minutes, config.duration_of(sc.category))
+    return minutes
+
+
 def sunday_weekday(d: date) -> int:
     """Opening periods number days 0 = Sunday; Python's weekday() is 0 = Monday."""
     return (d.weekday() + 1) % 7

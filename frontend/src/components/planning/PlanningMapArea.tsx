@@ -25,6 +25,10 @@ export interface PlanningMapAreaProps {
   routeData?: TripRouteResult | null;
   /** A road trip's route is still on its way from the server: the map waits for it, covered, instead of guessing. */
   routePending?: boolean;
+  /** A suggested city or park picked from the Locations tab, pinned and zoomed to on the map. */
+  focusPlace?: { id: string; name: string; lat: number; lng: number } | null;
+  /** With a suggested place picked: the button that adds it to the trip (top left of the map). */
+  addLocation?: { name: string; busy: boolean; error: string | null; onAdd: () => void } | null;
   tripType?: string | null;
   startCityName?: string | null;
   destinationCityName?: string | null;
@@ -41,6 +45,10 @@ export interface PlanningMapAreaProps {
   flightLegs?: FlightLegView[];
   activeFlightLeg?: number | null;
   onFlightSelect?: (selected: FlightRouteResult) => void;
+  /** The flight picked for an additional-destination leg (by leg index) instead of the one found, and picking one.
+   * Given, the page holds them (its cost tracker counts them); else they're kept here for this visit. */
+  sideLegPicks?: Record<number, FlightRouteResult>;
+  onSideLegPick?: (legIndex: number, flight: FlightRouteResult) => void;
   saveStatus?: string | null;
   onFlushSave?: () => Promise<void> | void;
   isLoading?: boolean;
@@ -67,14 +75,56 @@ export interface PlanningMapAreaProps {
   diffs?: Record<string, MapDiff> | null;
 }
 
+/**
+ * When the traveler prefers airlines and the flight shown isn't on one: another option is (swap to it), or none found
+ * is (this is the best there is, and the others can still be looked at). From each flight's own `preferred` mark, so
+ * it follows a swap made on this page.
+ */
+export function PreferredAirlineNotice({
+  flight,
+  options,
+  onSwap,
+}: {
+  flight: FlightRouteResult;
+  options: readonly FlightRouteResult[];
+  onSwap?: () => void;
+}) {
+  if (flight.preferred == null || flight.preferred) return null;
+  const better = options.find((o) => o.preferred);
+  return (
+    <div
+      role="status"
+      className="mb-2.5 flex items-start justify-between gap-2 rounded-lg border border-amber/40 bg-amber/10 px-2.5 py-2 text-[11px] text-amber-900 dark:text-amber-200"
+    >
+      <span>
+        {better
+          ? `${flight.airline} isn't one of your preferred airlines. A ${better.airline} flight is available.`
+          : `No flights on your preferred airlines were found for this route, so this is on ${flight.airline}.`}
+      </span>
+      {onSwap && (
+        <button
+          type="button"
+          onClick={onSwap}
+          className="shrink-0 rounded-md border border-amber/50 bg-panel px-2 py-0.5 font-semibold text-amber-900 hover:bg-amber/20 dark:text-amber-200 cursor-pointer"
+        >
+          {better ? "Swap" : "See options"}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function FlightSummary({
   flight,
   startDate,
   onSwap,
+  options = [],
 }: {
   flight: FlightRouteResult;
   startDate?: string | null;
   onSwap?: () => void;
+  /** The other flights the traveler could swap to, for the preferred-airline notice. */
+  options?: readonly FlightRouteResult[];
 }) {
   const firstSeg = flight.segments?.[0];
   const lastSeg = flight.segments?.[flight.segments.length - 1] ?? firstSeg;
@@ -88,6 +138,7 @@ function FlightSummary({
         )}%20from%20${encodeURIComponent(flight.originAirport.iata)}${startDate ? `%20on%20${startDate}` : ""}`;
   return (
     <>
+                      <PreferredAirlineNotice flight={flight} options={options} onSwap={onSwap} />
                       {/* Airport-to-Airport Basic Timings & Route */}
                       <div className="flex items-center justify-between gap-3">
                         <div className="min-w-0 flex-1">
@@ -202,6 +253,8 @@ export default function PlanningMapArea({
   tripId,
   routeData,
   routePending,
+  focusPlace,
+  addLocation,
   tripType,
   startCityName,
   destinationCityName,
@@ -211,6 +264,8 @@ export default function PlanningMapArea({
   selectedFlight,
   flightResponse,
   sideTripFlights,
+  sideLegPicks,
+  onSideLegPick,
   dayDataReady,
   flightLegs,
   activeFlightLeg,
@@ -262,7 +317,12 @@ export default function PlanningMapArea({
   const [isSwappingFlight, setIsSwappingFlight] = useState(false);
   // The flight picked for an additional-destination leg (by leg index) instead of the one found, and the leg whose
   // options are showing. Kept for this visit; the main flight's choice is the one saved with the trip.
-  const [legPicks, setLegPicks] = useState<Record<number, FlightRouteResult>>({});
+  const [ownLegPicks, setOwnLegPicks] = useState<Record<number, FlightRouteResult>>({});
+  const legPicks = sideLegPicks ?? ownLegPicks;
+  const pickLeg = (legIndex: number, flight: FlightRouteResult) => {
+    if (onSideLegPick) onSideLegPick(legIndex, flight);
+    else setOwnLegPicks((prev) => ({ ...prev, [legIndex]: flight }));
+  };
   const [swappingLeg, setSwappingLeg] = useState<number | null>(null);
 
   // The flight button's width varies with its label and price; the map's route badge sits to its right (--flight-widget-w).
@@ -386,6 +446,7 @@ export default function PlanningMapArea({
             tripId={tripId ?? undefined}
             routePoints={routeData?.points}
             routePending={routePending}
+            focusPlace={focusPlace}
             routeDistance={routeData?.distanceText}
             routeDuration={routeData?.durationText}
             tripType={tripType ?? undefined}
@@ -419,9 +480,14 @@ export default function PlanningMapArea({
         </>
       )}
 
-      {/* Top Left of Map: Flight Widget Trigger & Pop-Down Card */}
-      {showFlightSection && (
-        <div className="absolute top-4 left-4 z-30 flex flex-col items-start gap-2 pointer-events-none [&>*]:pointer-events-auto">
+      {/* Top Left of Map: Flight Widget Trigger & Pop-Down Card, and under it the button that adds a picked suggested
+          place */}
+      {(showFlightSection || addLocation) && (
+        <div
+          className={`absolute ${showFlightSection ? "top-4" : "top-12"} left-4 z-30 flex flex-col items-start gap-2 pointer-events-none [&>*]:pointer-events-auto`}
+        >
+          {showFlightSection && (
+          <>
           {/* Top Left Trigger Button */}
           <button
             ref={triggerRef}
@@ -550,6 +616,11 @@ export default function PlanningMapArea({
                                   Selected
                                 </span>
                               )}
+                              {opt.preferred && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 border border-emerald-500/20 font-bold text-[10px]">
+                                  Preferred airline
+                                </span>
+                              )}
                             </div>
                             <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[11px] text-muted mt-1">
                               <span className="font-mono font-medium text-ink">
@@ -599,6 +670,7 @@ export default function PlanningMapArea({
                       flight={activeFlight}
                       startDate={startDate}
                       onSwap={() => setIsSwappingFlight(true)}
+                      options={flightOptions}
                     />
                   ) : (
                     <div className="py-2 text-center text-muted">
@@ -660,7 +732,7 @@ export default function PlanningMapArea({
                                         type="button"
                                         key={opt.id || `${opt.airline}-${opt.flightNumber}-${idx}`}
                                         onClick={() => {
-                                          setLegPicks((prev) => ({ ...prev, [leg.index]: opt }));
+                                          pickLeg(leg.index, opt);
                                           setSwappingLeg(null);
                                         }}
                                         className={`flex w-full items-center justify-between gap-3 rounded-lg border p-2 text-left cursor-pointer ${
@@ -671,6 +743,7 @@ export default function PlanningMapArea({
                                           <span className="block truncate font-bold text-ink">
                                             {opt.airline}{opt.flightNumber ? ` ${opt.flightNumber}` : ""}
                                             {selected ? " · Selected" : ""}
+                                            {opt.preferred ? " · Preferred airline" : ""}
                                           </span>
                                           <span className="block text-[11px] text-muted">
                                             {opt.originAirport.iata} → {opt.destinationAirport.iata} · {opt.durationText} · {stopsText}
@@ -699,6 +772,7 @@ export default function PlanningMapArea({
                                 flight={shown}
                                 startDate={leg.departDate}
                                 onSwap={options.length > 1 ? () => setSwappingLeg(leg.index) : undefined}
+                                options={options}
                               />
                             </>
                           );
@@ -707,6 +781,31 @@ export default function PlanningMapArea({
                     ))}
                   </ul>
                 </div>
+              )}
+            </div>
+          )}
+          </>
+          )}
+          {addLocation && (
+            <div className="flex flex-col items-start gap-1">
+              <button
+                type="button"
+                onClick={addLocation.onAdd}
+                disabled={addLocation.busy}
+                className="flex items-center gap-2 rounded-xl border border-amber bg-amber px-3.5 py-2 text-xs font-semibold text-white shadow-md transition-colors cursor-pointer hover:bg-amber/90 disabled:cursor-wait disabled:opacity-70"
+                title={`Add ${addLocation.name} to the trip, then regenerate it`}
+              >
+                {addLocation.busy ? (
+                  <span className="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin" />
+                ) : (
+                  <span aria-hidden="true" className="text-sm leading-none">+</span>
+                )}
+                <span>{addLocation.busy ? `Adding ${addLocation.name}…` : "Add additional Location"}</span>
+              </button>
+              {addLocation.error && (
+                <p role="alert" className="max-w-[260px] rounded-lg bg-panel/95 px-2.5 py-1.5 text-[11px] font-medium text-red-600 shadow-sm">
+                  {addLocation.error}
+                </p>
               )}
             </div>
           )}

@@ -59,19 +59,26 @@ def transport_cost(
 ) -> TransportCost:
     """Getting there and back, plus any side trips to a destination trip's extra destinations."""
     main = _main_transport_cost(request, pool, departure, config)
+    if not _suggests_transport(request):
+        return main  # no flights suggested or priced, the side trips' included
     extra, what = side_trip_cost(request, pool, config)
     if extra <= 0:
         return main
     if main.kind == "none":  # no flight home to price, but the side trips still cost
-        return main.model_copy(update={"usd": extra, "note": f"{main.note} Side trips: {what}.".strip()})
-    return main.model_copy(update={"usd": main.usd + extra, "note": f"{main.note}; plus {what}"})
+        return main.model_copy(update={"usd": extra, "side_trips_usd": extra,
+                                       "note": f"{main.note} Side trips: {what}.".strip()})
+    return main.model_copy(update={"usd": main.usd + extra, "side_trips_usd": extra,
+                                   "note": f"{main.note}; plus {what}"})
+
+
+def _suggests_transport(request: GenerateRequest) -> bool:
+    return bool(getattr(request.preferences, "suggest_transport", True) and getattr(request, "suggest_transport", True))
 
 
 def _main_transport_cost(
     request: GenerateRequest, pool: SearchPool, departure: Optional[ResolvedStop], config: RecommenderConfig,
 ) -> TransportCost:
-    suggest_transport = getattr(request.preferences, "suggest_transport", True) and getattr(request, "suggest_transport", True)
-    if not suggest_transport:
+    if not _suggests_transport(request):
         return TransportCost(kind="none", note="Travel suggestions disabled for this trip.")
     b = config.budget
     if request.trip_type == "road_trip":

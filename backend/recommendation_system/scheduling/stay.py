@@ -19,22 +19,95 @@ from recommendation_system.domain import Bubble, ResolvedStop, ScoredCandidate
 from recommendation_system.scheduling.context import PlanContext
 from recommendation_system.scheduling.day_clock import DayClock
 from recommendation_system.scheduling.regions import DayZone, plan_day_zones, zone_slack_km
-from recommendation_system.scheduling.timing import nearest_neighbor_order, sunday_weekday
+from recommendation_system.scheduling.timing import nearest_neighbor_order, sunday_weekday, visit_minutes
 from recommendation_system.schemas import Activity, Day, SectionOut
+
+
+Timed = tuple[list[Activity], list[ScoredCandidate], list[ScoredCandidate]]
 
 
 def time_stay_day(
     day: date, items: list[ScoredCandidate], ctx: PlanContext, meal_pool: Optional[list[ScoredCandidate]],
-    pinned_meals: Optional[list[ScoredCandidate]] = None,
-) -> tuple[list[Activity], list[ScoredCandidate], list[ScoredCandidate]]:
-    """(activities, placed, unplaced). Places that need a long wait to open are retried at the end."""
-    order = nearest_neighbor_order(items)
+    pinned_meals: Optional[list[ScoredCandidate]] = None, pillar: Optional[ScoredCandidate] = None,
+) -> Timed:
+    """(activities, placed, unplaced). Places that need a long wait to open are retried at the end.
+
+    The day goes nearest-neighbor from its best place. When that leaves out the day's pillar (it opens later and the
+    rest took its hours: a museum at 10 after the morning went to towers), other orders are tried: the pillar first,
+    waiting for it to open; or quick visits that fit before it opens, then the pillar, then the rest. The one that
+    keeps the pillar and the most of the best places wins."""
+    plain = _time_in_order(day, nearest_neighbor_order(items), ctx, meal_pool, pinned_meals)
+    if pillar is None or pillar not in plain[2]:
+        return plain
+    saved = _meal_state(ctx, meal_pool, pinned_meals)
+    best_order: Optional[list[ScoredCandidate]] = None
+    best_value = _value(plain, pillar)
+    for order in _orders_around(pillar, items, ctx):
+        saved.restore()
+        timed = _time_in_order(day, order, ctx, meal_pool, pinned_meals, wait_for=pillar)
+        if pillar not in timed[2] and _value(timed, pillar) > best_value:
+            best_order, best_value = order, _value(timed, pillar)
+    saved.restore()
+    if best_order is None:
+        return _time_in_order(day, nearest_neighbor_order(items), ctx, meal_pool, pinned_meals)
+    return _time_in_order(day, best_order, ctx, meal_pool, pinned_meals, wait_for=pillar)
+
+
+def _value(timed: Timed, pillar: ScoredCandidate) -> tuple[bool, int, float]:
+    placed = timed[1]
+    return (pillar in placed, sum(sc.candidate.must_visit for sc in placed), sum(sc.score for sc in placed))
+
+
+def _nearest_from(first: ScoredCandidate, items: list[ScoredCandidate]) -> list[ScoredCandidate]:
+    route, remaining = [first], [sc for sc in items if sc is not first]
+    while remaining:
+        here = route[-1].place.location
+        nxt = min(remaining, key=lambda sc: geo.haversine_km(here, sc.place.location))
+        remaining.remove(nxt)
+        route.append(nxt)
+    return route
+
+
+def _orders_around(pillar: ScoredCandidate, items: list[ScoredCandidate], ctx: PlanContext) -> list[list[ScoredCandidate]]:
+    """Orders that put the pillar before the places that would take its hours."""
+    rest = [sc for sc in items if sc is not pillar]
+    first = _nearest_from(pillar, items)  # the pillar first (waiting for it to open), then around it
+    quick = [sc for sc in rest if visit_minutes(sc, ctx.config) <= ctx.config.schedule.quick_visit_min]
+    before = _nearest_from(quick[0], quick) if quick else []  # quick visits while it isn't open yet
+    after = [sc for sc in _nearest_from(pillar, items) if sc not in before]
+    return [before + after, first] if before else [first]  # on a tie, the one that uses the morning
+
+
+class _MealState:
+    def __init__(self, ctx: PlanContext, meals: list[ScoredCandidate]) -> None:
+        self.ctx, self.used = ctx, set(ctx.used_meals)
+        self.status = [(m, m.status, m.scheduled_date) for m in meals]
+
+    def restore(self) -> None:
+        self.ctx.used_meals = set(self.used)
+        for m, status, when in self.status:
+            m.status, m.scheduled_date = status, when
+
+
+def _meal_state(ctx: PlanContext, meal_pool: Optional[list[ScoredCandidate]],
+                pinned: Optional[list[ScoredCandidate]]) -> _MealState:
+    """What timing a day with real meals changes (the restaurants it uses), to undo for the next order tried."""
+    return _MealState(ctx, list(meal_pool or []) + list(pinned or []))
+
+
+def _time_in_order(
+    day: date, order: list[ScoredCandidate], ctx: PlanContext, meal_pool: Optional[list[ScoredCandidate]],
+    pinned_meals: Optional[list[ScoredCandidate]], wait_for: Optional[ScoredCandidate] = None,
+) -> Timed:
+    """Visits in `order`; one that would mean a long wait to open is retried at the end, except `wait_for` (a
+    pillar placed where it should go), which is waited for."""
     day_clock = DayClock(day, ctx, meal_pool, pinned_meals)
     day_clock.start_day(order[0].place.location if order else None)
     placed: list[ScoredCandidate] = []
     deferred: list[ScoredCandidate] = []
     for sc in order:
-        if day_clock.try_visit(sc, ctx.sleep, ctx.config.schedule.max_wait_min) is not None:
+        wait = None if sc is wait_for else ctx.config.schedule.max_wait_min
+        if day_clock.try_visit(sc, ctx.sleep, wait) is not None:
             placed.append(sc)
         else:
             deferred.append(sc)
@@ -60,8 +133,20 @@ class _DayGroups:
         return all(len(g) >= self.ctx.activities_per_day for g in self.groups)
 
     def retime(self, i: int) -> list[ScoredCandidate]:
-        """Re-time day i, keep what fits, return what doesn't."""
-        _, placed, unplaced = time_stay_day(self.dates[i], self.groups[i], self.ctx, None)
+        """Re-time day i, keep what fits, return what doesn't. The day's pillar is the last thing to go: its weakest
+        other places make way for it first."""
+        pillar = self.zones[i].pillar
+        _, placed, unplaced = time_stay_day(self.dates[i], self.groups[i], self.ctx, None, pillar=pillar)
+        if pillar is not None and pillar in unplaced:
+            group = list(self.groups[i])
+            for weakest in evictable(group, pillar):
+                if weakest is pillar:
+                    break
+                group.remove(weakest)
+                _, kept, left = time_stay_day(self.dates[i], group, self.ctx, None, pillar=pillar)
+                if pillar in kept:
+                    placed, unplaced = kept, [sc for sc in self.groups[i] if sc not in kept]
+                    break
         self.groups[i] = placed
         return unplaced
 
@@ -73,7 +158,8 @@ class _DayGroups:
             return False
         if not must and not self.zones[i].reaches(sc.place.location, self.slack_km):
             return False
-        _, placed, unplaced = time_stay_day(self.dates[i], self.groups[i] + [sc], self.ctx, None)
+        _, placed, unplaced = time_stay_day(self.dates[i], self.groups[i] + [sc], self.ctx, None,
+                                            pillar=self.zones[i].pillar)
         if unplaced:
             return False
         self.groups[i] = placed
@@ -95,11 +181,36 @@ class _DayGroups:
             group = self.groups[i] + [sc]
             for weakest in evictable(group, self.zones[i].pillar):
                 group.remove(weakest)
-                _, placed, unplaced = time_stay_day(self.dates[i], group, self.ctx, None)
+                _, placed, unplaced = time_stay_day(self.dates[i], group, self.ctx, None, pillar=self.zones[i].pillar)
                 if not unplaced:
                     self.groups[i] = placed
                     return True
         return False
+
+
+def _open_that_day(sc: Optional[ScoredCandidate], day: date) -> bool:
+    """Whether a place opens at all on `day` (unknown hours: yes)."""
+    if sc is None:
+        return True
+    periods = sc.place.opening_periods or sc.place.usual_periods
+    if not periods:
+        return True
+    weekday = sunday_weekday(day)
+    return any(p.get("close") is None or (p.get("open") or {}).get("day") == weekday for p in periods)
+
+
+def _days_their_pillars_are_open(zones: list[DayZone], dates: list[date]) -> list[DayZone]:
+    """The days' sections in an order where each pillar is open on its day: which date gets which part of the city
+    is free, so a museum closed on Mondays isn't the pillar of the Monday (and left out of the trip)."""
+    zones = list(zones)
+    for i, d in enumerate(dates):
+        if _open_that_day(zones[i].pillar, d):
+            continue
+        for j in range(len(zones)):
+            if j != i and _open_that_day(zones[i].pillar, dates[j]) and _open_that_day(zones[j].pillar, d):
+                zones[i], zones[j] = zones[j], zones[i]
+                break
+    return zones
 
 
 def evictable(group: list[ScoredCandidate], pillar: Optional[ScoredCandidate]) -> list[ScoredCandidate]:
@@ -138,7 +249,7 @@ def plan_stay(
     if not dates:
         return []
     per_day = ctx.activities_per_day
-    zones = plan_day_zones(activities, bubbles, len(dates), per_day, ctx.config)
+    zones = _days_their_pillars_are_open(plan_day_zones(activities, bubbles, len(dates), per_day, ctx.config), dates)
     plan = _DayGroups(dates, zones, zone_slack_km(bubbles), ctx)
 
     leftovers = [sc for i in range(len(dates)) for sc in plan.retime(i)]
@@ -165,7 +276,7 @@ def plan_stay(
     days: list[Day] = []
     for i, d in enumerate(dates):
         group = list(plan.groups[i])
-        acts, placed, unplaced = time_stay_day(d, group, ctx, meals, pinned[i])
+        acts, placed, unplaced = time_stay_day(d, group, ctx, meals, pinned[i], pillar=zones[i].pillar)
         # Real meals can take longer to reach than the placeholders used so far: make way for must-visits.
         for weakest in evictable(group, zones[i].pillar):
             if not any(sc.candidate.must_visit for sc in unplaced):
@@ -176,7 +287,7 @@ def plan_stay(
                 if m.place.id in eaten:
                     m.status, m.scheduled_date = "suggested", None
             group.remove(weakest)
-            acts, placed, unplaced = time_stay_day(d, group, ctx, meals, pinned[i])
+            acts, placed, unplaced = time_stay_day(d, group, ctx, meals, pinned[i], pillar=zones[i].pillar)
         for sc in placed:
             sc.status = "scheduled"
             sc.scheduled_date = d.isoformat()

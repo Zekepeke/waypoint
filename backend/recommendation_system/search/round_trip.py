@@ -25,6 +25,7 @@ from recommendation_system import geo
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import Candidate, LatLng, Place, ResolvedStop
 from recommendation_system.places import PlacesClient
+from recommendation_system.search.exclusions import PlacesToAvoid
 from recommendation_system.search.route_frame import RouteFrame
 
 logger = logging.getLogger(__name__)
@@ -189,7 +190,7 @@ def sideways_centers(turn: LatLng, home: LatLng, direct: float) -> list[tuple[La
 
 async def choose_anchor(
     turn: ResolvedStop, home: ResolvedStop, avoid: list[LatLng], client: PlacesClient, config: RecommenderConfig,
-    outbound: Optional[list[LatLng]] = None,
+    outbound: Optional[list[LatLng]] = None, excluded: Optional[PlacesToAvoid] = None,
 ) -> Optional[Place]:
     """The best place to route home through. One wide query centered between the turning point and home; when that
     finds nothing that makes a distinct way home (or can't be answered), a query on each side of the road. With
@@ -203,10 +204,11 @@ async def choose_anchor(
 
     async def ask(center: LatLng, radius: float) -> list[Place]:
         try:
-            return await client.search_destinations(center, radius)
+            found = await client.search_destinations(center, radius)
         except Exception as exc:  # the way home is the same road, with its own stops
             logger.warning("Return anchor search failed: %r", exc)
             return []
+        return await excluded.keep(found) if excluded is not None else found  # never through an excluded place
 
     ranked = viable_anchors(await ask(mid, wide), turn.location, home.location, avoid, config, outbound)
     if not ranked:
@@ -243,6 +245,7 @@ def anchor_stop(place: Place, home: ResolvedStop, index: int, config: Recommende
 
 async def choose_trip_destination(
     origin: ResolvedStop, day_count: int, max_drive_hours: float, client: PlacesClient, config: RecommenderConfig,
+    excluded: Optional[PlacesToAvoid] = None,
 ) -> Optional[Place]:
     """Where a round trip with no destination added goes: a city, national park or attraction worth the trip, out as
     far as the days and the daily drive allow (the days left after a stay at the destination and one at the way home's
@@ -260,6 +263,8 @@ async def choose_trip_destination(
     except Exception as exc:
         logger.warning("Destination search failed: %r", exc)
         return None
+    if excluded is not None:
+        found = await excluded.keep(found)
     scored: list[tuple[float, Place]] = []
     for place in found:
         bar = cfg.min_sight_notability if place.primary_type in SIGHTS else cfg.min_notability
@@ -277,6 +282,7 @@ async def choose_trip_destination(
 
 async def plan_round_trip(
     stops: list[ResolvedStop], client: PlacesClient, config: RecommenderConfig,
+    excluded: Optional[PlacesToAvoid] = None,
 ) -> RoundTripPlan:
     """Order the traveler's stops into a loop when one exists, else find a distinct way home through an anchor, else
     keep the same road (see the module docstring). `stops` are the traveler's, start first; the plan's `stops`
@@ -312,7 +318,7 @@ async def plan_round_trip(
         outbound = (await client.compute_route([stops[0].location, *(stops[i].location for i in order)])).polyline
     except Exception as exc:
         logger.warning("Could not route the way out to check the way home against it: %r", exc)
-    place = await choose_anchor(turn, stops[0], avoid, client, config, outbound)
+    place = await choose_anchor(turn, stops[0], avoid, client, config, outbound, excluded)
     if place is not None:
         anchor = anchor_stop(place, stops[0], n, config)
         return RoundTripPlan("anchor", [0, *order, n, 0], [*order, n], [*stops, anchor], notes)

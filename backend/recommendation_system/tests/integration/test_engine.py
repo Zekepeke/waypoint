@@ -332,7 +332,8 @@ def test_a_close_stop_becomes_a_same_day_visit_when_there_are_no_days_for_a_full
     assert any("same-day visit" in w and "West Lafayette" in w for w in result.warnings)
     arrival = result.days[0]  # a short drive, then sights at the stop
     assert arrival.kind == "transit" and arrival.stop_index == 1
-    assert sum(not a.is_meal for a in arrival.activities) >= config.road_trip.quick_stop_activities
+    # sights that are open by then (an evening arrival skips a church that closes at 6 and a park after dark)
+    assert sum(not a.is_meal for a in arrival.activities) >= 1
     assert result.days[1].kind == "transit"  # moves on the next morning
     assert result.stops[2].days >= 1  # the destination still gets its day
 

@@ -17,7 +17,7 @@ from app.errors import RecommendationsNotGenerated, TripNotFound
 from app.repositories import trip_versions as versions
 from app.services.weather import WeatherService
 from app.services.wikipedia import WikipediaService
-from recommendation_system import engine
+from recommendation_system import engine, search
 from recommendation_system.budget import summarize
 from recommendation_system.config import RecommenderConfig, get_recommender_settings
 from recommendation_system.domain import Bubble, LatLng, ResolvedStop, RouteLeg, SearchPool
@@ -152,6 +152,22 @@ def _stored_pool(
                       destination=route.get("destination") if route else None,
                       user_stops=route.get("userStops") if route else None)
     return pool, list(searched)
+
+
+async def _went_somewhere_excluded(
+    pool: SearchPool, request: GenerateRequest, client: PlacesClient, config: RecommenderConfig,
+) -> bool:
+    """Whether a stored road-trip search picked a stop by itself (a round trip's destination or way home, a city on
+    the way: every stop after the traveler's own) that is now excluded. Excluding a place later then searches again;
+    the traveler's own stops are theirs to keep."""
+    picked = pool.stops[len(request.stops):]
+    excluded = list(request.excluded_places) + list(request.preferences.excluded_places)
+    if not picked or not excluded:
+        return False
+    avoid = search.PlacesToAvoid.of(excluded, search.resolve_excluded_areas(excluded, client, config))
+    areas = await avoid.resolved_areas()
+    return any(s.place_id in avoid.ids or s.name.strip().lower() in avoid.names
+               or search.in_excluded_area(s.location, areas) for s in picked)
 
 
 def _metadata(result: GenerationResult, fingerprint: str, config: RecommenderConfig, reused: bool,
@@ -336,6 +352,8 @@ async def generate_for_trip(
     activity_types = searched_activity_types(request, config)
     stored = None if request.refresh_search else await run_in_threadpool(
         _stored_pool, db, trip_id, fingerprint, activity_types)
+    if stored and request.trip_type == "road_trip" and await _went_somewhere_excluded(stored[0], request, client, config):
+        stored = None  # it picked a stop the traveler has since excluded: search again, without it
     pool = stored[0] if stored else None
     reused = pool is not None
     if stored:  # the stored pool still holds everything it searched for, so later style changes can use it all
@@ -628,6 +646,8 @@ async def _fill_details(days: list[Day], recommendations: list[Recommendation]) 
 
 def _extract_excluded_from_request(req_dict: dict[str, Any]) -> tuple[set[str], set[str]]:
     ex_places = req_dict.get("excludedPlaces", []) or req_dict.get("preferences", {}).get("excludedPlaces", []) or []
+    # and the single places taken out of the trip
+    ex_places = [*ex_places, *((req_dict.get("preferences") or {}).get("excludedActivities") or [])]
     ids: set[str] = set()
     names: set[str] = set()
     for p in ex_places:
@@ -639,6 +659,17 @@ def _extract_excluded_from_request(req_dict: dict[str, Any]) -> tuple[set[str], 
             if name:
                 names.add(str(name).strip().lower())
     return ids, names
+
+
+def without_left_out(places: list[Recommendation], left_out: Iterable[Any]) -> list[Recommendation]:
+    """`places` less the activities the traveler took out of the trip since its plan was made (excluding one only
+    saves it to the trip's preferences.excludedActivities, without planning again): by id, Wikidata id or name."""
+    ids = {getattr(p, "place_id", None) for p in left_out} - {None}
+    names = {(getattr(p, "name", "") or "").strip().lower() for p in left_out} - {""}
+    if not ids and not names:
+        return places
+    return [r for r in places if r.place_id not in ids and (not r.wikidata or r.wikidata not in ids)
+            and r.name.strip().lower() not in names]
 
 
 def list_recommendations(

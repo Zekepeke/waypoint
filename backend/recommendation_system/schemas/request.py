@@ -70,6 +70,8 @@ class TripPreferences(CamelModel):
     budget_usd: Optional[float] = Field(default=None, gt=0, le=1_000_000)
     excluded_places: list[StopInput] = Field(default_factory=list)
     excluded_styles: list[str] = Field(default_factory=list)
+    # Single places left out by id and name, nothing around them (excluded_places are areas too).
+    excluded_activities: list[StopInput] = Field(default_factory=list)
     suggest_hotels: bool = True
     suggest_transport: bool = True
 
@@ -91,7 +93,7 @@ class TripPreferences(CamelModel):
             raise ValueError(f"unknown excluded styles {unknown}; expected any of {sorted(known)}")
         return list(dict.fromkeys(value))
 
-    @field_validator("excluded_places")
+    @field_validator("excluded_places", "excluded_activities")
     @classmethod
     def _dedupe_excluded_places(cls, value: list[StopInput]) -> list[StopInput]:
         return list({e.place_id: e for e in value}.values())

@@ -17,18 +17,21 @@ from typing import Optional
 
 from recommendation_system import geo
 from recommendation_system.config import RecommenderConfig
-from recommendation_system.domain import LatLng, Place, ResolvedStop, Route
+from recommendation_system.domain import LatLng, Place, ResolvedStop, Route, driving_days
 from recommendation_system.places import PlacesClient
+from recommendation_system.search.exclusions import PlacesToAvoid
 from recommendation_system.search.round_trip import anchor_stop, draws_people
 from recommendation_system.search.route_frame import RouteFrame
 
 logger = logging.getLogger(__name__)
 
 
-def spare_days(day_count: int, route: Route, stays: int, max_drive_hours: float, min_days_per_stop: int) -> int:
-    """Days the trip has beyond driving the route (at most max_drive_hours a day) and a night at each of `stays`."""
+def spare_days(day_count: int, route: Route, stays: int, max_drive_hours: float, min_days_per_stop: int,
+               overrun_min: float = 0.0) -> int:
+    """Days the trip has beyond driving the route (at most max_drive_hours a day, as the scheduler counts them:
+    domain.driving_days) and a night at each of `stays`."""
     minutes = sum(leg.duration_min for leg in route.legs)
-    driving = max(1, math.ceil(minutes / (max_drive_hours * 60) - 1e-9))
+    driving = driving_days(minutes, max_drive_hours * 60, overrun_min)
     return day_count - driving - stays * min_days_per_stop
 
 
@@ -78,6 +81,7 @@ def insert_in_order(order: list[int], legs_at: list[tuple[int, int]]) -> list[in
 async def add_en_route_cities(
     stops: list[ResolvedStop], order: list[int], spots: list[int], route: Route, day_count: int,
     max_drive_hours: float, client: PlacesClient, config: RecommenderConfig, stays: int,
+    excluded: Optional[PlacesToAvoid] = None,
 ) -> Optional[tuple[list[ResolvedStop], list[int], list[int], str]]:
     """(stops, order, spots, note for the traveler) with cities worth a stop added along the route, or None when the
     trip has no days to spare for one, its route is short, or there is none. `stays` is how many places already
@@ -87,7 +91,8 @@ async def add_en_route_cities(
         return None
     if sum(leg.distance_km for leg in route.legs) < cfg.min_route_km:
         return None
-    spare = spare_days(day_count, route, stays, max_drive_hours, config.road_trip.min_days_per_stop)
+    spare = spare_days(day_count, route, stays, max_drive_hours, config.road_trip.min_days_per_stop,
+                       config.road_trip.drive_overrun_min)
     count = min(cfg.max_cities, (spare - cfg.keep_spare_days) // max(1, cfg.days_per_city))
     if count <= 0:
         return None
@@ -110,7 +115,10 @@ async def add_en_route_cities(
     for places in await asyncio.gather(*(ask(c) for c in centers)):
         for place in places:
             found.setdefault(place.id, place)
-    chosen = pick_en_route_cities(list(found.values()), frame, points, count, config)
+    candidates = list(found.values())
+    if excluded is not None:
+        candidates = await excluded.keep(candidates)  # never a city the traveler excluded
+    chosen = pick_en_route_cities(candidates, frame, points, count, config)
     if not chosen:
         return None
 

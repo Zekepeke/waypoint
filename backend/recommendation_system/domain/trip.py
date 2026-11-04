@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -48,6 +49,15 @@ class RouteLeg:
 class Route:
     polyline: list[LatLng]
     legs: list[RouteLeg]
+
+
+def driving_days(minutes: float, max_minutes: float, overrun_min: float = 0.0) -> int:
+    """Days to drive `minutes` at most `max_minutes` a day. A drive only a little over (by up to `overrun_min` in
+    all) is one longer day, not a full day and a stub the next: 6.4 hours with a 6-hour day is one day, not 5h40 and
+    then 45 minutes. With n days the average is still at most max_minutes + overrun_min / n."""
+    if max_minutes <= 0:
+        return 1
+    return max(1, math.ceil((minutes - max(0.0, overrun_min)) / max_minutes - 1e-9))
 
 
 @dataclass

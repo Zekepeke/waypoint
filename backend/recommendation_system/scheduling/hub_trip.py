@@ -12,13 +12,12 @@ which can cost a travel day) is the pool's legs; here they only decide how many 
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from datetime import date
 from typing import Optional
 
 from app.errors import TripTooShort
-from recommendation_system.domain import ResolvedStop, ScoredCandidate, SearchPool
+from recommendation_system.domain import ResolvedStop, ScoredCandidate, SearchPool, driving_days
 from recommendation_system.scheduling.context import PlanContext
 from recommendation_system.scheduling.road_trip import _share_out
 from recommendation_system.scheduling.stay import plan_stay
@@ -37,12 +36,14 @@ class Block:
     leg: Optional[int] = None  # travel: which leg of hub -> extras -> hub
 
 
-def travel_days_for(legs: list, mode: str, max_drive_hours: float) -> list[int]:
-    """Whole days each leg takes out of the trip: none by air, and by road none up to SAME_DAY_ROAD_MIN of driving."""
+def travel_days_for(legs: list, mode: str, max_drive_hours: float, overrun_min: float = 0.0) -> list[int]:
+    """Whole days each leg takes out of the trip: none by air, and by road none up to SAME_DAY_ROAD_MIN of driving
+    (a drive a little over the daily maximum, by up to `overrun_min`, is one long day: domain.driving_days)."""
     if mode != "road":
         return [0] * len(legs)
     cap = max(max_drive_hours * 60, 60)
-    return [0 if leg.duration_min <= SAME_DAY_ROAD_MIN else math.ceil(leg.duration_min / cap - 1e-9) for leg in legs]
+    return [0 if leg.duration_min <= SAME_DAY_ROAD_MIN else driving_days(leg.duration_min, cap, overrun_min)
+            for leg in legs]
 
 
 def hub_blocks(total_days: int, extras: int, travel_days: list[int]) -> list[Block]:
@@ -78,7 +79,7 @@ def plan_hub_trip(
     stop's eligible places, best first, as _Segments does."""
     extras = len(pool.stops) - 1
     legs = pool.legs
-    travel = travel_days_for(legs, mode, ctx.max_drive_hours)
+    travel = travel_days_for(legs, mode, ctx.max_drive_hours, ctx.config.road_trip.drive_overrun_min)
     blocks = hub_blocks(len(dates), extras, travel)
 
     days: list[Day] = []

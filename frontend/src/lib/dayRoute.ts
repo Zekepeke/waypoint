@@ -10,8 +10,12 @@
 
 export type LatLng = { lat: number; lng: number };
 
-/** A hotel further than this from where the route says the day starts or ends is not where the day starts or ends. */
+/** How close a drawn line's ends must be to where the day starts and ends to count as that day's line. */
 export const HOTEL_NEAR_ROUTE_KM = 40;
+/** A hotel further than this from where the route says a driving day starts or ends is not where it starts or ends
+ * (a lookup gone wrong). As far as the hotel search reaches from that point: a night's hotel in the town off the road
+ * is still the end of the day, and its line goes there. */
+export const HOTEL_AREA_KM = 60;
 /** A routing request takes a limited number of points. */
 export const MAX_ROUTE_POINTS = 20;
 
@@ -97,9 +101,23 @@ export function usesRouteAsDriven(
   const routeStart = pointAtKm(route, span.fromKm, span.totalKm);
   const routeEnd = pointAtKm(route, span.toKm, span.totalKm);
   if (!routeStart || !routeEnd) return false;
-  const before = hotelBefore ? haversineKm(hotelBefore, routeStart) <= HOTEL_NEAR_ROUTE_KM : false;
-  const after = hotelAfter ? haversineKm(hotelAfter, routeEnd) <= HOTEL_NEAR_ROUTE_KM : false;
+  const before = hotelBefore ? haversineKm(hotelBefore, routeStart) <= HOTEL_AREA_KM : false;
+  const after = hotelAfter ? haversineKm(hotelAfter, routeEnd) <= HOTEL_AREA_KM : false;
   return !before && !after;
+}
+
+/**
+ * A driving day's line joined to its hotels: from last night's hotel to where the road was left, and from where the
+ * road ends tonight to tonight's hotel, when each is in the area (HOTEL_AREA_KM). For the line drawn at once (the
+ * day's stretch of the route) and for one routed without the hotels, so the day still reaches the hotel area.
+ */
+export function withHotelEnds(line: LatLng[], hotelBefore?: LatLng | null, hotelAfter?: LatLng | null): LatLng[] {
+  if (line.length < 2) return line;
+  const near = (h: LatLng | null | undefined, end: LatLng) =>
+    h && haversineKm(h, end) <= HOTEL_AREA_KM && haversineKm(h, end) > 0.01 ? h : null;
+  const start = near(hotelBefore, line[0]);
+  const finish = near(hotelAfter, line[line.length - 1]);
+  return [...(start ? [start] : []), ...line, ...(finish ? [finish] : [])];
 }
 
 /**
@@ -126,9 +144,9 @@ export function buildDaySequence(input: DayRouteInput): LatLng[] {
   const routeStart = span && route ? pointAtKm(route, span.fromKm, span.totalKm) : null;
   const routeEnd = span && route ? pointAtKm(route, span.toKm, span.totalKm) : null;
   if (routeStart && routeEnd) {
-    // The route says where this day starts and ends. A hotel is used only if it is right there.
-    if (!start || haversineKm(start, routeStart) > HOTEL_NEAR_ROUTE_KM) start = routeStart;
-    if (!end || haversineKm(end, routeEnd) > HOTEL_NEAR_ROUTE_KM) end = routeEnd;
+    // The route says where this day starts and ends. A hotel is used when it's in that area (the town off the road).
+    if (!start || haversineKm(start, routeStart) > HOTEL_AREA_KM) start = routeStart;
+    if (!end || haversineKm(end, routeEnd) > HOTEL_AREA_KM) end = routeEnd;
   } else {
     if (!start && destinationTrip) start = end;
     if (!start && !destinationTrip && isFirstDay) start = origin ?? null;

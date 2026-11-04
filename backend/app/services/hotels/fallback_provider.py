@@ -13,6 +13,7 @@ from recommendation_system.domain import LatLng
 from recommendation_system.geo import haversine_km
 from recommendation_system.places import OpenDataPlacesClient
 from app.errors import PlacesUnavailable
+from recommendation_system.places.cache import TTLCache
 from recommendation_system.places.http import shared_http
 
 logger = logging.getLogger(__name__)
@@ -196,6 +197,11 @@ def _matches_preference(property_type: str, preference: str, name: str = "") -> 
 # A road trip asks for every night's lodging at once (and each ask can be several searches): unthrottled that is dozens
 # of Geoapify requests in the same second, which it refuses past its rate limit. One limit shared by every search,
 # and a refused request tried again after a pause, keep a long trip's nights from coming back empty.
+# The lodging found at a place, by place and search (not dates): see _fetch_osm_lodgings.
+LODGING_CACHE_TTL_S = 24 * 3600
+_lodging_cache: TTLCache[list[dict[str, Any]]] = TTLCache(LODGING_CACHE_TTL_S, max_items=2000)
+_lodging_in_flight: dict[tuple[Any, ...], "asyncio.Future[list[dict[str, Any]]]"] = {}
+
 _LODGING_SEARCHES_AT_ONCE = 3
 _lodging_limits: dict[int, asyncio.Semaphore] = {}  # one per event loop (a semaphore can't be shared across loops)
 
@@ -213,9 +219,74 @@ class LodgingLookupFailed(Exception):
     """The lodging search itself failed (as opposed to finding nothing there)."""
 
 
-SEARCH_RADII_KM = (25.0, 60.0, 120.0)  # tried in turn until there are MIN_REAL_OPTIONS lodgings
+# One search at SEARCH_RADII_KM[0] answers what searching 25 km, then 60 km would: results come nearest first, so the
+# nearest NEAR_KM are kept when there are MIN_REAL_OPTIONS of them, else all. Wider only when even that is too few.
+SEARCH_RADII_KM = (60.0, 120.0)
+NEAR_KM = 25.0
 MIN_REAL_OPTIONS = 3
-ENOUGH_OPTIONS = 8  # with fewer than this from the preferred types, everyday lodging is added
+LODGING_LIMIT = 20
+PREFERRED_LODGING_LIMIT = 40  # preferred and everyday kinds share one request: room for both
+
+
+def offers_excluded_kind(resp: HotelSearchResponse, excluded_accommodations: Optional[list[str]]) -> bool:
+    """Whether a stored answer has a kind of place the traveler now avoids (it was found before they did)."""
+    return bool(excluded_accommodations) and any(
+        _matches_preference(o.property_type or "", exc, name=o.name)
+        for o in resp.options for exc in excluded_accommodations or [])
+
+
+def _lodging_categories(
+    accommodations: Optional[list[str]], excluded_accommodations: Optional[list[str]],
+) -> tuple[list[str], list[str]]:
+    """Geoapify's categories for what the traveler prefers, and for everyday lodging, neither with an excluded kind."""
+    excluded_cats: set[str] = set()
+    for exc in excluded_accommodations or []:
+        norm = _normalize_pref(exc)
+        for key, cats in ACCOMMODATION_TYPE_TO_CATEGORIES.items():
+            if key in norm or norm in key:
+                excluded_cats.update(cats)
+    preferred: list[str] = []
+    for acc in accommodations or []:
+        norm = _normalize_pref(acc)
+        for key, cats in ACCOMMODATION_TYPE_TO_CATEGORIES.items():
+            if key in norm or norm in key:
+                preferred += [c for c in cats if c not in preferred and c not in excluded_cats]
+    everyday = [c for c in DEFAULT_LODGING_CATEGORIES if c not in excluded_cats] or list(DEFAULT_LODGING_CATEGORIES)
+    return preferred, everyday
+
+
+def _lodging_key(center: LatLng, radius_km: float, limit: int, accommodations: Optional[list[str]],
+                 excluded_accommodations: Optional[list[str]]) -> tuple[Any, ...]:
+    return (round(center.lat, 3), round(center.lng, 3), round(radius_km, 1), limit,
+            tuple(sorted(accommodations or [])), tuple(sorted(excluded_accommodations or [])))
+
+
+def _nearest_enough(places: list[dict[str, Any]], center: LatLng) -> list[dict[str, Any]]:
+    """The lodging within NEAR_KM when there's enough of it: a town's own hotels, not ones an hour away."""
+    near = [p for p in places if haversine_km(center, LatLng(p["lat"], p["lng"])) <= NEAR_KM]
+    return near if len(near) >= MIN_REAL_OPTIONS else places
+
+
+def remember_lodgings(
+    center: LatLng, places: list[dict[str, Any]], accommodations: Optional[list[str]] = None,
+    excluded_accommodations: Optional[list[str]] = None,
+) -> bool:
+    """Keep lodging already found near a place (a road trip's generation searches for hotels along its route) as
+    that place's search, so a stay there needs none. Only when it answers the search fully: MIN_REAL_OPTIONS within
+    NEAR_KM, and the traveler prefers nothing beyond the everyday kinds that search asked for (campsites or rentals
+    would need their own). `places` are in the shape searches return. True if kept."""
+    preferred, _ = _lodging_categories(accommodations, excluded_accommodations)
+    if not set(preferred) <= set(DEFAULT_LODGING_CATEGORIES):
+        return False
+    near = sorted((p for p in places if haversine_km(center, LatLng(p["lat"], p["lng"])) <= NEAR_KM),
+                  key=lambda p: haversine_km(center, LatLng(p["lat"], p["lng"])))
+    if len(near) < MIN_REAL_OPTIONS:
+        return False
+    limit = PREFERRED_LODGING_LIMIT if preferred else LODGING_LIMIT
+    key = _lodging_key(center, SEARCH_RADII_KM[0], limit, accommodations, excluded_accommodations)
+    if _lodging_cache.get(key) is None:
+        _lodging_cache.put(key, [dict(p) for p in near[:limit]])
+    return True
 
 
 class OsmHotelFallbackProvider:
@@ -236,57 +307,62 @@ class OsmHotelFallbackProvider:
     async def _fetch_osm_lodgings(
         self,
         center: LatLng,
-        radius_km: float = 25.0,
-        limit: int = 20,
+        radius_km: float = SEARCH_RADII_KM[0],
+        limit: int = LODGING_LIMIT,
         accommodations: Optional[list[str]] = None,
         excluded_accommodations: Optional[list[str]] = None,
     ) -> list[dict[str, Any]]:
-        """Query Geoapify for OpenStreetMap lodging categories, tailored to accommodation preferences."""
+        """The lodging around a place, looked up once and reused for every stay there. What OpenStreetMap has at a
+        place doesn't change with the dates (prices are estimated per stay, after), so a place slept at twice (the
+        main destination either side of a side trip), a trip planned again with other dates, or two stays asked for
+        at the same moment share one search. Kept LODGING_CACHE_TTL_S; a failed search isn't kept."""
+        key = _lodging_key(center, radius_km, limit, accommodations, excluded_accommodations)
+        if (hit := _lodging_cache.get(key)) is not None:
+            return [dict(p) for p in hit]
+        running = _lodging_in_flight.get(key)
+        if running is None:
+            running = asyncio.ensure_future(self._search_osm_lodgings(
+                center, radius_km, limit, accommodations, excluded_accommodations))
+            _lodging_in_flight[key] = running
+            running.add_done_callback(lambda _: _lodging_in_flight.pop(key, None))
+        found = await asyncio.shield(running)
+        _lodging_cache.put(key, [dict(p) for p in found])
+        return [dict(p) for p in found]
+
+    async def _search_osm_lodgings(
+        self,
+        center: LatLng,
+        radius_km: float = SEARCH_RADII_KM[0],
+        limit: int = LODGING_LIMIT,
+        accommodations: Optional[list[str]] = None,
+        excluded_accommodations: Optional[list[str]] = None,
+    ) -> list[dict[str, Any]]:
+        """Query Geoapify for OpenStreetMap lodging, tailored to accommodation preferences: one request for what the
+        traveler prefers and the everyday kinds together. A preference only ranks (search_hotels sorts by it): a
+        place with no campsites or vacation rentals still has hotels and motels, and a night with nothing to book is
+        worse than one with something other than the first choice."""
         if not self.geoapify_key:
             return []
         try:
             client = self._open_data()
-            excluded_cats: set[str] = set()
-            for exc in excluded_accommodations or []:
-                norm = _normalize_pref(exc)
-                for key, cats in ACCOMMODATION_TYPE_TO_CATEGORIES.items():
-                    if key in norm or norm in key:
-                        excluded_cats.update(cats)
-
-            preferred: list[str] = []
-            for acc in accommodations or []:
-                norm = _normalize_pref(acc)
-                for key, cats in ACCOMMODATION_TYPE_TO_CATEGORIES.items():
-                    if key in norm or norm in key:
-                        preferred += [c for c in cats if c not in preferred and c not in excluded_cats]
-            everyday = [c for c in DEFAULT_LODGING_CATEGORIES if c not in excluded_cats] or list(DEFAULT_LODGING_CATEGORIES)
-
-            async def look(categories: list[str]) -> list[dict[str, Any]]:
-                for attempt, pause in enumerate((0.0, *LOOKUP_RETRY_DELAYS_S)):
-                    if pause:
-                        await asyncio.sleep(pause)
-                    try:
-                        async with _lodging_limit():
-                            places = await client.geoapify.search(
-                                center=center, radius_km=radius_km, categories=categories, limit=limit)
-                        break
-                    except PlacesUnavailable:
-                        if attempt == len(LOOKUP_RETRY_DELAYS_S):
-                            raise
-                        logger.info("Lodging search near %s refused or failed; trying again", center)
-                return [{
-                    "id": p.id, "name": p.name, "lat": p.location.lat, "lng": p.location.lng, "address": p.address,
-                    "types": list(p.types), "primary_type": p.primary_type,
-                } for p in places]
-
-            # What the traveler prefers is looked for first and ranked first, but it only ranks: a place with no
-            # campsites or vacation rentals still has hotels and motels, and a night with nothing to book is worse
-            # than one with something other than the first choice.
-            results: list[dict[str, Any]] = await look(preferred) if preferred else []
-            if len(results) < ENOUGH_OPTIONS:
-                seen = {r["id"] for r in results}
-                results += [r for r in await look(everyday) if r["id"] not in seen]
-            return results
+            preferred, everyday = _lodging_categories(accommodations, excluded_accommodations)
+            categories = [*preferred, *(c for c in everyday if c not in preferred)]
+            for attempt, pause in enumerate((0.0, *LOOKUP_RETRY_DELAYS_S)):
+                if pause:
+                    await asyncio.sleep(pause)
+                try:
+                    async with _lodging_limit():
+                        places = await client.geoapify.search(
+                            center=center, radius_km=radius_km, categories=categories, limit=limit)
+                    break
+                except PlacesUnavailable:
+                    if attempt == len(LOOKUP_RETRY_DELAYS_S):
+                        raise
+                    logger.info("Lodging search near %s refused or failed; trying again", center)
+            return [{
+                "id": p.id, "name": p.name, "lat": p.location.lat, "lng": p.location.lng, "address": p.address,
+                "types": list(p.types), "primary_type": p.primary_type,
+            } for p in places]
         except Exception as exc:
             logger.warning("Could not fetch OSM lodging from Geoapify: %r", exc)
             raise LodgingLookupFailed() from exc
@@ -517,14 +593,16 @@ class OsmHotelFallbackProvider:
             # A small town may have one motel: widen the search before settling for few options.
             # A failed search is not "no lodging here": it isn't widened (more of the same requests) and its answer
             # says the lookup failed, so it isn't saved and is asked again next time.
+            preferred, _ = _lodging_categories(accommodations, excluded_accommodations)
             for radius_km in SEARCH_RADII_KM:
                 try:
-                    found = await self._fetch_osm_lodgings(
+                    found = _nearest_enough(await self._fetch_osm_lodgings(
                         center,
                         radius_km=radius_km,
+                        limit=PREFERRED_LODGING_LIMIT if preferred else LODGING_LIMIT,
                         accommodations=accommodations,
                         excluded_accommodations=excluded_accommodations,
-                    )
+                    ), center)
                 except LodgingLookupFailed:
                     if osm_places:
                         break

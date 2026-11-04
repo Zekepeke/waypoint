@@ -14,6 +14,7 @@ from recommendation_system.domain.trip import (
     RouteLeg,
     SearchArea,
     SearchPool,
+    driving_days,
 )
 
 __all__ = [
@@ -28,4 +29,5 @@ __all__ = [
     "ScoredCandidate",
     "SearchArea",
     "SearchPool",
+    "driving_days",
 ]

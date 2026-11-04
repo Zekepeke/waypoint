@@ -53,6 +53,9 @@ export interface PlanningHeaderProps {
   members?: TripMember[];
   /** Trip budget summary displayed simply in the middle of header */
   budgetSummary?: BudgetSummary | null;
+  /** The trip's full cost as the budget tracker counts it (every flight and stay, the traveler's picks); the plan's
+   * own total when not given. */
+  totalUsd?: number | null;
   onOpenBudget?: () => void;
 }
 
@@ -103,6 +106,7 @@ export default function PlanningHeader({
   onSelectFlightLeg,
   members,
   budgetSummary,
+  totalUsd,
   onOpenBudget,
 }: PlanningHeaderProps) {
   const tripTypeLabel = tripType === "destination" ? "Destination Trip" : "Road Trip";
@@ -201,19 +205,19 @@ export default function PlanningHeader({
                 {budgetSummary.budgetUsd != null ? (
                   <>
                     <span className="text-muted font-normal">Budget: </span>
-                    ${Math.round(budgetSummary.totalUsd).toLocaleString()}
+                    ${Math.round(totalUsd ?? budgetSummary.totalUsd).toLocaleString()}
                     <span className="text-muted font-normal"> / ${Math.round(budgetSummary.budgetUsd).toLocaleString()}</span>
                   </>
                 ) : (
                   <>
                     <span className="text-muted font-normal">Est. Total: </span>
-                    ${Math.round(budgetSummary.totalUsd).toLocaleString()}
+                    ${Math.round(totalUsd ?? budgetSummary.totalUsd).toLocaleString()}
                   </>
                 )}
               </span>
               {travelerCount > 1 && (
                 <span className="text-[10px] text-muted font-normal hidden lg:inline">
-                  (${Math.round(budgetSummary.totalUsd / travelerCount).toLocaleString()}/person)
+                  (${Math.round((totalUsd ?? budgetSummary.totalUsd) / travelerCount).toLocaleString()}/person)
                 </span>
               )}
               <svg

@@ -63,6 +63,7 @@ def _spans(text: str) -> Optional[list[tuple[int, int]]]:
 
 def _rule(rule: str) -> Optional[tuple[list[int], list[tuple[int, int]]]]:
     """One ';'-separated rule -> (days it sets, their spans; [] = closed). None to skip the rule."""
+    commented = '"' in rule
     rule = re.sub(r'"[^"]*"', "", rule).strip()  # comments
     if not rule:
         return None
@@ -75,6 +76,9 @@ def _rule(rule: str) -> Optional[tuple[list[int], list[tuple[int, int]]]]:
         days = _days(match.group(1).strip().rstrip(","))
         times = match.group(2).strip()
     else:
+        if closed and commented:
+            # 'off "Thanksgiving, Christmas Day"': an exception the comment names, not a week closed every day
+            return None
         days, times = list(range(7)), rule
     if days is None:
         return None

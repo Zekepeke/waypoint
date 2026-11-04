@@ -230,7 +230,7 @@ def extract_must_visit(data: dict[str, Any]) -> list[MustVisitInput]:
 def extract_excluded_places(data: dict[str, Any]) -> list[StopInput]:
     """The trip's excluded places ({'placeId', 'name', ...}) as engine inputs; malformed entries are skipped."""
     prefs = data.get("preferences") or {}
-    raw = (
+    return _place_inputs(
         data.get("excludedPlaces")
         or data.get("excluded_places")
         or data.get("excludedLocations")
@@ -241,6 +241,15 @@ def extract_excluded_places(data: dict[str, Any]) -> list[StopInput]:
         or prefs.get("excluded_places")
         or []
     )
+
+
+def extract_excluded_activities(data: dict[str, Any]) -> list[StopInput]:
+    """The single places the traveler took out of the trip (preferences.excludedActivities) as engine inputs."""
+    prefs = data.get("preferences") or {}
+    return _place_inputs(prefs.get("excludedActivities") or prefs.get("excluded_activities") or [])
+
+
+def _place_inputs(raw: Any) -> list[StopInput]:
     places: list[StopInput] = []
     seen: set[str] = set()
     for item in raw if isinstance(raw, list) else []:
@@ -250,7 +259,10 @@ def extract_excluded_places(data: dict[str, Any]) -> list[StopInput]:
         name = item.get("name") or "Excluded place"
         if pid and str(pid) not in seen:
             seen.add(str(pid))
-            places.append(StopInput(place_id=str(pid), name=str(name)))
+            try:
+                places.append(StopInput(place_id=str(pid), name=str(name)))
+            except ValueError:  # an id the planner can't take is skipped, not the whole trip
+                continue
     return places
 
 
@@ -357,6 +369,7 @@ def trip_json_to_generate_request(trip_data: Union[dict[str, Any], str, Path]) -
 
     excluded_places = extract_excluded_places(data)
     excluded_styles = extract_excluded_styles(data)
+    excluded_activities = extract_excluded_activities(data)
     suggest_hotels = (
         prefs.get("suggestHotels")
         if prefs.get("suggestHotels") is not None
@@ -379,6 +392,7 @@ def trip_json_to_generate_request(trip_data: Union[dict[str, Any], str, Path]) -
         budget_usd=_budget_usd(prefs, data),
         excluded_places=excluded_places,
         excluded_styles=excluded_styles,
+        excluded_activities=excluded_activities,
         suggest_hotels=suggest_hotels,
         suggest_transport=suggest_transport,
     )

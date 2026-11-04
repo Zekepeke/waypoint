@@ -101,7 +101,7 @@ categories:
   plaza:           {label: Plaza,           duration_min: 30,  types: [plaza]}
   museum:          {label: Museum,          duration_min: 120, types: [museum, planetarium]}
   art:             {label: Art,             duration_min: 90,  types: [art_gallery, cultural_center]}
-  performing_arts: {label: Performing arts, duration_min: 120, types: [performing_arts_theater, concert_hall, opera_house]}
+  performing_arts: {label: Performing arts, duration_min: 45,  types: [performing_arts_theater, concert_hall, opera_house]}  # seen, not a show (none is booked)
   park:            {label: Park,            duration_min: 75,  types: [park, botanical_garden, garden]}
   nature:          {label: Nature,          duration_min: 150, types: [national_park, state_park, hiking_area, natural_feature]}
   beach:           {label: Beach,           duration_min: 120, types: [beach, marina]}
@@ -117,6 +117,52 @@ categories:
   worship:         {label: Place of worship, duration_min: 60, types: [church, mosque, synagogue, hindu_temple, place_of_worship]}
   lodging:         {label: Lodging,         duration_min: 0,   types: [lodging, hotel, motel, inn, bed_and_breakfast]}
 default_category_duration_min: 60
+# How long a visit takes, finer than the category: a statue is seen in minutes, a castle takes an hour or two.
+# by_kind is matched (whole words) against the place's one-line description (Wikipedia's), then its name, for the
+# sightseeing categories in kind_categories; the first rule that matches wins. Otherwise by_type (the place's
+# primary type), otherwise the category's duration_min above.
+visit_minutes:
+  kind_categories: [landmark, viewpoint, plaza, worship, performing_arts]
+  by_kind:
+    - {minutes: 15, kinds: [statue, sculpture, fountain, obelisk, column, monument, memorial, plaque, mural, artwork,
+                           triumphal arch, arch, gate, clock tower, sign, marker, landmark sign]}
+    - {minutes: 20, kinds: [bridge, square, plaza, street, avenue, boulevard, viewpoint, overlook, lookout,
+                           scenic point, vista point, pier]}
+    - {minutes: 30, kinds: [skyscraper, office building, tower, building, lighthouse, house, mansion, cemetery,
+                           chapel, theatre, theater, concert hall, opera house, auditorium, stadium]}
+    - {minutes: 45, kinds: [church, cathedral, basilica, mosque, synagogue, temple, shrine, observation deck]}
+    - {minutes: 90, kinds: [castle, palace, fortress, fort, citadel, abbey, monastery, ruins, archaeological site,
+                           historic site]}
+  by_type:
+    public_art: 15
+    observation_deck: 45
+    visitor_center: 30
+    natural_feature: 45      # a geyser, a cave entrance, a peak seen from the road
+    garden: 60
+    botanical_garden: 90
+    planetarium: 75
+    national_park: 180
+    state_park: 120
+    hiking_area: 120
+# When a place's own opening hours aren't known (OSM often lacks them), the hours places of its kind usually keep,
+# so it isn't planned at 8 AM or 9 PM. Only for scheduling: never shown as the place's hours. Parks, nature and
+# beaches get daylight hours (not a hike at 10 PM); landmarks (a statue, a square seen in passing), plazas and
+# meals (their own meal windows) aren't listed.
+usual_hours:
+  museum:          "Mo-Su 10:00-17:00"
+  art:             "Mo-Su 10:00-17:00"
+  family:          "Mo-Su 09:30-17:00"   # zoos, aquariums
+  entertainment:   "Mo-Su 10:00-20:00"
+  viewpoint:       "Mo-Su 09:00-19:00"   # observation decks, visitor centers
+  worship:         "Mo-Su 08:00-18:00"
+  market:          "Mo-Su 08:00-18:00"
+  shopping:        "Mo-Su 10:00-20:00"
+  spa:             "Mo-Su 09:00-20:00"
+  performing_arts: "Mo-Su 10:00-21:00"   # its architecture and lobby: no show is booked, so no evening is kept for one
+  nightlife:       "Mo-Su 18:00-24:00"
+  park:            "Mo-Su 06:00-21:00"
+  nature:          "Mo-Su 06:00-20:00"
+  beach:           "Mo-Su 06:00-21:00"
 
 # User-facing trip styles -> categories. Adding a style = a block here, no code change.
 styles:
@@ -217,6 +263,10 @@ road_trip:
   min_stop_score: 3.0          # in practice: a Wikipedia-notable sight
   max_stop_min: 90             # a stop on a driving day is at most this long...
   max_highlight_stop_min: 150  # ...unless it's a top sight (found by a "famous attractions" search)
+  # A driving day too full for its stops at those lengths keeps more of them as quick stops instead (dropping only
+  # what still doesn't fit): a long drive still sees its highlight.
+  short_stop_min: 30
+  short_highlight_stop_min: 60
   detour_kmh: 60               # speed off the highway, to a stop and back
   origin_activities: 0         # things to do in the starting city before setting off: none, only breakfast
   origin_activity_options: 3   # its best this-many sights are tried in order, so a late opener doesn't cost it
@@ -245,7 +295,16 @@ road_trip:
   lodging_every_km: 100
   lodging_types: [lodging]
   overnight_flex_min: 60
+  # A drive up to drive_overrun_min over the daily maximum is one long day, not a full day and a short stub the
+  # next; and a drive over several days is split equally when driving the maximum each day would leave the last day
+  # under min_last_drive_share of a full day's drive.
+  drive_overrun_min: 60
+  min_last_drive_share: 0.35   # about 2 h of a 6 h day
   town_radius_km: 8            # places this close to an overnight count as in that town
+  # Breakfast after a night on the road is in that town or ahead on the road, never back the way the trip came
+  # beyond breakfast_behind_km (a few miles); with nothing in town, the best within breakfast_ahead_km ahead.
+  breakfast_behind_km: 5
+  breakfast_ahead_km: 40
   # Round trips (search/round_trip.py): the way home is a trip of its own. With several locations the stops are
   # ordered into a loop when the best tour bows away from itself; otherwise one wide Wikidata query finds a city,
   # national park or landmark worth a trip on its own (round_trip.min_notability / min_population) to route home

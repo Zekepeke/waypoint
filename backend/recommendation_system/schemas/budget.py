@@ -23,6 +23,9 @@ class TransportCost(CamelModel):
     origin: Optional[str] = None
     destination: Optional[str] = None
     note: str = ""
+    # Of usd, what reaching a destination trip's extra destinations comes to (flights between them, or fuel), so a
+    # real fare found for the flight home can replace its own share without dropping the side trips.
+    side_trips_usd: float = 0.0
 
 
 class DayCost(CamelModel):

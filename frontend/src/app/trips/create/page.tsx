@@ -37,6 +37,8 @@ import { saveSharedTripWorkspace, workspaceFromPlan } from "@/lib/tripPlanCache"
 import TripCreationProgress, { type CreationStage } from "@/components/TripCreationProgress";
 import { OFF_PATH_LIMITS, buildRecommenderStops, clampOffPathKm, convertDetourToKm } from "@/lib/tripAdapter";
 import OffPathDistanceField from "@/components/OffPathDistanceField";
+import IncludeExcludeCard from "@/components/IncludeExcludeCard";
+import { cycleState, stateOf, toggleState, type IncludeExcludeLists } from "@/lib/includeExclude";
 import {
   persistTripDatesToStorage,
   readPersistedTripDates,
@@ -72,6 +74,12 @@ const ACCOMMODATION_OPTIONS = [
   "Resort",
   "Bed & Breakfast",
 ];
+
+/** The preferred airlines saved, or the one saved before there could be several. */
+function preferredAirlinesOf(prefs?: { preferredAirline?: string | null; preferredAirlines?: string[] } | null): string[] {
+  if (prefs?.preferredAirlines?.length) return prefs.preferredAirlines;
+  return prefs?.preferredAirline ? [prefs.preferredAirline] : [];
+}
 
 /** An excluded location as saved in a profile, which older saves keyed as `place_id` or `id`. */
 type SavedExcludedLocation = Partial<LocationOptionItem> & { place_id?: string; id?: string; lat?: number; lon?: number };
@@ -584,9 +592,16 @@ function getRegionBucket(text: string): string | null {
     return null;
   });
   const [additionalStops, setAdditionalStops] = useState<VerifiedPlace[]>([]);
-  const [preferredAirline, setPreferredAirline] = useState<string>(
-    () => profile?.preferences?.preferredAirline || ""
+  // Kinds of places to stay never suggested (the included ones are selectedAccommodations, further down).
+  const [excludedAccommodations, setExcludedAccommodations] = useState<string[]>(
+    () => profile?.preferences?.excludedAccommodations ?? []
   );
+  const [excludedAirlines, setExcludedAirlines] = useState<string[]>(
+    () => profile?.preferences?.excludedAirlines ?? []
+  );
+  // Several now; trips and profiles saved with one airline have it as preferredAirline only.
+  const [preferredAirlines, setPreferredAirlines] = useState<string[]>(() => preferredAirlinesOf(profile?.preferences));
+  const preferredAirline = preferredAirlines[0] ?? "";
 
   // Road Trip fields (verified OpenStreetMap locations) - default to null (empty)
   const [startingCity, setStartingCity] = useState<VerifiedPlace | null>(null);
@@ -686,7 +701,7 @@ function getRegionBucket(text: string): string | null {
     () => (profile?.preferences?.accommodations?.length ?? 0) > 0
   );
   const [airlineAutoFilled, setAirlineAutoFilled] = useState<boolean>(
-    () => !!profile?.preferences?.preferredAirline
+    () => preferredAirlinesOf(profile?.preferences).length > 0
   );
   const [excludedLocations, setExcludedLocations] = useState<VerifiedPlace[]>(() => {
     return normalizeExcludedLocations(profile?.preferences?.excludedLocations ?? []);
@@ -963,9 +978,14 @@ function getRegionBucket(text: string): string | null {
       setPacingAutoFilled(true);
     }
 
-    // 4. Auto-fill preferred airline
-    if (userPrefs.preferredAirline && !userEditedAirline.current) {
-      setPreferredAirline(userPrefs.preferredAirline);
+    // 4. Auto-fill preferred airline, and the airlines to avoid
+    if (preferredAirlinesOf(userPrefs).length > 0 && !userEditedAirline.current) {
+      setPreferredAirlines(preferredAirlinesOf(userPrefs));
+      setAirlineAutoFilled(true);
+    }
+    const userExcludedAirlines = userPrefs.excludedAirlines ?? [];
+    if (userExcludedAirlines.length > 0 && !userEditedAirline.current) {
+      setExcludedAirlines(userExcludedAirlines);
       setAirlineAutoFilled(true);
     }
 
@@ -973,6 +993,11 @@ function getRegionBucket(text: string): string | null {
     const userAccommodations = userPrefs.accommodations;
     if (userAccommodations && userAccommodations.length > 0 && !userEditedAccommodations.current) {
       setSelectedAccommodations((prev) => (prev.length > 0 ? prev : userAccommodations));
+      setAccommodationsAutoFilled(true);
+    }
+    const userExcludedAccommodations = userPrefs.excludedAccommodations ?? [];
+    if (userExcludedAccommodations.length > 0 && !userEditedAccommodations.current) {
+      setExcludedAccommodations((prev) => (prev.length > 0 ? prev : userExcludedAccommodations));
       setAccommodationsAutoFilled(true);
     }
 
@@ -1140,8 +1165,10 @@ function getRegionBucket(text: string): string | null {
               OFF_PATH_LIMITS[trip.tripType].default
           )
         );
-        setPreferredAirline(prefs.preferredAirline ?? "");
+        setPreferredAirlines(preferredAirlinesOf(prefs));
+        setExcludedAirlines(prefs.excludedAirlines ?? []);
         setSelectedAccommodations(prefs.accommodations ?? []);
+        setExcludedAccommodations(prefs.excludedAccommodations ?? []);
         setMustVisit(trip.mustVisit ?? []);
 
         // Trips made before these were stored with the trip: this browser's copy of the form, if it made the trip;
@@ -1230,11 +1257,13 @@ function getRegionBucket(text: string): string | null {
         activities: selectedActivities,
         activityRequests: activityRequests.trim() || null,
         accommodationRequests: accommodationRequests.trim() || null,
-        preferredAirline: tripType === "destination" ? preferredAirline || null : undefined,
+        preferredAirlines: tripType === "destination" ? preferredAirlines : undefined,
         dailyDrivingDistance:
           tripType === "road_trip" && dailyDrivingDistance.trim() ? parseFloat(dailyDrivingDistance) : undefined,
         excludedLocations: excludedLocations.length > 0 ? excludedLocations : [],
         excludedStyles: excludedStyles.length > 0 ? excludedStyles : [],
+        excludedAccommodations,
+        excludedAirlines: tripType === "destination" ? excludedAirlines : undefined,
         suggestHotels,
         suggestTransport,
       },
@@ -1265,13 +1294,22 @@ function getRegionBucket(text: string): string | null {
   }, [router]);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
 
-  // Toggle multi-select tags
-  function toggleAccommodation(item: string) {
+  // Kinds of places to stay: included, excluded or neither (one card each, like trip styles)
+  const accommodationLists = { included: selectedAccommodations, excluded: excludedAccommodations };
+  function setAccommodationLists(next: IncludeExcludeLists) {
     userEditedAccommodations.current = true;
     setAccommodationsAutoFilled(false);
-    setSelectedAccommodations((prev) =>
-      prev.includes(item) ? prev.filter((i) => i !== item) : [...prev, item]
-    );
+    setSelectedAccommodations(next.included);
+    setExcludedAccommodations(next.excluded);
+  }
+
+  // Airlines: preferred or avoided, one card each (never both), like the kinds of places to stay.
+  const airlineLists = { included: preferredAirlines, excluded: excludedAirlines };
+  function setAirlineLists(next: IncludeExcludeLists) {
+    userEditedAirline.current = true;
+    setAirlineAutoFilled(false);
+    setPreferredAirlines(next.included);
+    setExcludedAirlines(next.excluded);
   }
 
   function onOffPathChange(value: string) {
@@ -1597,6 +1635,7 @@ function getRegionBucket(text: string): string | null {
           maxOffPathMiles: Math.round(parsedDetourKm / 1.60934),
           preferredAirline:
             tripType === "destination" && preferredAirline ? preferredAirline : undefined,
+          preferredAirlines: tripType === "destination" && preferredAirlines.length > 0 ? preferredAirlines : undefined,
           accommodations: selectedAccommodations.length > 0 ? selectedAccommodations : undefined,
           activities: selectedActivities.length > 0 ? selectedActivities : undefined,
           activityRequests: activityRequests.trim() || undefined,
@@ -1607,6 +1646,8 @@ function getRegionBucket(text: string): string | null {
               : undefined,
           excludedLocations: excludedLocations.length > 0 ? excludedLocations : undefined,
           excludedStyles: excludedStyles.length > 0 ? excludedStyles : undefined,
+          excludedAccommodations: excludedAccommodations.length > 0 ? excludedAccommodations : undefined,
+          excludedAirlines: tripType === "destination" && excludedAirlines.length > 0 ? excludedAirlines : undefined,
           suggestHotels,
           suggestTransport,
         },
@@ -2176,24 +2217,25 @@ function getRegionBucket(text: string): string | null {
                   {/* Preferred Airline Selection (Destination trips only) */}
                   <div className={!suggestTransport ? "opacity-60" : ""}>
                     <label className="wp-label mb-2 block">
-                      Preferred Airline
+                      Airlines
                     </label>
-                    <select
-                      value={preferredAirline}
-                      disabled={!suggestTransport}
-                      onChange={(e) => {
-                        userEditedAirline.current = true;
-                        setAirlineAutoFilled(false);
-                        setPreferredAirline(e.target.value);
-                      }}
-                      className="wp-control"
-                    >
-                      {AIRLINE_OPTIONS.map((airline) => (
-                        <option key={airline.value} value={airline.value}>
-                          {airline.label}
-                        </option>
+                    <p className="mb-2 text-[11px] text-(color:--color-text-secondary)">
+                      Click a card to cycle (Include → Exclude → Off), or use ✓ / ✕. Included airlines&apos; flights are
+                      suggested first; excluded ones are never suggested for this trip.
+                    </p>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                      {AIRLINE_OPTIONS.filter((airline) => airline.value).map((airline) => (
+                        <IncludeExcludeCard
+                          key={airline.value}
+                          label={airline.label}
+                          disabled={!suggestTransport}
+                          state={stateOf(airline.value, airlineLists)}
+                          onCycle={() => setAirlineLists(cycleState(airline.value, airlineLists))}
+                          onToggleInclude={() => setAirlineLists(toggleState(airline.value, "include", airlineLists))}
+                          onToggleExclude={() => setAirlineLists(toggleState(airline.value, "exclude", airlineLists))}
+                        />
                       ))}
-                    </select>
+                    </div>
                     {!suggestTransport ? (
                       <p className="mt-1 text-[11px] text-(color:--color-warning) font-medium">
                         Flight suggestions disabled for this trip.
@@ -2203,11 +2245,7 @@ function getRegionBucket(text: string): string | null {
                         <span>✨</span>
                         <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">trip preferences</Link></span>
                       </p>
-                    ) : (
-                      <p className="mt-1 text-[11px] text-(color:--color-text-secondary)">
-                        Specify an airline preference for flight discovery and booking.
-                      </p>
-                    )}
+                    ) : null}
                   </div>
 
                   <OffPathDistanceField
@@ -2827,21 +2865,20 @@ function getRegionBucket(text: string): string | null {
                         <span>Pre-selected based on your <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">accommodation preferences</Link></span>
                       </p>
                     )}
-                    <div className="flex flex-wrap gap-2.5">
-                      {ACCOMMODATION_OPTIONS.map((option) => {
-                        const isSelected = selectedAccommodations.includes(option);
-                        return (
-                          <button
-                            key={option}
-                            type="button"
-                            onClick={() => toggleAccommodation(option)}
-                            aria-pressed={isSelected}
-                            className="wp-chip"
-                          >
-                            {option}
-                          </button>
-                        );
-                      })}
+                    <p className="text-[11px] text-(color:--color-text-secondary)">
+                      Click a card to cycle (Include → Exclude → Off), or use ✓ / ✕. Excluded kinds are never suggested.
+                    </p>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      {ACCOMMODATION_OPTIONS.map((option) => (
+                        <IncludeExcludeCard
+                          key={option}
+                          label={option}
+                          state={stateOf(option, accommodationLists)}
+                          onCycle={() => setAccommodationLists(cycleState(option, accommodationLists))}
+                          onToggleInclude={() => setAccommodationLists(toggleState(option, "include", accommodationLists))}
+                          onToggleExclude={() => setAccommodationLists(toggleState(option, "exclude", accommodationLists))}
+                        />
+                      ))}
                     </div>
                   </div>
 
@@ -3128,7 +3165,12 @@ function getRegionBucket(text: string): string | null {
                       <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
                         <span className="text-(color:--color-text-secondary) font-medium">Preferred Airline</span>
                         <span className="text-(color:--color-text-primary)">
-                          {preferredAirline || "No Preference"}
+                          {preferredAirlines.length > 0 ? preferredAirlines.join(", ") : "No Preference"}
+                          {excludedAirlines.length > 0 && (
+                            <span className="block text-xs text-(color:--color-error) mt-0.5">
+                              Avoiding: {excludedAirlines.join(", ")}
+                            </span>
+                          )}
                         </span>
                       </div>
 
@@ -3300,6 +3342,11 @@ function getRegionBucket(text: string): string | null {
                     <span className="text-(color:--color-text-secondary) font-medium">Accommodation</span>
                     <span className="text-(color:--color-text-primary)">
                       {selectedAccommodations.length > 0 ? selectedAccommodations.join(", ") : "—"}
+                      {excludedAccommodations.length > 0 && (
+                        <span className="block text-xs text-(color:--color-error) mt-0.5">
+                          Avoiding: {excludedAccommodations.join(", ")}
+                        </span>
+                      )}
                     </span>
                   </div>
 

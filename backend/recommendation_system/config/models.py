@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import functools
+import re
+
 from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, BeforeValidator, Field, model_validator
@@ -100,6 +103,8 @@ class DayConfig(BaseModel):
 
 
 class ScheduleConfig(BaseModel):
+    # A visit this short can go before a day's pillar while the pillar isn't open yet (scheduling/stay.py).
+    quick_visit_min: int = 30
     max_wait_min: int
     open_check_step_min: int
     meal_search_km: float
@@ -134,6 +139,29 @@ class CategoryConfig(BaseModel):
     duration_min: int
     types: list[str]
     type_suffixes: list[str] = []
+
+
+class VisitKindRule(BaseModel):
+    """Places whose one-line description or name calls them one of `kinds` take `minutes` to see."""
+
+    minutes: int
+    kinds: list[str]
+
+
+class VisitMinutesConfig(BaseModel):
+    """How long a visit takes, finer than its category: by what the place is (a statue is seen in minutes, a museum
+    takes hours). The first kind rule matching the place's description or name wins, for the categories in
+    `kind_categories`; else its primary type's minutes; else its category's duration_min."""
+
+    kind_categories: list[str] = Field(default_factory=list)
+    by_kind: list[VisitKindRule] = Field(default_factory=list)
+    by_type: dict[str, int] = Field(default_factory=dict)
+
+
+@functools.lru_cache(maxsize=256)
+def _kind_pattern(kinds: tuple[str, ...]) -> "re.Pattern[str]":
+    return re.compile(r"\b(?:" + "|".join(re.escape(k) for k in sorted(kinds, key=len, reverse=True)) + r")s?\b",
+                      re.IGNORECASE)
 
 
 class StyleConfig(BaseModel):
@@ -278,7 +306,20 @@ class RoadTripConfig(BaseModel):
     lodging_every_km: float
     lodging_types: list[str]
     overnight_flex_min: float
+    # A drive this much over the daily maximum (in all) is one long day rather than a full day and a stub.
+    drive_overrun_min: float = 60
+    # On a driving day too full for its stops at their usual length: each is a quick one instead (a highlight a
+    # little longer), so the day keeps some rather than none.
+    short_stop_min: int = 30
+    short_highlight_stop_min: int = 60
+    # Splitting a drive over days: as far as the daily maximum each day, unless that leaves the last day less than
+    # this share of a full day's drive; then the days drive equally.
+    min_last_drive_share: float = 0.35
     town_radius_km: float
+    # Breakfast after a night on the road: no further back the way the trip came than this (a few miles from where
+    # it slept), and with nothing in town, at most this far ahead on the road (eaten on the way).
+    breakfast_behind_km: float = 5
+    breakfast_ahead_km: float = 40
     scenic_max_extra_time: float
     scenic_probe_every_km: float
     scenic_max_probes: int = 12  # landmark searches per leg to compare its alternative roads by, all of them together
@@ -434,6 +475,10 @@ class RecommenderConfig(BaseModel):
     meals: MealsConfig
     categories: dict[str, CategoryConfig]
     default_category_duration_min: int
+    visit_minutes_rules: VisitMinutesConfig = Field(default_factory=VisitMinutesConfig, alias="visit_minutes")
+    # category -> the hours its places usually keep, in OSM's opening_hours format, for places whose own hours
+    # aren't known (domain.Place.usual_periods). Categories left out stay "open whenever" when unknown.
+    usual_hours: dict[str, str] = Field(default_factory=dict)
     styles: dict[str, StyleConfig]
     default_styles: list[str]
     search: SearchConfig
@@ -486,6 +531,22 @@ class RecommenderConfig(BaseModel):
     def duration_of(self, category: str) -> int:
         cat = self.categories.get(category)
         return cat.duration_min if cat else self.default_category_duration_min
+
+    def visit_minutes(self, category: str, primary_type: Optional[str] = None, summary: Optional[str] = None,
+                      name: Optional[str] = None) -> int:
+        """How long seeing this place takes (visit_minutes): a monument a quarter of an hour, a castle an hour and a
+        half, a museum its category's two hours."""
+        vm = self.visit_minutes_rules
+        if category in vm.kind_categories:
+            for text in (summary, name):
+                if not text:
+                    continue
+                for rule in vm.by_kind:
+                    if _kind_pattern(tuple(rule.kinds)).search(text):
+                        return rule.minutes
+        if primary_type and primary_type in vm.by_type:
+            return vm.by_type[primary_type]
+        return self.duration_of(category)
 
     def style_types(self, style: str) -> list[str]:
         """Waypoint types searched for a style: the union of its categories' types, in order."""

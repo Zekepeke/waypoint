@@ -68,8 +68,10 @@ def _fresh_rate_limits() -> None:
 def _saves_before_responding(monkeypatch: pytest.MonkeyPatch) -> None:
     """TestClient runs each request on an event loop that ends with it, so a save left running after the response
     would never finish: tests save before answering, as generate_for_trip does when called directly."""
+    from app.services.hotels import stay_search
     from recommendation_system.api import service
     monkeypatch.setattr(service, "DEFER_SAVES", False)
+    monkeypatch.setattr(stay_search, "PREFETCH_AFTER_GENERATION", False)  # and look for no hotels after generating
 
 
 @pytest.fixture(autouse=True)

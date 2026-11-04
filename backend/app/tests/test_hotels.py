@@ -11,6 +11,16 @@ from app.services.hotels.service import HotelService
 
 
 @pytest.fixture(autouse=True)
+def _fresh_lodging_cache():
+    """Lodging found at a place is kept for every later stay there (fallback_provider._fetch_osm_lodgings): each test
+    starts without what the others found."""
+    from app.services.hotels import fallback_provider
+    fallback_provider._lodging_cache.clear()
+    fallback_provider._lodging_in_flight.clear()
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _no_live_lodging_search(monkeypatch):
     """Settings read the repo's .env, whose Geoapify key would send these tests to the real API (costing quota, and
     failing whenever it is slow or throttling). Without a key the fallback answers with its stand-in hotels."""
@@ -357,7 +367,7 @@ def _provider(by_radius, key="geoapify-key"):
     provider = OsmHotelFallbackProvider(geoapify_key=key)
     asked = []
 
-    async def fetch(center, radius_km=25.0, limit=20, accommodations=None, excluded_accommodations=None):
+    async def fetch(center, radius_km=60.0, limit=20, accommodations=None, excluded_accommodations=None):
         asked.append(radius_km)
         return [{"id": f"osm_{i}", "name": f"Motel {i}", "lat": center.lat, "lng": center.lng, "address": None,
                  "types": ["accommodation.motel"], "primary_type": "motel"} for i in range(by_radius.get(radius_km, 0))]
@@ -369,20 +379,20 @@ def _provider(by_radius, key="geoapify-key"):
 def test_a_town_with_few_hotels_is_searched_wider_before_settling():
     import asyncio
 
-    provider, asked = _provider({25.0: 1, 60.0: 2, 120.0: 6})
+    provider, asked = _provider({60.0: 2, 120.0: 6})
     result = asyncio.run(provider.search_hotels("Tiny Town", "2026-11-10", "2026-11-11", 1, 35.0, -103.0))
-    assert asked == [25.0, 60.0, 120.0] and len(result.options) == 6
+    assert asked == [60.0, 120.0] and len(result.options) == 6
     assert not any(o.id.startswith("osm_synth") for o in result.options)
 
-    provider, asked = _provider({25.0: 8})
+    provider, asked = _provider({60.0: 8})
     asyncio.run(provider.search_hotels("Big Town", "2026-11-10", "2026-11-11", 1, 35.0, -103.0))
-    assert asked == [25.0]  # enough at once: no wider search
+    assert asked == [60.0]  # enough at once: no wider search
 
 
 def test_real_results_are_never_padded_with_invented_hotels_when_a_lodging_source_is_configured():
     import asyncio
 
-    provider, _ = _provider({25.0: 0, 60.0: 0, 120.0: 1})
+    provider, _ = _provider({60.0: 0, 120.0: 1})
     result = asyncio.run(provider.search_hotels("Tiny Town", "2026-11-10", "2026-11-11", 1, 35.0, -103.0))
     assert [o.name for o in result.options] == ["Motel 0"]  # the one real motel, not "The Grand Tiny Town Hotel"
     nothing, _ = _provider({})
@@ -433,15 +443,15 @@ def test_what_the_traveler_prefers_ranks_hotels_it_does_not_decide_whether_there
     result = asyncio.run(provider.search_hotels("Tucumcari", "2026-11-10", "2026-11-11", 1, 35.0, -103.0,
                                                 accommodations=["Camping"]))
     assert {o.name for o in result.options} == {"Sunset Motel", "Route 66 Motel", "Plains Inn"}  # not 0 options
-    assert geo.asked[0] == ["camping.camp_site", "camping.caravan_site"]  # what was preferred, asked for first
-    assert "accommodation.hotel" in geo.asked[1]  # then the everyday kinds
+    assert len(geo.asked) == 1  # what was preferred and the everyday kinds, in one request
+    assert geo.asked[0][:2] == ["camping.camp_site", "camping.caravan_site"] and "accommodation.hotel" in geo.asked[0]
 
 
 def test_preferred_places_are_ranked_first_when_there_are_some():
     import asyncio
 
     provider, geo = _provider_with({
-        "camping.camp_site": [("Pine Campground", 3.0)] * 8,   # eight campsites: enough, so no search for hotels
+        "camping.camp_site": [("Pine Campground", 3.0)] * 8,
         "accommodation.hotel": [("Grand", 0.1)]})
     result = asyncio.run(provider.search_hotels("Pinewood", "2026-11-10", "2026-11-11", 1, 35.0, -103.0,
                                                 accommodations=["Camping"]))
@@ -589,3 +599,111 @@ def test_a_lodging_search_that_keeps_failing_says_so_and_is_not_widened(monkeypa
     result = asyncio.run(provider.search_hotels("En route", "2026-11-10", "2026-11-11", 1, 35.0, -103.0))
     assert result.has_hotels is False and "failed" in (result.fallback_reason or "")
     assert len(geo.asked) == 3  # the first try and its two retries, at the first radius only
+
+
+def test_a_place_is_searched_once_for_every_stay_there_whatever_the_dates():
+    import asyncio
+    provider, geo = _provider_with({"accommodation.hotel": [(f"Hotel {i}", i) for i in range(10)]})
+
+    async def two_stays_at_once():
+        return await asyncio.gather(
+            provider.search_hotels("Albuquerque", "2026-11-10", "2026-11-12", 1, 35.0, -103.0),
+            provider.search_hotels("Albuquerque", "2026-11-15", "2026-11-16", 1, 35.0, -103.0),
+        )
+
+    first, second = asyncio.run(two_stays_at_once())
+    later = asyncio.run(provider.search_hotels("Albuquerque", "2026-12-01", "2026-12-04", 1, 35.0, -103.0))
+    assert len(geo.asked) == 1  # one search, shared by the stays asked for together and reused for the later one
+    assert [o.name for o in first.options] == [o.name for o in second.options] == [o.name for o in later.options]
+    assert first.options[0].total_price_usd != later.options[0].total_price_usd  # priced per stay: 2 nights vs 3
+
+
+def test_one_search_keeps_a_towns_own_hotels_when_it_has_enough_and_reaches_further_when_it_does_not():
+    import asyncio
+    near_and_far = {"accommodation.hotel": [("Main St Hotel", 1.0), ("Depot Inn", 3.0), ("Lake Lodge", 10.0),
+                                            ("Next Town Hotel", 45.0)]}
+    provider, geo = _provider_with(near_and_far)
+    result = asyncio.run(provider.search_hotels("Tucumcari", "2026-11-10", "2026-11-11", 1, 35.0, -103.0))
+    assert len(geo.asked) == 1
+    assert {o.name for o in result.options} == {"Main St Hotel", "Depot Inn", "Lake Lodge"}  # not the next town's
+
+    provider, geo = _provider_with({"accommodation.hotel": [("Main St Hotel", 1.0), ("Next Town Hotel", 45.0),
+                                                            ("Far Motel", 55.0)]})
+    result = asyncio.run(provider.search_hotels("Tiny Town", "2026-11-10", "2026-11-11", 1, 36.0, -104.0))
+    assert len(geo.asked) == 1 and len(result.options) == 3  # one hotel in town: the nearby towns' too
+
+
+def _found(name, km_north, lat=35.0, lng=-103.0):
+    return {"id": name, "name": name, "lat": lat + km_north / 111.0, "lng": lng, "address": None,
+            "types": ["lodging", "hotel"], "primary_type": "hotel"}
+
+
+def test_lodging_the_plan_already_found_near_a_night_is_used_instead_of_searching():
+    import asyncio
+    from app.services.hotels.fallback_provider import remember_lodgings
+    from recommendation_system.domain import LatLng
+
+    provider, geo = _provider_with({"accommodation.hotel": [("Searched Hotel", 1.0)] * 5})
+    route_hotels = [_found("Route Motel", 1.0), _found("Route Inn", 2.0), _found("Route Hotel", 4.0),
+                    _found("Far Hotel", 80.0)]
+    assert remember_lodgings(LatLng(35.0, -103.0), route_hotels)
+    result = asyncio.run(provider.search_hotels("En route", "2026-11-10", "2026-11-11", 1, 35.0, -103.0))
+    assert geo.asked == []
+    assert {o.name for o in result.options} == {"Route Motel", "Route Inn", "Route Hotel"}
+
+
+def test_found_lodging_is_not_used_when_too_little_is_near_or_the_traveler_wants_something_it_did_not_look_for():
+    from app.services.hotels.fallback_provider import remember_lodgings
+    from recommendation_system.domain import LatLng
+
+    at = LatLng(35.0, -103.0)
+    assert not remember_lodgings(at, [_found("Route Motel", 1.0), _found("Far Hotel", 40.0)])
+    plenty = [_found(f"Hotel {i}", i) for i in range(5)]
+    assert not remember_lodgings(at, plenty, accommodations=["Camping"])
+    assert remember_lodgings(at, plenty, accommodations=["Motel"])
+
+
+def test_requests_for_a_trips_hotels_while_they_are_being_found_share_that_search(monkeypatch):
+    import asyncio
+    from app.schemas.hotels import TripStayHotels
+    from app.services.hotels import stay_search
+
+    calls = []
+
+    async def find(db, trip, caller, places_client, places_service, refresh=False):
+        calls.append(refresh)
+        await asyncio.sleep(0.01)
+        return TripStayHotels()
+
+    async def no_pending_save(trip_id):
+        return False
+
+    monkeypatch.setattr(stay_search, "find_stay_hotels", find)
+    monkeypatch.setattr(stay_search.recommender_service, "wait_for_pending_save", no_pending_save)
+    trip = MagicMock(id="trip-1")
+
+    async def three_requests():
+        return await asyncio.gather(*(stay_search.stay_hotels(None, trip, None, None, None) for _ in range(2)),
+                                    stay_search.stay_hotels(None, trip, None, None, None, refresh=True))
+
+    asyncio.run(three_requests())
+    assert calls == [False, True]  # the two reads share one search; a refresh searches anew
+
+
+def test_a_road_trips_nights_reuse_the_hotels_its_plan_found_along_the_route():
+    import asyncio
+    from datetime import date
+    from app.services.hotels import stay_search
+    from app.services.hotels.stays import Stay
+
+    trip = MagicMock()
+    trip.preferences.accommodations, trip.preferences.excluded_accommodations = [], []
+    stays = [Stay("road", "Tucumcari", 35.0, -103.0, date(2026, 11, 10), date(2026, 11, 11)),
+             Stay("road", "Nowhere", 40.0, -110.0, date(2026, 11, 11), date(2026, 11, 12)),
+             Stay("stop", "Santa Fe", 35.0, -103.0, date(2026, 11, 12), date(2026, 11, 14))]
+    found = [_found("Route Motel", 1.0), _found("Route Inn", 2.0), _found("Route Hotel", 4.0)]
+    assert stay_search._reuse_route_lodging(stays, found, trip) == 1  # the night with hotels near it; not the stop's
+
+    provider, geo = _provider_with({"accommodation.hotel": [("Searched", 1.0)] * 5})
+    asyncio.run(provider.search_hotels("Tucumcari", "2026-11-10", "2026-11-11", 1, 35.0, -103.0))
+    assert geo.asked == []

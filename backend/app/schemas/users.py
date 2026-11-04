@@ -3,9 +3,10 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, StringConstraints
+from pydantic import BaseModel, BeforeValidator, ConfigDict, StringConstraints, model_validator
 from pydantic.alias_generators import to_camel
 
+from app.schemas.flights import sync_preferred_airlines
 from app.schemas.trips import PlaceItem
 
 # Doc ids may not contain "/", be "." / "..", or match __.*__, so the first
@@ -33,7 +34,8 @@ class _CamelModel(BaseModel):
 class UserPreferences(_CamelModel):
     styles: list[str] = []
     pacing: Optional[str] = None
-    preferred_airline: Optional[str] = None
+    preferred_airline: Optional[str] = None  # the first of preferred_airlines
+    preferred_airlines: list[str] = []
     accommodations: list[str] = []
     excluded_accommodations: list[str] = []
     temperature_unit: Optional[str] = None
@@ -42,6 +44,13 @@ class UserPreferences(_CamelModel):
     suggest_transport: bool = True
     excluded_styles: list[str] = []
     excluded_activities: list[str] = []
+    excluded_airlines: list[str] = []
+
+    @model_validator(mode="after")
+    def _one_airline_or_several(self) -> "UserPreferences":
+        self.preferred_airlines, self.preferred_airline = sync_preferred_airlines(
+            self.preferred_airlines, self.preferred_airline)
+        return self
 
 
 class UserCreate(_CamelModel):

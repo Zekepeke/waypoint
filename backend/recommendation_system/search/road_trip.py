@@ -55,6 +55,7 @@ from recommendation_system.search.must_visit import (
 from recommendation_system.search.round_trip import (
     anchor_stop, choose_trip_destination, plan_round_trip, share_overlapping_roads)
 from recommendation_system.search.en_route import add_en_route_cities
+from recommendation_system.search.exclusions import PlacesToAvoid
 from recommendation_system.search.route_frame import RouteFrame
 
 logger = logging.getLogger(__name__)
@@ -212,7 +213,12 @@ def _endpoint_locator(
     return locate
 
 
-async def road_trip_pool(request: GenerateRequest, client: PlacesClient, config: RecommenderConfig) -> SearchPool:
+async def road_trip_pool(
+    request: GenerateRequest, client: PlacesClient, config: RecommenderConfig,
+    excluded: Optional[PlacesToAvoid] = None,
+) -> SearchPool:
+    """`excluded`: the traveler's excluded locations, which the places the trip picks by itself (a round trip's
+    destination and way home, cities on the way) are kept clear of."""
     rt = config.road_trip
     styles = effective_styles(request, config)
     half_width = off_path_km("road_trip", request.preferences.detour_km, config)
@@ -231,7 +237,7 @@ async def road_trip_pool(request: GenerateRequest, client: PlacesClient, config:
         # Nothing added but the start: pick somewhere worth the trip, then plan the way home as for any destination.
         place = await choose_trip_destination(
             stops[0], request.day_count, request.preferences.max_drive_hours_per_day or rt.max_drive_hours_per_day,
-            client, config)
+            client, config, excluded)
         if place is None:
             raise StopsInvalid("Add a destination or a stop to this round trip: there is none to choose from near "
                                f"{stops[0].name} for this many days.")
@@ -243,7 +249,7 @@ async def road_trip_pool(request: GenerateRequest, client: PlacesClient, config:
     if request.round_trip:
         # The way home is a trip of its own: a loop through the traveler's places when they form one, else through
         # a city or park worth a trip, else the same road with different stops (search/round_trip.py).
-        round_plan = await plan_round_trip(stops, client, config)
+        round_plan = await plan_round_trip(stops, client, config, excluded)
         stops, order, spots, destination = round_plan.stops, round_plan.order, round_plan.spots, None
         warnings += round_plan.notes
     else:
@@ -257,7 +263,7 @@ async def road_trip_pool(request: GenerateRequest, client: PlacesClient, config:
     en_route = await add_en_route_cities(
         stops, order, spots, route, request.day_count,
         request.preferences.max_drive_hours_per_day or rt.max_drive_hours_per_day, client, config,
-        stays=len([s for s in spots if s < user_count]) + (1 if destination is not None else 0))
+        stays=len([s for s in spots if s < user_count]) + (1 if destination is not None else 0), excluded=excluded)
     on_the_way: set[int] = set()  # cities added on the way: searched lighter than the traveler's own stops
     if en_route is not None:
         on_the_way = set(range(len(stops), len(en_route[0])))

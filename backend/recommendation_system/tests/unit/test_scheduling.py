@@ -7,6 +7,7 @@ import pytest
 from app.errors import TripTooShort
 from recommendation_system.domain import Bubble, Candidate, LatLng, Place, ResolvedStop, RouteLeg, ScoredCandidate
 from recommendation_system.scheduling import PlanContext, allocate_days, plan_stay
+from recommendation_system.scheduling.stay import time_stay_day
 from recommendation_system.tests.fakes.places import opening_periods
 
 MONDAY = date(2026, 11, 2)
@@ -140,8 +141,9 @@ def test_spare_days_go_to_the_more_attractive_stop_not_to_a_slower_drive(config)
 def test_a_long_drive_takes_only_the_days_it_needs_and_the_rest_is_a_stay(config):
     legs = [RouteLeg(1500, 13 * 60)]
     stays, stretches = allocate_days(10, [0, 1], legs, [], 1, {1: 5.0}, ctx(config, max_drive=6))
-    assert stretches[0].days == 3  # 13h at 6h a day, not slowed to fill the trip
-    assert stays[1] == 7
+    # 13h at 6h a day: two days of 6.5h (within drive_overrun_min), not 6h, 6h and a 1h stub; not slowed to fill
+    assert stretches[0].days == 2
+    assert stays[1] == 8
 
 
 def test_an_added_stops_stay_is_at_most_two_thirds_of_the_destinations(config):
@@ -175,7 +177,7 @@ def test_each_driving_day_goes_as_far_as_the_daily_maximum_and_ends_at_a_hotel(c
                       primary_type="lodging", town=f"Town{km:.0f}")
         return ScoredCandidate(Candidate(place, "lodging", "route", along_route_km=km), 0.0, {}, [])
 
-    stretch = Stretch(0, 1, 13 * 60, 0.0, 1170.0, days=3)  # 90 km/h; 6h a day is 540 km
+    stretch = Stretch(0, 1, 16 * 60, 0.0, 1440.0, days=3)  # 90 km/h; 6h a day is 540 km
     nights = place_overnights(stretch, [hotel(100), hotel(480), hotel(530), hotel(800)], [], ctx(config, max_drive=6))
     assert nights[0].km == 530 and nights[0].name == "Town530"  # the best-served town just short of the limit
     assert nights[1].km == pytest.approx(1070)  # no hotel in reach: still as far as the limit allows
@@ -404,10 +406,11 @@ def test_stops_on_driving_days_are_kept_short_unless_a_top_sight(config):
     from recommendation_system.scheduling.road_trip import _RouteDay
 
     clock = _RouteDay(TUESDAY, 0, 400, 1.0, ctx(config))
-    trail = _road_place(config, "trailhead", 100, place_type="hiking_area")  # 150 min on a stay day
-    assert clock.visit_min(trail) == config.road_trip.max_stop_min
+    trail = _road_place(config, "trailhead", 100, place_type="hiking_area")  # 120 min on a stay day
+    full = config.visit_minutes("nature", "hiking_area")
+    assert full == 120 and clock.visit_min(trail) == min(full, config.road_trip.max_stop_min)
     trail.candidate.landmark = True
-    assert clock.visit_min(trail) == min(150, config.road_trip.max_highlight_stop_min)
+    assert clock.visit_min(trail) == min(full, config.road_trip.max_highlight_stop_min)
 
 
 def test_food_excluded_keeps_meals_and_picks_closest_quick_location(config):
@@ -464,3 +467,118 @@ def test_a_meal_spot_must_still_be_open_once_the_traveler_gets_there(config):
     dinner = clock.activities[-1]
     assert dinner.place_id == "open_late"
     assert dinner.travel_minutes_from_previous > 0
+
+
+def test_a_drive_a_little_over_the_daily_maximum_is_one_long_day_not_a_stub():
+    from recommendation_system.domain import driving_days
+
+    assert driving_days(6.4 * 60, 6 * 60, 60) == 1  # El Paso to Phoenix: one day, not 5h40 and then 45 min
+    assert driving_days(7.5 * 60, 6 * 60, 60) == 2  # well over: two days
+    assert driving_days(6.4 * 60, 6 * 60) == 2  # without the allowance, as before
+
+
+def test_a_drive_that_would_leave_the_last_day_a_stub_is_split_equally(config):
+    from recommendation_system.scheduling.road_trip import Stretch, place_overnights
+
+    stretch = Stretch(0, 1, 7.5 * 60, 0.0, 675.0, days=2)  # 90 km/h; 6h a day would leave 1.5h for the second
+    [night] = place_overnights(stretch, [], [], ctx(config, max_drive=6))
+    assert night.km == pytest.approx(337.5)  # 3h45 each
+
+
+def test_a_slightly_long_leg_is_one_driving_day_in_the_trip(config):
+    legs = [RouteLeg(580, 6.4 * 60)]
+    stays, stretches = allocate_days(5, [0, 1], legs, [], 1, {1: 5.0}, ctx(config, max_drive=6))
+    assert stretches[0].days == 1 and stays[1] == 4  # the day a stub would have taken goes to the destination
+
+
+# ---- a day's pillar keeps its hours; visits take as long as the place does ----
+
+
+def _museum_day(config):
+    """A museum day as in Chicago: the best museum (the pillar) and three others with no hours of their own (so the
+    museum's usual 10-17), and two sights seen in minutes, open all day."""
+    from recommendation_system.engine import _give_usual_hours
+
+    pillar = scored(config, "field", 41.866, -87.617, "museum", "museum", score=6, rank=1)
+    others = [scored(config, f"m{i}", 41.866 + 0.004 * i, -87.617, "museum", "museum", score=4, rank=2 + i)
+              for i in range(3)]
+    quick = [scored(config, f"art{i}", 41.867 + 0.001 * i, -87.618, "public_art", "always", score=3, rank=6 + i)
+             for i in range(2)]
+    for sc in [pillar] + others:
+        sc.place.opening_periods = None
+    _give_usual_hours([sc.candidate for sc in [pillar] + others + quick], config)
+    return pillar, others, quick
+
+
+def test_a_days_pillar_gets_its_hours_before_the_places_that_would_take_them(config):
+    from recommendation_system.scheduling import stay
+
+    pillar, others, quick = _museum_day(config)
+    items = [pillar] + others + quick
+    old = stay._time_in_order(TUESDAY, stay.nearest_neighbor_order(items), ctx(config), None, None)
+    assert pillar in old[2]  # nearest-first: the morning went elsewhere, the other museums took 10-17, the pillar out
+
+    acts, placed, unplaced = time_stay_day(TUESDAY, items, ctx(config), None, pillar=pillar)
+    assert pillar in placed
+    by_id = {a.place_id: a for a in acts if a.place_id}
+    assert by_id["field"].start_time == "10:00"  # as it opens
+    assert all(by_id[sc.place.id].end_time <= "10:00" for sc in quick if sc.place.id in by_id)  # the morning used
+
+
+def test_a_day_whose_pillar_fits_anyway_is_timed_as_before(config):
+    items = [scored(config, f"p{i}", 41.39 + i * 0.001, 2.17, rank=i + 1) for i in range(4)]
+    plain = time_stay_day(TUESDAY, items, ctx(config), None)
+    with_pillar = time_stay_day(TUESDAY, items, ctx(config), None, pillar=items[0])
+    assert [a.place_id for a in plain[0]] == [a.place_id for a in with_pillar[0]]
+
+
+def test_visits_take_as_long_as_the_place_does(config):
+    from recommendation_system.scheduling.timing import visit_minutes
+
+    def place(category: str, primary_type: str, summary: str, notability: int = 2) -> ScoredCandidate:
+        sc = scored(config, summary, 0, 0, primary_type)
+        sc.candidate.category, sc.place.summary, sc.place.notability = category, summary, notability
+        return sc
+
+    assert visit_minutes(place("landmark", "historical_landmark", "war memorial in Texas"), config) == 15
+    assert visit_minutes(place("landmark", "tourist_attraction", "skyscraper in Chicago"), config) == 30
+    assert visit_minutes(place("worship", "church", "cathedral in Spain"), config) == 45
+    assert visit_minutes(place("landmark", "historical_landmark", "castle in Scotland"), config) == 90
+    assert visit_minutes(place("museum", "museum", "natural history museum"), config) == 120
+    # world-famous: at least its category's time (the Statue of Liberty is a statue, not a quarter-hour stop)
+    assert visit_minutes(place("landmark", "tourist_attraction", "colossal statue in New York", 120), config) == 60
+
+
+def test_a_long_driving_day_keeps_its_highlights_as_quick_stops(config):
+    from recommendation_system.scheduling.road_trip import _Ends, _Stop, _fit_day
+
+    road_meals = [_road_place(config, f"diner{k}", k, place_type="restaurant", hours="restaurant", rank=100 + k)
+                  for k in range(0, 676, 25)]
+
+    class Road:
+        def activities(self, name: str) -> list:
+            return []
+
+        def meals(self, name: str) -> list:
+            return road_meals if name == "route" else []
+
+    def stops() -> list:
+        out = []
+        for i, km in enumerate((80, 250, 420, 590)):
+            sc = _road_place(config, f"sight{i}", km, score=5 - i * 0.1, place_type="national_park")
+            sc.candidate.landmark = True
+            out.append(_Stop(sc, km, 1.0))
+        return out
+
+    def seen(cfg) -> list:
+        clock = _fit_day(TUESDAY, 0, 675, 450 / 675, stops(), Road(), _Ends(), ctx(cfg))  # 7.5 h of driving
+        return [a for a in clock.activities if a.name.startswith("sight")]
+
+    no_quick = config.model_copy(update={"road_trip": config.road_trip.model_copy(update={
+        "short_stop_min": config.road_trip.max_stop_min,
+        "short_highlight_stop_min": config.road_trip.max_highlight_stop_min})})
+    quick = seen(config)
+    assert len(quick) > len(seen(no_quick)) and len(quick) >= 3  # more of them, each seen briefly
+    longest = config.road_trip.short_highlight_stop_min
+    assert all(int(a.end_time[:2]) * 60 + int(a.end_time[3:]) - int(a.start_time[:2]) * 60 - int(a.start_time[3:])
+               <= longest for a in quick)

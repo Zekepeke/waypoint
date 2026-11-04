@@ -16,7 +16,9 @@ export type Pace = "relaxed" | "moderate" | "packed";
 export interface UserPreferences {
   styles?: string[];
   pacing?: Pace;
+  /** The first of preferredAirlines (what profiles saved before there could be several). */
   preferredAirline?: string | null;
+  preferredAirlines?: string[];
   accommodations?: string[];
   temperatureUnit?: "F" | "C";
   excludedLocations?: LocationOptionItem[];
@@ -24,6 +26,10 @@ export interface UserPreferences {
   suggestTransport?: boolean;
   excludedStyles?: string[];
   excludedActivities?: string[];
+  /** Kinds of places to stay never suggested ("Hostel"), the same names as `accommodations`. */
+  excludedAccommodations?: string[];
+  /** Airlines whose flights are never offered. */
+  excludedAirlines?: string[];
 }
 
 /** The app profile from the class diagram. Separate from the Firebase Auth user. */
@@ -170,6 +176,7 @@ const REQUEST_TIMEOUT_MS = 10_000;
 // Generating a plan searches every stop and the whole road: a long road trip, with the place services slow, takes
 // longer than an ordinary request. Given up early, the plan is still made and saved, but the page says it failed.
 const GENERATE_TIMEOUT_MS = 60_000;
+const HOTEL_TIMEOUT_MS = 45_000;
 
 async function request<T>(
   path: string,
@@ -329,6 +336,7 @@ export interface TripPreferencesPayload {
   accommodations?: string[];
   maxOffPathMiles?: number;
   preferredAirline?: string | null;
+  preferredAirlines?: string[];
   preferredHotel?: string | null;
   suggestHotels?: boolean;
   suggestTransport?: boolean;
@@ -344,7 +352,10 @@ export interface TripPreferencesPayload {
   routeStyle?: "fastest" | "scenic";
   excludedLocations?: LocationOptionItem[];
   excludedStyles?: string[];
-  excludedActivities?: string[];
+  /** Single places taken out of the trip (a sight, a restaurant): only them, not the area around them. */
+  excludedActivities?: LocationOptionItem[];
+  excludedAccommodations?: string[];
+  excludedAirlines?: string[];
 }
 
 export interface LocationOptionItem {
@@ -889,13 +900,17 @@ export interface TripPreferencesUpdate {
   activities?: string[];
   /** For the optional ones, null clears them. */
   preferredAirline?: string | null;
+  /** Replaces preferredAirline: the first becomes it. */
+  preferredAirlines?: string[];
   activityRequests?: string | null;
   accommodationRequests?: string | null;
   /** Miles a day, road trips. */
   dailyDrivingDistance?: number | null;
   excludedLocations?: LocationOptionItem[];
   excludedStyles?: string[];
-  excludedActivities?: string[];
+  excludedActivities?: LocationOptionItem[];
+  excludedAccommodations?: string[];
+  excludedAirlines?: string[];
   suggestHotels?: boolean;
   suggestTransport?: boolean;
 }
@@ -960,7 +975,6 @@ export interface TripCreatePayload {
   mustVisit?: MustVisitPlace[];
   excludedLocations?: LocationOptionItem[];
   excludedStyles?: string[];
-  excludedActivities?: string[];
 
   preferences?: TripPreferencesPayload;
   imageUrl?: string | null;
@@ -1014,7 +1028,6 @@ export interface TripResponse {
   mustVisit?: MustVisitPlace[];
   excludedLocations?: LocationOptionItem[];
   excludedStyles?: string[];
-  excludedActivities?: string[];
   preferences: TripPreferencesPayload;
   tripMembers: Record<string, TripMember>;
   createdAt: string;
@@ -1023,6 +1036,10 @@ export interface TripResponse {
   packingList: string[];
   flightRoute?: FlightRouteResponse | null;
   hotelOptions?: HotelSearchResponse | null;
+  /** The hotels found for each place the plan sleeps, with the traveler's picks (GET .../hotels/stays saves them). */
+  stayHotels?: StayHotels[];
+  /** How a destination trip's extra destinations are reached, as last found (GET .../flights/side-trips). */
+  sideTripFlights?: SideTripFlights | null;
 }
 export interface PlanHourlyForecastPoint {
   time: string;
@@ -1194,6 +1211,8 @@ export interface TransportCost {
   origin?: string | null;
   destination?: string | null;
   note: string;
+  /** Of usd, the share for reaching a destination trip's extra destinations (absent on older plans). */
+  sideTripsUsd?: number;
 }
 
 export interface DayCost {
@@ -1590,6 +1609,8 @@ export interface FlightRouteResult {
   waypoints: Array<{ lat: number; lng: number }>;
   bookingUrl?: string | null;
   isLive: boolean;
+  /** Whether it's on one of the traveler's preferred airlines (unset when they prefer none). */
+  preferred?: boolean | null;
   provider?: "ignav" | "duffel" | "scheduled" | null;
   nearbyOriginUsed?: string | null;
   nearbyDestinationUsed?: string | null;
@@ -1606,7 +1627,11 @@ export interface FlightRouteResponse {
   nearbyDestinationUsed?: string | null;
   /** Set when the call changed the trip (select, refresh): its new version. */
   tripVersion?: number | null;
+  /** With preferred airlines: the chosen flight is on one, another option is, or none found is. */
+  preferredMatch?: PreferredAirlineMatch | null;
 }
+
+export type PreferredAirlineMatch = "chosen" | "available" | "none";
 
 /** Get live flight route, airport locations and waypoints for a saved destination trip */
 export async function getTripFlightRoute(
@@ -1650,6 +1675,7 @@ export function getFlightRoutePreview(
   returnDate?: string,
   airline?: string,
   token?: string,
+  excludedAirlines: readonly string[] = [],
 ): Promise<FlightRouteResponse> {
   const params = new URLSearchParams({
     origin,
@@ -1658,6 +1684,7 @@ export function getFlightRoutePreview(
   });
   if (returnDate) params.set("return_date", returnDate);
   if (airline) params.set("airline", airline);
+  for (const a of excludedAirlines) params.append("excludedAirlines", a);
   return request<FlightRouteResponse>(`/trips/flight-route?${params.toString()}`, { method: "GET" }, token);
 }
 
@@ -1738,7 +1765,7 @@ export async function getTripHotels(
   const query = refresh ? "?refresh=true" : "";
   const hotels = await request<HotelSearchResponse>(
     `/trips/${encodeURIComponent(tripId)}/hotels${query}`,
-    { method: "GET" },
+    { method: "GET", timeoutMs: HOTEL_TIMEOUT_MS },
     token,
   );
   rememberTripVersion(tripId, hotels.tripVersion);
@@ -1758,6 +1785,7 @@ export interface SideTripLeg {
   options?: FlightRouteResult[];
   provider?: string | null;
   fallbackReason?: string | null;
+  preferredMatch?: PreferredAirlineMatch | null;
 }
 
 /** How a destination trip's extra destinations are reached: flown (every leg has a flight) or driven (one doesn't,
@@ -1766,6 +1794,54 @@ export interface SideTripFlights {
   mode: "flight" | "road" | string;
   note?: string | null;
   legs: SideTripLeg[];
+}
+
+/** A city or national park worth adding to the trip as a stop of its own (backend search/suggested_places.py). */
+export interface SuggestedPlace {
+  placeId: string;
+  name: string;
+  latitude: number;
+  longitude: number;
+  kind: "city" | "park";
+  /** What draws people there, in a few words ("Historic center", "National park"). */
+  reason: string;
+  summary?: string | null;
+  population?: number | null;
+  /** Destination trips: km from the main destination. Road trips: km off the road. */
+  distanceKm: number;
+  /** Road trips: how far along the drive it lies. */
+  alongKm?: number | null;
+}
+
+export interface TripSuggestedPlaces {
+  places: SuggestedPlace[];
+  /** Why there are none, when that isn't just "none found" (outside the United States, no plan yet). */
+  note?: string | null;
+}
+
+/** Cities and parks worth adding to the trip: near its main destination, or just off the road it drives. */
+export async function getTripSuggestedPlaces(tripId: string, token?: string): Promise<TripSuggestedPlaces> {
+  return request<TripSuggestedPlaces>(`/trips/${encodeURIComponent(tripId)}/suggested-places`, { method: "GET" }, token);
+}
+
+/**
+ * Add a suggested city or park to the trip: an additional destination on a destination trip, a stop along the way
+ * on a road trip (where it adds the least driving). Generate the trip again afterwards to plan it in.
+ */
+export async function addTripAdditionalLocation(
+  tripId: string,
+  place: Pick<SuggestedPlace, "name" | "latitude" | "longitude">,
+  token?: string,
+): Promise<TripResponse> {
+  return request<TripResponse>(
+    `/trips/${encodeURIComponent(tripId)}/additional-locations?${expectedVersion(tripId)}`,
+    {
+      method: "POST",
+      body: JSON.stringify({ name: place.name, latitude: place.latitude, longitude: place.longitude }),
+      timeoutMs: 20_000, // finds the place with the location search first
+    },
+    token,
+  ).then(trackTrip);
 }
 
 /** The flights to a destination trip's extra destinations, or why they are driven. */
@@ -1797,7 +1873,9 @@ export interface TripStayHotels {
 export async function getTripStayHotels(tripId: string, token?: string): Promise<TripStayHotels> {
   return request<TripStayHotels>(
     `/trips/${encodeURIComponent(tripId)}/hotels/stays`,
-    { method: "GET" },
+    // Every night's stay is looked up in this one request: a long road trip's take longer than an ordinary
+    // request, and one given up early shows "Hotels cannot be located" though the hotels were being found.
+    { method: "GET", timeoutMs: HOTEL_TIMEOUT_MS },
     token,
   );
 }

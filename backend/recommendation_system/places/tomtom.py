@@ -300,6 +300,14 @@ class TomTomHours:
                 return None
         return [p for p in places if not wanted or p.category in wanted]
 
+    def _client(self) -> httpx.AsyncClient:
+        """The client to ask with. A search here outlives the planner that started it (nearby() shields it), so the
+        planner's own client may be closed by the time it's sent (one that owned its connections, closed on exit):
+        then the long-lived shared one carries it."""
+        if self._http is not None and not self._http.is_closed:
+            return self._http
+        return shared_http()
+
     async def _fetch(self, key: tuple[object, ...], center: LatLng, radius_m: int) -> Optional[tuple[LivePlace, ...]]:
         for attempt in range(2):
             if not _daily.take(self._per_day):
@@ -308,7 +316,7 @@ class TomTomHours:
             await _pacer.wait()
             self.request_count += 1
             try:
-                response = await (self._http or shared_http()).get(
+                response = await self._client().get(
                     NEARBY_URL,
                     params={
                         "key": self._key,
@@ -322,7 +330,7 @@ class TomTomHours:
                     },
                     timeout=TIMEOUT_S,
                 )
-            except httpx.HTTPError as exc:
+            except (httpx.HTTPError, RuntimeError) as exc:  # RuntimeError: its client closed while it waited
                 logger.warning("TomTom nearby search failed: %r", exc)
                 return None
             if response.status_code == 429 and attempt == 0:

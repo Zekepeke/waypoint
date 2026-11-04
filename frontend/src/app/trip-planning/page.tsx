@@ -27,7 +27,9 @@ import {
   getTripHotels,
   getTripStayHotels,
   getTripSideTripFlights,
+  addTripAdditionalLocation,
   type SideTripFlights,
+  type SuggestedPlace,
   selectStayHotel,
   type StayHotels,
   selectTripHotel,
@@ -93,8 +95,10 @@ import { useAuth } from "@/context/AuthContext";
 import { routes } from "@/lib/routes";
 import { DayWeatherTile, ActivityWeatherTile } from "@/components/WeatherTile";
 import PlaceImage from "@/components/PlaceImage";
+import SuggestedPlacesPanel from "@/components/planning/SuggestedPlacesPanel";
 import PlaceFacts from "@/components/PlaceFacts";
-import BudgetTracker, { CostBadge } from "@/components/itinerary/BudgetTracker";
+import BudgetTracker, { CostBadge, liveTripBudget } from "@/components/itinerary/BudgetTracker";
+import { fareOf, type SideTripsCost, type StayCost } from "@/lib/tripCosts";
 import { getNormalizedCoords } from "@/lib/mapCache";
 import { exportDataFromTrip, exportTrip } from "@/lib/tripExport";
 import { useLocationSharing } from "@/lib/useLocationSharing";
@@ -558,7 +562,9 @@ function TripPlanningContent({
   const [accessDenied, setAccessDenied] = useState(false);
   const [isFlightOpen, setIsFlightOpen] = useState(false);
   const [isBudgetOpen, setIsBudgetOpen] = useState(false);
-  const [additionalMenuTab, setAdditionalMenuTab] = useState<"suggestions" | "must-visit" | "exclude" | "styles">("suggestions");
+  const [additionalMenuTab, setAdditionalMenuTab] = useState<"suggestions" | "places" | "must-visit" | "exclude" | "styles">("suggestions");
+  // The suggested city or park picked in the Locations tab, pinned and zoomed to on the map while that tab is open.
+  const [pickedSuggestedPlace, setPickedSuggestedPlace] = useState<SuggestedPlace | null>(null);
 
   // Mutually exclusive map popup toggles: opening one automatically closes any other; closing returns to base state
   const toggleFlightModal = () => {
@@ -860,14 +866,58 @@ function TripPlanningContent({
           !excludedNames.has(s.name.trim().toLowerCase())
       )
     );
+    await saveExclusionsAndReplan(
+      (token) => updateTripExcludedLocations(tripId!, next, token),
+      "Itinerary and suggestions updated to exclude those locations.",
+    );
+  }
 
+  // Single places taken out of the trip (a sight, a restaurant): kept apart from the excluded locations, because a
+  // location also keeps everything around it off the trip and an activity is only itself.
+  const [excludedActivities, setExcludedActivities] = useState<VerifiedPlace[]>([]);
+  const [excludedActivitiesFor, setExcludedActivitiesFor] = useState<TripResponse | null>(null);
+  if (loadedTrip && loadedTrip !== excludedActivitiesFor) {
+    setExcludedActivitiesFor(loadedTrip);
+    setExcludedActivities((loadedTrip.preferences?.excludedActivities ?? []) as VerifiedPlace[]);
+  }
+
+  /** Save the list of activities taken out. Nothing is planned again: the place is out of the itinerary and the
+   * suggestions now, and every later replan leaves it out (the backend reads the list on each generation). */
+  async function handleExcludedActivitiesChange(next: VerifiedPlace[], done: string) {
+    if (refuseViewOnlyEdit()) return;
+    const previous = excludedActivities;
+    setExcludedActivities(next);
+    if (!tripId) return;
+    setExcludedSaving(true);
+    setExcludedError(null);
+    setCurrentSaveStatus("Saving…");
+    try {
+      await flushPlanSave(); // the place's removal from the itinerary saves first (each save moves the trip's version)
+      const token = (await firebaseUser?.getIdToken()) ?? undefined;
+      const updated = await updateTripPreferences(tripId, { excludedActivities: next }, token);
+      setLoadedTrip(updated);
+      flash(done, 3500);
+      setCurrentSaveStatus("Saved to cloud");
+    } catch (err) {
+      setExcludedActivities(previous);
+      if (!isTripConflict(err)) {
+        setExcludedError(err instanceof ApiError ? err.message : "Couldn't save the excluded activities. Please try again.");
+      }
+      setCurrentSaveStatus("Not saved");
+    } finally {
+      setExcludedSaving(false);
+    }
+  }
+
+  /** Save a change to what the trip leaves out, then plan it again so the itinerary and suggestions follow. */
+  async function saveExclusionsAndReplan(save: (token?: string) => Promise<TripResponse>, done: string) {
     if (!tripId) return;
     setExcludedSaving(true);
     setExcludedError(null);
     setCurrentSaveStatus("Replanning…");
     try {
       const token = (await firebaseUser?.getIdToken()) ?? undefined;
-      const updated = await updateTripExcludedLocations(tripId, next, token);
+      const updated = await save(token);
       setLoadedTrip(updated);
       const { plan } = await generateAndGetPlan(tripId, token);
       const adapted = adaptPlanToTripLocations(plan, updated);
@@ -881,12 +931,12 @@ function TripPlanningContent({
       setEditedByHand(false);
       setSelectedId(null);
       setShowDetails(false);
-      flash("Itinerary and suggestions updated to exclude those locations.", 4000);
+      flash(done, 4000);
       setCurrentSaveStatus("Saved to cloud");
     } catch (err) {
       if (!isTripConflict(err)) {
         setExcludedError(
-          err instanceof ApiError ? err.message : "Couldn't update excluded locations. Please try again."
+          err instanceof ApiError ? err.message : "Couldn't update what this trip leaves out. Please try again."
         );
       }
       setCurrentSaveStatus("Not saved");
@@ -906,12 +956,20 @@ function TripPlanningContent({
       removeFromPlan(loc);
     }
     const targetId = target.placeId || target.id;
+    if (excludedActivities.some((p) => p.placeId === targetId)) return;
     const place: VerifiedPlace = {
       placeId: targetId,
       name: target.name,
       description: target.formattedAddress || target.address || target.name,
     };
-    await handleAddExcludedLocation(place);
+    // Out of the suggestions too (a removed visit is otherwise offered again), with no replan.
+    setAdditionalStops((current) =>
+      current.filter((sug) => (sug.placeId || sug.place_id || sug.id) !== targetId && sug.name !== target.name)
+    );
+    await handleExcludedActivitiesChange(
+      [...excludedActivities, place],
+      `${target.name} is excluded: it won't be suggested again, and future replans leave it out.`,
+    );
   }
 
   const [isUpdatingDates, setIsUpdatingDates] = useState(false);
@@ -1367,6 +1425,8 @@ function TripPlanningContent({
   }, []);
 
   const hotelsEnabled = (loadedTrip?.preferences?.suggestHotels ?? profile?.preferences?.suggestHotels) !== false;
+  const flightsEnabled =
+    (loadedTrip?.preferences?.suggestTransport ?? profile?.preferences?.suggestTransport) !== false;
   // A destination trip's extra destinations: side trips from its main one.
   // The extra destinations' names as the traveler gave them (`additionalStops`, or the stops after the first), else
   // the names the plan's days carry.
@@ -1390,14 +1450,17 @@ function TripPlanningContent({
   const [tripHotelsLookedUp, setTripHotelsLookedUp] = useState<string | null>(null);
   // The stays' hotels as last seen on this trip, so the map shows its hotel pins the moment it opens, until the
   // request for fresh ones answers.
-  const remembered = React.useMemo(() => readRememberedStays(tripId), [tripId]);
-  const stayHotels = React.useMemo(
-    () => (stayHotelsFor && stayHotelsFor.tripId === tripId ? stayHotelsFor.stays : remembered),
-    [stayHotelsFor, tripId, remembered]
-  );
+
   const stayHotelsKey = React.useMemo(
     () => rawPlanDays.map((d) => `${d.date}:${d.stopIndex ?? ""}:${d.overnight ?? ""}`).join("|"),
     [rawPlanDays]
+  );
+  // Only for the same plan (its days, stops and overnights): after the plan is regenerated, a remembered stay may be
+  // in another city on the same date.
+  const remembered = React.useMemo(() => readRememberedStays(tripId, stayHotelsKey), [tripId, stayHotelsKey]);
+  const stayHotels = React.useMemo(
+    () => (stayHotelsFor && stayHotelsFor.tripId === tripId ? stayHotelsFor.stays : remembered),
+    [stayHotelsFor, tripId, remembered]
   );
   useEffect(() => {
     const perStay =
@@ -1409,7 +1472,7 @@ function TripPlanningContent({
       .then((res) => {
         if (cancelled) return;
         setStayHotelsFor({ tripId, stays: res.stays ?? [] });
-        rememberStays(tripId, res.stays ?? []);
+        rememberStays(tripId, stayHotelsKey, res.stays ?? []);
       })
       .catch(() => {
         // non-blocking: the map shows no hotel pins and the days say hotels can't be located
@@ -1422,11 +1485,63 @@ function TripPlanningContent({
 
   // A destination trip's flights to its extra destinations (or the notice that they are driven), once it has a plan.
   const [sideTripFlightsFor, setSideTripFlightsFor] = useState<{ tripId: string; flights: SideTripFlights } | null>(null);
-  const sideTripFlights = sideTripFlightsFor && sideTripFlightsFor.tripId === tripId ? sideTripFlightsFor.flights : null;
+  const sideTripFlights =
+    flightsEnabled && sideTripFlightsFor && sideTripFlightsFor.tripId === tripId ? sideTripFlightsFor.flights : null;
+  // The flight picked for each extra-destination leg (by leg index) in place of the one found: shown on the map and
+  // counted by the cost tracker. Kept for this visit (only the main flight's pick is saved with the trip).
+  const [sideLegPicksFor, setSideLegPicksFor] = useState<{ tripId: string | null; picks: Record<number, FlightRouteResult> }>(
+    { tripId: null, picks: {} }
+  );
+  const sideLegPicks = React.useMemo(
+    () => (sideLegPicksFor.tripId === tripId ? sideLegPicksFor.picks : {}),
+    [sideLegPicksFor, tripId]
+  );
+  const pickSideLeg = React.useCallback(
+    (legIndex: number, flight: FlightRouteResult) =>
+      setSideLegPicksFor((prev) => ({
+        tripId,
+        picks: { ...(prev.tripId === tripId ? prev.picks : {}), [legIndex]: flight },
+      })),
+    [tripId]
+  );
   // The flights of a destination trip (A to B, B to C, C to B, B to A…), each a pseudo-day in the day bar: no itinerary
   // day, just that flight's path highlighted on the map.
   const [pickedFlightLeg, setPickedFlightLeg] = useState<number | null>(null);
   const isDestinationTrip = (loadedTrip?.tripType ?? tripType) === "destination";
+  const shownSuggestedPlace = isAddStopsOpen && additionalMenuTab === "places" ? pickedSuggestedPlace : null;
+  // Adding the picked place to the trip, then on to the trip's form to regenerate it with the place in.
+  const [addingPlace, setAddingPlace] = useState<{ placeId: string; error: string | null } | null>(null);
+  const addPickedPlace = async () => {
+    const place = shownSuggestedPlace;
+    if (!place || !tripId) return;
+    setAddingPlace({ placeId: place.placeId, error: null });
+    try {
+      await addTripAdditionalLocation(tripId, place);
+      router.push(`/trips/create?edit=${encodeURIComponent(tripId)}`);
+    } catch (err: unknown) {
+      setAddingPlace({
+        placeId: place.placeId,
+        error: err instanceof Error ? err.message : `Couldn't add ${place.name}. Please try again.`,
+      });
+    }
+  };
+  const addLocation =
+    shownSuggestedPlace && tripId && canEditMustVisit
+      ? {
+          name: shownSuggestedPlace.name,
+          busy: addingPlace?.placeId === shownSuggestedPlace.placeId && addingPlace.error === null,
+          error: addingPlace?.placeId === shownSuggestedPlace.placeId ? addingPlace.error : null,
+          onAdd: () => void addPickedPlace(),
+        }
+      : null;
+  const focusPlace = React.useMemo(
+    () =>
+      shownSuggestedPlace
+        ? { id: shownSuggestedPlace.placeId, name: shownSuggestedPlace.name, lat: shownSuggestedPlace.latitude,
+            lng: shownSuggestedPlace.longitude }
+        : null,
+    [shownSuggestedPlace],
+  );
 
   // A road trip's route is the planner's own order (a round trip's way home, the cities added on the way): until the
   // server's arrives, a kept copy may be out of date and a line drawn through the pins takes the wrong roads, so the
@@ -1481,6 +1596,7 @@ function TripPlanningContent({
   const activeFlightLeg = pickedFlightLeg != null && pickedFlightLeg < flightLegs.length ? pickedFlightLeg : null;
   useEffect(() => {
     if ((loadedTrip?.tripType ?? tripType) !== "destination" || extraDestinations === 0) return;
+    if (!flightsEnabled) return; // flight suggestions switched off for this trip: none asked for or shown
     if (!tripId || pageLoading || stayHotelsKey === "") return;
     let cancelled = false;
     getTripSideTripFlights(tripId)
@@ -1493,15 +1609,30 @@ function TripPlanningContent({
     return () => {
       cancelled = true;
     };
-  }, [tripId, pageLoading, stayHotelsKey, loadedTrip?.tripType, tripType, extraDestinations]);
+  }, [tripId, pageLoading, stayHotelsKey, loadedTrip?.tripType, tripType, extraDestinations, flightsEnabled]);
 
   // The stay (a stop's, or a night on the road) the given day sleeps in, once the road trip's hotels have loaded.
+  // A round trip's last day is the drive home: no night is slept, so no hotel is shown or pinned for it, not even
+  // last night's (the day's line starts where the road was left instead). A one-way trip ends at its destination's
+  // hotel, so its last day keeps it.
+  const lastDayNumber = React.useMemo(
+    () => (dayGroups.length > 0 ? Math.max(...dayGroups.map((g) => g.dayNumber)) : null),
+    [dayGroups]
+  );
+  const isRoundRoadTrip =
+    (loadedTrip?.tripType ?? tripType) === "road_trip" &&
+    Boolean(loadedTrip?.roundTrip ?? loadedTrip?.isRoundTrip ?? loadedTrip?.preferences?.roundTrip);
+  const homeBoundDay = React.useCallback(
+    (dayNumber: number | null | undefined) => isRoundRoadTrip && dayNumber != null && dayNumber === lastDayNumber,
+    [isRoundRoadTrip, lastDayNumber]
+  );
   const stayForDayNumber = React.useCallback(
     (dayNumber: number): StayHotels | null => {
+      if (homeBoundDay(dayNumber)) return null;
       const date = planDaysState.find((d) => d.dayNumber === dayNumber)?.planDate;
       return date ? stayHotels.find((st) => st.dates.includes(date)) ?? null : null;
     },
-    [planDaysState, stayHotels]
+    [planDaysState, stayHotels, homeBoundDay]
   );
   // A road trip with its own hotels per night never falls back to the trip-wide hotel (the final destination's).
   // Each night's hotel comes from the place that night is slept: on a road trip, and on a destination trip with extra
@@ -1509,12 +1640,34 @@ function TripPlanningContent({
   const isRoadTripHotels =
     (loadedTrip?.tripType ?? tripType) === "road_trip" ||
     ((loadedTrip?.tripType ?? tripType) === "destination" && extraDestinations > 0);
+  // What the cost tracker adds up: every stay with its hotel (the traveler's pick, else the suggested one), and
+  // every extra-destination leg with its flight.
+  const trackerStays = React.useMemo<StayCost[]>(
+    () =>
+      stayHotels.map((st) => ({
+        name: st.name,
+        checkInDate: st.checkInDate,
+        nights: st.nights,
+        hotel: st.hotels.hotel ?? st.hotels.options[0] ?? null,
+      })),
+    [stayHotels]
+  );
+  const trackerSideTrips = React.useMemo<SideTripsCost | null>(() => {
+    if (!sideTripFlights || sideTripFlights.legs.length === 0) return null;
+    return {
+      mode: sideTripFlights.mode === "road" ? "road" : "flight",
+      legs: sideTripFlights.legs.map((leg) => ({
+        label: `${leg.origin.split(",")[0]} → ${leg.destination.split(",")[0]}`,
+        flight: sideLegPicks[leg.index] ?? leg.flight ?? null,
+      })),
+    };
+  }, [sideTripFlights, sideLegPicks]);
 
   // Whether to say "Hotels cannot be located currently" for a day: the lookup has finished and found no lodging for it.
   // While it is still looking, the day says nothing (no flash of the message before the hotels arrive).
   const hotelsUnavailableForDay = React.useCallback(
     (dayNumber: number): boolean => {
-      if (!hotelsEnabled || !tripId) return false;
+      if (!hotelsEnabled || !tripId || homeBoundDay(dayNumber)) return false; // the way home needs no hotel
       if (isRoadTripHotels) {
         if (stayHotelsFor?.tripId !== tripId) return false;
         const stay = stayForDayNumber(dayNumber);
@@ -1522,7 +1675,8 @@ function TripPlanningContent({
       }
       return tripHotelsLookedUp === tripId && (loadedTrip?.hotelOptions?.options?.length ?? 0) === 0 && !selectedHotel;
     },
-    [hotelsEnabled, tripId, isRoadTripHotels, stayHotelsFor, stayForDayNumber, tripHotelsLookedUp, loadedTrip, selectedHotel]
+    [hotelsEnabled, tripId, isRoadTripHotels, stayHotelsFor, stayForDayNumber, tripHotelsLookedUp, loadedTrip, selectedHotel,
+     homeBoundDay]
   );
 
   // Whether the hotels a day's route starts and ends at have been looked up (found or not), so the map can draw it once.
@@ -1536,7 +1690,7 @@ function TripPlanningContent({
   // Retrieve hotel for a specific day: checks day override, city hotel, or default trip hotel
   const getHotelForDay = React.useCallback(
     (dayGroup: DayGroupedLocations): HotelOption | null => {
-      if (!hotelsEnabled) return null;
+      if (!hotelsEnabled || homeBoundDay(dayGroup.dayNumber)) return null;
       if (dayHotels[dayGroup.dayNumber]) return dayHotels[dayGroup.dayNumber];
       if (isRoadTripHotels) {
         // Each night is somewhere new: this day's hotel is the one at the place it ends, never the trip-wide one
@@ -1548,7 +1702,8 @@ function TripPlanningContent({
       if (city && cityHotels[city]) return cityHotels[city];
       return selectedHotel ?? loadedTrip?.hotelOptions?.hotel ?? null;
     },
-    [hotelsEnabled, dayHotels, cityHotels, selectedHotel, loadedTrip, getDayCity, isRoadTripHotels, stayForDayNumber]
+    [hotelsEnabled, dayHotels, cityHotels, selectedHotel, loadedTrip, getDayCity, isRoadTripHotels, stayForDayNumber,
+     homeBoundDay]
   );
 
   // When a user selects a hotel for a day, update the hotel for that day AND all days in that same city/town
@@ -1761,6 +1916,17 @@ function TripPlanningContent({
     return getHotelForDay(activeDayGroup);
   }, [hotelsEnabled, activeDayGroup, getHotelForDay, selectedHotel, loadedTrip, isRoadTripHotels]);
 
+  // What the budget counts, shared by the tracker and the header's figure so the two always agree: the chosen flight
+  // home (one with a real fare), each side-trip flight, every stay's hotel (or a single destination's one hotel).
+  const budgetHotel = isRoadTripHotels ? activeDayHotel : activeDayHotel ?? selectedHotel ?? loadedTrip?.hotelOptions?.hotel;
+  const budgetStays = hotelsEnabled && isRoadTripHotels ? trackerStays : null;
+  const liveBudgetTotal = React.useMemo(() => {
+    if (!planBudget) return null;
+    const homeFlight = [selectedFlight, loadedTrip?.flightRoute?.flight].find((f) => fareOf(f) != null) ?? null;
+    return liveTripBudget({ summary: planBudget, visits: locations, homeFlight, sideTrips: trackerSideTrips,
+                            stays: budgetStays, hotel: budgetHotel }).live.totalUsd;
+  }, [planBudget, locations, selectedFlight, loadedTrip?.flightRoute?.flight, trackerSideTrips, budgetStays, budgetHotel]);
+
   // The picked day's drive on the route (km from the start) and the hotels for the night it ends in.
   const activeDayPlan = React.useMemo(() => {
     if (activeDayFilter === null) return null;
@@ -1776,17 +1942,18 @@ function TripPlanningContent({
   }, [activeDayFilter, activeDayPlan, rawPlanDays]);
   // The hotel the night before the picked day: where the day's route starts from.
   const dayStartHotel = React.useMemo(() => {
-    if (!hotelsEnabled || activeDayFilter === null) return null;
+    // The way home shows no hotel at all: the day's line starts where the road was left last night instead.
+    if (!hotelsEnabled || activeDayFilter === null || homeBoundDay(activeDayFilter)) return null;
     const before = dayGroups
       .filter((g) => g.dayNumber < activeDayFilter)
       .sort((a, b) => b.dayNumber - a.dayNumber)[0];
     return before ? getHotelForDay(before) : null;
-  }, [hotelsEnabled, activeDayFilter, dayGroups, getHotelForDay]);
+  }, [hotelsEnabled, activeDayFilter, dayGroups, getHotelForDay, homeBoundDay]);
   const dayHotelOptions = React.useMemo(() => {
-    if (activeDayFilter === null || !activeDayPlan) return [];
+    if (activeDayFilter === null || !activeDayPlan || homeBoundDay(activeDayFilter)) return [];
     const stay = stayHotels.find((s) => s.dates.includes(activeDayPlan.date));
     return stay ? stay.hotels.options.slice(0, 6) : [];
-  }, [activeDayFilter, activeDayPlan, stayHotels]);
+  }, [activeDayFilter, activeDayPlan, stayHotels, homeBoundDay]);
     selectedDayFilter !== null && dayGroups.some((g) => g.dayNumber === selectedDayFilter)
       ? selectedDayFilter
       : null;
@@ -2932,6 +3099,7 @@ function TripPlanningContent({
         onSelectFlightLeg={handleSelectFlightLeg}
         members={loadedTrip?.tripMembers ? Object.values(loadedTrip.tripMembers) : []}
         budgetSummary={planBudget}
+        totalUsd={liveBudgetTotal}
         onOpenBudget={toggleBudgetModal}
       />
 
@@ -3923,6 +4091,8 @@ function TripPlanningContent({
           tripId={tripId}
           routeData={routePending ? null : routeData}
           routePending={routePending}
+          focusPlace={focusPlace}
+          addLocation={addLocation}
           tripType={loadedTrip?.tripType ?? tripType}
           startCityName={loadedTrip?.startingCity}
           destinationCityName={loadedTrip?.primaryDestination}
@@ -3932,6 +4102,8 @@ function TripPlanningContent({
           selectedFlight={selectedFlight ?? loadedTrip?.flightRoute?.flight}
           flightResponse={loadedTrip?.flightRoute}
           sideTripFlights={sideTripFlights}
+          sideLegPicks={sideLegPicks}
+          onSideLegPick={pickSideLeg}
           dayDataReady={dayRouteDataReady}
           flightLegs={flightLegs}
           activeFlightLeg={activeFlightLeg}
@@ -4017,7 +4189,9 @@ function TripPlanningContent({
                 endDate={tripEndDate}
                 preferredAirline={loadedTrip?.preferences?.preferredAirline ?? profile?.preferences?.preferredAirline}
                 onFlightSelect={(flight: FlightRouteResult) => setSelectedFlight(flight)}
-                hotel={isRoadTripHotels ? activeDayHotel : activeDayHotel ?? selectedHotel ?? loadedTrip?.hotelOptions?.hotel}
+                stays={budgetStays}
+                sideTrips={trackerSideTrips}
+                hotel={budgetHotel}
                 hotelResponse={
                   isRoadTripHotels
                     ? activeDayFilter !== null
@@ -4162,6 +4336,21 @@ function TripPlanningContent({
                       <button
                         type="button"
                         onClick={() => {
+                          setAdditionalMenuTab("places");
+                          setViewingStopId(null);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
+                          additionalMenuTab === "places"
+                            ? "bg-amber text-white shadow-xs"
+                            : "text-muted hover:text-ink hover:bg-surface"
+                        }`}
+                      >
+                        <span>Locations</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
                           setAdditionalMenuTab("must-visit");
                           setViewingStopId(null);
                         }}
@@ -4194,11 +4383,11 @@ function TripPlanningContent({
                         }`}
                       >
                         <span>Exclude</span>
-                        {excludedLocations.length > 0 && (
+                        {excludedLocations.length + excludedActivities.length > 0 && (
                           <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${
                             additionalMenuTab === "exclude" ? "bg-white/20 text-white" : "bg-border text-muted"
                           }`}>
-                            {excludedLocations.length}
+                            {excludedLocations.length + excludedActivities.length}
                           </span>
                         )}
                       </button>
@@ -4263,9 +4452,9 @@ function TripPlanningContent({
                           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" className="text-muted shrink-0">
                             <path d="M4 4l8 8M12 4l-8 8" />
                           </svg>
-                          <span>Locations & Activities to Not Suggest</span>
+                          <span>Locations to Not Suggest</span>
                         </h4>
-                        <p className="text-xs text-muted mt-0.5">Places, activities, or cities to avoid suggesting on this trip.</p>
+                        <p className="text-xs text-muted mt-0.5">Cities, regions or places to avoid on this trip: nothing in or right around them is suggested.</p>
                         {(!loadedTrip?.preferences?.excludedLocations || loadedTrip.preferences.excludedLocations.length === 0) &&
                           profile?.preferences?.excludedLocations &&
                           profile.preferences.excludedLocations.length > 0 &&
@@ -4276,14 +4465,52 @@ function TripPlanningContent({
                         )}
                       </div>
                       <LocationMultiPicker
-                        label="Add location or activity to not suggest"
-                        placeholder="Search places, activities, or cities to avoid..."
+                        label="Add location to not suggest"
+                        placeholder="Search places or cities to avoid..."
                         places={excludedLocations}
                         onAddPlace={handleAddExcludedLocation}
                         onRemovePlace={handleRemoveExcludedLocation}
                         disabled={!canEditMustVisit || excludedSaving}
                         hideAddButton={true}
                       />
+                      <div className="pt-3 border-t border-border/70">
+                        <h4 className="font-display text-sm font-bold text-ink">Activities Taken Out</h4>
+                        <p className="text-xs text-muted mt-0.5">
+                          Single places you excluded from the plan or suggestions. Only the place itself is left out, and
+                          excluding one doesn&apos;t replan the trip: the next replan leaves it out too.
+                        </p>
+                        {excludedActivities.length === 0 ? (
+                          <p className="text-[11px] text-muted mt-2">
+                            None yet. Use Exclude on an activity or suggestion to take it out.
+                          </p>
+                        ) : (
+                          <ul className="mt-2 flex flex-wrap gap-1.5">
+                            {excludedActivities.map((place) => (
+                              <li
+                                key={place.placeId}
+                                className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-medium text-rose-700"
+                              >
+                                <span className="truncate max-w-48">{place.name}</span>
+                                <button
+                                  type="button"
+                                  disabled={!canEditMustVisit || excludedSaving}
+                                  onClick={() =>
+                                    void handleExcludedActivitiesChange(
+                                      excludedActivities.filter((p) => p.placeId !== place.placeId),
+                                      `${place.name} can be suggested again.`,
+                                    )
+                                  }
+                                  aria-label={`Allow ${place.name} again`}
+                                  title={`Allow ${place.name} again`}
+                                  className="cursor-pointer rounded-full px-0.5 hover:text-rose-900 disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                  ✕
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
                       {excludedSaving && (
                         <p className="text-[11px] text-muted mt-2">Saving and updating suggestions…</p>
                       )}
@@ -4292,6 +4519,13 @@ function TripPlanningContent({
                       )}
                       {excludedError && <p className="text-xs text-red-600 mt-2">{excludedError}</p>}
                     </div>
+                  ) : additionalMenuTab === "places" ? (
+                    <SuggestedPlacesPanel
+                      tripId={tripId}
+                      tripType={loadedTrip?.tripType ?? tripType}
+                      selectedId={pickedSuggestedPlace?.placeId ?? null}
+                      onSelect={setPickedSuggestedPlace}
+                    />
                   ) : additionalMenuTab === "styles" ? (
                     <div className="p-4 overflow-y-auto min-h-0 space-y-3">
                       <div>
@@ -4899,20 +5133,23 @@ function TripPlanningContent({
 
 const STAYS_MEMORY_KEY = (tripId: string) => `waypoint:stay-hotels:${tripId}`;
 
-function readRememberedStays(tripId: string | null | undefined): StayHotels[] {
-  if (!tripId || typeof window === "undefined") return [];
+/** The stays remembered for this trip, if they were looked up for this same plan (`planKey`). */
+function readRememberedStays(tripId: string | null | undefined, planKey: string): StayHotels[] {
+  if (!tripId || !planKey || typeof window === "undefined") return [];
   try {
     const raw = window.sessionStorage.getItem(STAYS_MEMORY_KEY(tripId));
-    const parsed: unknown = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? (parsed as StayHotels[]) : [];
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return [];
+    const kept = parsed as { planKey?: unknown; stays?: unknown };
+    return kept.planKey === planKey && Array.isArray(kept.stays) ? (kept.stays as StayHotels[]) : [];
   } catch {
     return [];
   }
 }
 
-function rememberStays(tripId: string, stays: StayHotels[]): void {
+function rememberStays(tripId: string, planKey: string, stays: StayHotels[]): void {
   try {
-    if (stays.length > 0) window.sessionStorage.setItem(STAYS_MEMORY_KEY(tripId), JSON.stringify(stays));
+    if (stays.length > 0) window.sessionStorage.setItem(STAYS_MEMORY_KEY(tripId), JSON.stringify({ planKey, stays }));
   } catch {
     // storage full or unavailable: the pins just wait for the request
   }
