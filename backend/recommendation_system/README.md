@@ -142,13 +142,21 @@ runs 07:00–23:00 with breakfast, lunch and dinner planned automatically.
   has stops of its own. The route order is stored with the search so a re-plan keeps it. A city only counts as
   worth a trip if it is big (`large_city_population`) or has something to see: a historic center, a park or
   sight within `sight_near_km`, or fame of its own (`places/destinations.py`).
-- *Stored destination list:* for the United States the anchors come from a list scanned from Wikidata once, not a live
-  query (which takes 4 to 55 s). `python scripts/refresh_destinations.py` writes it to
-  `data/destinations_us.json` and, with `--firestore`, to one Firestore document (`datasets/destinations_us`, one
-  write). The API reads that document at most once a day per process (`DestinationStore`), falls back to the file,
-  and refresh it every month or two. Outside the United States there is no list, and the live query is slow and
-  often fails, so a round trip there comes home by the same route, with different stops on the way back, and no
-  search is made. `road_trip.round_trip.search_outside_stored_regions: true` turns the live search back on.
+- *Stored destination list:* the anchors, the cities on the way and the suggested places to add come from a list of
+  places worth a trip of their own, worldwide, scanned once rather than searched live (a live query takes 4 to 55 s).
+  `python scripts/refresh_destinations.py` runs a few worldwide Wikidata queries on QLever (free, no key) and reads the
+  English Wikivoyage guides' lengths (`places/destination_scan.py`), rates every place (`places/destination_rules.py`,
+  config `destinations`) and writes `data/destinations.json.gz` and, with `--firestore`, the Firestore documents
+  (`datasets/destinations` and its parts). The API reads them at most once a day per process (`DestinationStore`),
+  falls back to the file; refresh it every month or two. The rules: cities by size (major: a million people and up,
+  globally recognized; medium: 350k; small: 100k); smaller places only when known for tourism (a resort town, a World
+  Heritage Site in town, a substantial Wikivoyage guide, a gateway to a national park, World Heritage Site or ski
+  area); national parks, World Heritage Sites and famous attractions outside the cities kept. A big city counts its
+  metro area as itself (`extent_km`: Los Angeles reaches Long Beach and Pasadena), and what is inside it is part of it
+  unless it rates `standalone_score` on its own (Versailles). Each place keeps its tier, a 0-100 score (size, fame,
+  Wikivoyage coverage, tourism), its reason in a few words and its extent; suggestions are ranked by the score and
+  return it. Where the list has nothing near (out at sea), a round trip comes home by the same route, with different
+  stops on the way back, unless `road_trip.round_trip.search_outside_stored_regions: true` turns a live search on.
 - *Cities on the way (`search/en_route.py`):* a road trip of at least `en_route.min_route_km` with days to spare
   gets the best cities just off its route (`max_off_route_km`) as stops of their own: worth a trip by the same rules
   as a return anchor, from the same stored list (so only where it covers the trip), `min_gap_from_stops_km` from the

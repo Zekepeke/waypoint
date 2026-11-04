@@ -77,3 +77,35 @@ describe("the calendar's flights, travel and hotels", () => {
     expect(screen.getByText(/6 hr 24 min/)).toBeInTheDocument();
   });
 });
+
+
+describe("a destination trip's day home", () => {
+  // Los Angeles, then San Diego, and the last day only the way home: back from San Diego, then home from Los Angeles.
+  const dayHome = buildTripLogistics({
+    dates: DATES,
+    tripType: "destination",
+    homeFlight: flight("Delta Air Lines", 500),
+    originName: "Chicago, IL",
+    destinationName: "Los Angeles, CA",
+    sideTripFlights: {
+      mode: "flight",
+      legs: [{
+        index: 0, kind: "round_trip", origin: "Los Angeles, CA", destination: "San Diego, CA",
+        departDate: "2026-12-06", returnDate: "2026-12-08", hasFlight: true,
+        flight: flight("Alaska Airlines", 120, { departingAt: "2026-12-06T09:30:00", arrivingAt: "2026-12-06T10:25:00" }),
+      }],
+    } as unknown as SideTripFlights,
+    stays: [
+      stay("Los Angeles, CA", "2026-12-04", "2026-12-06", ["2026-12-04", "2026-12-05"], "Downtown Inn"),
+      stay("San Diego, CA", "2026-12-06", "2026-12-08", ["2026-12-06", "2026-12-07"], "Harbor Hotel"),
+    ],
+  });
+
+  it("checks out, flies back from the additional destination, then flies home, in that order", () => {
+    const day = dayHome.get("2026-12-08") ?? [];
+    // the side trip's way back first (leg0-return), the flight home last (home-return)
+    expect(day.map((i) => i.id)).toEqual(["stay-2026-12-06-stop-out", "leg0-return", "home-return"]);
+    expect(day[0].title).toBe("Check out: Harbor Hotel");
+    expect(day[2].detail).toMatch(/Delta Air Lines/);
+  });
+});

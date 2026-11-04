@@ -654,3 +654,22 @@ def test_deduplicate_flights_based_on_flight_id():
     assert len(deduped) == 2
     assert deduped[0].id == "FLIGHT-123"
     assert deduped[1].id == "FLIGHT-456"
+
+
+def test_a_busy_route_keeps_the_cheapest_flights_and_one_of_each_other_airline():
+    """Washington to London can return hundreds of offers, and every option kept is stored in the trip's document
+    (1 MiB at most): a search keeps the cheapest, plus the cheapest of each airline beyond them."""
+    from app.schemas.flights import AirportLocation, FlightRouteResult
+    from app.services.flights.service import MAX_CHEAPEST, MAX_OPTIONS, keep_best_options
+
+    airport = AirportLocation(iata="IAD", name="Dulles", latitude=38.95, longitude=-77.45)
+
+    def offer(i, airline):
+        return FlightRouteResult(id=f"off_{i}", origin_airport=airport, destination_airport=airport, airline=airline,
+                                 flight_number=str(i), price_usd=500.0 + i, duration_text="7h", stops=0)
+
+    offers = [offer(i, "British Airways") for i in range(300)] + [offer(300 + i, f"Airline {i}") for i in range(30)]
+    kept = keep_best_options(offers)
+    assert len(kept) == MAX_OPTIONS and kept[:MAX_CHEAPEST] == offers[:MAX_CHEAPEST]
+    assert {o.airline for o in kept[MAX_CHEAPEST:]} == {f"Airline {i}" for i in range(MAX_OPTIONS - MAX_CHEAPEST)}
+    assert keep_best_options(offers[:10]) == offers[:10]  # a short list is kept whole

@@ -302,6 +302,7 @@ def save_generation(
         if rec.place_id in photos:
             _apply_photo(rec, photos[rec.place_id])
     Pool(trip_id, None, photos=photos).apply_photos(days)
+    with_photos(metadata.get("suggestedPlaces") or [], photos)  # and the suggested places' found since
 
     def ops() -> Iterable[tuple[str, DocumentReference, Optional[dict[str, Any]]]]:
         yield from stale
@@ -458,6 +459,26 @@ def _apply_photo(target: Union[Recommendation, Activity], photo: dict[str, Any])
     target.image_credit = photo.get("imageCredit")
     target.image_credit_url = photo.get("imageCreditUrl")
     target.photo_checked = True
+
+
+PHOTO_KEYS = ("imageUrl", "imageCredit", "imageCreditUrl", "photoChecked")
+
+
+def with_photos(places: list[dict[str, Any]], photos: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """The suggested places to add (as stored with the plan: generation/latest's suggestedPlaces), each given the
+    photo found for it (place id -> photo_fields) unless it has one, or was found to have none, already. In place;
+    returns them."""
+    for place in places:
+        photo = photos.get(place.get("placeId") or "")
+        if photo and not (place.get("imageUrl") or place.get("photoChecked")):
+            place.update({k: photo.get(k) for k in PHOTO_KEYS})
+    return places
+
+
+def load_place_photos(db: FirestoreClient, trip_id: str) -> dict[str, dict[str, Any]]:
+    """The photos found for the trip's places since its plan was saved (place id -> photo_fields): one read."""
+    snap = _photos_ref(db, trip_id).get()
+    return ((snap.to_dict() or {}).get("places") or {}) if snap.exists else {}
 
 
 def save_place_photos(db: FirestoreClient, trip_id: str, photos: dict[str, dict[str, Any]]) -> int:

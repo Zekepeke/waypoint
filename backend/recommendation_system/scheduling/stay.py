@@ -11,6 +11,7 @@ timed with one, its weakest other places make way. Must-visit restaurants are pi
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 from typing import Optional
 
@@ -201,7 +202,9 @@ def _open_that_day(sc: Optional[ScoredCandidate], day: date) -> bool:
 
 def _days_their_pillars_are_open(zones: list[DayZone], dates: list[date]) -> list[DayZone]:
     """The days' sections in an order where each pillar is open on its day: which date gets which part of the city
-    is free, so a museum closed on Mondays isn't the pillar of the Monday (and left out of the trip)."""
+    is free, so a museum closed on Mondays isn't the pillar of the Monday (and left out of the trip). When no other day
+    can take the section (a short stay, its other pillars shut that day too), the day is built around the section's
+    best place open that day instead."""
     zones = list(zones)
     for i, d in enumerate(dates):
         if _open_that_day(zones[i].pillar, d):
@@ -210,6 +213,13 @@ def _days_their_pillars_are_open(zones: list[DayZone], dates: list[date]) -> lis
             if j != i and _open_that_day(zones[i].pillar, dates[j]) and _open_that_day(zones[j].pillar, d):
                 zones[i], zones[j] = zones[j], zones[i]
                 break
+        else:
+            zone = zones[i]
+            open_today = [sc for sc in zone.places if sc is not zone.pillar and _open_that_day(sc, d)]
+            if zone.pillar is not None and open_today:
+                pillar = max(open_today, key=lambda sc: sc.score)
+                zones[i] = replace(zone, pillar=pillar,
+                                   picks=[pillar, *(sc for sc in zone.picks if sc is not pillar)])
     return zones
 
 

@@ -41,7 +41,8 @@ def side_trip_legs(hub: str, extras: Sequence[str], dates: Sequence[date]) -> li
     for block in blocks:
         starts.append(dates[cursor])
         cursor += block.days
-    # blocks are: hub, extra 1, ..., extra n, hub again (no travel days when flying)
+    # blocks are: hub, extra 1, ..., extra n, the day home (no travel days when flying): the last extra flies back to
+    # the hub the morning of the day home, the flight home leaves later that day
     places = [hub, *extras, hub]
     if len(extras) == 1:
         return [SideTripLeg(index=0, kind="round_trip", origin=hub, destination=extras[0],
@@ -133,7 +134,7 @@ async def resolve_side_trips(
     found.searched_at = now.isoformat()
     try:
         await asyncio.to_thread(lambda: db.collection("trips").document(trip_id).set(
-            {"sideTripFlights": found.model_dump(by_alias=True, mode="json")}, merge=True))
+            {"sideTripFlights": found.model_dump(by_alias=True, mode="json", exclude={"trip_version"})}, merge=True))
     except Exception as exc:
         logger.warning("Could not store side trip flights for trip %s: %r", trip_id, exc)
     return found

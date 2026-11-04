@@ -60,6 +60,15 @@ class Place:
     includes: tuple[str, ...] = ()  # famous things inside it, folded into this visit (the Pietà in St. Peter's)
     population: Optional[int] = None  # settlements found by the destination search (Wikidata)
     area: bool = False  # a town or region rather than a specific place (must-visit lookups set this)
+    # Places in the stored destination list (places/destination_rules.py): why it is worth a trip of its own, rated
+    # once when the list is built. tier: "major", "medium", "small" (cities by size), "town" (a smaller place known
+    # for tourism) or "sight" (a national park, World Heritage Site or famous attraction); worth_score 0-100;
+    # worth_reason in a few words ("Ski town"); extent_km, how far the city reaches from its center (a metro
+    # area for a big one: Los Angeles takes in Long Beach and Pasadena). None for places found any other way.
+    tier: Optional[str] = None
+    worth_score: Optional[float] = None
+    worth_reason: Optional[str] = None
+    extent_km: Optional[float] = None
 
     def merge(self, other: "Place") -> None:
         """Fill fields this sighting lacks from another sighting of the same place (e.g. a Wikipedia

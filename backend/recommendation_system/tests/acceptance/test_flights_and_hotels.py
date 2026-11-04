@@ -86,12 +86,21 @@ def test_swapping_the_flight_saves_the_pick(trip_api, trip_state):
     assert trip_state.doc["flightRoute"]["flight"]["flightNumber"] == "UA2"
 
 
-def test_a_flight_not_on_a_preferred_airline_says_so_and_points_to_the_swap(trip_api, trip_state):
+def test_a_flight_on_the_preferred_airline_is_chosen_when_one_is_available(trip_api, trip_state):
     trip_state.doc["flightRoute"] = flight_route(flight("Spirit Airlines", "NK1"), flight("Delta Air Lines", "DL2"))
     put_preferences(trip_api, preferredAirlines=["Delta Air Lines"])
     res = trip_api.get("/trips/trip-1/flight-route").json()
-    assert res["preferredMatch"] == "available" and [o["preferred"] for o in res["options"]] == [False, True]
-    put_preferences(trip_api, version=1, preferredAirlines=["Qantas"])
+    assert res["flight"]["flightNumber"] == "DL2" and res["preferredMatch"] == "chosen"
+    assert [o["preferred"] for o in res["options"]] == [False, True]
+
+
+def test_a_flight_the_traveler_picked_is_kept_and_says_a_preferred_one_is_there(trip_api, trip_state):
+    trip_state.doc["flightRoute"] = flight_route(flight("Spirit Airlines", "NK1"), flight("Delta Air Lines", "DL2"))
+    put_preferences(trip_api, preferredAirlines=["Delta Air Lines"])
+    trip_api.put("/trips/trip-1/flight-route/select?expectedVersion=1", json={"optionIndex": 0})
+    res = trip_api.get("/trips/trip-1/flight-route").json()
+    assert res["flight"]["flightNumber"] == "NK1" and res["preferredMatch"] == "available"
+    put_preferences(trip_api, version=2, preferredAirlines=["Qantas"])
     none = trip_api.get("/trips/trip-1/flight-route").json()
     assert none["preferredMatch"] == "none" and none["hasFlight"]  # still offered, with options to swap to
 
@@ -105,6 +114,34 @@ def test_flights_on_an_avoided_airline_never_show_and_picking_counts_the_rest(tr
     trip_api.put("/trips/trip-1/flight-route/select?expectedVersion=1", json={"optionIndex": 1})
     assert trip_state.doc["flightRoute"]["flight"]["flightNumber"] == "UA3"  # the second one shown, not stored
     assert len(trip_state.doc["flightRoute"]["options"]) == 3  # every option found stays stored
+
+
+def _side_trips(*options: dict[str, Any]) -> dict[str, Any]:
+    leg = {"index": 0, "kind": "round_trip", "origin": "Los Angeles", "destination": "San Francisco",
+           "departDate": "2026-12-06", "returnDate": "2026-12-08", "hasFlight": True, "flight": options[0],
+           "options": list(options)}
+    return {"mode": "flight", "signature": "sig", "legs": [leg]}
+
+
+def test_swapping_a_side_trip_flight_saves_the_pick_with_the_trip(trip_api, trip_state):
+    trip_state.doc["sideTripFlights"] = _side_trips(flight("Delta Air Lines", "DL7"), flight("Alaska Airlines", "AS8"))
+    res = trip_api.put("/trips/trip-1/flights/side-trips/select?expectedVersion=0", json={"legIndex": 0, "optionIndex": 1})
+    assert res.status_code == 200, res.text
+    assert res.json()["legs"][0]["flight"]["flightNumber"] == "AS8" and res.json()["tripVersion"] == 1
+    assert trip_state.doc["sideTripFlights"]["legs"][0]["flight"]["flightNumber"] == "AS8"  # kept for the next visit
+    assert len(trip_state.doc["sideTripFlights"]["legs"][0]["options"]) == 2
+
+
+def test_a_side_trip_pick_counts_only_the_flights_shown_and_needs_the_version(trip_api, trip_state):
+    trip_state.doc["sideTripFlights"] = _side_trips(flight("Spirit Airlines", "NK1"), flight("Delta Air Lines", "DL2"),
+                                                    flight("United Airlines", "UA3"))
+    put_preferences(trip_api, excludedAirlines=["Spirit Airlines"])
+    trip_api.put("/trips/trip-1/flights/side-trips/select?expectedVersion=1", json={"legIndex": 0, "optionIndex": 1})
+    assert trip_state.doc["sideTripFlights"]["legs"][0]["flight"]["flightNumber"] == "UA3"
+    assert trip_api.put("/trips/trip-1/flights/side-trips/select",
+                        json={"legIndex": 0, "optionIndex": 0}).status_code == 400  # no version: refused
+    assert trip_api.put("/trips/trip-1/flights/side-trips/select?expectedVersion=2",
+                        json={"legIndex": 3, "optionIndex": 0}).status_code == 400  # no such leg
 
 
 def test_a_side_trip_only_avoided_airlines_fly_is_driven_instead():

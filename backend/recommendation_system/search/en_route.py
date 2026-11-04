@@ -20,7 +20,7 @@ from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import LatLng, Place, ResolvedStop, Route, driving_days
 from recommendation_system.places import PlacesClient
 from recommendation_system.search.exclusions import PlacesToAvoid
-from recommendation_system.search.round_trip import anchor_stop, draws_people
+from recommendation_system.search.round_trip import anchor_stop, draws_people, fame_points, famous_enough
 from recommendation_system.search.route_frame import RouteFrame
 
 logger = logging.getLogger(__name__)
@@ -46,17 +46,19 @@ def pick_en_route_cities(
     scored: list[tuple[float, float, Place]] = []
     for place in candidates:
         is_city = place.primary_type == "city" or (place.population or 0) >= rt_cfg.min_population
-        if not is_city or place.notability < rt_cfg.min_notability:
+        if not is_city or not famous_enough(place, config):
             continue
         worth, near_sight = draws_people(place, candidates, config)
         if not worth:
             continue
-        if any(geo.haversine_km(place.location, s) < cfg.min_gap_from_stops_km for s in stops):
+        reach = place.extent_km or 0.0  # a big city's own area: its edge is what's near a stop or the road
+        if any(geo.haversine_km(place.location, s) < max(cfg.min_gap_from_stops_km, reach) for s in stops):
             continue
         off, along = frame.locate(place.location)
+        off = max(0.0, off - reach)
         if off > cfg.max_off_route_km:
             continue
-        score = math.log1p(place.notability) + 0.4 * near_sight
+        score = fame_points(place) + 0.4 * near_sight
         score += 0.3 * ((place.population or 0) >= rt_cfg.large_city_population) - 0.02 * off
         scored.append((score, along, place))
     chosen: list[tuple[float, Place]] = []

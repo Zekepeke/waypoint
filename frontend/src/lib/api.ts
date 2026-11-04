@@ -1894,6 +1894,8 @@ export interface SideTripFlights {
   mode: "flight" | "road" | string;
   note?: string | null;
   legs: SideTripLeg[];
+  /** Set when the call changed the trip (a flight picked): its new version. */
+  tripVersion?: number | null;
 }
 
 /** A city or national park worth adding to the trip as a stop of its own (backend search/suggested_places.py). */
@@ -1911,11 +1913,20 @@ export interface SuggestedPlace {
   distanceKm: number;
   /** Road trips: how far along the drive it lies. */
   alongKm?: number | null;
+  /** How it rated as a place worth a trip of its own, 0-100 (backend places/destination_rules.py). */
+  score?: number | null;
+  /** Cities by size ("major", "medium", "small"), a smaller place known for tourism ("town"), or a park or sight. */
+  tier?: "major" | "medium" | "small" | "town" | "sight" | null;
+  /** Its photo, found once and kept with the plan, or that none was (photoChecked: the card shows a map). */
+  imageUrl?: string | null;
+  imageCredit?: string | null;
+  imageCreditUrl?: string | null;
+  photoChecked?: boolean;
 }
 
 export interface TripSuggestedPlaces {
   places: SuggestedPlace[];
-  /** Why there are none, when that isn't just "none found" (outside the United States, no plan yet). */
+  /** Why there are none, when that isn't just "none found" (no list of places near the trip, no plan yet). */
   note?: string | null;
 }
 
@@ -1947,6 +1958,22 @@ export async function addTripAdditionalLocation(
 /** The flights to a destination trip's extra destinations, or why they are driven. */
 export async function getTripSideTripFlights(tripId: string, token?: string): Promise<SideTripFlights> {
   return request<SideTripFlights>(`/trips/${encodeURIComponent(tripId)}/flights/side-trips`, { method: "GET" }, token);
+}
+
+/** Keep the flight picked for one side-trip leg with the trip; optionIndex counts the leg's options as shown. */
+export async function selectSideTripFlight(
+  tripId: string,
+  legIndex: number,
+  optionIndex: number,
+  token?: string,
+): Promise<SideTripFlights> {
+  const flights = await request<SideTripFlights>(
+    `/trips/${encodeURIComponent(tripId)}/flights/side-trips/select?${expectedVersion(tripId)}`,
+    { method: "PUT", body: JSON.stringify({ legIndex, optionIndex }) },
+    token,
+  );
+  rememberTripVersion(tripId, flights.tripVersion);
+  return flights;
 }
 
 /** Hotel suggestions for one place a road trip sleeps: a stop it stays at, or a night on the road. */

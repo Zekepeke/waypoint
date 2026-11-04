@@ -59,7 +59,7 @@ def test_tight_budget_is_met_with_cheaper_places(config):
     # Same days and pace: the plan is cheaper, not shorter.
     assert len(fitted.days) == 3
     assert all(sum(not a.is_meal for a in d.activities) == config.pace["packed"].activities_per_day
-               for d in fitted.days)
+               for d in fitted.days if d.kind != "departure")  # the day home has nothing planned
     free = [r for r in fitted.recommendations if r.status == "scheduled" and r.estimated_cost_usd == 0
             and not r.category in config.meals.categories]
     assert any("budget" in reason for r in free for reason in r.reasons)

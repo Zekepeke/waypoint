@@ -67,9 +67,10 @@ def test_multi_destination_plan_scheduling():
     nice_days, paris_days = names.count("Nice"), names.count("Paris")
     assert nice_days >= 1, "the extra destination must have a day of activities"
     assert paris_days > nice_days, "the main destination has the most days"
-    assert nice_days + paris_days == 7
-    # Paris first, a side trip to Nice, and back to Paris for the way home
-    assert names[0] == "Paris" and names[-1] == "Paris" and "Nice" in names[1:-1]
+    assert nice_days + paris_days == 6
+    # Paris first, a side trip to Nice, and a last day that is only the way home: back to Paris, then home
+    assert names[0] == "Paris" and "Nice" in names[1:-1]
+    assert result.days[-1].kind == "departure" and names[-1] == "Nice → Paris → home"
     assert [(l.from_stop, l.to_stop) for l in result.legs] == [(0, 1), (1, 0)]
     assert result.stops[0].days == paris_days and result.stops[1].days == nice_days
 
@@ -214,7 +215,9 @@ def test_a_driven_side_trip_has_travel_days_and_says_why():
     assert kinds.count("transit") == 4  # 10 h at 6 h a day is two days each way
     assert all(l.mode == "road" and l.transit_days == 2 for l in result.legs)
     assert any("No flights were found to Nice" in w for w in result.warnings)
-    assert result.days[-1].stop_name == "Paris" and result.days[-1].kind == "explore"
+    # driven back to Paris over the days before, then the day home from Paris
+    assert result.days[-2].kind == "transit"
+    assert result.days[-1].stop_name == "Paris → home" and result.days[-1].kind == "departure"
 
 
 def test_flown_side_trips_use_no_travel_days_and_say_nothing():
@@ -225,4 +228,5 @@ def test_flown_side_trips_use_no_travel_days_and_say_nothing():
         preferences=TripPreferences(styles=["sightseeing"]),
     )
     result = plan(req, _nice_paris_pool(), config)
-    assert all(d.kind == "explore" for d in result.days) and all(l.mode == "flight" for l in result.legs)
+    assert all(d.kind == "explore" for d in result.days[:-1]) and result.days[-1].kind == "departure"
+    assert all(l.mode == "flight" for l in result.legs)

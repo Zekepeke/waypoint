@@ -22,6 +22,7 @@ import {
   updateTripExcludedLocations,
   updateTripPreferences,
   selectTripFlightOption,
+  selectSideTripFlight,
   getTripHotels,
   getTripStayHotels,
   getTripSideTripFlights,
@@ -43,6 +44,8 @@ import {
   type TripType,
 } from "@/lib/api";
 import { buildFlightLegs, placeFlightLegs } from "@/lib/flightLegs";
+import { buildTripLogistics } from "@/lib/calendarLogistics";
+import { LogisticsTimeline } from "@/components/calendar/TripLogistics";
 import { auth } from "@/lib/firebase";
 import { Button, Modal, Toast } from "@/components/ui";
 import TripMembersPanel from "@/components/planning/TripMembersPanel";
@@ -1456,6 +1459,8 @@ function TripPlanningContent({
         dayWeather: day.dayWeather,
         locations: visits,
         totalStops: visits.length,
+        planDate: day.planDate,
+        kind: day.kind,
       };
     });
   }, [shownLocations, planDaysState]);
@@ -1553,7 +1558,7 @@ function TripPlanningContent({
   const sideTripFlights =
     flightsEnabled && sideTripFlightsFor && sideTripFlightsFor.tripId === tripId ? sideTripFlightsFor.flights : null;
   // The flight picked for each extra-destination leg (by leg index) in place of the one found: shown on the map and
-  // counted by the cost tracker. Kept for this visit (only the main flight's pick is saved with the trip).
+  // counted by the cost tracker at once, and saved with the trip (then it is the leg's own flight, read back as such).
   const [sideLegPicksFor, setSideLegPicksFor] = useState<{ tripId: string | null; picks: Record<number, FlightRouteResult> }>(
     { tripId: null, picks: {} }
   );
@@ -1562,12 +1567,30 @@ function TripPlanningContent({
     [sideLegPicksFor, tripId]
   );
   const pickSideLeg = React.useCallback(
-    (legIndex: number, flight: FlightRouteResult) =>
+    (legIndex: number, flight: FlightRouteResult) => {
       setSideLegPicksFor((prev) => ({
         tripId,
         picks: { ...(prev.tripId === tripId ? prev.picks : {}), [legIndex]: flight },
-      })),
-    [tripId]
+      }));
+      const leg = sideTripFlights?.legs.find((l) => l.index === legIndex);
+      const key = (f: FlightRouteResult) => (f.id || f.flightNumber || "").trim().replace(/\s+/g, "").toUpperCase();
+      const optionIndex = leg?.options?.findIndex((o) => key(o) !== "" && key(o) === key(flight)) ?? -1;
+      if (!tripId || optionIndex < 0) return; // nothing to match it to: the pick stays for this visit only
+      void selectSideTripFlight(tripId, legIndex, optionIndex)
+        .then((saved) => {
+          setSideTripFlightsFor({ tripId, flights: saved });
+          setSideLegPicksFor((prev) => {
+            if (prev.tripId !== tripId) return prev;
+            const rest = { ...prev.picks };
+            delete rest[legIndex]; // saved: the leg's own flight now
+            return { tripId, picks: rest };
+          });
+        })
+        .catch(() => {
+          // not saved (the trip changed meanwhile, or offline): the pick still shows for this visit
+        });
+    },
+    [tripId, sideTripFlights]
   );
   // The flights of a destination trip (A to B, B to C, C to B, B to A…), each a pseudo-day in the day bar: no itinerary
   // day, just that flight's path highlighted on the map.
@@ -1576,9 +1599,8 @@ function TripPlanningContent({
   const shownSuggestedPlace = isAddStopsOpen && additionalMenuTab === "places" ? pickedSuggestedPlace : null;
   // Adding the picked place to the trip, then on to the trip's form to regenerate it with the place in.
   const [addingPlace, setAddingPlace] = useState<{ placeId: string; error: string | null } | null>(null);
-  const addPickedPlace = async () => {
-    const place = shownSuggestedPlace;
-    if (!place || !tripId) return;
+  const addSuggestedPlace = async (place: SuggestedPlace) => {
+    if (!tripId) return;
     setAddingPlace({ placeId: place.placeId, error: null });
     try {
       await addTripAdditionalLocation(tripId, place);
@@ -1590,15 +1612,6 @@ function TripPlanningContent({
       });
     }
   };
-  const addLocation =
-    shownSuggestedPlace && tripId && canEditMustVisit
-      ? {
-          name: shownSuggestedPlace.name,
-          busy: addingPlace?.placeId === shownSuggestedPlace.placeId && addingPlace.error === null,
-          error: addingPlace?.placeId === shownSuggestedPlace.placeId ? addingPlace.error : null,
-          onAdd: () => void addPickedPlace(),
-        }
-      : null;
   const focusPlace = React.useMemo(
     () =>
       shownSuggestedPlace
@@ -1655,7 +1668,7 @@ function TripPlanningContent({
   );
   // Each flight where it happens among the days (the day bar), in the same order as the map's.
   const placedFlightLegs = React.useMemo(
-    () => placeFlightLegs(flightLegs, rawPlanDays.map((d) => d.stopIndex)),
+    () => placeFlightLegs(flightLegs, rawPlanDays.map((d) => d.stopIndex), rawPlanDays.map((d) => d.kind)),
     [flightLegs, rawPlanDays],
   );
   const activeFlightLeg = pickedFlightLeg != null && pickedFlightLeg < flightLegs.length ? pickedFlightLeg : null;
@@ -1687,9 +1700,13 @@ function TripPlanningContent({
   const isRoundRoadTrip =
     (loadedTrip?.tripType ?? tripType) === "road_trip" &&
     Boolean(loadedTrip?.roundTrip ?? loadedTrip?.isRoundTrip ?? loadedTrip?.preferences?.roundTrip);
+  // The way home needs no hotel: a round road trip's last day, and a destination trip's day home (its flights only).
   const homeBoundDay = React.useCallback(
-    (dayNumber: number | null | undefined) => isRoundRoadTrip && dayNumber != null && dayNumber === lastDayNumber,
-    [isRoundRoadTrip, lastDayNumber]
+    (dayNumber: number | null | undefined) =>
+      dayNumber != null &&
+      ((isRoundRoadTrip && dayNumber === lastDayNumber) ||
+        planDaysState.find((d) => d.dayNumber === dayNumber)?.kind === "departure"),
+    [isRoundRoadTrip, lastDayNumber, planDaysState]
   );
   const stayForDayNumber = React.useCallback(
     (dayNumber: number): StayHotels | null => {
@@ -1727,6 +1744,27 @@ function TripPlanningContent({
       })),
     };
   }, [sideTripFlights, sideLegPicks]);
+
+  // A destination trip's day home holds only the way home: its flights (the picks), and checking out. The same entries
+  // the calendar shows (lib/calendarLogistics).
+  const logisticsByDate = React.useMemo(
+    () =>
+      buildTripLogistics({
+        dates: rawPlanDays.map((d) => d.date),
+        tripType: loadedTrip?.tripType ?? tripType,
+        homeFlight: flightsEnabled ? selectedFlight ?? loadedTrip?.flightRoute?.flight ?? null : null,
+        originName: loadedTrip?.startingCity,
+        destinationName: loadedTrip?.primaryDestination ?? loadedTrip?.destinationSummary,
+        sideTripFlights,
+        sideLegPicks,
+        planDays: rawPlanDays,
+        hotelsEnabled,
+        stays: stayHotels,
+        hotelOptions: loadedTrip?.hotelOptions ?? null,
+      }),
+    [rawPlanDays, loadedTrip, tripType, flightsEnabled, selectedFlight, sideTripFlights, sideLegPicks, hotelsEnabled,
+     stayHotels]
+  );
 
   // Whether to say "Hotels cannot be located currently" for a day: the lookup has finished and found no lodging for it.
   // While it is still looking, the day says nothing (no flash of the message before the hotels arrive).
@@ -3517,6 +3555,17 @@ function TripPlanningContent({
                           />
                         </header>
 
+                        {dayGroup.kind === "departure" && (
+                          <div className="px-1 space-y-2" data-testid="day-home">
+                            <p className="text-xs text-muted">
+                              The way home: nothing else is planned for this day.
+                            </p>
+                            <div className="relative space-y-2">
+                              <LogisticsTimeline items={logisticsByDate.get(dayGroup.planDate ?? "") ?? []} />
+                            </div>
+                          </div>
+                        )}
+
                         {/* Activity tiles for this day, with a slot before, between and after them to add a place,
                             and drag and drop to rearrange them (also across days). */}
                         <PersonalPlanDay day={planDateOf(dayGroup.dayNumber)} personal={personal} groupVisits={candidatesFromLocations(dayGroup.locations)} firstNumber={firstPinNumber(mapLocations, planDateOf(dayGroup.dayNumber))}>
@@ -4184,7 +4233,6 @@ function TripPlanningContent({
           routeData={routePending ? null : routeData}
           routePending={routePending}
           focusPlace={focusPlace}
-          addLocation={addLocation}
           tripType={loadedTrip?.tripType ?? tripType}
           startCityName={loadedTrip?.startingCity}
           destinationCityName={loadedTrip?.primaryDestination}
@@ -4608,6 +4656,8 @@ function TripPlanningContent({
                       tripType={loadedTrip?.tripType ?? tripType}
                       selectedId={pickedSuggestedPlace?.placeId ?? null}
                       onSelect={setPickedSuggestedPlace}
+                      onAdd={tripId && canEditMustVisit ? (place) => void addSuggestedPlace(place) : undefined}
+                      adding={addingPlace}
                     />
                   ) : additionalMenuTab === "styles" ? (
                     <div className="p-4 overflow-y-auto min-h-0 space-y-3">
