@@ -9,6 +9,7 @@ from recommendation_system.domain.place import LatLng, Place
 from recommendation_system.domain.trip import (
     Bubble,
     LocationOption,
+    MustVisitSkip,
     ResolvedStop,
     Route,
     RouteLeg,
@@ -21,6 +22,7 @@ __all__ = [
     "Candidate",
     "LatLng",
     "LocationOption",
+    "MustVisitSkip",
     "Place",
     "ResolvedStop",
     "Route",

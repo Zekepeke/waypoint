@@ -6,7 +6,6 @@ from datetime import date, datetime, timezone
 
 import pytest
 
-from app.errors import MustVisitOutsideTrip
 from recommendation_system import engine
 from recommendation_system.api import service
 from recommendation_system.config import get_recommender_config
@@ -112,10 +111,14 @@ def test_narrowing_the_distance_keeps_must_visits_picked_under_the_wider_one(con
     def request(**prefs):
         return make_request(preferences={"styles": WIDE, **prefs}, mustVisit=must(montserrat))
 
-    # Picked when the trip went 20 km out; on a trip that stays in the city it isn't on the trip...
-    assert asyncio.run(engine.generate(request(detourKm=20), fake_client, config, now=NOW))
-    with pytest.raises(MustVisitOutsideTrip):
-        asyncio.run(engine.generate(request(detourKm=0), FakePlacesClient(config), config, now=NOW))
+    # Picked when the trip went 20 km out; on a trip that stays in the city it isn't on the trip: the plan is made
+    # without it and reports it as outside the trip (it used to fail the whole generation)...
+    wide = asyncio.run(engine.generate(request(detourKm=20), fake_client, config, now=NOW))
+    assert [(r.name, r.status) for r in wide.must_visit_results] == [(montserrat, "scheduled")]
+    narrow = asyncio.run(engine.generate(request(detourKm=0), FakePlacesClient(config), config, now=NOW))
+    assert [(r.name, r.status, r.reason) for r in narrow.must_visit_results] == [
+        (montserrat, "unscheduled", "outside_trip")]
+    assert montserrat not in {a.name for d in narrow.days for a in d.activities}
     # ...unless it was picked under the wider range, which the preferences endpoint records.
     result = asyncio.run(engine.generate(request(detourKm=0, mustVisitDetourKm=20), FakePlacesClient(config), config,
                                          now=NOW))

@@ -102,13 +102,86 @@ def test_generate_plans_must_visits(api):
     assert any(a["name"] == "Llibreria Petita" and a["mustVisit"] for a in acts)
 
 
-def test_generate_with_an_outside_must_visit_is_422_not_a_fallback_plan(api):
+def test_generate_with_an_outside_must_visit_plans_the_rest_and_says_why(api):
+    """Was a 422 MUST_VISIT_OUTSIDE_TRIP (which also failed everyone else's plan). Now: 200, a real plan (not the
+    baseline fallback), the place unscheduled with a reason, and a 'Couldn't fit' warning. Adding it is still
+    a 422 (see test_adding_a_place_off_the_trip_is_422)."""
     res = api.post("/trips/trip-1/generate?expectedVersion=0",
                    json={**GENERATE, "mustVisit": [{"placeId": poi_id("Eiffel Tower"), "name": "Eiffel Tower"}]})
-    assert res.status_code == 422
-    error = res.json()["error"]
-    assert error["code"] == "MUST_VISIT_OUTSIDE_TRIP" and error["field"] == "mustVisit"
-    assert "Eiffel Tower" in error["message"]
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["mustVisitResults"] == [{
+        "placeId": poi_id("Eiffel Tower"), "name": "Eiffel Tower", "status": "unscheduled",
+        "reason": "outside_trip", "reasonText": "It's outside the area this trip covers."}]
+    assert not any("Baseline" in w for w in body["warnings"]) and body["days"]
+    assert any(w.startswith("Couldn't fit Eiffel Tower") for w in body["warnings"])
+
+
+def test_generate_reports_a_mix_and_regenerating_replaces_the_results(api):
+    mixed = [{"placeId": poi_id("Llibreria Petita"), "name": "Llibreria Petita"},
+             {"placeId": poi_id("Eiffel Tower"), "name": "Eiffel Tower"}]
+    first = api.post("/trips/trip-1/generate?expectedVersion=0", json={**GENERATE, "mustVisit": mixed}).json()
+    assert [(r["name"], r["status"]) for r in first["mustVisitResults"]] == [
+        ("Llibreria Petita", "scheduled"), ("Eiffel Tower", "unscheduled")]
+    assert "reason" not in first["mustVisitResults"][0] or first["mustVisitResults"][0]["reason"] is None
+    second = api.post("/trips/trip-1/generate?expectedVersion=0",
+                      json={**GENERATE, "mustVisit": mixed[:1]}).json()
+    assert [(r["name"], r["status"]) for r in second["mustVisitResults"]] == [("Llibreria Petita", "scheduled")]
+    activity = next(a for d in second["days"] for a in d["activities"] if a["name"] == "Llibreria Petita")
+    assert activity["mustVisit"] is True
+
+
+def test_generate_plans_every_members_must_visits_even_if_the_request_lists_fewer(api, monkeypatch):
+    """The trip's own list is merged into whatever the request sends, one entry per place."""
+    stored = trip(must_visit=[{"placeId": poi_id("Llibreria Petita"), "name": "Llibreria Petita", "addedBy": "uid-9"}])
+    monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, trip_id: stored)
+    res = api.post("/trips/trip-1/generate?expectedVersion=0",
+                   json={**GENERATE, "mustVisit": [{"placeId": poi_id("Sagrada Família"), "name": "Sagrada Família"},
+                                                   {"placeId": poi_id("Llibreria Petita"), "name": "Llibreria Petita"}]})
+    assert res.status_code == 200, res.text
+    assert [r["name"] for r in res.json()["mustVisitResults"]] == ["Llibreria Petita", "Sagrada Família"]
+
+
+def test_generation_never_changes_the_must_visit_list(api, monkeypatch):
+    writes = []
+    monkeypatch.setattr(rec_router.trips_repo, "set_must_visit", lambda *a, **k: writes.append(a))
+    monkeypatch.setattr(rec_router.trips_repo, "add_must_visit", lambda *a, **k: writes.append(a))
+    monkeypatch.setattr(rec_router.trips_repo, "remove_must_visit", lambda *a, **k: writes.append(a))
+    api.post("/trips/trip-1/generate?expectedVersion=0",
+             json={**GENERATE, "mustVisit": [{"placeId": poi_id("Eiffel Tower"), "name": "Eiffel Tower"}]})
+    assert writes == []
+
+
+def test_a_search_left_out_a_place_is_remembered_when_the_search_is_reused(api):
+    api.post("/trips/trip-1/generate?expectedVersion=0",
+             json={**GENERATE, "mustVisit": [{"placeId": poi_id("Eiffel Tower"), "name": "Eiffel Tower"}]})
+    again = api.post("/trips/trip-1/generate?expectedVersion=0",
+                     json={**GENERATE, "mustVisit": [{"placeId": poi_id("Eiffel Tower"), "name": "Eiffel Tower"}]}).json()
+    assert again["reusedSearchPool"] is True
+    assert [(r["status"], r["reason"]) for r in again["mustVisitResults"]] == [("unscheduled", "outside_trip")]
+
+
+def test_a_search_stored_before_ids_were_kept_is_searched_again_when_it_has_must_visits(api):
+    body = {**GENERATE, "mustVisit": [{"placeId": poi_id("Sagrada Família"), "name": "Sagrada Família"}]}
+    api.post("/trips/trip-1/generate?expectedVersion=0", json=body)
+    latest = service.repo.load_latest(None, "trip-1")
+    del latest["mustVisitPlaceIds"], latest["mustVisitSkips"], latest["mustVisitResults"]  # as stored before Story 13
+    latest["request"] = body  # the real repository stores the request with the generation; FakeStore doesn't
+    again = api.post("/trips/trip-1/generate?expectedVersion=0", json=body).json()
+    assert again["reusedSearchPool"] is False
+    assert [r["status"] for r in again["mustVisitResults"]] == ["scheduled"]
+
+
+def test_a_plan_generated_before_results_were_kept_still_loads_with_none():
+    from datetime import datetime, timezone
+
+    old = {"generatedAt": datetime(2026, 9, 1, tzinfo=timezone.utc), "status": "complete", "warnings": ["w"],
+           "stops": [], "legs": []}  # no mustVisitResults, as stored before this story
+    assert service.plan_response("trip-1", old, [], []).must_visit_results == []
+    assert service.plan_response("trip-1", None, [], []).must_visit_results == []
+    kept = service.plan_response("trip-1", {**old, "mustVisitResults": [
+        {"placeId": "a", "name": "A", "status": "unscheduled", "reason": "no_room", "reasonText": "No day had room for it."}]}, [], [])
+    assert [(r.place_id, r.reason) for r in kept.must_visit_results] == [("a", "no_room")]
 
 
 # ---- PUT /trips/{id}/must-visit ----

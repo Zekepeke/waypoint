@@ -109,8 +109,12 @@ async def generate(
     if await service.wait_for_pending_save(trip_id):  # an earlier generation is still saving: its bump comes first
         trip = await run_in_threadpool(trips_repo.get_trip, db, trip_id) or trip
     versions.check_version(trip.version, expected_version)  # the plan itself is saved, and the version bumped, later
+    from_trip = trip_json_to_generate_request(trip.model_dump(by_alias=True))
     if payload is None:
-        payload = trip_json_to_generate_request(trip.model_dump(by_alias=True))
+        payload = from_trip
+    else:  # whoever asked, every member's must-visits are planned (one entry per place)
+        merged = list({m.place_id: m for m in [*from_trip.must_visit, *payload.must_visit]}.values())
+        payload = payload.model_copy(update={"must_visit": merged})
 
     timings: dict[str, float] = {}
     result = await service.generate_for_trip(
