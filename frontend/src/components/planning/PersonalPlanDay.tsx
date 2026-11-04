@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import PlaceImage from "@/components/PlaceImage";
+import { formatTimeWindow } from "@/components/planning/types";
 import TimeRangeEditor from "@/components/itinerary/TimeRangeEditor";
 import { Button, Input, Modal } from "@/components/ui";
 import {
@@ -20,6 +21,8 @@ export interface PersonalPlanDayProps {
   personal: PersonalPlans;
   /** The group day's own visits: places that can be put back after taking them out of my plan. */
   groupVisits: PersonalCandidate[];
+  /** The number of my plan's first stop, which is the number on its pin on the map; the rest follow. */
+  firstNumber?: number;
   /** The group plan's list for the day, drawn as it always was while the day shows the group plan. */
   children: ReactNode;
 }
@@ -31,7 +34,7 @@ const SHOWN = 12;
  * children and left alone; My plan is the member's private copy of the day, made from the group's on request.
  * Renders only the children for anyone who can't have a personal plan (not on the trip).
  */
-export default function PersonalPlanDay({ day, personal, groupVisits, children }: PersonalPlanDayProps) {
+export default function PersonalPlanDay({ day, personal, groupVisits, firstNumber = 1, children }: PersonalPlanDayProps) {
   if (!day || !personal.enabled || personal.loading) return <>{children}</>;
   const mode = personal.modeFor(day);
   return (
@@ -44,12 +47,12 @@ export default function PersonalPlanDay({ day, personal, groupVisits, children }
           My plan
         </button>
       </div>
-      {mode === "group" ? children : <MyPlan day={day} personal={personal} groupVisits={groupVisits} />}
+      {mode === "group" ? children : <MyPlan day={day} personal={personal} groupVisits={groupVisits} firstNumber={firstNumber} />}
     </div>
   );
 }
 
-function MyPlan({ day, personal, groupVisits }: Omit<PersonalPlanDayProps, "children"> & { day: string }) {
+function MyPlan({ day, personal, groupVisits, firstNumber = 1 }: Omit<PersonalPlanDayProps, "children"> & { day: string }) {
   const plan = personal.planFor(day);
   const busy = personal.busy(day);
   const error = personal.errorFor(day);
@@ -132,6 +135,12 @@ function MyPlan({ day, personal, groupVisits }: Omit<PersonalPlanDayProps, "chil
           {visits.map((visit, index) => (
             <li key={`${visit.placeId ?? visit.name}-${index}`}>
               <article className="rounded-2xl border border-border/80 bg-panel p-3.5 flex flex-col gap-2.5 min-w-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-6 h-6 rounded-full bg-sun text-ink border border-ink flex items-center justify-center font-bold text-xs shrink-0 select-none">
+                    {firstNumber + index}
+                  </span>
+                  <h3 className="font-display font-bold text-sm sm:text-base text-ink leading-tight truncate">{visit.name}</h3>
+                </div>
                 <div className="flex items-start gap-3 min-w-0">
                   <PlaceImage
                     name={visit.name}
@@ -140,13 +149,26 @@ function MyPlan({ day, personal, groupVisits }: Omit<PersonalPlanDayProps, "chil
                     imageUrl={visit.imageUrl}
                     stored={visit}
                     showCredit={false}
-                    className="w-20 h-16 rounded-lg border border-border/60 shrink-0 overflow-hidden"
+                    className="w-20 h-16 sm:w-22 sm:h-18 rounded-lg border border-border/60 shrink-0 overflow-hidden"
                   />
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <h3 className="font-display font-bold text-sm text-ink leading-tight truncate">{visit.name}</h3>
-                    <p className="wp-meta capitalize">
-                      {visit.startTime}-{visit.endTime} · {visit.category.replace(/_/g, " ")}
-                    </p>
+                  <div className="min-w-0 flex-1 flex flex-col gap-2 justify-center">
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-surface-muted text-ink border border-border w-fit">
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                        <circle cx="8" cy="8" r="7" />
+                        <path d="M8 4v4l2.5 2.5" />
+                      </svg>
+                      <span>{formatTimeWindow(visit.startTime, visit.endTime)}</span>
+                    </span>
+                    <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs text-muted border border-border/80 bg-surface/40 capitalize">
+                        {visit.category.replace(/_/g, " ")}
+                      </span>
+                      {visit.mustVisit && (
+                        <span className="wp-tag" title="On the trip's must-visit list">
+                          Must-visit
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
                 {retiming === index ? (

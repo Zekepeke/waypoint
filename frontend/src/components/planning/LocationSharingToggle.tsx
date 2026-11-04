@@ -39,7 +39,7 @@ export default function LocationSharingToggle({ enabled, status, onToggle }: Loc
   return (
     <div className="flex items-center gap-2" title={hint}>
       <span
-        className={`hidden lg:inline-flex items-center gap-1.5 text-xs font-medium ${
+        className={`hidden lg:inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium ${
           status === "sharing" ? "text-amber" : problem ? "text-red-600" : "text-muted"
         }`}
         aria-live="polite"

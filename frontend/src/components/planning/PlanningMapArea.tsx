@@ -397,7 +397,7 @@ export default function PlanningMapArea({
   return (
     <section
       ref={sectionRef}
-      className="order-1 lg:order-2 flex-1 min-h-0 relative bg-surface overflow-hidden"
+      className="@container order-1 lg:order-2 flex-1 min-h-0 relative bg-surface overflow-hidden"
       aria-label="Trip route map"
     >
       {renderMap ? (

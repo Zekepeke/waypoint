@@ -18,6 +18,8 @@ export interface PersonalVisit {
   photoChecked?: boolean;
   rating?: number | null;
   address?: string | null;
+  /** On the trip's must-visit list (the group plan keeps it, and so does a copy of it). */
+  mustVisit?: boolean;
 }
 
 export interface PersonalPlan {
@@ -136,8 +138,9 @@ export function candidatesFromLocations(locations: TripLocation[]): PersonalCand
 }
 
 /**
- * The map's stops with each day that shows My plan swapped for the member's own visits (the group's stay for every
- * other day). The ids start with "personal-" so the page can tell them from group stops.
+ * The map's stops with each day that shows My plan swapped, in place, for the member's own visits (the group's stay
+ * for every other day). In place, because a pin's number is its place in this list: the numbers on the cards follow.
+ * The ids start with "personal-" so the page can tell them from group stops.
  */
 export function withPersonalStops(
   locations: TripLocation[],
@@ -146,9 +149,9 @@ export function withPersonalStops(
 ): TripLocation[] {
   const mine = days.filter((d) => mineByDay[d.planDate]);
   if (mine.length === 0) return locations;
-  const swapped = new Set(mine.map((d) => d.dayNumber));
-  const personal = mine.flatMap((d) =>
-    mineByDay[d.planDate].map((v, i): TripLocation => ({
+  const byNumber = new Map(mine.map((d) => [d.dayNumber, d]));
+  const personal = (d: { dayNumber: number; planDate: string }): TripLocation[] =>
+    mineByDay[d.planDate].map((v, i) => ({
       id: `personal-${d.planDate}-${i}`,
       placeId: v.placeId ?? null,
       name: v.name,
@@ -160,7 +163,23 @@ export function withPersonalStops(
       planDate: d.planDate,
       startTime: v.startTime,
       endTime: v.endTime,
-    })),
-  );
-  return [...locations.filter((l) => !swapped.has(l.dayNumber ?? 1)), ...personal];
+    }));
+  const placed = new Set<number>();
+  const out: TripLocation[] = [];
+  for (const loc of locations) {
+    const day = byNumber.get(loc.dayNumber ?? 1);
+    if (!day) out.push(loc);
+    else if (!placed.has(day.dayNumber)) {
+      placed.add(day.dayNumber);
+      out.push(...personal(day));
+    }
+  }
+  for (const day of mine) if (!placed.has(day.dayNumber)) out.push(...personal(day)); // a day with no group stops
+  return out;
+}
+
+/** The number of the first stop of my plan for a day on the map (and so on its cards): its place in the map's list. */
+export function firstPinNumber(mapLocations: TripLocation[], planDate: string | null): number {
+  const at = planDate ? mapLocations.findIndex((l) => l.id === `personal-${planDate}-0`) : -1;
+  return at < 0 ? 1 : at + 1;
 }

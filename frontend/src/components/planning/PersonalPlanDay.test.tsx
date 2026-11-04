@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import PersonalPlanDay from "@/components/planning/PersonalPlanDay";
 import type { TripLocation } from "@/components/planning/types";
 import { ApiError } from "@/lib/api";
-import { candidatesFromLocations, withPersonalStops, type PersonalPlan, type PersonalVisit } from "@/lib/personalPlans";
+import { candidatesFromLocations, firstPinNumber, withPersonalStops, type PersonalPlan, type PersonalVisit } from "@/lib/personalPlans";
 import { groupAddRefusal, shownStopCount, usePersonalPlans } from "@/lib/usePersonalPlans";
 
 const api = vi.hoisted(() => ({
@@ -159,6 +159,29 @@ describe("making and changing my plan", () => {
   });
 });
 
+describe("my plan's cards", () => {
+  it("number their stops from the pin number, show the time like the group's cards, and keep the must-visit badge", async () => {
+    api.fetchPersonalPlans.mockResolvedValue([plan([{ ...COLOSSEUM, startTime: "07:35", endTime: "08:20", mustVisit: true }, FORUM])]);
+    function Numbered() {
+      const personal = usePersonalPlans("t1", true, 1);
+      return (
+        <PersonalPlanDay day={DAY} personal={personal} groupVisits={[]} firstNumber={4}>
+          <p>group</p>
+        </PersonalPlanDay>
+      );
+    }
+    render(<Numbered />);
+    const first = (await screen.findByRole("button", { name: "Remove Colosseum" })).closest("article") as HTMLElement;
+    expect(within(first).getByText("4")).toBeInTheDocument();
+    expect(within(first).getByText("7:35 AM – 8:20 AM")).toBeInTheDocument();
+    expect(within(first).getByText("Must-visit")).toBeInTheDocument();
+    const second = screen.getByRole("button", { name: "Remove Forum" }).closest("article") as HTMLElement;
+    expect(within(second).getByText("5")).toBeInTheDocument();
+    expect(within(second).getByText("11:00 AM – 12:00 PM")).toBeInTheDocument();
+    expect(within(second).queryByText("Must-visit")).not.toBeInTheDocument();
+  });
+});
+
 describe("the stop count in the day header", () => {
   it("follows the plan being shown", async () => {
     api.fetchPersonalPlans.mockResolvedValue([plan([COLOSSEUM, FORUM])]);
@@ -235,8 +258,19 @@ describe("the map's stops", () => {
 
   it("swaps only the day showing My plan for its own visits", () => {
     const stops = withPersonalStops([group("a", 1), group("b", 2)], days, { [DAY]: [{ ...COLOSSEUM, location: { lat: 41.9, lng: 12.5 } }] });
-    expect(stops.map((s) => s.id)).toEqual(["b", `personal-${DAY}-0`]);
-    expect(stops[1]).toMatchObject({ dayNumber: 1, latitude: 41.9, longitude: 12.5, name: "Colosseum" });
+    expect(stops.map((s) => s.id)).toEqual([`personal-${DAY}-0`, "b"]); // in place: pin numbers follow the days' order
+    expect(stops[0]).toMatchObject({ dayNumber: 1, latitude: 41.9, longitude: 12.5, name: "Colosseum" });
+  });
+
+  it("numbers my plan's first stop after the stops before it, as its pin is", () => {
+    const stops = withPersonalStops(
+      [group("a", 1), group("a2", 1), group("b", 2)],
+      days,
+      { "2026-11-03": [COLOSSEUM, FORUM] },
+    );
+    expect(stops.map((s) => s.id)).toEqual(["a", "a2", "personal-2026-11-03-0", "personal-2026-11-03-1"]);
+    expect(firstPinNumber(stops, "2026-11-03")).toBe(3);
+    expect(firstPinNumber(stops, null)).toBe(1);
   });
 
   it("leaves the group's stops alone when no day shows My plan", () => {
