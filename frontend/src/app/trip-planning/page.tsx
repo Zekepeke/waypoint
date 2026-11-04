@@ -83,6 +83,7 @@ import InsertStopPicker from "@/components/itinerary/InsertStopPicker";
 import TimeRangeEditor from "@/components/itinerary/TimeRangeEditor";
 import { MustVisitPicker } from "@/components/MustVisitPicker";
 import { LocationMultiPicker, type VerifiedPlace } from "@/components/LocationPicker";
+import TripUnavailable from "@/components/TripUnavailable";
 import { useAuth } from "@/context/AuthContext";
 import { routes } from "@/lib/routes";
 import { DayWeatherTile, ActivityWeatherTile } from "@/components/WeatherTile";
@@ -250,6 +251,11 @@ function isAccessDenied(err: unknown): boolean {
   if (!(err instanceof ApiError)) return false;
   if (err.status === 404) return err.code === "TRIP_NOT_FOUND";
   return err.status === 403 && (err.code === "not_a_member" || err.code === "TRIP_ACCESS_DENIED");
+}
+
+/** Why the API refused the trip: there is none (404), or there is and this visitor may not see it (403). */
+function accessReason(err: unknown): "missing" | "private" {
+  return err instanceof ApiError && err.status === 404 ? "missing" : "private";
 }
 
 function TripPlanningContent({
@@ -615,11 +621,16 @@ function TripPlanningContent({
 
   const activeLoading = isLoading || pageLoading;
   const activeError = error || pageError;
+  // The trip couldn't be fetched and there is nothing to show instead (no copy kept from an earlier visit).
+  const loadFailed = Boolean(tripId && pageError && !loadedTrip && !pageLoading);
 
   // Must-visit places (story 19): editable by the trip's owner and editors, replanned on every change.
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [isMembersOpen, setIsMembersOpen] = useState(false);
   const [accessDenied, setAccessDenied] = useState(false);
+  const [accessKind, setAccessKind] = useState<"missing" | "private">("private");
+  // Bumped by "Try again" on a trip that failed to load: the loading effect runs again.
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [isFlightOpen, setIsFlightOpen] = useState(false);
   const [isBudgetOpen, setIsBudgetOpen] = useState(false);
   const [additionalMenuTab, setAdditionalMenuTab] = useState<"suggestions" | "must-visit" | "exclude" | "styles">("suggestions");
@@ -1255,7 +1266,10 @@ function TripPlanningContent({
       } catch (err) {
         if (isAccessDenied(err)) {
           forgetSharedTripWorkspace(tripId!);
-          if (isMounted) setAccessDenied(true);
+          if (isMounted) {
+            setAccessKind(accessReason(err));
+            setAccessDenied(true);
+          }
           return;
         }
         console.warn("Background refresh of the trip failed:", err);
@@ -1273,6 +1287,7 @@ function TripPlanningContent({
         if (!isMounted) return;
         if (isAccessDenied(err)) {
           forgetSharedTripWorkspace(tripId!);
+          setAccessKind(accessReason(err));
           setAccessDenied(true);
           return;
         }
@@ -1306,7 +1321,7 @@ function TripPlanningContent({
     };
     // showWorkspace/planUntouched only touch state setters and refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tripId, onLocationsChange]);
+  }, [tripId, onLocationsChange, loadAttempt]);
 
   // Apply persisted custom dates on mount when in local/preview mode so reloads keep the updated schedule
   const appliedInitialDatesRef = useRef(false);
@@ -2676,17 +2691,20 @@ function TripPlanningContent({
         isResizingSidebar ? "select-none cursor-col-resize" : ""
       }`}
     >
-      {accessDenied && (
+      {(accessDenied || loadFailed) && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-ground p-6">
-          <div className="wp-state" role="alert" style={{ maxWidth: "26rem" }}>
-            <h1 className="wp-h3" style={{ marginBottom: "var(--space-2)" }}>
-              You don&apos;t have access to this trip
-            </h1>
-            <p className="wp-body-sm" style={{ color: "var(--color-text-secondary)", marginBottom: "var(--space-5)" }}>
-              It may have been deleted, or you may no longer be on it. Ask the owner to invite you again.
-            </p>
-            <Button onClick={handleBack}>Back to My Trips</Button>
-          </div>
+          <TripUnavailable
+            reason={accessDenied ? accessKind : "load-failed"}
+            signedIn={Boolean(firebaseUser)}
+            loginHref={`${routes.login}?next=${encodeURIComponent(
+              typeof window === "undefined" ? routes.myTrips : window.location.pathname + window.location.search,
+            )}`}
+            onRetry={() => {
+              setPageError(null);
+              setLoadAttempt((n) => n + 1);
+            }}
+            onBack={handleBack}
+          />
         </div>
       )}
 

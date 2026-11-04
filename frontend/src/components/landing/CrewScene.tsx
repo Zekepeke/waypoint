@@ -5,7 +5,7 @@ import { useRef, useState } from "react";
 
 import { ALL_PHOTOS, PLACES } from "@/components/landing/plannerDemo";
 import { useScrollProgress } from "@/components/landing/useScrollProgress";
-import { premadeTrips } from "@/lib/premadeTrips";
+import { premadeContent } from "@/lib/premadeTrips";
 import { tripPhotos } from "@/lib/tripPhotos";
 
 const MEMBERS = [
@@ -28,7 +28,7 @@ const ALBUM = [
   { photo: PLACES.lxfactory.photo, by: "LT" },
 ];
 
-const credits = [...premadeTrips.map((t) => tripPhotos[t.id]).filter((p) => p !== undefined), ...ALL_PHOTOS];
+const credits = [...premadeContent.map((c) => tripPhotos[c.slug]).filter((p) => p !== undefined), ...ALL_PHOTOS];
 
 /** Group trips, shown as the three things a crew does in a shared plan. Cards rise in as the section arrives. */
 export default function CrewScene() {

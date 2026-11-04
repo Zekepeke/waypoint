@@ -152,6 +152,16 @@ html[data-theme-fade] body { transition-property: background-color, color, borde
 .lp-post-route { flex: none; width: 3.75rem; height: 2.5rem; overflow: visible; }
 .lp-post-route path { fill: none; stroke: var(--route-line); stroke-width: 7; stroke-dasharray: 2 18; stroke-linecap: round; }
 .lp-post-route circle { fill: var(--color-sun); stroke: var(--color-border-strong); stroke-width: 5; }
+/* Loading placeholders keep the row's shape; they are not links. */
+.lp-post--skeleton .lp-post-link { pointer-events: none; }
+.lp-post--skeleton .lp-post-link:hover { transform: none; }
+.lp-skel-fill { position: absolute; inset: 0; border-radius: 0; }
+.lp-skel-title { height: 1.25rem; width: 70%; }
+.lp-skel-line { height: 0.875rem; width: 100%; }
+.lp-skel-line--short { width: 60%; }
+.lp-skel-route { width: 3.75rem; height: 2.5rem; }
+.lp-skel-meta { height: 0.875rem; width: 40%; }
+.lp-post-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
 .lp-post--end { width: clamp(15rem, 20vw, 19rem); }
 .lp-post-end { display: grid; flex: 1; align-content: center; justify-items: start; gap: var(--space-4); padding: var(--space-8); border: var(--border-line) dashed var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); }
 
