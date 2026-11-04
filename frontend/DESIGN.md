@@ -350,7 +350,13 @@ The sky behind the page shifts with them (paper, then sun-subtle, highlight-subt
 Every color comes from a token, read at runtime and mixed in JS; there are still no CSS gradients.
 Each ridge, and the route on the near one, keeps its own share of the visible strip, so the route and its stops stay on screen in every scene; at night the land also lifts clear of the footer.
 Not every scene is driven by the page scroll.
-`TripShelf` is a row of premade-trip postcards the reader moves through sideways (swipe, mouse drag, or the arrow buttons beside the style chips), with a dotted route under it whose pin tracks the position; the hero search and the chips filter it.
+`TripShelf` is a row of postcards the reader moves through sideways (swipe, mouse drag, or the arrow buttons beside the style chips), with a dotted route under it whose pin tracks the position; the hero search and the chips filter it.
+Each of the ten premade cards is a real public trip, seeded into Firestore by `scripts/seed_premade_trips.py`, and links to `/trip-planning?id=premade-<slug>`, which opens it read-only for a signed out visitor.
+The card's day count, stop count and route motif come from `GET /trips/featured` (a single stored summary document), and only its title, blurb, region, style and photo are the landing's own content (`premadeTrips.ts`, `tripPhotos.ts`).
+The route motif is the trip's real path, projected and fitted into the 300 by 200 box (`routeMotif`).
+Cards show no ratings, review counts or prices, because a seeded trip has none to show.
+While the trips load the row shows four `.wp-skeleton` postcards of the same size, and if they cannot load it shows a calm message with a retry rather than invented cards.
+Travelers' public listed trips join the row after the premade ones (up to twelve, newest first) as postcards marked "Community trip", with a route motif drawn from their trip id because they have no stored path.
 `PlannerTour` is a mock of the trip planner on a real Lisbon day that plays itself when it comes into view (stops and route on a map drawn from real coordinates, a stop's details, a suggested swap, an assistant answer added to the plan) and pauses off screen; the reader can jump to a step, pause it, open any stop from the list or the map, and press Swap or Add to plan themselves.
 `CrewScene` (invite, vote and album cards that rise in, via `useScrollProgress`) and `ClosingCta` follow, ending on the night ridges with the footer continuing the night ground.
 A day/night switch sits in the hero's top right (where a subline used to be). Night turns the landing dark and runs its day backwards: the moon travels the ridges and the page ends at dawn with the sun up, so the two bodies trade places (`FRAMES` and `DARK_FRAMES` in `landGeometry.ts`, which use palette swatches since the land is an illustration). Flipping it grows the new theme out of the switch in a circle (View Transitions), or cross-fades where those are not supported.
@@ -363,7 +369,8 @@ The landing uses the sticky `SiteHeader`, not a transparent overlay nav.
 The landing shows its section links (Browse trips, The planner, Group trips) in the shared `SiteHeader` to signed out visitors; below 48rem they are hidden.
 Login and create account are one tabbed modal (`AuthModal`, built on `Modal`) over the landing page, served at `/login` and `/register`.
 Page-specific layout classes are prefixed `lp-` and `auth-`.
-Trip card artwork is a flat tinted placeholder until the illustrated scenes from the approved redesign are built.
+Trip card artwork is a real place photo from Wikimedia Commons (`tripPhotos.ts`, files in `public/landing/`), never an illustration or a tinted block; a card with no photo falls back to `.wp-image-fallback`.
+CC BY and BY-SA photos show their photographer and license on the card in a `.wp-card-credit` chip (`needsCredit`); CC0 and public domain photos show none.
 `SiteHeader` is the app-wide nav, mounted in the root layout, on every page.
 `/weather` and `/calendar` keep their page controls in a toolbar under it, and `/trip-planning` fits its full-height layout and `PlanningHeader` under it.
 `trips/page.tsx` is on `.wp-*` classes and the `Button`, `Card` and `Modal` components, with its delete confirmation on `Modal`.

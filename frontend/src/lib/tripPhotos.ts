@@ -12,15 +12,20 @@ export interface TripPhoto {
   source: string;
 }
 
+/** Whether the license asks for the photographer to be named where the photo is shown (CC BY and BY-SA do; CC0 and public domain don't). */
+export function needsCredit(photo: TripPhoto): boolean {
+  return !/^(CC0|Public domain)/i.test(photo.license);
+}
+
 export const tripPhotos: Record<string, TripPhoto> = {
   lisbon: {
-    src: "/landing/lisbon.jpg",
+    src: "/landing/lisbon-arch.jpg",
     width: 1600,
-    height: 1066,
-    alt: "A yellow tram climbing past Largo de Santa Luzia in Alfama, Lisbon",
-    credit: "Ingo Mehling",
+    height: 1131,
+    alt: "The Rua Augusta Arch on Lisbon's Praça do Comércio against a deep blue sky",
+    credit: "Berthold Werner",
     license: "CC BY-SA 4.0",
-    source: "https://commons.wikimedia.org/wiki/File:Lissabon_-_Alfama_-_Largo_Santa_Luzia_-_Streetcar_-_1.jpg",
+    source: "https://commons.wikimedia.org/wiki/File:Lisbon_Praça_do_Comércio_BW_2018-10-03_13-33-44.jpg",
   },
   pch: {
     src: "/landing/pch.jpg",
@@ -59,12 +64,48 @@ export const tripPhotos: Record<string, TripPhoto> = {
     source: "https://commons.wikimedia.org/wiki/File:2012.09.11.173138_Sign_W_Route_66_Williams_Arizona_USA.jpg",
   },
   chicago: {
-    src: "/landing/chicago.jpg",
+    src: "/landing/chicago-skyline.jpg",
     width: 1600,
-    height: 1129,
-    alt: "The Chicago skyline rising along the Chicago River",
-    credit: "Spatms",
+    height: 1200,
+    alt: "The Chicago skyline across Lake Michigan under heavy clouds",
+    credit: "Dough4872",
     license: "CC BY-SA 4.0",
-    source: "https://commons.wikimedia.org/wiki/File:Chicago_Skyline_on_the_Chicago_River.jpg",
+    source: "https://commons.wikimedia.org/wiki/File:Chicago_skyline_from_shore_of_Lake_Michigan_at_Adler_Planetarium.jpeg",
+  },
+  italy: {
+    src: "/landing/italy-positano.jpg",
+    width: 1600,
+    height: 981,
+    alt: "Positano's pastel houses climbing a steep hillside above the Amalfi Coast",
+    credit: "Bernard Gagnon",
+    license: "CC BY 4.0",
+    source: "https://commons.wikimedia.org/wiki/File:Positano_(Italy)_03.jpg",
+  },
+  kyoto: {
+    src: "/landing/kyoto.jpg",
+    width: 1600,
+    height: 1037,
+    alt: "A path through stacked orange torii gates at Fushimi Inari Taisha, Kyoto",
+    credit: "Balon Greyjoy",
+    license: "CC0",
+    source: "https://commons.wikimedia.org/wiki/File:20181110_Fushimi_Inari_Torii_12.jpg",
+  },
+  yosemite: {
+    src: "/landing/yosemite.jpg",
+    width: 1600,
+    height: 1044,
+    alt: "Yosemite Valley from Tunnel View, with El Capitan on the left and Bridalveil Fall on the right",
+    credit: "Diliff",
+    license: "CC BY-SA 3.0",
+    source: "https://commons.wikimedia.org/wiki/File:Tunnel_View,_Yosemite_Valley,_Yosemite_NP_-_Diliff.jpg",
+  },
+  "mexico-city": {
+    src: "/landing/mexico-city.jpg",
+    width: 1600,
+    height: 1084,
+    alt: "The Metropolitan Cathedral on the Zócalo in Mexico City, seen from the southwest",
+    credit: "Daniel Case",
+    license: "CC BY-SA 3.0",
+    source: "https://commons.wikimedia.org/wiki/File:Mexico_City_Metropolitan_Cathedral_from_southwest.jpg",
   },
 };

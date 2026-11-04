@@ -950,9 +950,30 @@ export interface BrowseTrip {
   updatedAt: string;
 }
 
-/** Public trips their owners listed in Browse Trips, newest first. Works signed out. */
-export function listBrowseTrips(): Promise<BrowseTrip[]> {
-  return request<BrowseTrip[]>("/trips/browse");
+/**
+ * Public trips their owners listed in Browse Trips, newest first. Works signed out. `limit` is how many of the newest
+ * to read: the backend reads only that many documents, so ask for what you show.
+ */
+export function listBrowseTrips(limit?: number): Promise<BrowseTrip[]> {
+  return request<BrowseTrip[]>(limit ? `/trips/browse?limit=${limit}` : "/trips/browse");
+}
+
+/** A premade trip on the landing page: what its card shows, counted from the trip it opens. */
+export interface FeaturedTrip {
+  id: string;
+  name: string;
+  tripType: TripType;
+  destinationSummary: string;
+  days: number;
+  /** Planned visits across the whole trip. */
+  stops: number;
+  /** The trip's path in order, a handful of points. */
+  route: { lat: number; lng: number }[];
+}
+
+/** The premade trips, each a public trip anyone can open read-only. Works signed out; the backend caches it. */
+export function listFeaturedTrips(): Promise<FeaturedTrip[]> {
+  return request<FeaturedTrip[]>("/trips/featured");
 }
 
 export async function updateTripBudget(tripId: string, budget: number, token?: string): Promise<TripResponse> {

@@ -19,7 +19,10 @@ import {
   parseColor,
   peakRise,
   rgbString,
+  ridgeRise,
   skyArc,
+  clearOf,
+  type Box,
   type ColorToken,
   type FrameName,
   type LandFrame,
@@ -62,6 +65,16 @@ const NOON = 0.14;
 const GLIDE = 0.12;
 /** How long the sky takes to cross-fade when the theme flips, in ms. */
 const THEME_FADE = 800;
+/** How quickly the sun eases out of the way of the shelf's heading and back (0 to 1 a frame), and the room it keeps. */
+const SLIDE = 0.16;
+const SLIDE_PAD = 14;
+/**
+ * What the sun keeps clear of while the trip shelf is on screen: the words that head it, then (if there is room for
+ * that) the cards and the route under them, so it travels in the open sky beside the heading rather than hidden
+ * behind the row.
+ */
+const SHELF_TEXT = [".lp-shelf .wp-eyebrow", ".lp-shelf .lp-title", ".lp-shelf-controls"];
+const SHELF_ROW = [".lp-shelf-track", ".lp-shelf-progress"];
 
 interface Layout {
   stations: Station[];
@@ -160,6 +173,16 @@ export default function Landscape() {
     let themeStart = 0;
     // Where the bodies are drawn, easing toward where the scroll says they should be.
     let travel: { x: number; y: number; s: number } | null = null;
+    // How far the sun has slid from its arc to stay clear of the shelf's heading (eased, so it glides in and out).
+    const slide = { x: 0, y: 0 };
+
+    // Content above the ridges has to clear their real height, not their average: publish the tallest crest the trips
+    // scene's land reaches, so the shelf can leave exactly that much room (TripShelf's padding reads it).
+    const publishRidge = () => {
+      const pxPerUnit = land.getBoundingClientRect().height / VIEW_H || 1;
+      html.style.setProperty("--lp-ridge-trips", `${Math.ceil(ridgeRise(FRAMES.trips, pxPerUnit, window.innerHeight))}px`);
+    };
+    publishRidge();
 
     const update = (now = performance.now()) => {
       frame = 0;
@@ -272,7 +295,24 @@ export default function Landscape() {
           if (Math.abs(sTarget - travel.s) > 0.0005 || Math.abs(target.y - travel.y) > 0.5) schedule();
         }
         const { h } = skyArc(travel.s);
-        const transform = `translate(${(travel.x - r).toFixed(1)}px, ${(travel.y - r).toFixed(1)}px)`;
+        // Slide clear of the shelf: beside its heading in the open sky when there is room, else (on a phone, where the
+        // heading spans the screen) just settle under the heading, on the edge of the cards.
+        const boxesOf = (queries: string[]) =>
+          queries.flatMap((q) => {
+            const el = document.querySelector(q);
+            if (!el) return [];
+            const b = el.getBoundingClientRect();
+            return [{ l: b.left, t: b.top, r: b.right, b: b.bottom } satisfies Box];
+          });
+        const navBottom = document.querySelector(".wp-navbar")?.getBoundingClientRect().bottom ?? 0;
+        const room: Box = { l: 0, t: navBottom, r: vw, b: vh };
+        const text = boxesOf(SHELF_TEXT);
+        let [cx, cy] = clearOf(travel.x, travel.y, r, [...text, ...boxesOf(SHELF_ROW)], SLIDE_PAD, room);
+        if (cx === travel.x && cy === travel.y) [cx, cy] = clearOf(travel.x, travel.y, r, text, SLIDE_PAD, room);
+        slide.x += (cx - travel.x - slide.x) * SLIDE;
+        slide.y += (cy - travel.y - slide.y) * SLIDE;
+        if (Math.abs(cx - travel.x - slide.x) > 0.5 || Math.abs(cy - travel.y - slide.y) > 0.5) schedule();
+        const transform = `translate(${(travel.x + slide.x - r).toFixed(1)}px, ${(travel.y + slide.y - r).toFixed(1)}px)`;
         // Past the handoff it is behind the ridge; hide it so it cannot show through a lowered land.
         const up = travel.s < HANDOFF ? 1 : 0;
         travelSun.style.transform = transform;
@@ -302,6 +342,7 @@ export default function Landscape() {
     }
     const remeasure = () => {
       layout = null;
+      publishRidge();
       schedule();
     };
 
@@ -331,6 +372,7 @@ export default function Landscape() {
       window.cancelAnimationFrame(frame);
       delete html.dataset.lpSky;
       html.style.removeProperty("--lp-ground");
+      html.style.removeProperty("--lp-ridge-trips");
     };
   }, []);
 
