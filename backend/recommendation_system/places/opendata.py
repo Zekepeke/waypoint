@@ -22,6 +22,7 @@ from recommendation_system.places.mapbox import MapboxDirections
 from recommendation_system.places.mapbox_geocoding import MapboxGeocoder, MapboxSuggestion, geoapify_type
 from recommendation_system.places.photon import PhotonClient, photon_available, photon_unreliable
 from recommendation_system.places.tomtom import HOURS_CATEGORIES, LivePlace, TomTomHours, fill_hours
+from recommendation_system.places.destinations import DestinationStore, bundled_store
 from recommendation_system.places.wikimedia import WikimediaClient
 
 logger = logging.getLogger(__name__)
@@ -87,11 +88,13 @@ class OpenDataPlacesClient:
         http: Optional[httpx.AsyncClient] = None,
         owns_http: Optional[bool] = None,
         tomtom_key: Optional[str] = None,
+        destinations: Optional[DestinationStore] = None,
     ) -> None:
         """Pass a long-lived `http` (owns_http=False) to reuse its connections across requests; by default
         a client passed in is still closed on exit, as before."""
         settings = get_recommender_settings()
         self._config = config or get_recommender_config()
+        self._destinations = destinations or bundled_store()
         self._owns_http = owns_http if owns_http is not None else True
         self._http = http or httpx.AsyncClient(timeout=self._config.search.timeout_s)
         limit = asyncio.Semaphore(self._config.search.concurrency)
@@ -376,12 +379,69 @@ class OpenDataPlacesClient:
         _search_cache.put(key, _copies(places))
         return places
 
+    async def stored_destinations_cover(self, *points: LatLng) -> bool:
+        stored = await self._destinations.get()
+        return stored is not None and all(stored.covers(p) for p in points)
+
+    async def search_destinations(self, center: LatLng, radius_km: float) -> list[Place]:
+        """Places worth a trip of their own near the center. From the stored list (places/destinations.py) where it
+        covers the center: no request at all. Elsewhere one live Wikidata query over the whole area (see
+        WikimediaClient.destinations), cached for a day, the center and radius rounded so a trip generated again
+        reuses it."""
+        stored = await self._destinations.get()
+        if stored is not None and stored.covers(center):
+            return stored.near(center, radius_km)
+        key = ("destinations", self._config.version, point_key(center.lat, center.lng), round(radius_km / 10) * 10)
+        if (hit := _search_cache.get(key)) is not None:
+            return _copies(hit)
+        places = await self.wikimedia.destinations(center, radius_km)
+        _search_cache.put(key, _copies(places))
+        return places
+
     async def search_nearby(self, center: LatLng, radius_km: float, included_types: list[str]) -> list[Place]:
         """OSM places of these types. Meal searches and activity searches get their own result caps
-        (search.max_meal_results / max_activity_results)."""
+        (search.max_meal_results / max_activity_results).
+
+        Both at once (a bubble's things to do and places to eat) are one request, capped at the two caps together:
+        half the requests for the same results wherever the circle holds fewer places than that. Where it holds more
+        (a dense city), the nearest of one kind can crowd out the other, so a kind that got under half its own cap
+        is asked for again on its own."""
         s = self._config.search
         meal_types = set(self._config.meal_types())
-        limit = s.max_meal_results if set(included_types) <= meal_types else s.max_activity_results
+        meals = [t for t in included_types if t in meal_types]
+        acts = [t for t in included_types if t not in meal_types]
+        if not meals or not acts:
+            limit = s.max_meal_results if not acts else s.max_activity_results
+            return await self._search_once(center, radius_km, included_types, limit)
+
+        limit = s.max_meal_results + s.max_activity_results
+        found = await self._search_once(center, radius_km, included_types, limit)
+        if len(found) < limit:
+            return found
+
+        def is_meal(place: Place) -> bool:
+            return place.primary_type in meal_types or bool(meal_types & set(place.types))
+
+        ate = sum(is_meal(p) for p in found)
+        short = [(kind, cap) for kind, got, cap in ((meals, ate, s.max_meal_results),
+                                                     (acts, len(found) - ate, s.max_activity_results))
+                 if got < cap / 2]
+        if not short:
+            return found
+        seen = {p.id for p in found}
+        for kind, cap in short:
+            try:
+                more = await self._search_once(center, radius_km, kind, cap)
+            except PlacesUnavailable:
+                continue  # the combined answer still stands
+            found += [p for p in more if p.id not in seen]
+            seen |= {p.id for p in more}
+        return found
+
+    async def _search_once(self, center: LatLng, radius_km: float, included_types: list[str],
+                           limit: int) -> list[Place]:
+        """One Geoapify search for these types, at most `limit` places, with opening hours and fame filled in."""
+        s = self._config.search
         categories = self._config.sources.geoapify_categories(included_types)
         key = ("nearby", self._config.version, point_key(center.lat, center.lng), round(radius_km, 2),
                tuple(categories), limit)

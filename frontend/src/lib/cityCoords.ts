@@ -70,8 +70,16 @@ export function lookupKnownAirportOrCityCoords(query?: string | null): LatLng | 
   const cached = geocodeCache.get(qLower);
   if (cached) return cached;
 
+  // Whole names only: "Madison" must not match the "mad" airport code, or "Cordoba" the "ord" one. A code matches
+  // only when it is the whole query; a city when it is the query's first part ("Chicago, IL") or a whole word in it.
+  const head = qLower.split(",")[0].trim();
+  const words = new Set(qLower.split(/[^a-z0-9]+/).filter(Boolean));
   for (const [key, val] of Object.entries(KNOWN_AIRPORT_OR_CITY_COORDS)) {
-    if (qLower === key || qLower.includes(key) || key.includes(qLower)) {
+    const isCode = key.length <= 3;
+    const hit = isCode
+      ? qLower === key || head === key
+      : qLower === key || head === key || qLower.includes(` ${key} `) || words.has(key) || (key.includes(" ") && qLower.includes(key));
+    if (hit) {
       const result = { lat: val.lat, lng: val.lng };
       geocodeCache.set(qLower, result);
       return result;

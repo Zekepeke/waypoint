@@ -24,7 +24,7 @@ import logging
 import math
 from typing import Callable, Optional
 
-from app.errors import PlacesUnavailable
+from app.errors import PlacesUnavailable, StopsInvalid
 from recommendation_system import geo
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import (
@@ -52,6 +52,10 @@ from recommendation_system.search.must_visit import (
     load_must_visits,
     trip_area_from,
 )
+from recommendation_system.search.round_trip import (
+    anchor_stop, choose_trip_destination, plan_round_trip, share_overlapping_roads)
+from recommendation_system.search.en_route import add_en_route_cities
+from recommendation_system.search.exclusions import PlacesToAvoid
 from recommendation_system.search.route_frame import RouteFrame
 
 logger = logging.getLogger(__name__)
@@ -128,8 +132,15 @@ async def _scenic_leg(
         raise PlacesUnavailable()
     fastest = min(r.legs[0].duration_min for r in options)
     allowed = [r for r in options if r.legs[0].duration_min <= fastest * (1 + rt.scenic_max_extra_time)]
+    if len(allowed) == 1:  # nothing to choose between: no probing
+        return allowed[0], []
     frames = [RouteFrame.build(r, rt.route_resolution_km) for r in allowed]
-    probes = [route_landmark_areas(f, config, every_km=rt.scenic_probe_every_km) for f in frames]
+    # Scenic picks among the roads the router offers; it doesn't go looking. The probes are a sample to compare them
+    # by: at most scenic_max_probes for the whole leg, shared between its alternatives (each at least
+    # scenic_probe_every_km apart), however long the leg is.
+    per_route = max(1, rt.scenic_max_probes // len(frames))
+    probes = [route_landmark_areas(f, config, every_km=max(rt.scenic_probe_every_km, f.cum[-1] / per_route))
+              for f in frames]
     try:
         results = await run_searches(client, [a for areas in probes for a in areas], config.search.deadline_s,
                                      config.search.landmark_grace_s)
@@ -149,134 +160,13 @@ async def _scenic_leg(
     return allowed[best], [(a, by_area[id(a)]) for a in probes[best] if id(a) in by_area]
 
 
-async def find_return_anchor_stop(
-    origin: ResolvedStop,
-    destination: ResolvedStop,
-    client: PlacesClient,
-    config: RecommenderConfig,
-    index: int,
-    max_multiplier: float = 1.5,
-) -> Optional[ResolvedStop]:
-    """Find a distinct anchor location for the return journey of a round trip.
-
-    Ensures:
-    1. It sits off the direct route between origin and destination to form an alternate path.
-    2. Total return distance (destination -> anchor -> origin) does not exceed
-       max_multiplier (150%) of direct distance.
-    3. Searches for notable places/settlements to anchor activities and dining.
-    """
-    direct_dist = geo.haversine_km(destination.location, origin.location)
-    if direct_dist < 10.0:
-        return None
-
-    # Midpoint between destination and origin
-    mid_lat = (destination.location.lat + origin.location.lat) / 2.0
-    mid_lng = (destination.location.lng + origin.location.lng) / 2.0
-
-    target_offset_km = min(100.0, max(35.0, 0.22 * direct_dist))
-    target_offset_km = min(target_offset_km, 0.50 * direct_dist)
-
-    alt_anchor_loc: Optional[LatLng] = None
-    try:
-        alt_routes = await client.compute_leg_routes(destination.location, origin.location, alternatives=True)
-        if len(alt_routes) > 1 and len(alt_routes[1].polyline) > 2:
-            alt_poly = alt_routes[1].polyline
-            mid_pt = alt_poly[len(alt_poly) // 2]
-            test_dist = geo.haversine_km(destination.location, mid_pt) + geo.haversine_km(mid_pt, origin.location)
-            if test_dist <= max_multiplier * direct_dist:
-                alt_anchor_loc = mid_pt
-    except Exception as exc:
-        logger.debug("Alternate leg route lookup for anchor: %r", exc)
-
-    if alt_anchor_loc is None:
-        alt_anchor_loc = geo.offset_km(LatLng(mid_lat, mid_lng), target_offset_km, target_offset_km)
-
-    anchor_name = f"Scenic Anchor near {origin.name}"
-    anchor_place_id = f"anchor_{index}"
-    anchor_coords = alt_anchor_loc
-
-    try:
-        nearby_sights = await client.search_landmarks(alt_anchor_loc, radius_km=min(50.0, target_offset_km * 1.2))
-        if nearby_sights:
-            best_sight = nearby_sights[0]
-            anchor_name = best_sight.town or best_sight.name
-            anchor_coords = best_sight.location
-            anchor_place_id = best_sight.id
-    except Exception as exc:
-        logger.debug("Landmark search for anchor: %r", exc)
-
-    final_return_dist = geo.haversine_km(destination.location, anchor_coords) + geo.haversine_km(anchor_coords, origin.location)
-    if final_return_dist > max_multiplier * direct_dist:
-        anchor_coords = LatLng(
-            (alt_anchor_loc.lat + mid_lat) / 2.0,
-            (alt_anchor_loc.lng + mid_lng) / 2.0,
-        )
-
-    anchor_stop = ResolvedStop(
-        index=index,
-        query=anchor_name,
-        name=anchor_name,
-        location=anchor_coords,
-        radius_km=config.search.default_span_km / 2.0,
-        place_id=anchor_place_id,
-        country_code=origin.country_code,
-    )
-    mark_area(anchor_stop, config)
-    return anchor_stop
-
-
-def build_round_trip_loop_order(stops: list[ResolvedStop]) -> tuple[list[int], list[int], Optional[int]]:
-    """Builds a round-trip loop using user-specified additional stops for outbound and return legs.
-
-    If stops >= 4 (start, >= 2 intermediate stops, destination), partitions the intermediate
-    stops into outbound and return journeys to create a loop rather than retracing the same path.
-    """
-    n = len(stops)
-    if n < 4:
-        order = list(range(n)) + [0]
-        spots = list(range(1, n))
-        return order, spots, None
-
-    origin_loc = stops[0].location
-    dest_idx = max(range(1, n), key=lambda i: geo.haversine_km(origin_loc, stops[i].location))
-
-    intermediate_indices = [i for i in range(1, n) if i != dest_idx]
-    if len(intermediate_indices) < 2:
-        order = list(range(n)) + [0]
-        spots = list(range(1, n))
-        return order, spots, None
-
-    half = len(intermediate_indices) // 2
-    outbound_intermediates = intermediate_indices[:half]
-    return_intermediates = intermediate_indices[half:]
-
-    loop_order = [0] + outbound_intermediates + [dest_idx] + return_intermediates + [0]
-
-    direct_order = list(range(n)) + [0]
-    direct_dist = sum(
-        geo.haversine_km(stops[direct_order[i]].location, stops[direct_order[i + 1]].location)
-        for i in range(len(direct_order) - 1)
-    )
-    loop_dist = sum(
-        geo.haversine_km(stops[loop_order[i]].location, stops[loop_order[i + 1]].location)
-        for i in range(len(loop_order) - 1)
-    )
-
-    if direct_dist > 0 and loop_dist <= 1.5 * direct_dist:
-        spots_list = outbound_intermediates + [dest_idx] + return_intermediates
-        return loop_order, spots_list, None
-
-    order = list(range(n)) + [0]
-    spots = list(range(1, n))
-    return order, spots, None
-
-
 async def choose_route(
     request: GenerateRequest, client: PlacesClient, points: list[LatLng], half_width: float, config: RecommenderConfig,
+    alt_return: bool = False,
 ) -> tuple[Route, list[tuple[SearchArea, list[Place]]]]:
     """The fastest route, or the scenic one leg by leg (with the landmark searches it already ran)."""
     if request.preferences.route_style != "scenic":
-        if request.round_trip and len(points) >= 3:
+        if alt_return and len(points) >= 3:  # a round trip home by the same road: try a different road
             try:
                 outbound_points = points[:-1]
                 return_origin = points[-2]
@@ -323,7 +213,12 @@ def _endpoint_locator(
     return locate
 
 
-async def road_trip_pool(request: GenerateRequest, client: PlacesClient, config: RecommenderConfig) -> SearchPool:
+async def road_trip_pool(
+    request: GenerateRequest, client: PlacesClient, config: RecommenderConfig,
+    excluded: Optional[PlacesToAvoid] = None,
+) -> SearchPool:
+    """`excluded`: the traveler's excluded locations, which the places the trip picks by itself (a round trip's
+    destination and way home, cities on the way) are kept clear of."""
     rt = config.road_trip
     styles = effective_styles(request, config)
     half_width = off_path_km("road_trip", request.preferences.detour_km, config)
@@ -337,28 +232,46 @@ async def road_trip_pool(request: GenerateRequest, client: PlacesClient, config:
     for stop in stops:
         mark_area(stop, config)  # bounds first, to check must-visits (cover_stop sets the same ones again)
 
-    if request.round_trip:
-        if len(stops) == 2:
-            anchor_stop = await find_return_anchor_stop(
-                origin=stops[0],
-                destination=stops[1],
-                client=client,
-                config=config,
-                index=len(stops),
-                max_multiplier=1.5,
-            )
-            if anchor_stop is not None:
-                stops.append(anchor_stop)
+    chosen_destination = False
+    if request.round_trip and len(stops) == 1:
+        # Nothing added but the start: pick somewhere worth the trip, then plan the way home as for any destination.
+        place = await choose_trip_destination(
+            stops[0], request.day_count, request.preferences.max_drive_hours_per_day or rt.max_drive_hours_per_day,
+            client, config, excluded)
+        if place is None:
+            raise StopsInvalid("Add a destination or a stop to this round trip: there is none to choose from near "
+                               f"{stops[0].name} for this many days.")
+        stops.append(anchor_stop(place, stops[0], 1, config))
+        warnings.append(f"No destination was added to this round trip, so {place.name} was chosen.")
+        chosen_destination = True
 
-        if len(stops) >= 4:
-            order, spots, destination = build_round_trip_loop_order(stops)
-        else:
-            order, spots, destination = road_trip_roles(len(stops), request.round_trip)
+    round_plan = None
+    if request.round_trip:
+        # The way home is a trip of its own: a loop through the traveler's places when they form one, else through
+        # a city or park worth a trip, else the same road with different stops (search/round_trip.py).
+        round_plan = await plan_round_trip(stops, client, config, excluded)
+        stops, order, spots, destination = round_plan.stops, round_plan.order, round_plan.spots, None
+        warnings += round_plan.notes
     else:
         order, spots, destination = road_trip_roles(len(stops), request.round_trip)
 
     points = [stops[i].location for i in order]
-    route, sampled = await choose_route(request, client, points, half_width, config)
+    route, sampled = await choose_route(request, client, points, half_width, config,
+                                        alt_return=round_plan is not None and round_plan.mode == "same_road")
+    # Days to spare on a long drive: cities worth a stop on the way become stops too (search/en_route.py).
+    user_count = len(request.stops) + (1 if chosen_destination else 0)
+    en_route = await add_en_route_cities(
+        stops, order, spots, route, request.day_count,
+        request.preferences.max_drive_hours_per_day or rt.max_drive_hours_per_day, client, config,
+        stays=len([s for s in spots if s < user_count]) + (1 if destination is not None else 0), excluded=excluded)
+    on_the_way: set[int] = set()  # cities added on the way: searched lighter than the traveler's own stops
+    if en_route is not None:
+        on_the_way = set(range(len(stops), len(en_route[0])))
+        stops, order, spots, note = en_route
+        warnings.append(note)
+        points = [stops[i].location for i in order]
+        route, sampled = await choose_route(request, client, points, half_width, config,
+                                            alt_return=round_plan is not None and round_plan.mode == "same_road")
     frame = RouteFrame.build(route, rt.route_resolution_km)
     # Must-visits picked when the traveler would go further off the road stay on the trip after they narrow it.
     must_visit_range = must_visit_range_km(request, config)
@@ -376,17 +289,24 @@ async def road_trip_pool(request: GenerateRequest, client: PlacesClient, config:
     areas: list[SearchArea] = []
     excluded = list(set(request.excluded_styles) | set(request.preferences.excluded_styles))
     for i in spots:
-        stop_bubbles, stop_areas = cover_stop(stops[i], len(bubbles), styles, config, excluded_styles=excluded)
+        # A city added on the way gets a night or two at most: a few bubbles and one landmark search at its center.
+        light = i in on_the_way
+        stop_bubbles, stop_areas = cover_stop(stops[i], len(bubbles), styles, config, excluded_styles=excluded,
+                                              max_bubbles=rt.en_route.max_bubbles if light else None)
         bubbles += stop_bubbles
-        areas += landmark_areas(stops[i], config) + stop_areas
+        areas += landmark_areas(stops[i], config, center_only=light) + stop_areas
     areas += landmark_areas(stops[0], config, center_only=True)  # one thing to do before leaving; meals come from the corridor
     if destination is not None:
         dest_bubbles, dest_areas = cover_stop(stops[destination], len(bubbles), styles, config, excluded_styles=excluded)
         bubbles += dest_bubbles
         areas += landmark_areas(stops[destination], config) + dest_areas
     areas += corridor_areas(frame, half_width, config.meal_types(), [stops[i] for i in spots], config)
-    areas += (route_landmark_areas(frame, config) if not sampled else []) + lodging_areas(frame, config)
-    results = sampled + await run_searches(client, areas, config.search.deadline_s, config.search.landmark_grace_s)
+    # The chosen road's landmarks as for any route: a scenic choice's few probes only compared the roads, so they add
+    # to these rather than stand in for them.
+    areas += route_landmark_areas(frame, config) + lodging_areas(frame, config)
+    route_km = sum(leg.distance_km for leg in route.legs)
+    deadline = config.search.long_trip_deadline_s if route_km >= config.search.long_trip_km else config.search.deadline_s
+    results = sampled + await run_searches(client, areas, deadline, config.search.landmark_grace_s)
 
     total_km = sum(leg.distance_km for leg in route.legs)
     spot_locators = [stop_locator(stops[i], [b for b in bubbles if b.stop_index == i], config) for i in spots]
@@ -412,10 +332,13 @@ async def road_trip_pool(request: GenerateRequest, client: PlacesClient, config:
 
     collector = CandidateCollector(locate_within(half_width), config, stops[0].country_code)
     collector.add_all(results)
+    if round_plan is not None:  # however the way home goes, a road driven twice gives each pass its own places
+        share_overlapping_roads(collector.candidates, frame, half_width, rt.round_trip.pass_gap_km)
     # Must-visits may sit further off the road than suggestions (must_visit.road_trip_off_route).
     add_must_visits(collector, must_visit, area, locate_within(area.allowance_km), config)
     return SearchPool(
         stops=stops, legs=route.legs, candidates=collector.candidates, bubbles=bubbles,
         places_requests=client.request_count, warnings=warnings,
         order=order, spots=spots, destination=destination,
+        user_stops=len(request.stops) + (1 if chosen_destination else 0),
     )

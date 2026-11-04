@@ -247,3 +247,25 @@ def test_requests_are_spaced_under_tomtoms_rate_limit(monkeypatch: pytest.Monkey
     asyncio.run(three())
     assert client.request_count == 3
     assert sorted(waits) == [0.05, 0.1]  # the first goes at once, then 50 ms and 100 ms later
+
+
+def test_a_search_still_running_after_its_planner_closed_its_client_is_sent_on_a_live_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(tomtom, "MAX_PER_SECOND", 1000)
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return _ok([_tomtom_result("Bar Celta")])
+
+    shared = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(tomtom, "shared_http", lambda: shared)
+    own = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    async def closed_first() -> Any:
+        await own.aclose()  # the planner that owned it is done
+        return await tomtom.TomTomHours("k", http=own).nearby(BARCELONA, 1.0, [])
+
+    places = asyncio.run(closed_first())
+    assert places is not None and [p.name for p in places] == ["Bar Celta"] and len(sent) == 1

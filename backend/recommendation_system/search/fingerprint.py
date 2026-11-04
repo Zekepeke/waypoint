@@ -17,6 +17,7 @@ def search_fingerprint(request: GenerateRequest, config: RecommenderConfig) -> s
         "tripType": request.trip_type,
         "stops": [s.model_dump(by_alias=True) for s in request.stops],
         "roundTrip": request.round_trip,
+        "additionalMode": request.additional_mode if len(request.stops) > 1 else None,
         "detourKm": request.preferences.detour_km,  # off the route, or around the destination
         "mustVisitDetourKm": request.preferences.must_visit_detour_km,
         "routeStyle": request.preferences.route_style if request.trip_type == "road_trip" else None,

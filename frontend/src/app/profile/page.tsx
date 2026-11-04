@@ -21,6 +21,8 @@ import {
 import { routes } from "@/lib/routes";
 import { normalizeUsername, USERNAME_HELP, USERNAME_TAKEN_MESSAGE, usernameFormatError } from "@/lib/username";
 import { LocationMultiPicker, type VerifiedPlace } from "@/components/LocationPicker";
+import IncludeExcludeCard from "@/components/IncludeExcludeCard";
+import { cycleState, stateOf, toggleState, type IncludeExcludeLists } from "@/lib/includeExclude";
 
 interface StyleOption {
   value: string;
@@ -234,9 +236,18 @@ function ProfileEditor({
   const [selectedAccommodations, setSelectedAccommodations] = useState<string[]>(
     () => profile.preferences?.accommodations ?? [],
   );
-  const [selectedAirline, setSelectedAirline] = useState<string>(
-    () => profile.preferences?.preferredAirline ?? "",
+  const [selectedExcludedAccommodations, setSelectedExcludedAccommodations] = useState<string[]>(
+    () => profile.preferences?.excludedAccommodations ?? [],
   );
+  const [selectedExcludedAirlines, setSelectedExcludedAirlines] = useState<string[]>(
+    () => profile.preferences?.excludedAirlines ?? [],
+  );
+  // Several now; a profile saved with one airline has it as preferredAirline only.
+  const [selectedAirlines, setSelectedAirlines] = useState<string[]>(() => {
+    const prefs = profile.preferences;
+    if (prefs?.preferredAirlines?.length) return prefs.preferredAirlines;
+    return prefs?.preferredAirline ? [prefs.preferredAirline] : [];
+  });
   const [selectedTempUnit, setSelectedTempUnit] = useState<"F" | "C">(() => {
     const prefUnit = profile.preferences?.temperatureUnit;
     if (prefUnit === "F" || prefUnit === "C") return prefUnit;
@@ -385,25 +396,29 @@ function ProfileEditor({
     setPrefsSuccess(null);
   }
 
-  // --- Handlers: Accommodation Preferences ---
-  function toggleAccommodation(accValue: string) {
-    setSelectedAccommodations((prev) =>
-      prev.includes(accValue) ? prev.filter((a) => a !== accValue) : [...prev, accValue],
-    );
+  // --- Handlers: Accommodation Preferences (Merged Include & Exclude) ---
+  const accommodationLists = { included: selectedAccommodations, excluded: selectedExcludedAccommodations };
+  function setAccommodationLists(next: IncludeExcludeLists) {
+    setSelectedAccommodations(next.included);
+    setSelectedExcludedAccommodations(next.excluded);
     setPrefsSuccess(null);
     setPrefsError(null);
   }
 
   function selectAllAccommodations() {
-    setSelectedAccommodations(AVAILABLE_ACCOMMODATIONS.map((a) => a.value));
-    setPrefsSuccess(null);
-    setPrefsError(null);
+    setAccommodationLists({ included: AVAILABLE_ACCOMMODATIONS.map((a) => a.value), excluded: [] });
   }
 
   function clearAccommodations() {
-    setSelectedAccommodations([]);
+    setAccommodationLists({ included: [], excluded: [] });
+  }
+
+  // Airlines: preferred or avoided, one card each (never both), like the kinds of places to stay.
+  const airlineLists = { included: selectedAirlines, excluded: selectedExcludedAirlines };
+  function setAirlineLists(next: IncludeExcludeLists) {
+    setSelectedAirlines(next.included);
+    setSelectedExcludedAirlines(next.excluded);
     setPrefsSuccess(null);
-    setPrefsError(null);
   }
 
   async function handlePreferencesSubmit(e: FormEvent) {
@@ -417,7 +432,10 @@ function ProfileEditor({
         styles: selectedStyles,
         pacing: selectedPacing,
         accommodations: selectedAccommodations,
-        preferredAirline: selectedAirline || null,
+        excludedAccommodations: selectedExcludedAccommodations,
+        preferredAirline: selectedAirlines[0] ?? null,
+        preferredAirlines: selectedAirlines,
+        excludedAirlines: selectedExcludedAirlines,
         temperatureUnit: selectedTempUnit,
         excludedLocations: selectedExcludedLocations,
         suggestTransport,
@@ -434,7 +452,7 @@ function ProfileEditor({
         }
       }
       await refreshProfile();
-      setPrefsSuccess("Trip preferences saved! Your preferred temperature unit, styles, pacing, accommodations, airline, and excluded locations have been updated.");
+      setPrefsSuccess("Trip preferences saved! Your preferred temperature unit, styles, pacing, accommodations, airlines, and excluded locations have been updated.");
     } catch (err: unknown) {
       if (err instanceof Error) {
         setPrefsError(err.message || "Failed to save preferences. Please try again.");
@@ -791,35 +809,39 @@ function ProfileEditor({
                 </div>
               </div>
 
-              {/* 2. Preferred Airline */}
+              {/* 2. Airlines: preferred and avoided (Merged Include & Exclude) */}
               <div className="mb-8 pt-6 border-t border-(color:--color-border)">
                 <label className="block text-xs sm:text-sm font-semibold text-(color:--color-text-primary) mb-1">
-                  Preferred Airline
+                  Airline Preferences
                 </label>
                 <p className="text-xs text-(color:--color-text-secondary) mb-3">
-                  Specify a preferred airline for flight discovery and booking. This will automatically pre-fill when you create a new trip.
+                  Include the airlines you prefer (their flights are suggested first, and you&apos;re told when none was found) and exclude any to avoid (never suggested). These will automatically pre-fill when you create a new trip.
                 </p>
-                <div className="relative max-w-md">
-                  <select
-                    value={selectedAirline}
-                    onChange={(e) => {
-                      setSelectedAirline(e.target.value);
-                      setPrefsSuccess(null);
-                    }}
-                    className="wp-control appearance-none cursor-pointer"
-                    style={{ paddingRight: "2.5rem" }}
-                  >
-                    {AIRLINE_OPTIONS.map((airline) => (
-                      <option key={airline.value} value={airline.value}>
-                        {airline.label}
-                      </option>
-                    ))}
-                  </select>
-                  <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3.5 text-(color:--color-text-secondary)">
-                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                    </svg>
-                  </div>
+                <div className="flex items-center gap-3 mb-3 text-xs text-(color:--color-text-secondary)">
+                  <span className="flex items-center gap-1.5 font-medium">
+                    <span className="w-2 h-2 rounded-full bg-(color:--color-accent)" />
+                    <span>{selectedAirlines.length} preferred</span>
+                  </span>
+                  <span>•</span>
+                  <span className="flex items-center gap-1.5 font-medium">
+                    <span className="w-2 h-2 rounded-full bg-(color:--color-error)" />
+                    <span>{selectedExcludedAirlines.length} avoided</span>
+                  </span>
+                  <span className="text-[11px] text-(color:--color-text-secondary)/70 ml-auto hidden sm:inline">
+                    Click card to cycle (Include → Exclude → Off), or use ✓ / ✕ buttons
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+                  {AIRLINE_OPTIONS.filter((airline) => airline.value).map((airline) => (
+                    <IncludeExcludeCard
+                      key={airline.value}
+                      label={airline.label}
+                      state={stateOf(airline.value, airlineLists)}
+                      onCycle={() => setAirlineLists(cycleState(airline.value, airlineLists))}
+                      onToggleInclude={() => setAirlineLists(toggleState(airline.value, "include", airlineLists))}
+                      onToggleExclude={() => setAirlineLists(toggleState(airline.value, "exclude", airlineLists))}
+                    />
+                  ))}
                 </div>
               </div>
 
@@ -879,50 +901,42 @@ function ProfileEditor({
                       Accommodation Preferences
                     </label>
                     <p className="mt-0.5 text-xs text-(color:--color-text-secondary)">
-                      Where do you prefer to stay? These choices will automatically pre-fill when you create a new trip.
+                      Where do you prefer to stay, and where never? Excluded kinds are never suggested. These choices will automatically pre-fill when you create a new trip.
                     </p>
                   </div>
                   <div className="flex items-center gap-2 text-xs">
-                    <Button variant="secondary" size="sm" onClick={selectAllAccommodations}>Select All</Button>
+                    <Button variant="secondary" size="sm" onClick={selectAllAccommodations}>Include All</Button>
                     <Button variant="secondary" size="sm" onClick={clearAccommodations}>Clear All</Button>
                   </div>
                 </div>
 
+                <div className="flex items-center gap-3 mb-3 text-xs text-(color:--color-text-secondary)">
+                  <span className="flex items-center gap-1.5 font-medium">
+                    <span className="w-2 h-2 rounded-full bg-(color:--color-accent)" />
+                    <span>{selectedAccommodations.length} included</span>
+                  </span>
+                  <span>•</span>
+                  <span className="flex items-center gap-1.5 font-medium">
+                    <span className="w-2 h-2 rounded-full bg-(color:--color-error)" />
+                    <span>{selectedExcludedAccommodations.length} excluded</span>
+                  </span>
+                  <span className="text-[11px] text-(color:--color-text-secondary)/70 ml-auto hidden sm:inline">
+                    Click card to cycle (Include → Exclude → Off), or use ✓ / ✕ buttons
+                  </span>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
-                  {AVAILABLE_ACCOMMODATIONS.map((opt) => {
-                    const isChecked = selectedAccommodations.includes(opt.value);
-                    return (
-                      <button
-                        type="button"
-                        key={opt.value}
-                        onClick={() => toggleAccommodation(opt.value)}
-                        aria-pressed={isChecked}
-                    className="wp-option"
-                  >
-                        <div className="flex items-start justify-between gap-2 mb-1.5">
-                          <h3 className={`text-sm font-semibold ${isChecked ? "text-(color:--color-accent)" : "text-(color:--color-text-primary)"}`}>
-                            {opt.label}
-                          </h3>
-                          <div
-                            className={`w-4 h-4 rounded flex items-center justify-center transition-colors shrink-0 mt-0.5 ${
-                              isChecked
-                                ? "bg-(color:--color-accent) text-(color:--color-on-accent)"
-                                : "border border-(color:--color-border) bg-(color:--color-surface)"
-                            }`}
-                          >
-                            {isChecked && (
-                              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
-                                <path d="M20 6L9 17l-5-5"/>
-                              </svg>
-                            )}
-                          </div>
-                        </div>
-                        <p className="text-xs text-(color:--color-text-secondary) leading-relaxed">
-                          {opt.description}
-                        </p>
-                      </button>
-                    );
-                  })}
+                  {AVAILABLE_ACCOMMODATIONS.map((opt) => (
+                    <IncludeExcludeCard
+                      key={opt.value}
+                      label={opt.label}
+                      description={opt.description}
+                      state={stateOf(opt.value, accommodationLists)}
+                      onCycle={() => setAccommodationLists(cycleState(opt.value, accommodationLists))}
+                      onToggleInclude={() => setAccommodationLists(toggleState(opt.value, "include", accommodationLists))}
+                      onToggleExclude={() => setAccommodationLists(toggleState(opt.value, "exclude", accommodationLists))}
+                    />
+                  ))}
                 </div>
               </div>
 
@@ -1149,7 +1163,9 @@ function ProfileEditor({
               <div className="flex items-center justify-between pt-4 border-t border-(color:--color-border)">
                 <span className="text-xs sm:text-sm text-(color:--color-text-secondary) font-medium">
                   {selectedStyles.length} styles • {selectedAccommodations.length} accommodations
-                  {selectedAirline ? ` • ${selectedAirline}` : ""}
+                  {selectedAirlines.length > 0 ? ` • ${selectedAirlines.join(", ")}` : ""}
+                  {selectedExcludedAccommodations.length > 0 ? ` • ${selectedExcludedAccommodations.length} stay types excluded` : ""}
+                  {selectedExcludedAirlines.length > 0 ? ` • ${selectedExcludedAirlines.length} airlines avoided` : ""}
                   {selectedExcludedStyles.length > 0 ? ` • ${selectedExcludedStyles.length} styles excluded` : ""}
                   {selectedExcludedLocations.length > 0 ? ` • ${selectedExcludedLocations.length} locations excluded` : ""}
                 </span>

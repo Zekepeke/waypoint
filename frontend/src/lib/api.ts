@@ -16,7 +16,9 @@ export type Pace = "relaxed" | "moderate" | "packed";
 export interface UserPreferences {
   styles?: string[];
   pacing?: Pace;
+  /** The first of preferredAirlines (what profiles saved before there could be several). */
   preferredAirline?: string | null;
+  preferredAirlines?: string[];
   accommodations?: string[];
   temperatureUnit?: "F" | "C";
   excludedLocations?: LocationOptionItem[];
@@ -24,6 +26,10 @@ export interface UserPreferences {
   suggestTransport?: boolean;
   excludedStyles?: string[];
   excludedActivities?: string[];
+  /** Kinds of places to stay never suggested ("Hostel"), the same names as `accommodations`. */
+  excludedAccommodations?: string[];
+  /** Airlines whose flights are never offered. */
+  excludedAirlines?: string[];
 }
 
 /** The app profile from the class diagram. Separate from the Firebase Auth user. */
@@ -165,18 +171,38 @@ async function currentToken(): Promise<string | null> {
   }
 }
 
-async function request<T>(path: string, init: RequestInit = {}, explicitToken?: string): Promise<T> {
+/** How long a request may take before it's given up (a request may pass its own `timeoutMs`). */
+const REQUEST_TIMEOUT_MS = 10_000;
+// Generating a plan searches every stop and the whole road: a long road trip, with the place services slow, takes
+// longer than an ordinary request. Given up early, the plan is still made and saved, but the page says it failed.
+const GENERATE_TIMEOUT_MS = 60_000;
+const HOTEL_TIMEOUT_MS = 45_000;
+
+async function request<T>(
+  path: string,
+  init: RequestInit & { timeoutMs?: number } = {},
+  explicitToken?: string,
+): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body) headers.set("Content-Type", "application/json");
   const token = explicitToken ?? (await currentToken());
   if (token) headers.set("Authorization", `Bearer ${token}`);
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 10000);
+  const timeoutId = setTimeout(() => controller.abort(), init.timeoutMs ?? REQUEST_TIMEOUT_MS);
   const signal = init.signal || controller.signal;
 
+  let res: Response;
   try {
-    const res = await fetch(`${API_BASE_URL}${path}`, { ...init, headers, signal });
+    res = await fetch(`${API_BASE_URL}${path}`, { ...init, headers, signal });
+  } catch (err: unknown) {
+    clearTimeout(timeoutId);
+    // A request the caller cancelled stays an AbortError (callers check for it and say nothing). One that timed out
+    // here ("The operation was aborted.") or never reached the backend is a connection problem.
+    if (init.signal?.aborted) throw err;
+    throw new ApiError(0, API_CONNECTION_CODE, API_CONNECTION_MESSAGE);
+  }
+  try {
     if (res.ok) {
       if (res.status === 204 || res.headers.get("content-length") === "0") {
         return undefined as T;
@@ -186,10 +212,23 @@ async function request<T>(path: string, init: RequestInit = {}, explicitToken?: 
     const err = await errorFromResponse(res);
     if (isTripConflict(err)) reportTripConflict(path, err);
     throw err;
+  } catch (err: unknown) {
+    if (err instanceof DOMException && err.name === "AbortError" && !init.signal?.aborted) {
+      throw new ApiError(0, API_CONNECTION_CODE, API_CONNECTION_MESSAGE); // timed out reading the answer
+    }
+    throw err;
   } finally {
     clearTimeout(timeoutId);
   }
 }
+
+/** What the traveler is told when a request timed out, never reached the backend, or the services behind it (places,
+ * routing) were unreachable or over their limits. */
+export const API_CONNECTION_MESSAGE = "Error: API connection error. Try Again Later.";
+export const API_CONNECTION_CODE = "API_CONNECTION_ERROR";
+// Backend error codes that mean an outside service didn't answer (a timeout, its rate or daily limit), not a mistake
+// in what was asked.
+const CONNECTION_ERROR_CODES = new Set(["PLACES_UNAVAILABLE", "SERVICE_UNAVAILABLE", "RATE_LIMITED"]);
 
 /** The ApiError (or subclass) a failed response's error envelope describes. */
 export async function errorFromResponse(res: Response): Promise<ApiError> {
@@ -200,7 +239,9 @@ export async function errorFromResponse(res: Response): Promise<ApiError> {
     // Non-JSON error (e.g. a proxy 502): fall through to the generic error below.
   }
   const code = body.error?.code ?? "INTERNAL_ERROR";
-  const message = body.error?.message ?? "Something went wrong. Please try again.";
+  // A gateway that gave up waiting (502-504 without the backend's envelope) is a connection problem too.
+  const unreachable = CONNECTION_ERROR_CODES.has(code) || (!body.error && res.status >= 502 && res.status <= 504);
+  const message = unreachable ? API_CONNECTION_MESSAGE : body.error?.message ?? "Something went wrong. Please try again.";
   // Before the generic 401: a stale login is not a bad session.
   if (res.status === 401 && code === RECENT_LOGIN_CODE) return new RecentLoginRequiredError(message);
   if (res.status === 401) return new UnauthorizedError(code, message);
@@ -295,6 +336,7 @@ export interface TripPreferencesPayload {
   accommodations?: string[];
   maxOffPathMiles?: number;
   preferredAirline?: string | null;
+  preferredAirlines?: string[];
   preferredHotel?: string | null;
   suggestHotels?: boolean;
   suggestTransport?: boolean;
@@ -310,7 +352,10 @@ export interface TripPreferencesPayload {
   routeStyle?: "fastest" | "scenic";
   excludedLocations?: LocationOptionItem[];
   excludedStyles?: string[];
-  excludedActivities?: string[];
+  /** Single places taken out of the trip (a sight, a restaurant): only them, not the area around them. */
+  excludedActivities?: LocationOptionItem[];
+  excludedAccommodations?: string[];
+  excludedAirlines?: string[];
 }
 
 export interface LocationOptionItem {
@@ -396,6 +441,12 @@ export function peekPlacePhoto(name: string, lat: number, lng: number): PlacePho
  */
 const PHOTO_BATCH = 12; // backend: MAX_PHOTOS_PER_BATCH
 const PHOTO_BATCHES_IN_FLIGHT = 2;
+// Background lookups (places not on screen: other days, further suggestions) are passive: one small batch at a
+// time, a pause between them, and only while nothing on screen is waiting. Each lookup asks Wikimedia, which
+// throttles a server that asks too much, and the cards being viewed come first.
+const BACKGROUND_PHOTO_BATCH = 4;
+const BACKGROUND_PHOTO_GAP_MS = 1500;
+let lastBackgroundBatchAt = 0;
 
 type PhotoPriority = "visible" | "background";
 interface PhotoJob {
@@ -421,7 +472,12 @@ export function setPhotoTrip(tripId: string | null): void {
 let photoPumpTimer: ReturnType<typeof setTimeout> | null = null;
 
 function schedulePhotoPump(): void {
-  // A frame's worth of cards mounting at once go out together.
+  // A frame's worth of cards mounting at once go out together. A card coming on screen doesn't wait out a
+  // background pause.
+  if (photoPumpTimer != null && [...photoQueue.values()].some((job) => job.priority === "visible")) {
+    clearTimeout(photoPumpTimer);
+    photoPumpTimer = null;
+  }
   if (photoPumpTimer == null) photoPumpTimer = setTimeout(pumpPhotoQueue, 16);
 }
 
@@ -429,14 +485,24 @@ function pumpPhotoQueue(): void {
   photoPumpTimer = null;
   while (photoBatchesInFlight.size < PHOTO_BATCHES_IN_FLIGHT && photoQueue.size > 0) {
     const waiting = [...photoQueue.values()];
-    const ordered = [
-      ...waiting.filter((job) => job.priority === "visible"),
-      ...waiting.filter((job) => job.priority === "background"),
-    ];
+    const visible = waiting.filter((job) => job.priority === "visible");
+    if (visible.length === 0) {
+      // Only background left: one batch at a time, spaced out.
+      if (photoBatchesInFlight.size > 0) return; // sendPhotoBatch pumps again when it's answered
+      const wait = lastBackgroundBatchAt + BACKGROUND_PHOTO_GAP_MS - Date.now();
+      if (wait > 0) {
+        photoPumpTimer = setTimeout(pumpPhotoQueue, wait);
+        return;
+      }
+      lastBackgroundBatchAt = Date.now();
+    }
+    const ordered = visible.length > 0 ? visible : waiting;
     // One trip per batch, since what's found is stored with that trip.
-    const batch = ordered.filter((job) => job.tripId === ordered[0].tripId).slice(0, PHOTO_BATCH);
+    const size = visible.length > 0 ? PHOTO_BATCH : BACKGROUND_PHOTO_BATCH;
+    const batch = ordered.filter((job) => job.tripId === ordered[0].tripId).slice(0, size);
     for (const job of batch) photoQueue.delete(job.key);
     void sendPhotoBatch(batch);
+    if (visible.length === 0) return;
   }
 }
 
@@ -488,7 +554,10 @@ export function fetchPlacePhoto(
   const pending = placePhotoRequests.get(key);
   if (pending) {
     const queued = photoQueue.get(key);
-    if (queued && priority === "visible") queued.priority = "visible";
+    if (queued && priority === "visible" && queued.priority !== "visible") {
+      queued.priority = "visible";
+      schedulePhotoPump();
+    }
     return pending;
   }
   const lookup = new Promise<PlacePhoto | null>((resolve) => {
@@ -831,13 +900,17 @@ export interface TripPreferencesUpdate {
   activities?: string[];
   /** For the optional ones, null clears them. */
   preferredAirline?: string | null;
+  /** Replaces preferredAirline: the first becomes it. */
+  preferredAirlines?: string[];
   activityRequests?: string | null;
   accommodationRequests?: string | null;
   /** Miles a day, road trips. */
   dailyDrivingDistance?: number | null;
   excludedLocations?: LocationOptionItem[];
   excludedStyles?: string[];
-  excludedActivities?: string[];
+  excludedActivities?: LocationOptionItem[];
+  excludedAccommodations?: string[];
+  excludedAirlines?: string[];
   suggestHotels?: boolean;
   suggestTransport?: boolean;
 }
@@ -902,7 +975,6 @@ export interface TripCreatePayload {
   mustVisit?: MustVisitPlace[];
   excludedLocations?: LocationOptionItem[];
   excludedStyles?: string[];
-  excludedActivities?: string[];
 
   preferences?: TripPreferencesPayload;
   imageUrl?: string | null;
@@ -956,7 +1028,6 @@ export interface TripResponse {
   mustVisit?: MustVisitPlace[];
   excludedLocations?: LocationOptionItem[];
   excludedStyles?: string[];
-  excludedActivities?: string[];
   preferences: TripPreferencesPayload;
   tripMembers: Record<string, TripMember>;
   createdAt: string;
@@ -965,6 +1036,10 @@ export interface TripResponse {
   packingList: string[];
   flightRoute?: FlightRouteResponse | null;
   hotelOptions?: HotelSearchResponse | null;
+  /** The hotels found for each place the plan sleeps, with the traveler's picks (GET .../hotels/stays saves them). */
+  stayHotels?: StayHotels[];
+  /** How a destination trip's extra destinations are reached, as last found (GET .../flights/side-trips). */
+  sideTripFlights?: SideTripFlights | null;
 }
 export interface PlanHourlyForecastPoint {
   time: string;
@@ -1063,6 +1138,12 @@ export interface PlanDay {
   activities: PlanActivity[];
   pillarPlaceId?: string | null;
   pillarName?: string | null;
+  /** Driving days: the stretch of the route covered, in km from the trip's start. */
+  routeFromKm?: number | null;
+  routeToKm?: number | null;
+  /** The town a driving day ends in when it ends out on the road, and where its hotels are. */
+  overnight?: string | null;
+  overnightLocation?: { lat: number; lng: number } | null;
   weather?: PlanDayWeather | null;
   transitWeather?: PlanTransitWeather | null;
   imageUrl?: string | null;
@@ -1130,6 +1211,8 @@ export interface TransportCost {
   origin?: string | null;
   destination?: string | null;
   note: string;
+  /** Of usd, the share for reaching a destination trip's extra destinations (absent on older plans). */
+  sideTripsUsd?: number;
 }
 
 export interface DayCost {
@@ -1324,6 +1407,7 @@ export async function generateTripPlan(
     {
       method: "POST",
       body: payload ? JSON.stringify(payload) : undefined,
+      timeoutMs: GENERATE_TIMEOUT_MS,
     },
     token,
   ).then((generated) => {
@@ -1473,6 +1557,7 @@ export async function validateRoadTripRoute(
       {
         method: "POST",
         body: JSON.stringify(payload),
+        timeoutMs: 30_000, // looks up every stop and routes between them
       },
       token,
     );
@@ -1524,6 +1609,8 @@ export interface FlightRouteResult {
   waypoints: Array<{ lat: number; lng: number }>;
   bookingUrl?: string | null;
   isLive: boolean;
+  /** Whether it's on one of the traveler's preferred airlines (unset when they prefer none). */
+  preferred?: boolean | null;
   provider?: "ignav" | "duffel" | "scheduled" | null;
   nearbyOriginUsed?: string | null;
   nearbyDestinationUsed?: string | null;
@@ -1540,7 +1627,11 @@ export interface FlightRouteResponse {
   nearbyDestinationUsed?: string | null;
   /** Set when the call changed the trip (select, refresh): its new version. */
   tripVersion?: number | null;
+  /** With preferred airlines: the chosen flight is on one, another option is, or none found is. */
+  preferredMatch?: PreferredAirlineMatch | null;
 }
+
+export type PreferredAirlineMatch = "chosen" | "available" | "none";
 
 /** Get live flight route, airport locations and waypoints for a saved destination trip */
 export async function getTripFlightRoute(
@@ -1584,6 +1675,7 @@ export function getFlightRoutePreview(
   returnDate?: string,
   airline?: string,
   token?: string,
+  excludedAirlines: readonly string[] = [],
 ): Promise<FlightRouteResponse> {
   const params = new URLSearchParams({
     origin,
@@ -1592,6 +1684,7 @@ export function getFlightRoutePreview(
   });
   if (returnDate) params.set("return_date", returnDate);
   if (airline) params.set("airline", airline);
+  for (const a of excludedAirlines) params.append("excludedAirlines", a);
   return request<FlightRouteResponse>(`/trips/flight-route?${params.toString()}`, { method: "GET" }, token);
 }
 
@@ -1672,11 +1765,134 @@ export async function getTripHotels(
   const query = refresh ? "?refresh=true" : "";
   const hotels = await request<HotelSearchResponse>(
     `/trips/${encodeURIComponent(tripId)}/hotels${query}`,
-    { method: "GET" },
+    { method: "GET", timeoutMs: HOTEL_TIMEOUT_MS },
     token,
   );
   rememberTripVersion(tripId, hotels.tripVersion);
   return hotels;
+}
+
+/** One flight of a destination trip's side trips (see backend services/flights/side_trips.py). */
+export interface SideTripLeg {
+  index: number;
+  kind: "round_trip" | "one_way" | string;
+  origin: string;
+  destination: string;
+  departDate: string;
+  returnDate?: string | null;
+  hasFlight: boolean;
+  flight?: FlightRouteResult | null;
+  options?: FlightRouteResult[];
+  provider?: string | null;
+  fallbackReason?: string | null;
+  preferredMatch?: PreferredAirlineMatch | null;
+}
+
+/** How a destination trip's extra destinations are reached: flown (every leg has a flight) or driven (one doesn't,
+ * with `note` saying why). Empty `legs` when the trip has none or flights can't be searched. */
+export interface SideTripFlights {
+  mode: "flight" | "road" | string;
+  note?: string | null;
+  legs: SideTripLeg[];
+}
+
+/** A city or national park worth adding to the trip as a stop of its own (backend search/suggested_places.py). */
+export interface SuggestedPlace {
+  placeId: string;
+  name: string;
+  latitude: number;
+  longitude: number;
+  kind: "city" | "park";
+  /** What draws people there, in a few words ("Historic center", "National park"). */
+  reason: string;
+  summary?: string | null;
+  population?: number | null;
+  /** Destination trips: km from the main destination. Road trips: km off the road. */
+  distanceKm: number;
+  /** Road trips: how far along the drive it lies. */
+  alongKm?: number | null;
+}
+
+export interface TripSuggestedPlaces {
+  places: SuggestedPlace[];
+  /** Why there are none, when that isn't just "none found" (outside the United States, no plan yet). */
+  note?: string | null;
+}
+
+/** Cities and parks worth adding to the trip: near its main destination, or just off the road it drives. */
+export async function getTripSuggestedPlaces(tripId: string, token?: string): Promise<TripSuggestedPlaces> {
+  return request<TripSuggestedPlaces>(`/trips/${encodeURIComponent(tripId)}/suggested-places`, { method: "GET" }, token);
+}
+
+/**
+ * Add a suggested city or park to the trip: an additional destination on a destination trip, a stop along the way
+ * on a road trip (where it adds the least driving). Generate the trip again afterwards to plan it in.
+ */
+export async function addTripAdditionalLocation(
+  tripId: string,
+  place: Pick<SuggestedPlace, "name" | "latitude" | "longitude">,
+  token?: string,
+): Promise<TripResponse> {
+  return request<TripResponse>(
+    `/trips/${encodeURIComponent(tripId)}/additional-locations?${expectedVersion(tripId)}`,
+    {
+      method: "POST",
+      body: JSON.stringify({ name: place.name, latitude: place.latitude, longitude: place.longitude }),
+      timeoutMs: 20_000, // finds the place with the location search first
+    },
+    token,
+  ).then(trackTrip);
+}
+
+/** The flights to a destination trip's extra destinations, or why they are driven. */
+export async function getTripSideTripFlights(tripId: string, token?: string): Promise<SideTripFlights> {
+  return request<SideTripFlights>(`/trips/${encodeURIComponent(tripId)}/flights/side-trips`, { method: "GET" }, token);
+}
+
+/** Hotel suggestions for one place a road trip sleeps: a stop it stays at, or a night on the road. */
+export interface StayHotels {
+  kind: "stop" | "road" | string;
+  stopIndex?: number | null;
+  placeId?: string | null;
+  name: string;
+  latitude: number;
+  longitude: number;
+  checkInDate: string;
+  checkOutDate: string;
+  nights: number;
+  /** The days (YYYY-MM-DD) whose night is spent here. */
+  dates: string[];
+  hotels: HotelSearchResponse;
+}
+
+export interface TripStayHotels {
+  stays: StayHotels[];
+}
+
+/** Hotel options for every place a road trip sleeps, with coordinates and the nights each covers. */
+export async function getTripStayHotels(tripId: string, token?: string): Promise<TripStayHotels> {
+  return request<TripStayHotels>(
+    `/trips/${encodeURIComponent(tripId)}/hotels/stays`,
+    // Every night's stay is looked up in this one request: a long road trip's take longer than an ordinary
+    // request, and one given up early shows "Hotels cannot be located" though the hotels were being found.
+    { method: "GET", timeoutMs: HOTEL_TIMEOUT_MS },
+    token,
+  );
+}
+
+/** Save the hotel picked for the stay (a stop's, or a night on the road) that starts on checkInDate. */
+export async function selectStayHotel(
+  tripId: string,
+  payload: { checkInDate: string; kind: string; hotelId: string },
+  token?: string,
+): Promise<StayHotels> {
+  const stay = await request<StayHotels>(
+    `/trips/${encodeURIComponent(tripId)}/hotels/stays/select?${expectedVersion(tripId)}`,
+    { method: "PUT", body: JSON.stringify(payload) },
+    token,
+  );
+  rememberTripVersion(tripId, stay.hotels.tripVersion);
+  return stay;
 }
 
 /** Select active hotel option for a saved trip */

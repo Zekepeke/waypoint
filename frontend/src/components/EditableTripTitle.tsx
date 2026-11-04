@@ -12,6 +12,8 @@ export default function EditableTripTitle({
   textClassName = "font-display font-semibold leading-none",
   inputClassName = "w-[min(22rem,60vw)] font-display font-semibold leading-tight",
   editWith = "title",
+  editing: controlledEditing,
+  onEditingChange,
 }: {
   title: string;
   canEdit: boolean;
@@ -21,9 +23,17 @@ export default function EditableTripTitle({
   inputClassName?: string;
   /** What starts editing: the title itself (and its pencil), or only the pencil (when clicking the title
    * should do something else, like open the trip). Clicks on the pencil and the editor don't reach the parent. */
-  editWith?: "title" | "pencil";
+  editWith?: "title" | "pencil" | "external";
+  /** "external": the pencil lives elsewhere; it starts editing by setting this (with `onEditingChange`). */
+  editing?: boolean;
+  onEditingChange?: (editing: boolean) => void;
 }) {
-  const [editing, setEditing] = useState(false);
+  const [internalEditing, setInternalEditing] = useState(false);
+  const editing = controlledEditing ?? internalEditing;
+  const setEditing = (next: boolean) => {
+    setInternalEditing(next);
+    onEditingChange?.(next);
+  };
   const [draft, setDraft] = useState(title);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -118,6 +128,10 @@ export default function EditableTripTitle({
       <path d="m13.5 3.5 3 3L7 16H4v-3L13.5 3.5Z" />
     </svg>
   );
+
+  if (editWith === "external") {
+    return <p className={`${textClassName} truncate`}>{title}</p>;
+  }
 
   if (editWith === "pencil") {
     return (

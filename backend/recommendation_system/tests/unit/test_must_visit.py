@@ -130,3 +130,20 @@ def test_round_trip_roles(config, fake_client, round_trip):
     area = area_for(fake_client, config, "road_trip", "Dallas", "Durango", round_trip=round_trip)
     assert area.destination == (None if round_trip else 1)
     assert area.spots == ([1] if round_trip else [])
+
+
+def test_a_must_visit_in_an_extra_destination_is_on_the_trip(config):
+    from recommendation_system.domain import LatLng, Place, ResolvedStop
+    from recommendation_system.search.must_visit import TripArea, classify, widen
+
+    def stop(i, name, lat, lng):
+        s = ResolvedStop(index=i, query=name, name=name, place_id=name, location=LatLng(lat, lng), radius_km=10)
+        s.area_bounds = (LatLng(lat - 0.1, lng - 0.1), LatLng(lat + 0.1, lng + 0.1))
+        return s
+
+    area = TripArea("destination", [stop(0, "Paris", 48.85, 2.35), stop(1, "Nice", 43.70, 7.26)], [], None, buffer_km=5)
+    in_nice = Place(id="p", name="Promenade", location=LatLng(43.695, 7.25))
+    found = classify(in_nice, area, config)
+    assert found.segment == "stop:1" and "Nice" in found.hint  # not rejected as 600 km from Paris
+    far = classify(Place(id="q", name="Far away", location=LatLng(35.0, 139.0)), area, config)
+    assert hasattr(far, "reason")  # a place in neither is still refused

@@ -272,6 +272,14 @@ def set_stops(
     })
 
 
+def set_fields(
+    db: FirestoreClient, trip_id: str, fields: dict[str, Any], expected_version: Optional[int], updated_by: str
+) -> Optional[TripOut]:
+    """Set these trip fields together (as one edit, with the version check), e.g. a stop added with the form's
+    fields that list it."""
+    return _edit(db, trip_id, expected_version, updated_by, fields)
+
+
 def set_dates(
     db: FirestoreClient, trip_id: str, start_date: Any, end_date: Any, expected_version: Optional[int], updated_by: str
 ) -> Optional[TripOut]:

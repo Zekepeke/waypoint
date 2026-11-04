@@ -101,7 +101,7 @@ categories:
   plaza:           {label: Plaza,           duration_min: 30,  types: [plaza]}
   museum:          {label: Museum,          duration_min: 120, types: [museum, planetarium]}
   art:             {label: Art,             duration_min: 90,  types: [art_gallery, cultural_center]}
-  performing_arts: {label: Performing arts, duration_min: 120, types: [performing_arts_theater, concert_hall, opera_house]}
+  performing_arts: {label: Performing arts, duration_min: 45,  types: [performing_arts_theater, concert_hall, opera_house]}  # seen, not a show (none is booked)
   park:            {label: Park,            duration_min: 75,  types: [park, botanical_garden, garden]}
   nature:          {label: Nature,          duration_min: 150, types: [national_park, state_park, hiking_area, natural_feature]}
   beach:           {label: Beach,           duration_min: 120, types: [beach, marina]}
@@ -117,6 +117,52 @@ categories:
   worship:         {label: Place of worship, duration_min: 60, types: [church, mosque, synagogue, hindu_temple, place_of_worship]}
   lodging:         {label: Lodging,         duration_min: 0,   types: [lodging, hotel, motel, inn, bed_and_breakfast]}
 default_category_duration_min: 60
+# How long a visit takes, finer than the category: a statue is seen in minutes, a castle takes an hour or two.
+# by_kind is matched (whole words) against the place's one-line description (Wikipedia's), then its name, for the
+# sightseeing categories in kind_categories; the first rule that matches wins. Otherwise by_type (the place's
+# primary type), otherwise the category's duration_min above.
+visit_minutes:
+  kind_categories: [landmark, viewpoint, plaza, worship, performing_arts]
+  by_kind:
+    - {minutes: 15, kinds: [statue, sculpture, fountain, obelisk, column, monument, memorial, plaque, mural, artwork,
+                           triumphal arch, arch, gate, clock tower, sign, marker, landmark sign]}
+    - {minutes: 20, kinds: [bridge, square, plaza, street, avenue, boulevard, viewpoint, overlook, lookout,
+                           scenic point, vista point, pier]}
+    - {minutes: 30, kinds: [skyscraper, office building, tower, building, lighthouse, house, mansion, cemetery,
+                           chapel, theatre, theater, concert hall, opera house, auditorium, stadium]}
+    - {minutes: 45, kinds: [church, cathedral, basilica, mosque, synagogue, temple, shrine, observation deck]}
+    - {minutes: 90, kinds: [castle, palace, fortress, fort, citadel, abbey, monastery, ruins, archaeological site,
+                           historic site]}
+  by_type:
+    public_art: 15
+    observation_deck: 45
+    visitor_center: 30
+    natural_feature: 45      # a geyser, a cave entrance, a peak seen from the road
+    garden: 60
+    botanical_garden: 90
+    planetarium: 75
+    national_park: 180
+    state_park: 120
+    hiking_area: 120
+# When a place's own opening hours aren't known (OSM often lacks them), the hours places of its kind usually keep,
+# so it isn't planned at 8 AM or 9 PM. Only for scheduling: never shown as the place's hours. Parks, nature and
+# beaches get daylight hours (not a hike at 10 PM); landmarks (a statue, a square seen in passing), plazas and
+# meals (their own meal windows) aren't listed.
+usual_hours:
+  museum:          "Mo-Su 10:00-17:00"
+  art:             "Mo-Su 10:00-17:00"
+  family:          "Mo-Su 09:30-17:00"   # zoos, aquariums
+  entertainment:   "Mo-Su 10:00-20:00"
+  viewpoint:       "Mo-Su 09:00-19:00"   # observation decks, visitor centers
+  worship:         "Mo-Su 08:00-18:00"
+  market:          "Mo-Su 08:00-18:00"
+  shopping:        "Mo-Su 10:00-20:00"
+  spa:             "Mo-Su 09:00-20:00"
+  performing_arts: "Mo-Su 10:00-21:00"   # its architecture and lobby: no show is booked, so no evening is kept for one
+  nightlife:       "Mo-Su 18:00-24:00"
+  park:            "Mo-Su 06:00-21:00"
+  nature:          "Mo-Su 06:00-20:00"
+  beach:           "Mo-Su 06:00-21:00"
 
 # User-facing trip styles -> categories. Adding a style = a block here, no code change.
 styles:
@@ -173,6 +219,10 @@ search:
   max_landmark_searches_per_stop: 3
   deadline_s: 3.5
   landmark_grace_s: 0.75       # landmark searches (the sights a trip is built around) may run this much longer
+  # A road trip of at least long_trip_km runs many more searches (the whole route's meals and landmarks) in the same
+  # budget, so more were dropped: it gets long_trip_deadline_s instead.
+  long_trip_deadline_s: 5.0
+  long_trip_km: 1000
   # When resolving what the user typed, only areas count (a city, region or park), never businesses
   # that share the name ("Barcelona" -> the city, not FC Barcelona's stadium). These are Geoapify
   # result types (autocomplete) and category prefixes (place details).
@@ -204,7 +254,7 @@ search:
 road_trip:
   route_resolution_km: 2       # polyline is thinned to this spacing before projecting places onto it
   max_drive_hours_per_day: 6   # preferences.maxDriveHoursPerDay overrides
-  min_drive_hours_per_day: 2.5 # spare days slow the drive down to this before going to stopping spots
+  min_drive_hours_per_day: 2.5 # no longer used: spare days lengthen stays, the drive isn't slowed to fill them
   min_days_per_stop: 1         # every location the traveler added is a stop with at least this many nights
   attractiveness_top_k: 10     # a stop's pull = sum of its top-k candidate scores
   # How often to stop on driving days (preferences.stopFrequency): at most one stop per this many
@@ -213,10 +263,19 @@ road_trip:
   min_stop_score: 3.0          # in practice: a Wikipedia-notable sight
   max_stop_min: 90             # a stop on a driving day is at most this long...
   max_highlight_stop_min: 150  # ...unless it's a top sight (found by a "famous attractions" search)
+  # A driving day too full for its stops at those lengths keeps more of them as quick stops instead (dropping only
+  # what still doesn't fit): a long drive still sees its highlight.
+  short_stop_min: 30
+  short_highlight_stop_min: 60
   detour_kmh: 60               # speed off the highway, to a stop and back
   origin_activities: 0         # things to do in the starting city before setting off: none, only breakfast
   origin_activity_options: 3   # its best this-many sights are tried in order, so a late opener doesn't cost it
   destination_activities: 2    # things to do on arrival when the destination gets no days of its own
+  # A trip too short for a full day at every added stop makes the ones closest to the start of their day a
+  # same-day visit instead: drive there (at most quick_stop_max_drive_min), see quick_stop_activities sights, sleep
+  # there, and move on the next morning.
+  quick_stop_max_drive_min: 150
+  quick_stop_activities: 3
   always_styles: [roadside]    # styles every road trip includes, whatever the traveler picked
   # Landmark searches every route_query_every_km along the chosen route (radius search.landmark_radius_km),
   # so famous roadside stops and restaurants get the same "top sight" / "local pick" credit city places get.
@@ -224,7 +283,7 @@ road_trip:
   # come from, so they stay dense; at most max_route_landmark_searches, spread out on very long drives. The
   # corridor's meal circles are at most max_corridor_circles (spaced further apart than detour_km on long routes).
   route_query_every_km: 40
-  max_route_landmark_searches: 40
+  max_route_landmark_searches: 25  # each is 2 Wikipedia geosearches and a Wikidata fame lookup: Wikimedia throttles more
   max_corridor_circles: 16
   max_lodging_searches: 8
   # Meals on driving days balance quality and timing: each spot is valued at its score minus this much
@@ -236,7 +295,38 @@ road_trip:
   lodging_every_km: 100
   lodging_types: [lodging]
   overnight_flex_min: 60
+  # A drive up to drive_overrun_min over the daily maximum is one long day, not a full day and a short stub the
+  # next; and a drive over several days is split equally when driving the maximum each day would leave the last day
+  # under min_last_drive_share of a full day's drive.
+  drive_overrun_min: 60
+  min_last_drive_share: 0.35   # about 2 h of a 6 h day
   town_radius_km: 8            # places this close to an overnight count as in that town
+  # Breakfast after a night on the road is in that town or ahead on the road, never back the way the trip came
+  # beyond breakfast_behind_km (a few miles); with nothing in town, the best within breakfast_ahead_km ahead.
+  breakfast_behind_km: 5
+  breakfast_ahead_km: 40
+  # Round trips (search/round_trip.py): the way home is a trip of its own. With several locations the stops are
+  # ordered into a loop when the best tour bows away from itself; otherwise one wide Wikidata query finds a city,
+  # national park or landmark worth a trip on its own (round_trip.min_notability / min_population) to route home
+  # through. When none fits, the same road home gets different stops than the way out.
+  round_trip:
+    min_notability: 40
+    # false: outside the stored destination list (the United States), a round trip comes home the same way, no search.
+    search_outside_stored_regions: false
+    min_population: 50000
+    min_sight_notability: 30
+    large_city_population: 250000     # a big city has plenty to do; a smaller one needs a historic center,
+    interesting_city_notability: 90   # a park or famous sight nearby (sight_near_km), or this much fame
+    sight_near_km: 25
+    search_radius_ratio: 0.6
+    min_search_radius_km: 80
+    max_search_radius_km: 450
+    max_return_ratio: 1.5
+    max_farther_than_destination: 0.10   # an anchor is at most 10% further from the start than the destination is
+    min_offset_ratio: 0.12
+    min_offset_km: 35
+    loop_min_separation: 0.12
+    max_loop_stops: 7
   # preferences.routeStyle = scenic: each leg's alternatives (and an avoid-highways route) are sampled for
   # notable sights every scenic_probe_every_km and the one with the most to see wins, if it's at most
   # scenic_max_extra_time slower than the fastest.

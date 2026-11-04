@@ -154,7 +154,7 @@ def test_a_scenic_route_that_would_strand_a_must_visit_falls_back_to_the_fastest
     from recommendation_system.search import road_trip
     from recommendation_system.tests.fakes.places import bowed_route
 
-    async def far_scenic(request, client, points, half_width, cfg):  # a "scenic" detour 250 km off to the south
+    async def far_scenic(request, client, points, half_width, cfg, **_):  # a "scenic" detour 250 km off to the south
         return bowed_route(points[0], points[-1], -250, 80, cfg), []
 
     monkeypatch.setattr(road_trip, "choose_route", far_scenic)

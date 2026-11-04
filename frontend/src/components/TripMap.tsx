@@ -17,14 +17,15 @@ import {
   computeDrivingRoute,
   searchPlaces,
   type MemberLocation,
-  getTripFlightRoute,
-  getFlightRoutePreview,
   type FlightRouteResult,
   type HotelOption,
+  type SideTripFlights,
 } from "@/lib/api";
 import { getRoadTripClusters, type ClusteredStop } from "@/lib/mapClustering";
 import { SELF_COLOR, formatAgo, isStale, memberColor } from "@/lib/memberDisplay";
 import LocationsPanel from "@/components/LocationsPanel";
+import type { FlightLegView } from "@/lib/flightLegs";
+import { buildDaySequence, coversEnds, haversineKm, sliceRouteByKm, usesRouteAsDriven, withHotelEnds } from "@/lib/dayRoute";
 
 export type TripMapProps = {
   locations: TripLocation[];
@@ -33,6 +34,11 @@ export type TripMapProps = {
   selectedDay?: number | null;
   tripId?: string;
   className?: string;
+  /** A suggested city or park picked from the Locations tab: a pin there, and the map zoomed to its area. */
+  focusPlace?: { id: string; name: string; lat: number; lng: number } | null;
+  /** A road trip's route is still on its way: no line is drawn (not a guess through the pins), and the map stays
+   * covered until it arrives. */
+  routePending?: boolean;
   routePoints?: { lat: number; lng: number }[] | null;
   routeDistance?: string | null;
   routeDuration?: string | null;
@@ -52,8 +58,25 @@ export type TripMapProps = {
   startDate?: string | null;
   endDate?: string | null;
   selectedFlight?: FlightRouteResult | null;
+  /** False while the day's hotels are still being looked up: a picked day's route waits for them (up to a limit)
+   * rather than being drawn once without them and again with. Unset: nothing to wait for. */
+  dayDataReady?: boolean;
+  /** How the additional destinations are reached: flown legs are not drawn as a road on a day's route. */
+  sideTripFlights?: SideTripFlights | null;
+  /** A destination trip's flights, city to city, each drawn as an arc (see lib/flightLegs). */
+  flightLegs?: FlightLegView[];
+  /** Index in `flightLegs` of the flight picked in the day bar: only it is highlighted. */
+  activeFlightLeg?: number | null;
   hotel?: HotelOption | null;
   onSelectHotel?: (hotel: HotelOption) => void;
+  /** Road trips: the picked day's stretch of the route, in km from the trip's start out of totalKm for the whole
+   * drive. With it, only that stretch is drawn while the day is picked (not the rest of the route). */
+  dayRouteSpan?: { fromKm: number; toKm: number; totalKm: number } | null;
+  /** Hotel options for the night the picked day ends in, drawn as a pin each besides the chosen `hotel`. */
+  dayHotelOptions?: HotelOption[];
+  /** Where the picked day starts, when known: the hotel the night before. Road trips start the first day at the
+   * origin city, and a day with no hotel before it at its first pin. */
+  dayStartHotel?: HotelOption | null;
   /** Previewing an assistant change (Story 9): how each stop differs from the plan, by location id. Changed stops
    * are drawn individually: added in green, moved or retimed in sun yellow, removed faded. */
   diffs?: Record<string, MapDiff> | null;
@@ -78,7 +101,7 @@ const MAP_STYLE_URL = process.env.NEXT_PUBLIC_MAPBOX_STYLE_URL || "mapbox://styl
 // Mapbox Standard draws added layers into "slots"; routes go in the middle one, under the place labels.
 const ROUTE_SLOT = MAP_STYLE_URL.includes("/standard") ? "middle" : undefined;
 
-import { lookupKnownAirportOrCityCoords, lookupAirportCoords, geocodeViaBackend } from "@/lib/cityCoords";
+import { lookupKnownAirportOrCityCoords, geocodeViaBackend } from "@/lib/cityCoords";
 
 /** Points along the great circle from a to b, so a flight path curves the way a real one does. */
 function greatCirclePoints(a: LatLng, b: LatLng, steps = 64): LatLng[] {
@@ -428,6 +451,16 @@ function updateMemberPin(pin: MemberPin, loc: MemberLocation, now: number): void
 }
 
 /** Add a line (route, flight path) or replace its data if it's already on the map. */
+const pendingLineRequests = new WeakMap<mapboxgl.Map, Map<string, { points: LatLng[] | null; paint: LineLayerSpecification["paint"] }>>();
+function pendingLines(map: mapboxgl.Map) {
+  let pending = pendingLineRequests.get(map);
+  if (!pending) {
+    pending = new Map();
+    pendingLineRequests.set(map, pending);
+  }
+  return pending;
+}
+
 function setLine(
   map: mapboxgl.Map,
   id: string,
@@ -458,18 +491,37 @@ function setLine(
       }
       return;
     }
+    // `isStyleLoaded()` is false whenever any source is still loading tiles, which is most of the time just after the
+    // map moves: waiting for the next "styledata" could mean never (the line was missing until the next click). Adding
+    // the line works as soon as the style itself exists, so try it, and only when that fails wait for the map to be idle.
+    // The wait draws the latest request for this line, not the one that began it.
+    pendingLines(map).set(id, { points, paint });
     if (!map.isStyleLoaded()) {
-      map.once("styledata", () => {
-        try {
-          if (map && !map._removed) {
-            setLine(map, id, points, paint);
+      try {
+        map.addSource(id, { type: "geojson", data });
+      } catch {
+        map.once("idle", () => {
+          try {
+            const latest = pendingLines(map).get(id);
+            if (map && !map._removed && latest) setLine(map, id, latest.points, latest.paint);
+          } catch {
+            // ignore
           }
-        } catch {
-          // ignore
-        }
+        });
+        return;
+      }
+      pendingLines(map).delete(id);
+      map.addLayer({
+        id,
+        type: "line",
+        source: id,
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint,
+        ...(ROUTE_SLOT ? { slot: ROUTE_SLOT } : {}),
       });
       return;
     }
+    pendingLines(map).delete(id);
     map.addSource(id, { type: "geojson", data });
     map.addLayer({
       id,
@@ -526,88 +578,29 @@ const FLIGHT_PAINT: LineLayerSpecification["paint"] = {
   "line-width": 4,
   "line-dasharray": [0.1, 2.5],
 };
-const GROUND_TRANSIT_PAINT: LineLayerSpecification["paint"] = {
-  "line-color": "#f59e0b", // Amber ground transit connecting city to nearby airport
-  "line-opacity": 0.95,
-  "line-width": 3.5,
-  "line-dasharray": [1.5, 1.5],
-};
 
-function haversineDistanceKm(p1: LatLng, p2: LatLng): number {
-  const R = 6371;
-  const dLat = ((p2.lat - p1.lat) * Math.PI) / 180;
-  const dLng = ((p2.lng - p1.lng) * Math.PI) / 180;
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos((p1.lat * Math.PI) / 180) *
-      Math.cos((p2.lat * Math.PI) / 180) *
-      Math.sin(dLng / 2) *
-      Math.sin(dLng / 2);
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
+/** Hotel and pin farther apart than this are in different cities (the leg between them is a flight). */
+const FLOWN_CITY_APART_KM = 100;
 
-/** Extract the contiguous sub-polyline from `fullPoints` spanning `dayStops[0]` through `dayStops[last]`. */
-function sliceRoutePolylineForStops(
-  fullPoints: LatLng[],
-  dayStops: { coords: LatLng }[]
-): LatLng[] {
-  if (dayStops.length < 2) return [];
-  if (fullPoints.length < 2) return dayStops.map((s) => s.coords);
-
-  const distSq = (a: LatLng, b: LatLng) => {
-    const dLat = a.lat - b.lat;
-    const dLng = a.lng - b.lng;
-    return dLat * dLat + dLng * dLng;
-  };
-
-  const firstCoord = dayStops[0].coords;
-  const lastCoord = dayStops[dayStops.length - 1].coords;
-
-  let startIdx = 0;
-  let bestStartDist = Infinity;
-  for (let i = 0; i < fullPoints.length; i++) {
-    const d = distSq(fullPoints[i], firstCoord);
-    if (d < bestStartDist) {
-      bestStartDist = d;
-      startIdx = i;
-    }
-  }
-
-  let endIdx = startIdx;
-  let bestEndDist = Infinity;
-  for (let i = startIdx; i < fullPoints.length; i++) {
-    const d = distSq(fullPoints[i], lastCoord);
-    if (d <= bestEndDist) {
-      bestEndDist = d;
-      endIdx = i;
-    }
-  }
-
-  if (endIdx <= startIdx) {
-    // Fallback global search if stop order in polyline is reversed
-    for (let i = 0; i < fullPoints.length; i++) {
-      const d = distSq(fullPoints[i], lastCoord);
-      if (d < bestEndDist) {
-        bestEndDist = d;
-        endIdx = i;
-      }
-    }
-  }
-
-  const lo = Math.min(startIdx, endIdx);
-  const hi = Math.max(startIdx, endIdx);
-  if (hi - lo >= 1) {
-    return fullPoints.slice(lo, hi + 1);
-  }
-  return dayStops.map((s) => s.coords);
-}
+/** How long a day switch waits for its props to settle before the routes are drawn. */
+const ROUTE_SETTLE_MS = 150;
+/** How long a picked day's route waits for its hotels to be looked up before it is drawn without them. */
+const DATA_WAIT_MS = 4000;
+/** The same wait before the camera moves to a newly picked day. */
+const FRAME_SETTLE_MS = 150;
+// The route cover's fade (delay-500, then duration-300): pins come back only once it has gone.
+const PIN_REVEAL_MS = 800;
 
 const DEFAULT_CENTER = { lat: 39.8283, lng: -98.5795 }; // Geographic center of USA
 // Road-trip pins combine into clusters only when zoomed far out (< 7.5); destination city clusters only below zoom 10.
 const OVERVIEW_ZOOM_THRESHOLD = 7.5;
 const DESTINATION_OVERVIEW_ZOOM_THRESHOLD = 10;
 const FIT_PADDING = { top: 60, bottom: 90, left: 60, right: 60 };
-const GLIDE_MS = 600; // camera moves the traveler asked for (a day, back to all stops) glide rather than jump
+// A day frames no closer than this: the closest zooms need the most map detail, which is what arrives last (blank map).
+const DAY_MAX_ZOOM = 13.5;
+const GLIDE_MS = 1100;
+/** How close a suggested city or park is shown: its area, with the roads in and around it. */
+const FOCUS_PLACE_ZOOM = 10.5; // camera moves the traveler asked for (a day, back to all stops) glide rather than jump
 
 /** The pins to frame: the picked day's, else every stop's. Null when none has coordinates. */
 function pinBounds(
@@ -625,7 +618,7 @@ function pinBounds(
       any = true;
     }
   }
-  if (hotel && hotel.location && hotel.location.latitude && hotel.location.longitude) {
+  if (selectedDay != null && hotel && hotel.location && hotel.location.latitude && hotel.location.longitude) {
     bounds.extend([hotel.location.longitude, hotel.location.latitude]);
     any = true;
   }
@@ -639,13 +632,14 @@ export default function TripMap({
   selectedDay,
   tripId = "default-trip",
   className = "w-full h-full",
+  focusPlace = null,
+  routePending = false,
   routePoints,
   routeDistance,
   routeDuration,
   tripType = "road_trip",
   startCityName,
   destinationCityName,
-  preferredAirline,
   startCoords,
   destinationCoords,
   previewLocation,
@@ -653,18 +647,24 @@ export default function TripMap({
   onSelectPreviewLocation,
   selfPosition,
   memberLocations,
-  startDate,
-  endDate,
   diffs,
   selectedFlight,
+  dayDataReady,
+  sideTripFlights,
+  flightLegs,
+  activeFlightLeg,
   hotel,
   onSelectHotel,
+  dayRouteSpan,
+  dayHotelOptions,
+  dayStartHotel,
 }: TripMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<mapboxgl.Map | null>(null);
   const markersRef = useRef<mapboxgl.Marker[]>([]);
   const previewMarkerRef = useRef<mapboxgl.Marker | null>(null);
   const hotelMarkerRef = useRef<mapboxgl.Marker | null>(null);
+  const dayHotelMarkersRef = useRef<mapboxgl.Marker[]>([]);
   const beforePreviewRef = useRef<{ center: mapboxgl.LngLat; zoom: number } | null>(null);
   const prevPreviewIdRef = useRef<string | null>(null);
   const movedWhilePreviewRef = useRef(false);
@@ -675,8 +675,11 @@ export default function TripMap({
   const currentRoutePointsRef = useRef<LatLng[] | null>(null);
   const currentDayRoutePointsRef = useRef<LatLng[] | null>(null);
   const flightMarkersRef = useRef<mapboxgl.Marker[]>([]);
-  const flightEndpointsRef = useRef<{ start: LatLng; dest: LatLng } | null>(null);
-  const [flightActive, setFlightActive] = useState<boolean>(false);
+  const flightLineIdsRef = useRef<string[]>([]);
+  const activeFlightLegRef = useRef(activeFlightLeg);
+  useEffect(() => {
+    activeFlightLegRef.current = activeFlightLeg;
+  }, [activeFlightLeg]);
   const selfMarkerRef = useRef<mapboxgl.Marker | null>(null);
   const memberPinsRef = useRef<Map<string, MemberPin>>(new Map());
 
@@ -689,14 +692,25 @@ export default function TripMap({
   });
 
   // Calculate connected-component pin clusters dynamically scaled by road trip span
-  const {
-    isRoadTrip,
-    clusters,
-    combiningRadiusMiles,
-    combinedClustersCount,
-  } = React.useMemo(() => {
+  const { isRoadTrip, clusters } = React.useMemo(() => {
     return getRoadTripClusters(locations, tripType, routeDistance);
   }, [locations, tripType, routeDistance]);
+
+  // While a road trip's route loads the map is covered, and its pins (markers sit above that cover) and grouped pins
+  // stay hidden until the cover has gone (its fade: PIN_REVEAL_MS), so nothing shows before the route it belongs to.
+  const routeCovered = tripType !== "destination" && routePending;
+  const [revealedFor, setRevealedFor] = useState<boolean>(!routeCovered); // pins shown after the last cover went
+  const [wasCovered, setWasCovered] = useState(routeCovered);
+  if (wasCovered !== routeCovered) {
+    setWasCovered(routeCovered);
+    if (routeCovered) setRevealedFor(false);
+  }
+  useEffect(() => {
+    if (routeCovered || revealedFor) return;
+    const timer = window.setTimeout(() => setRevealedFor(true), PIN_REVEAL_MS);
+    return () => window.clearTimeout(timer);
+  }, [routeCovered, revealedFor]);
+  const pinsHidden = routeCovered || !revealedFor;
 
   const hasMapData =
     locations.length > 0 ||
@@ -732,16 +746,52 @@ export default function TripMap({
   const hotelKey = hotel ? `${hotel.id || hotel.name}@${hotel.location?.latitude},${hotel.location?.longitude}` : "nohotel";
   const framingKey = React.useMemo(
     () =>
-      `${selectedDay ?? "all"}::${hotelKey}::` +
+      `${selectedDay ?? "all"}${activeFlightLeg != null ? "-flight" : ""}::${hotelKey}::` +
       locations
         .map((loc) => {
           const c = getNormalizedCoords(loc);
           return `${loc.id}@${c ? `${c.lat.toFixed(5)},${c.lng.toFixed(5)}` : "-"}`;
         })
         .join("|"),
-    [locations, selectedDay, hotelKey]
+    [locations, selectedDay, activeFlightLeg, hotelKey]
   );
 
+  // Everything the routes drawn on the map depend on, as one value: a draw happens when this changes, not when a prop
+  // merely arrives again unchanged (see the route effect).
+  const routeKey = React.useMemo(() => {
+    const hotelPoint = (h: HotelOption | null | undefined) =>
+      h ? `${h.id || h.name}@${h.location?.latitude},${h.location?.longitude}` : "-";
+    return [
+      tripType,
+      selectedDay ?? "all",
+      locations
+        .map((loc) => {
+          const c = getNormalizedCoords(loc);
+          return `${loc.id}:${loc.dayNumber ?? 1}@${c ? `${c.lat.toFixed(5)},${c.lng.toFixed(5)}` : "-"}`;
+        })
+        .join("|"),
+      routePoints && routePoints.length > 0
+        ? `${routePoints.length}:${routePoints[0].lat},${routePoints[0].lng}:${routePoints[routePoints.length - 1].lat},${routePoints[routePoints.length - 1].lng}`
+        : "noroute",
+      routeDistance ?? "",
+      routePending ? "route-pending" : "",
+      hotelPoint(hotel),
+      hotelPoint(dayStartHotel),
+      dayRouteSpan ? `${dayRouteSpan.fromKm}-${dayRouteSpan.toKm}/${dayRouteSpan.totalKm}` : "nospan",
+      sideTripFlights?.mode ?? "",
+      previewLocation?.id ?? "",
+      startCityName ?? "",
+    ].join("::");
+  }, [tripType, selectedDay, locations, routePoints, routeDistance, routePending, hotel, dayStartHotel, dayRouteSpan, sideTripFlights?.mode, previewLocation?.id, startCityName]);
+  // The route draw in progress or done, by the inputs it was made for, and how to stop it.
+  const routeJobRef = useRef<{ key: string; cancel: () => void } | null>(null);
+  useEffect(
+    () => () => {
+      routeJobRef.current?.cancel();
+      routeJobRef.current = null;
+    },
+    [mapInstance],
+  );
   const framingKeyRef = useRef(framingKey);
   useEffect(() => {
     framingKeyRef.current = framingKey;
@@ -806,8 +856,13 @@ export default function TripMap({
           if (coords) extend(coords);
         });
 
-        if (hotelRef.current?.location?.latitude && hotelRef.current?.location?.longitude) {
-          extend({ lat: hotelRef.current.location.latitude, lng: hotelRef.current.location.longitude });
+        if (isDayFiltered && hotelRef.current?.location?.latitude && hotelRef.current?.location?.longitude) {
+          const at = { lat: hotelRef.current.location.latitude, lng: hotelRef.current.location.longitude };
+          // The night's hotel is framed with the day only when it's in the day's city: one in another (a side trip's
+          // first night back at the main destination, a hotel kept from before the plan changed) would zoom the day
+          // out to both cities.
+          const dayPins = dayLocations.map((loc) => getNormalizedCoords(loc)).filter((c): c is LatLng => c != null);
+          if (dayPins.length === 0 || dayPins.some((p) => haversineKm(p, at) <= FLOWN_CITY_APART_KM)) extend(at);
         }
 
         // 2. Include driving route polyline points (full trip route when viewing all days, or day route when viewing a specific day)
@@ -825,7 +880,11 @@ export default function TripMap({
         if (!hasCoordinates) return;
 
         // Generous padding so pins & routes clear header, floating route badges, and breadcrumb bar
-        currentMap.fitBounds(bounds, { padding: FIT_PADDING, maxZoom: 15, duration: currentOptions.animate ? GLIDE_MS : 0 });
+        currentMap.fitBounds(bounds, {
+          padding: FIT_PADDING,
+          maxZoom: isDayFiltered ? DAY_MAX_ZOOM : 15,
+          duration: currentOptions.animate ? GLIDE_MS : 0,
+        });
 
         // Re-check once layout has settled (the panel can still be sizing itself), unless the traveler
         // has started moving the map by then. Not after a glide: jumping to the end would cut it short.
@@ -850,13 +909,12 @@ export default function TripMap({
     let isMounted = true;
     // Open where the traveler left this trip if its stops and day are the same; otherwise already framed on the
     // trip (not a default view that then jumps across the world).
-    const savedViewport = getMapViewport(tripId);
-    const restored = savedViewport && savedViewport.framing === framingKeyRef.current ? savedViewport : null;
-    restoredViewRef.current = Boolean(restored);
-    userMovedRef.current = Boolean(restored); // late arrivals (the route line) keep the restored view too
-    const initialBounds = restored ? null : pinBounds(locationsRef.current, selectedDayRef.current, hotelRef.current);
-    const center = restored?.center ?? DEFAULT_CENTER;
-    const zoom = restored?.zoom ?? 5;
+    // A trip always opens on the whole trip, zoomed out to show all of it, not where it was last left.
+    restoredViewRef.current = false;
+    userMovedRef.current = false;
+    const initialBounds = pinBounds(locationsRef.current, selectedDayRef.current, hotelRef.current);
+    const center = DEFAULT_CENTER;
+    const zoom = 5;
 
     if (!MAPBOX_TOKEN) {
       queueMicrotask(() => {
@@ -878,6 +936,11 @@ export default function TripMap({
         pitchWithRotate: false,
         dragRotate: false,
         maxPitch: 0,
+        // Keep more tiles (the default holds a few dozen), so going between days (and back to all days) reuses what was already loaded.
+        maxTileCacheSize: 200,
+        // Picking a day swaps a lot of the page in the same frame; without this the canvas can be shown empty for a frame
+        // while the browser recomposites. Keeping the drawn frame in its buffer avoids that blank.
+        preserveDrawingBuffer: true,
       });
     } catch (err) {
       queueMicrotask(() => {
@@ -896,6 +959,12 @@ export default function TripMap({
     map.on("load", () => {
       if (!isMounted) return;
       initialStyleLoaded = true;
+      // The map is flat (no tilt), so the Standard style's 3D buildings add load time and nothing to see.
+      try {
+        map.setConfigProperty("basemap", "show3dObjects", false);
+      } catch {
+        // another style: no such setting
+      }
       setMapInstance(map);
       setLoading(false);
     });
@@ -941,16 +1010,22 @@ export default function TripMap({
 
     // While the sidebar is dragged or animates, the container changes size many times a frame: resize the map's
     // canvas once per frame at most, so it follows smoothly instead of redrawing on every change.
+    // Resizing clears the canvas until the next frame draws, which shows as a flash of blank map, so it is only done
+    // when the container's size really changed (the observer also fires for layout changes that leave it as it was).
     let resizeFrame: number | null = null;
+    let lastSize = "";
     const resizeObserver =
       typeof ResizeObserver !== "undefined"
         ? new ResizeObserver(() => {
             if (resizeFrame != null) return;
             resizeFrame = window.requestAnimationFrame(() => {
               resizeFrame = null;
-              if (isMounted && mapRef.current) {
-                mapRef.current.resize();
-              }
+              const box = containerRef.current;
+              if (!box || !isMounted || !mapRef.current) return;
+              const size = `${Math.round(box.clientWidth)}x${Math.round(box.clientHeight)}`;
+              if (size === lastSize) return;
+              lastSize = size;
+              mapRef.current.resize();
             });
           })
         : null;
@@ -1017,7 +1092,8 @@ export default function TripMap({
 
     const isDestination = tripType === "destination";
     const isDayFiltered = selectedDay != null;
-    const hasPreview = Boolean(previewLocation);
+    // A picked flight grays the pins out the way a previewed activity does.
+    const hasPreview = Boolean(previewLocation) || activeFlightLeg != null;
     const hasDiffs = Boolean(diffs && Object.keys(diffs).length > 0);
     const circleFeatures: Feature<Polygon>[] = [];
     const activeMarkerKeys = new Set<string>();
@@ -1226,7 +1302,7 @@ export default function TripMap({
     markersRef.current = Array.from(markerMapRef.current.values()).map((v) => v.marker);
 
     setDensityCircles(map, hasPreview ? [] : circleFeatures);
-  }, [mapInstance, clusters, isRoadTrip, isOverview, selectedLocation, previewLocation, onSelectLocation, tripType, selectedDay, diffs]);
+  }, [mapInstance, clusters, isRoadTrip, isOverview, selectedLocation, previewLocation, onSelectLocation, tripType, selectedDay, diffs, activeFlightLeg]);
 
   // 2b. Frame the trip when the map is ready and whenever the stops or selected day change.
   // Deliberately not on zoom or selection changes: re-framing then is what undid the traveler's zooming.
@@ -1238,7 +1314,21 @@ export default function TripMap({
     framedOnceRef.current = true;
     if (first && restoredViewRef.current) return;
     userMovedRef.current = false;
-    fitMapToRouteAndPins({ animate: !first });
+    if (activeFlightLegRef.current != null) return; // the picked flight frames itself (flight effect)
+    // The previous day's route is still held here until the new day's is drawn. Framing with it would fit the whole
+    // of that drive, the day after a long one most of all, and the new day's short route would then be skipped as
+    // "already in view" and leave the map zoomed out.
+    currentDayRoutePointsRef.current = null;
+    if (first) {
+      fitMapToRouteAndPins({ animate: false });
+      return;
+    }
+    // Clicks in quick succession would each start a glide that the next one cuts off, the camera sweeping over map
+    // that hasn't loaded (blank) on the way: only the day the clicking stops on is framed.
+    const timer = setTimeout(() => {
+      if (activeFlightLegRef.current == null) fitMapToRouteAndPins({ animate: true });
+    }, FRAME_SETTLE_MS);
+    return () => clearTimeout(timer);
   }, [mapInstance, framingKey, fitMapToRouteAndPins]);
 
   // 3. Pan and zoom in to selected location when clicked, or re-frame the trip when going back to all stops
@@ -1271,6 +1361,44 @@ export default function TripMap({
       }
     }
   }, [mapInstance, selectedLocation, fitMapToRouteAndPins]);
+
+  // 3a-2. A suggested city or park picked from the Locations tab: a standout pin on it, and the camera on its area
+  // (a city's worth of map, not a street). Picking none glides back to where the map was, unless it was moved since.
+  const focusMarkerRef = useRef<mapboxgl.Marker | null>(null);
+  const beforeFocusRef = useRef<{ center: mapboxgl.LngLat; zoom: number } | null>(null);
+  const focusId = focusPlace?.id ?? null;
+  useEffect(() => {
+    const map = mapInstance;
+    if (!map) return;
+    focusMarkerRef.current?.remove();
+    focusMarkerRef.current = null;
+    if (focusPlace) {
+      if (!beforeFocusRef.current) {
+        beforeFocusRef.current = { center: map.getCenter(), zoom: map.getZoom() };
+        movedWhilePreviewRef.current = false;
+      }
+      focusMarkerRef.current = new mapboxgl.Marker({ element: createPreviewPinElement({ title: focusPlace.name }),
+        anchor: "bottom" })
+        .setLngLat([focusPlace.lng, focusPlace.lat])
+        .addTo(map);
+      map.easeTo({ center: [focusPlace.lng, focusPlace.lat], zoom: FOCUS_PLACE_ZOOM, duration: GLIDE_MS });
+      return;
+    }
+    const before = beforeFocusRef.current;
+    beforeFocusRef.current = null;
+    if (before && !movedWhilePreviewRef.current) {
+      map.easeTo({ center: before.center, zoom: before.zoom, duration: GLIDE_MS });
+    }
+    // The pin and the place it stands for change together: the id is enough to know which.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mapInstance, focusId]);
+  useEffect(
+    () => () => {
+      focusMarkerRef.current?.remove();
+      focusMarkerRef.current = null;
+    },
+    [mapInstance],
+  );
 
   // 3b. Preview Pin for Additional Activities: draws a standout pin and glides camera to it
   useEffect(() => {
@@ -1329,7 +1457,8 @@ export default function TripMap({
     }
   }, [mapInstance, previewLocation, onSelectPreviewLocation, fitMapToRouteAndPins]);
 
-  // 3b-2. Hotel Marker Pin: displays the selected accommodation on the map
+  // 3b-2. Hotel Marker Pin: displays the selected accommodation on the map, on a picked day only (the whole trip's
+  // view shows its stops and route, not one night's hotel)
   useEffect(() => {
     const map = mapInstance;
     if (!map) return;
@@ -1339,7 +1468,7 @@ export default function TripMap({
       hotelMarkerRef.current = null;
     }
 
-    if (hotel && hotel.location?.latitude && hotel.location?.longitude) {
+    if (selectedDay != null && hotel && hotel.location?.latitude && hotel.location?.longitude) {
       const lat = hotel.location.latitude;
       const lng = hotel.location.longitude;
       const el = createHotelPinElement({
@@ -1358,7 +1487,40 @@ export default function TripMap({
 
       hotelMarkerRef.current = marker;
     }
-  }, [mapInstance, hotel, onSelectHotel]);
+  }, [mapInstance, hotel, onSelectHotel, selectedDay]);
+
+  // 3b-3. The picked day's other hotel pins: the hotel it starts from (dimmer) and, only while the night has no
+  // chosen hotel, the options for it (a chosen hotel is the main hotel pin above)
+  useEffect(() => {
+    const map = mapInstance;
+    if (!map) return;
+    dayHotelMarkersRef.current.forEach((m) => m.remove());
+    dayHotelMarkersRef.current = [];
+    const shown = new Set<string>();
+    if (hotel) shown.add(hotel.id || hotel.name);
+    const add = (option: HotelOption, dim: boolean) => {
+      const key = option.id || option.name;
+      const lat = option.location?.latitude;
+      const lng = option.location?.longitude;
+      if (!lat || !lng || shown.has(key)) return;
+      shown.add(key);
+      const el = createHotelPinElement({ name: option.name, price: option.priceFormatted });
+      if (dim) el.style.opacity = "0.55";
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        onSelectHotel?.(option);
+      });
+      dayHotelMarkersRef.current.push(new mapboxgl.Marker({ element: el, anchor: "bottom" }).setLngLat([lng, lat]).addTo(map));
+    };
+    // Only the hotel the traveler has (or was given) is pinned; the other options are for choosing from the day's
+    // accommodation bar, and show here only while the night has no hotel yet.
+    if (!hotel && selectedDay != null) for (const option of dayHotelOptions ?? []) add(option, false);
+    if (dayStartHotel && selectedDay != null) add(dayStartHotel, true);
+    return () => {
+      dayHotelMarkersRef.current.forEach((m) => m.remove());
+      dayHotelMarkersRef.current = [];
+    };
+  }, [mapInstance, dayHotelOptions, dayStartHotel, hotel, selectedDay, onSelectHotel]);
 
   // 3c. Dynamically gray out routes and flight paths when an additional activity is previewed
   useEffect(() => {
@@ -1429,6 +1591,20 @@ export default function TripMap({
     const map = mapInstance;
     if (!map) return;
 
+    // A route is drawn once for what it depends on (the day, its hotels, its stretch of the route, the stops). The
+    // props that make it up arrive one after another when a day is picked, so drawing waits for the hotels to be
+    // looked up (at most DATA_WAIT_MS) and for the rest to settle, and a draw whose inputs are the same as the one
+    // already drawn (or under way) is skipped.
+    const waitingForHotels = selectedDay != null && dayDataReady === false;
+    const timer = setTimeout(() => {
+      if (routeJobRef.current?.key === routeKey) return;
+      routeJobRef.current?.cancel();
+      const cancel = drawRoutes(map);
+      routeJobRef.current = { key: routeKey, cancel: typeof cancel === "function" ? cancel : () => {} };
+    }, waitingForHotels ? DATA_WAIT_MS : ROUTE_SETTLE_MS);
+    return () => clearTimeout(timer);
+
+    function drawRoutes(map: mapboxgl.Map): void | (() => void) {
     // Filter valid stops with coordinates
     const validStops = locations
       .map((loc) => ({ loc, coords: getNormalizedCoords(loc) }))
@@ -1483,8 +1659,153 @@ export default function TripMap({
             : ROUTE_PAINT_DAY_HIGHLIGHT
       );
       if (!isPreview) {
-        fitMapToRouteAndPins({ extraRoutePoints: points, onlyIfUntouched: true, animate: true });
+        // The day's pins (and hotel) were framed when the day was picked. A route that stays inside that frame needs
+        // no second camera move: moving again mid-glide is what had the map blank out while its tiles reloaded.
+        const framed = new mapboxgl.LngLatBounds();
+        for (const s of validStops) if ((s.loc.dayNumber ?? 1) === selectedDay) framed.extend([s.coords.lng, s.coords.lat]);
+        const h = toPoint(hotel);
+        if (h) framed.extend([h.lng, h.lat]);
+        const inside =
+          !framed.isEmpty() &&
+          points.every((p) => {
+            const padLng = (framed.getEast() - framed.getWest()) * 0.15;
+            const padLat = (framed.getNorth() - framed.getSouth()) * 0.15;
+            return (
+              p.lng >= framed.getWest() - padLng && p.lng <= framed.getEast() + padLng &&
+              p.lat >= framed.getSouth() - padLat && p.lat <= framed.getNorth() + padLat
+            );
+          });
+        if (!inside) fitMapToRouteAndPins({ extraRoutePoints: points, onlyIfUntouched: true, animate: true });
       }
+    };
+
+    // The picked day's route, the same for every trip type. It starts where the traveler wakes up (the hotel the night
+    // before; a road trip's first day starts at the origin city; a destination trip at the day's own hotel; with no
+    // hotel, at the day's first pin), goes through the day's pins in order, and ends at the hotel for the night. It
+    // follows real roads: the planner's own stretch of the route is shown at once on a road trip, then replaced by
+    // the routed path, and only a failed lookup falls back to a dotted line between the points.
+    const toPoint = (h: HotelOption | null | undefined): LatLng | null =>
+      h?.location?.latitude && h.location.longitude ? { lat: h.location.latitude, lng: h.location.longitude } : null;
+    const buildSequence = (fullPoints: LatLng[] | null, useHotels = true): LatLng[] => {
+      const days = validStops.map((s) => s.loc.dayNumber ?? 1);
+      const route = fullPoints ?? routePoints ?? null;
+      const pins = validStops.filter((s) => (s.loc.dayNumber ?? 1) === selectedDay).map((s) => s.coords);
+      // A destination trip's day is spent in one city. One that begins or ends at a hotel in another (the morning
+      // flight to an additional destination, the one back, or hotels from before the plan was regenerated) leaves
+      // that hotel out, so no road is drawn between the cities. A day with no pins of its own (a driven travel day)
+      // keeps its hotels: that drive is the day.
+      const flownBetweenCities = tripType === "destination" && pins.length > 0;
+      const sameCity = (h: LatLng | null, pin: LatLng | undefined) =>
+        !flownBetweenCities || !h || !pin || haversineKm(h, pin) <= FLOWN_CITY_APART_KM;
+      const before = useHotels ? toPoint(dayStartHotel) : null;
+      const after = useHotels ? toPoint(hotel) : null;
+      return buildDaySequence({
+        pins,
+        hotelBefore: sameCity(before, pins[0]) ? before : null,
+        hotelAfter: sameCity(after, pins[pins.length - 1]) ? after : null,
+        span: tripType === "destination" ? null : dayRouteSpan,
+        route,
+        origin: startCoords ?? route?.[0] ?? (startCityName ? lookupKnownAirportOrCityCoords(startCityName) : null),
+        isFirstDay: selectedDay === Math.min(...days),
+        destinationTrip: tripType === "destination",
+      });
+    };
+
+    const drawDayRoute = (fullPoints: LatLng[] | null) => {
+      // No hotel at either end of a driving day: show the route actually taken that day, not a line routed afresh.
+      const route = fullPoints ?? routePoints ?? null;
+      if (
+        dayRouteSpan && route &&
+        usesRouteAsDriven({
+          hotelBefore: toPoint(dayStartHotel), hotelAfter: toPoint(hotel), span: dayRouteSpan, route,
+          destinationTrip: tripType === "destination",
+        })
+      ) {
+        const driven = sliceRouteByKm(route, dayRouteSpan.fromKm, dayRouteSpan.toKm, dayRouteSpan.totalKm);
+        if (driven.length >= 2) {
+          renderDayPolyline(driven, false);
+          const miles = (dayRouteSpan.toKm - dayRouteSpan.fromKm) * 0.621371;
+          queueMicrotask(() => {
+            setIsFromCache(true);
+            setRouteInfo({ distance: `${miles.toFixed(1)} mi`, duration: undefined });
+          });
+          return;
+        }
+      }
+
+      const seq = buildSequence(fullPoints);
+      if (seq.length < 2) {
+        if (map.getSource("route-day")) setLine(map, "route-day", null, ROUTE_PAINT_DAY_HIGHLIGHT);
+        currentDayRoutePointsRef.current = null;
+        queueMicrotask(() => {
+          setIsFromCache(false);
+          setRouteInfo(null);
+        });
+        return;
+      }
+
+      let shownQuick = false;
+      if (fullPoints && tripType !== "destination" && dayRouteSpan) {
+        // A driving day: its own stretch of the route, joined to its hotels, at once, until the routed line
+        // replaces it.
+        const stretch = sliceRouteByKm(fullPoints, dayRouteSpan.fromKm, dayRouteSpan.toKm, dayRouteSpan.totalKm);
+        const quick = withHotelEnds(stretch, toPoint(dayStartHotel), toPoint(hotel));
+        if (quick.length >= 2) {
+          renderDayPolyline(quick, false);
+          shownQuick = true;
+        }
+      }
+
+      const dayCacheKey = `day-${selectedDay}::${seq.map((p) => `${p.lat.toFixed(4)},${p.lng.toFixed(4)}`).join("|")}`;
+      const cachedDayRoute = getCachedRoute(dayCacheKey);
+      // A kept line is only used if it covers the day: earlier versions kept lines with an end cut off.
+      if (cachedDayRoute && cachedDayRoute.points.length > 0 && coversEnds(cachedDayRoute.points, seq)) {
+        renderDayPolyline(cachedDayRoute.points, false);
+        queueMicrotask(() => {
+          setIsFromCache(true);
+          setRouteInfo({ distance: cachedDayRoute.totalDistance, duration: cachedDayRoute.totalDuration });
+        });
+        return;
+      }
+
+      // The whole day first; if that can't be routed, the same day with the route's own ends in place of the hotels
+      // (a hotel off the road is the usual reason). Never a shorter day: a line that does not start and end where
+      // the day does would leave this day ending, or the next one starting, far from where the road was left.
+      const candidates: LatLng[][] = [seq];
+      const withoutHotels = buildSequence(fullPoints, false);
+      if (withoutHotels.length >= 2 && JSON.stringify(withoutHotels) !== JSON.stringify(seq)) {
+        candidates.push(withoutHotels);
+      }
+      queueMicrotask(() => setIsFromCache(false));
+      (async () => {
+        for (const cand of candidates) {
+          try {
+            const dayData = await computeDrivingRoute(cand.map((p) => ({ latitude: p.lat, longitude: p.lng })));
+            if (isCancelled) return;
+            if (dayData && dayData.points && dayData.points.length > 0 && coversEnds(dayData.points, cand)) {
+              // Routed without the hotels (they couldn't be routed to): still joined up to them, so the day
+              // reaches tonight's hotel area.
+              if (cand === withoutHotels && tripType !== "destination") {
+                dayData.points = withHotelEnds(dayData.points, toPoint(dayStartHotel), toPoint(hotel));
+              }
+              setCachedRouteData(dayCacheKey, {
+                points: dayData.points,
+                overviewPolyline: dayData.overviewPolyline,
+                totalDistance: dayData.distanceText,
+                totalDuration: dayData.durationText,
+              });
+              renderDayPolyline(dayData.points, false);
+              setRouteInfo({ distance: dayData.distanceText, duration: dayData.durationText });
+              return;
+            }
+          } catch {
+            // try the next way of asking
+          }
+        }
+        // Nothing could be routed: a driving day keeps its stretch of the route (drawn above); any other day is
+        // drawn straight through all its points, dotted, rather than cut short.
+        if (!isCancelled && !shownQuick) renderDayPolyline(seq, true);
+      })();
     };
 
     // Case 1: Destination Trips
@@ -1503,95 +1824,14 @@ export default function TripMap({
         return;
       }
 
-      // Filter activities/stops belonging to the selected day
-      const dayRouteStops = validStops.filter((s) => (s.loc.dayNumber ?? 1) === selectedDay);
-
-      const hotelCoords = (hotel && hotel.location?.latitude && hotel.location?.longitude)
-        ? { latitude: hotel.location.latitude, longitude: hotel.location.longitude }
-        : null;
-
-      const rawActivityCoords = dayRouteStops.map((s) => ({ latitude: s.coords.lat, longitude: s.coords.lng }));
-
-      if (rawActivityCoords.length === 0 && !hotelCoords) {
-        if (map.getSource("route-day")) setLine(map, "route-day", null, ROUTE_PAINT_DAY_HIGHLIGHT);
-        currentDayRoutePointsRef.current = null;
-        queueMicrotask(() => {
-          setIsFromCache(false);
-          setRouteInfo(null);
-        });
-        return;
-      }
-
-      // Check cache for this day's activity route
-      const dayCacheKey = `destination-day-${selectedDay}::${hotel ? `hotel-${hotel.id || hotel.name}::` : ""}${generateRouteCacheKey(dayRouteStops.map((s) => s.loc))}`;
-      const cachedDayRoute = getCachedRoute(dayCacheKey);
-      if (cachedDayRoute && cachedDayRoute.points.length > 0) {
-        renderDayPolyline(cachedDayRoute.points, false);
-        queueMicrotask(() => {
-          setIsFromCache(true);
-          setRouteInfo({
-            distance: cachedDayRoute.totalDistance,
-            duration: cachedDayRoute.totalDuration,
-          });
-        });
-        return () => {
-          isCancelled = true;
-        };
-      }
-
-      const cleanCoords = (coords: { latitude: number; longitude: number }[]) =>
-        coords.filter((c, idx, arr) => {
-          if (idx === 0) return true;
-          const prev = arr[idx - 1];
-          return Math.abs(c.latitude - prev.latitude) > 0.00001 || Math.abs(c.longitude - prev.longitude) > 0.00001;
-        });
-
-      // Candidates: Maintain hotel as part of routing, falling back cleanly to activities
-      const candidates: { latitude: number; longitude: number }[][] = [];
-      if (hotelCoords && rawActivityCoords.length > 0) {
-        candidates.push([hotelCoords, ...rawActivityCoords, hotelCoords]);
-        candidates.push([hotelCoords, ...rawActivityCoords]);
-      }
-      if (rawActivityCoords.length >= 2) {
-        candidates.push(rawActivityCoords);
-      } else if (rawActivityCoords.length === 1 && hotelCoords) {
-        candidates.push([hotelCoords, ...rawActivityCoords]);
-      }
-
-      queueMicrotask(() => setIsFromCache(false));
-      (async () => {
-        for (const cand of candidates) {
-          const distinct = cleanCoords(cand);
-          if (distinct.length < 2) continue;
-          try {
-            const dayData = await computeDrivingRoute(distinct);
-            if (isCancelled) return;
-            if (dayData && dayData.points && dayData.points.length > 0) {
-              setCachedRouteData(dayCacheKey, {
-                points: dayData.points,
-                overviewPolyline: dayData.overviewPolyline,
-                totalDistance: dayData.distanceText,
-                totalDuration: dayData.durationText,
-              });
-              renderDayPolyline(dayData.points, false);
-              setRouteInfo({
-                distance: dayData.distanceText,
-                duration: dayData.durationText,
-              });
-              return;
-            }
-          } catch {
-            // try next candidate
-          }
-        }
-      })();
-
+      drawDayRoute(null);
       return () => {
         isCancelled = true;
       };
     }
 
     // Case 2: Road Trips (requires at least 2 stops for the corridor route)
+    if (routePending && !(routePoints && routePoints.length > 0)) return; // drawn once the planner's route is here
     if (validStops.length < 2) {
       if (map.getSource("route")) setLine(map, "route", null, ROUTE_PAINT_SOLID);
       if (map.getSource("route-day")) setLine(map, "route-day", null, ROUTE_PAINT_DAY_HIGHLIGHT);
@@ -1606,98 +1846,9 @@ export default function TripMap({
 
     const fullCacheKey = generateRouteCacheKey(locations);
 
-    const hotelCoords = (hotel && hotel.location?.latitude && hotel.location?.longitude)
-      ? { latitude: hotel.location.latitude, longitude: hotel.location.longitude }
-      : null;
-
-    // Determine stops belonging to the selected day (pairing single-stop days with adjacent stop exactly as before)
-    const rawDayStops = isDayFiltered
-      ? validStops.filter((s) => (s.loc.dayNumber ?? 1) === selectedDay)
-      : [];
-    let dayRouteStops = rawDayStops;
-    if (isDayFiltered && rawDayStops.length === 1 && validStops.length >= 2) {
-      const idx = validStops.findIndex((s) => s.loc.id === rawDayStops[0].loc.id);
-      if (idx > 0) {
-        dayRouteStops = [validStops[idx - 1], rawDayStops[0]];
-      } else if (idx === 0 && validStops.length > 1) {
-        dayRouteStops = [rawDayStops[0], validStops[1]];
-      }
-    }
-
     // 1. Resolve & draw the full trip route first (so other days are always visible in gray when a day is selected)
     const applyDayHighlight = (fullPoints: LatLng[]) => {
-      if (!isDayFiltered) return;
-      if (dayRouteStops.length < 2) {
-        if (map.getSource("route-day")) setLine(map, "route-day", null, ROUTE_PAINT_DAY_HIGHLIGHT);
-        currentDayRoutePointsRef.current = null;
-        return;
-      }
-
-      // Immediately draw the sliced segment from the full polyline so the day route highlights without delay on actual driving roads
-      const initialDaySlice = sliceRoutePolylineForStops(fullPoints, dayRouteStops);
-      if (initialDaySlice.length >= 2) {
-        renderDayPolyline(initialDaySlice, false);
-      }
-
-      const dayCacheKey = `day-${selectedDay}::${hotel ? `hotel-${hotel.id || hotel.name}::` : ""}${generateRouteCacheKey(dayRouteStops.map((s) => s.loc))}`;
-      const cachedDayRoute = getCachedRoute(dayCacheKey);
-      if (cachedDayRoute && cachedDayRoute.points.length > 0) {
-        renderDayPolyline(cachedDayRoute.points, false);
-        queueMicrotask(() => {
-          setIsFromCache(true);
-          setRouteInfo({
-            distance: cachedDayRoute.totalDistance,
-            duration: cachedDayRoute.totalDuration,
-          });
-        });
-        return;
-      }
-
-      const cleanCoords = (coords: { latitude: number; longitude: number }[]) =>
-        coords.filter((c, idx, arr) => {
-          if (idx === 0) return true;
-          const prev = arr[idx - 1];
-          return Math.abs(c.latitude - prev.latitude) > 0.00001 || Math.abs(c.longitude - prev.longitude) > 0.00001;
-        });
-
-      // Maintain hotel as part of the routing on actual roads while keeping original road-trip stops
-      const candidates: { latitude: number; longitude: number }[][] = [];
-      if (hotelCoords && dayRouteStops.length > 0) {
-        candidates.push([
-          ...dayRouteStops.map((s) => ({ latitude: s.coords.lat, longitude: s.coords.lng })),
-          hotelCoords,
-        ]);
-      }
-      if (dayRouteStops.length >= 2) {
-        candidates.push(dayRouteStops.map((s) => ({ latitude: s.coords.lat, longitude: s.coords.lng })));
-      }
-
-      (async () => {
-        for (const cand of candidates) {
-          const distinct = cleanCoords(cand);
-          if (distinct.length < 2) continue;
-          try {
-            const dayData = await computeDrivingRoute(distinct);
-            if (isCancelled) return;
-            if (dayData && dayData.points && dayData.points.length > 0) {
-              setCachedRouteData(dayCacheKey, {
-                points: dayData.points,
-                overviewPolyline: dayData.overviewPolyline,
-                totalDistance: dayData.distanceText,
-                totalDuration: dayData.durationText,
-              });
-              renderDayPolyline(dayData.points, false);
-              setRouteInfo({
-                distance: dayData.distanceText,
-                duration: dayData.durationText,
-              });
-              return;
-            }
-          } catch {
-            // try next candidate
-          }
-        }
-      })();
+      if (isDayFiltered) drawDayRoute(fullPoints);
     };
 
     // Step A: Explicit route points provided via props (e.g. from backend two-tier response)
@@ -1779,497 +1930,152 @@ export default function TripMap({
     return () => {
       isCancelled = true;
     };
-  }, [mapInstance, locations, fitMapToRouteAndPins, routePoints, routeDistance, routeDuration, tripType, selectedDay, hotel]);
+    }
 
-    // 5. Draw Flight Path for Destination Trips (Duffel live flight route, with great-circle as fallback)
-    useEffect(() => {
-      const map = mapInstance;
-      if (!map) return;
+  }, [mapInstance, locations, fitMapToRouteAndPins, routePoints, routeDistance, routeDuration, tripType, routeKey, dayDataReady]);
 
-      // Clean up previous flight line & markers
-      if (map.getSource("flight")) setLine(map, "flight", null, FLIGHT_PAINT);
-      if (map.getSource("flight-ground-origin")) setLine(map, "flight-ground-origin", null, GROUND_TRANSIT_PAINT);
-      if (map.getSource("flight-ground-dest")) setLine(map, "flight-ground-dest", null, GROUND_TRANSIT_PAINT);
-      flightMarkersRef.current.forEach((m) => m.remove());
-      flightMarkersRef.current = [];
-      flightEndpointsRef.current = null;
-
-      if (tripType !== "destination" || selectedDay != null || (!startCityName && !startCoords)) {
-        queueMicrotask(() => setFlightActive(false));
-        return;
+  // 5. The trip's flights, drawn city to city (see lib/flightLegs): one arc per flight. They don't wait for, or depend
+  // on, any flight having been found. On the all-days view every arc is highlighted; with one flight picked in the day
+  // bar only it is, the others and the pins grayed out. A single itinerary day shows none.
+  useEffect(() => {
+    const map = mapInstance;
+    if (!map) return;
+    const clear = () => {
+      try {
+        for (const id of flightLineIdsRef.current) {
+          if (map.getSource(id)) setLine(map, id, null, FLIGHT_PAINT);
+        }
+      } catch {
+        // Map is tearing down
       }
+      flightLineIdsRef.current = [];
+      flightMarkersRef.current.forEach((m) => {
+        try { m.remove(); } catch {}
+      });
+      flightMarkersRef.current = [];
+    };
+    clear();
+    const legs = flightLegs ?? [];
+    if (tripType !== "destination" || selectedDay != null || legs.length === 0) return clear;
 
-      let isCancelled = false;
+    let isCancelled = false;
+    const picked = activeFlightLeg != null ? legs[activeFlightLeg] : null;
+    const names = [...new Set(legs.flatMap((leg) => [leg.from, leg.to]))];
 
-      async function setupFlightPath(map: mapboxgl.Map) {
-        const depCity = startCityName || "";
-        const destCity = destinationCityName || (locations.length > 0 ? locations[0].name : "");
+    // The cities already known (the trip's own, the built-in list, the places looked up before) are drawn at once, as
+    // the map opens; any others are looked up and added when found.
+    const fromPlan = new Map<string, LatLng>();
+    for (const leg of legs) {
+      if (leg.fromCoords) fromPlan.set(leg.from, leg.fromCoords);
+      if (leg.toCoords) fromPlan.set(leg.to, leg.toCoords);
+    }
+    const known = (name: string): LatLng | null => {
+      const planned = fromPlan.get(name);
+      if (planned) return planned;
+      if (startCityName && name === startCityName && startCoords) return startCoords;
+      if (destinationCityName && name === destinationCityName && destinationCoords) return destinationCoords;
+      return lookupKnownAirportOrCityCoords(name);
+    };
+    const points = new Map<string, LatLng | null>(names.map((name) => [name, known(name)]));
 
-        // 1. Try to fetch live flight route from backend, or use selectedFlight prop if provided
-        let liveFlight: FlightRouteResult | null = selectedFlight ?? null;
-        if (!liveFlight && tripId && tripId !== "default-trip") {
-          try {
-            const res = await getTripFlightRoute(tripId);
-            if (res.hasFlight && res.flight) {
-              liveFlight = res.flight;
-            }
-          } catch {
-            // Fall through to preview or mock fallback
-          }
-        }
-
-        if (!liveFlight && depCity && destCity) {
-          try {
-            const today = new Date();
-            const defaultDepDate = new Date(today.getTime() + 30 * 86400000).toISOString().split("T")[0];
-            const depDate = startDate || defaultDepDate;
-            const retDate = endDate || undefined;
-            const res = await getFlightRoutePreview(
-              depCity,
-              destCity,
-              depDate,
-              retDate,
-              preferredAirline || undefined
-            );
-            if (res.hasFlight && res.flight) {
-              liveFlight = res.flight;
-            }
-          } catch {
-            // Fall through to mock fallback
-          }
-        }
-
-        if (isCancelled) return;
-
-        const isPreview = Boolean(previewLocationRef.current);
-
-        // === REAL FLIGHT PATH ===
-        if (liveFlight && liveFlight.waypoints && liveFlight.waypoints.length >= 2) {
-          const originAirport = liveFlight.originAirport;
-          const destAirport = liveFlight.destinationAirport;
-
-          // Ensure coordinates come from the airport location
-          const airportStart =
-            (originAirport.latitude !== 0 || originAirport.longitude !== 0)
-              ? { lat: originAirport.latitude, lng: originAirport.longitude }
-              : lookupAirportCoords(originAirport.iata) ?? lookupAirportCoords(depCity);
-          const airportEnd =
-            (destAirport.latitude !== 0 || destAirport.longitude !== 0)
-              ? { lat: destAirport.latitude, lng: destAirport.longitude }
-              : lookupAirportCoords(destAirport.iata) ?? lookupAirportCoords(destCity);
-
-          const startPoint: LatLng = airportStart ?? { lat: originAirport.latitude, lng: originAirport.longitude };
-          const endPoint: LatLng = airportEnd ?? { lat: destAirport.latitude, lng: destAirport.longitude };
-
-          flightEndpointsRef.current = {
-            start: startPoint,
-            dest: endPoint,
-          };
-
-          // Continuous curved great-circle segments connecting all airport waypoints
-          const linePoints: LatLng[] = [];
-          for (let i = 0; i < liveFlight.waypoints.length - 1; i++) {
-            const w1 = liveFlight.waypoints[i];
-            const w2 = liveFlight.waypoints[i + 1];
-            const pts = greatCirclePoints(w1, w2, 48);
-            if (i === 0) {
-              linePoints.push(...pts);
-            } else {
-              linePoints.push(...pts.slice(1));
-            }
-          }
-
-          setLine(
-            map,
-            "flight",
-            linePoints,
-            isPreview
-              ? {
-                  "line-color": "#94a3b8",
-                  "line-opacity": 0.35,
-                  "line-width": 4,
-                  "line-dasharray": [0.1, 2.5],
-                }
-              : FLIGHT_PAINT
-          );
-
-          // Departure Airport Marker
-          const departureFill = isPreview ? "#94a3b8" : "#0284c7";
-          const departureOpacity = isPreview ? 0.65 : 1;
-          const el = createPinElement({
-            fill: departureFill,
-            fillOpacity: departureOpacity,
-            stroke: isPreview ? "#cbd5e1" : "#ffffff",
-            strokeWidth: 2,
-            scale: 1.4,
-            zIndex: 120,
-            label: "🛫",
-            labelColor: "#ffffff",
-            fontSize: "14px",
-            title: `🛫 ${originAirport.iata} · ${originAirport.name}`,
-          });
-
-          const popupContent = document.createElement("div");
-          popupContent.style.cssText =
-            "font-family: inherit; padding: 6px; font-size: 12px; line-height: 1.4; min-width: 200px;";
-          const rows: [string, string][] = [
-            ["font-weight: 700; color: #0284c7; font-size: 13px;", `🛫 ${originAirport.iata} (${originAirport.name})`],
-            ["font-size: 11px; color: #64748b; margin-top: 2px;", `To: ${destAirport.iata} (${destAirport.name})`],
-            [
-              "font-size: 12px; font-weight: 600; color: #0f172a; margin-top: 5px;",
-              `✈️ ${liveFlight.airline} ${liveFlight.flightNumber}`.trim(),
-            ],
-            [
-              "font-size: 11px; color: #475569; margin-top: 2px;",
-              `${liveFlight.durationText}${liveFlight.priceFormatted ? ` · ${liveFlight.priceFormatted}` : ""}`,
-            ],
-            [
-              "font-size: 10px; color: #0284c7; margin-top: 6px; font-weight: 600; background: #e0f2fe; padding: 2px 6px; border-radius: 4px; display: inline-block;",
-              liveFlight.provider === "ignav" ? "✨ Live Ignav Flight Path" : "✨ Live Flight Path",
-            ],
-          ];
-          for (const [css, text] of rows) {
-            const row = document.createElement("div");
-            row.style.cssText = css;
-            row.textContent = text;
-            popupContent.appendChild(row);
-          }
-
-          const departureMarker = new mapboxgl.Marker({ element: el, anchor: "bottom" })
-            .setLngLat([startPoint.lng, startPoint.lat])
-            .setPopup(new mapboxgl.Popup({ offset: 30 }).setDOMContent(popupContent))
-            .addTo(map);
-
-          flightMarkersRef.current.push(departureMarker);
-
-          // Arrival Airport Marker
-          const arrivalEl = createPinElement({
-            fill: isPreview ? "#94a3b8" : "#0d9488",
-            fillOpacity: departureOpacity,
-            stroke: isPreview ? "#cbd5e1" : "#ffffff",
-            strokeWidth: 2,
-            scale: 1.3,
-            zIndex: 119,
-            label: "🛬",
-            labelColor: "#ffffff",
-            fontSize: "13px",
-            title: `🛬 ${destAirport.iata} · ${destAirport.name}`,
-          });
-          const arrivalPopup = document.createElement("div");
-          arrivalPopup.style.cssText =
-            "font-family: inherit; padding: 6px; font-size: 12px; line-height: 1.4; min-width: 180px;";
-          const arrivalRows: [string, string][] = [
-            ["font-weight: 700; color: #0d9488; font-size: 13px;", `🛬 ${destAirport.iata} (${destAirport.name})`],
-            ["font-size: 11px; color: #64748b; margin-top: 2px;", `Flight from: ${originAirport.iata}`],
-            [
-              "font-size: 12px; font-weight: 600; color: #0f172a; margin-top: 4px;",
-              `✈️ ${liveFlight.airline} ${liveFlight.flightNumber}`.trim(),
-            ],
-          ];
-          for (const [css, text] of arrivalRows) {
-            const row = document.createElement("div");
-            row.style.cssText = css;
-            row.textContent = text;
-            arrivalPopup.appendChild(row);
-          }
-          const arrivalMarker = new mapboxgl.Marker({ element: arrivalEl, anchor: "bottom" })
-            .setLngLat([endPoint.lng, endPoint.lat])
-            .setPopup(new mapboxgl.Popup({ offset: 30 }).setDOMContent(arrivalPopup))
-            .addTo(map);
-
-          flightMarkersRef.current.push(arrivalMarker);
-
-          // Layover Markers (if any intermediate airports exist)
-          for (let i = 1; i < liveFlight.waypoints.length - 1; i++) {
-            const wp = liveFlight.waypoints[i];
-            const layoverSeg = liveFlight.segments[i];
-            const layoverAirport = layoverSeg?.origin;
-            const layoverEl = createPinElement({
-              fill: "#64748b",
-              fillOpacity: 1.0,
-              stroke: "#ffffff",
-              strokeWidth: 1.5,
-              scale: 1.0,
-              zIndex: 118,
-              label: "•",
-              labelColor: "#ffffff",
-              fontSize: "12px",
-              title: `Layover: ${layoverAirport?.name || "Layover"}`,
-            });
-            const layoverMarker = new mapboxgl.Marker({ element: layoverEl, anchor: "bottom" })
-              .setLngLat([wp.lng, wp.lat])
-              .addTo(map);
-            flightMarkersRef.current.push(layoverMarker);
-          }
-
-          // === Ground Pathing to Departure Airport from Original Start Location ===
-          let originCityCoords: LatLng | null =
-            startCoords ?? (depCity ? (lookupKnownAirportOrCityCoords(depCity) ?? (await geocodeViaBackend(depCity))) : null);
-
-          const distToAirportKm = originCityCoords ? haversineDistanceKm(originCityCoords, startPoint) : 0;
-          const isNearbyOrigin =
-            originCityCoords != null &&
-            (distToAirportKm >= 15 || Boolean(liveFlight.nearbyOriginUsed));
-
-          if (isNearbyOrigin && originCityCoords) {
-            // Draw ground transit route connecting the starting city to the departure airport
-            setLine(
-              map,
-              "flight-ground-origin",
-              [originCityCoords, startPoint],
-              isPreview
-                ? { ...GROUND_TRANSIT_PAINT, "line-opacity": 0.35 }
-                : GROUND_TRANSIT_PAINT
-            );
-
-            // Place starting city pin
-            const originCityEl = createPinElement({
-              fill: isPreview ? "#94a3b8" : "#f59e0b",
-              fillOpacity: departureOpacity,
-              stroke: isPreview ? "#cbd5e1" : "#ffffff",
-              strokeWidth: 2,
-              scale: 1.3,
-              zIndex: 125,
-              label: "🚗",
-              labelColor: "#ffffff",
-              fontSize: "13px",
-              title: `🚗 Trip Origin: ${depCity} · Ground transit to ${originAirport.iata}`,
-            });
-
-            const originPopup = document.createElement("div");
-            originPopup.style.cssText =
-              "font-family: inherit; padding: 6px; font-size: 12px; line-height: 1.4; min-width: 190px;";
-            const originRows: [string, string][] = [
-              ["font-weight: 700; color: #d97706; font-size: 13px;", `🚗 Starting City: ${depCity}`],
-              [
-                "font-size: 11px; color: #475569; margin-top: 3px;",
-                `Ground transit to ${originAirport.iata} (${originAirport.name})`,
-              ],
-              [
-                "font-size: 10px; color: #64748b; margin-top: 2px;",
-                `~${Math.round(distToAirportKm)} km to departure airport`,
-              ],
-            ];
-            for (const [css, text] of originRows) {
-              const row = document.createElement("div");
-              row.style.cssText = css;
-              row.textContent = text;
-              originPopup.appendChild(row);
-            }
-
-            const originMarker = new mapboxgl.Marker({ element: originCityEl, anchor: "bottom" })
-              .setLngLat([originCityCoords.lng, originCityCoords.lat])
-              .setPopup(new mapboxgl.Popup({ offset: 30 }).setDOMContent(originPopup))
-              .addTo(map);
-
-            flightMarkersRef.current.push(originMarker);
-          } else {
-            if (map.getSource("flight-ground-origin")) setLine(map, "flight-ground-origin", null, GROUND_TRANSIT_PAINT);
-          }
-
-          // === Ground Pathing from Arrival Airport to Final Destination City (if nearby airport used) ===
-          let destCityCoords: LatLng | null =
-            destinationCoords ?? (destCity ? (lookupKnownAirportOrCityCoords(destCity) ?? (await geocodeViaBackend(destCity))) : null);
-
-          const distFromDestAirportKm = destCityCoords ? haversineDistanceKm(endPoint, destCityCoords) : 0;
-          const isNearbyDest =
-            destCityCoords != null &&
-            (distFromDestAirportKm >= 15 || Boolean(liveFlight.nearbyDestinationUsed));
-
-          if (isNearbyDest && destCityCoords) {
-            setLine(
-              map,
-              "flight-ground-dest",
-              [endPoint, destCityCoords],
-              isPreview
-                ? { ...GROUND_TRANSIT_PAINT, "line-opacity": 0.35 }
-                : GROUND_TRANSIT_PAINT
-            );
-
-            const destCityEl = createPinElement({
-              fill: isPreview ? "#94a3b8" : "#f59e0b",
-              fillOpacity: departureOpacity,
-              stroke: isPreview ? "#cbd5e1" : "#ffffff",
-              strokeWidth: 2,
-              scale: 1.3,
-              zIndex: 124,
-              label: "📍",
-              labelColor: "#ffffff",
-              fontSize: "13px",
-              title: `📍 Trip Destination: ${destCity} · From ${destAirport.iata}`,
-            });
-
-            const destPopup = document.createElement("div");
-            destPopup.style.cssText =
-              "font-family: inherit; padding: 6px; font-size: 12px; line-height: 1.4; min-width: 190px;";
-            const destRows: [string, string][] = [
-              ["font-weight: 700; color: #d97706; font-size: 13px;", `📍 Destination: ${destCity}`],
-              [
-                "font-size: 11px; color: #475569; margin-top: 3px;",
-                `Arriving via ${destAirport.iata} (${destAirport.name})`,
-              ],
-              [
-                "font-size: 10px; color: #64748b; margin-top: 2px;",
-                `~${Math.round(distFromDestAirportKm)} km from arrival airport`,
-              ],
-            ];
-            for (const [css, text] of destRows) {
-              const row = document.createElement("div");
-              row.style.cssText = css;
-              row.textContent = text;
-              destPopup.appendChild(row);
-            }
-
-            const destMarker = new mapboxgl.Marker({ element: destCityEl, anchor: "bottom" })
-              .setLngLat([destCityCoords.lng, destCityCoords.lat])
-              .setPopup(new mapboxgl.Popup({ offset: 30 }).setDOMContent(destPopup))
-              .addTo(map);
-
-            flightMarkersRef.current.push(destMarker);
-          } else {
-            if (map.getSource("flight-ground-dest")) setLine(map, "flight-ground-dest", null, GROUND_TRANSIT_PAINT);
-          }
-
-          flightEndpointsRef.current = {
-            start: originCityCoords ?? startPoint,
-            dest: destCityCoords ?? endPoint,
-          };
-
-          queueMicrotask(() => setFlightActive(true));
-          return;
-        }
-
-        // === FALLBACK: Great-Circle Airport Path ===
-        // 1. Resolve destination airport coords (from airport dictionary, known cities, or geocoder)
-        let resolvedDestCoords: LatLng | null =
-          (destinationCityName ? lookupAirportCoords(destinationCityName) : null) ?? destinationCoords ?? null;
-        if (!resolvedDestCoords && destinationCityName) {
-          resolvedDestCoords =
-            lookupKnownAirportOrCityCoords(destinationCityName) ?? (await geocodeViaBackend(destinationCityName));
-        }
-        if (!resolvedDestCoords && locations.length > 0) {
-          resolvedDestCoords = getNormalizedCoords(locations[0]);
-        }
-
-        // 2. Resolve departure airport coords (from airport dictionary, known cities, or geocoder)
-        let resolvedStartCoords: LatLng | null =
-          (startCityName ? lookupAirportCoords(startCityName) : null) ?? startCoords ?? null;
-        if (!resolvedStartCoords && startCityName) {
-          resolvedStartCoords =
-            lookupKnownAirportOrCityCoords(startCityName) ?? (await geocodeViaBackend(startCityName));
-        }
-
-        if (isCancelled || !resolvedStartCoords || !resolvedDestCoords) return;
-
-        flightEndpointsRef.current = {
-          start: resolvedStartCoords,
-          dest: resolvedDestCoords,
-        };
-
-        // Dotted great-circle flight line (curved arc over Earth)
+    const draw = () => {
+      clear();
+      legs.forEach((leg, i) => {
+        const from = points.get(leg.from);
+        const to = points.get(leg.to);
+        if (!from || !to) return;
+        const id = `flight-leg-${i}`;
+        flightLineIdsRef.current.push(id);
+        // A flight and its return are one route: picking either one highlights both, and everything else is grayed.
+        const grayed = picked != null && !(picked.from === leg.from && picked.to === leg.to) &&
+          !(picked.from === leg.to && picked.to === leg.from);
         setLine(
           map,
-          "flight",
-          greatCirclePoints(resolvedStartCoords, resolvedDestCoords),
-          isPreview
-            ? {
-                "line-color": "#94a3b8",
-                "line-opacity": 0.35,
-                "line-width": 4,
-                "line-dasharray": [0.1, 2.5],
-              }
-            : FLIGHT_PAINT
+          id,
+          greatCirclePoints(from, to, 48),
+          grayed ? { ...FLIGHT_PAINT, "line-color": "#94a3b8", "line-opacity": 0.35 } : FLIGHT_PAINT,
         );
-
-        // Departure marker at starting location
-        const departureFill = isPreview ? "#94a3b8" : "#0284c7";
-        const departureOpacity = isPreview ? 0.65 : 1;
-        const el = createPinElement({
-          fill: departureFill,
-          fillOpacity: departureOpacity,
-          stroke: isPreview ? "#cbd5e1" : "#ffffff",
-          strokeWidth: 2,
-          scale: 1.4,
-          zIndex: 120,
-          label: "🛫",
-          labelColor: "#ffffff",
-          fontSize: "14px",
-          title: `🛫 Departure: ${startCityName || "Start Location"}${preferredAirline ? ` · ${preferredAirline}` : ""}`,
+      });
+      // The picked route is drawn above the rest.
+      if (picked) {
+        legs.forEach((leg, i) => {
+          const sameRoute = (picked.from === leg.from && picked.to === leg.to) || (picked.from === leg.to && picked.to === leg.from);
+          try {
+            if (sameRoute && map.getLayer(`flight-leg-${i}`)) map.moveLayer(`flight-leg-${i}`);
+          } catch {
+            // style still changing
+          }
         });
-
-        const popupContent = document.createElement("div");
-        popupContent.style.cssText = "font-family: inherit; padding: 4px; font-size: 12px; line-height: 1.4;";
-        const rows: [string, string][] = [
-          ["font-weight: 700; color: #0284c7;", "🛫 Departure Point"],
-          ["font-size: 13px; font-weight: 600; margin-top: 2px; color: #0f172a;", startCityName || "Start Location"],
-          [
-            "font-size: 11px; color: #64748b; margin-top: 3px;",
-            `Flight to: ${destinationCityName || locations[0]?.name || "Destination"}`,
-          ],
-        ];
-        if (preferredAirline) {
-          rows.push([
-            "font-size: 11px; color: #0284c7; margin-top: 2px; font-weight: 500;",
-            `Airline: ${preferredAirline}`,
-          ]);
-        }
-        rows.push([
-          "font-size: 10px; color: #94a3b8; margin-top: 4px; font-style: italic;",
-          "Estimated Flight Path (Great-Circle Route)",
-        ]);
-        for (const [css, text] of rows) {
-          const row = document.createElement("div");
-          row.style.cssText = css;
-          row.textContent = text;
-          popupContent.appendChild(row);
-        }
-
-        const departureMarker = new mapboxgl.Marker({ element: el, anchor: "bottom" })
-          .setLngLat([resolvedStartCoords.lng, resolvedStartCoords.lat])
-          .setPopup(new mapboxgl.Popup({ offset: 30 }).setDOMContent(popupContent))
-          .addTo(map);
-
-        flightMarkersRef.current.push(departureMarker);
-        queueMicrotask(() => setFlightActive(true));
       }
 
-      setupFlightPath(map);
-
-      return () => {
-        isCancelled = true;
-        try {
-          flightMarkersRef.current.forEach((m) => {
-            try { m.remove(); } catch {}
-          });
-          flightMarkersRef.current = [];
-          if (map && !map._removed && map.getStyle()) {
-            if (map.getSource("flight-ground-origin")) setLine(map, "flight-ground-origin", null, GROUND_TRANSIT_PAINT);
-            if (map.getSource("flight-ground-dest")) setLine(map, "flight-ground-dest", null, GROUND_TRANSIT_PAINT);
-          }
-        } catch {
-          // Map is tearing down
-        }
-        queueMicrotask(() => {
-          if (mapRef.current) setFlightActive(false);
+      // One pin per city the flights join (grayed when the picked flight doesn't touch it).
+      for (const [name, pt] of points) {
+        if (!pt) continue;
+        const grayed = picked != null && picked.from !== name && picked.to !== name;
+        const el = createPinElement({
+          fill: grayed ? "#94a3b8" : "#0284c7",
+          fillOpacity: grayed ? 0.65 : 1,
+          stroke: grayed ? "#cbd5e1" : "#ffffff",
+          strokeWidth: 2,
+          scale: 1.2,
+          zIndex: 118,
+          label: "✈️",
+          labelColor: "#ffffff",
+          fontSize: "12px",
+          title: name.split(",")[0],
         });
-      };
-    }, [
-      mapInstance,
-      tripType,
-      tripId,
-      startCityName,
-      destinationCityName,
-      preferredAirline,
-      startCoords,
-      destinationCoords,
-      locations,
-      fitMapToRouteAndPins,
-      selectedDay,
-      previewLocation,
-      startDate,
-      endDate,
-      selectedFlight,
-    ]);
+        flightMarkersRef.current.push(
+          new mapboxgl.Marker({ element: el, anchor: "bottom" }).setLngLat([pt.lng, pt.lat]).addTo(map),
+        );
+      }
+    };
+
+    // The picked flight fills the view.
+    const frame = () => {
+      const from = picked ? points.get(picked.from) : null;
+      const to = picked ? points.get(picked.to) : null;
+      if (!from || !to) return;
+      const bounds = new mapboxgl.LngLatBounds();
+      for (const p of greatCirclePoints(from, to, 12)) bounds.extend([p.lng, p.lat]);
+      map.fitBounds(bounds, { padding: FIT_PADDING, maxZoom: 8, duration: GLIDE_MS });
+    };
+
+    // With no flight picked, the all-days view shows the whole trip: its pins and every city the flights join.
+    const frameWholeTrip = () => {
+      if (picked) return;
+      const cities = [...points.values()].filter((pt): pt is LatLng => Boolean(pt));
+      if (cities.length > 0) fitMapToRouteAndPins({ extraRoutePoints: cities, onlyIfUntouched: true, animate: false });
+    };
+
+    draw();
+    frame();
+    frameWholeTrip();
+
+    const missing = names.filter((name) => !points.get(name));
+    if (missing.length > 0) {
+      (async () => {
+        await Promise.all(
+          missing.map(async (name) => {
+            try {
+              points.set(name, (await geocodeViaBackend(name)) ?? null);
+            } catch {
+              points.set(name, null);
+            }
+            if (!points.get(name)) console.warn(`Flight arc skipped: couldn't locate ${name}`);
+          }),
+        );
+        if (isCancelled) return;
+        draw();
+        frame();
+        frameWholeTrip();
+      })();
+    }
+
+    return () => {
+      isCancelled = true;
+      clear();
+    };
+  }, [mapInstance, tripType, selectedDay, flightLegs, activeFlightLeg, startCityName, destinationCityName, startCoords, destinationCoords, fitMapToRouteAndPins]);
 
   // 6. The viewer's own position while sharing: one marker, created when a fix first arrives and moved on
   // later ones. The map doesn't pan to it, since the traveler may be far from the trip while planning.
@@ -2402,9 +2208,29 @@ export default function TripMap({
   return (
     // `isolate`: the pins' z-indexes (up to 120, to stack them among themselves) stay inside the map, so
     // the page's overlays on top of it (route bar, suggested stops) are never covered by a pin.
-    <div className={`relative isolate w-full h-full ${className}`}>
+    <div
+      className={`relative isolate w-full h-full ${className} ${
+        pinsHidden ? "[&_.mapboxgl-marker]:invisible" : ""
+      }`}
+    >
       {/* Map Canvas */}
       <div ref={containerRef} className="w-full h-full" />
+
+      {/* A road trip's route on its way: the map stays covered rather than drawing a guess and correcting it, and
+          uncovers a moment after the route arrives, once the line has been drawn. */}
+      {!loading && !error && tripType !== "destination" && (
+        <div
+          aria-hidden={!routePending}
+          className={`absolute inset-0 z-10 flex items-center justify-center bg-surface transition-opacity duration-300 ${
+            routePending ? "opacity-100" : "pointer-events-none opacity-0 delay-500"
+          }`}
+        >
+          <div className="flex items-center gap-3 bg-panel border border-border px-4 py-2.5 rounded-xl shadow-md">
+            <div className="w-4 h-4 rounded-full border-2 border-amber border-t-transparent animate-spin" />
+            <span className="text-xs font-medium text-ink">Loading route…</span>
+          </div>
+        </div>
+      )}
 
       {/* Loading Spinner */}
       {loading && (
@@ -2474,7 +2300,11 @@ export default function TripMap({
 
       {/* Route Badge, Flight Badge & Cache Status, with the shared-locations panel under them */}
       {!loading && !error && (
-        <div className={`absolute top-3 ${selectedFlight || tripType === "destination" ? "left-36 sm:left-44" : "left-3"} z-10 flex flex-col items-start gap-2 pointer-events-none`}>
+        <div
+          className={`absolute top-3 ${selectedFlight || tripType === "destination" ? "" : "left-3"} z-10 flex flex-col items-start gap-2 pointer-events-none`}
+          // Beside the flight button (its width is set by the planning page, 1rem in from the edge), 0.5rem apart.
+          style={selectedFlight || tripType === "destination" ? { left: "calc(var(--flight-widget-w, 8rem) + 1.5rem)" } : undefined}
+        >
           <div className="flex items-center gap-2 flex-wrap pointer-events-none [&>*]:pointer-events-auto">
             {previewLocation && (
               <div className="bg-panel/95 backdrop-blur border border-amber/70 px-3 py-1.5 rounded-full shadow-md text-xs font-semibold text-ink flex items-center gap-2 animate-in fade-in zoom-in-95 duration-150">
@@ -2500,14 +2330,6 @@ export default function TripMap({
                 {routeInfo.distance && <span>{routeInfo.distance}</span>}
                 {routeInfo.distance && routeInfo.duration && <span className="mx-1 text-muted">•</span>}
                 {routeInfo.duration && <span className="text-muted">{routeInfo.duration} drive</span>}
-              </div>
-            )}
-            {isRoadTrip && combinedClustersCount > 0 && isOverview && selectedDay == null && (
-              <div className="bg-panel/90 backdrop-blur border border-border px-2.5 py-1 rounded-full shadow-sm text-[10px] font-medium text-muted flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-amber" />
-                <span>
-                  {combinedClustersCount} destination cluster{combinedClustersCount > 1 ? "s" : ""} combined ({combiningRadiusMiles.toFixed(0)}mi radius)
-                </span>
               </div>
             )}
           </div>

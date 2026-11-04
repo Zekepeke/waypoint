@@ -86,7 +86,8 @@ A destination trip's buffer is the traveler's off-path distance (`preferences.de
 `off_path.destination.max_km`): how far past the destination's own bounds they'll go for day trips.
 Places outside the covered rectangle (the place's own bounds plus any buffer) are dropped, even
 when an edge bubble or a landmark search reached them, so a neighboring town never gets planned into the
-trip. Each bubble gets one OSM category search for activities and one for meal spots, and landmark
+trip. Each bubble gets one OSM category search for activities and meal spots together (capped at both caps
+together; where one kind crowds the other out of a full circle, that kind is asked for again on its own), and landmark
 searches make sure headline sights are found even when a bubble's result cap cut them off; they also carry
 fame and photos for those sights. Wikipedia's geosearch returns at most 500 articles: sorted by distance
 those cover only ~1 km of a dense city, so each landmark search asks twice, by distance (the core around
@@ -119,7 +120,9 @@ runs 07:00–23:00 with breakfast, lunch and dinner planned automatically.
 **Road trips** (`search/road_trip.py`, `scheduling/road_trip.py`). The drive is the trip.
 - *Route:* the fastest, or with `routeStyle: scenic`, each leg's alternatives and an avoid-highways
   route are sampled for sights and the one with the most to see wins if it's at most
-  `scenic_max_extra_time` slower.
+  `scenic_max_extra_time` slower. Scenic only chooses among the roads the router offers: at most
+  `scenic_max_probes` landmark searches per leg, shared by its alternatives, none when there is only one, and the
+  chosen road then gets the usual route landmark searches.
 - *Search:* meal searches in circles covering a continuous band `detourKm` (default and bounds `off_path.road_trip`)
   either side of the road; every `route_query_every_km`, a landmark search (notable places from Wikipedia),
   which is where driving-day stops come from (only notable places reach `min_stop_score`), so roadside
@@ -128,6 +131,30 @@ runs 07:00–23:00 with breakfast, lunch and dinner planned automatically.
   a bubble grid; the start gets one landmark search, the end its landmark and food searches. Road trips
   always include the `roadside` style (landmarks, viewpoints, nature, parks). Places are tagged `route`
   (with their km along the drive), `start`, `end` or `stop:<i>`.
+- *Round trips* (`search/round_trip.py`): the way home is a trip of its own. The traveler's places are ordered into the
+  shortest loop from the distances between every pair, and the loop is used when its way back bows away from the
+  way out (`round_trip.loop_min_separation`). Otherwise (one place, or places along one road) one wide Wikidata
+  query (`PlacesClient.search_destinations`, a single SPARQL request, cached a day) finds cities, national parks and
+  other places worth a trip of their own (`round_trip.min_notability` Wikipedia editions, `min_population` for towns;
+  counties and small sights are dropped) between the turning point and home. The best one off the straight line, not
+  much longer than going straight, becomes a stop to route home through. With none, the way home is the same road and
+  the places along it are shared out between the way out and the way back (`share_road_between_legs`), so the return
+  has stops of its own. The route order is stored with the search so a re-plan keeps it. A city only counts as
+  worth a trip if it is big (`large_city_population`) or has something to see: a historic center, a park or
+  sight within `sight_near_km`, or fame of its own (`places/destinations.py`).
+- *Stored destination list:* for the United States the anchors come from a list scanned from Wikidata once, not a live
+  query (which takes 4 to 55 s). `python scripts/refresh_destinations.py` writes it to
+  `data/destinations_us.json` and, with `--firestore`, to one Firestore document (`datasets/destinations_us`, one
+  write). The API reads that document at most once a day per process (`DestinationStore`), falls back to the file,
+  and refresh it every month or two. Outside the United States there is no list, and the live query is slow and
+  often fails, so a round trip there comes home by the same route, with different stops on the way back, and no
+  search is made. `road_trip.round_trip.search_outside_stored_regions: true` turns the live search back on.
+- *Cities on the way (`search/en_route.py`):* a road trip of at least `en_route.min_route_km` with days to spare
+  gets the best cities just off its route (`max_off_route_km`) as stops of their own: worth a trip by the same rules
+  as a return anchor, from the same stored list (so only where it covers the trip), `min_gap_from_stops_km` from the
+  traveler's places and `min_gap_km` from each other. One per `days_per_city` spare days after `keep_spare_days`,
+  at most `max_cities`, and the traveler is told. They are stops the planner added, so they only get days the
+  traveler's own stops leave, and at most 2/3 of the main destination's.
 - *Days:* driving needs `ceil(drive hours / maxDriveHoursPerDay)` days. Each stopping spot gets a day
   if there's room (most attractive first; one without room is a quick stop on the way, its best place
   visited as you pass). Spare days slow the drive down to `min_drive_hours_per_day`, then go to the

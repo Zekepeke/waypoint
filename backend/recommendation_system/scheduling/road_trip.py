@@ -1,15 +1,19 @@
 """Road-trip days: the drive spread over the trip, with stops spaced along the route.
 
-How the days split (allocate_days):
-1. Driving needs ceil(drive hours / max per day) days per stretch; the route is only cut at stopping spots
-   that get days of their own. Not enough days for that is TripTooShort.
-2. Each stopping spot gets min_days_per_stop, most attractive first, while the trip has room.
-3. Spare days slow the drive, down to min_drive_hours_per_day: the route is the trip.
-4. What's left goes to stopping spots that have days and to the destination, by attractiveness.
-5. Anything still left slows the drive further.
+How the days split (allocate_days): every location the traveler added is a stop with at least
+min_days_per_stop nights, so the trip falls into legs, each a drive plus the stay where it ends, and each leg
+is planned like a small trip of its own:
+1. Driving needs ceil(drive hours / max per day) days per leg, plus the stay. Not enough days for every
+   leg's minimum is TripTooShort.
+2. Spare days are shared between the legs by how long the drive is and how much there is to do where it ends.
+3. Within a leg they lengthen the stay at its end; a leg with no stay (a drive home) hands them to the stay
+   with the most to do. The drive is never slowed to fill days.
+4. An added stop's stay is capped at 2/3 of the main destination's (the end of a one-way trip, a round trip's
+   turning point); what is over the cap goes to the main destination, so more added stops share the same days.
 
-Where each driving day ends (place_overnights): an equal share of the remaining drive, moved to the
-best-served town (hotels and restaurants found along the road) within overnight_flex_min of driving.
+Where each driving day ends (place_overnights): as far as the daily maximum allows, at the best-served town
+(hotels and restaurants found along the road) within overnight_flex_min of driving before that point. A day
+with must-visit stops drives less by the time they take, as far as the days after can make it up.
 
 A driving day (_drive_day):
 - stops: the day's road is cut into one window per stop_every_min[stopFrequency] minutes of driving and
@@ -34,7 +38,7 @@ from typing import Callable, Optional, Protocol
 from app.errors import TripTooShort
 from recommendation_system import geo
 from recommendation_system.config import MealWindow
-from recommendation_system.domain import LatLng, RouteLeg, ScoredCandidate, SearchPool
+from recommendation_system.domain import LatLng, RouteLeg, ScoredCandidate, SearchPool, driving_days
 from recommendation_system.scheduling.context import PlanContext
 from recommendation_system.scheduling.stay import plan_stay
 from recommendation_system.scheduling.timing import (
@@ -44,8 +48,9 @@ from recommendation_system.scheduling.timing import (
     round_up,
     to_activity,
     travel_minutes,
+    visit_minutes,
 )
-from recommendation_system.schemas import Activity, Day, LegOut
+from recommendation_system.schemas import Activity, Day, LatLngOut, LegOut
 
 ON_THE_ROAD = "{} on the road"
 
@@ -70,13 +75,16 @@ class Stretch:
     days: int = 0
 
 
-def _min_days(minutes: float, max_minutes: float) -> int:
-    return max(1, math.ceil(minutes / max_minutes - 1e-9))
+def _min_days(minutes: float, max_minutes: float, overrun_min: float = 0.0) -> int:
+    return driving_days(minutes, max_minutes, overrun_min)
 
 
-def _stretches(stays: dict[int, int], order: list[int], legs: list[RouteLeg], km: list[float]) -> list[Stretch]:
+def _stretches(stays: dict[int, int], order: list[int], legs: list[RouteLeg], km: list[float],
+               quick: frozenset[int] = frozenset()) -> list[Stretch]:
+    """The road cut at every stop with a stay, and at the quick (same-day) stops, where the traveler sleeps."""
     position = {stop: pos for pos, stop in enumerate(order) if 0 < pos < len(order) - 1}
-    cuts = sorted({0, len(order) - 1} | {position[s] for s, d in stays.items() if d > 0 and s in position})
+    cuts = sorted({0, len(order) - 1} | {position[s] for s, d in stays.items() if d > 0 and s in position}
+                  | {position[s] for s in quick if s in position})
     return [Stretch(a, b, sum(leg.duration_min for leg in legs[a:b]), km[a], km[b]) for a, b in zip(cuts, cuts[1:])]
 
 
@@ -90,7 +98,6 @@ def allocate_days(
     there. Stops that aren't (a round trip's return anchor) are only driven past."""
     cfg = ctx.config.road_trip
     max_minutes = ctx.max_drive_hours * 60
-    min_minutes = cfg.min_drive_hours_per_day * 60
     km = [0.0]
     for leg in legs:
         km.append(km[-1] + leg.distance_km)
@@ -99,20 +106,35 @@ def allocate_days(
     for s in stopping if required is None else stopping & required:
         stays[s] = cfg.min_days_per_stop
 
+    quick: set[int] = set()
+
     def needed() -> int:
-        return sum(_min_days(st.minutes, max_minutes) for st in _stretches(stays, order, legs, km)) + sum(stays.values())
+        return sum(_min_days(st.minutes, max_minutes, cfg.drive_overrun_min)
+                   for st in _stretches(stays, order, legs, km, frozenset(quick))) + sum(stays.values())
 
     if needed() > total:
-        raise TripTooShort()
+        # Not enough days for a full day at every added stop: the ones the traveler can reach in a short drive
+        # from where the day starts become same-day visits (sights, then the night there), least appealing first.
+        position = {stop: pos for pos, stop in enumerate(order) if 0 < pos < len(order) - 1}
+        close = [s for s in stays if stays[s] > 0 and s in position
+                 and legs[position[s] - 1].duration_min <= cfg.quick_stop_max_drive_min]
+        for s in sorted(close, key=lambda s: (attractiveness.get(s, 0.0), -s)):
+            stays[s] = 0
+            quick.add(s)
+            if needed() <= total:
+                break
+        if needed() > total:
+            raise TripTooShort()
     # Stops we added ourselves (a round trip's return anchor) only get a stay the traveler's own stops leave room for.
-    for spot in sorted((s for s in stays if stays[s] == 0), key=lambda s: (-attractiveness.get(s, 0.0), s)):
+    for spot in sorted((s for s in stays if stays[s] == 0 and s not in quick),
+                       key=lambda s: (-attractiveness.get(s, 0.0), s)):
         stays[spot] = cfg.min_days_per_stop
         if needed() > total:
             stays[spot] = 0
 
-    stretches = _stretches(stays, order, legs, km)
+    stretches = _stretches(stays, order, legs, km, frozenset(quick))
     for st in stretches:
-        st.days = _min_days(st.minutes, max_minutes)
+        st.days = _min_days(st.minutes, max_minutes, cfg.drive_overrun_min)
     ends = [order[st.to_pos] if stays.get(order[st.to_pos], 0) > 0 else None for st in stretches]
 
     # Each leg is its own small trip: the spare days are shared out by how long the drive is and how much
@@ -124,11 +146,8 @@ def allocate_days(
     shares = _share_out(spare, weights)
 
     leftover = 0
-    for st, end, share in zip(stretches, ends, shares):
-        while share > 0 and st.minutes / (st.days + 1) >= min_minutes:  # the route is the trip: slow the drive first
-            st.days += 1
-            share -= 1
-        if share > 0 and end is not None and attractiveness.get(end, 0.0) > 0:  # then stay longer
+    for end, share in zip(ends, shares):
+        if end is not None:  # spare days are for staying: the drive goes as far as it can each day
             stays[end] += share
         else:
             leftover += share
@@ -137,10 +156,38 @@ def allocate_days(
         best = max(stay_spots, key=lambda s: (attractiveness.get(s, 0.0) / (stays[s] + 1), -s))
         stays[best] += 1
         leftover -= 1
-    while leftover > 0:  # nowhere to stay: slow the drive further
+    while leftover > 0:  # nowhere to stay at all: slow the drive
         max(stretches, key=lambda st: (st.minutes / st.days, -st.from_pos)).days += 1
         leftover -= 1
+    _cap_added_stays(stays, order, km, destination)
     return stays, stretches
+
+
+STAY_SHARE_OF_MAIN = 2 / 3  # an added stop is suggested at most this much of the main destination's stay
+
+
+def _cap_added_stays(stays: dict[int, int], order: list[int], km: list[float], destination: Optional[int]) -> None:
+    """An added stop's stay is at most 2/3 of the main destination's (never below its one required night). The main
+    destination is where a one-way trip ends, or a round trip's turning point (the stop halfway along the drive).
+    Days over the cap go to the main destination, which raises the cap, so every stop added shares what is
+    left and the cap follows the destination's stay as the trip changes."""
+    main = destination
+    if main is None:
+        stopping = [(abs(km[pos] - km[-1] / 2), s) for pos, s in enumerate(order) if 0 < pos < len(order) - 1
+                    and stays.get(s, 0) > 0]
+        if not stopping:
+            return
+        main = min(stopping)[1]
+    if stays.get(main, 0) <= 0:
+        return
+    while True:
+        cap = max(1, int(STAY_SHARE_OF_MAIN * stays[main] + 1e-9))
+        over = [s for s, n in stays.items() if s != main and n > cap]
+        if not over:
+            return
+        worst = max(over, key=lambda s: (stays[s], -s))
+        stays[worst] -= 1
+        stays[main] += 1
 
 
 def _share_out(count: int, weights: list[float]) -> list[int]:
@@ -188,27 +235,69 @@ def _along(sc: ScoredCandidate) -> float:
 
 def place_overnights(
     stretch: Stretch, lodging: list[ScoredCandidate], meals: list[ScoredCandidate], ctx: PlanContext,
+    must_stops: Optional[list[ScoredCandidate]] = None,
 ) -> list[Overnight]:
-    """Where each driving day of a stretch ends: start from an equal share of the remaining drive, then move
-    to the best-served town within overnight_flex_min of driving, keeping every day under the max drive."""
+    """Where each driving day of a stretch ends: as far as the daily maximum allows, at the best-served town
+    (hotels, restaurants) within overnight_flex_min of driving before that point. A day with must-visit stops
+    drives less by the time they take, as far as the remaining days can make it up. When the stretch has days
+    to spare (it was slowed to fill them), the drive is spread equally instead."""
     cfg = ctx.config.road_trip
     span = stretch.km_to - stretch.km_from
     if stretch.days <= 1 or span <= 0:
         return []
     rate = stretch.minutes / span  # driving minutes per km
-    max_km = ctx.max_drive_hours * 60 / rate
+    max_minutes = ctx.max_drive_hours * 60
+    if stretch.days < math.ceil(stretch.minutes / max_minutes - 1e-9):
+        # Given fewer days than a strict split would take (allocate_days allows a little overrun rather than a stub
+        # day): each drives its share of that overrun longer. Otherwise the daily maximum holds.
+        max_minutes += cfg.drive_overrun_min / stretch.days
+    max_km = max_minutes / rate
     flex_km = cfg.overnight_flex_min / rate
     nights: list[Overnight] = []
     prev = stretch.km_from
+    def stop_minutes(lo: float, hi: float) -> float:
+        """Time the must-visit stops between lo and hi (route km) take out of a day's driving."""
+        return sum(min(visit_minutes(sc, ctx.config),
+                       cfg.max_highlight_stop_min if sc.candidate.landmark else cfg.max_stop_min)
+                   for sc in must_stops or [] if lo < _along(sc) <= hi)
+
     for j in range(1, stretch.days):
         days_left = stretch.days - j + 1
-        target = prev + (stretch.km_to - prev) / days_left
-        lo = max(prev + 1, target - flex_km, stretch.km_to - max_km * (days_left - 1))
-        hi = min(stretch.km_to - 1, target + flex_km, prev + max_km)
+        floor = stretch.km_to - max_km * (days_left - 1)  # the days after must still be able to finish
+        greedy = days_left <= math.ceil((stretch.km_to - prev) / max_km - 1e-9)
+        if greedy and days_left > 1:
+            # Driving the maximum every day but the last can leave that one a stub (45 minutes and only meals):
+            # then the days left share the drive equally instead.
+            last = (stretch.km_to - prev) - max_km * (days_left - 1)
+            greedy = last >= cfg.min_last_drive_share * max_km
+        if greedy:
+            reach = max_km
+            for _ in range(2):  # the stops on the way take driving time away from the day
+                reach = max((max_minutes - stop_minutes(prev, prev + reach)) / rate, max_km / 3)
+            target = max(prev + reach, floor)
+            lo = max(prev + 1, target - flex_km, floor)
+            hi = min(stretch.km_to - 1, target, prev + max_km)
+        else:
+            # Equal days: of the time on the road (driving and the must-visit stops on it), so a day with a stop
+            # drives that much less, as far as the days after can make it up.
+            target = prev + (stretch.km_to - prev) / days_left
+            for _ in range(2):
+                ahead = stop_minutes(prev, stretch.km_to)
+                today = stop_minutes(prev, target)
+                share = ((stretch.km_to - prev) * rate + ahead) / days_left  # each day's minutes on the road
+                target = prev + max((share - today) / rate, max_km / 3)
+            target = max(target, floor)
+            lo = max(prev + 1, target - flex_km, floor)
+            hi = min(stretch.km_to - 1, target + flex_km, prev + max_km)
         options = [sc for sc in lodging if lo <= _along(sc) <= hi]
         if not options:
-            nights.append(Overnight(km=target))
-            prev = target
+            km_at = min(target, stretch.km_to - 1)
+            near = min(lodging, key=lambda sc: abs(_along(sc) - km_at), default=None)
+            if near is not None and abs(_along(near) - km_at) <= 2 * flex_km:  # a pin for the map, if there is a town
+                nights.append(Overnight(km=km_at, name=_town_name(near), location=near.place.location))
+            else:
+                nights.append(Overnight(km=km_at))
+            prev = km_at
             continue
 
         def value(sc: ScoredCandidate) -> float:
@@ -236,10 +325,11 @@ class _RouteDay:
     """Walks one driving day: breakfast, optional sights in the starting city, the drive with its stops and
     meal stops in road order, optional sights and dinner at the destination."""
 
-    def __init__(self, day: date, lo: float, hi: float, rate: float, ctx: PlanContext) -> None:
+    def __init__(self, day: date, lo: float, hi: float, rate: float, ctx: PlanContext, short: bool = False) -> None:
         self.day = day
         self.ctx = ctx
         self.cfg = ctx.config
+        self.short = short  # quick stops (short_stop_min), so a long drive still fits some
         self.t = float(ctx.wake)
         self.pos = lo
         self.lo, self.hi, self.rate = lo, hi, rate  # rate: driving minutes per km
@@ -262,8 +352,11 @@ class _RouteDay:
     def visit_min(self, sc: ScoredCandidate) -> int:
         """Stops on a driving day are kept short, longer for a top sight."""
         rt = self.cfg.road_trip
-        cap = rt.max_highlight_stop_min if sc.candidate.landmark else rt.max_stop_min
-        return min(self.cfg.duration_of(sc.category), cap)
+        if self.short:
+            cap = rt.short_highlight_stop_min if sc.candidate.landmark else rt.short_stop_min
+        else:
+            cap = rt.max_highlight_stop_min if sc.candidate.landmark else rt.max_stop_min
+        return min(visit_minutes(sc, self.cfg), cap)
 
     def meal_ok(self, sc: ScoredCandidate, window: MealWindow, start: float) -> bool:
         avoid = set(self.cfg.meals.avoid_types)
@@ -362,22 +455,39 @@ class _RouteDay:
         self._record(spot, label, start, start + window.duration_min, is_meal=True)
         self.here = spot.place.location
 
-    def eat_in_town(self, label: str, window: MealWindow, road_meals: list[ScoredCandidate], km: float) -> None:
-        """At an overnight on the road: the best open spot in town (within town_radius_km of km)."""
+    def eat_in_town(self, label: str, window: MealWindow, road_meals: list[ScoredCandidate], km: float,
+                    morning: bool = False) -> None:
+        """At an overnight on the road: the best open spot in town (within town_radius_km of km). In the morning
+        (breakfast before driving on) never back the way the trip came, beyond breakfast_behind_km of where it
+        slept; with nothing in town, the best one on the road ahead within breakfast_ahead_km, eaten on the way."""
+        rt = self.cfg.road_trip
         start = round_up(max(self.t, window.earliest), self._step())
-        radius = self.cfg.road_trip.town_radius_km
-        for sc in road_meals:
-            if abs(_along(sc) - km) <= radius and self.meal_ok(sc, window, start):
-                self.since += self.detour_min(sc.candidate.detour_km or 0) + abs(_along(sc) - km) * self.rate
-                start = round_up(max(self.t + self.since, window.earliest), self._step())
-                self._record(sc, label, start, start + window.duration_min, is_meal=True)
-                return
+        radius = rt.town_radius_km
+        behind = rt.breakfast_behind_km if morning else radius
+
+        def in_town(sc: ScoredCandidate) -> bool:
+            return -behind <= _along(sc) - km <= radius
+
+        def on_the_way(sc: ScoredCandidate) -> bool:
+            return morning and radius < _along(sc) - km <= rt.breakfast_ahead_km
+
+        for wanted in (in_town, on_the_way):
+            for sc in road_meals:
+                if wanted(sc) and self.meal_ok(sc, window, start):
+                    if _along(sc) > km and morning:
+                        self.drive_to(_along(sc))  # forward: part of the day's drive, not a detour
+                        self.since += self.detour_min(sc.candidate.detour_km or 0)
+                    else:
+                        self.since += self.detour_min(sc.candidate.detour_km or 0) + abs(_along(sc) - km) * self.rate
+                    start = round_up(max(self.t + self.since, window.earliest), self._step())
+                    self._record(sc, label, start, start + window.duration_min, is_meal=True)
+                    return
         self._record(None, label, start, start + window.duration_min, is_meal=True)
 
     def visit_in_city(self, sc: ScoredCandidate, meals: list[ScoredCandidate]) -> bool:
         """A sight in the starting city or the destination, reached by city travel from where we are."""
         assert self.here is not None
-        duration = self.cfg.duration_of(sc.category)
+        duration = visit_minutes(sc, self.cfg)
         self.meals_due_in_city(meals, self.t + travel_minutes(self.here, sc.place.location, self.cfg) + duration)
         travel = travel_minutes(self.here, sc.place.location, self.cfg)
         arrive = round_up(self.t + self.since + travel, self._step())
@@ -477,10 +587,10 @@ class _Ends:
 
 
 def _drive_day(day: date, lo: float, hi: float, rate: float, stops: list[_Stop], pools: Pools, ends: _Ends,
-               ctx: PlanContext) -> _RouteDay:
+               ctx: PlanContext, short: bool = False) -> _RouteDay:
     cfg = ctx.config
     road_meals = pools.meals("route")
-    clock = _RouteDay(day, lo, hi, rate, ctx)
+    clock = _RouteDay(day, lo, hi, rate, ctx, short)
     breakfast = cfg.meals.breakfast
 
     # Morning: breakfast where we woke up, and on day 1 something to do before setting off.
@@ -503,7 +613,7 @@ def _drive_day(day: date, lo: float, hi: float, rate: float, stops: list[_Stop],
             clock.since += travel_minutes(clock.here, where, cfg)  # back to where the road starts
         clock.here = None
     else:
-        clock.eat_in_town("Breakfast", breakfast, road_meals, lo)
+        clock.eat_in_town("Breakfast", breakfast, road_meals, lo, morning=True)
 
     # The drive: sights and meal stops in road order.
     planned: set[str] = set()
@@ -531,8 +641,13 @@ def _drive_day(day: date, lo: float, hi: float, rate: float, stops: list[_Stop],
         open_ = [sc for sc in pools.activities(name) if sc.status != "scheduled"]
         # Must-visits there are seen on arrival, unless the trip stays there (plan_stay has them then).
         must = [sc for sc in open_ if sc.candidate.must_visit] if ends.must_visit_on_arrival else []
-        for sc in must + [sc for sc in open_ if not sc.candidate.must_visit][:sights]:
+        for sc in must:
             clock.visit_in_city(sc, pools.meals(name))
+        seen = 0
+        for sc in [sc for sc in open_ if not sc.candidate.must_visit][:max(sights * 4, sights)]:
+            if seen >= sights:  # sights is how many to see; a closed place or a late opener doesn't cost one
+                break
+            seen += clock.visit_in_city(sc, pools.meals(name))
         clock.meals_due_in_city(pools.meals(name), ctx.sleep)
     elif "Dinner" not in clock.eaten and clock.t <= dinner_window.latest + cfg.road_trip.meal_flex_min:
         clock.eat_in_town("Dinner", dinner_window, road_meals, hi)
@@ -542,17 +657,33 @@ def _drive_day(day: date, lo: float, hi: float, rate: float, stops: list[_Stop],
 
 def _fit_day(day: date, lo: float, hi: float, rate: float, stops: list[_Stop], pools: Pools, ends: _Ends,
              ctx: PlanContext) -> _RouteDay:
-    """Plans the day, dropping its weakest optional stop until it ends by bedtime and every forced stop (a
-    stopping spot with no days of its own) made it in."""
-    stops = list(stops)
-    while True:
-        clock = _drive_day(day, lo, hi, rate, stops, pools, ends, ctx)
-        optional = [s for s in stops if not s.forced]
-        placed = {id(sc) for sc in clock.placed}
-        forced_in = all(id(s.sc) in placed for s in stops if s.forced)
-        if (clock.t <= ctx.sleep and forced_in) or not optional:
-            return clock
-        stops.remove(min(optional, key=lambda s: (s.sc.score, -s.sc.rank)))
+    """Plans the day, dropping its weakest optional stop until it ends by bedtime with all three meals and every
+    forced stop (a must-visit, or the best place of a stopping spot passed without days) made it in: a long
+    drive comes before the side stops. Then once more with every stop a quick one (short_stop_min), and the plan
+    that keeps more stops wins: a long driving day still has its highlight, and a few others, seen briefly,
+    rather than none at all."""
+
+    def fitted(short: bool) -> _RouteDay:
+        kept = list(stops)
+        while True:
+            clock = _drive_day(day, lo, hi, rate, kept, pools, ends, ctx, short)
+            optional = [s for s in kept if not s.forced]
+            placed = {id(sc) for sc in clock.placed}
+            forced_in = all(id(s.sc) in placed for s in kept if s.forced)
+            meals_done = {"Breakfast", "Lunch", "Dinner"} <= clock.eaten
+            if (clock.t <= ctx.sleep and forced_in and meals_done) or not optional:
+                return clock
+            kept.remove(min(optional, key=lambda s: (s.sc.score, -s.sc.rank)))
+
+    def road_stops(clock: _RouteDay) -> int:
+        on_road = {id(s.sc) for s in stops}
+        return sum(1 for sc in clock.placed if id(sc) in on_road)
+
+    full = fitted(False)
+    if road_stops(full) == len(stops):
+        return full  # every stop fits at its usual length
+    quick = fitted(True)
+    return quick if road_stops(quick) > road_stops(full) else full
 
 
 def plan_road_trip(
@@ -575,7 +706,8 @@ def plan_road_trip(
         max_spot_attr = max((attractiveness[s] for s in spots), default=10.0)
         attractiveness[destination] = round(max(dest_score, max_spot_attr * 1.5, 10.0), 3)
 
-    chosen_stops = {k for k in range(len(stops)) if ctx.user_stop_count is None or k < ctx.user_stop_count}
+    user_stops = pool.user_stops if pool.user_stops is not None else ctx.user_stop_count
+    chosen_stops = {k for k in range(len(stops)) if user_stops is None or k < user_stops}
     stays, stretches = allocate_days(len(dates), order, legs, spots, destination, attractiveness, ctx, chosen_stops)
     every = rt.stop_every_min[ctx.stop_frequency]
     lodging = [ScoredCandidate(c, 0.0, {}, []) for c in pool.candidates  # hotels along the road, for overnights
@@ -584,6 +716,13 @@ def plan_road_trip(
     for leg in legs:
         km.append(km[-1] + leg.distance_km)
 
+    # Stops the trip had no day for but the traveler can reach in a short drive: sights, then the night there.
+    quick = {order[st.to_pos] for st in stretches if st.to_pos < len(order) - 1 and stays.get(order[st.to_pos], 0) == 0
+             and order[st.to_pos] in (spots if destination is None else [*spots, destination])
+             and (user_stops is None or order[st.to_pos] < user_stops)}
+    for stop in sorted(quick):
+        warnings.append(f"There aren't enough days for a full day at {stops[stop].name}, so it's a same-day visit: "
+                        "a short drive there, a few sights, and a night before moving on. Add days to stay longer.")
     remaining = list(dates)
     days: list[Day] = []
     drive_spans: list[tuple[float, float]] = []
@@ -599,13 +738,16 @@ def plan_road_trip(
         from_stop, to_stop = order[stretch.from_pos], order[stretch.to_pos]
         passing = [(order[p], km[p]) for p in range(stretch.from_pos + 1, stretch.to_pos)]
         rate = stretch.minutes / max(stretch.km_to - stretch.km_from, 1e-6)
-        nights = place_overnights(stretch, lodging, pools.meals("route"), ctx)
+        nights = place_overnights(stretch, lodging, pools.meals("route"), ctx, must_route)
         bounds = [stretch.km_from] + [n.km for n in nights] + [stretch.km_to]
         final = k == len(stretches) - 1
         for j, d in enumerate(take(stretch.days)):
             lo, hi = bounds[j], bounds[j + 1]
             last = j == stretch.days - 1
-            chosen = _choose_stops(pools.activities("route"), lo, hi, (hi - lo) * rate, every, taken, rt.min_stop_score)
+            quick_arrival = last and to_stop in quick
+            road = [] if quick_arrival else _choose_stops(
+                pools.activities("route"), lo, hi, (hi - lo) * rate, every, taken, rt.min_stop_score)
+            chosen = list(road)
             for spot, at_km in passing:  # a stopping spot with no days of its own: still see its best place
                 if lo <= at_km < hi or (last and at_km >= hi):
                     there = [sc for sc in pools.activities(pool_name(spot)) if id(sc) not in taken]
@@ -621,6 +763,8 @@ def plan_road_trip(
 
             arrival_sights = rt.destination_activities if final and to_stop == destination and not stays.get(
                 destination) else 0
+            if quick_arrival:
+                arrival_sights = rt.quick_stop_activities
             ends = _Ends(
                 start_city=(stops[from_stop].location, pool_name(from_stop),
                             rt.origin_activities if k == 0 else 0) if j == 0 else None,
@@ -630,6 +774,27 @@ def plan_road_trip(
                 must_visit_on_arrival=last and not stays.get(to_stop),
             )
             clock = _fit_day(d, lo, hi, rate, chosen, pools, ends, ctx)
+            # More windows pick more stops than a day may hold, and trimming the weakest until it fits can leave fewer
+            # than wider windows would have: the stop frequency is a most, so the day takes whichever spacing (this
+            # one or a sparser one) gets the most roadside stops in.
+            if road:
+                def placed_road(c: _RouteDay, picks: list[_Stop]) -> int:
+                    ids = {id(sc) for sc in c.placed}
+                    return sum(id(s.sc) in ids for s in picks)
+
+                best = placed_road(clock, road)
+                for wider in sorted(v for v in set(rt.stop_every_min.values()) if v > every):
+                    others = taken - {id(s.sc) for s in road}
+                    alt_taken = set(others)
+                    alt_road = _choose_stops(pools.activities("route"), lo, hi, (hi - lo) * rate, wider, alt_taken,
+                                             rt.min_stop_score)
+                    alt_chosen = alt_road + [s for s in chosen if s not in road]
+                    alt_clock = _fit_day(d, lo, hi, rate, alt_chosen, pools, ends, ctx)
+                    if placed_road(alt_clock, alt_road) > best:
+                        best, clock, chosen = placed_road(alt_clock, alt_road), alt_clock, alt_chosen
+                        taken.clear()
+                        taken.update(alt_taken)
+                        road = alt_road
             # A must-visit restaurant on today's road that didn't make lunch or dinner is still a stop.
             missed = [sc for sc in must_road_meals if in_day(sc) and sc.place.id not in clock.used_meals
                       and sc.place.id not in ctx.used_meals]
@@ -651,6 +816,8 @@ def plan_road_trip(
                 stop_name=f"{stops[from_stop].name} → {stops[to_stop].name}", drive_minutes=int(round((hi - lo) * rate)),
                 activities=clock.activities, route_from_km=round(lo, 1), route_to_km=round(hi, 1),
                 overnight=None if last else nights[j].name,
+                overnight_location=None if last or nights[j].location is None
+                else LatLngOut(lat=nights[j].location.lat, lng=nights[j].location.lng),
             ))
 
         if to_stop in spots and stays.get(to_stop, 0) > 0:

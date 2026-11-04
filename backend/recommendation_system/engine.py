@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
-from typing import Optional
+from typing import Any, Optional
 
 from recommendation_system import budget, search
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import Candidate, Place, ResolvedStop, ScoredCandidate, SearchPool
 from recommendation_system.places import PlacesClient
+from recommendation_system.places.opening_hours import parse_opening_hours
 from recommendation_system.scheduling import PlanContext, plan_road_trip, plan_stay
+from recommendation_system.scheduling.hub_trip import plan_hub_trip
 from recommendation_system.schemas import (
     BudgetSummary,
     Counts,
@@ -83,6 +86,22 @@ class _Segments:
         return self._by_name.get(name, ([], []))[1]
 
 
+@functools.lru_cache(maxsize=64)
+def _usual_periods(hours: str) -> Optional[tuple[dict[str, Any], ...]]:
+    periods = parse_opening_hours(hours)
+    return tuple(periods) if periods else None
+
+
+def _give_usual_hours(candidates: list[Candidate], config: RecommenderConfig) -> None:
+    """Places with no opening hours of their own get their kind's usual hours (config usual_hours) to be scheduled
+    by: a museum isn't visited at 8 AM or 9 PM just because nobody recorded when it opens."""
+    for c in candidates:
+        hours = config.usual_hours.get(c.category)
+        if hours and not c.place.opening_periods:
+            usual = _usual_periods(hours)
+            c.place.usual_periods = list(usual) if usual else None
+
+
 async def generate(
     request: GenerateRequest,
     client: PlacesClient,
@@ -93,10 +112,13 @@ async def generate(
     """Full pipeline. Pass `pool` to re-plan from a stored search (no Places calls). The departure city, which
     only prices the flight, is looked up alongside the search."""
     departure = budget.resolve_departure(request, client, config)
-    excluded = search.resolve_excluded_areas(
-        list(request.excluded_places) + list(request.preferences.excluded_places), client, config)
+    excluded_places = list(request.excluded_places) + list(request.preferences.excluded_places)
+    # Looked up alongside the search, which waits for them only when it picks a place by itself (a round trip's
+    # destination or way home, a city on the way): never an excluded one.
+    excluded = asyncio.ensure_future(search.resolve_excluded_areas(excluded_places, client, config))
     if pool is None:
-        pool, resolved, areas = await asyncio.gather(search.build_pool(request, client, config), departure, excluded)
+        avoid = search.PlacesToAvoid.of(excluded_places, excluded)
+        pool, resolved, areas = await asyncio.gather(search.build_pool(request, client, config, avoid), departure, excluded)
     else:
         resolved, areas = await asyncio.gather(departure, excluded)
     return plan(request, pool, config, now, resolved, areas)
@@ -206,6 +228,10 @@ def _plan_once(
 
     explicit_stop_ids = {s.place_id for s in request.stops}
     explicit_stop_names = {s.name.strip().lower() for s in request.stops}
+    # Single places taken out of the trip: those places only, by id (or Wikidata id) or name; not their towns.
+    left_out = request.preferences.excluded_activities
+    left_out_ids = {p.place_id for p in left_out if p.place_id}
+    left_out_names = {p.name.strip().lower() for p in left_out if p.name}
 
     excluded_style_names = set(request.excluded_styles) | set(request.preferences.excluded_styles)
     excluded_categories: set[str] = set()
@@ -226,6 +252,8 @@ def _plan_once(
     candidates = [
         c for c in pool.candidates
         if (c.must_visit or not (excluded_areas and search.in_excluded_area(c.place.location, excluded_areas, area_keep)))
+        and (c.must_visit or not (c.place.id in left_out_ids or (c.place.wikidata or "") in left_out_ids
+                                  or c.place.name.strip().lower() in left_out_names))
         # A road trip's starting city is where the traveler already is: only breakfast is planned there.
         and (c.must_visit or c.category in meal_categories or not (road_trip and c.segment == "start"))
         and (
@@ -241,6 +269,7 @@ def _plan_once(
             )
         )
     ]
+    _give_usual_hours(candidates, config)
     scored = score_candidates(candidates, search.effective_styles(request, config), config)
     costs = {sc.place.id: budget.place_cost(sc.place, sc.category, config) for sc in scored}
     if strength > 0:
@@ -265,37 +294,11 @@ def _plan_once(
             )
             legs: list[LegOut] = []
         else:
-            allocations = allocate_destination_days(len(dates), num_stops)
-            stop_days = {i: allocations[i] for i in range(num_stops)}
-            days = []
-            curr_day_idx = 0
-            curr_date_idx = 0
-            for i in range(num_stops):
-                stop_count = allocations[i]
-                if stop_count <= 0:
-                    continue
-                stop_dates = dates[curr_date_idx : curr_date_idx + stop_count]
-                stop_bubbles = [b for b in pool.bubbles if b.stop_index == i]
-                stop_acts = segments.activities(f"stop:{i}")
-                stop_meals = segments.meals(f"stop:{i}")
-                stop_plan_days = plan_stay(
-                    stop_dates, pool.stops[i], stop_bubbles, stop_acts, stop_meals, ctx, curr_day_idx
-                )
-                days.extend(stop_plan_days)
-                curr_day_idx += len(stop_plan_days)
-                curr_date_idx += stop_count
-
-            legs = []
-            for i in range(num_stops - 1):
-                pool_legs = getattr(pool, "legs", None) or []
-                if i < len(pool_legs):
-                    leg_dist = pool_legs[i].distance_km
-                    leg_dur = pool_legs[i].duration_min
-                else:
-                    from recommendation_system import geo
-                    leg_dist = round(geo.haversine_km(pool.stops[i].location, pool.stops[i + 1].location), 1)
-                    leg_dur = round(leg_dist / 800.0 * 60.0, 1)
-                legs.append(LegOut(index=i, from_stop=i, to_stop=i + 1, distance_km=leg_dist, duration_min=leg_dur, transit_days=0))
+            # The main destination first, a side trip to each extra, and back (scheduling/hub_trip.py).
+            days, legs, stop_days = plan_hub_trip(
+                pool, dates, segments.activities, segments.meals, ctx, request.additional_mode)
+            if request.additional_note:
+                warnings.append(request.additional_note)
     else:
         if getattr(pool, "order", None) is not None:
             order = pool.order

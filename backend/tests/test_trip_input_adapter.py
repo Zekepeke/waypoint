@@ -62,17 +62,31 @@ def test_extract_stops_destination_trip():
         "additionalStopPlaceIds": ["ChIJgTWaJvCdEmsRJmP64NYvdYw"],
     }
     stops = extract_stops_from_trip_json(trip_json)
-    # Additional stops are part of a destination trip now (multi-stop destination trips).
+    # The main destination first (it is the hub), then the additional destinations in the order given.
     assert [(s.place_id, s.name) for s in stops] == [
-        ("ChIJgTWaJvCdEmsRJmP64NYvdYw", "Madrid"),
         ("ChIJ5TCOcRaYpBIRaZqO9x4EqPo", "Barcelona"),
+        ("ChIJgTWaJvCdEmsRJmP64NYvdYw", "Madrid"),
     ]
 
     dict_stops = extract_stops_as_dict_array(trip_json)
     assert dict_stops == [
-        {"placeId": "ChIJgTWaJvCdEmsRJmP64NYvdYw", "name": "Madrid"},
         {"placeId": "ChIJ5TCOcRaYpBIRaZqO9x4EqPo", "name": "Barcelona"},
+        {"placeId": "ChIJgTWaJvCdEmsRJmP64NYvdYw", "name": "Madrid"},
     ]
+
+
+def test_a_destination_trips_extras_follow_its_main_destination_even_when_stops_are_given():
+    # The trip form saves only the main destination in `stops`; the extras come with it as separate fields.
+    trip_json = {
+        "tripType": "destination",
+        "stops": [{"placeId": "bcn", "name": "Barcelona"}],
+        "additionalStops": ["Madrid, Spain", "Seville, Spain", "Barcelona"],
+        "additionalStopPlaceIds": ["mad", "sev", "bcn"],
+    }
+    assert [(s.place_id, s.name) for s in extract_stops_from_trip_json(trip_json)] == [
+        ("bcn", "Barcelona"), ("mad", "Madrid"), ("sev", "Seville")]  # not Barcelona twice
+    already_listed = {**trip_json, "stops": [{"placeId": "bcn", "name": "Barcelona"}, {"placeId": "sev", "name": "Seville"}]}
+    assert [s.place_id for s in extract_stops_from_trip_json(already_listed)] == ["bcn", "sev"]  # given in full: used as given
 
 
 def test_extract_stops_road_trip_one_way():

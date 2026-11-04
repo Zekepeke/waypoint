@@ -10,6 +10,8 @@ export interface DayAccommodationBarProps {
   dayDate?: string | null;
   hotel?: HotelOption | null;
   hotelResponse?: HotelSearchResponse | null;
+  /** The hotel lookup finished and found no lodging for this night. */
+  unavailable?: boolean;
   destinationCity?: string | null;
   onHotelSelect?: (selected: HotelOption) => void;
   onOpenCompare?: () => void;
@@ -22,6 +24,7 @@ export default function DayAccommodationBar({
   dayDate,
   hotel,
   hotelResponse,
+  unavailable = false,
   destinationCity,
   onHotelSelect,
   onOpenCompare,
@@ -36,6 +39,17 @@ export default function DayAccommodationBar({
     "https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=600&q=80";
 
   if (!currentHotel && (!hotelResponse || !hotelResponse.hasHotels)) {
+    // No lodging could be found for this night: nothing to pick, and no prompt to go looking.
+    if (unavailable && !isLastDay) {
+      return (
+        <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface/50 border border-dashed border-border text-xs text-muted">
+          <svg className="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
+          </svg>
+          <span className="text-[11px] font-medium">Hotels cannot be located currently</span>
+        </div>
+      );
+    }
     return (
       <div
         onClick={(e) => {

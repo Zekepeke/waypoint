@@ -140,6 +140,9 @@ async def _search_single_pair(
         except Exception as exc:
             logger.warning("Tier 2 (Duffel) flight search failed: %r", exc)
 
+    elif not duffel_c.is_configured:
+        logger.warning("Tier 2 (Duffel) skipped: DUFFEL_API_TOKEN is not set")
+
     # --- Tier 3: No live flights found on either provider ---
     return FlightRouteResponse(
         has_flight=False,

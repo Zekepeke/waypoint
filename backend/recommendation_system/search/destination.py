@@ -4,7 +4,9 @@ by a bubble grid, plus landmark searches for its headline sights."""
 from __future__ import annotations
 
 import asyncio
+from typing import Optional
 
+from app.errors import RouteNotDrivable
 from recommendation_system import geo
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import Bubble, Candidate, Place, RouteLeg, SearchArea, SearchPool
@@ -87,12 +89,21 @@ async def destination_pool(request: GenerateRequest, client: PlacesClient, confi
     # Must-visits may sit a little past the destination's bounds (must_visit.destination_buffer).
     add_must_visits(collector, must_visit, area, locate_mv, config)
 
-    # Inter-location flight legs
+    # With extra destinations the main one (stops[0]) is the hub: each extra is a side trip from it and back, so the
+    # legs are the loop hub -> extra 1 -> ... -> extra n -> hub. By air (a ~800 km/h estimate, the default), or by road
+    # when no flight was found for one of them (the router's real drive times).
     legs: list[RouteLeg] = []
-    for i in range(len(stops) - 1):
-        dist_km = round(geo.haversine_km(stops[i].location, stops[i + 1].location), 1)
-        dur_min = round(dist_km / 800.0 * 60.0, 1)  # flight estimate (~800 km/h)
-        legs.append(RouteLeg(distance_km=dist_km, duration_min=dur_min))
+    if len(stops) > 1:
+        loop = [stops[i].location for i in [*range(len(stops)), 0]]
+        if request.additional_mode == "road":
+            try:
+                legs = list((await client.compute_route(loop)).legs)
+            except Exception as exc:
+                raise RouteNotDrivable("No flights and no drivable road between these destinations.") from exc
+        else:
+            for a, b in zip(loop, loop[1:]):
+                dist_km = round(geo.haversine_km(a, b), 1)
+                legs.append(RouteLeg(distance_km=dist_km, duration_min=round(dist_km / 800.0 * 60.0, 1)))
 
     return SearchPool(
         stops=stops, legs=legs, candidates=collector.candidates, bubbles=bubbles,
