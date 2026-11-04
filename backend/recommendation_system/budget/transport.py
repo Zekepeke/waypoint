@@ -37,11 +37,48 @@ def _nearest_ten(usd: float) -> float:
     return float(round(usd / 10) * 10)
 
 
+def side_trip_cost(request: GenerateRequest, pool: SearchPool, config: RecommenderConfig) -> tuple[float, str]:
+    """(USD, what it covers) for a destination trip's extra destinations, from the legs of hub -> extras -> hub:
+    one extra is a round-trip flight; several are one-way flights (about 55% of a round trip's fare each); and
+    driven side trips are fuel. Estimates from distance, not fares."""
+    if request.trip_type == "road_trip" or len(pool.stops) < 2 or not pool.legs:
+        return 0.0, ""
+    b = config.budget
+    if request.additional_mode == "road":
+        km = sum(leg.distance_km for leg in pool.legs)
+        return _nearest_ten(km * b.fuel_usd_per_km), f"fuel for about {km:,.0f} km of driving to the extra destinations"
+    fare = lambda km: b.flight_base_usd + b.flight_usd_per_km * km
+    if len(pool.stops) == 2:  # one extra: a single round-trip fare, hub <-> extra
+        return _nearest_ten(fare(pool.legs[0].distance_km)), "a round-trip flight to the extra destination"
+    return (_nearest_ten(sum(0.55 * fare(leg.distance_km) for leg in pool.legs)),
+            "one-way flights between the extra destinations and back")
+
+
 def transport_cost(
     request: GenerateRequest, pool: SearchPool, departure: Optional[ResolvedStop], config: RecommenderConfig,
 ) -> TransportCost:
-    suggest_transport = getattr(request.preferences, "suggest_transport", True) and getattr(request, "suggest_transport", True)
-    if not suggest_transport:
+    """Getting there and back, plus any side trips to a destination trip's extra destinations."""
+    main = _main_transport_cost(request, pool, departure, config)
+    if not _suggests_transport(request):
+        return main  # no flights suggested or priced, the side trips' included
+    extra, what = side_trip_cost(request, pool, config)
+    if extra <= 0:
+        return main
+    if main.kind == "none":  # no flight home to price, but the side trips still cost
+        return main.model_copy(update={"usd": extra, "side_trips_usd": extra,
+                                       "note": f"{main.note} Side trips: {what}.".strip()})
+    return main.model_copy(update={"usd": main.usd + extra, "side_trips_usd": extra,
+                                   "note": f"{main.note}; plus {what}"})
+
+
+def _suggests_transport(request: GenerateRequest) -> bool:
+    return bool(getattr(request.preferences, "suggest_transport", True) and getattr(request, "suggest_transport", True))
+
+
+def _main_transport_cost(
+    request: GenerateRequest, pool: SearchPool, departure: Optional[ResolvedStop], config: RecommenderConfig,
+) -> TransportCost:
+    if not _suggests_transport(request):
         return TransportCost(kind="none", note="Travel suggestions disabled for this trip.")
     b = config.budget
     if request.trip_type == "road_trip":

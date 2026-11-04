@@ -212,7 +212,16 @@ def test_narrowing_the_distance_records_the_range_must_visits_were_picked_under(
 def test_accommodations_and_airline_are_saved_and_the_airline_can_be_cleared(api):
     res = api.put("/trips/trip-1/preferences?expectedVersion=0", json={"accommodations": ["Hostel"], "preferredAirline": None})
     assert res.status_code == 200, res.text
-    assert api.saved == {"accommodations": ["Hostel"], "preferredAirline": None}
+    # the list of preferred airlines is cleared with it (a client sending only the one replaces the list)
+    assert api.saved == {"accommodations": ["Hostel"], "preferredAirline": None, "preferredAirlines": []}
+
+
+def test_several_preferred_airlines_are_saved_with_the_first_as_the_one(api):
+    res = api.put("/trips/trip-1/preferences?expectedVersion=0",
+                  json={"preferredAirlines": ["United Airlines", "Delta Air Lines", "United Airlines"]})
+    assert res.status_code == 200, res.text
+    assert api.saved == {"preferredAirlines": ["United Airlines", "Delta Air Lines"],
+                         "preferredAirline": "United Airlines"}
 
 
 def test_the_recorded_range_reaches_generation():

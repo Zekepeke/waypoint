@@ -92,17 +92,19 @@ def cover_stop(
     config: RecommenderConfig,
     buffer_km: float = 0.0,
     excluded_styles: Optional[list[str]] = None,
+    max_bubbles: Optional[int] = None,
 ) -> tuple[list[Bubble], list[SearchArea]]:
-    """Fill the stop's area with fixed-size bubbles: one activity search and one meal search per bubble.
+    """Fill the stop's area with fixed-size bubbles: one search per bubble, for things to do and places to eat.
 
     The bubble size comes from the place's own area (search.bubble_*): bigger places get both bigger
     bubbles and more of them, up to search.max_bubbles_per_stop, past which bubbles only grow (and past
     max_radius_km, only the bubbles nearest the place's own point are kept). buffer_km widens the area on every
     side (the surroundings the traveler is willing to visit) and adds more bubbles of the same size; it never
-    resizes them.
+    resizes them. max_bubbles: a smaller budget than search.max_bubbles_per_stop (a lighter search).
     Also sets stop.area_bounds (the covered rectangle), stop.radius_km (its half-diagonal) and
     stop.bubble_count."""
     s = config.search
+    budget = min(s.max_bubbles_per_stop, max_bubbles) if max_bubbles else s.max_bubbles_per_stop
     _, base_ns, base_ew = geo.area_extent(stop.location, stop.viewport, s.min_span_km, s.default_span_km,
                                          s.max_span_km)
     radius = geo.bubble_radius(base_ns, base_ew, s.bubble_reference_span_km, s.bubble_reference_radius_km,
@@ -110,12 +112,12 @@ def cover_stop(
     center, ns_km, ew_km = mark_area(stop, config, buffer_km)
     centers = geo.hex_bubbles(center, ns_km, ew_km, radius)
     # Speed budget: a big place gets bigger bubbles rather than more of them (each is a search).
-    while len(centers) > s.max_bubbles_per_stop and radius < s.max_radius_km:
+    while len(centers) > budget and radius < s.max_radius_km:
         radius = min(radius * 1.15, s.max_radius_km)
         centers = geo.hex_bubbles(center, ns_km, ew_km, radius)
     # Still too many (a region wider than max_bubbles_per_stop bubbles of max_radius_km): the ones nearest the
     # place's own point. Every search costs quota, and searches past the deadline are thrown away anyway.
-    centers = sorted(centers, key=lambda p: geo.haversine_km(p, stop.location))[: s.max_bubbles_per_stop]
+    centers = sorted(centers, key=lambda p: geo.haversine_km(p, stop.location))[:budget]
     stop.bubble_count = len(centers)
 
     acts, meals = activity_types(styles, config, excluded_styles), config.meal_types()
@@ -125,8 +127,9 @@ def cover_stop(
         bubble = Bubble(first_index + i, stop.index, point, radius)
         bubbles.append(bubble)
         seg = f"stop:{stop.index}"
-        areas.append(SearchArea(point, radius, acts, seg, f"{stop.name} bubble {i} activities", bubble.index))
-        areas.append(SearchArea(point, radius, meals, seg, f"{stop.name} bubble {i} meals", bubble.index))
+        # Things to do and places to eat in one request (search_nearby splits them back out if one crowds the other).
+        areas.append(SearchArea(point, radius, [*acts, *(m for m in meals if m not in acts)], seg,
+                                f"{stop.name} bubble {i}", bubble.index))
     return bubbles, areas
 
 

@@ -119,6 +119,7 @@ class Day(CamelModel):
     route_from_km: Optional[float] = None
     route_to_km: Optional[float] = None
     overnight: Optional[str] = None  # the town the day ends in, when it ends out on the road
+    overnight_location: Optional[LatLngOut] = None  # where that town's hotels are, for the map
     weather: Optional[DayWeather] = None
     transit_weather: Optional[TransitWeather] = None
     image_url: Optional[str] = None
@@ -145,6 +146,7 @@ class LegOut(CamelModel):
     distance_km: float
     duration_min: float
     transit_days: int
+    mode: str = "road"  # destination trips: "flight" or "road" between destinations ("road" is a road trip's only mode)
 
 
 class LocationOptionOut(CamelModel):

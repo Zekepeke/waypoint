@@ -87,13 +87,14 @@ def _exclusions(trip: TripOut, latest: Optional[dict[str, Any]]) -> tuple[frozen
     """Excluded places from the trip as it is now and from the request the plan was made with."""
     ids: set[str] = set()
     names: set[str] = set()
-    for place in trip.excluded_locations:
+    for place in [*trip.excluded_locations, *trip.preferences.excluded_activities]:
         if place.place_id:
             ids.add(place.place_id)
         if place.name:
             names.add(place.name.strip().lower())
     request = (latest or {}).get("request") or {}
     excluded = request.get("excludedPlaces") or (request.get("preferences") or {}).get("excludedPlaces") or []
+    excluded = [*excluded, *((request.get("preferences") or {}).get("excludedActivities") or [])]
     for place in excluded:
         if isinstance(place, dict):
             if place.get("placeId") or place.get("place_id"):

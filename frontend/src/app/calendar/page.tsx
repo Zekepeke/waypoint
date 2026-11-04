@@ -8,6 +8,8 @@ import {
   TRIP_CONFLICT_MESSAGE,
   getTrip,
   getTripPlan,
+  getTripSideTripFlights,
+  getTripStayHotels,
   isTripConflict,
   onTripConflict,
   generateAndGetPlan,
@@ -18,6 +20,8 @@ import {
   setPhotoTrip,
   type TripResponse,
   type TripPlanResponse,
+  type SideTripFlights,
+  type StayHotels,
   type PlanDay,
   type PlanDayWeather,
   type PlanActivityWeather,
@@ -25,6 +29,8 @@ import {
 import PlaceImage from "@/components/PlaceImage";
 import PlaceFacts from "@/components/PlaceFacts";
 import ShareTripModal from "@/components/planning/ShareTripModal";
+import { LogisticsChips, LogisticsTimeline } from "@/components/calendar/TripLogistics";
+import { buildTripLogistics, type CalendarLogisticsItem } from "@/lib/calendarLogistics";
 import { exportDataFromTrip, exportTrip } from "@/lib/tripExport";
 import { useAuth } from "@/context/AuthContext";
 import {
@@ -542,6 +548,48 @@ function CalendarPageContent() {
     () => buildCalendarDaysFromLocations(locations, planDaysState, rawPlanDays),
     [locations, planDaysState, rawPlanDays]
   );
+
+  // The trip's flights, long drives and hotels, by day: asked for once the trip is known (both are a read once the
+  // planning page has found them), else what the trip was saved with.
+  const [travelFor, setTravelFor] = useState<{
+    tripId: string;
+    stays: StayHotels[] | null;
+    sideTrips: SideTripFlights | null;
+  } | null>(null);
+  const tripTypeForTravel = trip?.tripType ?? null;
+  const hotelsEnabled = trip?.preferences?.suggestHotels !== false;
+  useEffect(() => {
+    if (!tripId || !tripTypeForTravel) return;
+    let cancelled = false;
+    void Promise.all([
+      hotelsEnabled ? getTripStayHotels(tripId).then((r) => r.stays ?? []).catch(() => null) : Promise.resolve(null),
+      tripTypeForTravel === "destination" ? getTripSideTripFlights(tripId).catch(() => null) : Promise.resolve(null),
+    ]).then(([stays, sideTrips]) => {
+      if (!cancelled) setTravelFor({ tripId, stays, sideTrips });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [tripId, tripTypeForTravel, hotelsEnabled]);
+  const travel = travelFor && travelFor.tripId === tripId ? travelFor : null;
+  const logisticsByDate = useMemo(
+    () =>
+      buildTripLogistics({
+        dates: calendarDays.map((d) => d.dateStr).filter(Boolean),
+        tripType: trip?.tripType,
+        homeFlight: trip?.flightRoute?.hasFlight ? trip.flightRoute.flight ?? null : null,
+        originName: trip?.startingCity,
+        destinationName: trip?.primaryDestination ?? trip?.destinationSummary,
+        sideTripFlights: travel?.sideTrips ?? trip?.sideTripFlights ?? null,
+        planDays: rawPlanDays,
+        hotelsEnabled,
+        stays: travel?.stays ?? trip?.stayHotels ?? null,
+        hotelOptions: trip?.hotelOptions ?? null,
+      }),
+    [calendarDays, trip, travel, rawPlanDays, hotelsEnabled]
+  );
+  const logisticsOn = (dateStr: string, when?: CalendarLogisticsItem["when"]): CalendarLogisticsItem[] =>
+    (logisticsByDate.get(dateStr) ?? []).filter((item) => when == null || item.when === when);
 
   const selectedItem = useMemo(() => {
     if (!selectedItemId) return null;
@@ -1451,6 +1499,7 @@ function CalendarPageContent() {
                   >
                     <div className="relative pl-4 sm:pl-8 before:absolute before:left-6 sm:before:left-10 before:top-4 before:bottom-4 before:w-0.5 before:bg-border/80">
                       <div className="space-y-4">
+                        <LogisticsTimeline items={logisticsOn(activeDay.dateStr, "start")} />
                         {activeDay.items.map((item, itemIdx) => {
                           // 1. TRAVEL TIME BLOCK
                           if (item.type === "transit") {
@@ -1745,6 +1794,7 @@ function CalendarPageContent() {
                             </div>
                           );
                         })}
+                        <LogisticsTimeline items={logisticsOn(activeDay.dateStr, "end")} />
 
                         {/* + Add Stop Slot at bottom of Day Timeline */}
                         <div className="relative pl-8 sm:pl-10 pt-2">
@@ -1933,6 +1983,7 @@ function CalendarPageContent() {
 
                   {/* Day Content Timeline */}
                   <div className="p-4 space-y-3 flex-1">
+                    <LogisticsChips items={logisticsOn(day.dateStr, "start")} />
                     {day.items.map((item, idx) => {
                       // Transit Block
                       if (item.type === "transit") {
@@ -2016,6 +2067,7 @@ function CalendarPageContent() {
                         </div>
                       );
                     })}
+                    <LogisticsChips items={logisticsOn(day.dateStr, "end")} />
                   </div>
                 </div>
               ))}
@@ -2220,6 +2272,11 @@ function CalendarPageContent() {
                             <div className="text-[10px] font-semibold text-muted truncate">
                               📍 {cell.tripDay.stopName}
                             </div>
+                            <LogisticsChips
+                              items={logisticsOn(cell.tripDay.dateStr).filter((it) => it.kind !== "night")}
+                              compact
+                              max={2}
+                            />
                             {cell.tripDay.items
                               .filter((it) => it.type !== "transit")
                               .slice(0, 3)

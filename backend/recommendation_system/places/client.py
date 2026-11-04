@@ -38,6 +38,16 @@ class PlacesClient(Protocol):
         """The area's notable places (sights, and famous restaurants), most famous first."""
         ...
 
+    async def search_destinations(self, center: LatLng, radius_km: float) -> list[Place]:
+        """Cities, national parks and other places worth a trip of their own anywhere within radius_km (hundreds
+        of km), most famous first: one wide query, unlike search_landmarks' 10 km circles."""
+        ...
+
+    async def stored_destinations_cover(self, *points: LatLng) -> bool:
+        """Whether the stored list of places worth a trip covers every one of these points (the United States for
+        now), so the way home can be chosen from it without a live search."""
+        ...
+
     async def search_nearby(self, center: LatLng, radius_km: float, included_types: list[str]) -> list[Place]:
         """Places of these Waypoint types in the circle."""
         ...

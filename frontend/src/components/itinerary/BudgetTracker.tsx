@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import type { BudgetSummary, FlightRouteResponse, FlightRouteResult, HotelOption, HotelSearchResponse } from "@/lib/api";
 import HotelDetailsWidget from "./HotelDetailsWidget";
+import { fareOf, tripCosts, type SideTripsCost, type StayCost } from "@/lib/tripCosts";
 
 /** A visit as far as cost goes. */
 export interface CostedVisit {
@@ -69,20 +70,27 @@ function isLiveFlight(f?: FlightRouteResult | null): boolean {
 /**
  * The trip's cost as the plan stands now: the visits' own estimates, plus getting there and getting around from
  * the generated summary (those don't change with edits). Mirrors the backend's budget.summarize.
- * Uses the real flight cost when a real flight exists instead of the estimated distance cost.
- * Includes real/benchmark hotel accommodation cost when present.
+ * `transportUsd` and `lodgingUsd`, when given, are the trip's flights and hotels as chosen (lib/tripCosts.ts):
+ * real fares and hotel prices for every leg and stay, in place of the summary's estimate (which has no hotels).
  */
 export function liveBudget(
   summary: BudgetSummary,
   visits: CostedVisit[],
-  realFlightCostUsd?: number | null,
-  realHotelCostUsd?: number | null
+  transportUsd: number | null = null,
+  lodgingUsd: number | null = null
 ): LiveBudget {
   const activitiesUsd = visits.reduce((sum, v) => sum + (!v.isMeal ? v.estimatedCostUsd ?? 0 : 0), 0);
   const mealsUsd = visits.reduce((sum, v) => sum + (v.isMeal ? v.estimatedCostUsd ?? 0 : 0), 0);
-  const transportUsd =
-    realFlightCostUsd != null && realFlightCostUsd > 0 ? realFlightCostUsd : summary.transport.usd;
-  const lodgingUsd = realHotelCostUsd != null && realHotelCostUsd > 0 ? realHotelCostUsd : 0;
+  return withTotals(summary, activitiesUsd, mealsUsd, transportUsd ?? summary.transport.usd, Math.max(0, lodgingUsd ?? 0));
+}
+
+function withTotals(
+  summary: BudgetSummary,
+  activitiesUsd: number,
+  mealsUsd: number,
+  transportUsd: number,
+  lodgingUsd: number
+): LiveBudget {
   const totalUsd = transportUsd + activitiesUsd + mealsUsd + summary.localTransitUsd + lodgingUsd;
   const budgetUsd = summary.budgetUsd ?? null;
   return {
@@ -96,6 +104,30 @@ export function liveBudget(
     remainingUsd: budgetUsd == null ? null : budgetUsd - totalUsd,
     status: budgetUsd == null ? "no_budget" : totalUsd <= budgetUsd ? "within" : "over",
   };
+}
+
+/**
+ * The trip's cost with everything as chosen now: the visits' estimates, the flight home and every side-trip flight
+ * (real fares where there are some), and every stay's hotel. What the tracker shows, opened or collapsed (the planning
+ * header's figure): the plan's own total has no hotels and none of the traveler's picks.
+ */
+export function liveTripBudget(input: {
+  summary: BudgetSummary;
+  visits: CostedVisit[];
+  homeFlight?: FlightRouteResult | null;
+  sideTrips?: SideTripsCost | null;
+  stays?: StayCost[] | null;
+  hotel?: HotelOption | null;
+}): { live: LiveBudget; costs: ReturnType<typeof tripCosts> } {
+  const multiStay = Boolean(input.stays && input.stays.length > 0);
+  const costs = tripCosts({
+    summary: input.summary,
+    homeFlight: input.homeFlight,
+    sideTrips: input.sideTrips,
+    stays: input.stays,
+    hotel: multiStay ? null : input.hotel,
+  });
+  return { live: liveBudget(input.summary, input.visits, costs.transportUsd, costs.lodgingUsd), costs };
 }
 
 function transportLabel(summary: BudgetSummary): string {
@@ -156,6 +188,10 @@ export interface BudgetTrackerProps {
   hotelResponse?: HotelSearchResponse | null;
   /** Callback when user selects another hotel option. */
   onHotelSelect?: (selected: HotelOption) => void;
+  /** Every place a trip that sleeps in more than one place stays, each with its chosen hotel: all are counted. */
+  stays?: StayCost[] | null;
+  /** The flights (or the drive) to a destination trip's extra destinations, each leg's chosen one. */
+  sideTrips?: SideTripsCost | null;
 }
 
 export default function BudgetTracker({
@@ -175,6 +211,8 @@ export default function BudgetTracker({
   hotel,
   hotelResponse,
   onHotelSelect,
+  stays,
+  sideTrips,
 }: BudgetTrackerProps) {
   const [open, setOpen] = useState(true);
   const [draft, setDraft] = useState<string | null>(null);
@@ -229,36 +267,48 @@ export default function BudgetTracker({
     }
   }, [hotel, hotelResponse]);
 
-  const realFlightPrice =
-    activeFlight && activeFlight.priceUsd != null && activeFlight.priceUsd > 0
-      ? activeFlight.priceUsd
-      : null;
-
-  const realHotelPrice =
-    activeHotel && activeHotel.totalPriceUsd != null && activeHotel.totalPriceUsd > 0
-      ? activeHotel.totalPriceUsd
-      : null;
-
-  const live = liveBudget(summary, visits, realFlightPrice, realHotelPrice);
+  const multiStay = Boolean(stays && stays.length > 0);
+  const { live, costs } = liveTripBudget({ summary, visits, homeFlight: activeFlight, sideTrips, stays, hotel: activeHotel });
   const over = live.status === "over";
   const share = live.budgetUsd ? Math.min(1, live.totalUsd / live.budgetUsd) : 0;
 
   const rows: { label: string; usd: number; note?: string }[] = [
     {
       label: transportLabel(summary),
-      usd: live.transportUsd,
-      note:
-        realFlightPrice != null
-          ? `${activeFlight?.airline ? `${activeFlight.airline} ` : ""}real flight fare`
-          : summary.transport.note,
+      usd: costs.homeUsd,
+      note: costs.homeIsFare
+        ? `${activeFlight?.airline ? `${activeFlight.airline} ` : ""}real fare, round trip`
+        : summary.transport.note,
     },
   ];
+  if (costs.sideLegs > 0 || costs.sideTripsUsd > 0) {
+    const driven = sideTrips?.mode === "road";
+    rows.push({
+      label: driven ? "Driving to extra destinations" : "Flights to extra destinations",
+      usd: costs.sideTripsUsd,
+      note: driven
+        ? "Fuel, estimated from the distance"
+        : costs.sideLegsWithFare === costs.sideLegs && costs.sideLegs > 0
+        ? `${costs.sideLegs} flight${costs.sideLegs > 1 ? "s" : ""}, real fares`
+        : costs.sideLegsWithFare > 0
+        ? `${costs.sideLegsWithFare} of ${costs.sideLegs} flights at real fares, the rest estimated`
+        : "Estimated from the distance",
+    });
+  }
 
-  if (live.lodgingUsd > 0 || activeHotel || hotelResponse?.hasHotels || destinationCity) {
+  if (live.lodgingUsd > 0 || activeHotel || hotelResponse?.hasHotels || destinationCity || multiStay) {
+    const nights = (stays ?? []).reduce((sum, st) => sum + st.nights, 0);
     rows.push({
       label: "Lodging",
       usd: live.lodgingUsd,
-      note: activeHotel ? `${activeHotel.name} (${activeHotel.tier})` : "Hotel accommodations",
+      note: multiStay
+        ? `${stays!.length} stay${stays!.length > 1 ? "s" : ""}, ${nights} night${nights === 1 ? "" : "s"}` +
+          (costs.unpricedNights > 0
+            ? ` (${costs.unpricedNights} night${costs.unpricedNights === 1 ? "" : "s"} without a hotel yet)`
+            : "")
+        : activeHotel
+        ? `${activeHotel.name} (${activeHotel.tier})`
+        : "Hotel accommodations",
     });
   }
 
@@ -318,7 +368,41 @@ export default function BudgetTracker({
                   <dd className="font-semibold text-ink tabular-nums shrink-0">{formatUsd(row.usd)}</dd>
                 </div>
 
-                {row.label === "Lodging" && (
+                {row.label === "Lodging" && multiStay && (
+                  <ul className="space-y-1 pl-2 border-l border-border/70">
+                    {stays!.map((stay) => (
+                      <li key={`${stay.checkInDate}-${stay.name}`} className="flex items-baseline justify-between gap-3 text-[11px]">
+                        <span className="min-w-0 text-muted">
+                          <span className="text-ink">{stay.name.split(",")[0]}</span>
+                          {" · "}
+                          {stay.hotel ? stay.hotel.name : "no hotel yet"}
+                          {" · "}
+                          {stay.nights} night{stay.nights === 1 ? "" : "s"}
+                        </span>
+                        <span className="shrink-0 tabular-nums text-ink">
+                          {stay.hotel?.totalPriceUsd ? formatUsd(stay.hotel.totalPriceUsd) : "—"}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {row.label.startsWith("Flights to extra") && sideTrips && sideTrips.legs.length > 0 && (
+                  <ul className="space-y-1 pl-2 border-l border-border/70">
+                    {sideTrips.legs.map((leg) => {
+                      const fare = fareOf(leg.flight);
+                      return (
+                        <li key={leg.label} className="flex items-baseline justify-between gap-3 text-[11px]">
+                          <span className="min-w-0 text-muted">
+                            <span className="text-ink">{leg.label}</span>
+                            {leg.flight ? ` · ${leg.flight.airline}` : " · no flight found"}
+                          </span>
+                          <span className="shrink-0 tabular-nums text-ink">{fare != null ? formatUsd(fare) : "est."}</span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+                {row.label === "Lodging" && !multiStay && (
                   <div className="pt-1 pb-1">
                     <HotelDetailsWidget
                       tripId={tripId}

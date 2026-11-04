@@ -16,6 +16,7 @@ from recommendation_system.scheduling.timing import (
     round_up,
     to_activity,
     travel_minutes,
+    visit_minutes,
 )
 from recommendation_system.schemas import Activity
 
@@ -133,7 +134,7 @@ class DayClock:
     def try_visit(self, sc: ScoredCandidate, latest_end: int, max_wait: Optional[int]) -> Optional[int]:
         """Place sc if it fits; returns its start minute, or None (only a meal that came due is kept)."""
         cfg = self.ctx.config
-        duration = cfg.duration_of(sc.category)
+        duration = visit_minutes(sc, cfg)
         buffer = cfg.day.buffer_min if self.has_stop else 0
         travel = travel_minutes(self.location, sc.place.location, cfg) if self.location else 0
         self.meals_due(self.t + buffer + travel + duration)

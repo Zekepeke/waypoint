@@ -96,7 +96,10 @@ class GetTripDetails(Tool[NoArgs]):
             "dates": f"{trip.start_date.isoformat()} to {trip.end_date.isoformat()}",
             "preferences": preferences,
             "must_visit": must_visit,
-            "places_to_avoid": [p.name for p in trip.excluded_locations if p.name],
+            "places_to_avoid": [p.name for p in [*trip.excluded_locations, *trip.preferences.excluded_activities]
+                                if p.name],
+            "airlines_to_avoid": trip.preferences.excluded_airlines,
+            "hotel_types_to_avoid": trip.preferences.excluded_accommodations,
             "styles_to_avoid": trip.excluded_styles,
             "planner_notes": warnings[:MAX_WARNINGS],
             "plan_generated_at": snapshot.generated_at,

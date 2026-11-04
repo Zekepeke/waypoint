@@ -32,8 +32,12 @@ class Place:
     fee: Optional[bool] = None
     charge: Optional[str] = None
     # Opening hours as periods: [{"open": {day, hour, minute}, "close": {...}}], day 0 = Sunday,
-    # parsed from OSM's opening_hours tag (places/opening_hours.py). None means unknown (treated as open).
+    # parsed from OSM's opening_hours tag (places/opening_hours.py). None means unknown: see usual_periods.
     opening_periods: Optional[list[dict[str, Any]]] = None
+    # When its own hours are unknown, the hours places of its kind usually keep (config usual_hours: a museum
+    # 10:00-17:00), so a visit isn't planned at 8 AM or 9 PM. For scheduling only: never stored or shown as its
+    # hours. None with no hours of its own either: treated as open.
+    usual_periods: Optional[list[dict[str, Any]]] = None
     business_status: Optional[str] = None
     website: Optional[str] = None
     phone: Optional[str] = None
@@ -54,6 +58,7 @@ class Place:
     image_credit_url: Optional[str] = None
     photo_checked: bool = False
     includes: tuple[str, ...] = ()  # famous things inside it, folded into this visit (the Pietà in St. Peter's)
+    population: Optional[int] = None  # settlements found by the destination search (Wikidata)
     area: bool = False  # a town or region rather than a specific place (must-visit lookups set this)
 
     def merge(self, other: "Place") -> None:
@@ -73,12 +78,14 @@ class Place:
         self.user_rating_count = max(self.user_rating_count, other.user_rating_count)
 
     def is_open_for(self, weekday: int, start_min: int, end_min: int) -> bool:
-        """Whether the place is open for the whole of [start_min, end_min] on weekday (0 = Sunday)."""
-        if not self.opening_periods:
+        """Whether the place is open for the whole of [start_min, end_min] on weekday (0 = Sunday): by its own
+        hours, else the usual hours of its kind, else (nothing known) yes."""
+        periods = self.opening_periods or self.usual_periods
+        if not periods:
             return True
         start = weekday * MINUTES_PER_DAY + start_min
         end = weekday * MINUTES_PER_DAY + end_min
-        for period in self.opening_periods:
+        for period in periods:
             opened = period.get("open")
             if not opened:
                 continue

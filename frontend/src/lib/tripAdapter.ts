@@ -99,6 +99,9 @@ export interface MinimalTripPlaces {
   stops?: StopInput[];
   primaryDestination?: string | null;
   primaryDestinationPlaceId?: string | null;
+  /** A destination trip's extra destinations: side trips from the main one (see scheduling/hub_trip.py). */
+  additionalStops?: string[] | null;
+  additionalStopPlaceIds?: string[] | null;
   startingCity?: string | null;
   startingCityPlaceId?: string | null;
   endingCity?: string | null;
@@ -107,23 +110,38 @@ export interface MinimalTripPlaces {
   stopsAlongWayPlaceIds?: string[];
 }
 
+/** A destination trip's extra destinations after its main one, without the main one listed again. */
+function extraDestinations(trip: MinimalTripPlaces, mainPlaceId: string): StopInput[] {
+  const seen = new Set([mainPlaceId]);
+  const extras: StopInput[] = [];
+  (trip.additionalStops ?? []).forEach((name, idx) => {
+    const placeId = trip.additionalStopPlaceIds?.[idx] || `additional_${idx + 1}`;
+    if (seen.has(placeId)) return;
+    seen.add(placeId);
+    extras.push({ placeId, name: name.split(",")[0].trim() });
+  });
+  return extras;
+}
+
 /**
- * Transforms discrete place fields from trip JSON into the canonical StopInput[] array.
+ * Transforms discrete place fields from trip JSON into the canonical StopInput[] array. A destination trip's list is
+ * its main destination first (the hub the other destinations are side trips from), then the additional ones.
  */
 export function buildRecommenderStops(trip: MinimalTripPlaces): StopInput[] {
   // 1. If stops array already present with valid elements
   if (trip.stops && Array.isArray(trip.stops) && trip.stops.length > 0) {
     if (trip.tripType === "destination") {
-      return [trip.stops[0]];
+      // The form saves only the main destination in `stops`; a list that already has more is used as it is.
+      return trip.stops.length === 1 ? [trip.stops[0], ...extraDestinations(trip, trip.stops[0].placeId)] : trip.stops;
     }
     return trip.stops;
   }
 
-  // 2. Destination trip: exactly one stop
+  // 2. Destination trip: the main destination, then any additional ones
   if (trip.tripType === "destination") {
     const name = (trip.primaryDestination || "Destination").split(",")[0].trim();
     const placeId = trip.primaryDestinationPlaceId || "dest_place_id";
-    return [{ placeId, name }];
+    return [{ placeId, name }, ...extraDestinations(trip, placeId)];
   }
 
   // 3. Road trip: starting city -> waypoints -> ending city
@@ -141,9 +159,20 @@ export function buildRecommenderStops(trip: MinimalTripPlaces): StopInput[] {
     stops.push({ placeId: pid, name: wName.split(",")[0].trim() });
   });
 
-  const endName = (isRound ? startName : trip.endingCity || "End City").split(",")[0].trim();
-  const endPlaceId = isRound ? startPlaceId : trip.endingCityPlaceId || "end_city_id";
-  stops.push({ placeId: endPlaceId, name: endName });
+  if (isRound) {
+    // The destination the traveler chose is where the trip turns around (the first half's end); the trip then comes
+    // home. With no destination (or one saved as the start itself, as older round trips were), it is only the way home.
+    const destinationId = trip.endingCityPlaceId;
+    if (trip.endingCity && destinationId && destinationId !== startPlaceId) {
+      stops.push({ placeId: destinationId, name: trip.endingCity.split(",")[0].trim() });
+    }
+    stops.push({ placeId: startPlaceId, name: startName });
+  } else {
+    stops.push({
+      placeId: trip.endingCityPlaceId || "end_city_id",
+      name: (trip.endingCity || "End City").split(",")[0].trim(),
+    });
+  }
 
   return stops;
 }

@@ -39,6 +39,7 @@ logger = logging.getLogger(__name__)
 
 WIKIPEDIA_API = "https://{lang}.wikipedia.org/w/api.php"
 WIKIDATA_API = "https://www.wikidata.org/w/api.php"
+WIKIDATA_SPARQL = "https://query.wikidata.org/sparql"
 BATCH = 50  # wbgetentities ids per call
 # Concurrent landmark searches (a road trip runs dozens) pool their fame lookups: ids asked for within this
 # window go out together, 50 per call, instead of one small call per search.
@@ -46,6 +47,50 @@ BATCH_WINDOW_S = 0.05
 COMMONS_FILE = "https://commons.wikimedia.org/wiki/Special:FilePath/{name}?width=800"
 MAX_GEOSEARCH_M = 10_000
 RETRIES = 2
+MAX_RETRY_WAIT_S = 5.0  # a Retry-After longer than this isn't waited out: the search is given up instead
+# Requests at a time from this process, shared by every trip being planned.
+WIKIPEDIA_AT_ONCE = 12
+WIKIDATA_AT_ONCE = 4
+COMMONS_AT_ONCE = 2
+
+# Wikimedia limits requests per server, not per trip: every generation (and trip) running at once shares these.
+_shared_limits: dict[tuple[int, str, int], asyncio.Semaphore] = {}
+
+
+def _shared_limit(kind: str, size: int) -> asyncio.Semaphore:
+    """The one semaphore for this kind of Wikimedia request in this event loop (a semaphore can't cross loops)."""
+    loop_id = id(asyncio.get_running_loop())
+    key = (loop_id, kind, size)
+    if key not in _shared_limits:
+        for old in [k for k in _shared_limits if k[0] != loop_id]:  # an old loop's are no use any more
+            del _shared_limits[old]
+        _shared_limits[key] = asyncio.Semaphore(size)
+    return _shared_limits[key]
+
+
+async def throttled_get(http: httpx.AsyncClient, url: str, kind: str, size: int, **kwargs: Any) -> httpx.Response:
+    """GET from Wikimedia inside the process-wide limit for `kind` ("wikipedia" or "wikidata"), waiting out one 429 if
+    the wait it asks for is short. For callers outside WikimediaClient (place details), so their bursts count against
+    the same limit as the searches."""
+    for attempt in range(2):
+        async with _shared_limit(kind, size):
+            res = await http.get(url, **kwargs)
+        if res.status_code != 429 or attempt == 1:
+            return res
+        wait = _retry_wait(res, 0.5)
+        if wait > MAX_RETRY_WAIT_S:
+            return res
+        await asyncio.sleep(wait)
+    return res
+
+
+def _retry_wait(res: httpx.Response, fallback_s: float) -> float:
+    """How long Wikimedia asks to wait (its Retry-After, in seconds), else the backoff."""
+    try:
+        asked = float(res.headers.get("retry-after", ""))
+    except ValueError:
+        asked = 0.0
+    return max(asked, fallback_s)
 
 
 COMMONS_API = "https://commons.wikimedia.org/w/api.php"
@@ -84,7 +129,8 @@ async def direct_commons_urls(http: httpx.AsyncClient, user_agent: str, urls: It
     titles = list(dict.fromkeys(f"File:{n}" for n in names.values()))
 
     async def batch(part: list[str]) -> dict[str, Optional[str]]:
-        res = await http.get(COMMONS_API, headers={"User-Agent": user_agent}, timeout=timeout_s, params={
+        res = await throttled_get(http, COMMONS_API, "commons", COMMONS_AT_ONCE, headers={"User-Agent": user_agent},
+                                  timeout=timeout_s, params={
             "action": "query", "format": "json", "formatversion": 2, "titles": "|".join(part),
             "prop": "imageinfo", "iiprop": "url", "iiurlwidth": 800,
         })
@@ -110,6 +156,54 @@ async def direct_commons_urls(http: httpx.AsyncClient, user_agent: str, urls: It
         else:
             by_title.update(part)
     return {url: by_title[f"File:{name}"] for url, name in names.items() if f"File:{name}" in by_title}
+
+
+def is_region(description: str, region_words: Iterable[str]) -> bool:
+    """Whether a lowercase description names a region, not a place to go: its head noun (what comes before "in", "of",
+    a comma...) is a county, state, department and the like. "French department" and "region of Italy" are regions;
+    "capital city of Colorado" and "city in the department of Isere" are not."""
+    head = re.split(r"\b(?:in|of|and|within|located)\b|[,(;]", description, maxsplit=1)[0].strip()
+    if not head:  # "of ..." or "in ...": nothing before it to go on
+        head = description
+    words = set(region_words)
+    # Whole words only: "consolidated city-county" (Denver) is a city, not a county.
+    return any(token.strip(".,") in words for token in head.split())
+
+
+def destination_places(rows: Iterable[dict[str, Any]], config: RecommenderConfig) -> list[Place]:
+    """Places from Wikidata Query Service rows (item, itemLabel, itemDescription, sl, lat, lng, and pop for
+    settlements), most famous first: regions (counties, states, departments) dropped, each tagged city, national
+    park or tourist attraction, with its population and how many Wikipedia editions cover it."""
+    excluded = tuple(config.road_trip.round_trip.exclude_descriptions)
+    found: dict[str, Place] = {}
+    for row in rows:
+        qid = str((row.get("item") or {}).get("value", "")).rsplit("/", 1)[-1]
+        if not re.fullmatch(r"Q\d+", qid) or qid in found:
+            continue
+        description = (row.get("itemDescription") or {}).get("value", "")
+        text = description.lower()
+        if is_region(text, excluded) or "list of" in text:
+            continue
+        try:
+            lat, lng = float(row["lat"]["value"]), float(row["lng"]["value"])
+            links = int(row["sl"]["value"])
+        except (KeyError, ValueError):
+            continue
+        name = (row.get("itemLabel") or {}).get("value") or qid
+        if "national park" in text or "national monument" in text or "world heritage" in text:
+            kind = "national_park"
+        elif row.get("pop"):
+            kind = "city"
+        else:
+            kind = "tourist_attraction"
+        try:
+            population = int(float(row["pop"]["value"])) if row.get("pop") else None
+        except (KeyError, ValueError):
+            population = None
+        found[qid] = Place(id=place_id(qid, None, None, f"wd{qid}"), name=clean_title(name),
+                           location=LatLng(lat, lng), types=(kind,), primary_type=kind, summary=description or None,
+                           wikidata=qid, notability=links, population=population)
+    return sorted(found.values(), key=lambda p: -p.notability)
 
 
 def clean_title(title: str) -> str:
@@ -190,15 +284,17 @@ def fold_nearby(places: list[Place], within_m: float) -> list[Place]:
 
 class WikimediaClient:
     def __init__(self, http: httpx.AsyncClient, config: RecommenderConfig, user_agent: str,
-                 language: str = "en", wikipedia_concurrency: int = 12, wikidata_concurrency: int = 4,
+                 language: str = "en", wikipedia_concurrency: int = WIKIPEDIA_AT_ONCE,
+                 wikidata_concurrency: int = WIKIDATA_AT_ONCE,
                  retry_delay_s: float = 0.5) -> None:
         self._http = http
         self._config = config
         self._headers = {"User-Agent": user_agent}
         self._language = language
-        # Geosearch is light and Wikipedia tolerates bursts; Wikidata rate-limits sooner (429s past ~40 at once).
-        self._wikipedia_limit = asyncio.Semaphore(wikipedia_concurrency)
-        self._wikidata_limit = asyncio.Semaphore(wikidata_concurrency)
+        # Geosearch is light and Wikipedia tolerates bursts; Wikidata rate-limits sooner (429s past ~40 at once). The
+        # limits are shared by every client in the process (see _shared_limit), since Wikimedia counts per server.
+        self._wikipedia_concurrency = wikipedia_concurrency
+        self._wikidata_concurrency = wikidata_concurrency
         self._retry_delay_s = retry_delay_s
         # Sitelink counts by Wikidata id, fetched or in flight: overlapping landmark searches share them.
         self._sitelinks: dict[str, asyncio.Future[int]] = {}
@@ -207,7 +303,8 @@ class WikimediaClient:
         self.request_count = 0
 
     async def _get(self, url: str, params: dict[str, Any]) -> dict[str, Any]:
-        limit = self._wikidata_limit if url == WIKIDATA_API else self._wikipedia_limit
+        limit = (_shared_limit("wikidata", self._wikidata_concurrency) if url == WIKIDATA_API
+                 else _shared_limit("wikipedia", self._wikipedia_concurrency))
         for attempt in range(RETRIES + 1):
             async with limit:
                 self.request_count += 1
@@ -217,7 +314,11 @@ class WikimediaClient:
                     logger.warning("Wikimedia request failed: %r", exc)
                     raise PlacesUnavailable() from exc
             if res.status_code == 429 and attempt < RETRIES:
-                await asyncio.sleep(self._retry_delay_s * 2 ** attempt)
+                wait = _retry_wait(res, self._retry_delay_s * 2 ** attempt)
+                if wait > MAX_RETRY_WAIT_S:
+                    logger.warning("Wikimedia asks to wait %.0fs; giving this search up", wait)
+                    raise PlacesUnavailable()
+                await asyncio.sleep(wait)
                 continue
             if res.status_code != 200:
                 logger.warning("Wikimedia %s returned %s: %s", url, res.status_code, res.text[:200])
@@ -270,6 +371,72 @@ class WikimediaClient:
             "ppprop": "wikibase_item|page_image_free", "colimit": 500,
         })
         return list((data.get("query") or {}).get("pages") or [])
+
+    async def _sparql(self, query: str, timeout_s: float) -> list[dict[str, Any]]:
+        """Rows of one Wikidata Query Service request. A throttled or briefly failing answer is tried once more; a
+        timeout is not (the caller asks again over a smaller area)."""
+        for attempt in range(2):
+            self.request_count += 1
+            try:
+                res = await self._http.get(WIKIDATA_SPARQL, params={"query": query, "format": "json"},
+                                           headers={**self._headers, "Accept": "application/sparql-results+json"},
+                                           timeout=timeout_s)
+            except httpx.TimeoutException as exc:
+                raise PlacesUnavailable() from exc
+            except httpx.HTTPError as exc:
+                logger.warning("Wikidata destination query failed: %r", exc)
+                raise PlacesUnavailable() from exc
+            if res.status_code in (403, 429, 502, 503) and attempt == 0:  # 403: Wikimedia's way of throttling
+                await asyncio.sleep(self._retry_delay_s * 2)
+                continue
+            if res.status_code != 200:  # 504: the service gave up on a query that was too big
+                raise PlacesUnavailable()
+            return list((res.json().get("results") or {}).get("bindings") or [])
+        raise PlacesUnavailable()
+
+    async def destinations(self, center: LatLng, radius_km: float) -> list[Place]:
+        """Places worth a trip of their own anywhere within radius_km, most famous first: settlements of at least
+        road_trip.round_trip.min_population, and national parks, protected areas, World Heritage Sites and tourist
+        attractions, all covered by at least min_notability Wikipedia editions. Regions (counties, states) are dropped.
+
+        Two small queries side by side (one big one is several times slower). Dense areas can take longer than the
+        timeout; then the same search is made over half, then a quarter of the area. The settlements are what a
+        route home needs: parks failing alone doesn't fail the search."""
+        cfg = self._config.road_trip.round_trip
+        classes = " ".join(f"wd:{c}" for c in cfg.classes if re.fullmatch(r"Q\d+", c))
+        point = f"Point({center.lng} {center.lat})"
+
+        def area(r: float) -> str:
+            return (f'SERVICE wikibase:around {{ ?item wdt:P625 ?c . bd:serviceParam wikibase:center "{point}"'
+                    f'^^geo:wktLiteral . bd:serviceParam wikibase:radius "{r:.0f}" . }}')
+
+        def tail(editions: int) -> str:
+            return (f'?item wikibase:sitelinks ?sl . FILTER(?sl >= {editions}) '
+                    f'?item rdfs:label ?itemLabel . FILTER(LANG(?itemLabel) = "{self._language}") '
+                    f'OPTIONAL {{ ?item schema:description ?itemDescription . FILTER(LANG(?itemDescription) = "{self._language}") }} '
+                    f'?item wdt:P625 ?co . BIND(geof:latitude(?co) AS ?lat) BIND(geof:longitude(?co) AS ?lng)')
+        settlements = lambda r: (f"SELECT ?item ?itemLabel ?itemDescription ?sl ?pop ?lat ?lng WHERE {{ {area(r)} "
+                                 f"?item wdt:P1082 ?pop . FILTER(?pop >= {cfg.min_population}) "
+                                 f"{tail(cfg.min_notability)} }} LIMIT 300")
+        sights = lambda r: (f"SELECT ?item ?itemLabel ?itemDescription ?sl ?lat ?lng WHERE {{ {area(r)} "
+                            f"VALUES ?type {{ {classes} }} ?item wdt:P31 ?type . "
+                            f"{tail(cfg.min_sight_notability)} }} LIMIT 200")
+
+        rows: list[dict[str, Any]] = []
+        for r in (radius_km, radius_km / 2, radius_km / 4):
+            if r < 40:
+                break
+            towns, parks = await asyncio.gather(self._sparql(settlements(r), cfg.query_timeout_s),
+                                                self._sparql(sights(r), cfg.query_timeout_s), return_exceptions=True)
+            if isinstance(towns, BaseException):
+                logger.warning("Wikidata settlement query over %.0f km failed: %r", r, towns)
+                continue
+            rows = [*towns, *([] if isinstance(parks, BaseException) else parks)]
+            break
+        else:
+            raise PlacesUnavailable()
+
+        return destination_places(rows, self._config)
 
     async def landmarks(self, center: LatLng, radius_km: float) -> list[Place]:
         """Notable places near the point, most famous first: Wikipedia articles with coordinates (nearest, and

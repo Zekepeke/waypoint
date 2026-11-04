@@ -5,11 +5,13 @@ from functools import partial
 from datetime import datetime, timezone
 from typing import Annotated, Optional
 
+from pydantic import ValidationError
 from fastapi import APIRouter, Depends, Path, Query, Response
 from google.cloud.firestore import Client as FirestoreClient
 from starlette.concurrency import run_in_threadpool
 
 from app.dependencies import (
+    get_places_service,
     get_weather_service,
     get_wikipedia_service,
     require_expected_version,
@@ -23,6 +25,7 @@ from app.errors import (
     MustVisitTooMany,
     PreferencesInvalid,
     StopsInvalid,
+    TripTooShort,
     TripNotFound,
 )
 from app.firebase import get_db
@@ -45,6 +48,8 @@ from app.schemas.trips import (
     check_dates,
 )
 from app.schemas.users import UserOut
+from app.services.hotels import stay_search
+from app.services.places import PlacesService
 from app.services.weather import WeatherService
 from app.services.wikipedia import WikipediaService
 from recommendation_system.api import service
@@ -95,6 +100,7 @@ async def generate(
     weather_service: WeatherService = Depends(get_weather_service),
     wikipedia_service: WikipediaService = Depends(get_wikipedia_service),
     photo_finder: PlacePhotoFinder = Depends(get_photo_finder),
+    places_service: PlacesService = Depends(get_places_service),
 ) -> GenerateResponse:
     """Search, score and schedule the trip, replacing any earlier generation for it.
 
@@ -109,11 +115,16 @@ async def generate(
     if await service.wait_for_pending_save(trip_id):  # an earlier generation is still saving: its bump comes first
         trip = await run_in_threadpool(trips_repo.get_trip, db, trip_id) or trip
     versions.check_version(trip.version, expected_version)  # the plan itself is saved, and the version bumped, later
-    from_trip = trip_json_to_generate_request(trip.model_dump(by_alias=True))
+    try:
+        from_trip = trip_json_to_generate_request(trip.model_dump(by_alias=True))
+    except ValidationError as exc:  # the trip's stops can't make a plan: say so, not a 500
+        raise StopsInvalid(str(exc.errors()[0]["msg"]).removeprefix("Value error, ")) from exc
     if payload is None:
         payload = from_trip
     else:  # the trip's own list is the only one planned: a list in the body can't bring back a removed place
         payload = payload.model_copy(update={"must_visit": from_trip.must_visit})
+
+    payload = await _with_side_trip_flights(db, trip, payload)
 
     timings: dict[str, float] = {}
     result = await service.generate_for_trip(
@@ -131,10 +142,36 @@ async def generate(
         include_plan=include_plan,
     )
     response.headers["Server-Timing"] = ", ".join(f"{k};dur={v * 1000:.0f}" for k, v in timings.items())
+    # The hotels for every night, looked for as soon as the plan is saved rather than when the page asks.
+    stay_search.start_after_generation(db, trip, caller, client, places_service)
     if result.plan is not None:
         # The plan is returned before it is saved; the trip will be at the next version once it is.
         result.plan = result.plan.model_copy(update={"version": trip.version + 1})
     return result
+
+
+async def _with_side_trip_flights(db: FirestoreClient, trip: TripOut, payload: GenerateRequest) -> GenerateRequest:
+    """A destination trip with extra destinations: are they flown to, or (no flight found) driven? Searches the flights
+    (or reuses the stored answer for the same search) and sets how the plan reaches them, with the reason."""
+    if payload.trip_type != "destination" or len(payload.stops) < 2 or not trip.preferences.suggest_transport:
+        # (flight suggestions off: no flights are searched; the extras are still reached the usual way, by air)
+        return payload.model_copy(update={"additional_mode": "flight", "additional_note": None})
+    from datetime import timedelta
+
+    from app.services.flights.side_trips import resolve_side_trips
+
+    dates = [payload.start_date + timedelta(days=i) for i in range(payload.day_count)]
+    try:
+        found = await resolve_side_trips(
+            db, trip.id, trip.side_trip_flights, payload.stops[0].name, [s.name for s in payload.stops[1:]], dates,
+            getattr(trip.preferences, "preferred_airline", None))
+    except TripTooShort:
+        return payload  # the plan says so, with its own error
+    if found is not None:
+        found = found.for_traveler(trip.preferences.preferred_airlines, trip.preferences.excluded_airlines)
+    if found is None or found.mode == "flight":
+        return payload.model_copy(update={"additional_mode": "flight", "additional_note": None})
+    return payload.model_copy(update={"additional_mode": "road", "additional_note": found.note})
 
 
 @router.get(
@@ -169,7 +206,9 @@ async def get_plan(
 
     if inspect.isawaitable(plan_res):
         plan_res = await plan_res
-    return plan_res.model_copy(update={"version": trip.version})
+    return plan_res.model_copy(update={
+        "version": trip.version,
+        "suggestions": service.without_left_out(plan_res.suggestions, trip.preferences.excluded_activities)})
 
 
 @router.get(
@@ -186,7 +225,8 @@ def list_recommendations(
     """Every scored place for the trip in rank order; filter by status (e.g. "suggested" for the panel). Members
     only."""
     service.wait_for_pending_save_sync(trip.id)
-    return service.list_recommendations(db, trip.id, status, limit)
+    found = service.list_recommendations(db, trip.id, status, limit)
+    return found.model_copy(update={"items": service.without_left_out(found.items, trip.preferences.excluded_activities)})
 
 
 @router.put(
@@ -504,6 +544,15 @@ async def set_preferences(
         changes["excludedStyles"] = payload.excluded_styles
     if payload.excluded_accommodations is not None:
         changes["excludedAccommodations"] = payload.excluded_accommodations
+    if payload.excluded_activities is not None:
+        changes["excludedActivities"] = [p.model_dump(by_alias=True) for p in payload.excluded_activities]
+    if payload.preferred_airlines is not None or "preferred_airline" in payload.model_fields_set:
+        # Several now; a client that sends only the one replaces the list with it.
+        from app.schemas.flights import sync_preferred_airlines
+        changes["preferredAirlines"], changes["preferredAirline"] = sync_preferred_airlines(
+            payload.preferred_airlines if payload.preferred_airlines is not None else [], payload.preferred_airline)
+    if payload.excluded_airlines is not None:
+        changes["excludedAirlines"] = list(dict.fromkeys(a.strip() for a in payload.excluded_airlines if a.strip()))
     if payload.detour_km is not None:
         try:
             check_off_path(trip.trip_type, payload.detour_km)

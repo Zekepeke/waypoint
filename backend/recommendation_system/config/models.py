@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import functools
+import re
+
 from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, BeforeValidator, Field, model_validator
@@ -100,6 +103,8 @@ class DayConfig(BaseModel):
 
 
 class ScheduleConfig(BaseModel):
+    # A visit this short can go before a day's pillar while the pillar isn't open yet (scheduling/stay.py).
+    quick_visit_min: int = 30
     max_wait_min: int
     open_check_step_min: int
     meal_search_km: float
@@ -136,6 +141,29 @@ class CategoryConfig(BaseModel):
     type_suffixes: list[str] = []
 
 
+class VisitKindRule(BaseModel):
+    """Places whose one-line description or name calls them one of `kinds` take `minutes` to see."""
+
+    minutes: int
+    kinds: list[str]
+
+
+class VisitMinutesConfig(BaseModel):
+    """How long a visit takes, finer than its category: by what the place is (a statue is seen in minutes, a museum
+    takes hours). The first kind rule matching the place's description or name wins, for the categories in
+    `kind_categories`; else its primary type's minutes; else its category's duration_min."""
+
+    kind_categories: list[str] = Field(default_factory=list)
+    by_kind: list[VisitKindRule] = Field(default_factory=list)
+    by_type: dict[str, int] = Field(default_factory=dict)
+
+
+@functools.lru_cache(maxsize=256)
+def _kind_pattern(kinds: tuple[str, ...]) -> "re.Pattern[str]":
+    return re.compile(r"\b(?:" + "|".join(re.escape(k) for k in sorted(kinds, key=len, reverse=True)) + r")s?\b",
+                      re.IGNORECASE)
+
+
 class StyleConfig(BaseModel):
     label: str
     categories: list[str]
@@ -161,6 +189,8 @@ class SearchConfig(BaseModel):
     max_landmark_searches_per_stop: int
     deadline_s: float
     landmark_grace_s: float
+    long_trip_deadline_s: float = 5.0
+    long_trip_km: float = 1000.0
     max_activity_results: int
     max_meal_results: int
     max_types_per_call: int
@@ -168,6 +198,86 @@ class SearchConfig(BaseModel):
     concurrency: int
     timeout_s: float
     excluded_buffer_km: float = 3.0  # kept off the trip around an excluded place, beyond its own bounds
+
+
+class RoundTripConfig(BaseModel):
+    """How a round trip finds a distinct way home (search/round_trip.py)."""
+
+    # An anchor must be worth a trip of its own: this many Wikipedia editions cover it (a national park ~45, a
+    # city ~100, a small museum 3). Settlements also need min_population.
+    min_notability: int = 40
+    min_population: int = 50000
+    min_sight_notability: int = 30  # parks and sights are places to go by nature: a lower bar than a city's
+    # Outside the places with a stored destination list (the United States for now), a live Wikidata search for the way
+    # home is slow and often fails. Off: a round trip there comes home by the same route (with different stops on the
+    # way back), without any search. On: search live, as for the stored regions.
+    search_outside_stored_regions: bool = False
+    # The anchor query: one wide Wikidata search centered between the turning point and home.
+    search_radius_ratio: float = 0.6  # of the way home
+    min_search_radius_km: float = 80
+    max_search_radius_km: float = 450
+    query_timeout_s: float = 12  # each of the two queries; a dense area then retries over half the radius
+    # What makes an anchor a distinct way home: not much longer than going straight, off the straight line
+    # (a share of the way home, and at least min_offset_km), and between the two ends rather than past one.
+    max_return_ratio: float = 1.5
+    # The way home heads home: an anchor is no further from the start than the destination is, plus at most this share.
+    max_farther_than_destination: float = 0.10
+    min_offset_ratio: float = 0.12
+    min_offset_km: float = 35
+    min_along_ratio: float = 0.15
+    # The way home must not be the road out again: an anchor at least the offset above from the road actually driven
+    # out (not only the straight line), and the road home through it, once routed, within overlap_km of the road out
+    # for at most max_return_overlap of its length (some sharing near home and the turning point is unavoidable). The
+    # best anchor_route_checks anchors are routed in turn; when none passes, the way home is the same road.
+    overlap_km: float = 8
+    max_return_overlap: float = 0.35
+    anchor_route_checks: int = 3
+    # Several of the traveler's own locations: a circular route exists when the best tour's way back bows away from
+    # the way out by at least this share of its length.
+    loop_min_separation: float = 0.12
+    # A round trip with no destination added gets one chosen for it, as far out as the days and the daily drive allow
+    # (at most max_destination_reach_km, at least min_destination_reach_km), nearer the far end of that.
+    max_destination_reach_km: float = 700
+    min_destination_reach_km: float = 120
+    road_speed_kmh: float = 75
+    # A road driven twice (the way home retraces the way out) gives each pass its own places; two stretches of the route
+    # closer together than this along it are one pass.
+    pass_gap_km: float = 60
+    max_loop_stops: int = 7  # tried in every order up to this many; more use a nearest-neighbor tour, improved
+    keep_user_order_within: float = 1.02  # the traveler's own order stays when it's this close to the best tour
+    # Which cities are worth routing home through. A big one has plenty to do. A smaller one (min_population and up)
+    # only if something draws people to it: a historic center (its description says so, or historic_words), a
+    # national park or famous sight within sight_near_km (found by the same search), or fame of its own.
+    large_city_population: int = 250000
+    interesting_city_notability: int = 90
+    sight_near_km: float = 25
+    historic_words: list[str] = ["historic", "ancient", "medieval", "old town", "unesco", "world heritage", "colonial",
+                                 "roman", "castle", "abbey", "cathedral"]
+    # Wikidata classes worth a trip of their own wherever they are, if famous enough (national park, protected area,
+    # tourist attraction, World Heritage Site). Towns and cities are not listed: only those with min_population
+    # qualify, however many editions cover a small one.
+    classes: list[str] = ["Q46169", "Q473972", "Q570116", "Q9259"]
+    # Entries whose description's head noun is one of these are regions, not places to go (a county has 59 editions).
+    exclude_descriptions: list[str] = ["county", "state", "province", "region", "district", "prefecture", "department",
+                                       "country", "territory", "continent", "administrative", "canton", "parish",
+                                       "federal", "autonomous", "metropolitan"]
+
+class EnRouteConfig(BaseModel):
+    """Cities worth a stop just off a road trip's route, added as stops when the trip has days to spare
+    (search/en_route.py)."""
+    enabled: bool = True
+    min_route_km: float = 400            # shorter drives pass nothing far enough from both ends to be its own stop
+    # Spare days needed for each city added: its night, and the day a drive cut in two can cost.
+    days_per_city: int = 3
+    # Spare days kept for the traveler's own stops first: a city on the way never shortens the stay they came for.
+    keep_spare_days: int = 2
+    max_cities: int = 3
+    max_off_route_km: float = 30         # on the way: at most this far off the road
+    min_gap_from_stops_km: float = 120   # not a suburb of a stop the trip already has
+    min_gap_km: float = 200              # and well apart from each other
+    search_every_km: float = 150         # the stored list is searched in circles along the route, this far apart
+    search_radius_km: float = 110
+    max_bubbles: int = 3                 # an added city's search: this many bubbles (not max_bubbles_per_stop)
 
 
 class RoadTripConfig(BaseModel):
@@ -184,6 +294,8 @@ class RoadTripConfig(BaseModel):
     origin_activities: int
     origin_activity_options: int
     destination_activities: int
+    quick_stop_max_drive_min: float = 150  # a stop this close to where the day starts can be a same-day visit
+    quick_stop_activities: int = 3  # sights at such a stop before the night there
     always_styles: list[str]
     route_query_every_km: float
     max_route_landmark_searches: int
@@ -194,9 +306,25 @@ class RoadTripConfig(BaseModel):
     lodging_every_km: float
     lodging_types: list[str]
     overnight_flex_min: float
+    # A drive this much over the daily maximum (in all) is one long day rather than a full day and a stub.
+    drive_overrun_min: float = 60
+    # On a driving day too full for its stops at their usual length: each is a quick one instead (a highlight a
+    # little longer), so the day keeps some rather than none.
+    short_stop_min: int = 30
+    short_highlight_stop_min: int = 60
+    # Splitting a drive over days: as far as the daily maximum each day, unless that leaves the last day less than
+    # this share of a full day's drive; then the days drive equally.
+    min_last_drive_share: float = 0.35
     town_radius_km: float
+    # Breakfast after a night on the road: no further back the way the trip came than this (a few miles from where
+    # it slept), and with nothing in town, at most this far ahead on the road (eaten on the way).
+    breakfast_behind_km: float = 5
+    breakfast_ahead_km: float = 40
     scenic_max_extra_time: float
     scenic_probe_every_km: float
+    scenic_max_probes: int = 12  # landmark searches per leg to compare its alternative roads by, all of them together
+    round_trip: RoundTripConfig = RoundTripConfig()
+    en_route: EnRouteConfig = EnRouteConfig()
 
 
 class KeywordRule(BaseModel):
@@ -347,6 +475,10 @@ class RecommenderConfig(BaseModel):
     meals: MealsConfig
     categories: dict[str, CategoryConfig]
     default_category_duration_min: int
+    visit_minutes_rules: VisitMinutesConfig = Field(default_factory=VisitMinutesConfig, alias="visit_minutes")
+    # category -> the hours its places usually keep, in OSM's opening_hours format, for places whose own hours
+    # aren't known (domain.Place.usual_periods). Categories left out stay "open whenever" when unknown.
+    usual_hours: dict[str, str] = Field(default_factory=dict)
     styles: dict[str, StyleConfig]
     default_styles: list[str]
     search: SearchConfig
@@ -399,6 +531,22 @@ class RecommenderConfig(BaseModel):
     def duration_of(self, category: str) -> int:
         cat = self.categories.get(category)
         return cat.duration_min if cat else self.default_category_duration_min
+
+    def visit_minutes(self, category: str, primary_type: Optional[str] = None, summary: Optional[str] = None,
+                      name: Optional[str] = None) -> int:
+        """How long seeing this place takes (visit_minutes): a monument a quarter of an hour, a castle an hour and a
+        half, a museum its category's two hours."""
+        vm = self.visit_minutes_rules
+        if category in vm.kind_categories:
+            for text in (summary, name):
+                if not text:
+                    continue
+                for rule in vm.by_kind:
+                    if _kind_pattern(tuple(rule.kinds)).search(text):
+                        return rule.minutes
+        if primary_type and primary_type in vm.by_type:
+            return vm.by_type[primary_type]
+        return self.duration_of(category)
 
     def style_types(self, style: str) -> list[str]:
         """Waypoint types searched for a style: the union of its categories' types, in order."""
