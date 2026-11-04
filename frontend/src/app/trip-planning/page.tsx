@@ -79,7 +79,7 @@ import {
 import InsertStopPicker from "@/components/itinerary/InsertStopPicker";
 import TimeRangeEditor from "@/components/itinerary/TimeRangeEditor";
 import MustVisitSection from "@/components/planning/MustVisitSection";
-import { mustVisitAdder, mustVisitBlockMessage, useMustVisitResults } from "@/lib/mustVisit";
+import { mustVisitStopGuard, useMustVisitResults } from "@/lib/mustVisit";
 import { LocationMultiPicker, type VerifiedPlace } from "@/components/LocationPicker";
 import { useAuth } from "@/context/AuthContext";
 import { routes } from "@/lib/routes";
@@ -800,9 +800,11 @@ function TripPlanningContent({
   const savedMustVisit = loadedTrip?.mustVisit ?? [];
   const myRole = firebaseUser ? loadedTrip?.tripMembers?.[firebaseUser.uid]?.role : undefined;
   const mustVisitResults = useMustVisitResults(tripId);
-  /** What to tell the user when a must-visit stop can't be changed: `own` on their entry, "ask them" on another's. */
-  const blocked = (stop: { name: string; placeId?: string | null }, own: string) =>
-    mustVisitBlockMessage(mustVisitAdder(stop, savedMustVisit, mustVisitResults, firebaseUser?.uid), stop, own);
+  type MustVisitStop = { name: string; placeId?: string | null; mustVisit?: boolean };
+  /** Why a must-visit stop can't be changed (null if it can): only while an entry on the current list matches it. */
+  const guard = (stop: MustVisitStop, own: string) =>
+    mustVisitStopGuard(stop, savedMustVisit, mustVisitResults, firebaseUser?.uid, own);
+  const isGuarded = (stop: MustVisitStop) => guard(stop, "x") !== null;
 
   // The trip assistant's past conversations, fetched alongside the trip (not after it) so the chat opens with them
   // listed. Non-members get a 403 here, which is ignored: they never see the assistant.
@@ -927,8 +929,9 @@ function TripPlanningContent({
     if (refuseViewOnlyEdit()) return;
     if (isPlanned(locations, target)) {
       const loc = target as TripLocation;
-      if (loc.mustVisit) {
-        showEditError(blocked(loc, `${loc.name} is a must-visit place. Remove it from your must-visit places to take it out.`));
+      const why = guard(loc, `${loc.name} is a must-visit place. Remove it from your must-visit places to take it out.`);
+      if (why) {
+        showEditError(why);
         return;
       }
       removeFromPlan(loc);
@@ -1838,8 +1841,9 @@ function TripPlanningContent({
 
   function removeFromPlan(location: TripLocation) {
     if (refuseViewOnlyEdit()) return;
-    if (location.mustVisit) {
-      showEditError(blocked(location, `${location.name} is a must-visit place. Remove it from your must-visit places to take it out.`));
+    const why = guard(location, `${location.name} is a must-visit place. Remove it from your must-visit places to take it out.`);
+    if (why) {
+      showEditError(why);
       return;
     }
     if (selectedId === location.id) {
@@ -3190,7 +3194,7 @@ function TripPlanningContent({
                                           )}
 
                                           {/* Must-visit badge */}
-                                          {location.mustVisit && (
+                                          {isGuarded(location) && (
                                             <span className="wp-tag" title="On the trip's must-visit list">
                                               Must-visit
                                             </span>
@@ -3219,7 +3223,7 @@ function TripPlanningContent({
                                               onClick={() => void excludeFromTrip(location)}
                                               className="text-muted hover:text-red-600 bg-surface/90 border border-border/70 p-1.5 cursor-pointer rounded-md hover:bg-surface transition-colors shadow-2xs"
                                               aria-label={`Remove ${location.name}`}
-                                              title={location.mustVisit ? "Must-visit places stay in the plan" : "Remove from the plan"}
+                                              title={isGuarded(location) ? "Must-visit places stay in the plan" : "Remove from the plan"}
                                             >
                                               <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
                                                 <path d="M4 4l8 8M12 4l-8 8" />
@@ -3291,7 +3295,7 @@ function TripPlanningContent({
                             }}
                             className="text-xs border rounded-lg px-2.5 py-1 font-medium transition-colors cursor-pointer flex items-center gap-1.5 text-muted hover:text-red-600 bg-surface hover:bg-surface/80 border-border"
                             aria-label={`Remove ${selectedLocation.name}`}
-                            title={selectedLocation.mustVisit ? "Must-visit places stay in the plan" : "Remove from the plan"}
+                            title={isGuarded(selectedLocation) ? "Must-visit places stay in the plan" : "Remove from the plan"}
                           >
                             <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
                               <path d="M4 4l8 8M12 4l-8 8" />
@@ -3502,12 +3506,12 @@ function TripPlanningContent({
                   </div>
                 </section>
 
-                {selectedLocation?.mustVisit && (
+                {selectedLocation && isGuarded(selectedLocation) && (
                   <div
                     className="wp-helper"
                     style={{ border: "var(--border-hairline) solid var(--color-border)", borderRadius: "var(--radius-sm)", background: "var(--color-warning-subtle)", color: "var(--color-warning)", padding: "var(--space-3)" }}
                   >
-                    {blocked(selectedLocation, "This is one of your must-visit places, so it stays in your plan. Remove it from your must-visit places to swap it out.")}
+                    {guard(selectedLocation, "This is one of your must-visit places, so it stays in your plan. Remove it from your must-visit places to swap it out.")}
                   </div>
                 )}
 
@@ -3588,11 +3592,10 @@ function TripPlanningContent({
 
                           {canEditPlan && (
                             <button
-                              disabled={swappingId != null || Boolean(selectedLocation?.mustVisit)}
+                              disabled={swappingId != null || Boolean(selectedLocation && isGuarded(selectedLocation))}
                               title={
-                                selectedLocation?.mustVisit
-                                  ? blocked(selectedLocation, "This is a must-visit. Remove it from your must-visit places to swap it.")
-                                  : `Replace ${selectedLocation?.name ?? "this stop"} with ${suggestion.name}`
+                                (selectedLocation && guard(selectedLocation, "This is a must-visit. Remove it from your must-visit places to swap it.")) ||
+                                `Replace ${selectedLocation?.name ?? "this stop"} with ${suggestion.name}`
                               }
                               onClick={() => replaceLocation(suggestion)}
                               className="rounded-lg bg-amber/10 px-2.5 py-1 text-xs font-semibold text-amber border-0 cursor-pointer hover:bg-amber hover:text-white transition-colors shrink-0 disabled:opacity-50"

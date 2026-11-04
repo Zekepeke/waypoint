@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { MustVisitPlace, MustVisitResult } from "@/lib/api";
-import { couldntFit, mustVisitAdder, mustVisitBlockMessage } from "@/lib/mustVisit";
+import { couldntFit, mustVisitAdder, mustVisitBlockMessage, mustVisitStopGuard } from "@/lib/mustVisit";
 
 const LIST: MustVisitPlace[] = [
   { placeId: "osm_1", name: "Sagrada Familia", addedBy: "me", addedByUsername: "me_user" },
@@ -24,10 +24,24 @@ describe("mustVisitAdder", () => {
     expect(mustVisitAdder({ name: "  park guell ", placeId: "nope" }, LIST, [], "me").username).toBe("dylan_w");
   });
 
-  it("is the user's own for their entry, for an entry with no adder, and for a stop with no entry", () => {
-    expect(mustVisitAdder({ name: "Sagrada Familia", placeId: "osm_1" }, LIST, [], "me").mine).toBe(true);
-    expect(mustVisitAdder({ name: "Else", placeId: "x" }, LIST, [], "me").mine).toBe(true);
-    expect(mustVisitAdder({ name: "Old" }, [{ placeId: "o", name: "Old" }], [], "me").mine).toBe(true);
+  it("is the user's own for their entry and for an entry with no adder", () => {
+    expect(mustVisitAdder({ name: "Sagrada Familia", placeId: "osm_1" }, LIST, [], "me")?.mine).toBe(true);
+    expect(mustVisitAdder({ name: "Old" }, [{ placeId: "o", name: "Old" }], [], "me")?.mine).toBe(true);
+  });
+
+  // Removing an entry doesn't re-plan, so its stop can still be flagged must-visit with no entry behind it.
+  it("is null for a stop whose entry was removed, so nobody is told to ask anyone or to remove a missing entry", () => {
+    const afterRemoval = LIST.filter((place) => place.placeId !== "osm_2");
+    expect(mustVisitAdder({ name: "Park Guell", placeId: "wd_Q9" }, afterRemoval, RESULTS, "me")).toBeNull();
+    expect(mustVisitAdder({ name: "Park Guell", placeId: "wd_Q9" }, [], RESULTS, "me")).toBeNull();
+  });
+
+  it("is null in an older plan with no results when no entry matches by id or name", () => {
+    expect(mustVisitAdder({ name: "Park Guell (Gaudi)", placeId: "wd_Q9" }, LIST, [], "me")).toBeNull();
+  });
+
+  it("does not match a stop to a different place's entry", () => {
+    expect(mustVisitAdder({ name: "Somewhere Else", placeId: "osm_77" }, LIST, RESULTS, "me")).toBeNull();
   });
 
   it("uses the current username the backend sent", () => {
@@ -56,5 +70,32 @@ describe("couldntFit", () => {
       { placeId: "gone", name: "c", status: "unscheduled", reason: "no_room" },
     ];
     expect(couldntFit(results, LIST).map((r) => r.name)).toEqual(["a"]);
+  });
+});
+
+describe("mustVisitStopGuard", () => {
+  const OWN = "own wording";
+  const stop = (over = {}) => ({ name: "Park Guell", placeId: "wd_Q9", mustVisit: true, ...over });
+
+  it("guards a flagged stop with a current entry: the existing wording for yours, ask-them for another member's", () => {
+    expect(mustVisitStopGuard(stop({ name: "Sagrada Familia", placeId: "osm_1" }), LIST, [], "me", OWN)).toBe(OWN);
+    expect(mustVisitStopGuard(stop(), LIST, RESULTS, "me", OWN)).toBe(
+      "Park Guell is a must-visit place. Ask dylan_w to remove it.",
+    );
+  });
+
+  it("does not guard a flagged stop once its entry is removed, and never says to ask anyone", () => {
+    const afterRemoval = LIST.filter((place) => place.placeId !== "osm_2");
+    expect(mustVisitStopGuard(stop(), afterRemoval, RESULTS, "me", OWN)).toBeNull();
+    expect(mustVisitStopGuard(stop(), [], [], "me", OWN)).toBeNull();
+  });
+
+  it("does not guard a stop that was never flagged, even if a same-named entry exists", () => {
+    expect(mustVisitStopGuard(stop({ mustVisit: false }), LIST, RESULTS, "me", OWN)).toBeNull();
+    expect(mustVisitStopGuard(stop({ mustVisit: undefined }), LIST, RESULTS, "me", OWN)).toBeNull();
+  });
+
+  it("does not guard in an older plan with no results when no entry matches", () => {
+    expect(mustVisitStopGuard(stop({ name: "Park Guell (Gaudi)" }), LIST, [], "me", OWN)).toBeNull();
   });
 });

@@ -173,6 +173,23 @@ def test_a_place_added_after_a_search_was_stored_is_searched_and_planned_next_ti
     assert [(r["name"], r["status"]) for r in third["mustVisitResults"]] == [("Llibreria Petita", "scheduled")]
 
 
+def test_generation_plans_every_members_places_once_and_lists_what_cannot_fit(api):
+    """Entries added by different members, one place stored twice (two members added it before duplicates were
+    refused), and one place off the trip: one result per place, the scheduled ones flagged, and the rest with why."""
+    def entry(name, who):
+        return MustVisitPlace(place_id=poi_id(name), name=name, added_by=who, added_by_username=who)
+
+    api.stored[:] = [entry("Sagrada Família", "uid-1"), entry("Llibreria Petita", "uid-9"),
+                     entry("Sagrada Família", "uid-3"), entry("Eiffel Tower", "uid-9")]
+    body = generate(api).json()
+    assert [(r["name"], r["status"], r["reason"]) for r in body["mustVisitResults"]] == [
+        ("Sagrada Família", "scheduled", None), ("Llibreria Petita", "scheduled", None),
+        ("Eiffel Tower", "unscheduled", "outside_trip")]
+    assert body["mustVisitResults"][2]["reasonText"]
+    flagged = {a["name"] for d in body["days"] for a in d["activities"] if a["mustVisit"]}
+    assert flagged == {"Sagrada Família", "Llibreria Petita"}
+
+
 def test_generation_never_changes_the_must_visit_list(api, monkeypatch):
     writes = []
     monkeypatch.setattr(rec_router.trips_repo, "set_must_visit", lambda *a, **k: writes.append(a))
