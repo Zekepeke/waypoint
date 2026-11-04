@@ -89,9 +89,13 @@ describe("MustVisitSection", () => {
     expect(screen.queryByText(/apply the next time/)).not.toBeInTheDocument();
   });
 
-  it("says changes apply the next time the plan is generated", () => {
+  it("says changes apply the next time the plan is generated, and points to the header's Regenerate", () => {
     renderSection();
-    expect(screen.getByText("Changes apply the next time the plan is generated.")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Changes apply the next time the plan is generated. Use Regenerate at the top of the page, then Save & regenerate.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("adds a searched place through the add route and hands the new trip on", async () => {

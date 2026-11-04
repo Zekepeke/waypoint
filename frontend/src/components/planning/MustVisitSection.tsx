@@ -128,7 +128,12 @@ export default function MustVisitSection({
               {error}
             </p>
           )}
-          {canEdit && <p className="wp-helper">Changes apply the next time the plan is generated.</p>}
+          {canEdit && (
+            <p className="wp-helper">
+              Changes apply the next time the plan is generated. Use Regenerate at the top of the page, then Save &amp;
+              regenerate.
+            </p>
+          )}
         </>
       )}
 
