@@ -296,7 +296,7 @@ def test_outside_the_stored_regions_a_round_trip_comes_home_the_same_route_witho
     result = asyncio.run(plan_round_trip(europe("Paris", "Rome"), client, config))
     assert result.mode == "same_route" and result.order == [0, 1, 0] and len(result.stops) == 2
     assert searches(client) == [] and client.request_count == 0
-    assert "outside the United States" in result.notes[0]
+    assert "no list of places worth a trip" in result.notes[0]
 
 
 def test_outside_the_stored_regions_several_places_stay_in_the_order_given(config):
@@ -318,7 +318,7 @@ def test_the_flag_turns_the_live_search_back_on_outside_the_stored_regions(confi
     on = with_outside_search(config, True)
     result = asyncio.run(plan_round_trip(europe("Paris", "Rome"), client, on))
     assert searches(client) and result.mode in ("anchor", "same_road")  # searched, as in the stored regions
-    assert not any("outside the United States" in n for n in result.notes)
+    assert not any("no list of places worth a trip" in n for n in result.notes)
 
 
 def test_inside_the_stored_regions_the_flag_makes_no_difference(config):
@@ -444,3 +444,20 @@ def test_an_anchor_whose_road_home_retraces_the_road_out_is_passed_over(config):
     retracing = plan(config, "Dallas", "Durango", client=Retracing(config))
     assert retracing.mode == "same_road"
     assert plan(config, "Dallas", "Durango").mode == "anchor"  # the same trip, routed home a different way
+
+
+def test_a_place_rated_in_the_stored_list_is_judged_by_its_rating(config):
+    """A ski town of 5,000 with 45 Wikipedia editions is under the live search's bars, but the stored list kept it for
+    what draws people there: it is worth a trip, and a gateway to a park counts as a sight close by."""
+    from recommendation_system.search.round_trip import draws_people, fame_points, famous_enough
+    town = Place(id="wd_Q1", name="Telluride", location=LatLng(37.94, -107.81), types=("city",), primary_type="city",
+                 notability=45, population=2_600, tier="town", worth_score=42.0, worth_reason="Ski town")
+    gateway = Place(id="wd_Q2", name="Moab", location=LatLng(38.57, -109.55), types=("city",), primary_type="city",
+                    notability=53, population=5_400, tier="town", worth_score=38.0,
+                    worth_reason="Gateway to Arches National Park")
+    unrated = Place(id="wd_Q3", name="Plainville", location=LatLng(39.0, -99.3), types=("city",), primary_type="city",
+                    notability=35, population=8_000)
+    assert famous_enough(town, config) and draws_people(town, [], config) == (True, False)
+    assert draws_people(gateway, [], config) == (True, True)
+    assert not famous_enough(unrated, config)
+    assert fame_points(town) == 42.0 / 20

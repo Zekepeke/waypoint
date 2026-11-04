@@ -4,7 +4,13 @@ from typing import Any, AsyncIterator, Optional
 
 from recommendation_system.config import get_recommender_settings
 from recommendation_system.places import OpenDataPlacesClient, PlacesClient
-from recommendation_system.places.destinations import COLLECTION, DOCUMENT, DestinationStore
+from recommendation_system.places.destinations import (
+    COLLECTION,
+    DOCUMENT,
+    PART_DOCUMENT,
+    DestinationStore,
+    join_stored,
+)
 from recommendation_system.places.http import shared_http
 from recommendation_system.places.photos import PlacePhotoFinder
 
@@ -25,11 +31,16 @@ _destination_store: Optional[DestinationStore] = None
 
 
 def _read_stored_destinations() -> Optional[dict[str, Any]]:
-    """The one document the stored destination list is kept in: a single Firestore read."""
+    """The stored destination list, from its index document and its parts: a few Firestore reads."""
     from app.firebase import get_db
 
-    snap = get_db().collection(COLLECTION).document(DOCUMENT).get()
-    return snap.to_dict() if snap.exists else None
+    collection = get_db().collection(COLLECTION)
+
+    def read(name: str) -> Optional[dict[str, Any]]:
+        snap = collection.document(name).get()
+        return snap.to_dict() if snap.exists else None
+
+    return join_stored(read(DOCUMENT), lambda i: read(PART_DOCUMENT.format(i)))
 
 
 def get_destination_store() -> DestinationStore:

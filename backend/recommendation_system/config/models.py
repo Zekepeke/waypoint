@@ -208,9 +208,9 @@ class RoundTripConfig(BaseModel):
     min_notability: int = 40
     min_population: int = 50000
     min_sight_notability: int = 30  # parks and sights are places to go by nature: a lower bar than a city's
-    # Outside the places with a stored destination list (the United States for now), a live Wikidata search for the way
-    # home is slow and often fails. Off: a round trip there comes home by the same route (with different stops on the
-    # way back), without any search. On: search live, as for the stored regions.
+    # Where the stored destination list has nothing near (it is worldwide, so out at sea, or with no list at all), a
+    # live Wikidata search for the way home is slow and often fails. Off: a round trip there comes home by the same
+    # route (with different stops on the way back), without any search. On: search live.
     search_outside_stored_regions: bool = False
     # The anchor query: one wide Wikidata search centered between the turning point and home.
     search_radius_ratio: float = 0.6  # of the way home
@@ -464,6 +464,79 @@ class BudgetConfig(BaseModel):
         return self.price_index.get((country_code or "").lower(), self.default_price_index)
 
 
+class DestinationListConfig(BaseModel):
+    """Which places the stored destination list keeps, as worth a trip of their own, and how each is rated
+    (places/destination_rules.py, run by scripts/refresh_destinations.py). Fame is how many Wikipedia editions cover a
+    place (Wikidata sitelinks); an English Wikivoyage guide, and how long it is, is the sign travelers go there."""
+
+    # Cities, by population and fame: globally recognized cities of a million and up, then medium and small ones.
+    major_population: int = 1_000_000
+    major_min_fame: int = 100
+    medium_population: int = 350_000
+    medium_min_fame: int = 50
+    medium_min_score: float = 25
+    small_population: int = 100_000
+    small_min_fame: int = 40
+    # A medium or small city with nothing to go for (no guide, no fame, nothing near) is a place people live in, not
+    # one to visit: kept only from these scores (0-100). A major city needs no score: it is globally recognized.
+    small_min_score: float = 30
+    # Below small_population, a place is kept only when it is known for tourism: a resort town (Wikidata's class),
+    # a World Heritage Site in town, a long English Wikivoyage guide (town_guide_chars), or a gateway to a national
+    # park, World Heritage Site or ski area (draw_km away) with at least a short guide (gateway_guide_chars) - and
+    # then only with town_min_fame and a score of town_min_score.
+    town_min_fame: int = 40
+    town_min_score: float = 20
+    town_guide_chars: int = 15_000
+    gateway_guide_chars: int = 5_000
+    draw_km: float = 25
+    ski_km: float = 12  # a ski town has the slopes at hand: a ski area this close, not in the next valley
+    # What makes a place a draw for the towns around it: a national park or World Heritage Site this famous, or a ski
+    # area (they rarely have many editions: Telluride's has three). A World Heritage Site in a town (its historic
+    # center) counts from whs_min_fame: those entries are seldom famous themselves, the town is.
+    draw_min_fame: int = 30
+    ski_area_min_fame: int = 3
+    whs_min_fame: int = 10
+    # Parks, World Heritage Sites and famous attractions are kept as places to go themselves at this fame and score.
+    sight_min_fame: int = 30
+    sight_min_score: float = 10
+    # How far a city reaches: extent_per_million_km x sqrt(population in millions), the population counting the
+    # places around it (cluster_min_population and up) that fall within that reach, as a metro area does - up to
+    # max_metro_growth times the city's own reach, between min_extent_km and max_extent_km.
+    extent_per_million_km: float = 20
+    cluster_min_population: int = 50_000
+    min_extent_km: float = 3
+    max_extent_km: float = 75
+    max_metro_growth: float = 1.6
+    # A place whose own area overlaps a bigger city's reach (by half its own) is part of that city (Irving is Dallas),
+    # unless it rates standalone_score on its own or is known for tourism (a resort, a World Heritage town, a ski
+    # town, a gateway to a park): Versailles and Hakone are trips of their own though Paris and Yokohama reach them.
+    # In the city's core (core_share of its own reach) a place always is part of it: Brooklyn is New York.
+    standalone_score: float = 55
+    core_share: float = 0.5
+
+
+class SuggestedPlacesConfig(BaseModel):
+    """The places worth a stop of their own suggested for a trip to add (search/suggested_places.py), found when the
+    plan is made and stored with it. All from the stored destination list, by distance alone: no searches."""
+
+    # A destination trip flies to its extra destinations: anything within this of any of its destinations (600 mi).
+    destination_radius_km: float = 966
+    # A road trip: places whose edge is at most this far off the road (its stops and each night's town, in order)...
+    off_route_km: float = 50
+    route_search_every_km: float = 150
+    route_search_radius_km: float = 110
+    # ...and the very best (top_min_score and up) within top_radius_km of any of those points (200 mi).
+    top_min_score: float = 50
+    top_radius_km: float = 322
+    # Not the trip's own places again, nor a city whose own area takes one in.
+    min_gap_from_stops_km: float = 40
+    limit: int = 25
+    # Ranking: the place's rating (0-100 counts 0-5), less this much per km away (from the nearest destination; off the
+    # road on a road trip), so a famous city far off doesn't crowd out a good one close by.
+    destination_penalty_per_km: float = 0.001
+    road_penalty_per_km: float = 0.005
+
+
 class RecommenderConfig(BaseModel):
     version: str
     scoring: ScoringConfig
@@ -489,6 +562,8 @@ class RecommenderConfig(BaseModel):
     limits: LimitsConfig
     must_visit: MustVisitConfig
     budget: BudgetConfig
+    destinations: DestinationListConfig = Field(default_factory=DestinationListConfig)
+    suggested_places: SuggestedPlacesConfig = Field(default_factory=SuggestedPlacesConfig)
 
     @model_validator(mode="after")
     def _check_references(self) -> "RecommenderConfig":

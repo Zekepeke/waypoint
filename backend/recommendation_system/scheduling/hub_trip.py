@@ -5,9 +5,13 @@ never more than two thirds of the hub's days (the same rule as a road trip's add
 
     hub -> extra 1 -> extra 2 -> ... -> extra n -> hub
 
-so the hub has days at the start and a last day on the way home: one extra is a round trip from the hub, several are
-chained, and the last always returns to the hub. How the legs are travelled (by air, or by road when no flight was found,
-which can cost a travel day) is the pool's legs; here they only decide how many days are left to spend.
+so the hub has days at the start, one extra is a round trip from the hub, several are chained, and the last always
+returns to the hub. The trip's last day is the way home and nothing else (`departure_day`): the flight home, and when
+the way back from the last extra takes no day of its own (a flight, or a short drive), that too, the same day. How the
+legs are travelled (by air, or by road when no flight was found, which can cost a travel day) is the pool's legs; here
+they only decide how many days are left to spend.
+
+A destination trip with no extras ends the same way (engine.py): its days at the destination, then the day home.
 """
 
 from __future__ import annotations
@@ -30,7 +34,7 @@ SAME_DAY_ROAD_MIN = 180  # a drive up to this long fits in the day it is made on
 
 @dataclass
 class Block:
-    kind: str  # "stay" or "travel"
+    kind: str  # "stay", "travel" or "depart" (the last day: the way home only)
     stop: int  # the stop the days are spent at; for travel, the stop it ends at
     days: int
     leg: Optional[int] = None  # travel: which leg of hub -> extras -> hub
@@ -47,18 +51,19 @@ def travel_days_for(legs: list, mode: str, max_drive_hours: float, overrun_min: 
 
 
 def hub_blocks(total_days: int, extras: int, travel_days: list[int]) -> list[Block]:
-    """The trip as consecutive blocks: hub days, then each extra (with any travel days before it), then the hub again.
-    Raises TripTooShort when the days can't give the hub two (arrival and the way home) and each extra one."""
+    """The trip as consecutive blocks: hub days, then each extra (with any travel days before it), then any travel days
+    back to the hub, then the day home. Raises TripTooShort when the days can't give the hub one, each extra one and
+    the way home one."""
     assert extras >= 1 and len(travel_days) == extras + 1
     minimum = 2 + extras + sum(travel_days)
     if total_days < minimum:
         raise TripTooShort()
     spare = total_days - minimum
     shares = _share_out(spare, [1.0] + [EXTRA_WEIGHT] * extras)
-    hub = 2 + shares[0]
+    hub = 2 + shares[0]  # the hub's days, and the day home
     extra_days = [1 + shares[1 + i] for i in range(extras)]
-    # Over the cap: the day moves to the hub, which raises the cap.
-    while max(extra_days) > max(1, int(EXTRA_SHARE_OF_HUB * hub + 1e-9)):
+    # Over the cap (of the hub's own days, not the day home): the day moves to the hub, which raises the cap.
+    while max(extra_days) > max(1, int(EXTRA_SHARE_OF_HUB * (hub - 1) + 1e-9)):
         extra_days[extra_days.index(max(extra_days))] -= 1
         hub += 1
     blocks = [Block("stay", 0, hub - 1)]
@@ -68,15 +73,24 @@ def hub_blocks(total_days: int, extras: int, travel_days: list[int]) -> list[Blo
         blocks.append(Block("stay", i + 1, extra_days[i]))
     if travel_days[extras]:
         blocks.append(Block("travel", 0, travel_days[extras], leg=extras))
-    blocks.append(Block("stay", 0, 1))
+    # The way back from the last extra is that same last day when it takes no day of its own.
+    blocks.append(Block("depart", 0, 1, leg=None if travel_days[extras] else extras))
     return blocks
 
 
+def departure_day(when: date, day_index: int, hub: str, home: Optional[str], coming_from: Optional[str] = None) -> Day:
+    """A destination trip's last day: the way home and nothing else, named by it ("Paris → Barcelona → Chicago":
+    back from the last extra destination to the hub, then home). The flights themselves are the trip's (the planning
+    page and calendar show the ones picked)."""
+    places = [p for p in (coming_from, hub, home or "home") if p]
+    return Day(date=when, day_index=day_index, kind="departure", stop_index=0, stop_name=" → ".join(places))
+
+
 def plan_hub_trip(
-    pool: SearchPool, dates: list[date], activities, meals, ctx: PlanContext, mode: str,
+    pool: SearchPool, dates: list[date], activities, meals, ctx: PlanContext, mode: str, home: Optional[str] = None,
 ) -> tuple[list[Day], list[LegOut], dict[int, int]]:
     """(days, legs, days at each stop) for a destination trip with extras. `activities(name)` / `meals(name)` give a
-    stop's eligible places, best first, as _Segments does."""
+    stop's eligible places, best first, as _Segments does; `home`, where the traveler flies home to."""
     extras = len(pool.stops) - 1
     legs = pool.legs
     travel = travel_days_for(legs, mode, ctx.max_drive_hours, ctx.config.road_trip.drive_overrun_min)
@@ -88,6 +102,10 @@ def plan_hub_trip(
     for block in blocks:
         span = dates[cursor:cursor + block.days]
         cursor += block.days
+        if block.kind == "depart":
+            coming_from = pool.stops[extras].name if block.leg is not None else None
+            days.append(departure_day(span[0], len(days), pool.stops[0].name, home, coming_from))
+            continue
         if block.kind == "travel":
             leg = legs[block.leg]
             origin = pool.stops[0 if block.leg == 0 else block.leg].name

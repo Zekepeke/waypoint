@@ -25,6 +25,7 @@ from recommendation_system import geo
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import Candidate, LatLng, Place, ResolvedStop
 from recommendation_system.places import PlacesClient
+from recommendation_system.places.destination_rules import near_a_sight
 from recommendation_system.search.exclusions import PlacesToAvoid
 from recommendation_system.search.route_frame import RouteFrame
 
@@ -109,6 +110,8 @@ def draws_people(place: Place, pool: list[Place], config: RecommenderConfig) -> 
     Parks and attractions always are. A big city is. A smaller city only with something to see: a historic center,
     a national park or famous sight close by, or fame of its own."""
     cfg = config.road_trip.round_trip
+    if place.tier is not None:  # rated when the stored list was built (places/destination_rules.py)
+        return True, near_a_sight(place)
     if place.primary_type in SIGHTS:
         return True, False
     if (place.population or 0) >= cfg.large_city_population:
@@ -118,6 +121,22 @@ def draws_people(place: Place, pool: list[Place], config: RecommenderConfig) -> 
     text = (place.summary or "").lower()
     historic = any(w in text for w in cfg.historic_words)
     return near or historic or place.notability >= cfg.interesting_city_notability, near
+
+
+def famous_enough(place: Place, config: RecommenderConfig) -> bool:
+    """Whether the place clears the fame bar for a trip of its own. A rated place (from the stored list) cleared the
+    list's own bars when it was built; a place from the live search needs min_notability (min_sight_notability for
+    a park or sight)."""
+    if place.tier is not None:
+        return True
+    cfg = config.road_trip.round_trip
+    return place.notability >= (cfg.min_sight_notability if place.primary_type in SIGHTS else cfg.min_notability)
+
+
+def fame_points(place: Place) -> float:
+    """What a place's standing counts for in a ranking: its rating when it has one (0-100 -> 0-5, about what log1p
+    gives the 150 editions of a well-known city), else log1p of its editions."""
+    return place.worth_score / 20 if place.worth_score is not None else math.log1p(place.notability)
 
 
 def viable_anchors(
@@ -134,8 +153,7 @@ def viable_anchors(
     out_cum = geo.cumulative_km(outbound) if outbound else None
     scored: list[tuple[float, Place]] = []
     for place in candidates:
-        bar = cfg.min_sight_notability if place.primary_type in SIGHTS else cfg.min_notability
-        if place.notability < bar or any(geo.haversine_km(place.location, a) < 25 for a in avoid):
+        if not famous_enough(place, config) or any(geo.haversine_km(place.location, a) < 25 for a in avoid):
             continue
         worth, near_sight = draws_people(place, candidates, config)
         if not worth:
@@ -153,7 +171,7 @@ def viable_anchors(
                 continue  # on (or by) the road out: going home through it is going home the same way
         bonus = {"national_park": 0.6, "city": 0.3}.get(place.primary_type or "", 0.0)
         bonus += 0.4 * near_sight + 0.3 * ((place.population or 0) >= cfg.large_city_population)
-        scored.append((math.log1p(place.notability) + bonus - 2.5 * (ratio - 1), place))
+        scored.append((fame_points(place) + bonus - 2.5 * (ratio - 1), place))
     return sorted(scored, key=lambda s: -s[0])
 
 
@@ -267,16 +285,15 @@ async def choose_trip_destination(
         found = await excluded.keep(found)
     scored: list[tuple[float, Place]] = []
     for place in found:
-        bar = cfg.min_sight_notability if place.primary_type in SIGHTS else cfg.min_notability
         distance = geo.haversine_km(origin.location, place.location)
-        if place.notability < bar or distance < max(100.0, 0.35 * reach) or distance > reach:
+        if not famous_enough(place, config) or distance < max(100.0, 0.35 * reach) or distance > reach:
             continue
         worth, near_sight = draws_people(place, found, config)
         if not worth:
             continue
         bonus = {"national_park": 0.6, "city": 0.3}.get(place.primary_type or "", 0.0)
         bonus += 0.4 * near_sight + 0.3 * ((place.population or 0) >= cfg.large_city_population)
-        scored.append((math.log1p(place.notability) + bonus - 1.5 * abs(distance / reach - 0.75), place))
+        scored.append((fame_points(place) + bonus - 1.5 * abs(distance / reach - 0.75), place))
     return max(scored, key=lambda s: s[0])[1] if scored else None
 
 
@@ -296,8 +313,8 @@ async def plan_round_trip(
     if not cfg.search_outside_stored_regions and not await client.stored_destinations_cover(*points):
         # No stored list of places here, and a live search is switched off: home is the way we came, the traveler's
         # places in the order given, with different stops on the way back.
-        notes.append("Round trips outside the United States come home by the same route for now, with different "
-                     "stops on the way back.")
+        notes.append("There's no list of places worth a trip around here yet, so the way home is the same route, with "
+                     "different stops on the way back.")
         return RoundTripPlan("same_route" if n == 2 else "as_listed", [0, *user_order, 0], list(user_order),
                              list(stops), notes)
 

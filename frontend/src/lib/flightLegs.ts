@@ -55,12 +55,19 @@ export function buildFlightLegs(opts: {
  * Puts each flight where it happens among the plan's days. `dayStops` is each day's stop (0 the main destination, 1… the
  * extras): the flight out is before the first day, the one home after the last, and each flight between destinations
  * where the days move from one stop to another. A flight with no such change to match goes after the last day.
+ * `dayKinds`, each day's kind: a "departure" day (the last, only the way home) is no move of its own, so the flight back
+ * from the last extra destination is that day's, with the flight home, both just after it.
  */
-export function placeFlightLegs(legs: FlightLegView[], dayStops: (number | null | undefined)[]): FlightLegView[] {
+export function placeFlightLegs(
+  legs: FlightLegView[],
+  dayStops: (number | null | undefined)[],
+  dayKinds: (string | null | undefined)[] = []
+): FlightLegView[] {
+  const stops = dayStops.map((s, i) => (dayKinds[i] === "departure" && i > 0 ? dayStops[i - 1] : s));
   const changes: number[] = [];
-  for (let i = 1; i < dayStops.length; i++) {
-    const a = dayStops[i - 1];
-    const b = dayStops[i];
+  for (let i = 1; i < stops.length; i++) {
+    const a = stops[i - 1];
+    const b = stops[i];
     if (a != null && b != null && a !== b) changes.push(i);
   }
   let between = 0;

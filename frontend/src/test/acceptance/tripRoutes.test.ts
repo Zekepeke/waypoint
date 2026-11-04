@@ -24,6 +24,13 @@ describe("the flights of a trip with an additional destination", () => {
     expect(placed.map((l) => l.beforeDayIndex)).toEqual([0, 2, 4, 5]);
   });
 
+  it("puts the flight back from the additional destination on the day home, with the flight home, after that day", () => {
+    // Los Angeles, Los Angeles, San Diego, San Diego, then the day home (back to Los Angeles, and home from there)
+    const placed = placeFlightLegs(legs, [0, 0, 1, 1, 0], ["explore", "explore", "explore", "explore", "departure"]);
+    expect(placed.map((l) => l.beforeDayIndex)).toEqual([0, 2, 5, 5]);
+    expect(placed.slice(2).map((l) => l.label)).toEqual(["Flight San Diego → Los Angeles", "Flight Los Angeles → Chicago"]);
+  });
+
   it("draws no flight home when there's none to show, but still the flights between the places", () => {
     const without = buildFlightLegs({ origin: "Chicago", hub: "Los Angeles", extras: ["San Diego"], homeFlightExists: false });
     expect(without.map((l) => `${l.from}→${l.to}`)).toEqual(["Los Angeles→San Diego", "San Diego→Los Angeles"]);

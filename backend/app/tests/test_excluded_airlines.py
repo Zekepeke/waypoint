@@ -119,11 +119,17 @@ def test_several_preferred_airlines_and_a_trip_saved_with_one_read_alike():
     assert UserPreferences.model_validate({"preferredAirline": "Qantas"}).preferred_airlines == ["Qantas"]
 
 
-def test_the_traveler_is_told_when_the_flight_is_not_on_an_airline_they_prefer():
+def test_a_flight_on_a_preferred_airline_is_chosen_unless_the_traveler_picked_another():
     route = _route(_flight("Spirit Airlines", "NK1"), _flight("Delta Air Lines", "DL2"))
     assert route.for_traveler([], []).preferred_match is None
-    swap = route.for_traveler(["Delta Air Lines", "United Airlines"], [])
-    assert swap.preferred_match == "available" and [o.preferred for o in swap.options] == [False, True]
+    # not picked: the preferred airline's flight is the one chosen, not a notice that it's there
+    chosen = route.for_traveler(["Delta Air Lines", "United Airlines"], [])
+    assert chosen.flight.flight_number == "DL2" and chosen.preferred_match == "chosen"
+    assert [o.flight_number for o in chosen.options] == ["NK1", "DL2"]  # the options keep their order
+    assert [o.preferred for o in chosen.options] == [False, True]
+    # picked by the traveler: kept, and they're told a preferred one is there
+    picked = route.model_copy(update={"picked": True}).for_traveler(["Delta Air Lines"], [])
+    assert picked.flight.flight_number == "NK1" and picked.preferred_match == "available"
     assert route.for_traveler(["Spirit"], []).preferred_match == "chosen"
     none = route.for_traveler(["Qantas"], [])
     assert none.preferred_match == "none" and none.has_flight  # still shown, to swap or keep
@@ -134,7 +140,16 @@ def test_a_side_trip_leg_says_whether_its_flight_is_on_a_preferred_airline():
                         has_flight=True, flight=_flight("easyJet", "U21"),
                         options=[_flight("easyJet", "U21"), _flight("Air France", "AF7")])]
     shown = SideTripFlights(legs=legs).for_traveler(["Air France"], [])
-    assert shown.legs[0].preferred_match == "available"
+    assert shown.legs[0].flight.flight_number == "AF7" and shown.legs[0].preferred_match == "chosen"
+    legs[0].picked = True  # the traveler kept easyJet: told Air France is there
+    kept = SideTripFlights(legs=legs).for_traveler(["Air France"], [])
+    assert kept.legs[0].flight.flight_number == "U21" and kept.legs[0].preferred_match == "available"
+
+
+def test_the_first_preferred_airline_with_a_flight_is_the_one_chosen():
+    route = _route(_flight("Spirit Airlines", "NK1"), _flight("United Airlines", "UA3"), _flight("Delta Air Lines", "DL2"))
+    assert route.for_traveler(["Delta Air Lines", "United Airlines"], []).flight.flight_number == "DL2"
+    assert route.for_traveler(["Qantas", "United Airlines"], []).flight.flight_number == "UA3"
 
 
 def test_with_flight_suggestions_off_no_flight_is_shown_even_one_found_before():

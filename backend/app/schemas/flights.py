@@ -125,16 +125,20 @@ class FlightRouteResponse(_CamelModel):
     # Set only on responses that changed the trip (select, refresh): the trip's version afterwards. Never stored.
     trip_version: Optional[int] = None
     # Set on the way out, with the traveler's preferred airlines: "chosen" (the chosen flight is on one), "available"
-    # (another option is: swap to it), "none" (no flight found is). None when they prefer none.
+    # (another option is, but the traveler picked this one), "none" (no flight found is). None when they prefer none.
     preferred_match: Optional[str] = None
+    # Whether the traveler picked the flight themselves (the select endpoint): a pick is kept as it is. Until then the
+    # flight shown is the best on their preferred airlines, when one was found (for_traveler).
+    picked: bool = False
 
     def for_traveler(self, preferred: Iterable[str], avoided: Iterable[str]) -> "FlightRouteResponse":
         """What the traveler is shown: without flights on airlines they avoid, each option marked for whether it's on
-        one they prefer, and whether the chosen flight is (preferred_match). Options keep their order (picking one
-        counts from it)."""
+        one they prefer, and whether the chosen flight is (preferred_match). A flight the traveler didn't pick
+        themselves is the first option on their preferred airlines, when there is one. Options keep their order
+        (picking one counts from it)."""
         shown = self.without_airlines(avoided)
         options, suggestions, flight, match = _mark_preferred(
-            shown.flight, shown.options, shown.additional_suggestions, list(preferred))
+            shown.flight, shown.options, shown.additional_suggestions, list(preferred), switch=not shown.picked)
         return shown.model_copy(update={"options": options, "additional_suggestions": suggestions, "flight": flight,
                                         "preferred_match": match if shown.has_flight else None})
 
@@ -170,6 +174,7 @@ class SideTripLeg(_CamelModel):
     provider: Optional[str] = None
     fallback_reason: Optional[str] = None
     preferred_match: Optional[str] = None  # as FlightRouteResponse.preferred_match
+    picked: bool = False  # as FlightRouteResponse.picked
 
 
 class SideTripFlights(_CamelModel):
@@ -181,6 +186,7 @@ class SideTripFlights(_CamelModel):
     signature: str = ""  # what it was searched for: a stored answer is reused only for the same one
     searched_at: Optional[str] = None  # ISO time: an answer of "no flight" is only trusted for a few hours
     legs: list[SideTripLeg] = Field(default_factory=list)
+    trip_version: Optional[int] = None  # set when the call changed the trip (a flight picked): its new version
 
     def for_traveler(self, preferred: Iterable[str], avoided: Iterable[str]) -> "SideTripFlights":
         """FlightRouteResponse.for_traveler, leg by leg."""
@@ -188,7 +194,7 @@ class SideTripFlights(_CamelModel):
         prefer = list(preferred)
         legs = []
         for leg in shown.legs:
-            options, _, flight, match = _mark_preferred(leg.flight, leg.options, [], prefer)
+            options, _, flight, match = _mark_preferred(leg.flight, leg.options, [], prefer, switch=not leg.picked)
             legs.append(leg.model_copy(update={"options": options, "flight": flight,
                                                "preferred_match": match if leg.has_flight else None}))
         return shown.model_copy(update={"legs": legs})
@@ -216,9 +222,11 @@ class SideTripFlights(_CamelModel):
 
 def _mark_preferred(
     flight: Optional[FlightRouteResult], options: list[FlightRouteResult], suggestions: list[FlightRouteResult],
-    preferred: list[str],
+    preferred: list[str], switch: bool = False,
 ) -> tuple[list[FlightRouteResult], list[FlightRouteResult], Optional[FlightRouteResult], Optional[str]]:
-    """Copies of the flights, each marked for whether it's on a preferred airline, and how the chosen one fares."""
+    """Copies of the flights, each marked for whether it's on a preferred airline, and how the chosen one fares. With
+    `switch` (the traveler didn't pick the flight), a chosen flight on no preferred airline gives way to the first
+    option (the best: options come best first) on the first preferred airline that has one."""
     prefer = [a for a in preferred if a and a.strip()]
     if not prefer:
         return options, suggestions, flight, None
@@ -228,6 +236,13 @@ def _mark_preferred(
 
     marked, marked_suggestions = [mark(o) for o in options], [mark(o) for o in suggestions]
     chosen = mark(flight) if flight is not None else None
+    if switch and chosen is not None and not chosen.preferred:
+        everything = [*marked, *marked_suggestions]
+        for airline in prefer:  # the first preferred airline is the traveler's default
+            better = next((o for o in everything if o.flies_with([airline])), None)
+            if better is not None:
+                chosen = better
+                break
     if chosen is not None and chosen.preferred:
         match = "chosen"
     elif any(o.preferred for o in [*marked, *marked_suggestions]):
