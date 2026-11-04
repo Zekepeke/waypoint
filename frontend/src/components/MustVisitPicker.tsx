@@ -22,6 +22,16 @@ export interface MustVisitPickerProps {
   id?: string;
   /** Search for this as soon as the picker opens (e.g. a place the suggestions didn't have). */
   initialQuery?: string;
+  /** Show the list but no search box and no Remove buttons (a read-only view of the trip). */
+  readOnly?: boolean;
+  /** Whether the user may remove this row. Rows they can't remove show no button. Default: all of them. */
+  canRemove?: (place: MustVisitPlace) => boolean;
+  /** One place at a time instead of the whole list: when given, picking a place calls this and `onChange` is not used. */
+  onAdd?: (place: MustVisitPlace) => void;
+  /** Likewise for Remove. */
+  onRemove?: (place: MustVisitPlace) => void;
+  /** Shown under the search box while the list is empty. */
+  emptyText?: string;
 }
 
 function toMustVisit(option: MustVisitOption): MustVisitPlace {
@@ -90,6 +100,11 @@ export function MustVisitPicker({
   missingContextText = "Pick your destination or route first, then add the places you already know you want to visit.",
   id,
   initialQuery,
+  readOnly = false,
+  canRemove,
+  onAdd,
+  onRemove,
+  emptyText = "These are always kept in your itinerary, and we plan the rest of each day around them.",
 }: MustVisitPickerProps) {
   const [query, setQuery] = useState<string>(initialQuery ?? "");
   const [result, setResult] = useState<MustVisitSearchResult | null>(null);
@@ -231,14 +246,16 @@ export function MustVisitPicker({
 
   function handleSelect(option: MustVisitOption) {
     if (!value.some((p) => p.placeId === option.placeId) && !isFull) {
-      onChange([...value, toMustVisit(option)]);
+      if (onAdd) onAdd(toMustVisit(option));
+      else onChange([...value, toMustVisit(option)]);
     }
     setQuery("");
     closeResults();
   }
 
-  function handleRemove(placeId: string) {
-    onChange(value.filter((p) => p.placeId !== placeId));
+  function handleRemove(place: MustVisitPlace) {
+    if (onRemove) onRemove(place);
+    else onChange(value.filter((p) => p.placeId !== place.placeId));
   }
 
   function handleKeyDown(e: KeyboardEvent<HTMLInputElement>) {
@@ -278,7 +295,7 @@ export function MustVisitPicker({
         </span>
       </div>
 
-      {!context ? (
+      {readOnly ? null : !context ? (
         <p className="text-xs text-(color:--color-text-secondary) bg-(color:--color-background) border border-dashed border-(color:--color-border) rounded-lg px-3.5 py-3">
           {missingContextText}
         </p>
@@ -329,7 +346,8 @@ export function MustVisitPicker({
                   {items.length > 0 ? (
                     <div className="divide-y divide-(color:--color-border)">
                       {items.map((item, index) => {
-                        const already = value.some((p) => p.placeId === item.placeId);
+                        const alreadyBy = value.find((p) => p.placeId === item.placeId);
+                        const already = Boolean(alreadyBy);
                         return (
                           <button
                             key={item.placeId}
@@ -347,7 +365,11 @@ export function MustVisitPicker({
                             <span className="min-w-0 flex-1">
                               <span className="flex items-center justify-between gap-2">
                                 <span className="text-sm font-semibold text-(color:--color-text-primary) truncate">{item.name}</span>
-                                {already && <span className="text-[10px] text-(color:--color-text-secondary) shrink-0">Added</span>}
+                                {already && (
+                                  <span className="text-[10px] text-(color:--color-text-secondary) shrink-0">
+                                    {alreadyBy?.addedByUsername ? `Already added by ${alreadyBy.addedByUsername}` : "Added"}
+                                  </span>
+                                )}
                               </span>
                               <span className="block text-xs text-(color:--color-text-secondary) truncate mt-0.5">
                                 {[formatType(item.primaryType), item.address].filter(Boolean).join(" · ")}
@@ -404,11 +426,16 @@ export function MustVisitPicker({
                 {(place.hint || place.address) && (
                   <span className="block text-xs text-(color:--color-text-secondary) truncate mt-0.5">{place.hint || place.address}</span>
                 )}
+                {place.addedByUsername && (
+                  <span className="block text-xs text-(color:--color-text-secondary) truncate mt-0.5">
+                    Added by {place.addedByUsername}
+                  </span>
+                )}
               </span>
-              {!disabled && (
+              {!disabled && !readOnly && (canRemove?.(place) ?? true) && (
                 <button
                   type="button"
-                  onClick={() => handleRemove(place.placeId)}
+                  onClick={() => handleRemove(place)}
                   className="text-xs font-medium text-(color:--color-text-secondary) hover:text-(color:--color-error) bg-(color:--color-surface) hover:bg-(color:--color-error-subtle) border border-(color:--color-border) px-2 py-1 rounded-md transition-colors shrink-0 cursor-pointer"
                   aria-label={`Remove ${place.name}`}
                 >
@@ -418,10 +445,8 @@ export function MustVisitPicker({
             </li>
           ))}
         </ul>
-      ) : context ? (
-        <p className="text-[11px] text-(color:--color-text-secondary) mt-1.5">
-          These are always kept in your itinerary, and we plan the rest of each day around them.
-        </p>
+      ) : context || readOnly ? (
+        <p className="text-[11px] text-(color:--color-text-secondary) mt-1.5">{emptyText}</p>
       ) : null}
     </div>
   );

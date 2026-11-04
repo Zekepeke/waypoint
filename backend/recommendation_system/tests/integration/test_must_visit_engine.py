@@ -139,6 +139,7 @@ def test_a_place_planned_under_another_id_is_still_matched_to_the_one_picked(con
     assert on_plan.place_id != poi_id("Sagrada Família")
     assert result.pool.must_visit_ids == {poi_id("Sagrada Família"): on_plan.place_id}
     assert only_result(result).place_id == poi_id("Sagrada Família") and only_result(result).status == "scheduled"
+    assert only_result(result).planned_place_id == on_plan.place_id  # how a page ties the stop to the entry
 
 
 def test_the_same_place_twice_is_one_result(config, fake_client):

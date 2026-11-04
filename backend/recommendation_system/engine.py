@@ -362,7 +362,8 @@ def _must_visit_results(
         if wanted.place_id in skipped:
             results.append(MustVisitResult.unscheduled(wanted.place_id, wanted.name, skipped[wanted.place_id].code))  # type: ignore[arg-type]
         elif pool.must_visit_ids.get(wanted.place_id, wanted.place_id) in planned:
-            results.append(MustVisitResult.scheduled(wanted.place_id, wanted.name))
+            results.append(MustVisitResult.scheduled(
+                wanted.place_id, wanted.name, pool.must_visit_ids.get(wanted.place_id, wanted.place_id)))
         else:
             place = places.get(pool.must_visit_ids.get(wanted.place_id, wanted.place_id))
             closed = place is not None and not any(_open_some_time(place, d) for d in dates)

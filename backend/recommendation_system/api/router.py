@@ -112,9 +112,8 @@ async def generate(
     from_trip = trip_json_to_generate_request(trip.model_dump(by_alias=True))
     if payload is None:
         payload = from_trip
-    else:  # whoever asked, every member's must-visits are planned (one entry per place)
-        merged = list({m.place_id: m for m in [*from_trip.must_visit, *payload.must_visit]}.values())
-        payload = payload.model_copy(update={"must_visit": merged})
+    else:  # the trip's own list is the only one planned: a list in the body can't bring back a removed place
+        payload = payload.model_copy(update={"must_visit": from_trip.must_visit})
 
     timings: dict[str, float] = {}
     result = await service.generate_for_trip(

@@ -16,17 +16,14 @@ import {
   savePlanDays,
   shareTripLocation,
   stopSharingTripLocation,
-  toStoredMustVisit,
   updateTripBudget,
   updateTripDates,
   updateTripName,
-  updateTripMustVisit,
   updateTripExcludedLocations,
   updateTripPreferences,
   selectTripFlightOption,
   getTripHotels,
   selectTripHotel,
-  type MustVisitPlace,
   type MustVisitTripContext,
   type BudgetSummary,
   type FlightRouteResult,
@@ -81,7 +78,8 @@ import {
 } from "@/lib/itineraryEdits";
 import InsertStopPicker from "@/components/itinerary/InsertStopPicker";
 import TimeRangeEditor from "@/components/itinerary/TimeRangeEditor";
-import { MustVisitPicker } from "@/components/MustVisitPicker";
+import MustVisitSection from "@/components/planning/MustVisitSection";
+import { mustVisitAdder, mustVisitBlockMessage, useMustVisitResults } from "@/lib/mustVisit";
 import { LocationMultiPicker, type VerifiedPlace } from "@/components/LocationPicker";
 import { useAuth } from "@/context/AuthContext";
 import { routes } from "@/lib/routes";
@@ -616,7 +614,6 @@ function TripPlanningContent({
   const activeLoading = isLoading || pageLoading;
   const activeError = error || pageError;
 
-  // Must-visit places (story 19): editable by the trip's owner and editors, replanned on every change.
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [isMembersOpen, setIsMembersOpen] = useState(false);
   const [accessDenied, setAccessDenied] = useState(false);
@@ -678,8 +675,6 @@ function TripPlanningContent({
   };
   // A search handed over from the suggestions panel when it had no match (story 15).
   const [mustVisitQuery, setMustVisitQuery] = useState<string | null>(null);
-  const [mustVisitSaving, setMustVisitSaving] = useState(false);
-  const [mustVisitError, setMustVisitError] = useState<string | null>(null);
 
   // Excluded locations (places/cities to not suggest)
   const [excludedSaving, setExcludedSaving] = useState(false);
@@ -804,6 +799,10 @@ function TripPlanningContent({
 
   const savedMustVisit = loadedTrip?.mustVisit ?? [];
   const myRole = firebaseUser ? loadedTrip?.tripMembers?.[firebaseUser.uid]?.role : undefined;
+  const mustVisitResults = useMustVisitResults(tripId);
+  /** What to tell the user when a must-visit stop can't be changed: `own` on their entry, "ask them" on another's. */
+  const blocked = (stop: { name: string; placeId?: string | null }, own: string) =>
+    mustVisitBlockMessage(mustVisitAdder(stop, savedMustVisit, mustVisitResults, firebaseUser?.uid), stop, own);
 
   // The trip assistant's past conversations, fetched alongside the trip (not after it) so the chat opens with them
   // listed. Non-members get a 403 here, which is ignored: they never see the assistant.
@@ -864,41 +863,6 @@ function TripPlanningContent({
       stops: buildRecommenderStops({ ...loadedTrip, roundTrip }),
     };
   }, [loadedTrip]);
-
-  async function handleMustVisitChange(next: MustVisitPlace[]) {
-    if (!tripId || mustVisitSaving) return;
-    setMustVisitSaving(true);
-    setMustVisitError(null);
-    setCurrentSaveStatus("Replanning…");
-    try {
-      const token = (await firebaseUser?.getIdToken()) ?? undefined;
-      const updated = await updateTripMustVisit(tripId, next.map(toStoredMustVisit), token);
-      setLoadedTrip(updated);
-      const { plan, generated } = await generateAndGetPlan(tripId, token);
-      const adapted = adaptPlanToTripLocations(plan, updated);
-      setPlanBudget(plan.budget ?? null);
-      setRawPlanDays(plan.days ?? []);
-      setLocations(adapted.locations);
-      onLocationsChange?.(adapted.locations);
-      setAdditionalStops(adapted.additionalStops);
-      setPlanDays(adapted.days);
-      followUpWhileEnriching(plan, { days: adapted.days, locations: adapted.locations });
-      setEditedByHand(false);
-      setSelectedId(null);
-      setShowDetails(false);
-      const unfit = (generated.warnings ?? []).filter((w) => w.toLowerCase().includes("must-visit") || w.startsWith("Couldn't fit"));
-      setNotice(unfit.length > 0 ? unfit.join(" ") : "Itinerary updated around your must-visit places.");
-      window.setTimeout(() => setNotice(""), 4500);
-      setCurrentSaveStatus("Saved to cloud");
-    } catch (err) {
-      if (!isTripConflict(err)) {
-        setMustVisitError(err instanceof ApiError ? err.message : "Couldn't update your must-visit places. Please try again.");
-      }
-      setCurrentSaveStatus("Not saved");
-    } finally {
-      setMustVisitSaving(false);
-    }
-  }
 
   async function handleAddExcludedLocation(place: VerifiedPlace) {
     if (excludedLocations.some((p) => p.placeId === place.placeId)) return;
@@ -964,7 +928,7 @@ function TripPlanningContent({
     if (isPlanned(locations, target)) {
       const loc = target as TripLocation;
       if (loc.mustVisit) {
-        showEditError(`${loc.name} is a must-visit place. Remove it from your must-visit places to take it out.`);
+        showEditError(blocked(loc, `${loc.name} is a must-visit place. Remove it from your must-visit places to take it out.`));
         return;
       }
       removeFromPlan(loc);
@@ -1682,7 +1646,6 @@ function TripPlanningContent({
       pendingSave.current = null;
       void (refreshWorkspaceRef.current?.({ force: true }) ?? Promise.resolve()).then(() => {
         setEditError(null);
-        setMustVisitError(null);
         setExcludedError(null);
         setEditedByHand(false);
         setCurrentSaveStatus("Saved to cloud");
@@ -1876,7 +1839,7 @@ function TripPlanningContent({
   function removeFromPlan(location: TripLocation) {
     if (refuseViewOnlyEdit()) return;
     if (location.mustVisit) {
-      showEditError(`${location.name} is a must-visit place. Remove it from your must-visit places to take it out.`);
+      showEditError(blocked(location, `${location.name} is a must-visit place. Remove it from your must-visit places to take it out.`));
       return;
     }
     if (selectedId === location.id) {
@@ -3228,11 +3191,8 @@ function TripPlanningContent({
 
                                           {/* Must-visit badge */}
                                           {location.mustVisit && (
-                                            <span
-                                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs text-amber font-semibold border border-amber/30 bg-amber/10"
-                                              title="On your must-visit list"
-                                            >
-                                              ★ Must-visit
+                                            <span className="wp-tag" title="On the trip's must-visit list">
+                                              Must-visit
                                             </span>
                                           )}
                                         </div>
@@ -3543,9 +3503,11 @@ function TripPlanningContent({
                 </section>
 
                 {selectedLocation?.mustVisit && (
-                  <div className="rounded-lg border border-amber/30 bg-amber/10 p-3 text-xs text-amber font-medium">
-                    ★ This is one of your must-visit places, so it stays in your plan. Remove it from your
-                    must-visit places to swap it out.
+                  <div
+                    className="wp-helper"
+                    style={{ border: "var(--border-hairline) solid var(--color-border)", borderRadius: "var(--radius-sm)", background: "var(--color-warning-subtle)", color: "var(--color-warning)", padding: "var(--space-3)" }}
+                  >
+                    {blocked(selectedLocation, "This is one of your must-visit places, so it stays in your plan. Remove it from your must-visit places to swap it out.")}
                   </div>
                 )}
 
@@ -3629,7 +3591,7 @@ function TripPlanningContent({
                               disabled={swappingId != null || Boolean(selectedLocation?.mustVisit)}
                               title={
                                 selectedLocation?.mustVisit
-                                  ? "This is a must-visit. Remove it from your must-visit places to swap it."
+                                  ? blocked(selectedLocation, "This is a must-visit. Remove it from your must-visit places to swap it.")
                                   : `Replace ${selectedLocation?.name ?? "this stop"} with ${suggestion.name}`
                               }
                               onClick={() => replaceLocation(suggestion)}
@@ -4014,32 +3976,20 @@ function TripPlanningContent({
                   </div>
 
                   {additionalMenuTab === "must-visit" ? (
-                    <div className="p-4 overflow-y-auto min-h-0 space-y-3">
-                      <div>
-                        <h4 className="font-display text-sm font-bold text-ink">★ Must-visit places</h4>
-                        <p className="text-xs text-muted mt-0.5">Places you already know you want to visit, always kept in your plan.</p>
-                      </div>
-                      {mustVisitContext ? (
-                        <>
-                          <MustVisitPicker
-                            key={mustVisitQuery ?? ""}
-                            initialQuery={mustVisitQuery ?? undefined}
-                            id="trip-must-visit-modal"
-                            context={mustVisitContext}
-                            value={savedMustVisit}
-                            onChange={(next) => void handleMustVisitChange(next)}
-                            disabled={!canEditMustVisit || mustVisitSaving}
-                          />
-                          {mustVisitSaving && (
-                            <p className="text-[11px] text-muted mt-2">Saving and replanning your itinerary…</p>
-                          )}
-                          {!canEditMustVisit && (
-                            <p className="text-[11px] text-muted mt-2">Only the trip&apos;s owner and editors can change these.</p>
-                          )}
-                          {mustVisitError && <p className="text-xs text-red-600 mt-2">{mustVisitError}</p>}
-                        </>
+                    <div className="p-4 overflow-y-auto min-h-0">
+                      {tripId ? (
+                        <MustVisitSection
+                          tripId={tripId}
+                          trip={loadedTrip}
+                          currentUserId={firebaseUser?.uid}
+                          context={mustVisitContext}
+                          canEdit={canEditMustVisit}
+                          results={mustVisitResults}
+                          initialQuery={mustVisitQuery ?? undefined}
+                          onTripChange={setLoadedTrip}
+                        />
                       ) : (
-                        <p className="text-xs text-muted">Must-visit places are available once the trip is loaded.</p>
+                        <p className="wp-helper">Must-visit places are available once the trip is saved.</p>
                       )}
                     </div>
                   ) : additionalMenuTab === "exclude" ? (

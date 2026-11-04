@@ -25,10 +25,13 @@ class MustVisitResult(CamelModel):
     status: MustVisitStatus
     reason: Optional[MustVisitReason] = None  # only when unscheduled
     reason_text: Optional[str] = None
+    # Only when scheduled: the id of the itinerary stop that is this place, which can differ from `placeId` (the id it
+    # was picked by) when search also found it under another id. Lets a page tie a stop back to the member's entry.
+    planned_place_id: Optional[str] = None
 
     @classmethod
-    def scheduled(cls, place_id: str, name: str) -> "MustVisitResult":
-        return cls(place_id=place_id, name=name, status="scheduled")
+    def scheduled(cls, place_id: str, name: str, planned_place_id: Optional[str] = None) -> "MustVisitResult":
+        return cls(place_id=place_id, name=name, status="scheduled", planned_place_id=planned_place_id or place_id)
 
     @classmethod
     def unscheduled(cls, place_id: str, name: str, reason: MustVisitReason) -> "MustVisitResult":

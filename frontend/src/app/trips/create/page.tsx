@@ -2849,6 +2849,8 @@ function getRegionBucket(text: string): string | null {
                   id="must-visit-search"
                   context={mustVisitContext}
                   value={mustVisit}
+                  // Editing a saved trip: a place another member added can't be taken off from here (the save would be refused).
+                  canRemove={(place) => !place.addedBy || place.addedBy === currentUser?.uid}
                   onChange={(places) => {
                     setMustVisit(places);
                     setMustVisitNotice(null);
