@@ -675,6 +675,13 @@ function TripPlanningContent({
   };
   // A search handed over from the suggestions panel when it had no match (story 15).
   const [mustVisitQuery, setMustVisitQuery] = useState<string | null>(null);
+  /** Open Additional Activities on its Must-visit tab, searching for `query` if given. */
+  function openMustVisits(query?: string) {
+    setMustVisitQuery(query?.trim() || null);
+    setAdditionalMenuTab("must-visit");
+    if (!isAddStopsOpen) toggleAddStopsModal();
+    setInsertAt(null);
+  }
 
   // Excluded locations (places/cities to not suggest)
   const [excludedSaving, setExcludedSaving] = useState(false);
@@ -2464,6 +2471,7 @@ function TripPlanningContent({
             options={suggestionsForSlot(additionalStops, locations, [before, after].filter((v): v is TripLocation => Boolean(v)))}
             onPick={(suggestion) => addAt(day.dayNumber, slot, suggestion)}
             onClose={() => setInsertAt(null)}
+            onAddAsMustVisit={mustVisitContext && canEditMustVisit ? openMustVisits : undefined}
           />
         </div>
       );
@@ -2672,6 +2680,8 @@ function TripPlanningContent({
         onBack={handleBack}
         onShare={handleShare}
         onMembers={myRole ? () => setIsMembersOpen(true) : undefined}
+        onMustVisits={myRole ? () => openMustVisits() : undefined}
+        mustVisitCount={savedMustVisit.length}
         role={myRole === "owner" || myRole === "editor" ? myRole : null}
         viewers={viewers}
         regenerateHref={tripId && canEditMustVisit ? `/trips/create?edit=${encodeURIComponent(tripId)}` : null}

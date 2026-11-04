@@ -21,7 +21,10 @@ vi.mock("@/context/AuthContext", () => ({
   }),
 }));
 vi.mock("@/lib/firebase", () => ({ auth: { currentUser: null }, getFirestoreDb: () => Promise.resolve({}) }));
-vi.mock("@/components/planning/PlanningMapArea", () => ({ default: () => null }));
+// The map itself is a stand-in; the panels the page lays over it (Additional Activities, the assistant) are its children.
+vi.mock("@/components/planning/PlanningMapArea", () => ({
+  default: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
+}));
 vi.mock("@/components/TripMap", () => ({ default: () => null }));
 vi.mock("@/lib/usePresence", () => ({ usePresence: () => [] }));
 
@@ -36,6 +39,7 @@ const fetchMock = vi.fn();
 let role: "owner" | "editor";
 let version: number;
 let nameResponse: () => Response;
+let mustVisits: unknown[];
 
 function member(r: string, username: string) {
   return { userId: "x", username, role: r, joinedAt: "2026-10-01T00:00:00Z", sharingLocation: false };
@@ -47,6 +51,7 @@ function workspace() {
     tripMembers: { "uid-1": member(role, "traveler"), other: member(role === "owner" ? "editor" : "owner", "friend") },
     stops: [{ placeId: "osm_R1", name: "Barcelona", location: { lat: 41.38, lng: 2.17 } }],
     preferences: { budget: 1000 },
+    mustVisit: mustVisits,
   };
   const activity = {
     placeId: "osm_N1", name: "Sagrada Família", category: "sights", startTime: "10:00", endTime: "11:30",
@@ -68,6 +73,7 @@ beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } });
   live = null;
+  mustVisits = [];
   role = "editor";
   version = 4;
   nameResponse = () => json({ ...workspace().trip, name: "Renamed", version: version + 1 });
@@ -140,5 +146,46 @@ describe("losing access", () => {
     live!.onRemoved();
     expect(router.replace).toHaveBeenCalledWith("/trips");
     expect(sessionStorage.getItem("waypoint_flash_message")).toBe("You no longer have access to this trip.");
+  });
+});
+
+describe("finding the must-visits", () => {
+  const entry = (placeId: string, name: string) => ({
+    placeId, name, id: `id-${placeId}`, addedBy: "uid-1", addedByUsername: "traveler",
+  });
+
+  it("a member gets a Must-visits (N) button in the header that opens the Must-visit tab", async () => {
+    mustVisits = [entry("a", "Colosseum"), entry("b", "Pantheon")];
+    await openTrip("editor");
+    await userEvent.click(await screen.findByRole("button", { name: "Must-visits (2)" }));
+    expect(await screen.findByRole("heading", { name: "Must-visit places" })).toBeInTheDocument();
+    expect(screen.getByText("Colosseum")).toBeInTheDocument();
+    expect(screen.getByText("Pantheon")).toBeInTheDocument();
+  });
+
+  it("opens the tab even when the Additional Activities panel is already open on another tab", async () => {
+    await openTrip("owner");
+    await userEvent.click(await screen.findByRole("button", { name: "Open additional activities" }));
+    expect(screen.queryByRole("heading", { name: "Must-visit places" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Must-visits (0)" }));
+    expect(await screen.findByRole("heading", { name: "Must-visit places" })).toBeInTheDocument();
+    // Clicking again keeps it open rather than closing it.
+    await userEvent.click(screen.getByRole("button", { name: "Must-visits (0)" }));
+    expect(screen.getByRole("heading", { name: "Must-visit places" })).toBeInTheDocument();
+  });
+
+  it("'Add a place' with no matching suggestion offers Add as a must-visit, which searches for the typed text", async () => {
+    await openTrip("editor");
+    await userEvent.click(await screen.findByText(/\+ Add a place to Day 1/));
+    await userEvent.type(await screen.findByRole("searchbox"), "Cafe de Flore");
+    expect(screen.getByText(/This only searches the places suggested for this trip\./)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Add as a must-visit" }));
+    expect(await screen.findByRole("heading", { name: "Must-visit places" })).toBeInTheDocument();
+    await waitFor(() => {
+      const search = fetchMock.mock.calls.find(([u]) => new URL(u).pathname === "/locations/must-visit/search");
+      expect(search).toBeDefined();
+      expect(JSON.parse(search![1].body as string).q).toBe("cafe de flore"); // the picker searches in lower case
+    });
+    expect(screen.queryByRole("dialog", { name: /Add a place/ })).not.toBeInTheDocument(); // the picker closed
   });
 });
