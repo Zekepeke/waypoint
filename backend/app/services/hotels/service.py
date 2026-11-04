@@ -59,7 +59,9 @@ class HotelService:
         dest_clean = destination.strip()
         acc_part = ",".join(sorted(accommodations or []))
         exc_part = ",".join(sorted(excluded_accommodations or []))
-        cache_key = f"{dest_clean.lower()}:{check_in_date}:{check_out_date}:{adults}:{acc_part}:{exc_part}"
+        # where it is matters as much as what it is called: two nights "En route" are different places
+        where = f"{lat:.2f},{lng:.2f}" if lat is not None and lng is not None else "-"
+        cache_key = f"{dest_clean.lower()}:{where}:{check_in_date}:{check_out_date}:{adults}:{acc_part}:{exc_part}"
         if use_cache:
             cached = _HOTEL_CACHE.get(cache_key)
             if cached is not None:

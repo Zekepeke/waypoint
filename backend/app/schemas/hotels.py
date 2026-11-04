@@ -59,6 +59,34 @@ class HotelSearchResponse(_CamelModel):
     trip_version: Optional[int] = None
 
 
+class StayHotels(_CamelModel):
+    """Hotel suggestions for one place a road trip sleeps: a stop it stays at, or a night on the road."""
+
+    kind: str  # "stop" or "road"
+    stop_index: Optional[int] = None
+    place_id: Optional[str] = None
+    name: str
+    latitude: float
+    longitude: float
+    check_in_date: str
+    check_out_date: str
+    nights: int
+    dates: list[str] = Field(default_factory=list)  # the days whose night is spent here
+    hotels: HotelSearchResponse
+
+
+class TripStayHotels(_CamelModel):
+    stays: list[StayHotels] = Field(default_factory=list)
+
+
+class StayHotelSelect(_CamelModel):
+    """Body of PUT /trips/{id}/hotels/stays/select: the hotel picked for the stay that starts on check_in_date."""
+
+    check_in_date: str
+    kind: str = "stop"
+    hotel_id: str
+
+
 class HotelSelectRequest(_CamelModel):
     option_index: Optional[int] = None
     hotel_id: Optional[str] = None

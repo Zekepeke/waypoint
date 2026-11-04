@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import inspect
 from functools import partial
+from datetime import datetime, timezone
 from typing import Annotated, Optional
 
-from fastapi import APIRouter, Depends, Query, Response
+from pydantic import ValidationError
+from fastapi import APIRouter, Depends, Path, Query, Response
 from google.cloud.firestore import Client as FirestoreClient
 from starlette.concurrency import run_in_threadpool
 
 from app.dependencies import (
+    get_places_service,
     get_weather_service,
     get_wikipedia_service,
     require_expected_version,
@@ -18,9 +21,11 @@ from app.dependencies import (
 from app.errors import (
     BudgetTooLow,
     ErrorResponse,
+    MustVisitExists,
     MustVisitTooMany,
     PreferencesInvalid,
     StopsInvalid,
+    TripTooShort,
     TripNotFound,
 )
 from app.firebase import get_db
@@ -32,6 +37,8 @@ from app.schemas.trips import (
     DatesUpdate,
     ExcludedLocationsUpdate,
     LatLngIn,
+    MustVisitAdd,
+    MustVisitList,
     MustVisitPlace,
     MustVisitUpdate,
     PreferencesUpdate,
@@ -41,6 +48,8 @@ from app.schemas.trips import (
     check_dates,
 )
 from app.schemas.users import UserOut
+from app.services.hotels import stay_search
+from app.services.places import PlacesService
 from app.services.weather import WeatherService
 from app.services.wikipedia import WikipediaService
 from recommendation_system.api import service
@@ -91,6 +100,7 @@ async def generate(
     weather_service: WeatherService = Depends(get_weather_service),
     wikipedia_service: WikipediaService = Depends(get_wikipedia_service),
     photo_finder: PlacePhotoFinder = Depends(get_photo_finder),
+    places_service: PlacesService = Depends(get_places_service),
 ) -> GenerateResponse:
     """Search, score and schedule the trip, replacing any earlier generation for it.
 
@@ -105,8 +115,16 @@ async def generate(
     if await service.wait_for_pending_save(trip_id):  # an earlier generation is still saving: its bump comes first
         trip = await run_in_threadpool(trips_repo.get_trip, db, trip_id) or trip
     versions.check_version(trip.version, expected_version)  # the plan itself is saved, and the version bumped, later
+    try:
+        from_trip = trip_json_to_generate_request(trip.model_dump(by_alias=True))
+    except ValidationError as exc:  # the trip's stops can't make a plan: say so, not a 500
+        raise StopsInvalid(str(exc.errors()[0]["msg"]).removeprefix("Value error, ")) from exc
     if payload is None:
-        payload = trip_json_to_generate_request(trip.model_dump(by_alias=True))
+        payload = from_trip
+    else:  # the trip's own list is the only one planned: a list in the body can't bring back a removed place
+        payload = payload.model_copy(update={"must_visit": from_trip.must_visit})
+
+    payload = await _with_side_trip_flights(db, trip, payload)
 
     timings: dict[str, float] = {}
     result = await service.generate_for_trip(
@@ -124,10 +142,36 @@ async def generate(
         include_plan=include_plan,
     )
     response.headers["Server-Timing"] = ", ".join(f"{k};dur={v * 1000:.0f}" for k, v in timings.items())
+    # The hotels for every night, looked for as soon as the plan is saved rather than when the page asks.
+    stay_search.start_after_generation(db, trip, caller, client, places_service)
     if result.plan is not None:
         # The plan is returned before it is saved; the trip will be at the next version once it is.
         result.plan = result.plan.model_copy(update={"version": trip.version + 1})
     return result
+
+
+async def _with_side_trip_flights(db: FirestoreClient, trip: TripOut, payload: GenerateRequest) -> GenerateRequest:
+    """A destination trip with extra destinations: are they flown to, or (no flight found) driven? Searches the flights
+    (or reuses the stored answer for the same search) and sets how the plan reaches them, with the reason."""
+    if payload.trip_type != "destination" or len(payload.stops) < 2 or not trip.preferences.suggest_transport:
+        # (flight suggestions off: no flights are searched; the extras are still reached the usual way, by air)
+        return payload.model_copy(update={"additional_mode": "flight", "additional_note": None})
+    from datetime import timedelta
+
+    from app.services.flights.side_trips import resolve_side_trips
+
+    dates = [payload.start_date + timedelta(days=i) for i in range(payload.day_count)]
+    try:
+        found = await resolve_side_trips(
+            db, trip.id, trip.side_trip_flights, payload.stops[0].name, [s.name for s in payload.stops[1:]], dates,
+            getattr(trip.preferences, "preferred_airline", None))
+    except TripTooShort:
+        return payload  # the plan says so, with its own error
+    if found is not None:
+        found = found.for_traveler(trip.preferences.preferred_airlines, trip.preferences.excluded_airlines)
+    if found is None or found.mode == "flight":
+        return payload.model_copy(update={"additional_mode": "flight", "additional_note": None})
+    return payload.model_copy(update={"additional_mode": "road", "additional_note": found.note})
 
 
 @router.get(
@@ -162,7 +206,9 @@ async def get_plan(
 
     if inspect.isawaitable(plan_res):
         plan_res = await plan_res
-    return plan_res.model_copy(update={"version": trip.version})
+    return plan_res.model_copy(update={
+        "version": trip.version,
+        "suggestions": service.without_left_out(plan_res.suggestions, trip.preferences.excluded_activities)})
 
 
 @router.get(
@@ -179,7 +225,8 @@ def list_recommendations(
     """Every scored place for the trip in rank order; filter by status (e.g. "suggested" for the panel). Members
     only."""
     service.wait_for_pending_save_sync(trip.id)
-    return service.list_recommendations(db, trip.id, status, limit)
+    found = service.list_recommendations(db, trip.id, status, limit)
+    return found.model_copy(update={"items": service.without_left_out(found.items, trip.preferences.excluded_activities)})
 
 
 @router.put(
@@ -211,17 +258,111 @@ async def edit_plan_days(
     return PlanSaved(days=days, version=version)
 
 
-@router.put(
-    "/{trip_id}/must-visit",
-    response_model=TripOut,
-    responses={
+async def _load_new_must_visits(
+    trip: TripOut, places: list[MustVisitPlace], client: PlacesClient, config: RecommenderConfig
+) -> dict[str, MustVisitPlace]:
+    """Places new to the list, loaded and checked against the trip's stops (422 naming the one that isn't on it), as
+    {picked id: place as OpenStreetMap has it}. One place lookup each (cached for a day)."""
+    if not places:
+        return {}
+    request = trip_json_to_generate_request({**trip.model_dump(by_alias=True), "mustVisit": []})
+    area = await build_trip_area(request.trip_type, request.stops, request.round_trip,
+                                 request.preferences.detour_km, client, config)
+    loaded = await load_must_visits([MustVisitInput(place_id=m.place_id, name=m.name) for m in places],
+                                    client, config, [])
+    check_on_trip(loaded, area, config)
+    # Stored under the id it was picked by (its OSM element), which place lookups resolve again.
+    return {
+        m.place_id: MustVisitPlace(
+            place_id=m.place_id, name=p.name, address=p.address,
+            location=LatLngIn(lat=p.location.lat, lng=p.location.lng), types=list(p.types), primary_type=p.primary_type)
+        for m, p in zip(places, loaded)
+    }
+
+
+def _must_visit_errors() -> dict[int | str, dict[str, object]]:
+    return {
         401: {"model": ErrorResponse},
         403: {"model": ErrorResponse},
         404: {"model": ErrorResponse},
         422: {"model": ErrorResponse},
         429: {"model": ErrorResponse},
         503: {"model": ErrorResponse},
-    },
+    }
+
+
+@router.get(
+    "/{trip_id}/must-visit",
+    response_model=MustVisitList,
+    responses={401: {"model": ErrorResponse}, 403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+)
+def list_must_visit(trip: TripOut = Depends(require_trip_role("viewer"))) -> MustVisitList:
+    """The trip's shared must-visit list, each place with who added it (addedBy, addedByUsername, addedAt). Anyone who
+    can see the trip. Places added before ids existed carry their place id as `id` and the owner as `addedBy`."""
+    return MustVisitList(must_visit=trip.must_visit, version=trip.version)
+
+
+@router.post(
+    "/{trip_id}/must-visit",
+    response_model=TripOut,
+    status_code=201,
+    responses={**_must_visit_errors(), 400: {"model": ErrorResponse}},
+)
+async def add_must_visit(
+    payload: MustVisitAdd,
+    trip: TripOut = Depends(require_trip_role("editor")),
+    caller: UserOut = Depends(limit_places),
+    db: FirestoreClient = Depends(get_db),
+    client: PlacesClient = Depends(get_places_client),
+    config: RecommenderConfig = Depends(get_recommender_config),
+) -> TripOut:
+    """Add one place to the trip's must-visit list. Any owner or editor can (every member can edit today); the place is stored with who added it, and only
+    they can remove it. The place is loaded and checked against the trip's stops (422 if it isn't on the trip), and
+    one already on the list is 400 must_visit_exists ("Already added by ..."). Needs no expectedVersion: adds don't
+    conflict with other edits. The version still moves (the other members' pages are told) and the response is
+    the trip at it. It doesn't plan again: generate when you want the plan to follow."""
+    trip_id = trip.id
+    await service.wait_for_pending_save(trip_id)  # a generation still saving bumps the version first
+    current = trip.must_visit
+    config_max = config.must_visit.max_places
+    if any(m.place_id == payload.place_id for m in current):  # the quick no, before any lookup; re-checked when written
+        existing = next(m for m in current if m.place_id == payload.place_id)
+        raise MustVisitExists(f"Already added by {existing.added_by_username}." if existing.added_by_username else "Already added.")
+    if len(current) >= config_max:
+        raise MustVisitTooMany(f"A trip can have at most {config_max} must-visit places.")
+    loaded = await _load_new_must_visits(trip, [MustVisitPlace(place_id=payload.place_id, name=payload.name)], client, config)
+    doc = trips_repo.must_visit_doc(loaded[payload.place_id], caller, datetime.now(timezone.utc))
+    updated = await run_in_threadpool(trips_repo.add_must_visit, db, trip_id, doc, caller.uid, config_max)
+    if updated is None:
+        raise TripNotFound()
+    return updated
+
+
+@router.delete(
+    "/{trip_id}/must-visit/{must_visit_id}",
+    response_model=TripOut,
+    responses={401: {"model": ErrorResponse}, 403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+)
+async def remove_must_visit(
+    must_visit_id: Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{1,512}$")],
+    trip: TripOut = Depends(require_trip_role("member")),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> TripOut:
+    """Remove a must-visit place you added (403 not_your_must_visit for anyone else's, the trip's owner included).
+    Removing one already gone is not an error. Needs no expectedVersion; the version moves and the response is the
+    trip at it. It doesn't plan again."""
+    await service.wait_for_pending_save(trip.id)
+    updated = await run_in_threadpool(trips_repo.remove_must_visit, db, trip.id, must_visit_id, caller.uid)
+    if updated is None:
+        raise TripNotFound()
+    return updated
+
+
+@router.put(
+    "/{trip_id}/must-visit",
+    response_model=TripOut,
+    responses=_must_visit_errors(),
 )
 async def set_must_visit(
     payload: MustVisitUpdate,
@@ -232,34 +373,24 @@ async def set_must_visit(
     client: PlacesClient = Depends(get_places_client),
     config: RecommenderConfig = Depends(get_recommender_config),
 ) -> TripOut:
-    """Replace the trip's must-visit places. Places new to the list are loaded and checked against the trip's
-    stops (422 naming the place if it isn't on the trip) and stored with OpenStreetMap's name, address and
-    location, not the client's; places already on it are kept as stored. Generate again afterwards."""
+    """Replace the trip's whole must-visit list (the trip form's edit mode; the trip assistant). Under the same rules
+    as the add and remove routes: places already on the list are kept as stored, new ones are loaded, checked against
+    the trip's stops (422 naming the place) and stamped as added by the caller, and leaving out a place someone else
+    added is 403 not_your_must_visit. Generate again afterwards."""
     trip_id = trip.id
     await service.wait_for_pending_save(trip_id)  # a generation still saving bumps the version first
     wanted = list({m.place_id: m for m in payload.must_visit}.values())
-    if len(wanted) > config.must_visit.max_places:
-        raise MustVisitTooMany(f"A trip can have at most {config.must_visit.max_places} must-visit places.")
+    max_places = config.must_visit.max_places
+    if len(wanted) > max_places:
+        raise MustVisitTooMany(f"A trip can have at most {max_places} must-visit places.")
 
-    current = {m.place_id: m for m in trip.must_visit}
-    new = [m for m in wanted if m.place_id not in current]
-    loaded: dict[str, MustVisitPlace] = {}
-    if new:  # one place lookup each (cached for a day); places already on the list cost nothing
-        request = trip_json_to_generate_request({**trip.model_dump(by_alias=True), "mustVisit": []})
-        area = await build_trip_area(request.trip_type, request.stops, request.round_trip,
-                                     request.preferences.detour_km, client, config)
-        places = await load_must_visits([MustVisitInput(place_id=m.place_id, name=m.name) for m in new],
-                                        client, config, [])
-        check_on_trip(places, area, config)
-        for m, p in zip(new, places):
-            # Stored under the id it was picked by (its OSM element), which place lookups resolve again.
-            loaded[m.place_id] = MustVisitPlace(
-                place_id=m.place_id, name=p.name, address=p.address,
-                location=LatLngIn(lat=p.location.lat, lng=p.location.lng), types=list(p.types),
-                primary_type=p.primary_type, added_by=caller.uid)
-    stored = [current.get(m.place_id) or loaded[m.place_id] for m in wanted]
+    on_list = {m.place_id for m in trip.must_visit}
+    loaded = await _load_new_must_visits(trip, [m for m in wanted if m.place_id not in on_list], client, config)
+    now = datetime.now(timezone.utc)
+    new_docs = {place_id: trips_repo.must_visit_doc(m, caller, now) for place_id, m in loaded.items()}
     updated = await run_in_threadpool(
-        trips_repo.set_must_visit, db, trip_id, stored, caller.uid, expected_version)
+        trips_repo.set_must_visit, db, trip_id, [m.place_id for m in wanted], new_docs, caller.uid, expected_version,
+        max_places)
     if updated is None:
         raise TripNotFound()
     return updated
@@ -413,6 +544,15 @@ async def set_preferences(
         changes["excludedStyles"] = payload.excluded_styles
     if payload.excluded_accommodations is not None:
         changes["excludedAccommodations"] = payload.excluded_accommodations
+    if payload.excluded_activities is not None:
+        changes["excludedActivities"] = [p.model_dump(by_alias=True) for p in payload.excluded_activities]
+    if payload.preferred_airlines is not None or "preferred_airline" in payload.model_fields_set:
+        # Several now; a client that sends only the one replaces the list with it.
+        from app.schemas.flights import sync_preferred_airlines
+        changes["preferredAirlines"], changes["preferredAirline"] = sync_preferred_airlines(
+            payload.preferred_airlines if payload.preferred_airlines is not None else [], payload.preferred_airline)
+    if payload.excluded_airlines is not None:
+        changes["excludedAirlines"] = list(dict.fromkeys(a.strip() for a in payload.excluded_airlines if a.strip()))
     if payload.detour_km is not None:
         try:
             check_off_path(trip.trip_type, payload.detour_km)

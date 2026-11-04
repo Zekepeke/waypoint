@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import pytest
 
 from recommendation_system import engine
+from recommendation_system.schemas import StopInput
 from recommendation_system.tests.fakes.places import FakePlacesClient, poi_id
 from recommendation_system.tests.helpers import make_request, road_trip_request
 
@@ -124,13 +125,15 @@ def test_must_visit_is_scheduled_even_when_style_is_excluded(config, fake_client
 
 
 
-def test_everything_in_an_excluded_area_is_left_out(config, fake_client):
+def test_an_excluded_place_leaves_out_its_own_grounds_not_the_streets_around_it(config, fake_client):
+    """A single place (not a city or region) covers only its own bounds: trips saved before activities had their own
+    list kept them with the excluded locations, and one sight left out must not empty the blocks around it."""
     from recommendation_system import geo
     from recommendation_system.domain import LatLng
     from recommendation_system.tests.fakes.places import STADIUM_ID
 
     center = LatLng(41.3809, 2.1228)
-    reach = 1.4 + config.search.excluded_buffer_km
+    reach = 1.4  # the stadium's own grounds
 
     def distances(res):
         where = {c.place.id: c.place.location for c in res.pool.candidates}
@@ -142,6 +145,29 @@ def test_everything_in_an_excluded_area_is_left_out(config, fake_client):
                  FakePlacesClient(config), config)
     assert all(d > reach for d in distances(result))
     assert result.days  # the rest of the city is still planned
+    nearby = run(make_request(), FakePlacesClient(config), config)
+    just_outside = {r.place_id for r, d in zip(nearby.recommendations, distances(nearby))
+                    if reach < d <= reach + config.search.excluded_buffer_km}
+    assert just_outside and just_outside <= {r.place_id for r in result.recommendations}  # no buffer around it
+
+
+def test_an_excluded_activity_leaves_out_that_place_only(config, fake_client):
+    from recommendation_system import geo
+
+    base = run(make_request(), fake_client, config)
+    target = next(r for r in base.recommendations if r.category not in config.meals.categories)
+    where = {c.place.id: c.place.location for c in base.pool.candidates}
+    neighbors = {r.place_id for r in base.recommendations if r.place_id != target.place_id
+                 and r.name != target.name and geo.haversine_km(where[r.place_id], where[target.place_id]) <= 2}
+    req = make_request()
+    req = req.model_copy(update={"preferences": req.preferences.model_copy(update={
+        "excluded_activities": [StopInput(place_id=target.place_id, name=target.name)]})})
+    client = FakePlacesClient(config)
+    result = run(req, client, config)
+    kept = {r.place_id for r in result.recommendations}
+    assert target.place_id not in kept and target.name not in {r.name for r in result.recommendations}
+    assert neighbors and neighbors <= kept  # nothing around it goes with it
+    assert ("place_area", target.place_id) not in client.calls  # never looked up as an area
 
 
 def test_a_road_trips_starting_city_only_has_breakfast(config, fake_client):

@@ -8,6 +8,7 @@ from pydantic import Field
 from recommendation_system.schemas.budget import BudgetSummary
 from recommendation_system.schemas.common import CamelModel
 from recommendation_system.schemas.itinerary import Day, LegOut, StopOut
+from recommendation_system.schemas.must_visit_result import MustVisitResult
 from recommendation_system.schemas.recommendation import Recommendation
 
 
@@ -30,6 +31,8 @@ class GenerateResponse(CamelModel):
     counts: Counts
     suggestions: list[Recommendation]
     warnings: list[str] = Field(default_factory=list)
+    # What this generation did with each of the trip's must-visit places (replaced by the next generation).
+    must_visit_results: list[MustVisitResult] = Field(default_factory=list)
     budget: Optional[BudgetSummary] = None
     # Only when asked for (?includePlan=true): the plan exactly as GET /plan returns it, so the client needn't
     # read it back. Status "enriching" when some weather, photos or details were still coming: GET /plan has them.
@@ -51,6 +54,8 @@ class TripPlanResponse(CamelModel):
     stops: list[StopOut] = Field(default_factory=list)
     suggestions: list[Recommendation] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    # From the last generation; empty for a plan generated before they were kept.
+    must_visit_results: list[MustVisitResult] = Field(default_factory=list)
     # Recomputed from the plan as it stands, so the traveler's own edits show in the total.
     budget: Optional[BudgetSummary] = None
     # The trip's version when this was read (set by GET /plan): what the next edit must send as expectedVersion.

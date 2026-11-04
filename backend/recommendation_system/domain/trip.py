@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -50,6 +51,15 @@ class Route:
     legs: list[RouteLeg]
 
 
+def driving_days(minutes: float, max_minutes: float, overrun_min: float = 0.0) -> int:
+    """Days to drive `minutes` at most `max_minutes` a day. A drive only a little over (by up to `overrun_min` in
+    all) is one longer day, not a full day and a stub the next: 6.4 hours with a 6-hour day is one day, not 5h40 and
+    then 45 minutes. With n days the average is still at most max_minutes + overrun_min / n."""
+    if max_minutes <= 0:
+        return 1
+    return max(1, math.ceil((minutes - max(0.0, overrun_min)) / max_minutes - 1e-9))
+
+
 @dataclass
 class Bubble:
     """One circle of the grid laid over a destination or stop. Nearby bubbles become one day."""
@@ -72,6 +82,17 @@ class SearchArea:
 
 
 @dataclass
+class MustVisitSkip:
+    """A must-visit the search could not use: why, and the sentence that explains it (the wording the route that
+    checks a must-visit when it is picked uses). Planning reports it as unscheduled instead of failing the trip."""
+
+    place_id: str
+    name: str
+    code: str  # "not_found" | "is_area" | "outside_trip"
+    message: str
+
+
+@dataclass
 class SearchPool:
     """Everything the search step produced. Re-planning from a stored pool skips search entirely."""
 
@@ -84,3 +105,8 @@ class SearchPool:
     order: Optional[list[int]] = None
     spots: Optional[list[int]] = None
     destination: Optional[int] = None
+    must_visit_skips: list[MustVisitSkip] = field(default_factory=list)  # must-visits the search had to leave out
+    # The id a must-visit was picked by -> the id of the place planned for it (a place search also found under a
+    # Wikidata id is planned under that one).
+    must_visit_ids: dict[str, str] = field(default_factory=dict)
+    user_stops: Optional[int] = None  # road trips: the first this-many stops are the traveler's (or chosen for them)

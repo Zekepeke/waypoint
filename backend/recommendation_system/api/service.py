@@ -13,14 +13,14 @@ from typing import Any, Awaitable, Iterable, Optional, Union
 from google.cloud.firestore import Client as FirestoreClient
 from starlette.concurrency import run_in_threadpool
 
-from app.errors import RecommendationsNotGenerated
+from app.errors import RecommendationsNotGenerated, TripNotFound
 from app.repositories import trip_versions as versions
 from app.services.weather import WeatherService
 from app.services.wikipedia import WikipediaService
-from recommendation_system import engine
+from recommendation_system import engine, search
 from recommendation_system.budget import summarize
 from recommendation_system.config import RecommenderConfig, get_recommender_settings
-from recommendation_system.domain import Bubble, LatLng, ResolvedStop, RouteLeg, SearchPool
+from recommendation_system.domain import Bubble, LatLng, MustVisitSkip, ResolvedStop, RouteLeg, SearchPool
 from recommendation_system.engine import GenerationResult
 from recommendation_system.places import PlacesClient
 from recommendation_system.places.details import WikiDetailsClient, fill_plan_details
@@ -36,6 +36,7 @@ from recommendation_system.schemas import (
     GenerateResponse,
     LatLngOut,
     LegOut,
+    MustVisitResult,
     Recommendation,
     RecommendationList,
     StopOut,
@@ -57,7 +58,10 @@ WEATHER_BUDGET_S = 2.5
 ENRICH_BUDGET_S = 1.2
 # Photos looked up while generating: every scheduled visit, then the best suggestions (what the plan page shows
 # first; frontend PREFETCHED_SUGGESTIONS). The rest are looked up when their cards come into view.
-PHOTO_SUGGESTIONS = 24
+PHOTO_SUGGESTIONS = 6
+# Card photos looked up while a plan is generated: its first days' visits only, the ones opened first. The plan page
+# asks for the rest as they're viewed (and slowly in the background), so a long trip isn't hundreds of lookups at once.
+PHOTO_DAYS_AT_GENERATION = 2
 # The API answers generate before the plan is saved (saving ~1,000 places takes a second or two) and every read or
 # write of the plan waits for it (wait_for_pending_save). That works because the backend is one process; with
 # several workers, a request could reach one that isn't holding the save, so set this False there. Tests set it
@@ -133,6 +137,8 @@ def _stored_pool(
     searched = latest.get("searchedActivityTypes")
     if searched is None or not set(activity_types) <= set(searched):
         return None
+    if "mustVisitPlaceIds" not in latest and (latest.get("request") or {}).get("mustVisit"):
+        return None  # searched before the planner kept which place each must-visit became: search once more
     stops = [
         ResolvedStop(index=s["index"], query=s["query"], name=s["name"], place_id=s.get("placeId"),
                      location=LatLng(s["location"]["lat"], s["location"]["lng"]), radius_km=s["radiusKm"],
@@ -143,8 +149,32 @@ def _stored_pool(
     bubbles = [Bubble(b["index"], b["stopIndex"], LatLng(b["lat"], b["lng"]), b["radiusKm"])
                for b in latest.get("bubbles", [])]
     candidates = [candidate_from_recommendation(r) for r in repo.load_recommendations(db, trip_id)]
-    pool = SearchPool(stops=stops, legs=legs, candidates=candidates, bubbles=bubbles, places_requests=0)
+    # The must-visits the search had to leave out stay left out while the search is reused (a trip's stops and
+    # distances are part of the fingerprint, so what made them unusable hasn't changed).
+    skips = [MustVisitSkip(k["placeId"], k["name"], k["code"], k["message"]) for k in latest.get("mustVisitSkips") or []]
+    route = latest.get("routeOrder")  # a round trip's loop or anchor route: re-planning keeps the order it searched
+    pool = SearchPool(stops=stops, legs=legs, candidates=candidates, bubbles=bubbles, places_requests=0,
+                      order=route.get("order") if route else None, spots=route.get("spots") if route else None,
+                      destination=route.get("destination") if route else None,
+                      user_stops=route.get("userStops") if route else None,
+                      must_visit_skips=skips, must_visit_ids=dict(latest.get("mustVisitPlaceIds") or {}))
     return pool, list(searched)
+
+
+async def _went_somewhere_excluded(
+    pool: SearchPool, request: GenerateRequest, client: PlacesClient, config: RecommenderConfig,
+) -> bool:
+    """Whether a stored road-trip search picked a stop by itself (a round trip's destination or way home, a city on
+    the way: every stop after the traveler's own) that is now excluded. Excluding a place later then searches again;
+    the traveler's own stops are theirs to keep."""
+    picked = pool.stops[len(request.stops):]
+    excluded = list(request.excluded_places) + list(request.preferences.excluded_places)
+    if not picked or not excluded:
+        return False
+    avoid = search.PlacesToAvoid.of(excluded, search.resolve_excluded_areas(excluded, client, config))
+    areas = await avoid.resolved_areas()
+    return any(s.place_id in avoid.ids or s.name.strip().lower() in avoid.names
+               or search.in_excluded_area(s.location, areas) for s in picked)
 
 
 def _metadata(result: GenerationResult, fingerprint: str, config: RecommenderConfig, reused: bool,
@@ -162,8 +192,16 @@ def _metadata(result: GenerationResult, fingerprint: str, config: RecommenderCon
         "routeLegs": [{"distanceKm": l.distance_km, "durationMin": l.duration_min} for l in result.pool.legs],
         "bubbles": [{"index": b.index, "stopIndex": b.stop_index, "lat": b.center.lat, "lng": b.center.lng,
                      "radiusKm": b.radius_km} for b in result.pool.bubbles],
+        # The order the road trip drives its stops in (a loop, or via a return anchor), which re-planning needs.
+        "routeOrder": ({"order": result.pool.order, "spots": result.pool.spots, "destination": result.pool.destination,
+                        "userStops": result.pool.user_stops} if result.pool.order is not None else None),
         "counts": result.counts.model_dump(by_alias=True),
         "warnings": result.warnings,
+        # What became of each must-visit, replaced by every generation; the skips are what a reused search remembers.
+        "mustVisitResults": [r.model_dump(by_alias=True, mode="json") for r in result.must_visit_results],
+        "mustVisitPlaceIds": dict(result.pool.must_visit_ids),
+        "mustVisitSkips": [{"placeId": k.place_id, "name": k.name, "code": k.code, "message": k.message}
+                           for k in result.pool.must_visit_skips],
         # What the plan cost when generated; get_plan adds the plan up again from these after the traveler's edits.
         "budget": result.budget.model_dump(by_alias=True, mode="json") if result.budget else None,
         "transitPerDayUsd": result.transit_per_day,
@@ -326,6 +364,8 @@ async def generate_for_trip(
     activity_types = searched_activity_types(request, config)
     stored = None if request.refresh_search else await run_in_threadpool(
         _stored_pool, db, trip_id, fingerprint, activity_types)
+    if stored and request.trip_type == "road_trip" and await _went_somewhere_excluded(stored[0], request, client, config):
+        stored = None  # it picked a stop the traveler has since excluded: search again, without it
     pool = stored[0] if stored else None
     reused = pool is not None
     if stored:  # the stored pool still holds everything it searched for, so later style changes can use it all
@@ -371,15 +411,18 @@ async def generate_for_trip(
         except Exception as wiki_exc:
             logger.warning("Wikipedia photo enrichment failed: %s", wiki_exc)
 
+    details = asyncio.ensure_future(_fill_details(result.days, result.recommendations))
+
     async def place_photos() -> dict[str, dict[str, Any]]:
+        # Pictures only once the places are chosen and their details are in: one burst of Wikimedia requests at a
+        # time, not the details, image links and photo searches together (Wikimedia throttles a server per burst).
+        await asyncio.wait({details})
+        await _direct_images(result.days, result.recommendations)
         if photo_finder is None:
             return {}
-        found, _ = await asyncio.gather(_find_plan_photos(result.days, result.recommendations, photo_finder),
-                                        _direct_images(result.days, result.recommendations))
-        return found
+        return await _find_plan_photos(result.days, result.recommendations, photo_finder)
 
     photos = asyncio.ensure_future(place_photos())
-    details = asyncio.ensure_future(_fill_details(result.days, result.recommendations))
     others = [asyncio.ensure_future(t) for t in (weather(), wikipedia_photos())]
     enrichment = {photos, details, *others}
     metadata = _metadata(result, fingerprint, config, reused, activity_types)
@@ -395,6 +438,8 @@ async def generate_for_trip(
             # Only now is the plan complete for anyone reading it, so this is when other members' pages are told.
             try:
                 versions.bump_version(db, trip_id, updated_by)
+            except TripNotFound:  # deleted while it was being planned: nobody is left to tell
+                logger.info("Trip %s was deleted while its plan was being made", trip_id)
             except Exception:
                 logger.exception("Couldn't bump trip %s's version after saving its plan", trip_id)
 
@@ -509,7 +554,7 @@ def _generate_response(trip_id: str, now: datetime, config: RecommenderConfig, r
         trip_id=trip_id, generated_at=now, config_version=config.version, reused_search_pool=reused,
         places_requests=result.places_requests, stops=result.stops, legs=result.legs, days=result.days,
         counts=result.counts, suggestions=result.suggestions(config.selection.suggestions_in_response),
-        warnings=result.warnings, budget=result.budget,
+        warnings=result.warnings, budget=result.budget, must_visit_results=result.must_visit_results,
     )
     if include_plan:
         suggested = sorted((r for r in result.recommendations if r.status == "suggested"), key=lambda r: r.rank)
@@ -520,12 +565,13 @@ def _generate_response(trip_id: str, now: datetime, config: RecommenderConfig, r
 
 async def _find_plan_photos(days: list[Day], recommendations: list[Recommendation],
                             finder: PlacePhotoFinder) -> dict[str, dict[str, Any]]:
-    """A photo for each scheduled visit and the best suggestions that lack one (places/photos.py), set on the visits
+    """A photo for each visit of the first PHOTO_DAYS_AT_GENERATION days and the best suggestions that lack one
+    (places/photos.py), set on the visits
     and recommendations in place as POST /locations/place-photos would store them. Scheduled visits are asked for
     first. A lookup that failed (not one that found nothing) is left for the plan page to try again. Returns what
     was found, as stored (repo.photo_fields) by place id."""
     wanted: dict[str, tuple[str, LatLngOut]] = {}
-    for day in days:
+    for day in days[:PHOTO_DAYS_AT_GENERATION]:
         for act in day.activities:
             if act.place_id and act.location and not act.image_url and not act.photo_checked:
                 wanted.setdefault(act.place_id, (act.name, act.location))
@@ -561,11 +607,13 @@ async def _find_plan_photos(days: list[Day], recommendations: list[Recommendatio
 
 async def _direct_images(days: list[Day], recommendations: list[Recommendation]) -> None:
     """Point the plan's Wikipedia images (Special:FilePath links, two uncacheable redirects each) straight at the
-    same files on Wikimedia's CDN, for every place the plan page shows, and drop images deleted from Commons (the
+    same files on Wikimedia's CDN, for the places the plan chose and its first suggestions, and drop images deleted from Commons (the
     card then finds a photo of the place or shows a map, as it would after the broken image). Never fails: a link
     it can't look up still works, just slower."""
     shown: list[Union[Activity, Recommendation]] = [a for d in days for a in d.activities if a.image_url]
-    shown += [r for r in recommendations if r.image_url and r.status in ("scheduled", "suggested")]
+    # The places the plan chose (and the first suggestions), not every suggestion: those resolve when shown.
+    suggested = sorted((r for r in recommendations if r.image_url and r.status == "suggested"), key=lambda r: r.rank)
+    shown += [r for r in recommendations if r.image_url and r.status == "scheduled"] + suggested[:PHOTO_SUGGESTIONS]
     try:
         direct = await direct_commons_urls(shared_http(), get_recommender_settings().wikimedia_user_agent,
                                            [p.image_url for p in shown if p.image_url])
@@ -593,6 +641,7 @@ def plan_response(trip_id: str, latest: Optional[dict[str, Any]], days: list[Day
         stops=[StopOut.model_validate(s) for s in latest.get("stops", [])],
         suggestions=suggestions,
         warnings=list(latest.get("warnings") or []),
+        must_visit_results=[MustVisitResult.model_validate(r) for r in latest.get("mustVisitResults") or []],
         budget=current_budget(latest, days),
     )
 
@@ -610,6 +659,8 @@ async def _fill_details(days: list[Day], recommendations: list[Recommendation]) 
 
 def _extract_excluded_from_request(req_dict: dict[str, Any]) -> tuple[set[str], set[str]]:
     ex_places = req_dict.get("excludedPlaces", []) or req_dict.get("preferences", {}).get("excludedPlaces", []) or []
+    # and the single places taken out of the trip
+    ex_places = [*ex_places, *((req_dict.get("preferences") or {}).get("excludedActivities") or [])]
     ids: set[str] = set()
     names: set[str] = set()
     for p in ex_places:
@@ -621,6 +672,17 @@ def _extract_excluded_from_request(req_dict: dict[str, Any]) -> tuple[set[str], 
             if name:
                 names.add(str(name).strip().lower())
     return ids, names
+
+
+def without_left_out(places: list[Recommendation], left_out: Iterable[Any]) -> list[Recommendation]:
+    """`places` less the activities the traveler took out of the trip since its plan was made (excluding one only
+    saves it to the trip's preferences.excludedActivities, without planning again): by id, Wikidata id or name."""
+    ids = {getattr(p, "place_id", None) for p in left_out} - {None}
+    names = {(getattr(p, "name", "") or "").strip().lower() for p in left_out} - {""}
+    if not ids and not names:
+        return places
+    return [r for r in places if r.place_id not in ids and (not r.wikidata or r.wikidata not in ids)
+            and r.name.strip().lower() not in names]
 
 
 def list_recommendations(

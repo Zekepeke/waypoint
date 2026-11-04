@@ -380,8 +380,11 @@ async def validate_road_trip_route(
         start_item = payload.stops[0]
 
     end_item: Optional[PlaceItem] = None
-    end_city = payload.starting_city if payload.is_round_trip else payload.ending_city
-    end_pid = payload.starting_city_place_id if payload.is_round_trip else payload.ending_city_place_id
+    # A round trip's ending city is the destination it turns around at; with none, the trip only comes back.
+    if payload.is_round_trip and not payload.ending_city:
+        end_city, end_pid = payload.starting_city, payload.starting_city_place_id
+    else:
+        end_city, end_pid = payload.ending_city, payload.ending_city_place_id
     if end_city:
         end_item = PlaceItem(
             name=end_city.split(",")[0].strip(),
@@ -785,6 +788,21 @@ async def _value(value: TripOut) -> TripOut:
     return value
 
 
+def drive_order(latest: dict, stop_count: int, round_trip: bool) -> list[int]:
+    """The plan's stops (by index) in the order the trip drives them. A plan is stored with its stops in the order
+    they were listed, plus (round trips) the order it drives: start, the places and a way home through the return
+    stop it added, then back to the start. A plan without that order is listed stop by stop, and a round trip's still
+    comes home at the end, so the route never stops at the last place."""
+    saved = (latest.get("routeOrder") or {}).get("order")
+    if (isinstance(saved, list) and len(saved) >= 2
+            and all(isinstance(i, int) and 0 <= i < stop_count for i in saved)):
+        return list(saved)
+    order = list(range(stop_count))
+    if round_trip and stop_count >= 2:
+        order.append(0)
+    return order
+
+
 def _stops_key(coords: list[tuple[float, float]], items: list[TripRouteStop]) -> str:
     """What a stored route was routed through: the stops' rounded coordinates and names."""
     return json.dumps([[round(lat, 5), round(lng, 5), item.name, item.place_id]
@@ -835,25 +853,27 @@ async def get_trip_route(
     )
     trip = loaded_trip
 
-    # 1. Attempt to gather stops and coordinates from the latest generated itinerary
+    # 1. Attempt to gather stops and coordinates from the latest generated itinerary, in the order it drives them
     stop_coords: list[tuple[float, float]] = []
     stop_items: list[TripRouteStop] = []
 
     if latest and latest.get("stops"):
-        for s in latest.get("stops", []):
+        plan_stops = latest.get("stops", [])
+        by_index: dict[int, tuple[tuple[float, float], TripRouteStop]] = {}
+        for i, s in enumerate(plan_stops):
             loc = s.get("location") or {}
             lat = loc.get("lat")
             lng = loc.get("lng")
             if lat is not None and lng is not None:
-                stop_coords.append((float(lat), float(lng)))
-                stop_items.append(
-                    TripRouteStop(
-                        name=s.get("name") or s.get("query") or "Stop",
-                        place_id=s.get("placeId"),
-                        latitude=float(lat),
-                        longitude=float(lng),
-                    )
-                )
+                by_index[i] = ((float(lat), float(lng)), TripRouteStop(
+                    name=s.get("name") or s.get("query") or "Stop",
+                    place_id=s.get("placeId"),
+                    latitude=float(lat),
+                    longitude=float(lng),
+                ))
+        order = drive_order(latest, len(plan_stops), trip.round_trip is True or trip.is_round_trip is True)
+        stop_coords = [by_index[i][0] for i in order if i in by_index]
+        stop_items = [by_index[i][1] for i in order if i in by_index]
 
     # 2. If latest generation has < 2 stops, resolve from trip.stops or city fields
     if len(stop_coords) < 2 and trip.stops:

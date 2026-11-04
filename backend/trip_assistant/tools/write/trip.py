@@ -15,6 +15,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel, Field
 
 from app.schemas.trips import TripOut, check_budget, check_dates
+from app.services import must_visit_rules as rules
 from recommendation_system.config import RecommenderConfig
 from scheduling.trip_input_adapter import map_style_to_engine
 from trip_assistant.changes.draft import MIXED
@@ -89,8 +90,9 @@ def _match(items: Sequence[PlaceRef], ref: str) -> Optional[PlaceRef]:
 
 
 class _Builder:
-    def __init__(self, trip: TripOut, base: Optional[TripFieldChanges], config: RecommenderConfig) -> None:
-        self.trip, self.config = trip, config
+    def __init__(self, trip: TripOut, base: Optional[TripFieldChanges], config: RecommenderConfig,
+                 user_id: str = "") -> None:
+        self.trip, self.config, self.user_id = trip, config, user_id
         self.changes = (base or TripFieldChanges()).model_copy(deep=True)
         self.fields: list[FieldDiff] = []
         self.lines: list[str] = []
@@ -184,6 +186,13 @@ class _Builder:
             found = _match(new, ref)
             if found is None:
                 raise Problem(f"'{ref}' isn't on the must-visit list ({_names([m.name for m in new])}).")
+            # Must-visits are shared: only the member who added one can take it off (Story 13).
+            members = {uid: {"role": m.role, "username": m.username} for uid, m in self.trip.trip_members.items()}
+            for entry in (m for m in self.trip.must_visit if m.place_id == found.place_id):
+                if rules.entry_added_by(entry.model_dump(), members) != self.user_id:
+                    who = rules.entry_username(entry.model_dump(), members) or "another member"
+                    raise Problem(f"{found.name} is a must-visit {who} added, so only they can take it off the list. "
+                                  "Tell the traveler that, and offer to change something else.")
             new.remove(found)
         for place in add:
             if any(m.place_id == place.place_id for m in new):
@@ -295,7 +304,7 @@ class ProposeTripChange(Tool[TripChangeArgs]):
                 if found is None:
                     raise Problem(f"Couldn't find a town or city called '{name}'.")
                 stops_add.append(found)
-            builder = _Builder(trip, draft.trip_changes, config)
+            builder = _Builder(trip, draft.trip_changes, config, ctx.user_id)
             builder.stops(stops_add, args.remove_stops)
             builder.dates(args)
             builder.budget(args.budget)

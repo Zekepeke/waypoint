@@ -25,6 +25,7 @@ from recommendation_system.schemas.itinerary import (
     TransitWeather,
     WaypointWeather,
 )
+from recommendation_system.schemas.must_visit_result import MustVisitResult
 from recommendation_system.schemas.recommendation import Recommendation
 from recommendation_system.schemas.request import GenerateRequest, MustVisitInput, StopInput, TripPreferences
 from recommendation_system.schemas.responses import Counts, GenerateResponse, RecommendationList, TripPlanResponse
@@ -47,6 +48,7 @@ __all__ = [
     "LocationOptionOut",
     "LocationOptions",
     "MustVisitInput",
+    "MustVisitResult",
     "Pace",
     "PlaceId",
     "Recommendation",

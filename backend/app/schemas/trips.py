@@ -3,11 +3,12 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Annotated, Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
-from app.schemas.flights import FlightRouteResponse
-from app.schemas.hotels import HotelSearchResponse
+from app.schemas.flights import FlightRouteResponse, SideTripFlights, sync_preferred_airlines
+from app.schemas.hotels import HotelSearchResponse, StayHotels
+from app.services import must_visit_rules as rules
 from recommendation_system.config import get_recommender_config
 from recommendation_system.schemas.request import check_off_path
 
@@ -29,6 +30,11 @@ class PlaceItem(_CamelModel):
     types: list[str] = Field(default_factory=list)
 
 
+def _only_places(value: Any) -> Any:
+    """Excluded activities as places; anything else saved there (an early draft stored bare names) is dropped."""
+    return [v for v in value if isinstance(v, (dict, PlaceItem))] if isinstance(value, list) else value
+
+
 class TripPreferencesInput(_CamelModel):
     budget: Optional[float] = Field(default=None, ge=0)
     pace: Pace = "moderate"
@@ -42,7 +48,8 @@ class TripPreferencesInput(_CamelModel):
     activity_requests: Optional[str] = Field(default=None, max_length=1000)
     accommodation_requests: Optional[str] = Field(default=None, max_length=1000)
     daily_driving_distance: Optional[float] = Field(default=None, gt=0, le=1500)  # miles, road trips
-    preferred_airline: Optional[str] = None
+    preferred_airline: Optional[str] = None  # the first of preferred_airlines, for what reads only one
+    preferred_airlines: list[str] = Field(default_factory=list)
     preferred_hotel: Optional[str] = None
     suggest_hotels: bool = True
     suggest_transport: bool = True
@@ -57,6 +64,12 @@ class TripPreferencesInput(_CamelModel):
     must_visit_detour_km: Optional[float] = Field(default=None, ge=0)
     excluded_locations: list[PlaceItem] = Field(default_factory=list)
     excluded_styles: list[str] = Field(default_factory=list)
+    # Single places (a museum, a restaurant) left out of the plan by id and name. Unlike excluded locations,
+    # nothing around them is: excluding one sight doesn't empty the streets near it.
+    excluded_activities: list[PlaceItem] = Field(default_factory=list)
+    excluded_airlines: list[str] = Field(default_factory=list)  # flights on these are never offered
+
+    _activities_are_places = field_validator("excluded_activities", mode="before")(_only_places)
 
     @property
     def off_path_km(self) -> Optional[float]:
@@ -70,6 +83,8 @@ class TripPreferencesInput(_CamelModel):
             self.trip_styles = self.styles
         elif self.trip_styles and not self.styles:
             self.styles = self.trip_styles
+        self.preferred_airlines, self.preferred_airline = sync_preferred_airlines(
+            self.preferred_airlines, self.preferred_airline)
         return self
 
 
@@ -86,6 +101,7 @@ class TripPreferencesOut(_CamelModel):
     accommodation_requests: Optional[str] = None
     daily_driving_distance: Optional[float] = None
     preferred_airline: Optional[str] = None
+    preferred_airlines: list[str] = Field(default_factory=list)  # saved trips with one airline read it as the list
     preferred_hotel: Optional[str] = None
     suggest_hotels: bool = True
     suggest_transport: bool = True
@@ -96,6 +112,16 @@ class TripPreferencesOut(_CamelModel):
     must_visit_detour_km: Optional[float] = None
     excluded_locations: list[PlaceItem] = Field(default_factory=list)
     excluded_styles: list[str] = Field(default_factory=list)
+    excluded_activities: list[PlaceItem] = Field(default_factory=list)
+    excluded_airlines: list[str] = Field(default_factory=list)
+
+    _activities_are_places = field_validator("excluded_activities", mode="before")(_only_places)
+
+    @model_validator(mode="after")
+    def _one_airline_or_several(self) -> "TripPreferencesOut":
+        self.preferred_airlines, self.preferred_airline = sync_preferred_airlines(
+            self.preferred_airlines, self.preferred_airline)
+        return self
 
 
 class LatLngIn(_CamelModel):
@@ -112,7 +138,27 @@ class MustVisitPlace(_CamelModel):
     location: Optional[LatLngIn] = None
     types: list[str] = Field(default_factory=list)
     primary_type: Optional[str] = None
-    added_by: Optional[str] = None  # uid of the trip member who asked for it
+    # Set by the backend, never taken from a request: who added it and when. Read from a trip, an old entry without
+    # them is filled in (id = its place id, added by the owner) by TripOut.
+    id: Optional[str] = None
+    added_by: Optional[str] = None  # uid of the trip member who added it
+    added_by_username: Optional[str] = None
+    added_at: Optional[datetime] = None
+
+
+class MustVisitAdd(_CamelModel):
+    """Body of POST /trips/{tripId}/must-visit: one place picked from the must-visit search. The backend loads the
+    place itself, so only its id is used (the name is for messages)."""
+
+    place_id: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,512}$")]
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+
+
+class MustVisitList(_CamelModel):
+    """GET /trips/{tripId}/must-visit: the trip's shared list, each entry with who added it."""
+
+    must_visit: list[MustVisitPlace] = Field(default_factory=list)
+    version: int = 0
 
 
 class MustVisitUpdate(_CamelModel):
@@ -200,6 +246,7 @@ class PreferencesUpdate(_CamelModel):
     detour_km: Optional[float] = Field(default=None, ge=0)
     accommodations: Optional[list[str]] = None
     preferred_airline: Optional[str] = None
+    preferred_airlines: Optional[list[str]] = None  # replaces preferred_airline (it becomes the first)
     activities: Optional[list[str]] = None
     activity_requests: Optional[str] = Field(default=None, max_length=1000)
     accommodation_requests: Optional[str] = Field(default=None, max_length=1000)
@@ -207,6 +254,8 @@ class PreferencesUpdate(_CamelModel):
     excluded_locations: Optional[list[PlaceItem]] = None
     excluded_styles: Optional[list[str]] = None
     excluded_accommodations: Optional[list[str]] = None
+    excluded_activities: Optional[list[PlaceItem]] = None
+    excluded_airlines: Optional[list[str]] = None
     suggest_hotels: Optional[bool] = None
     suggest_transport: Optional[bool] = None
 
@@ -468,6 +517,10 @@ class TripOut(_CamelModel):
     image_credit_url: Optional[str] = None
     flight_route: Optional[FlightRouteResponse] = None
     hotel_options: Optional[HotelSearchResponse] = None
+    # A road trip's hotels for each place it sleeps (GET /trips/{id}/hotels/stays), saved with the traveler's picks.
+    stay_hotels: list[StayHotels] = Field(default_factory=list)
+    # A destination trip's flights to its extra destinations (GET /trips/{id}/flights/side-trips), or why it drives.
+    side_trip_flights: Optional[SideTripFlights] = None
 
     @model_validator(mode="before")
     @classmethod
@@ -497,6 +550,44 @@ class TripOut(_CamelModel):
                 data["trip_members"] = norm
         return data
 
+    @model_validator(mode="after")
+    def _attribute_must_visits(self) -> "TripOut":
+        """Fill in what entries stored before Story 13 lack (id, who added them: the owner) and show each adder's
+        current username."""
+        if not self.must_visit:
+            return self
+        members = {uid: {"role": m.role, "username": m.username} for uid, m in self.trip_members.items()}
+        self.must_visit = [
+            m.model_copy(update={
+                "id": rules.entry_id(m.model_dump()),
+                "added_by": rules.entry_added_by(m.model_dump(), members),
+                "added_by_username": rules.entry_username(m.model_dump(), members),
+            })
+            for m in self.must_visit
+        ]
+        return self
+
+    @model_validator(mode="after")
+    def _without_avoided_airlines(self) -> "TripOut":
+        """The flights as the traveler sees them: none when they switched flight suggestions off, none on an airline
+        they avoid, and whether the chosen one is on an airline they prefer (FlightRouteResponse.for_traveler). Firestore keeps every option found, so un-avoiding an
+        airline brings its flights back without a new search."""
+        prefs = self.preferences
+        if not prefs.suggest_transport:
+            # Flights switched off: none shown, those found before included (they stay stored for switching back).
+            from app.schemas.flights import FLIGHTS_OFF
+            if self.flight_route is not None:
+                self.flight_route = FlightRouteResponse(has_flight=False, fallback_reason=FLIGHTS_OFF)
+            if self.side_trip_flights is not None:
+                self.side_trip_flights = SideTripFlights()
+            return self
+        if self.flight_route is not None:
+            self.flight_route = self.flight_route.for_traveler(prefs.preferred_airlines, prefs.excluded_airlines)
+        if self.side_trip_flights is not None:
+            self.side_trip_flights = self.side_trip_flights.for_traveler(
+                prefs.preferred_airlines, prefs.excluded_airlines)
+        return self
+
 
 class RoadTripRouteValidationRequest(_CamelModel):
     trip_type: TripType = "road_trip"
@@ -514,3 +605,30 @@ class RoadTripRouteValidationResponse(_CamelModel):
     valid: bool = True
     message: Optional[str] = None
 
+
+
+class SuggestedPlaceOut(_CamelModel):
+    """A city or national park worth adding to the trip as a stop of its own."""
+    place_id: str
+    name: str
+    latitude: float
+    longitude: float
+    kind: Literal["city", "park"]
+    reason: str  # what draws people there, in a few words
+    summary: Optional[str] = None
+    population: Optional[int] = None
+    # Destination trips: km from the main destination. Road trips: km off the road, and how far along the drive.
+    distance_km: float
+    along_km: Optional[float] = None
+
+
+class TripSuggestedPlaces(_CamelModel):
+    places: list[SuggestedPlaceOut] = Field(default_factory=list)
+    note: Optional[str] = None  # why there are none, when that's not just "none found"
+
+
+class AdditionalLocationAdd(_CamelModel):
+    """Body of POST /trips/{tripId}/additional-locations: a suggested city or park (GET .../suggested-places)."""
+    name: str = Field(min_length=1, max_length=200)
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)

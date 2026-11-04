@@ -8,6 +8,7 @@ import ViewingNow, { type Viewer } from "./ViewingNow";
 import type { LocationSharingStatus } from "@/lib/useLocationSharing";
 import type { DayNavItem } from "./DayNavigationRow";
 import type { TripMember, BudgetSummary } from "@/lib/api";
+import { Button } from "@/components/ui";
 
 export interface PlanningHeaderProps {
   tripTitle?: string | null;
@@ -32,6 +33,10 @@ export interface PlanningHeaderProps {
   onShare: () => void;
   /** Opens the members panel. Omitted for anyone who isn't a member of the trip. */
   onMembers?: () => void;
+  /** Opens the trip's must-visit places. Omitted for anyone who isn't a member of the trip. */
+  onMustVisits?: () => void;
+  /** How many must-visit places the trip has, shown on the button. */
+  mustVisitCount?: number;
   /** The signed-in user's role on this trip, shown as a badge by the title. */
   role?: "owner" | "editor" | null;
   /** Other members with the trip open right now. */
@@ -46,9 +51,16 @@ export interface PlanningHeaderProps {
   dayItems?: DayNavItem[];
   selectedDay?: number | null;
   onSelectDay?: (dayNumber: number | null) => void;
+  /** Destination trips: a pseudo-day after All Days for each flight, picking one highlights its path on the map. */
+  flightLegs?: { id: string; label: string; beforeDayIndex?: number }[];
+  activeFlightLeg?: number | null;
+  onSelectFlightLeg?: (index: number) => void;
   members?: TripMember[];
   /** Trip budget summary displayed simply in the middle of header */
   budgetSummary?: BudgetSummary | null;
+  /** The trip's full cost as the budget tracker counts it (every flight and stay, the traveler's picks); the plan's
+   * own total when not given. */
+  totalUsd?: number | null;
   onOpenBudget?: () => void;
 }
 
@@ -86,6 +98,8 @@ export default function PlanningHeader({
   onDateValidationError,
   onShare,
   onMembers,
+  onMustVisits,
+  mustVisitCount = 0,
   role = null,
   viewers = [],
   onSettings,
@@ -94,8 +108,12 @@ export default function PlanningHeader({
   dayItems,
   selectedDay = null,
   onSelectDay,
+  flightLegs,
+  activeFlightLeg = null,
+  onSelectFlightLeg,
   members,
   budgetSummary,
+  totalUsd,
   onOpenBudget,
 }: PlanningHeaderProps) {
   const tripTypeLabel = tripType === "destination" ? "Destination Trip" : "Road Trip";
@@ -194,19 +212,19 @@ export default function PlanningHeader({
                 {budgetSummary.budgetUsd != null ? (
                   <>
                     <span className="text-muted font-normal">Budget: </span>
-                    ${Math.round(budgetSummary.totalUsd).toLocaleString()}
+                    ${Math.round(totalUsd ?? budgetSummary.totalUsd).toLocaleString()}
                     <span className="text-muted font-normal"> / ${Math.round(budgetSummary.budgetUsd).toLocaleString()}</span>
                   </>
                 ) : (
                   <>
                     <span className="text-muted font-normal">Est. Total: </span>
-                    ${Math.round(budgetSummary.totalUsd).toLocaleString()}
+                    ${Math.round(totalUsd ?? budgetSummary.totalUsd).toLocaleString()}
                   </>
                 )}
               </span>
               {travelerCount > 1 && (
                 <span className="text-[10px] text-muted font-normal hidden lg:inline">
-                  (${Math.round(budgetSummary.totalUsd / travelerCount).toLocaleString()}/person)
+                  (${Math.round((totalUsd ?? budgetSummary.totalUsd) / travelerCount).toLocaleString()}/person)
                 </span>
               )}
               <svg
@@ -246,6 +264,12 @@ export default function PlanningHeader({
             </Link>
           )}
 
+          {onMustVisits && (
+            <Button variant="secondary" size="sm" onClick={onMustVisits}>
+              Must-visits ({mustVisitCount})
+            </Button>
+          )}
+
           {onMembers && (
             <button
               type="button"
@@ -267,22 +291,48 @@ export default function PlanningHeader({
         </div>
       </div>
 
-      {/* Row 2: Top Bar Horizontal Day Navigation Bar spanning full width across the page (matching user image) */}
+      {/* Row 2: Top Bar Horizontal Day Navigation Bar. Fixed height: if picking a day changed it, the map below would
+          resize, and each resize blanks the map until it redraws (the day-switch flicker). */}
       {dayItems && dayItems.length > 0 && (
-        <div className="w-full border-t border-border/60 py-2 px-4 md:px-6 flex items-center gap-6 overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden scroll-smooth select-none bg-panel">
+        <div className="w-full h-10 shrink-0 border-t border-border/60 px-4 md:px-6 flex items-center gap-6 overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden scroll-smooth select-none bg-panel">
           <button
             type="button"
             onClick={() => onSelectDay?.(null)}
-            className={`text-xs uppercase tracking-wider font-mono transition-colors shrink-0 cursor-pointer ${
-              selectedDay === null
-                ? "text-stone-900 font-bold border-b-2 border-stone-900 pb-0.5"
-                : "text-stone-400 font-medium hover:text-stone-700"
+            className={`text-xs uppercase tracking-wider font-mono transition-colors shrink-0 cursor-pointer border-b-2 pb-0.5 ${
+              selectedDay === null && activeFlightLeg === null
+                ? "text-stone-900 font-bold border-stone-900"
+                : "text-stone-400 font-medium hover:text-stone-700 border-transparent"
             }`}
           >
             All Days
           </button>
 
-          {dayItems.map((item) => {
+
+          {[...dayItems, null].map((item, dayIndex) => {
+            // Flights sit in the bar where they happen: just before the day they come ahead of, the last ones after it.
+            const flightsHere = (flightLegs ?? [])
+              .map((leg, i) => ({ leg, i }))
+              .filter(({ leg }) => Math.min(leg.beforeDayIndex ?? dayItems.length, dayItems.length) === dayIndex);
+            const flightButtons = flightsHere.map(({ leg, i }) => {
+              const isFlightActive = activeFlightLeg === i;
+              return (
+                <button
+                  key={leg.id}
+                  type="button"
+                  onClick={() => onSelectFlightLeg?.(i)}
+                  aria-pressed={isFlightActive}
+                  className={`text-xs uppercase tracking-wider font-mono transition-colors shrink-0 cursor-pointer flex items-center gap-1.5 border-b-2 pb-0.5 ${
+                    isFlightActive
+                      ? "text-stone-900 font-bold border-stone-900"
+                      : "text-stone-400 font-medium hover:text-stone-700 border-transparent"
+                  }`}
+                >
+                  <span aria-hidden="true">✈️</span>
+                  {leg.label}
+                </button>
+              );
+            });
+            if (!item) return <React.Fragment key="flights-end">{flightButtons}</React.Fragment>;
             const isActive = selectedDay === item.dayNumber;
             const subtitleMatch = item.dayTitle.match(/(?:·|:|-)\s*([^·:-]+)$/);
             const destinationLabel = subtitleMatch && subtitleMatch[1]
@@ -290,14 +340,15 @@ export default function PlanningHeader({
               : item.dayTitle.replace(/^Day\s*\d+\s*(?:·|:|-)?\s*/i, "").trim();
 
             return (
+              <React.Fragment key={item.dayNumber}>
+              {flightButtons}
               <button
-                key={item.dayNumber}
                 type="button"
                 onClick={() => onSelectDay?.(isActive ? null : item.dayNumber)}
-                className={`text-xs tracking-wide transition-all shrink-0 cursor-pointer flex items-baseline gap-1.5 ${
+                className={`text-xs tracking-wide transition-colors shrink-0 cursor-pointer flex items-baseline gap-1.5 border-b-2 pb-0.5 ${
                   isActive
-                    ? "text-stone-900 font-bold border-b-2 border-stone-900 pb-0.5"
-                    : "text-stone-400 font-medium hover:text-stone-700"
+                    ? "text-stone-900 font-bold border-stone-900"
+                    : "text-stone-400 font-medium hover:text-stone-700 border-transparent"
                 }`}
               >
                 <span className="font-mono text-[11px] uppercase tracking-wider">
@@ -309,6 +360,7 @@ export default function PlanningHeader({
                   </span>
                 )}
               </button>
+              </React.Fragment>
             );
           })}
         </div>

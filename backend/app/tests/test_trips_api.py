@@ -930,10 +930,19 @@ def test_create_trip_stores_must_visit_places_with_who_added_them():
         res = client.post("/trips", json=payload)
         assert res.status_code == 201, res.text
         stored = mock_batch.set.call_args_list[0].args[1]["mustVisit"]
-        assert stored == [{"placeId": "osm_W23762981", "name": "Sagrada Família",
-                           "address": "C/ de Mallorca, 401, Barcelona", "location": {"lat": 41.4036, "lng": 2.1744},
-                           "types": [], "addedBy": user.uid}]
+        entry = stored[0]
+        assert {k: v for k, v in entry.items() if k not in ("id", "addedAt")} == {
+            "placeId": "osm_W23762981", "name": "Sagrada Família",
+            "address": "C/ de Mallorca, 401, Barcelona", "location": {"lat": 41.4036, "lng": 2.1744},
+            "types": [], "addedBy": user.uid, "addedByUsername": user.username}
+        assert entry["id"] and entry["addedAt"]
         assert res.json()["mustVisit"][0]["addedBy"] == user.uid
+
+        # Who added a place is the caller, whatever the request says.
+        spoofed = {**payload, "mustVisit": [{**payload["mustVisit"][0], "addedBy": "someone-else", "addedByUsername": "x"}]}
+        assert client.post("/trips", json=spoofed).status_code == 201
+        forced = [c.args[1] for c in mock_batch.set.call_args_list if "mustVisit" in c.args[1]][-1]["mustVisit"][0]
+        assert forced["addedBy"] == user.uid and forced["addedByUsername"] == user.username
 
         bad = {**payload, "mustVisit": [{"placeId": "has spaces", "name": "x"}]}
         assert client.post("/trips", json=bad).status_code == 422
@@ -1572,5 +1581,57 @@ def test_browse_trips_as_guest_hides_member_details():
         assert data[0]["ownerUsername"] == "zeke"
         assert "zeke@example.com" not in res.text
         assert "tripMembers" not in data[0] and "preferences" not in data[0]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_a_round_trips_route_goes_through_the_return_stop_and_back_to_the_start(monkeypatch):
+    import httpx
+    from app.services.places import PlacesService
+    from app.schemas.trips import PlaceItem
+
+    client = TestClient(app)
+    owner = make_profile(uid="route-owner-2")
+    app.dependency_overrides[dependencies.optional_profile] = lambda: owner
+    app.dependency_overrides[get_db] = lambda: MagicMock()
+
+    mock_trip = MagicMock()
+    mock_trip.id = "trip-route-002"
+    mock_trip.trip_type = "road_trip"
+    mock_trip.round_trip = True
+    mock_trip.is_round_trip = True
+    mock_trip.visibility = "private"
+    mock_trip.is_public = False
+    mock_trip.shared_user_ids = []
+    mock_trip.stops = [PlaceItem(place_id="dal", name="Dallas"), PlaceItem(place_id="dur", name="Durango")]
+    mock_trip.trip_members = {owner.uid: MagicMock(role="owner")}
+    monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, tid: mock_trip)
+    # the plan: Dallas, Durango, and the city the way home goes through, driven 0 -> 1 -> 2 -> 0
+    plan_stops = [
+        {"name": "Dallas", "placeId": "dal", "location": {"lat": 32.7767, "lng": -96.797}},
+        {"name": "Durango", "placeId": "dur", "location": {"lat": 37.2753, "lng": -107.8801}},
+        {"name": "Albuquerque", "placeId": "abq", "location": {"lat": 35.0844, "lng": -106.6504}},
+    ]
+    monkeypatch.setattr("recommendation_system.storage.repository.load_latest", lambda db, tid: {
+        "status": "complete", "stops": plan_stops, "routeOrder": {"order": [0, 1, 2, 0], "spots": [1, 2]}})
+
+    seen = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen["path"] = request.url.path
+        return httpx.Response(200, json={"code": "Ok", "routes": [{
+            "geometry": "_izlhA~rlgdF_{geC~ywl@_kwzCn`{nI",
+            "legs": [{"distance": 1, "duration": 1}] * 3}]})
+
+    service = PlacesService(geoapify_key="g", mapbox_token="m",
+                            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    app.dependency_overrides[dependencies.get_places_service] = lambda: service
+    try:
+        res = client.get("/trips/trip-route-002/route")
+        assert res.status_code == 200
+        coords = seen["path"].rsplit("/", 1)[-1].split(";")
+        assert len(coords) == 4  # Dallas, Durango, Albuquerque, and back to Dallas: it finishes at the start
+        assert coords[0] == coords[-1] and coords[1] != coords[2]
+        assert [s["name"] for s in res.json()["stops"]] == ["Dallas", "Durango", "Albuquerque", "Dallas"]
     finally:
         app.dependency_overrides.clear()

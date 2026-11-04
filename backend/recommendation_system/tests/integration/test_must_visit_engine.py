@@ -5,7 +5,6 @@ from datetime import datetime, timezone
 
 import pytest
 
-from app.errors import MustVisitIsArea, MustVisitNotFound, MustVisitOutsideTrip
 from recommendation_system import engine
 from recommendation_system.schemas.conversion import candidate_from_recommendation
 from recommendation_system.search import search_fingerprint
@@ -84,22 +83,101 @@ def test_a_must_visit_just_past_the_destination_is_planned(config, fake_client):
     assert result.stops[0].bubbles == run(make_request(), FakePlacesClient(config), config).stops[0].bubbles
 
 
-def test_a_place_in_another_city_is_rejected_before_searching(config, fake_client):
-    with pytest.raises(MustVisitOutsideTrip) as err:
-        run(make_request(mustVisit=must("Eiffel Tower")), fake_client, config)
-    assert "Eiffel Tower" in err.value.message and "Barcelona" in err.value.message
-    assert not any(c[0] == "search_nearby" for c in fake_client.calls)
+def only_result(result):
+    assert len(result.must_visit_results) == 1
+    return result.must_visit_results[0]
 
 
-def test_a_town_is_not_a_must_visit(config, fake_client):
-    with pytest.raises(MustVisitIsArea):
-        run(make_request(mustVisit=[{"placeId": place_id_for("Barcelona"), "name": "Barcelona"}]), fake_client, config)
+def test_a_place_in_another_city_is_left_out_not_a_failed_plan(config, fake_client):
+    """Was: MustVisitOutsideTrip failed the whole generation. Now the plan is made without it and says why."""
+    result = run(make_request(mustVisit=must("Eiffel Tower")), fake_client, config)
+    left_out = only_result(result)
+    assert (left_out.place_id, left_out.name, left_out.status, left_out.reason) == (
+        poi_id("Eiffel Tower"), "Eiffel Tower", "unscheduled", "outside_trip")
+    assert left_out.reason_text and "outside" in left_out.reason_text
+    assert any(w.startswith("Couldn't fit Eiffel Tower") for w in result.warnings)
+    assert "Eiffel Tower" not in {a.name for a in planned(result)} and planned(result)
+    assert result.pool.must_visit_skips[0].code == "outside_trip" and "Barcelona" in result.pool.must_visit_skips[0].message
 
 
-def test_an_unknown_must_visit_is_reported_by_name(config, fake_client):
-    with pytest.raises(MustVisitNotFound) as err:
-        run(make_request(mustVisit=[{"placeId": "fake_nowhere", "name": "Nowhere Café"}]), fake_client, config)
-    assert "Nowhere Café" in err.value.message
+def test_a_town_is_left_out_as_a_town(config, fake_client):
+    """Was: MustVisitIsArea. Now it is unscheduled with reason is_area."""
+    result = run(make_request(mustVisit=[{"placeId": place_id_for("Barcelona"), "name": "Barcelona"}]), fake_client, config)
+    assert only_result(result).reason == "is_area" and planned(result)
+
+
+def test_an_unknown_must_visit_is_left_out_by_name(config, fake_client):
+    """Was: MustVisitNotFound. Now it is unscheduled with reason not_found, named."""
+    result = run(make_request(mustVisit=[{"placeId": "fake_nowhere", "name": "Nowhere Café"}]), fake_client, config)
+    left_out = only_result(result)
+    assert (left_out.name, left_out.reason) == ("Nowhere Café", "not_found")
+    assert "Nowhere Café" in result.pool.must_visit_skips[0].message
+
+
+def test_some_scheduled_and_some_not_in_the_order_the_trip_lists_them(config, fake_client):
+    result = run(make_request(mustVisit=[
+        *must("Sagrada Família", "Eiffel Tower"),
+        {"placeId": "fake_nowhere", "name": "Nowhere Café"},
+        *must("Llibreria Petita"),
+        {"placeId": place_id_for("Barcelona"), "name": "Barcelona"},
+    ]), fake_client, config)
+    assert [(r.name, r.status, r.reason) for r in result.must_visit_results] == [
+        ("Sagrada Família", "scheduled", None), ("Eiffel Tower", "unscheduled", "outside_trip"),
+        ("Nowhere Café", "unscheduled", "not_found"), ("Llibreria Petita", "scheduled", None),
+        ("Barcelona", "unscheduled", "is_area")]
+    assert all(r.reason_text for r in result.must_visit_results if r.status == "unscheduled")
+    assert all(r.reason_text is None for r in result.must_visit_results if r.status == "scheduled")
+    # The ones that made it keep the flag the itinerary's badge reads.
+    assert {a.name for a in planned(result) if a.must_visit} == {"Sagrada Família", "Llibreria Petita"}
+
+
+def test_a_place_planned_under_another_id_is_still_matched_to_the_one_picked(config, fake_client):
+    """Search also finds Sagrada Família under its Wikidata id, so that is the id on the itinerary; the result is
+    still under the id the member picked it by."""
+    result = run(make_request(mustVisit=must("Sagrada Família")), fake_client, config)
+    on_plan = next(a for a in planned(result) if a.name == "Sagrada Família")
+    assert on_plan.place_id != poi_id("Sagrada Família")
+    assert result.pool.must_visit_ids == {poi_id("Sagrada Família"): on_plan.place_id}
+    assert only_result(result).place_id == poi_id("Sagrada Família") and only_result(result).status == "scheduled"
+    assert only_result(result).planned_place_id == on_plan.place_id  # how a page ties the stop to the entry
+
+
+def test_the_same_place_twice_is_one_result(config, fake_client):
+    result = run(make_request(mustVisit=must("Sagrada Família", "Sagrada Família")), fake_client, config)
+    assert [r.name for r in result.must_visit_results] == ["Sagrada Família"]
+
+
+def test_a_places_service_failure_still_fails_the_generation(config):
+    """Only not-found, town and outside-the-trip are reported per place; the places service failing is not."""
+    class Down(FakePlacesClient):
+        async def place_details(self, place_id):
+            raise RuntimeError("places service unavailable")
+
+    with pytest.raises(RuntimeError, match="unavailable"):
+        run(make_request(mustVisit=must("Sagrada Família")), Down(config), config)
+
+
+def test_closed_every_day_and_no_room_are_told_apart(config):
+    from datetime import date
+    from types import SimpleNamespace
+
+    from recommendation_system.domain import LatLng, Place
+
+    def place(pid, periods):
+        return Place(id=pid, name=pid, location=LatLng(41.0, 2.0), opening_periods=periods)
+
+    sundays_only = [{"open": {"day": 0, "hour": 9, "minute": 0}, "close": {"day": 0, "hour": 17, "minute": 0}}]
+    scored = [SimpleNamespace(candidate=SimpleNamespace(must_visit=True), place=place("shut", sundays_only)),
+              SimpleNamespace(candidate=SimpleNamespace(must_visit=True), place=place("busy", None))]
+    request = SimpleNamespace(must_visit=[SimpleNamespace(place_id="shut", name="Shut"),
+                                          SimpleNamespace(place_id="busy", name="Busy")])
+    pool = SimpleNamespace(must_visit_skips=[], must_visit_ids={})
+    monday_tuesday = [date(2026, 11, 2), date(2026, 11, 3)]
+    results = engine._must_visit_results(request, pool, scored, [], monday_tuesday)
+    assert [(r.name, r.reason) for r in results] == [("Shut", "closed_on_trip_dates"), ("Busy", "no_room")]
+    # Open on a day the trip covers: that is not what kept it out.
+    with_sunday = engine._must_visit_results(request, pool, scored, [], [date(2026, 11, 1), *monday_tuesday])
+    assert with_sunday[0].reason == "no_room"
 
 
 def test_road_trip_must_visit_off_the_suggestion_corridor_is_a_stop_that_day(config, fake_client):
@@ -118,10 +196,13 @@ def test_road_trip_must_visit_in_the_starting_city_is_seen_before_leaving(config
     assert "Reunion Tower" in {a.name for a in result.days[0].activities if a.must_visit}
 
 
-def test_road_trip_rejects_the_other_coast(config, fake_client):
-    with pytest.raises(MustVisitOutsideTrip) as err:
-        run(dallas_durango(mustVisit=must("Santa Monica Pier")), fake_client, config)
-    assert "from your route" in err.value.message
+def test_road_trip_leaves_out_the_other_coast(config, fake_client):
+    """Was: MustVisitOutsideTrip failed the generation. Now the drive is planned and the pier is unscheduled."""
+    result = run(dallas_durango(mustVisit=must("Santa Monica Pier", "Cadillac Ranch")), fake_client, config)
+    assert [(r.name, r.status, r.reason) for r in result.must_visit_results] == [
+        ("Santa Monica Pier", "unscheduled", "outside_trip"), ("Cadillac Ranch", "scheduled", None)]
+    assert "from your route" in result.pool.must_visit_skips[0].message
+    assert "Santa Monica Pier" not in {a.name for a in planned(result)}
 
 
 def test_scenic_route_never_drops_a_must_visit(config, fake_client):
@@ -154,7 +235,7 @@ def test_a_scenic_route_that_would_strand_a_must_visit_falls_back_to_the_fastest
     from recommendation_system.search import road_trip
     from recommendation_system.tests.fakes.places import bowed_route
 
-    async def far_scenic(request, client, points, half_width, cfg):  # a "scenic" detour 250 km off to the south
+    async def far_scenic(request, client, points, half_width, cfg, **_):  # a "scenic" detour 250 km off to the south
         return bowed_route(points[0], points[-1], -250, 80, cfg), []
 
     monkeypatch.setattr(road_trip, "choose_route", far_scenic)

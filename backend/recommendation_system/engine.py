@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
-from typing import Optional
+from typing import Any, Optional
 
 from recommendation_system import budget, search
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import Candidate, Place, ResolvedStop, ScoredCandidate, SearchPool
 from recommendation_system.places import PlacesClient
+from recommendation_system.places.opening_hours import parse_opening_hours
 from recommendation_system.scheduling import PlanContext, plan_road_trip, plan_stay
+from recommendation_system.scheduling.hub_trip import plan_hub_trip
 from recommendation_system.schemas import (
     BudgetSummary,
     Counts,
@@ -19,11 +22,13 @@ from recommendation_system.schemas import (
     GenerateRequest,
     LatLngOut,
     LegOut,
+    MustVisitResult,
     Recommendation,
     StopOut,
     TransportCost,
 )
 from recommendation_system.schemas.conversion import to_recommendation
+from recommendation_system.scheduling.timing import sunday_weekday
 from recommendation_system.scoring import eligible, score_candidates
 
 
@@ -61,6 +66,7 @@ class GenerationResult:
     warnings: list[str] = field(default_factory=list)
     budget: Optional[BudgetSummary] = None  # what the plan costs one traveler, against their budget
     transit_per_day: float = 0.0  # getting around a destination each day, kept to re-add the plan up after edits
+    must_visit_results: list[MustVisitResult] = field(default_factory=list)  # what became of each must-visit
 
     def suggestions(self, limit: int) -> list[Recommendation]:
         return [r for r in self.recommendations if r.status == "suggested"][:limit]
@@ -83,6 +89,22 @@ class _Segments:
         return self._by_name.get(name, ([], []))[1]
 
 
+@functools.lru_cache(maxsize=64)
+def _usual_periods(hours: str) -> Optional[tuple[dict[str, Any], ...]]:
+    periods = parse_opening_hours(hours)
+    return tuple(periods) if periods else None
+
+
+def _give_usual_hours(candidates: list[Candidate], config: RecommenderConfig) -> None:
+    """Places with no opening hours of their own get their kind's usual hours (config usual_hours) to be scheduled
+    by: a museum isn't visited at 8 AM or 9 PM just because nobody recorded when it opens."""
+    for c in candidates:
+        hours = config.usual_hours.get(c.category)
+        if hours and not c.place.opening_periods:
+            usual = _usual_periods(hours)
+            c.place.usual_periods = list(usual) if usual else None
+
+
 async def generate(
     request: GenerateRequest,
     client: PlacesClient,
@@ -93,10 +115,13 @@ async def generate(
     """Full pipeline. Pass `pool` to re-plan from a stored search (no Places calls). The departure city, which
     only prices the flight, is looked up alongside the search."""
     departure = budget.resolve_departure(request, client, config)
-    excluded = search.resolve_excluded_areas(
-        list(request.excluded_places) + list(request.preferences.excluded_places), client, config)
+    excluded_places = list(request.excluded_places) + list(request.preferences.excluded_places)
+    # Looked up alongside the search, which waits for them only when it picks a place by itself (a round trip's
+    # destination or way home, a city on the way): never an excluded one.
+    excluded = asyncio.ensure_future(search.resolve_excluded_areas(excluded_places, client, config))
     if pool is None:
-        pool, resolved, areas = await asyncio.gather(search.build_pool(request, client, config), departure, excluded)
+        avoid = search.PlacesToAvoid.of(excluded_places, excluded)
+        pool, resolved, areas = await asyncio.gather(search.build_pool(request, client, config, avoid), departure, excluded)
     else:
         resolved, areas = await asyncio.gather(departure, excluded)
     return plan(request, pool, config, now, resolved, areas)
@@ -206,6 +231,10 @@ def _plan_once(
 
     explicit_stop_ids = {s.place_id for s in request.stops}
     explicit_stop_names = {s.name.strip().lower() for s in request.stops}
+    # Single places taken out of the trip: those places only, by id (or Wikidata id) or name; not their towns.
+    left_out = request.preferences.excluded_activities
+    left_out_ids = {p.place_id for p in left_out if p.place_id}
+    left_out_names = {p.name.strip().lower() for p in left_out if p.name}
 
     excluded_style_names = set(request.excluded_styles) | set(request.preferences.excluded_styles)
     excluded_categories: set[str] = set()
@@ -226,6 +255,8 @@ def _plan_once(
     candidates = [
         c for c in pool.candidates
         if (c.must_visit or not (excluded_areas and search.in_excluded_area(c.place.location, excluded_areas, area_keep)))
+        and (c.must_visit or not (c.place.id in left_out_ids or (c.place.wikidata or "") in left_out_ids
+                                  or c.place.name.strip().lower() in left_out_names))
         # A road trip's starting city is where the traveler already is: only breakfast is planned there.
         and (c.must_visit or c.category in meal_categories or not (road_trip and c.segment == "start"))
         and (
@@ -241,6 +272,7 @@ def _plan_once(
             )
         )
     ]
+    _give_usual_hours(candidates, config)
     scored = score_candidates(candidates, search.effective_styles(request, config), config)
     costs = {sc.place.id: budget.place_cost(sc.place, sc.category, config) for sc in scored}
     if strength > 0:
@@ -265,37 +297,11 @@ def _plan_once(
             )
             legs: list[LegOut] = []
         else:
-            allocations = allocate_destination_days(len(dates), num_stops)
-            stop_days = {i: allocations[i] for i in range(num_stops)}
-            days = []
-            curr_day_idx = 0
-            curr_date_idx = 0
-            for i in range(num_stops):
-                stop_count = allocations[i]
-                if stop_count <= 0:
-                    continue
-                stop_dates = dates[curr_date_idx : curr_date_idx + stop_count]
-                stop_bubbles = [b for b in pool.bubbles if b.stop_index == i]
-                stop_acts = segments.activities(f"stop:{i}")
-                stop_meals = segments.meals(f"stop:{i}")
-                stop_plan_days = plan_stay(
-                    stop_dates, pool.stops[i], stop_bubbles, stop_acts, stop_meals, ctx, curr_day_idx
-                )
-                days.extend(stop_plan_days)
-                curr_day_idx += len(stop_plan_days)
-                curr_date_idx += stop_count
-
-            legs = []
-            for i in range(num_stops - 1):
-                pool_legs = getattr(pool, "legs", None) or []
-                if i < len(pool_legs):
-                    leg_dist = pool_legs[i].distance_km
-                    leg_dur = pool_legs[i].duration_min
-                else:
-                    from recommendation_system import geo
-                    leg_dist = round(geo.haversine_km(pool.stops[i].location, pool.stops[i + 1].location), 1)
-                    leg_dur = round(leg_dist / 800.0 * 60.0, 1)
-                legs.append(LegOut(index=i, from_stop=i, to_stop=i + 1, distance_km=leg_dist, duration_min=leg_dur, transit_days=0))
+            # The main destination first, a side trip to each extra, and back (scheduling/hub_trip.py).
+            days, legs, stop_days = plan_hub_trip(
+                pool, dates, segments.activities, segments.meals, ctx, request.additional_mode)
+            if request.additional_note:
+                warnings.append(request.additional_note)
     else:
         if getattr(pool, "order", None) is not None:
             order = pool.order
@@ -310,6 +316,9 @@ def _plan_once(
         if sc.candidate.must_visit and sc.status != "scheduled" and sc.place.id not in ctx.used_meals:
             warnings.append(f"Couldn't fit {sc.place.name} into your plan: it isn't open while you're nearby. "
                             "Try other dates or a slower pace.")
+    must_visit_results = _must_visit_results(request, pool, scored, days, dates)
+    warnings += [f"Couldn't fit {r.name} into your plan: {r.reason_text}" for r in must_visit_results
+                 if r.status == "unscheduled" and r.reason in ("not_found", "is_area", "outside_trip")]
     warnings += _crowded_must_visit_days(days, request, ctx)
     if strength > 0:
         budget.note_free_places(scored, costs, config)
@@ -333,7 +342,37 @@ def _plan_once(
     summary = budget.summarize(days, transport, request.preferences.budget_usd, transit, fitted=strength > 0)
     return GenerationResult(stops=stops, legs=legs, days=days, recommendations=recommendations,
                             counts=counts, places_requests=pool.places_requests, pool=pool, warnings=warnings,
-                            budget=summary, transit_per_day=transit)
+                            budget=summary, transit_per_day=transit, must_visit_results=must_visit_results)
+
+
+def _open_some_time(place: Place, day: date) -> bool:
+    """Whether the place is open for any half hour of the day (a place with no hours is always open)."""
+    weekday = sunday_weekday(day)
+    return any(place.is_open_for(weekday, start, start + 30) for start in range(0, 24 * 60 - 30 + 1, 30))
+
+
+def _must_visit_results(
+    request: GenerateRequest, pool: SearchPool, scored: list[ScoredCandidate], days: list[Day], dates: list[date],
+) -> list[MustVisitResult]:
+    """One result per must-visit the trip has, in the trip's order: on the itinerary, or why not. The reasons are the
+    planner's own facts: the search left it out (not found, a town or region, off the trip), it is closed on every
+    day of the trip, or it was open but no day had room."""
+    skipped = {skip.place_id: skip for skip in pool.must_visit_skips}
+    planned = {a.place_id for d in days for a in d.activities if a.place_id}
+    places = {sc.place.id: sc.place for sc in scored if sc.candidate.must_visit}
+    results: list[MustVisitResult] = []
+    for wanted in request.must_visit:
+        if wanted.place_id in skipped:
+            results.append(MustVisitResult.unscheduled(wanted.place_id, wanted.name, skipped[wanted.place_id].code))  # type: ignore[arg-type]
+        elif pool.must_visit_ids.get(wanted.place_id, wanted.place_id) in planned:
+            results.append(MustVisitResult.scheduled(
+                wanted.place_id, wanted.name, pool.must_visit_ids.get(wanted.place_id, wanted.place_id)))
+        else:
+            place = places.get(pool.must_visit_ids.get(wanted.place_id, wanted.place_id))
+            closed = place is not None and not any(_open_some_time(place, d) for d in dates)
+            results.append(MustVisitResult.unscheduled(
+                wanted.place_id, wanted.name, "closed_on_trip_dates" if closed else "no_room"))
+    return results
 
 
 def _crowded_must_visit_days(days: list[Day], request: GenerateRequest, ctx: PlanContext) -> list[str]:
