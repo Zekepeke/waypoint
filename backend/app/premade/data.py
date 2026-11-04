@@ -99,9 +99,9 @@ LISBON = PremadeTrip(
         )),
     ),
     styles=("sightseeing", "history", "food"),
-    image_url="/landing/lisbon.jpg",
-    image_credit="Ingo Mehling, CC BY-SA 4.0",
-    image_credit_url="https://commons.wikimedia.org/wiki/File:Lissabon_-_Alfama_-_Largo_Santa_Luzia_-_Streetcar_-_1.jpg",
+    image_url="/landing/lisbon-arch.jpg",
+    image_credit="Berthold Werner, CC BY-SA 4.0",
+    image_credit_url="https://commons.wikimedia.org/wiki/File:Lisbon_Praça_do_Comércio_BW_2018-10-03_13-33-44.jpg",
 )
 
 PCH = PremadeTrip(
@@ -181,7 +181,7 @@ SMOKIES = PremadeTrip(
         )),
         DayPlan(0, "Cades Cove", (
             V("Cades Cove Loop Road", "nature", 35.6029, -83.7758),
-            V("Cable Mill Historic Area", "landmark", 35.5895, -83.8309, 60),
+            V("Cable Mill Historic Area", "landmark", 35.5855, -83.8425, 60),
         )),
     ),
     styles=("nature", "parks", "adventure"),
@@ -262,9 +262,9 @@ CHICAGO = PremadeTrip(
         )),
     ),
     styles=("sightseeing", "museums", "entertainment"),
-    image_url="/landing/chicago.jpg",
-    image_credit="Spatms, CC BY-SA 4.0",
-    image_credit_url="https://commons.wikimedia.org/wiki/File:Chicago_Skyline_on_the_Chicago_River.jpg",
+    image_url="/landing/chicago-skyline.jpg",
+    image_credit="Dough4872, CC BY-SA 4.0",
+    image_credit_url="https://commons.wikimedia.org/wiki/File:Chicago_skyline_from_shore_of_Lake_Michigan_at_Adler_Planetarium.jpeg",
 )
 
 ROUTE66 = PremadeTrip(
@@ -292,7 +292,7 @@ ROUTE66 = PremadeTrip(
         DayPlan(1, "Springfield", (
             V("Abraham Lincoln Presidential Library and Museum", "museum", 39.8010, -89.6457),
             V("Illinois State Capitol", "landmark", 39.7981, -89.6544),
-            V("Lincoln Tomb", "landmark", 39.8236, -89.6593, 45),
+            V("Lincoln Tomb", "landmark", 39.8232, -89.6557, 45),
         )),
         DayPlan(1, "St. Louis", (
             V("Gateway Arch", "landmark", 38.6247, -90.1848),
@@ -351,7 +351,7 @@ YOSEMITE = PremadeTrip(
         DayPlan(0, "Waterfalls", (
             V("Lower Yosemite Fall", "nature", 37.7514, -119.5971),
             V("Mirror Lake", "nature", 37.7486, -119.5514),
-            V("Vernal Fall footbridge", "nature", 37.7270, -119.5578),
+            V("Vernal Fall footbridge", "nature", 37.7261, -119.5516),
         )),
         DayPlan(0, "Glacier Point and the sequoias", (
             V("Glacier Point", "viewpoint", 37.7305, -119.5733),
@@ -365,6 +365,9 @@ YOSEMITE = PremadeTrip(
     ),
     styles=("nature", "parks", "adventure"),
     pace="moderate",
+    image_url="/landing/yosemite.jpg",
+    image_credit="Diliff, CC BY-SA 3.0",
+    image_credit_url="https://commons.wikimedia.org/wiki/File:Tunnel_View,_Yosemite_Valley,_Yosemite_NP_-_Diliff.jpg",
 )
 
 MEXICO_CITY = PremadeTrip(
@@ -395,11 +398,14 @@ MEXICO_CITY = PremadeTrip(
         )),
         DayPlan(0, "Xochimilco and La Merced", (
             V("Xochimilco", "nature", 19.2577, -99.1030, 150),
-            V("Mercado de la Merced", "market", 19.4247, -99.1217),
+            V("Mercado de la Merced", "market", 19.4263, -99.1239),
         )),
     ),
     styles=("food", "shopping", "history"),
     pace="relaxed",
+    image_url="/landing/mexico-city.jpg",
+    image_credit="Daniel Case, CC BY-SA 3.0",
+    image_credit_url="https://commons.wikimedia.org/wiki/File:Mexico_City_Metropolitan_Cathedral_from_southwest.jpg",
 )
 
 ITALY = PremadeTrip(
@@ -464,6 +470,9 @@ ITALY = PremadeTrip(
     ),
     styles=("sightseeing", "history", "food"),
     pace="relaxed",
+    image_url="/landing/italy-positano.jpg",
+    image_credit="Bernard Gagnon, CC BY 4.0",
+    image_credit_url="https://commons.wikimedia.org/wiki/File:Positano_(Italy)_03.jpg",
 )
 
 KYOTO = PremadeTrip(
@@ -497,6 +506,9 @@ KYOTO = PremadeTrip(
         )),
     ),
     styles=("sightseeing", "history", "nature"),
+    image_url="/landing/kyoto.jpg",
+    image_credit="Balon Greyjoy, CC0",
+    image_credit_url="https://commons.wikimedia.org/wiki/File:20181110_Fushimi_Inari_Torii_12.jpg",
 )
 
 TRIPS: tuple[PremadeTrip, ...] = (LISBON, PCH, SMOKIES, TOKYO, CHICAGO, ROUTE66, YOSEMITE, MEXICO_CITY, ITALY, KYOTO)

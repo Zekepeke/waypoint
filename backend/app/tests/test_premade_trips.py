@@ -6,8 +6,10 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import re
 import time
 from datetime import date, datetime, timezone
+from pathlib import Path
 from typing import Any, Iterator, Optional
 
 import pytest
@@ -74,6 +76,51 @@ def test_nothing_unknowable_is_stored() -> None:
         for day in build.day_docs(trip).values():
             for activity in day["activities"]:
                 assert set(activity) == allowed
+
+
+def test_no_activity_carries_a_rating() -> None:
+    """The cards and the trip page show no ratings, so none are stored: a count of zero, and no score at all."""
+    for trip in TRIPS:
+        for day in build.day_docs(trip).values():
+            for activity in day["activities"]:
+                assert activity["userRatingCount"] == 0
+                assert not any("rating" in key.lower() and key != "userRatingCount" for key in activity)
+
+
+# Coordinates checked against sources other than the ones the data was first written from (Wikipedia and Wikidata
+# coordinates, OpenStreetMap features). Tolerance is in metres: a market or a convent is a building, not a point.
+CHECKED_PLACES: tuple[tuple[str, str, float, float, int], ...] = (
+    ("smokies", "Cable Mill Historic Area", 35.5855, -83.8425, 250),  # OSM: Cable Mill Visitor Center and lots
+    ("route66", "Lincoln Tomb", 39.8232, -89.6557, 150),  # OSM and Wikipedia
+    ("yosemite", "Vernal Fall footbridge", 37.7261, -119.5516, 150),  # OSM: bridge:name=Vernal Fall Bridge
+    ("mexico-city", "Mercado de San Juan", 19.4300, -99.1447, 400),  # Wikidata (rounded to about a kilometre)
+    ("mexico-city", "Mercado de la Merced", 19.4263, -99.1239, 200),  # OSM marketplace way; Wikipedia agrees
+    ("lisbon", "Carmo Convent", 38.7122, -9.1400, 150),  # Wikipedia
+)
+
+
+@pytest.mark.parametrize("slug,name,lat,lng,metres", CHECKED_PLACES, ids=lambda v: str(v))
+def test_checked_places_sit_where_independent_sources_put_them(slug: str, name: str, lat: float, lng: float, metres: int) -> None:
+    trip = next(t for t in TRIPS if t.slug == slug)
+    visit = next(v for d in trip.days for v in d.visits if v.name == name)
+    assert km((visit.lat, visit.lng), (lat, lng)) * 1000 <= metres, f"{name} is off by {km((visit.lat, visit.lng), (lat, lng)) * 1000:.0f} m"
+
+
+def test_every_trip_has_the_photo_the_cards_show() -> None:
+    """The trip's stored image (what Browse and the trip page use) is the landing card's photo, with the same credit."""
+    ts = (Path(__file__).resolve().parents[3] / "frontend" / "src" / "lib" / "tripPhotos.ts").read_text(encoding="utf-8")
+    photos = {
+        m["slug"].strip('"'): m
+        for m in re.finditer(
+            r'^  (?P<slug>"?[a-z0-9-]+"?): \{\s+src: "(?P<src>[^"]+)".*?credit: "(?P<credit>[^"]+)",\s+license: "(?P<license>[^"]+)",\s+source: "(?P<source>[^"]+)"',
+            ts, re.S | re.M)
+    }
+    assert set(photos) == {t.slug for t in TRIPS}
+    for trip in TRIPS:
+        photo = photos[trip.slug]
+        assert trip.image_url == photo["src"], trip.slug
+        assert trip.image_credit == f"{photo['credit']}, {photo['license']}", trip.slug
+        assert trip.image_credit_url == photo["source"], trip.slug
 
 
 def test_visits_are_scheduled_in_order_without_overlap() -> None:

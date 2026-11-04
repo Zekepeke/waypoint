@@ -64,6 +64,15 @@ describe("TripShelf premade trips", () => {
     }
   });
 
+  it("shows all ten trips, each linking to its own read-only trip", async () => {
+    const slugs = ["lisbon", "pch", "smokies", "tokyo", "route66", "chicago", "yosemite", "mexico-city", "italy", "kyoto"];
+    api.listFeaturedTrips.mockResolvedValue(slugs.map((slug, i) => trip(slug, i + 2, 10 + i)));
+    renderShelf();
+    await screen.findByRole("link", { name: /Five days in Lisbon/ });
+    const hrefs = screen.getAllByRole("link").map((a) => a.getAttribute("href")).filter((h) => h?.startsWith("/trip-planning"));
+    expect(hrefs).toEqual(slugs.map((slug) => `/trip-planning?id=premade-${slug}`));
+  });
+
   it("shows no ratings, review counts or prices", async () => {
     api.listFeaturedTrips.mockResolvedValue(FEATURED);
     const { container } = renderShelf();
