@@ -1557,12 +1557,16 @@ def test_browse_trips_as_guest_hides_member_details():
     newer.id = "trip-new"
     newer.to_dict.return_value["tripMembers"]["owner-2"].update({"username": "zeke", "email": "zeke@example.com"})
     mock_db = MagicMock()
-    query = mock_db.collection.return_value.where.return_value.where.return_value
-    query.stream.return_value = [older, newer]
+    ordered = mock_db.collection.return_value.where.return_value.where.return_value.order_by.return_value
+    ordered.limit.return_value.stream.return_value = [newer, older]  # Firestore sorts and cuts, newest first
     app.dependency_overrides[get_db] = lambda: mock_db
     try:
         res = client.get("/trips/browse")  # no token
         assert res.status_code == 200
+        # The newest 60 are asked for in the query, so reads don't grow with the number of listed trips.
+        mock_db.collection.return_value.where.return_value.where.return_value.order_by.assert_called_once()
+        assert mock_db.collection.return_value.where.return_value.where.return_value.order_by.call_args.args == ("updatedAt",)
+        ordered.limit.assert_called_once_with(60)
         data = res.json()
         assert [t["id"] for t in data] == ["trip-new", "trip-old"]
         assert data[0]["ownerUsername"] == "zeke"

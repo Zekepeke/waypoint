@@ -166,6 +166,24 @@ class BrowseTripOut(_CamelModel):
     updated_at: datetime
 
 
+class FeaturedRoutePoint(_CamelModel):
+    lat: float
+    lng: float
+
+
+class FeaturedTripOut(_CamelModel):
+    """A premade trip as the landing page's card shows it (GET /trips/featured): counted from the trip's own plan
+    when it was seeded (app/premade/build.py), so the card and the trip it opens agree."""
+
+    id: str
+    name: str
+    trip_type: TripType
+    destination_summary: str
+    days: int
+    stops: int
+    route: list[FeaturedRoutePoint] = Field(default_factory=list)
+
+
 class BudgetUpdate(_CamelModel):
     """Body of PUT /trips/{tripId}/budget: one traveler's budget for the trip, USD."""
 

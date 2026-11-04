@@ -22,6 +22,7 @@ from app.dependencies import (
 from app.errors import ErrorResponse
 from app.firebase import get_db
 from app.repositories.trip_versions import mutate_trip
+from app.premade import featured as featured_trips
 from app.rate_limit import limit_location_reads, limit_location_updates, limit_places_optional
 from app.schemas.flights import FlightRouteResponse
 from app.schemas.hotels import HotelSearchResponse, HotelSelectRequest
@@ -31,6 +32,7 @@ from app.schemas.places import TripRouteResult
 from app.services.duffel import get_destination_flight_route, get_multi_destination_flight_route
 from app.schemas.trips import (
     BrowseTripOut,
+    FeaturedTripOut,
     LocationUpdate,
     MemberLocation,
     NameUpdate,
@@ -110,6 +112,21 @@ def browse_trips(
 ) -> list[BrowseTripOut]:
     """Public trips their owners listed in Browse Trips, newest first. Open to everyone, signed in or not."""
     return trips_service.list_browse_trips(db, limit)
+
+
+@router.get(
+    "/featured",
+    response_model=list[FeaturedTripOut],
+    responses={503: {"model": ErrorResponse}},
+)
+def featured(
+    response: Response,
+    db: FirestoreClient = Depends(get_db),
+) -> list[FeaturedTripOut]:
+    """The premade trips on the landing page, each a public trip anyone can open read-only. Open to everyone. Costs
+    one Firestore read per process per hour (app/premade/featured.py), and browsers and the CDN may keep it too."""
+    response.headers["Cache-Control"] = "public, max-age=300, s-maxage=3600"
+    return featured_trips.list_featured(db)
 
 
 @router.post(

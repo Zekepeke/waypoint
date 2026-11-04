@@ -19,6 +19,7 @@ from app.errors import (
     TripNotFound,
     UserNotFound,
 )
+from app.premade.constants import SYSTEM_UIDS
 from app.repositories import invites as invites_repo, users as users_repo
 from app.services import access
 from app.schemas.members import InviteOut, MemberOut, PendingInviteOut, TripMembersOut
@@ -38,7 +39,7 @@ def search_users(db: FirestoreClient, caller: UserOut, q: str, trip_id: Optional
     if len(prefix) < MIN_QUERY_LENGTH:
         raise QueryTooShort()
 
-    excluded = {caller.uid}
+    excluded = {caller.uid, *SYSTEM_UIDS}  # the system account isn't a person to find or invite
     invited: set[str] = set()
     if trip_id:
         trip = access.load_trip_for_role(db, caller, trip_id, "member")
@@ -59,7 +60,7 @@ def invite_user(db: FirestoreClient, caller: UserOut, trip: TripOut, to_uid: str
         raise CannotInviteSelf()
     if to_uid in trip.trip_members:
         raise AlreadyAMember()
-    target = users_repo.get_user(db, to_uid)
+    target = users_repo.get_user(db, to_uid) if to_uid not in SYSTEM_UIDS else None
     if target is None:
         raise UserNotFound()
 
@@ -83,7 +84,7 @@ def invite_many(db: FirestoreClient, caller: UserOut, trip_id: str, trip_name: s
         if to_uid == caller.uid:
             continue
         try:
-            target = users_repo.get_user(db, to_uid)
+            target = users_repo.get_user(db, to_uid) if to_uid not in SYSTEM_UIDS else None
             if target is None:
                 logger.warning("invite skipped trip=%s to=%s: no such user", trip_id, to_uid)
                 continue

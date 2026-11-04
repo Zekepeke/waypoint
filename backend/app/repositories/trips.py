@@ -4,6 +4,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
+from google.cloud import firestore
 from google.cloud.firestore import Client as FirestoreClient
 from google.cloud.firestore_v1.base_query import FieldFilter
 from google.cloud.firestore_v1.field_path import FieldPath
@@ -220,16 +221,17 @@ def set_public(
 
 
 def list_browse_trips(db: FirestoreClient, limit: int) -> list[TripOut]:
-    """Public trips their owners listed in Browse Trips, most recently updated first."""
-    # Sorted here rather than with order_by, which would need a composite index alongside the two filters.
+    """Public trips their owners listed in Browse Trips, most recently updated first. The newest `limit` are read, so
+    the cost is `limit` documents however many trips are listed. Needs the composite index in
+    firestore.indexes.json (isPublic, isSharedOnHomepage, updatedAt)."""
     query = (
         db.collection(TRIPS)
         .where(filter=FieldFilter("isPublic", "==", True))
         .where(filter=FieldFilter("isSharedOnHomepage", "==", True))
+        .order_by("updatedAt", direction=firestore.Query.DESCENDING)
+        .limit(limit)
     )
-    trips = [TripOut.model_validate({**(snap.to_dict() or {}), "id": snap.id}) for snap in query.stream()]
-    trips.sort(key=lambda trip: trip.updated_at, reverse=True)
-    return trips[:limit]
+    return [TripOut.model_validate({**(snap.to_dict() or {}), "id": snap.id}) for snap in query.stream()]
 
 
 def set_budget(
