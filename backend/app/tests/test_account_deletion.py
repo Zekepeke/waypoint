@@ -175,6 +175,7 @@ def test_a_failed_firestore_step_never_reaches_auth_deletion(calls, monkeypatch,
 
 def test_delete_trips_transfers_ownership_when_trip_is_shared(monkeypatch):
     deleted = []
+    monkeypatch.setattr(account_deletion.personal_plans_repo, "delete_for_user", lambda db, tid, uid: 0)
     monkeypatch.setattr(account_deletion.trip_membership, "trip_ids_for_user", lambda db, uid: ["t1"])
     monkeypatch.setattr(account_deletion.trip_membership, "leave_trip", lambda db, tid, uid: ("ownership_transferred", "new_owner"))
     monkeypatch.setattr(account_deletion.trips_repo, "delete_trip", lambda db, tid: deleted.append(tid))
@@ -186,6 +187,7 @@ def test_delete_trips_transfers_ownership_when_trip_is_shared(monkeypatch):
 
 def test_delete_trips_deletes_trip_when_sole_member(monkeypatch):
     deleted = []
+    monkeypatch.setattr(account_deletion.personal_plans_repo, "delete_for_user", lambda db, tid, uid: 0)
     monkeypatch.setattr(account_deletion.trip_membership, "trip_ids_for_user", lambda db, uid: ["t1"])
     monkeypatch.setattr(account_deletion.trip_membership, "leave_trip", lambda db, tid, uid: ("sole_member", None))
     monkeypatch.setattr(account_deletion.trips_repo, "delete_trip", lambda db, tid: deleted.append(tid))
@@ -197,6 +199,7 @@ def test_delete_trips_deletes_trip_when_sole_member(monkeypatch):
 
 def test_delete_trips_removes_member_without_deleting_trip_for_collaborator(monkeypatch):
     deleted = []
+    monkeypatch.setattr(account_deletion.personal_plans_repo, "delete_for_user", lambda db, tid, uid: 0)
     monkeypatch.setattr(account_deletion.trip_membership, "trip_ids_for_user", lambda db, uid: ["t1"])
     monkeypatch.setattr(account_deletion.trip_membership, "leave_trip", lambda db, tid, uid: ("member_removed", None))
     monkeypatch.setattr(account_deletion.trips_repo, "delete_trip", lambda db, tid: deleted.append(tid))

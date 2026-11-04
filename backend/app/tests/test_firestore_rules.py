@@ -42,6 +42,8 @@ class Rules:
             "name": {"stringValue": "Rome"},
         })
         self._seed(f"trips/{self.trip}/live/state", {"version": {"integerValue": "3"}})
+        self._seed(f"trips/{self.trip}/personalPlans/alice_2026-11-02", {
+            "uid": {"stringValue": "alice"}, "dayId": {"stringValue": "2026-11-02"}})
         self._seed(f"users/alice", {"username": {"stringValue": "alice"}})
 
     def _seed(self, path: str, fields: dict[str, Any]) -> None:
@@ -67,6 +69,7 @@ def rules() -> Rules:
 ALLOWED, DENIED = 200, 403
 LIVE = "trips/{t}/live/state"
 PRESENCE = "trips/{t}/presence"
+PLAN = "trips/{t}/personalPlans/alice_2026-11-02"
 
 
 @pytest.mark.parametrize("method,path,uid,fields,expected", [
@@ -84,6 +87,14 @@ PRESENCE = "trips/{t}/presence"
     ("GET", "users/alice", "alice", None, DENIED),
     ("GET", "invites/anything", "alice", None, DENIED),
     ("GET", "usernames/alice", "alice", None, DENIED),
+    # personal plans (Story 14): the API only. Not even the plan's own member, or another member, can touch them
+    ("GET", PLAN, "alice", None, DENIED),
+    ("GET", PLAN, "bob", None, DENIED),
+    ("GET", PLAN, None, None, DENIED),
+    ("GET", "trips/{t}/personalPlans", "alice", None, DENIED),
+    ("PATCH", PLAN, "alice", {"uid": {"stringValue": "alice"}}, DENIED),
+    ("PATCH", "trips/{t}/personalPlans/bob_2026-11-02", "bob", {"uid": {"stringValue": "bob"}}, DENIED),
+    ("DELETE", PLAN, "alice", None, DENIED),
     # presence: members write their own doc, only lastSeen
     ("PATCH", f"{PRESENCE}/alice", "alice", {"lastSeen": LASTSEEN}, ALLOWED),
     ("PATCH", f"{PRESENCE}/bob", "alice", {"lastSeen": LASTSEEN}, DENIED),

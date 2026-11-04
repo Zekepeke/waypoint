@@ -95,6 +95,9 @@ import { routes } from "@/lib/routes";
 import { DayWeatherTile, ActivityWeatherTile } from "@/components/WeatherTile";
 import PlaceImage from "@/components/PlaceImage";
 import SuggestedPlacesPanel from "@/components/planning/SuggestedPlacesPanel";
+import PersonalPlanDay from "@/components/planning/PersonalPlanDay";
+import { candidatesFromLocations, firstPinNumber, withPersonalStops } from "@/lib/personalPlans";
+import { groupAddRefusal, shownStopCount, usePersonalPlans } from "@/lib/usePersonalPlans";
 import PlaceFacts from "@/components/PlaceFacts";
 import BudgetTracker, { CostBadge, liveTripBudget } from "@/components/itinerary/BudgetTracker";
 import { fareOf, type SideTripsCost, type StayCost } from "@/lib/tripCosts";
@@ -2123,6 +2126,25 @@ function TripPlanningContent({
     },
   });
 
+  // Each member's private plan for a day (Story 14), next to the group plan. Members only.
+  const personal = usePersonalPlans(tripId, Boolean(tripId && myRole && !accessDenied), loadedTrip?.version);
+  const planDateOf = (dayNumber: number) => planDaysState.find((d) => d.dayNumber === dayNumber)?.planDate ?? null;
+  /** The stops a day's header counts: those of the plan it shows. */
+  const stopCount = (group: DayGroupedLocations) => {
+    const date = planDateOf(group.dayNumber);
+    return shownStopCount(group.totalStops, date ? personal.planFor(date) : null, personal.showsMine(date));
+  };
+  /** The map draws a day's own plan in place of the group's while that day shows My plan. */
+  const mapLocations = React.useMemo(
+    () => withPersonalStops(shownLocations, planDaysState, personal.mineByDay),
+    [shownLocations, planDaysState, personal.mineByDay]
+  );
+  /** The number on a group stop's card is the number of its pin, which counts the plan each day shows. */
+  const pinNumber = (id: string, fallbackIndex: number) => {
+    const at = mapLocations.findIndex((l) => l.id === id);
+    return (at < 0 ? fallbackIndex : at) + 1;
+  };
+
   function flash(message: string, ms = 2800) {
     setEditError(null);
     setTimeEditorError(null);
@@ -2213,6 +2235,8 @@ function TripPlanningContent({
 
   function addAt(dayNumber: number, index: number, suggestion: SwapSuggestion) {
     if (refuseViewOnlyEdit()) return;
+    const refusal = groupAddRefusal(personal, planDateOf(dayNumber), dayNumber);
+    if (refusal) return showEditError(refusal);
     if (isPlanned(locations, suggestion)) {
       showEditError(`${suggestion.name} is already in your itinerary.`);
       return;
@@ -3461,7 +3485,7 @@ function TripPlanningContent({
                             </div>
 
                             <span className="rounded-full bg-surface px-2.5 py-1 text-[11px] font-semibold text-muted shrink-0 border border-border/50">
-                              {dayGroup.totalStops} {dayGroup.totalStops === 1 ? "stop" : "stops"}
+                              {stopCount(dayGroup)} {stopCount(dayGroup) === 1 ? "stop" : "stops"}
                             </span>
                           </div>
 
@@ -3495,6 +3519,7 @@ function TripPlanningContent({
 
                         {/* Activity tiles for this day, with a slot before, between and after them to add a place,
                             and drag and drop to rearrange them (also across days). */}
+                        <PersonalPlanDay day={planDateOf(dayGroup.dayNumber)} personal={personal} groupVisits={candidatesFromLocations(dayGroup.locations)} firstNumber={firstPinNumber(mapLocations, planDateOf(dayGroup.dayNumber))}>
                         <div
                           className="flex flex-col"
                           onDragOver={(event) =>
@@ -3571,7 +3596,7 @@ function TripPlanningContent({
                                   <div className="flex items-center gap-2.5 min-w-0 w-full">
                                     {/* Circle badge with stop number matching Image 1 */}
                                     <span className="w-6 h-6 rounded-full bg-[#d4a853] text-stone-900 border border-stone-800 flex items-center justify-center font-bold text-xs shrink-0 shadow-2xs select-none">
-                                      {stopIndex + 1}
+                                      {pinNumber(location.id, stopIndex)}
                                     </span>
                                     <h3 className="font-display font-bold text-sm sm:text-base text-ink leading-tight truncate w-full group-hover:text-amber transition-colors">
                                       {location.name}
@@ -3712,6 +3737,7 @@ function TripPlanningContent({
                           })}
                           {renderSlot(dayGroup, dayGroup.locations.length)}
                         </div>
+                        </PersonalPlanDay>
                       </section>
                     );
                   })
@@ -4147,12 +4173,12 @@ function TripPlanningContent({
 
         {/* Right Map Canvas Area with Overlays */}
         <PlanningMapArea
-          locations={shownLocations}
+          locations={mapLocations}
           diffs={preview?.diffs}
           selectedLocation={selectedLocation}
           previewLocation={viewingStop}
           onDismissPreview={() => setViewingStopId(null)}
-          onSelectLocation={selectLocation}
+          onSelectLocation={(loc) => (loc.id.startsWith("personal-") ? undefined : selectLocation(loc))}
           selectedDay={activeDayFilter}
           tripId={tripId}
           routeData={routePending ? null : routeData}
@@ -4283,7 +4309,7 @@ function TripPlanningContent({
           {(additionalStops.length > 0 || mustVisitContext || (tripId && myRole)) && (
             <div
               data-assistant-area
-              className="absolute top-4 right-14 bottom-36 z-20 flex flex-col items-end gap-2 pointer-events-none [&>*]:pointer-events-auto"
+              className="absolute top-4 @max-[44rem]:top-16 right-14 bottom-36 z-20 flex flex-col items-end gap-2 pointer-events-none [&>*]:pointer-events-auto"
             >
               <div className="flex flex-wrap items-center justify-end gap-2">
                 {tripId && myRole && (
