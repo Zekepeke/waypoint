@@ -24,6 +24,7 @@ from typing import Any, Optional
 from fastapi.concurrency import run_in_threadpool
 
 from app.errors import ChangeAlreadyDecided, ChangeStale, PlanEditInvalid
+from app.services import must_visit_rules
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.scheduling.edits import apply_plan_edits
 from recommendation_system.schemas import Day, Recommendation
@@ -258,6 +259,23 @@ async def apply_trip_change(store: ChangeStore, trip_id: str, change_id: str, ca
                                    rec_ids=touched_places)
 
 
+def _check_must_visit_undo(change: ChangeSet, state: PlanState, caller_uid: str) -> None:
+    """Restoring the must-visit list must not add or drop a place someone else added (Story 13): only a member can
+    change their own entries, and Undo changes them back the same way."""
+    if change.trip_changes is None or change.trip_changes.must_visit is None:
+        return
+    members = must_visit_rules.members_map(state.trip_doc)
+    now = {must_visit_rules.entry_place_id(e): e for e in state.trip_doc.get("mustVisit") or []}
+    saved = ((state.before_trip or {}).get("fields") or {}).get("mustVisit") or []
+    before = {must_visit_rules.entry_place_id(e): e for e in saved}
+    differing = [e for place_id, e in now.items() if place_id not in before]
+    differing += [e for place_id, e in before.items() if place_id not in now]
+    for entry in differing:
+        if must_visit_rules.entry_added_by(entry, members) != caller_uid:
+            raise ChangeStale(f"Undoing this would change {entry.get('name', 'a place')}, a must-visit place someone "
+                              "else added, so it wasn't undone. Only they can change it.")
+
+
 def undo_decision(caller_uid: str) -> Decide:
     def decide(change: ChangeSet, state: Optional[PlanState]) -> Outcome:
         _require(change, "applied")
@@ -265,6 +283,7 @@ def undo_decision(caller_uid: str) -> Decide:
         if plan_version(state) != change.after_version:
             raise ChangeStale("The trip changed after this was applied, so undoing it would also undo the newer "
                               "changes. Undo those first, or change it back by hand.")
+        _check_must_visit_undo(change, state, caller_uid)
         undone = change.model_copy(update={"status": "undone", "undone_at": _now(), "undone_by": caller_uid})
         if change.trip_changes is not None:
             outcome = _put_back(change, state, same_time=False)

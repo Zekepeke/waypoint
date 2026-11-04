@@ -8,7 +8,10 @@ from datetime import date
 from typing import Any
 from unittest.mock import MagicMock
 
+import pytest
+
 from app.errors import StopsInvalid
+from app.schemas.trips import MustVisitPlace
 from trip_assistant.context.snapshot import build_snapshot
 from trip_assistant.llm.fake import reply, tool_calls
 from trip_assistant.llm.types import ToolCall
@@ -60,6 +63,47 @@ def test_settings_are_checked_like_their_routes_check_them() -> None:
     same = _call(ctx, "propose_trip_change", {"pace": "moderate"})
     assert same["ok"] is False and "already" in same["problems"][0]
     assert ctx.change_draft.is_empty
+
+
+def test_the_assistant_will_not_remove_a_must_visit_another_member_added() -> None:
+    trip = fx.trip().model_copy(update={"must_visit": [
+        MustVisitPlace(place_id="p_louvre", name="Louvre Museum", added_by="owner-1"),
+        MustVisitPlace(place_id="p_sacre", name="Sacré-Cœur", added_by="editor-1", added_by_username="editor_1")]})
+    ctx = _ctx(trip)
+    theirs = _call(ctx, "propose_trip_change", {"remove_must_visit": ["Sacré-Cœur"]})
+    assert theirs["ok"] is False and "editor_1 added" in theirs["problems"][0] and "only they can" in theirs["problems"][0]
+    assert ctx.change_draft.is_empty
+    # Their own are fine, and adding is open to everyone.
+    mine = _call(ctx, "propose_trip_change", {"remove_must_visit": ["Louvre Museum"], "add_must_visit": ["Sainte-Chapelle"]})
+    assert mine["ok"] is True
+    assert [m.name for m in ctx.change_draft.trip_changes.must_visit or []] == ["Sacré-Cœur", "Sainte-Chapelle"]
+
+
+def test_undo_will_not_change_a_must_visit_another_member_added() -> None:
+    from types import SimpleNamespace
+
+    from app.errors import ChangeStale
+    from trip_assistant.changes.service import _check_must_visit_undo
+
+    change = SimpleNamespace(trip_changes=SimpleNamespace(must_visit=[]))
+    members = {"tripMembers": {"owner-1": {"role": "owner"}, "editor-1": {"role": "editor"}}}
+    mine = {"placeId": "a", "name": "A", "addedBy": "editor-1"}
+    theirs = {"placeId": "b", "name": "B", "addedBy": "owner-1"}
+
+    def state(now: list[dict[str, Any]], before: list[dict[str, Any]]) -> Any:
+        return SimpleNamespace(trip_doc={**members, "mustVisit": now}, before_trip={"fields": {"mustVisit": before}})
+
+    # Restoring puts back only the editor's own place: fine.
+    _check_must_visit_undo(change, state(now=[theirs], before=[mine, theirs]), "editor-1")
+    # Restoring would drop (or bring back) the owner's: refused, naming it.
+    with pytest.raises(ChangeStale, match="someone else added"):
+        _check_must_visit_undo(change, state(now=[mine, theirs], before=[mine]), "editor-1")
+    with pytest.raises(ChangeStale, match="B"):
+        _check_must_visit_undo(change, state(now=[], before=[theirs]), "editor-1")
+    # Entries stored before Story 13 are the owner's.
+    with pytest.raises(ChangeStale):
+        _check_must_visit_undo(change, state(now=[{"placeId": "o", "name": "O"}], before=[]), "editor-1")
+    _check_must_visit_undo(SimpleNamespace(trip_changes=None), state(now=[theirs], before=[]), "editor-1")
 
 
 def test_pace_styles_and_must_visits() -> None:

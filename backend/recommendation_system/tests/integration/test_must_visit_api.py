@@ -1,4 +1,4 @@
-"""POST /locations/must-visit/*, must-visits on POST /trips/{id}/generate, and PUT /trips/{id}/must-visit."""
+"""POST /locations/must-visit/*, must-visits on POST /trips/{id}/generate, and PUT/POST/DELETE/GET /trips/{id}/must-visit."""
 
 from datetime import datetime, timezone
 from typing import Any, Iterator, Optional
@@ -11,6 +11,7 @@ from app.firebase import get_db
 from app.main import app
 from app.schemas.trips import MustVisitPlace, TripOut
 from app.schemas.users import UserOut
+from app.services import must_visit_rules as rules
 from recommendation_system.api import router as rec_router
 from recommendation_system.api import service
 from recommendation_system.api.dependencies import get_places_client
@@ -38,6 +39,7 @@ def api(monkeypatch) -> Iterator[TestClient]:
         yield FakePlacesClient()
 
     app.dependency_overrides[dependencies.require_profile] = lambda: PROFILE
+    app.dependency_overrides[dependencies.optional_profile] = lambda: PROFILE
     app.dependency_overrides[get_db] = lambda: None
     app.dependency_overrides[get_places_client] = fake_places
     yield TestClient(app)
@@ -112,8 +114,11 @@ def test_generate_with_an_outside_must_visit_is_422_not_a_fallback_plan(api):
 # ---- PUT /trips/{id}/must-visit ----
 
 
-def trip(role: Optional[str] = "owner", must_visit: Optional[list[dict[str, Any]]] = None) -> TripOut:
-    members = {"uid-1": {"role": role, "joinedAt": NOW}} if role else {"someone": {"role": "owner", "joinedAt": NOW}}
+def trip(role: Optional[str] = "owner", must_visit: Optional[list[dict[str, Any]]] = None,
+         extra_owner: Optional[str] = None) -> TripOut:
+    members = {"uid-1": {"role": role, "joinedAt": NOW, "username": "ryan_s"}} if role else {"someone": {"role": "owner", "joinedAt": NOW}}
+    if extra_owner:
+        members[extra_owner] = {"role": "owner", "joinedAt": NOW, "username": "dylan_w"}
     return TripOut.model_validate({
         "id": "trip-1", "name": "BCN", "tripType": "destination", "startDate": "2026-11-02", "endDate": "2026-11-03",
         "isRoundTrip": False, "visibility": "private", "destinationSummary": "Barcelona",
@@ -125,15 +130,33 @@ def trip(role: Optional[str] = "owner", must_visit: Optional[list[dict[str, Any]
 
 @pytest.fixture
 def saved(monkeypatch) -> dict[str, Any]:
+    """The trip, with the repository's writes done in memory by the real ownership rules."""
     state: dict[str, Any] = {"trip": trip()}
     monkeypatch.setattr(rec_router.trips_repo, "get_trip", lambda db, trip_id: state["trip"])
 
-    def set_must_visit(db, trip_id: str, places: list[MustVisitPlace], caller_uid: str, expected_version: int) -> TripOut:
-        state["places"] = places
-        state["trip"] = state["trip"].model_copy(update={"must_visit": places})
+    def stored() -> list[dict[str, Any]]:
+        return [m.model_dump(by_alias=True) for m in state["trip"].must_visit]
+
+    def members() -> dict[str, Any]:
+        return rules.members_map(state["trip"].model_dump(by_alias=True))
+
+    def commit(entries: list[dict[str, Any]]) -> TripOut:
+        state["trip"] = TripOut.model_validate({**state["trip"].model_dump(by_alias=True), "mustVisit": entries})
+        state["bumps"] = state.get("bumps", 0) + 1
         return state["trip"]
 
-    monkeypatch.setattr(rec_router.trips_repo, "set_must_visit", set_must_visit)
+    def set_must_visit(db, trip_id, wanted, new_docs, caller_uid, expected_version, max_places):
+        state["places"] = wanted
+        return commit(rules.replace_list(stored(), wanted, new_docs, members(), caller_uid, max_places))
+
+    def add_must_visit(db, trip_id, doc, caller_uid, max_places):
+        return commit(rules.add_entry(stored(), doc, members(), max_places))
+
+    def remove_must_visit(db, trip_id, ref, caller_uid):
+        return commit(rules.remove_entry(stored(), ref, members(), caller_uid))
+
+    for fn in (set_must_visit, add_must_visit, remove_must_visit):
+        monkeypatch.setattr(rec_router.trips_repo, fn.__name__, fn)
     return state
 
 
@@ -144,7 +167,8 @@ def test_put_stores_must_visits_with_the_looked_up_details(api, saved):
     assert res.status_code == 200, res.text
     place = res.json()["mustVisit"][0]
     assert place["name"] == "Sagrada Família" and place["address"].endswith("Spain")
-    assert place["addedBy"] == "uid-1"
+    assert place["addedBy"] == "uid-1" and place["addedByUsername"] == "ryan_s"
+    assert place["id"] and place["addedAt"]
     assert place["location"]["lat"] == pytest.approx(41.4036)
 
 
@@ -155,6 +179,83 @@ def test_put_keeps_who_added_each_place(api, saved):
         {"placeId": poi_id("Quimet & Quimet"), "name": "Quimet & Quimet"},
     ]})
     assert [p["addedBy"] for p in res.json()["mustVisit"]] == ["uid-9", "uid-1"]
+
+
+def test_put_cannot_drop_a_place_someone_else_added(api, saved):
+    saved["trip"] = trip(must_visit=[{"placeId": poi_id("Sagrada Família"), "name": "Sagrada Família", "addedBy": "uid-9"}])
+    res = api.put("/trips/trip-1/must-visit?expectedVersion=0", json={"mustVisit": []})
+    assert res.status_code == 403 and res.json()["error"]["code"] == "not_your_must_visit"
+    assert len(saved["trip"].must_visit) == 1
+
+
+def test_put_can_drop_your_own_and_an_old_entry_is_the_owners(api, saved):
+    saved["trip"] = trip(must_visit=[{"placeId": poi_id("Sagrada Família"), "name": "Sagrada Família", "addedBy": "uid-1"}])
+    assert api.put("/trips/trip-1/must-visit?expectedVersion=0", json={"mustVisit": []}).status_code == 200
+    # No addedBy: the owner's. uid-1 is the owner here, so they can; an editor can't.
+    saved["trip"] = trip(must_visit=[{"placeId": poi_id("Sagrada Família"), "name": "Sagrada Família"}])
+    assert api.put("/trips/trip-1/must-visit?expectedVersion=0", json={"mustVisit": []}).status_code == 200
+    saved["trip"] = trip(role="editor", must_visit=[{"placeId": poi_id("Sagrada Família"), "name": "Sagrada Família"}],
+                         extra_owner="uid-9")
+    assert api.put("/trips/trip-1/must-visit?expectedVersion=0", json={"mustVisit": []}).status_code == 403
+
+
+# ---- POST / DELETE / GET /trips/{id}/must-visit ----
+
+
+def test_a_member_adds_a_place_and_it_shows_who_added_it(api, saved):
+    res = api.post("/trips/trip-1/must-visit", json={"placeId": poi_id("Sagrada Família"), "name": "Sagrada"})
+    assert res.status_code == 201, res.text
+    place = res.json()["mustVisit"][0]
+    assert (place["name"], place["addedBy"], place["addedByUsername"]) == ("Sagrada Família", "uid-1", "ryan_s")
+    assert place["id"] and place["addedAt"]
+    assert api.get("/trips/trip-1/must-visit").json()["mustVisit"][0]["id"] == place["id"]
+
+
+def test_adding_a_place_that_is_on_the_list_is_400_naming_who_added_it(api, saved):
+    saved["trip"] = trip(must_visit=[{"placeId": poi_id("Sagrada Família"), "name": "Sagrada Família",
+                                      "addedBy": "uid-9", "addedByUsername": "dylan_w"}])
+    res = api.post("/trips/trip-1/must-visit", json={"placeId": poi_id("Sagrada Família"), "name": "Sagrada Família"})
+    assert res.status_code == 400
+    assert res.json()["error"]["code"] == "must_visit_exists" and "Already added by dylan_w" in res.json()["error"]["message"]
+
+
+def test_adding_a_place_off_the_trip_is_422(api, saved):
+    res = api.post("/trips/trip-1/must-visit", json={"placeId": poi_id("Eiffel Tower"), "name": "Eiffel"})
+    assert res.status_code == 422 and res.json()["error"]["code"] == "MUST_VISIT_OUTSIDE_TRIP"
+    assert saved.get("bumps") is None
+
+
+@pytest.mark.parametrize("role", [None, "viewer"])
+def test_adding_needs_a_member(api, saved, role):
+    saved["trip"] = trip(role=role)
+    assert api.post("/trips/trip-1/must-visit", json={"placeId": poi_id("Sagrada Família"), "name": "x"}).status_code == 403
+
+
+def test_only_the_person_who_added_a_place_removes_it(api, saved):
+    saved["trip"] = trip(must_visit=[
+        {"id": "mine", "placeId": poi_id("Sagrada Família"), "name": "Sagrada Família", "addedBy": "uid-1"},
+        {"id": "theirs", "placeId": poi_id("Quimet & Quimet"), "name": "Quimet", "addedBy": "uid-9"},
+    ])
+    denied = api.delete("/trips/trip-1/must-visit/theirs")
+    assert denied.status_code == 403 and denied.json()["error"]["code"] == "not_your_must_visit"
+    assert api.delete("/trips/trip-1/must-visit/mine").status_code == 200
+    assert [m.id for m in saved["trip"].must_visit] == ["theirs"]
+    assert api.delete("/trips/trip-1/must-visit/mine").status_code == 200  # already gone: not an error
+
+
+def test_the_owner_cannot_remove_someone_elses_place_either(api, saved):
+    saved["trip"] = trip(must_visit=[{"id": "x1", "placeId": poi_id("Sagrada Família"), "name": "S", "addedBy": "uid-9"}])
+    assert saved["trip"].trip_members["uid-1"].role == "owner"
+    assert api.delete("/trips/trip-1/must-visit/x1").status_code == 403
+
+
+def test_an_old_entry_without_an_id_is_removed_by_its_place_id(api, saved):
+    place = poi_id("Sagrada Família")
+    saved["trip"] = trip(must_visit=[{"placeId": place, "name": "Sagrada Família"}])  # stored before Story 13
+    listed = api.get("/trips/trip-1/must-visit").json()["mustVisit"][0]
+    assert listed["id"] == place and listed["addedBy"] == "uid-1"
+    assert api.delete(f"/trips/trip-1/must-visit/{place}").status_code == 200
+    assert saved["trip"].must_visit == []
 
 
 def test_put_rejects_a_place_off_the_trip(api, saved):

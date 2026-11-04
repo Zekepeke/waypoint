@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
@@ -12,6 +13,7 @@ from app.repositories import trip_versions as versions
 from app.repositories.member_records import MEMBERS, write_member_removed
 from app.schemas.trips import MustVisitPlace, PlaceItem, TripCreate, TripOut
 from app.schemas.users import UserOut
+from app.services import must_visit_rules as rules
 
 logger = logging.getLogger(__name__)
 
@@ -24,9 +26,10 @@ def _build_destination_summary(payload: TripCreate) -> str:
     return f"{payload.starting_city} → {payload.ending_city}"
 
 
-def _must_visit_doc(place: MustVisitPlace, default_added_by: str) -> dict[str, Any]:
+def must_visit_doc(place: MustVisitPlace, caller: UserOut, now: datetime) -> dict[str, Any]:
+    """A must-visit place as stored: who added it is always the caller, whatever the request said."""
     doc = place.model_dump(by_alias=True, exclude_none=True)
-    doc.setdefault("addedBy", default_added_by)
+    doc.update({"id": uuid.uuid4().hex, "addedBy": caller.uid, "addedByUsername": caller.username, "addedAt": now})
     return doc
 
 
@@ -82,7 +85,7 @@ def create_trip(
         "stopsAlongWay": payload.stops_along_way,
         "stopsAlongWayPlaceIds": payload.stops_along_way_place_ids,
         "verifiedStops": [s.model_dump(by_alias=True) for s in payload.verified_stops],
-        "mustVisit": [_must_visit_doc(m, caller.uid) for m in payload.must_visit],
+        "mustVisit": [must_visit_doc(m, caller, now) for m in payload.must_visit],
         "excludedLocations": [s.model_dump(by_alias=True) for s in (payload.excluded_locations or payload.preferences.excluded_locations)],
         "excludedStyles": payload.excluded_styles or payload.preferences.excluded_styles,
         "excludedAccommodations": payload.excluded_accommodations or payload.preferences.excluded_accommodations,
@@ -190,10 +193,45 @@ def _edit(
 
 
 def set_must_visit(
-    db: FirestoreClient, trip_id: str, places: list[MustVisitPlace], caller_uid: str, expected_version: Optional[int]
+    db: FirestoreClient, trip_id: str, wanted_place_ids: list[str], new_docs: dict[str, dict[str, Any]],
+    caller_uid: str, expected_version: Optional[int], max_places: int,
 ) -> Optional[TripOut]:
-    """Replace the trip's must-visit list."""
-    return _edit(db, trip_id, expected_version, caller_uid, {"mustVisit": [_must_visit_doc(m, caller_uid) for m in places]})
+    """Replace the trip's must-visit list with these places, in this order, under the ownership rules
+    (must_visit_rules.replace_list): the list is read and written in one transaction."""
+
+    def apply(transaction, trip_ref, data):  # type: ignore[no-untyped-def]
+        stored = rules.replace_list(
+            list(data.get("mustVisit") or []), wanted_place_ids, new_docs, rules.members_map(data), caller_uid, max_places)
+        return {"mustVisit": stored}
+
+    versions.mutate_trip(db, trip_id, expected_version, caller_uid, apply)
+    return get_trip(db, trip_id)
+
+
+def add_must_visit(
+    db: FirestoreClient, trip_id: str, doc: dict[str, Any], caller_uid: str, max_places: int
+) -> Optional[TripOut]:
+    """Append one must-visit place (MustVisitExists / MustVisitTooMany from the list as it is now). Adding is
+    independent of the rest of the trip, so it takes no expectedVersion, but it still bumps the version."""
+
+    def apply(transaction, trip_ref, data):  # type: ignore[no-untyped-def]
+        entries = rules.add_entry(list(data.get("mustVisit") or []), doc, rules.members_map(data), max_places)
+        return {"mustVisit": entries}
+
+    versions.mutate_trip(db, trip_id, None, caller_uid, apply)
+    return get_trip(db, trip_id)
+
+
+def remove_must_visit(db: FirestoreClient, trip_id: str, ref: str, caller_uid: str) -> Optional[TripOut]:
+    """Remove the caller's own must-visit place `ref` (NotYourMustVisit if someone else added it). Like adding,
+    it takes no expectedVersion and bumps the version."""
+
+    def apply(transaction, trip_ref, data):  # type: ignore[no-untyped-def]
+        entries = rules.remove_entry(list(data.get("mustVisit") or []), ref, rules.members_map(data), caller_uid)
+        return {"mustVisit": entries}
+
+    versions.mutate_trip(db, trip_id, None, caller_uid, apply)
+    return get_trip(db, trip_id)
 
 
 def set_name(db: FirestoreClient, trip_id: str, name: str, expected_version: Optional[int], updated_by: str) -> Optional[TripOut]:
@@ -300,7 +338,9 @@ def remove_trip_member(
 
     def apply(transaction, trip_ref, data):  # type: ignore[no-untyped-def]
         write_member_removed(transaction, trip_ref, user_uid, datetime.now(timezone.utc))
-        return {}
+        # Their must-visit places go with them, in the same write.
+        kept = rules.without_member(list(data.get("mustVisit") or []), rules.members_map(data), user_uid)
+        return {} if kept is None else {"mustVisit": kept}
 
     versions.mutate_trip(db, trip_id, None, updated_by, apply)
     return get_trip(db, trip_id)
