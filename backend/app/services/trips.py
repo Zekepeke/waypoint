@@ -15,7 +15,7 @@ from app.errors import (
     TripAccessDenied,
     TripNotFound,
 )
-from app.repositories import invites as invites_repo, trip_membership as membership_repo, trips as trips_repo, users as users_repo
+from app.repositories import invites as invites_repo, personal_plans as personal_plans_repo, trip_membership as membership_repo, trips as trips_repo, users as users_repo
 from app.schemas.places import TripRouteResult, TripRouteStop
 from app.schemas.trips import (
     BrowseTripOut,
@@ -713,6 +713,7 @@ def remove_trip_member(
     updated = trips_repo.remove_trip_member(db, trip_id, target_user_id, caller.uid)
     if updated is None:
         raise TripNotFound()
+    personal_plans_repo.delete_for_user(db, trip_id, target_user_id)  # their private plans go with them
     invites_repo.delete_invite(db, trip_id, target_user_id)
     logger.info("member remove trip=%s by=%s target=%s", trip_id, caller.uid, target_user_id)
     return updated

@@ -100,6 +100,12 @@ class NotYourMustVisit(DomainError): ...
 class PlanEditInvalid(DomainError): ...
 
 
+class PlanDayNotFound(DomainError): ...
+
+
+class PersonalPlanNotFound(DomainError): ...
+
+
 class BudgetTooLow(DomainError): ...
 
 
@@ -231,6 +237,8 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     StopsInvalid: (422, "STOPS_INVALID", "Those stops can't be used for this trip.", "stops"),
     PlanEditInvalid: (422, "PLAN_EDIT_INVALID", "That change doesn't fit this trip's plan. Reload the page and try again.", "days"),
     RecommendationsNotGenerated: (404, "NOT_GENERATED", "This trip has no recommendations yet. Generate a plan first.", None),
+    PlanDayNotFound: (404, "PLAN_DAY_NOT_FOUND", "This trip has no plan for that day.", None),
+    PersonalPlanNotFound: (404, "PERSONAL_PLAN_NOT_FOUND", "You have no personal plan for that day.", None),
     TripNotFound: (404, "TRIP_NOT_FOUND", "The requested trip was not found.", None),
     TripAccessDenied: (403, "TRIP_ACCESS_DENIED", "You do not have access to this trip.", None),
     NotAMember: (403, "not_a_member", "You are not a member of this trip.", None),
