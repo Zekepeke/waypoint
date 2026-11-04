@@ -9,7 +9,7 @@ import { listBrowseTrips, listFeaturedTrips, type BrowseTrip, type FeaturedTrip 
 import { getDefaultTripPhoto } from "@/lib/defaultTripPhotos";
 import { STYLE_LABELS, durationBucket, routeMotif, shelfTrips, type ShelfTrip, type TripStyle } from "@/lib/premadeTrips";
 import { routes } from "@/lib/routes";
-import { tripPhotos } from "@/lib/tripPhotos";
+import { needsCredit, tripPhotos } from "@/lib/tripPhotos";
 
 interface TripShelfProps {
   filters: TripFilters;
@@ -38,6 +38,9 @@ function Postcard({ item, index }: { item: ShelfTrip; index: number }) {
             <div className="wp-image-fallback" />
           )}
           <span className="wp-badge lp-post-place">{content.place}</span>
+          {photo && needsCredit(photo) && (
+            <span className="wp-card-chip wp-card-chip--start wp-card-credit">{photo.credit}, {photo.license}</span>
+          )}
           <span className="wp-card-chip wp-card-chip--end">{trip.days} {trip.days === 1 ? "day" : "days"}</span>
         </div>
         <div className="lp-post-body">
@@ -192,9 +195,10 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
   const sectionRef = useRef<HTMLElement>(null);
   const trackRef = useRef<HTMLUListElement>(null);
   const railRef = useRef<HTMLDivElement>(null);
+  const filtersRef = useRef<HTMLDivElement>(null);
   const waveRef = useRef<SVGPathElement>(null);
   const pinRef = useRef<HTMLSpanElement>(null);
-  const [edges, setEdges] = useState({ start: true, end: false });
+  const [edges, setEdges] = useState({ start: true, end: false, fits: false });
   const [entered, setEntered] = useState(false);
   const [communityTrips, setCommunityTrips] = useState<BrowseTrip[]>([]);
   const [featured, setFeatured] = useState<{ status: "loading" | "ready" | "failed"; trips: FeaturedTrip[] }>({
@@ -270,7 +274,9 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
     const section = sectionRef.current;
     if (!track || !section) return;
     const max = track.scrollWidth - track.clientWidth;
-    const p = max > 0 ? track.scrollLeft / max : 0;
+    // Nothing to scroll: the whole row is showing, so the pin rests at the end of its route.
+    const fits = max <= 1;
+    const p = fits ? 1 : track.scrollLeft / max;
     section.style.setProperty("--lp-shelf-p", p.toFixed(4));
 
     // Redraw the wave with its phase tied to the scroll, and set the pin on it at the row's progress.
@@ -286,8 +292,8 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
       pinRef.current.style.transform = `translate(${(px - WAVE.pin / 2).toFixed(1)}px, ${(yAt(px) - WAVE.pin / 2).toFixed(1)}px)`;
       pinRef.current.setAttribute("aria-valuenow", String(Math.round(p * 100)));
     }
-    const next = { start: track.scrollLeft < 4, end: track.scrollLeft > max - 4 };
-    setEdges((e) => (e.start === next.start && e.end === next.end ? e : next));
+    const next = { start: track.scrollLeft < 4, end: track.scrollLeft > max - 4, fits };
+    setEdges((e) => (e.start === next.start && e.end === next.end && e.fits === next.fits ? e : next));
     const box = track.getBoundingClientRect();
     track.querySelectorAll<HTMLElement>("[data-post]").forEach((card) => {
       const r = card.getBoundingClientRect();
@@ -316,6 +322,17 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
       cancelAnimationFrame(frame);
     };
   }, [sync]);
+
+  // On a phone the chips scroll sideways: bring the chosen one into view (the hero's search can choose it from afar).
+  useEffect(() => {
+    const box = filtersRef.current;
+    const chip = box?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    if (!box || !chip) return;
+    const b = box.getBoundingClientRect();
+    const c = chip.getBoundingClientRect();
+    if (c.left < b.left) box.scrollLeft += c.left - b.left - 16;
+    else if (c.right > b.right) box.scrollLeft += c.right - b.right + 16;
+  }, [filters.style]);
 
   // A new filter starts the row from the beginning.
   useEffect(() => {
@@ -445,7 +462,7 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
   };
 
   return (
-    <section className="lp-shelf" id="trips" ref={sectionRef} aria-labelledby="lp-trips-title" data-entered={entered || undefined}>
+    <section className="lp-shelf" id="trips" ref={sectionRef} aria-labelledby="lp-trips-title" data-entered={entered || undefined} data-fits={edges.fits || undefined}>
       <div className="lp-shelf-head">
         <div className="lp-head-stack">
           <span className="wp-eyebrow">Premade trips</span>
@@ -454,7 +471,7 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
           </h2>
         </div>
         <div className="lp-shelf-controls">
-          <div className="lp-filters" role="group" aria-label="Filter trips by style">
+          <div className="lp-filters" role="group" aria-label="Filter trips by style" ref={filtersRef}>
             {STYLES.map((s) => (
               <button
                 key={s.value}
@@ -542,7 +559,8 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
           className="wp-marker lp-shelf-pin"
           ref={pinRef}
           role="slider"
-          tabIndex={0}
+          aria-hidden={edges.fits || undefined}
+          tabIndex={edges.fits ? -1 : 0}
           aria-label="Scroll through the trips"
           aria-valuemin={0}
           aria-valuemax={100}

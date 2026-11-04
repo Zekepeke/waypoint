@@ -19,6 +19,7 @@ const trip = (slug: string, days: number, stops: number): FeaturedTrip => ({
 });
 
 const FEATURED = [trip("lisbon", 5, 17), trip("pch", 7, 22), trip("smokies", 3, 7)];
+const WITH_PHOTOS = [trip("yosemite", 4, 11), trip("italy", 9, 27)];
 const noop = () => {};
 const filters = { region: "all", style: "all" as const, duration: "all" };
 
@@ -68,6 +69,16 @@ describe("TripShelf premade trips", () => {
     const { container } = renderShelf();
     await screen.findByRole("link", { name: /Lisbon/ });
     expect(container.textContent).not.toMatch(/★|\(\d+\)|reviews|\$/);
+  });
+
+  it("names the photographer on the card, with the license, for every photo that asks for it", async () => {
+    api.listFeaturedTrips.mockResolvedValue(WITH_PHOTOS);
+    renderShelf();
+    const yosemite = await screen.findByRole("link", { name: /Four days in Yosemite/ });
+    const credit = within(yosemite).getByText("Diliff, CC BY-SA 3.0");
+    expect(credit).toHaveClass("wp-card-credit");
+    const italy = screen.getByRole("link", { name: /Tuscany to the Amalfi Coast/ });
+    expect(within(italy).getByText("Bernard Gagnon, CC BY 4.0")).toHaveClass("wp-card-credit");
   });
 
   it("filters by the real trip's length", async () => {

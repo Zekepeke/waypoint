@@ -120,16 +120,24 @@ html[data-theme-fade] body { transition-property: background-color, color, borde
 @keyframes lp-typing { 0%, 60%, 100% { opacity: 0.3; } 30% { opacity: 1; } }
 
 /* ---------- Trip shelf: postcards the reader moves through sideways (TripShelf.tsx) ---------- */
-.lp-shelf { --lp-shelf-p: 0; position: relative; display: flex; flex-direction: column; gap: clamp(1.5rem, 3.5vh, 2.5rem); padding: clamp(5rem, 10vw, 8rem) 0 calc(var(--lp-land-trips) + var(--space-16)); scroll-margin-top: var(--lp-nav-h); }
+/*
+ * The shelf is one scene that fills the window under the nav, so where the page comes to rest on it (the nav's Browse
+ * trips link) everything sits above the ridges. --lp-ridge-trips is the real height of the tallest crest, published
+ * by Landscape; until it is (and for the first paint) the average reveal plus a margin stand in. The card row takes
+ * whatever height is left, so a short window gets shorter cards rather than cards under the land. The height is
+ * definite (not a minimum) so the row can shrink to fit; below 33rem it would no longer fit and the scene stops there.
+ */
+.lp-shelf { --lp-shelf-p: 0; --lp-clear: calc(var(--lp-ridge-trips, calc(var(--lp-land-trips) + var(--space-8))) + var(--space-4)); position: relative; display: flex; flex-direction: column; justify-content: center; gap: clamp(0.75rem, 2.6vh, 2.5rem); height: max(33rem, calc(100vh - var(--lp-nav-h))); height: max(33rem, calc(100svh - var(--lp-nav-h))); padding: clamp(1.25rem, 4vh, 6rem) 0 var(--lp-clear); scroll-margin-top: var(--lp-nav-h); }
 .lp-shelf-head { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-8); padding-inline: var(--lp-gutter); }
 .lp-shelf-head > * { min-width: 0; }
-.lp-shelf .lp-title { font-size: clamp(2.25rem, 4.4vw, 4.25rem); }
+.lp-shelf .lp-title { font-size: clamp(2.25rem, min(4.4vw, 6.2vh), 4.25rem); }
 .lp-shelf-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-5); }
 .lp-filters { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); max-width: 32rem; }
 .lp-filters .wp-chip { background: var(--color-surface); }
 .lp-filters .wp-chip[aria-pressed='true'] { background: var(--color-text-primary); }
 
-.lp-shelf-track { display: flex; gap: var(--space-5); margin: 0; padding: var(--space-2) var(--lp-gutter) var(--space-3); overflow-x: auto; overscroll-behavior-x: contain; list-style: none; scroll-snap-type: x proximity; scroll-padding-inline: var(--lp-gutter); scrollbar-width: none; cursor: grab; }
+/* The track pads its top and bottom (and takes the padding back in margins) so a lifted card and its focus ring are not clipped by the scroller. */
+.lp-shelf-track { display: flex; flex: 1 1 auto; gap: var(--space-5); min-height: 15rem; max-height: 30rem; margin: calc(var(--space-3) * -1) 0; padding: var(--space-3) var(--lp-gutter); overflow-x: auto; overscroll-behavior-x: contain; list-style: none; scroll-snap-type: x proximity; scroll-padding-inline: var(--lp-gutter); scrollbar-width: none; cursor: grab; }
 .lp-shelf-track::-webkit-scrollbar { display: none; }
 .lp-shelf-track[data-dragging] { cursor: grabbing; scroll-snap-type: none; user-select: none; }
 .lp-shelf-track[data-dragging] .lp-post-link { pointer-events: none; }
@@ -139,7 +147,7 @@ html[data-theme-fade] body { transition-property: background-color, color, borde
 .lp-post-link { display: flex; flex: 1; flex-direction: column; min-width: 0; overflow: hidden; border: var(--border-line) solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); color: inherit; text-decoration: none; transition: transform var(--duration-tab) var(--ease-standard); }
 .lp-post-link:hover { transform: translateY(-4px); }
 .lp-post-link:focus-visible { outline: none; box-shadow: var(--focus-ring); }
-.lp-post-photo { position: relative; aspect-ratio: 4 / 3; overflow: hidden; background: var(--color-surface-muted); }
+.lp-post-photo { position: relative; flex: 1 1 6rem; min-height: 5.5rem; overflow: hidden; background: var(--color-surface-muted); }
 .lp-post-img { object-fit: cover; transform: translateX(var(--lp-drift, 0)) scale(1.14); transition: scale var(--duration-image) var(--ease-standard); }
 .lp-post-link:hover .lp-post-img { scale: 1.04; }
 .lp-post-photo .wp-badge { position: absolute; z-index: 1; top: var(--space-3); left: var(--space-3); }
@@ -165,6 +173,26 @@ html[data-theme-fade] body { transition-property: background-color, color, borde
 .lp-post--end { width: clamp(15rem, 20vw, 19rem); }
 .lp-post-end { display: grid; flex: 1; align-content: center; justify-items: start; gap: var(--space-4); padding: var(--space-8); border: var(--border-line) dashed var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); }
 
+/* A row that all fits (few trips after filtering) is centered, with nothing to scroll: no arrows, and the pin rests at the end of its route. */
+.lp-shelf[data-fits] .lp-shelf-track { justify-content: center; cursor: default; }
+.lp-shelf[data-fits] .lp-shelf-arrows { display: none; }
+.lp-shelf[data-fits] .lp-shelf-progress { pointer-events: none; cursor: default; }
+
+/* Short windows: tighter cards and a tighter header, so the photo keeps a useful share of the card. */
+@media (max-height: 52rem) {
+  .lp-shelf .lp-head-stack { gap: var(--space-2); }
+  .lp-post-body { gap: var(--space-3); padding: var(--space-4); }
+  .lp-post-text .wp-body-sm { min-height: 0; }
+  .lp-post-foot { padding-top: var(--space-2); }
+  .lp-post-route { width: 3rem; height: 2rem; }
+  .lp-shelf-progress { height: 2.25rem; }
+}
+
+/* Shorter still (1280 x 720 and below): the blurb gives up its second line before the photo gives up any more height. */
+@media (max-height: 46rem) {
+  .lp-post-text .wp-body-sm { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; }
+}
+
 /* The row's progress, drawn as the page's dotted route with a pin travelling along it. */
 /* Drawn by TripShelf: the wave's phase follows the row's scroll, and the pin rides it. */
 .lp-shelf-progress { position: relative; height: 2.75rem; margin-inline: var(--lp-gutter); cursor: pointer; touch-action: none; user-select: none; }
@@ -186,6 +214,12 @@ html[data-theme-fade] body { transition-property: background-color, color, borde
 @media (max-width: 47.99rem) {
   .lp-shelf-head { flex-direction: column; align-items: flex-start; gap: var(--space-5); }
   .lp-shelf-controls, .lp-filters { justify-content: flex-start; max-width: none; }
+  .lp-shelf { height: max(41rem, calc(100vh - var(--lp-nav-h))); height: max(41rem, calc(100svh - var(--lp-nav-h))); }
+  .lp-shelf-controls { width: 100%; }
+  /* One row of chips that scrolls sideways, instead of two rows that take the card's height. */
+  .lp-filters { flex-wrap: nowrap; width: 100%; margin-inline: calc(var(--lp-gutter) * -1); padding-inline: var(--lp-gutter); overflow-x: auto; scrollbar-width: none; }
+  .lp-filters::-webkit-scrollbar { display: none; }
+  .lp-filters .wp-chip { flex: none; }
   .lp-post { width: min(80vw, 20rem); }
   .lp-shelf-arrows { display: none; }
 }
@@ -422,7 +456,8 @@ html[data-lp-sky='light'] .lp-cta .wp-button--secondary:hover { background: var(
   html { scroll-behavior: auto; }
   .lp-stage { --lp-land-trips: 0vh !important; --lp-land-planner: 0vh !important; --lp-land-crew: 0vh !important; --lp-land-night: 0vh !important; }
   .lp-sky { display: none; }
-  .lp-land { position: absolute; }
+  /* At rest the land sits at the foot of the hero: its fills run far below the drawing (so a lifted land never shows sky), which here would spill over the shelf, so they are clipped at the hero's edge. */
+  .lp-land { position: absolute; overflow: hidden; }
   .lp-crew { background: var(--color-sun-subtle); }
   .lp-cta { min-height: 0; background: var(--color-surface-inverse); }
   .lp-tile, .lp-swap, .lp-detail, .lp-assist, .lp-pin, .lp-assist-chat .wp-bubble, .lp-assist-place, .lp-typing span { animation: none; }
@@ -456,3 +491,6 @@ html[data-lp-sky='light'] .lp-cta .wp-button--secondary:hover { background: var(
 .auth-success-icon { width: 3rem; height: 3rem; border-radius: var(--radius-full); background: var(--color-success-subtle); color: var(--color-success); display: grid; place-items: center; margin-inline: auto; }
 .auth-footer-text { margin-top: var(--space-3); text-align: center; color: var(--color-text-secondary); font-size: var(--font-size-body-sm); }
 
+
+/* The credit chip shares the photo's foot with the length chip, so it leaves room for it. */
+.lp-post-photo .wp-card-credit { max-width: calc(100% - 6.5rem); }
