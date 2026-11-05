@@ -118,7 +118,7 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> Iterator[Harness]:
             shift = applied.start_date - old[0].date
             changes.days[trip_id] = {d.date + shift: d.model_copy(update={"date": d.date + shift}) for d in old}
 
-    async def find_stop(name: str) -> PlaceRef | None:
+    async def find_stop(name: str, near: object = ()) -> PlaceRef | None:
         return PlaceRef(place_id=f"geo_{name.lower()}", name=name) if name.lower() in {"florence", "bologna"} else None
 
     app.dependency_overrides[get_trip_writer] = lambda: write

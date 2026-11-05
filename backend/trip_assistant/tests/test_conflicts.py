@@ -127,6 +127,27 @@ def test_going_over_budget_says_by_how_much_and_offers_a_cheaper_place_nearby() 
     _no_blocking(ctx)
 
 
+def test_adding_several_places_over_budget_offers_the_change_without_the_costliest() -> None:
+    # Seen live (2026-11-04): two sights added to a day went $19 over budget and no alternative was offered, since
+    # neither had a cheaper place of its kind nearby. Leaving out the costlier one fits.
+    pricey = fx._rec("p_opera", "Opera Garnier", "performing_arts", (48.8720, 2.3316), 10,
+                     opening_hours="Mo-Su 10:00-22:00", score=4.5, estimated_cost_usd=48.0)
+    sight = fx._rec("p_sainte", "Sainte-Chapelle", "landmark", (48.8554, 2.3450), 11,
+                    opening_hours="Mo-Su 09:00-19:00", score=4.7, estimated_cost_usd=25.0)
+    places = [p for p in _places() if p.place_id != "p_sainte"] + [pricey, sight]
+    ctx = _ctx(places, _with_budget(200))  # the plan costs $149
+    out = _propose(ctx, {"op": "add", "new_place": "Opera Garnier", "day": 3, "start": "13:00"},
+                   {"op": "add", "new_place": "Sainte-Chapelle", "day": 3, "start": "15:00"})
+    [budget] = [c for c in ctx.change_draft.conflicts if c.kind == "budget"]
+    assert budget.detail["over_usd"] == 22
+    # Either one left out fits ($174 or $197 of $200): the costlier one first.
+    assert out["alternatives"] == ["Without Opera Garnier (about $48), keeping the rest",
+                                   "Without Sainte-Chapelle (about $25), keeping the rest"]
+    assert [name for name, _, _ in _visits(ctx.change_draft.alternatives[0].days, 3)] == [
+        "Musée Rodin", "Sainte-Chapelle"]
+    _no_blocking(ctx)
+
+
 def test_a_change_without_conflicts_gets_no_alternatives() -> None:
     ctx = _ctx()
     out = _propose(ctx, {"op": "move", "stop": "Musée Rodin", "day": 3, "start": "14:00"})
@@ -189,3 +210,40 @@ def test_discarding_the_original_discards_its_alternatives_and_the_chat_shows_th
     detail = harness.client.get(harness.url(f"/{conversation}")).json()
     shown = detail["messages"][-1]["change"]
     assert shown["id"] == change["id"] and len(shown["alternatives"]) == len(change["alternatives"])
+
+
+def test_an_alternatives_label_leaves_out_steps_about_a_place_a_later_step_took_out() -> None:
+    # Seen live (2026-11-04): "Teatro dell'Opera di Roma at 17:45 instead, ...; Without Teatro dell'Opera di Roma".
+    pricey = fx._rec("p_opera", "Opera Garnier", "performing_arts", (48.8720, 2.3316), 10,
+                     opening_hours="Mo-Su 10:00-22:00", score=4.5, estimated_cost_usd=48.0)
+    sight = fx._rec("p_sainte", "Sainte-Chapelle", "landmark", (48.8554, 2.3450), 11,
+                    opening_hours="Mo-Su 09:00-19:00", score=4.7, estimated_cost_usd=25.0)
+    places = [p for p in _places() if p.place_id != "p_sainte"] + [pricey, sight]
+    ctx = _ctx(places, _with_budget(200))
+    # Right after Musée Rodin (ends 11:30) with no time to get there, and over budget.
+    out = _propose(ctx, {"op": "add", "new_place": "Opera Garnier", "day": 3, "start": "11:30"},
+                   {"op": "add", "new_place": "Sainte-Chapelle", "day": 3, "start": "15:00"})
+    assert {"travel", "budget"} <= set(_kinds(ctx))
+    for label in out["alternatives"]:
+        assert not (label.startswith("Opera Garnier at") and "Without Opera Garnier" in label), label
+    _no_blocking(ctx)
+
+
+def test_the_budget_counts_the_trips_hotel_as_the_trip_pages_tracker_does() -> None:
+    # Seen live (2026-11-04): the trip page's tracker read $1,005 of $440 (plan and hotel), while the warning said the
+    # change took the plan to $459. With the hotel ($480 for the stay) both say the same.
+    sight = fx._rec("p_sainte", "Sainte-Chapelle", "landmark", (48.8554, 2.3450), 11,
+                    opening_hours="Mo-Su 09:00-19:00", score=4.7, estimated_cost_usd=25.0)
+    places = [p for p in _places() if p.place_id != "p_sainte"] + [sight]
+    trip = fx.trip_with_hotel()
+    snap = build_snapshot(trip, fx.days(), _with_budget(650))  # $149 plan + $480 hotel = $629 of $650
+    ctx = ToolContext(trip_id="trip-1", trip=trip, user_id="owner-1", db=MagicMock(), snapshot=snap,
+                      today=date(2026, 10, 30), preloaded_places=places)
+    _propose(ctx, {"op": "add", "new_place": "Sainte-Chapelle", "day": 3, "start": "13:00"})
+    [budget] = [c for c in ctx.change_draft.conflicts if c.kind == "budget"]
+    assert budget.message == ("This puts the trip's estimated cost, with the hotel, at $654, $4 over the $650 budget "
+                              "(it was $629).")
+    # The same change on the trip without a hotel is well within it.
+    ctx = _ctx(places, _with_budget(650))
+    _propose(ctx, {"op": "add", "new_place": "Sainte-Chapelle", "day": 3, "start": "13:00"})
+    assert "budget" not in _kinds(ctx)

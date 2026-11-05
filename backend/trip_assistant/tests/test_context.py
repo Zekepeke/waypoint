@@ -49,6 +49,7 @@ def test_day_view_marks_meals_must_visits_and_weather() -> None:
 
 
 def test_plan_states() -> None:
+    """The trip is seen as having no plan, a placeholder plan or a real plan, and a placeholder isn't shown as real."""
     assert build_snapshot(fx.trip(), [], None).plan_state == "not_generated"
     assert _snapshot().plan_state == "ready"
     placeholder = fx.latest()
@@ -164,6 +165,7 @@ def test_a_long_trips_later_days_get_the_short_line() -> None:
 
 
 def test_anchor_by_place_and_by_time() -> None:
+    """'Near' resolves to the right spot from a place, a day and time (even between stops), or a whole day."""
     snap = _snapshot()
     by_place = resolve_anchor(snap, place_id="p_orsay")
     assert (by_place.label, by_place.day) == ("Musée d'Orsay (day 1, 15:00)", 1)
@@ -179,6 +181,7 @@ def test_anchor_by_place_and_by_time() -> None:
 
 
 def test_anchor_errors_explain_what_is_missing() -> None:
+    """When 'near what' can't be worked out, the error says what's missing: the day, a real day, or a known place."""
     snap = _snapshot()
     with pytest.raises(AnchorNotFound, match="Say which day"):
         resolve_anchor(snap)

@@ -175,6 +175,7 @@ def test_server_errors_are_unavailable(status: int) -> None:
 
 
 def test_rejected_request_is_unavailable() -> None:
+    """A request Groq rejects is reported as the assistant being unavailable."""
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(400, json={"error": {"message": "tool_use_failed"}})
 
@@ -183,6 +184,7 @@ def test_rejected_request_is_unavailable() -> None:
 
 
 def test_a_rejected_tool_call_is_told_apart() -> None:
+    """A tool call Groq rejects for bad arguments is told apart from other errors, so the turn can recover."""
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(400, json={"error": {"message": "Tool call validation failed: parameters for tool "
                                                               "find_in_itinerary did not match schema",

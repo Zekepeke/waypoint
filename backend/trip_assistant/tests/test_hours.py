@@ -27,6 +27,7 @@ TUESDAY = date(2026, 11, 3)
     ],
 )
 def test_is_open_at(hours: str | None, day: date, start: str, end: str | None, expected: bool | None) -> None:
+    """Opening-hours text answers whether a place is open on a given day and time, or 'unknown' with no hours."""
     assert is_open_at(periods_for(hours), day, start, end) is expected
 
 
@@ -36,11 +37,13 @@ def test_closed_every_day_is_closed_not_unknown() -> None:
 
 
 def test_stored_periods_win_over_the_text() -> None:
+    """Structured opening periods saved with a place take priority over its hours text."""
     periods = [{"open": {"day": 1, "hour": 8, "minute": 0}, "close": {"day": 1, "hour": 9, "minute": 0}}]
     assert periods_for("Mo-Su 00:00-24:00", periods) == periods
 
 
 def test_hours_on_a_day() -> None:
+    """A day's hours are listed right, including split hours, hours past midnight, closed days and 24/7."""
     assert hours_on(periods_for("Mo 10:00-14:00,16:00-20:00; Tu-Su 10:00-18:00"), MONDAY) == ["10:00-14:00", "16:00-20:00"]
     assert hours_on(periods_for("Mo-Su 18:00-02:00"), MONDAY) == ["18:00-02:00 (next day)"]
     assert hours_on(periods_for("Tu-Su 09:30-18:00"), MONDAY) == []
@@ -59,6 +62,7 @@ def _range(start_date: str, start: str, end_date: str, end: str) -> dict[str, ob
 
 def test_tomtom_week_becomes_a_typical_week() -> None:
     # Fetched on Saturday 2026-10-24; open 11:00-16:45 every day but Tuesday 27th, late on Friday.
+    """TomTom's next-seven-days hours become a weekly pattern that works for any trip date."""
     week = {"mode": "nextSevenDays", "timeRanges": [
         _range("2026-10-24", "11:00", "2026-10-24", "16:45"),
         _range("2026-10-25", "11:00", "2026-10-25", "16:45"),

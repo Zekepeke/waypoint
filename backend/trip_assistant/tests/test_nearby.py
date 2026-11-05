@@ -73,6 +73,7 @@ def test_without_a_time_open_only_means_open_at_some_point_that_day(snap: TripSn
 
 
 def test_category_filter(snap: TripSnapshot) -> None:
+    """Nearby places can be filtered to one category, like nightlife."""
     result = _near(snap, open_only=False, categories=["nightlife"])
     assert [p.name for p, _ in result.places] == ["Late Bar"]
 
@@ -179,6 +180,7 @@ def test_tomtom_failure_says_hours_are_osm_only(snap: TripSnapshot) -> None:
 
 
 def test_tomtom_daily_cap(snap: TripSnapshot) -> None:
+    """Opening-hours lookups stop at TomTom's daily request cap instead of going over it."""
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"results": []})
 

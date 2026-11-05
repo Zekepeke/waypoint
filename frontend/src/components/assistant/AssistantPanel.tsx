@@ -2,10 +2,12 @@
 
 import React, { useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { Button } from "@/components/ui";
-import { ApiError } from "@/lib/api";
+import { API_CONNECTION_CODE, ApiError } from "@/lib/api";
 import {
+  DECIDED_STATUS,
   MAX_FILES_PER_MESSAGE,
   applyAssistantChange,
+  changeStanding,
   createConversation,
   decidedOption,
   deleteConversation,
@@ -61,6 +63,10 @@ export type AssistantPanelHandle = {
 };
 
 type Failure = { message: string; retryable: boolean; question: string };
+
+// How often, and how many times, a decision cut off mid-request is looked up again (about two minutes in all).
+const RECHECK_MS = 3_000;
+const RECHECKS = 40;
 
 function without<T>(record: Record<string, T>, key: string): Record<string, T> {
   const next = { ...record };
@@ -310,13 +316,43 @@ export default function AssistantPanel({
 
   /** Apply, discard or undo a proposed change or one of its alternatives (by its own id), then show the card's new
    * state: every decision returns the card's change with its alternatives as they now stand. */
+  /** A decision whose request was cut off (timed out, or the connection dropped) may still have been made: applying a
+   * settings change plans the trip again, which can outlast the request. Reads the stored conversation until the
+   * change has settled, and returns its card if the decision went through, null if it didn't (or can't be told). */
+  const decidedAnyway = async (changeId: string, action: ChangeAction): Promise<AssistantChangeSet | null> => {
+    if (!activeId) return null;
+    for (let attempt = 0; attempt < RECHECKS; attempt++) {
+      forgetConversation(tripId, activeId);
+      let standing: ReturnType<typeof changeStanding> = null;
+      try {
+        standing = changeStanding((await loadConversation(tripId, activeId)).messages, changeId);
+      } catch {
+        return null;
+      }
+      if (standing?.status === DECIDED_STATUS[action]) return standing.card;
+      if (standing?.status !== "applying") return null; // still pending (never got there) or decided otherwise
+      await new Promise((resolve) => setTimeout(resolve, RECHECK_MS));
+    }
+    return null;
+  };
+
+  /** Apply, discard or undo a proposed change or one of its alternatives (by its own id), then show the card's new
+   * state: every decision returns the card's change with its alternatives as they now stand. */
   const decide = async (change: AssistantChangeSet, action: ChangeAction) => {
     setDeciding((now) => ({ ...now, [change.id]: action }));
     setChangeErrors((now) => without(now, change.id));
     try {
       if (action !== "discard") await beforeApply?.();
       const send = { apply: applyAssistantChange, discard: discardAssistantChange, undo: undoAssistantChange }[action];
-      const updated = await send(tripId, change.id);
+      let updated: AssistantChangeSet;
+      try {
+        updated = await send(tripId, change.id);
+      } catch (error) {
+        const cutOff = error instanceof ApiError && error.code === API_CONNECTION_CODE;
+        const recovered = cutOff ? await decidedAnyway(change.id, action) : null;
+        if (!recovered) throw error;
+        updated = recovered;
+      }
       setMessages((list) => list.map((m) => (m.change?.id === updated.id ? { ...m, change: updated } : m)));
       if (activeId) forgetConversation(tripId, activeId);
       if (previewingId === change.id) onPreviewChange?.(null);

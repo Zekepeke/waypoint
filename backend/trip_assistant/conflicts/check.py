@@ -76,19 +76,21 @@ def _money(usd: float) -> str:
     return f"${usd:,.0f}"
 
 
-def _budget(before: Sequence[Day], after: Sequence[Day], latest: Optional[dict[str, Any]]) -> Optional[Conflict]:
-    old, new = current_budget(latest, list(before)), current_budget(latest, list(after))
-    if old is None or new is None or new.budget_usd is None or new.total_usd <= new.budget_usd:
+def _budget(before: Sequence[Day], after: Sequence[Day], latest: Optional[dict[str, Any]],
+            fixed_usd: float = 0.0) -> Optional[Conflict]:
+    """`fixed_usd`: what the trip page's budget tracker counts besides the plan's estimate and an itinerary edit
+    can't change (the trip's hotel), so the figures here are the ones the traveler sees in the tracker."""
+    old_plan, new_plan = current_budget(latest, list(before)), current_budget(latest, list(after))
+    if old_plan is None or new_plan is None or new_plan.budget_usd is None:
         return None
-    if new.total_usd <= old.total_usd + 0.5:  # over already, and this doesn't add to it
+    budget, old, new = new_plan.budget_usd, old_plan.total_usd + fixed_usd, new_plan.total_usd + fixed_usd
+    if new <= budget or new <= old + 0.5:  # within it, or over already and this doesn't add to it
         return None
-    over = new.total_usd - new.budget_usd
-    message = (f"This puts the plan's estimated cost at {_money(new.total_usd)}, {_money(over)} over the "
-               f"{_money(new.budget_usd)} budget")
-    message += (f" (it was {_money(old.total_usd)})." if old.total_usd <= new.budget_usd
-                else f" (it was already {_money(old.total_usd - new.budget_usd)} over).")
-    return Conflict("budget", message, detail={"total_usd": round(new.total_usd), "budget_usd": new.budget_usd,
-                                               "over_usd": round(over)})
+    over = new - budget
+    what = "the trip's estimated cost, with the hotel," if fixed_usd > 0 else "the plan's estimated cost"
+    message = f"This puts {what} at {_money(new)}, {_money(over)} over the {_money(budget)} budget"
+    message += (f" (it was {_money(old)})." if old <= budget else f" (it was already {_money(old - budget)} over).")
+    return Conflict("budget", message, detail={"total_usd": round(new), "budget_usd": budget, "over_usd": round(over)})
 
 
 def check_change_set(
@@ -97,9 +99,12 @@ def check_change_set(
     *,
     latest: Optional[dict[str, Any]] = None,
     forecasts: Mapping[date, DayWeather] | None = None,
+    fixed_usd: float = 0.0,
 ) -> list[Conflict]:
     """The conflicts in `after`, the days a change set would leave, as an edit of `before`. `latest` is the plan's
-    generation record (for its budget); `forecasts` fill in weather for days the plan has none stored for."""
+    generation record (for its budget); `forecasts` fill in weather for days the plan has none stored for;
+    `fixed_usd` is the trip's cost outside the plan's estimate (its hotel), counted in the budget as the trip page
+    counts it."""
     conflicts: list[Conflict] = []
     slots_before = {visit_key(a): (d.date, a.start_time, a.end_time) for d in before for a in d.activities}
     kept = {visit_key(a) for d in after for a in d.activities}
@@ -150,7 +155,7 @@ def check_change_set(
                                               f"takes about {needed} min.", number, key, {"needed_min": needed}))
             previous, previous_changed = activity, changed
 
-    budget = _budget(before, after, latest)
+    budget = _budget(before, after, latest, fixed_usd)
     if budget is not None:
         conflicts.append(budget)
     return conflicts

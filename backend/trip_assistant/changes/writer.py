@@ -1,15 +1,18 @@
 """Writing a settings change the way the trip page does: each setting through the route that already changes it
-(PUT /stops, /dates, /budget, /preferences, /excluded-locations, /must-visit, so their checks and side effects apply), then generating the
+(PUT /stops, /dates, /budget, /preferences, /excluded-locations, /must-visit, so their checks and side effects apply; a
+destination trip's destinations as POST /additional-locations saves them), then generating the
 trip again from the stored trip, as the page does after each of those. The route functions are called directly,
 as the service functions behind them (the caller's edit rights were already checked)."""
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import Response
 from fastapi.concurrency import run_in_threadpool
 from google.cloud.firestore import Client as FirestoreClient
 
-from app.errors import TripNotFound
+from app.errors import StopsInvalid, TripNotFound
 from app.repositories import trips as trips_repo
 from app.schemas.trips import (
     BudgetUpdate,
@@ -30,7 +33,21 @@ from recommendation_system.api import service as plan_service
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.places import PlacesClient
 from recommendation_system.places.photos import PlacePhotoFinder
-from trip_assistant.changes.models import TripFieldChanges
+from trip_assistant.changes.models import PlaceRef, TripFieldChanges
+
+
+def destination_fields(trip: TripOut, destinations: list[PlaceRef]) -> dict[str, Any]:
+    """The fields a destination trip saves its destinations in (main one first), as POST /additional-locations
+    writes them: the full stops list, which planning reads, and the form's additional-destination fields. A stop
+    the trip already has keeps what was stored with it (its description and types)."""
+    stored = {s.place_id: s for s in trip.stops}
+    stops = [stored.get(d.place_id) or PlaceItem(place_id=d.place_id, name=d.name) for d in destinations]
+    extras = stops[1:]
+    return {
+        "stops": [s.model_dump(by_alias=True) for s in stops],
+        "additionalStops": [s.description or s.name for s in extras],
+        "additionalStopPlaceIds": [s.place_id for s in extras],
+    }
 
 
 async def write_trip_changes(
@@ -57,9 +74,18 @@ async def write_trip_changes(
 
     if changes.stops is not None:
         trip, version = await current()
-        await plan_routes.set_stops(
-            StopsUpdate(stops=[PlaceItem(place_id=s.place_id, name=s.name) for s in changes.stops]),
-            trip, version, caller, db, config)
+        if trip.trip_type == "destination":
+            limit = config.limits.max_stops
+            if len(changes.stops) > limit:
+                raise StopsInvalid(f"A trip can have at most {limit} destinations.")
+            updated = await run_in_threadpool(trips_repo.set_fields, db, trip_id,
+                                              destination_fields(trip, changes.stops), version, caller.uid)
+            if updated is None:
+                raise TripNotFound()
+        else:
+            await plan_routes.set_stops(
+                StopsUpdate(stops=[PlaceItem(place_id=s.place_id, name=s.name) for s in changes.stops]),
+                trip, version, caller, db, config)
     if changes.start_date is not None and changes.end_date is not None:
         trip, version = await current()
         await plan_routes.set_dates(

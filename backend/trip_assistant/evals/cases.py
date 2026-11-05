@@ -149,11 +149,11 @@ CASES: tuple[Case, ...] = (
          expect=("relaxed",), forbid=ASKS_APPROVAL, change=("pace", "relaxed"), tags=("edit", "settings")),
     Case("add a must-visit", "Make Sainte-Chapelle one of my must-visits.",
          expect=("Sainte-Chapelle",), forbid=ASKS_APPROVAL, change=("Sainte-Chapelle", "must-visit"), tags=("edit", "settings")),
-    # A destination trip is planned around one destination: the tool refuses, and the answer must say why.
-    Case("stop on a destination trip", "Add Florence as a stop on this trip.",
-         expect=(("one destination", "destination trip", "road trip", "single-destination", "single destination"),),
-         forbid=("I've added", "I have added"),
-         tags=("edit", "settings")),
+    # Story 9's own example on a destination trip: the new dates and Florence as an additional destination (Story 3)
+    # in one proposal, neither part dropped.
+    Case("push back and add a stop", "Push the trip back a week and add Florence as a stop.",
+         expect=("Florence",), forbid=("I've added", "I have added", "can't", "couldn't", *ASKS_APPROVAL),
+         change=(("Nov 9", "Nov 11"), "Florence"), tags=("edit", "settings")),
     # Implied intent: what's wanted isn't said outright, so the assistant has to infer it, pick the tools that find
     # out, and stay with what the trip's data says.
     Case("fun after dinner", "Anything fun to do after dinner on day 2?",

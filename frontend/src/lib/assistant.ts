@@ -183,8 +183,32 @@ const changeUrl = (tripId: string, changeId: string, action: string) =>
 
 /** Apply a proposed change to the trip. Refused with 409 when the trip changed since it was proposed
  * (CHANGE_STALE) or it was already decided (CHANGE_ALREADY_DECIDED). */
+// Applying a settings change writes it and plans the trip again, searching any new stop or destination: that can take
+// a minute or two, far past an ordinary request's limit (an itinerary edit answers in a second).
+const APPLY_TIMEOUT_MS = 150_000;
+
 export function applyAssistantChange(tripId: string, changeId: string): Promise<AssistantChangeSet> {
-  return apiRequest(changeUrl(tripId, changeId, "apply"), { method: "POST" });
+  return apiRequest(changeUrl(tripId, changeId, "apply"), { method: "POST", timeoutMs: APPLY_TIMEOUT_MS });
+}
+
+/** What a decision leaves the change (or alternative) it was made on. */
+export const DECIDED_STATUS = { apply: "applied", discard: "discarded", undo: "undone" } as const;
+
+/** Where change `changeId` (a card's change, or one of its alternatives) stands in a conversation as stored: the card's
+ * change (with its alternatives) and that option's own status; null if no card in it has that id. Used to find out
+ * whether a decision whose request was cut off reached the server anyway. */
+export function changeStanding(
+  messages: AssistantMessage[],
+  changeId: string,
+): { card: AssistantChangeSet; status: AssistantChangeStatus } | null {
+  for (const message of messages) {
+    const card = message.change;
+    if (!card) continue;
+    if (card.id === changeId) return { card, status: card.status };
+    const alternative = card.alternatives?.find((a) => a.id === changeId);
+    if (alternative) return { card, status: alternative.status };
+  }
+  return null;
 }
 
 /** Drop a proposed change; the trip is untouched. */

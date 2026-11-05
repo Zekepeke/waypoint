@@ -98,8 +98,22 @@ def _fallback_answer(ctx: ToolContext, edit_problems: Sequence[str]) -> Optional
         return ("I've drafted this change: " + "; ".join(draft.summary)
                 + "." + heads_up + " Nothing changes until you tap Apply.")
     if edit_problems:
-        return "I couldn't make that change: " + edit_problems[0]
+        return "I couldn't make that change: " + for_traveler(edit_problems[0])
     return None
+
+
+# Words of a problem's sentences meant for the model (which tool to call next, with what), not for the traveler.
+_TOOL_TALK = re.compile(r"search_places|get_suggestions|places_near|propose_\w+|relax_day|read_shared_file|place_id|"
+                        r"new_place|\bop (book|add|remove|replace|move|retime)\b|call again|Tell the traveler",
+                        re.IGNORECASE)
+
+
+def for_traveler(problem: str) -> str:
+    """A tool's problem without the sentences that tell the model what to do next ("Search for it with
+    search_places, then..."): what the traveler sees when the model gave no answer of its own (seen 2026-11-04)."""
+    sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z'\"(\[])", problem.strip())
+    kept = [s for s in sentences if not _TOOL_TALK.search(s)]
+    return " ".join(kept or sentences[:1])
 
 
 @dataclass

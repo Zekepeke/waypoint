@@ -90,7 +90,7 @@ class TripFieldChanges(CamelModel):
     pace: Optional[str] = None
     styles: Optional[list[str]] = None
     must_visit: Optional[list[PlaceRef]] = None
-    stops: Optional[list[PlaceRef]] = None
+    stops: Optional[list[PlaceRef]] = None  # a road trip's stops start to end; a destination trip's, main one first
     excluded: Optional[list[PlaceRef]] = None  # the places the planner leaves out (PUT /excluded-locations)
 
     def field_paths(self) -> list[str]:
@@ -107,7 +107,8 @@ class TripFieldChanges(CamelModel):
         if self.must_visit is not None:
             paths.append("mustVisit")
         if self.stops is not None:
-            paths += ["stops", "stopsAlongWay", "stopsAlongWayPlaceIds"]
+            # The road trip's fields and the destination trip's: Undo deletes those that weren't there before.
+            paths += ["stops", "stopsAlongWay", "stopsAlongWayPlaceIds", "additionalStops", "additionalStopPlaceIds"]
         if self.excluded is not None:
             paths += ["excludedLocations", "preferences.excludedLocations"]
         return paths

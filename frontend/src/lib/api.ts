@@ -259,7 +259,7 @@ export async function authHeaders(): Promise<Record<string, string>> {
 }
 
 /** The JSON request helper used throughout this file, for API modules split out of it (lib/assistant.ts). */
-export function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+export function apiRequest<T>(path: string, init: RequestInit & { timeoutMs?: number } = {}): Promise<T> {
   return request<T>(path, init);
 }
 

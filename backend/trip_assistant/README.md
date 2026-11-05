@@ -93,7 +93,7 @@ streams it as a `change_set` event, and the chat shows it as a card under the an
 |---|---|
 | `propose_plan_change` | remove, add (a trip place, or one the traveler excluded that the trip still has), replace (same slot), move to another day, retime (a new start, or a new length with `end` or `minutes`), book (a reservation or ticket at its fixed day and time, at a trip place or any place `search_places` finds on the trip; Story 10); places by name or id (common other field names, like `from_place`/`to_place`, a `date` for the day, `time` or a `"19:30-21:00"` range for the start and `"1h45m"` for a length, are accepted) |
 | `relax_day` | called with a day: its stops and a suggested number to keep (must-visits locked, meals marked to avoid dropping); called with `drop`: that lighter day. A must-visit is never dropped here (Story 9); one the traveler names comes out with `propose_plan_change` remove |
-| `propose_trip_change` | shift or set dates, budget, pace, styles, must-visits (trip places, or places `search_places` found), a road trip's stops, excluded places |
+| `propose_trip_change` | shift or set dates, budget, pace, styles, must-visits (trip places, or places `search_places` found), a road trip's stops or a destination trip's additional destinations (Story 3; "add Florence as a stop" on a trip to Rome), excluded places |
 
 **Checked in code before the traveler sees it.** The assistant does what the traveler asks: the trip's pace, its
 must-visits and the usual waking day are defaults, not limits, so an edit can add a fifth stop, start at 07:00 or drop
@@ -129,8 +129,15 @@ stops marked, with Apply / Discard in a banner; editing is paused while previewi
 - Undo is allowed while the trip is still exactly as the change left it (else 409: undoing would also undo a newer
   edit) and puts everything kept back in one transaction, without planning again. After a settings change that
   searched again (new stops or styles), the trip's unscheduled suggestions stay the newer search's.
-- `PUT /trips/{tripId}/stops` is new: a road trip's whole list of stops (a destination trip is planned around one
-  destination, so it has no stops to add).
+- `PUT /trips/{tripId}/stops` is new: a road trip's whole list of stops. A destination trip's additional destinations
+  are written as `POST /trips/{tripId}/additional-locations` writes them (`stops`, `additionalStops`,
+  `additionalStopPlaceIds`; `changes/writer.destination_fields`), main destination first.
+- A new stop or destination is found by name with the trip form's town search, biased toward the trip and picking the
+  town of that name nearest its stops (`api/dependencies.pick_stop`): "Florence" is ten towns, most in the US, and
+  the search's own first answer for it is Florence, Alabama.
+- In the browser, Apply waits up to 150 s (a settings change plans the trip again, which can take a minute); if the
+  request is still cut off, the card reads the change back from the conversation before calling it failed, so a
+  change the server applied isn't shown as an error with Apply still offered.
 
 ## Model and cost
 
@@ -175,7 +182,7 @@ python -m trip_assistant.evals.run_evals --only attach   # shared files (Story 1
 `evals/cases.py` asks about the fixed Paris trip (`tests/trip_fixtures.py`): the acceptance-criteria questions and
 traps (excluded and closed places, unknown hours, a day the trip doesn't have, a hotel, outside history, "today"),
 and edit requests (relax a day, swap a stop, move a stop to a day it's closed (proposed with a warning), a day past its pace, push the trip back, pace,
-must-visits, a stop on a destination trip, a viewer asking), questions that look for something new ("is there a
+must-visits, Story 9's "push the trip back a week and add Florence as a stop" on the destination trip, a viewer asking), questions that look for something new ("is there a
 club?", answered from Additional Activities), and questions whose intent is only implied ("we'll be wiped out by the
 afternoon", "day 3 feels empty", "is anything closed when I get there?"). Cases run as the owner with the edit tools. An answer
 passes when every expected fact is in it, nothing forbidden is, no unknown place link survives, and the turn proposed
@@ -238,7 +245,9 @@ anyway**, and an applied alternative takes over the card with its own Undo.
 **Bookings.** `propose_plan_change` op `book` puts a reservation or ticket in at its day and start (and end or
 length), pushing later stops as any placed visit does. A place already on the itinerary is moved or retimed to the
 booked time; a trip place goes in like `add`; any other is found with the must-visit search (the op searches itself
-when the model hasn't), loaded by id like a must-visit (`get_place_loader`) and made into a scored place
+when the model hasn't). Names are shared (a bakery, a cafe and a restaurant all called Roscioli), so when the booking
+gives an address (the op's `address`, or a file shared in the conversation) the place at that street and number wins
+over the one whose name matches exactly. It's loaded by id like a must-visit (`get_place_loader`) and made into a scored place
 (`changes/booking.py`: its category and cost estimated as the planner does, rank last). It's carried on the change set
 (`newPlaces`) and joins the trip's places only on Apply, in the same transaction, as "scheduled"; its status before is
 "below_threshold", so Undo takes it off the itinerary without making it a suggestion. No re-planning, unlike a
@@ -257,14 +266,15 @@ moved, retimed or added, and the stops on either side), each conflict comes with
 | `travel` | "20-min trip from Musée Rodin to Musée d'Orsay on Day 3, but only 0 min between them (...); starting at 11:50 leaves time to get there." |
 | `far` | an hour or more to get to a changed visit (worth knowing; not blocking) |
 | `rain` | "Tuileries Garden is outdoors, and Day 1 has a 60% chance of rain around 13:45 (light rain)." (outdoor categories, rain at least 60%: the hour's forecast stored with the plan, else the day's; a day with none stored gets Open-Meteo's, one lookup a turn) |
-| `budget` | "This puts the plan's estimated cost at $269, $69 over the $200 budget (it was $149)." (the plan's own budget summary on the edited days; only when the edit adds to an overspend) |
+| `budget` | "This puts the trip's estimated cost, with the hotel, at $1,078, $28 over the $1,050 budget (it was $1,005)." (the plan's own budget summary on the edited days, plus the saved hotel's stay on a single-destination trip, as the trip page's tracker counts it; only when the edit adds to an overspend) |
 | `must_visit` | a must-visit leaving the itinerary (what the traveler asked for; not blocking) |
 
 They're still warnings: the change is proposed as asked, the card shows them ("Heads up", with `conflicts` carrying
 the kind and figures), and the model gets them to mention. `conflicts/alternatives.py` then looks for versions of the
 change with no blocking conflict (closed, overlap, travel, rain, budget), the way a planner would fix each: another
 time that day when it's open, another day, a later start that leaves time to get there, a dry day, a nearby place
-indoors or a cheaper one of the same kind in the same slot (trip places only, open then, within 3 km). Each candidate
+indoors or a cheaper one of the same kind in the same slot (trip places only, open then, within 3 km), or, over budget,
+the change without one of the places it adds (the costliest first). Each candidate
 is saved the way the change would be (`apply_plan_edits`, travel worked out again) and checked again; when a fix
 clears one conflict but not another, a second fix is tried on top. A booking is never moved (a planned meal at the
 same time as a booked one is dropped instead). At most two are offered, of different shapes, and never one that
@@ -284,3 +294,9 @@ python -m pytest trip_assistant -q
 
 The tests never call Groq or TomTom. The Firestore store tests run only against the emulator:
 `firebase emulators:start --only firestore`, then set `FIRESTORE_EMULATOR_HOST=127.0.0.1:8080`.
+
+To run one Sprint 2 story's tests (backend, its emulator tests and its frontend tests) with one command, from the
+repo root, without activating the venv: `python3 scripts/story_tests.py 8` (or `9`, `10`, `all`; `--no-emulator`
+skips the emulator tests, `-q` prints only the totals). It lists every test with a sentence on what it checks (the
+test's docstring, or its name made into a sentence by `scripts/story_report_plugin.py`) and ends with the count and
+percentage passed. The file list for each story is at the top of the script.

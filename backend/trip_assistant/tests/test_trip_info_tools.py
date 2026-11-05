@@ -133,6 +133,7 @@ def test_flight_matches_the_trip_page_and_says_when_it_is_a_sample() -> None:
 
 
 def test_weather_for_the_whole_trip() -> None:
+    """Asking for weather without a day returns every day of the trip, noting days with no forecast."""
     weather = _call("get_weather", {})
     assert [d["day"] for d in weather["days"]] == [1, 2, 3]
     assert weather["days"][0]["condition"] == "Light rain"

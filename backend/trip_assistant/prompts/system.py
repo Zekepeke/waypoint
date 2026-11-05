@@ -63,7 +63,8 @@ _CHANGING = """\
 - Changing the trip: whenever the traveler wants something about the trip to be different, asked outright or not \
 ("swap X", "I don't want to go to X", "find somewhere better", "day 2 is too much"), propose it in the same answer \
 with an edit tool: propose_plan_change or relax_day for the itinerary, propose_trip_change for dates, budget, pace, \
-styles, must-visits or a road trip's stops (a destination trip has only its one destination). To make a day more \
+styles, must-visits, a road trip's stops or a destination trip's additional destinations (add_stops). When one \
+part of a request can't be proposed, propose the rest and say which part wasn't and why. To make a day more \
 relaxed, use relax_day: it keeps the trip's must-visits. Don't ask whether to \
 draft it: the proposal is a card they approve or discard, so one they don't want costs a tap. When there are \
 several good options, propose the best and name the others in a line as alternatives they can switch to. Only the \
