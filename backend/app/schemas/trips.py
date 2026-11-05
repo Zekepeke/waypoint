@@ -144,6 +144,7 @@ class MustVisitPlace(_CamelModel):
     added_by: Optional[str] = None  # uid of the trip member who added it
     added_by_username: Optional[str] = None
     added_at: Optional[datetime] = None
+    added_by_vote: Optional[bool] = None  # a majority of the group voted for it (Story 41)
 
 
 class MustVisitAdd(_CamelModel):
@@ -468,6 +469,31 @@ class MemberLocation(_CamelModel):
     longitude: float
     accuracy: Optional[float] = None
     updated_at: datetime
+
+
+class SuggestionVoteIn(_CamelModel):
+    """A member's vote for one of the trip's suggested activities (Story 41); vote None takes it back. The place's
+    name and position are used only if this vote gives it a majority, to add it to the must-visit list."""
+
+    place_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+    vote: Optional[Literal["up"]] = None
+    name: Optional[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]] = None
+    latitude: Optional[float] = Field(default=None, ge=-90, le=90)
+    longitude: Optional[float] = Field(default=None, ge=-180, le=180)
+
+
+class SuggestionVotesOut(_CamelModel):
+    """Every member's vote on the trip's suggestions: {placeId: {uid: "up"}}. Current members only. `picked` maps the
+    suggestions a majority voted for to the must-visit place each became (only while it's on the list). After a vote that gave a place its
+    majority, `mustVisitAdded` is the must-visit place added, or `mustVisitError` says why it couldn't be; after one
+    that took it below a majority, `mustVisitRemoved` names the group pick taken off the list."""
+
+    votes: dict[str, dict[str, Literal["up"]]]
+    picked: dict[str, str] = Field(default_factory=dict)
+    vetoed: list[str] = Field(default_factory=list)  # suggestions whose must-visit the owner removed (a veto)
+    must_visit_added: Optional[MustVisitPlace] = None
+    must_visit_error: Optional[str] = None
+    must_visit_removed: Optional[str] = None  # the name of a group pick this vote left below a majority
 
 
 class TripOut(_CamelModel):

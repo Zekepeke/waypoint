@@ -723,6 +723,8 @@ export interface MustVisitPlace {
   addedBy?: string | null;
   addedByUsername?: string | null;
   addedAt?: string | null;
+  /** A majority of the group voted for it (Story 41); addedBy is the member whose vote decided it. */
+  addedByVote?: boolean | null;
   /** Where it sits on the trip, e.g. "In Barcelona" (shown in the picker; not stored by the backend). */
   hint?: string | null;
 }
@@ -1490,6 +1492,50 @@ export function getTripLocations(tripId: string): Promise<MemberLocation[]> {
 /** Stop sharing the signed-in member's location with the trip and delete their last position. */
 export function stopSharingTripLocation(tripId: string): Promise<void> {
   return request<void>(`/trips/${encodeURIComponent(tripId)}/location`, { method: "DELETE" });
+}
+
+export type SuggestionVote = "up"; // votes for only: there is no vote against
+
+/** Every member's vote on the trip's suggested activities (Story 41), keyed by place id, then by member uid. */
+export interface SuggestionVotes {
+  votes: Record<string, Record<string, SuggestionVote>>;
+  /** Suggestions a majority voted for, and the must-visit place id each became. */
+  picked?: Record<string, string>;
+  /** Suggestions whose must-visit the trip's owner removed (a veto): votes don't add them again. */
+  vetoed?: string[];
+  /** After a vote that gave the place a majority: the must-visit place it became, or why it couldn't. */
+  mustVisitAdded?: MustVisitPlace | null;
+  mustVisitError?: string | null;
+  /** After a vote that left a group pick below a majority: the name of the place taken off the must-visit list. */
+  mustVisitRemoved?: string | null;
+}
+
+/** The suggestion voted on. Its name and position are used only if the vote gives it a majority: it then goes on
+ * the trip's must-visit list, found again by name near where it is when its id can't be looked up. */
+export interface SuggestionVoteTarget {
+  placeId: string;
+  name?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+}
+
+/** Vote for a suggested activity, or take the vote back (null). Members only. A vote doesn't change the trip's
+ * version, but one that gives the place a majority of the trip's members adds it to the must-visit list, which does. */
+export function voteOnSuggestion(
+  tripId: string,
+  place: SuggestionVoteTarget,
+  vote: SuggestionVote | null,
+): Promise<SuggestionVotes> {
+  return request<SuggestionVotes>(`/trips/${encodeURIComponent(tripId)}/suggestion-votes`, {
+    method: "PUT",
+    body: JSON.stringify({
+      placeId: place.placeId,
+      vote,
+      name: place.name ?? null,
+      latitude: place.latitude ?? null,
+      longitude: place.longitude ?? null,
+    }),
+  });
 }
 
 export async function generateTripPlan(

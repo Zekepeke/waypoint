@@ -28,6 +28,8 @@ export interface MustVisitAdder {
   mine: boolean;
   /** The adder's current username, when it isn't the signed-in user. */
   username: string;
+  /** The group voted it on (Story 41): only the trip's owner can remove it. */
+  byVote?: boolean;
 }
 
 /**
@@ -42,6 +44,8 @@ export function mustVisitAdder(
   list: MustVisitPlace[],
   results: MustVisitResult[],
   currentUserId: string | null | undefined,
+  /** The trip's owner may remove anyone's must-visit, so for them every entry counts as their own. */
+  isOwner = false,
 ): MustVisitAdder | null {
   const planned = stop.placeId ? results.find((r) => r.plannedPlaceId === stop.placeId) : undefined;
   const wantedId = planned?.placeId ?? stop.placeId;
@@ -50,6 +54,8 @@ export function mustVisitAdder(
     (wantedId ? list.find((place) => place.placeId === wantedId) : undefined) ??
     list.find((place) => place.name.trim().toLowerCase() === name);
   if (!entry) return null;
+  if (isOwner) return { mine: true, username: "" };
+  if (entry.addedByVote) return { mine: false, username: "", byVote: true };
   if (!entry.addedBy || entry.addedBy === currentUserId) return { mine: true, username: "" };
   return { mine: false, username: entry.addedByUsername || "the person who added it" };
 }
@@ -59,13 +65,15 @@ export function mustVisitAdder(
  * existing wording); on another member's it says to ask them, by their current username.
  */
 export function mustVisitBlockMessage(adder: MustVisitAdder, stop: { name: string }, own: string): string {
-  return adder.mine ? own : `${stop.name} is a must-visit place. Ask ${adder.username} to remove it.`;
+  if (adder.mine) return own;
+  if (adder.byVote) return `${stop.name} is a must-visit the group voted for. Only the trip's owner can remove it.`;
+  return `${stop.name} is a must-visit place. Ask ${adder.username} to remove it.`;
 }
 
 /**
  * Why the planner won't let a stop be removed, swapped or excluded because it is a must-visit, or null if it will.
  * A stop is guarded only while a must-visit entry on the current list matches it: `own` is the message for the
- * user's own entry, and another member's says to ask them. A stop flagged must-visit by an older plan whose entry
+ * user's own entry (for the trip's owner, every entry), and another member's says to ask them. A stop flagged must-visit by an older plan whose entry
  * has since been removed is not guarded.
  */
 export function mustVisitStopGuard(
@@ -74,7 +82,8 @@ export function mustVisitStopGuard(
   results: MustVisitResult[],
   currentUserId: string | null | undefined,
   own: string,
+  isOwner = false,
 ): string | null {
-  const adder = stop.mustVisit ? mustVisitAdder(stop, list, results, currentUserId) : null;
+  const adder = stop.mustVisit ? mustVisitAdder(stop, list, results, currentUserId, isOwner) : null;
   return adder ? mustVisitBlockMessage(adder, stop, own) : null;
 }

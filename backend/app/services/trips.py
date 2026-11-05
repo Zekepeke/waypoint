@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional
 
 from google.cloud.firestore import Client as FirestoreClient
+from starlette.concurrency import run_in_threadpool
 
 from app.errors import (
     OwnerOnly,
@@ -16,6 +17,7 @@ from app.errors import (
     TripNotFound,
 )
 from app.repositories import invites as invites_repo, trip_membership as membership_repo, trips as trips_repo, users as users_repo
+from app.repositories import suggestion_votes as votes_repo
 from app.schemas.places import TripRouteResult, TripRouteStop
 from app.schemas.trips import (
     BrowseTripOut,
@@ -24,11 +26,17 @@ from app.schemas.trips import (
     PlaceItem,
     RoadTripRouteValidationRequest,
     RoadTripRouteValidationResponse,
+    SuggestionVoteIn,
+    SuggestionVotesOut,
     TripCreate,
     TripOut,
 )
 from app.schemas.users import UserOut
 from app.services import access, members as members_service
+from recommendation_system.api import group_picks, service
+from recommendation_system.config import RecommenderConfig
+from recommendation_system.domain import LatLng
+from recommendation_system.places import PlacesClient
 
 if TYPE_CHECKING:
     from app.services.places import PlacesService
@@ -755,6 +763,64 @@ def share_location(
 def stop_sharing_location(db: FirestoreClient, caller: UserOut, trip_id: str) -> None:
     """Turn the caller's location sharing off for this trip and delete their last position. Members only."""
     _raise_for_location_outcome(membership_repo.clear_member_location(db, trip_id, caller.uid))
+
+
+async def vote_on_suggestion(
+    db: FirestoreClient,
+    caller: UserOut,
+    trip_id: str,
+    payload: SuggestionVoteIn,
+    client: PlacesClient,
+    config: RecommenderConfig,
+) -> SuggestionVotesOut:
+    """Record the caller's vote on a suggested activity (or take it back), and return the trip's votes. Members only.
+    A vote that gives the place a majority of the trip's members also puts it on the must-visit list (group_picks),
+    unless the owner vetoed it; one that leaves a group pick below a majority takes it off the list again."""
+    result = await run_in_threadpool(votes_repo.set_vote, db, trip_id, caller.uid, payload.place_id, payload.vote)
+    if result.outcome == "trip_not_found":
+        raise TripNotFound()
+    if result.outcome == "not_a_member":
+        raise TripAccessDenied()
+    pick = None
+    removed: Optional[str] = None
+    if result.has_majority and payload.vote is not None:  # add_if_majority checks it isn't on the list already
+        trip = await run_in_threadpool(trips_repo.get_trip, db, trip_id)
+        if trip is not None:
+            near = LatLng(payload.latitude, payload.longitude) if payload.latitude is not None and payload.longitude is not None else None
+            pick = await group_picks.add_if_majority(
+                db, trip, caller, result, payload.place_id, payload.name, near, client, config)
+    elif not result.has_majority and result.picked_as is not None:
+        trip = await run_in_threadpool(trips_repo.get_trip, db, trip_id)
+        entry = group_picks.group_pick_entry(trip, result.picked_as) if trip is not None else None
+        if entry is not None:
+            await service.wait_for_pending_save(trip_id)  # a generation still saving bumps the version first
+            await run_in_threadpool(trips_repo.remove_group_pick, db, trip_id, result.picked_as, caller.uid)
+            removed = entry.name
+    votes = await run_in_threadpool(list_suggestion_votes, db, caller, trip_id)
+    if pick is not None:
+        votes.must_visit_added = pick.added
+        votes.must_visit_error = pick.error
+    votes.must_visit_removed = removed
+    return votes
+
+
+def list_suggestion_votes(db: FirestoreClient, caller: UserOut, trip_id: str) -> SuggestionVotesOut:
+    """The votes on the trip's suggestions, counting only people still on the trip, which of them a majority picked
+    for the must-visit list (only those still on it), and which the owner vetoed. Members only."""
+    trip = trips_repo.get_trip(db, trip_id)
+    if trip is None:
+        raise TripNotFound()
+    if caller.uid not in trip.trip_members:
+        raise TripAccessDenied()
+    stored = votes_repo.read(db, trip_id)
+    votes = {
+        place_id: {uid: vote for uid, vote in by_uid.items() if uid in trip.trip_members}
+        for place_id, by_uid in stored.votes.items()
+    }
+    return SuggestionVotesOut(votes={place_id: by_uid for place_id, by_uid in votes.items() if by_uid},
+                              picked={place_id: mv for place_id, mv in stored.picked.items()
+                                      if group_picks.still_picked(trip, mv)},
+                              vetoed=sorted(place_id for place_id, mv in stored.picked.items() if mv in stored.vetoed))
 
 
 def list_shared_locations(db: FirestoreClient, caller: UserOut, trip_id: str) -> list[MemberLocation]:

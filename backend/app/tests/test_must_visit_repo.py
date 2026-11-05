@@ -79,15 +79,20 @@ def test_only_the_person_who_added_a_place_removes_it(emulator_db, shared):
     trip, owner, editor = shared
     mine = trips_repo.add_must_visit(emulator_db, trip.id, doc("osm_W2", "Pantheon", editor), editor.uid, 15)
     pantheon = mine.must_visit[1].id
-    with pytest.raises(NotYourMustVisit):  # the owner included
-        trips_repo.remove_must_visit(emulator_db, trip.id, pantheon, owner.uid)
     colosseum = trip.must_visit[0].id
-    with pytest.raises(NotYourMustVisit):
+    with pytest.raises(NotYourMustVisit):  # the owner's
         trips_repo.remove_must_visit(emulator_db, trip.id, colosseum, editor.uid)
     after = trips_repo.remove_must_visit(emulator_db, trip.id, pantheon, editor.uid)
     assert [m.name for m in after.must_visit] == ["Colosseum"] and after.version == mine.version + 1
     again = trips_repo.remove_must_visit(emulator_db, trip.id, pantheon, editor.uid)  # already gone: fine
     assert [m.name for m in again.must_visit] == ["Colosseum"]
+
+
+def test_the_owner_removes_anyones_place(emulator_db, shared):
+    trip, owner, editor = shared
+    added = trips_repo.add_must_visit(emulator_db, trip.id, doc("osm_W2", "Pantheon", editor), editor.uid, 15)
+    after = trips_repo.remove_must_visit(emulator_db, trip.id, added.must_visit[1].id, owner.uid)
+    assert [m.name for m in after.must_visit] == ["Colosseum"]
 
 
 def test_an_entry_stored_before_story_13_is_the_owners_and_still_works(emulator_db, shared):
@@ -99,6 +104,13 @@ def test_an_entry_stored_before_story_13_is_the_owners_and_still_works(emulator_
     with pytest.raises(NotYourMustVisit):
         trips_repo.remove_must_visit(emulator_db, trip.id, "osm_W1", editor.uid)
     assert trips_repo.remove_must_visit(emulator_db, trip.id, "osm_W1", owner.uid).must_visit == []
+
+
+def test_put_lets_the_owner_drop_anyones_entry(emulator_db, shared):
+    trip, owner, editor = shared
+    added = trips_repo.add_must_visit(emulator_db, trip.id, doc("osm_W2", "Pantheon", editor), editor.uid, 15)
+    after = trips_repo.set_must_visit(emulator_db, trip.id, ["osm_W1"], {}, owner.uid, added.version, 15)
+    assert [m.name for m in after.must_visit] == ["Colosseum"]
 
 
 def test_put_keeps_others_entries_and_refuses_to_drop_them(emulator_db, shared):
@@ -142,3 +154,80 @@ def test_an_owner_who_leaves_takes_their_places_including_old_ones(emulator_db, 
     assert outcome == "ownership_transferred" and new_owner == editor.uid
     left = trips_repo.get_trip(emulator_db, trip.id)
     assert [m.name for m in left.must_visit] == ["Pantheon"]
+
+
+# --- Places the group voted on (Story 41): only the owner removes them, and that is a veto ---
+
+
+def group_doc(place_id: str, name: str, who: UserOut) -> dict:
+    return {**doc(place_id, name, who), "addedByVote": True}
+
+
+def vetoed(db, trip_id: str) -> set[str]:
+    from app.repositories import suggestion_votes
+    return suggestion_votes.read(db, trip_id).vetoed
+
+
+def test_only_the_owner_removes_a_group_pick_and_it_is_vetoed(emulator_db, shared):
+    trip, owner, editor = shared
+    added = trips_repo.add_must_visit(emulator_db, trip.id, group_doc("osm_W2", "Pantheon", editor), editor.uid, 15)
+    pantheon = next(m for m in added.must_visit if m.place_id == "osm_W2")
+    assert pantheon.added_by_vote is True
+
+    with pytest.raises(NotYourMustVisit, match="picked by group vote"):  # not even the member whose vote decided it
+        trips_repo.remove_must_visit(emulator_db, trip.id, pantheon.id, editor.uid)
+    assert vetoed(emulator_db, trip.id) == set()
+
+    after = trips_repo.remove_must_visit(emulator_db, trip.id, pantheon.id, owner.uid)
+    assert [m.name for m in after.must_visit] == ["Colosseum"]
+    assert vetoed(emulator_db, trip.id) == {"osm_W2"}
+
+
+def test_removing_a_hand_added_place_is_no_veto(emulator_db, shared):
+    trip, owner, editor = shared
+    added = trips_repo.add_must_visit(emulator_db, trip.id, doc("osm_W2", "Pantheon", editor), editor.uid, 15)
+    trips_repo.remove_must_visit(emulator_db, trip.id, added.must_visit[1].id, owner.uid)
+    assert vetoed(emulator_db, trip.id) == set()
+
+
+def test_adding_a_vetoed_place_by_hand_lifts_the_veto(emulator_db, shared):
+    trip, owner, editor = shared
+    added = trips_repo.add_must_visit(emulator_db, trip.id, group_doc("osm_W2", "Pantheon", editor), editor.uid, 15)
+    trips_repo.remove_must_visit(emulator_db, trip.id, added.must_visit[1].id, owner.uid)
+    assert vetoed(emulator_db, trip.id) == {"osm_W2"}
+
+    trips_repo.add_must_visit(emulator_db, trip.id, doc("osm_W2", "Pantheon", editor), editor.uid, 15)
+    assert vetoed(emulator_db, trip.id) == set()
+
+
+def test_put_vetoes_the_group_picks_the_owner_drops(emulator_db, shared):
+    trip, owner, editor = shared
+    added = trips_repo.add_must_visit(emulator_db, trip.id, group_doc("osm_W2", "Pantheon", editor), editor.uid, 15)
+    with pytest.raises(NotYourMustVisit):
+        trips_repo.set_must_visit(emulator_db, trip.id, ["osm_W1"], {}, editor.uid, added.version, 15)
+    trips_repo.set_must_visit(emulator_db, trip.id, ["osm_W1"], {}, owner.uid, added.version, 15)
+    assert vetoed(emulator_db, trip.id) == {"osm_W2"}
+
+
+def test_a_group_pick_dropping_below_a_majority_comes_off_without_a_veto(emulator_db, shared):
+    trip, owner, editor = shared
+    trips_repo.add_must_visit(emulator_db, trip.id, group_doc("osm_W2", "Pantheon", editor), editor.uid, 15)
+    after = trips_repo.remove_group_pick(emulator_db, trip.id, "osm_W2", editor.uid)
+    assert [m.name for m in after.must_visit] == ["Colosseum"]
+    assert vetoed(emulator_db, trip.id) == set()
+
+
+def test_remove_group_pick_leaves_the_same_place_added_by_hand(emulator_db, shared):
+    trip, owner, editor = shared
+    added = trips_repo.add_must_visit(emulator_db, trip.id, doc("osm_W2", "Pantheon", editor), editor.uid, 15)
+    after = trips_repo.remove_group_pick(emulator_db, trip.id, "osm_W2", editor.uid)
+    assert [m.name for m in after.must_visit] == ["Colosseum", "Pantheon"]
+    assert after.version == added.version + 1  # nothing to remove still moves the version: harmless
+
+
+def test_a_group_pick_stays_when_the_member_whose_vote_decided_it_leaves(emulator_db, shared):
+    trip, owner, editor = shared
+    trips_repo.add_must_visit(emulator_db, trip.id, group_doc("osm_W2", "Pantheon", editor), editor.uid, 15)
+    trips_repo.add_must_visit(emulator_db, trip.id, doc("osm_W3", "Trevi Fountain", editor), editor.uid, 15)
+    trip_membership.leave_trip(emulator_db, trip.id, editor.uid)
+    assert [m.name for m in trips_repo.get_trip(emulator_db, trip.id).must_visit] == ["Colosseum", "Pantheon"]

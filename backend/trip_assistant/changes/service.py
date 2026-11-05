@@ -261,7 +261,7 @@ async def apply_trip_change(store: ChangeStore, trip_id: str, change_id: str, ca
 
 def _check_must_visit_undo(change: ChangeSet, state: PlanState, caller_uid: str) -> None:
     """Restoring the must-visit list must not add or drop a place someone else added (Story 13): only a member can
-    change their own entries, and Undo changes them back the same way."""
+    change their own entries (the trip's owner, anyone's), and Undo changes them back the same way."""
     if change.trip_changes is None or change.trip_changes.must_visit is None:
         return
     members = must_visit_rules.members_map(state.trip_doc)
@@ -271,9 +271,9 @@ def _check_must_visit_undo(change: ChangeSet, state: PlanState, caller_uid: str)
     differing = [e for place_id, e in now.items() if place_id not in before]
     differing += [e for place_id, e in before.items() if place_id not in now]
     for entry in differing:
-        if must_visit_rules.entry_added_by(entry, members) != caller_uid:
+        if not must_visit_rules.can_remove(entry, members, caller_uid):
             raise ChangeStale(f"Undoing this would change {entry.get('name', 'a place')}, a must-visit place someone "
-                              "else added, so it wasn't undone. Only they can change it.")
+                              "else added, so it wasn't undone. Only they or the trip's owner can change it.")
 
 
 def undo_decision(caller_uid: str) -> Decide:

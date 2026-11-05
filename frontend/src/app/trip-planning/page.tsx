@@ -37,6 +37,7 @@ import {
   type HotelOption,
   type PlanDay,
   type PlanDayEdit,
+  type SuggestionVote,
   type TripPlanResponse,
   type TripRouteResult,
   type TripResponse,
@@ -95,6 +96,7 @@ import { routes } from "@/lib/routes";
 import { DayWeatherTile, ActivityWeatherTile } from "@/components/WeatherTile";
 import PlaceImage from "@/components/PlaceImage";
 import SuggestedPlacesPanel from "@/components/planning/SuggestedPlacesPanel";
+import SuggestionVoteButtons from "@/components/planning/SuggestionVoteButtons";
 import PlaceFacts from "@/components/PlaceFacts";
 import BudgetTracker, { CostBadge, liveTripBudget } from "@/components/itinerary/BudgetTracker";
 import { fareOf, type SideTripsCost, type StayCost } from "@/lib/tripCosts";
@@ -102,6 +104,7 @@ import { getNormalizedCoords } from "@/lib/mapCache";
 import { exportDataFromTrip, exportTrip } from "@/lib/tripExport";
 import { useLocationSharing } from "@/lib/useLocationSharing";
 import { useTripLocations } from "@/lib/useTripLocations";
+import { sortByVotes, useSuggestionVotes } from "@/lib/useSuggestionVotes";
 import {
   formatTimeWindow,
   formatShortAddress,
@@ -836,7 +839,7 @@ function TripPlanningContent({
   type MustVisitStop = { name: string; placeId?: string | null; mustVisit?: boolean };
   /** Why a must-visit stop can't be changed (null if it can): only while an entry on the current list matches it. */
   const guard = (stop: MustVisitStop, own: string) =>
-    mustVisitStopGuard(stop, savedMustVisit, mustVisitResults, firebaseUser?.uid, own);
+    mustVisitStopGuard(stop, savedMustVisit, mustVisitResults, firebaseUser?.uid, own, myRole === "owner");
   const isGuarded = (stop: MustVisitStop) => guard(stop, "x") !== null;
 
   // The trip assistant's past conversations, fetched alongside the trip (not after it) so the chat opens with them
@@ -873,6 +876,21 @@ function TripPlanningContent({
   // Everyone else sharing their location in this trip (story 39). Members only; your own position is the
   // "you are here" dot instead.
   const sharedLocations = useTripLocations(tripId, Boolean(tripId && myRole));
+  // The group's votes on the suggested activities (Story 41). Members only; only current members' votes count.
+  const memberUids = React.useMemo(() => Object.keys(loadedTrip?.tripMembers ?? {}), [loadedTrip?.tripMembers]);
+  const memberUsernames = React.useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(loadedTrip?.tripMembers ?? {}).map(([uid, member]) => [uid, member?.username ?? null]),
+      ),
+    [loadedTrip?.tripMembers],
+  );
+  const suggestionVotes = useSuggestionVotes(tripId, firebaseUser?.uid ?? null, Boolean(tripId && myRole), memberUids);
+  // A suggestion the group picked shows as a must-visit only while that must-visit is still on the list.
+  const mustVisitPlaceIds = React.useMemo(
+    () => new Set((loadedTrip?.mustVisit ?? []).map((m) => m.placeId)),
+    [loadedTrip?.mustVisit],
+  );
   const otherMemberLocations = React.useMemo(
     () => sharedLocations.filter((loc) => loc.userId !== firebaseUser?.uid),
     [sharedLocations, firebaseUser?.uid],
@@ -2123,6 +2141,27 @@ function TripPlanningContent({
     },
   });
 
+  /** Vote for a suggested activity (or take the vote back). A vote that gives it a majority of the trip's members
+   * puts it on the must-visit list: say so, or why it couldn't be. The trip itself refreshes through useLiveTrip. */
+  async function voteOnStop(stop: SwapSuggestion, placeId: string, vote: SuggestionVote | null) {
+    const coords = getNormalizedCoords(stop);
+    try {
+      const saved = await suggestionVotes.cast(
+        { placeId, name: stop.name, latitude: coords?.lat ?? null, longitude: coords?.lng ?? null },
+        vote,
+      );
+      if (saved?.mustVisitRemoved) {
+        flash(`${saved.mustVisitRemoved} no longer has a majority vote, so it's off the must-visit list.`, 8000);
+      } else if (saved?.mustVisitAdded) {
+        flash(`${stop.name} has a majority vote, so it's now a must-visit place. Regenerate to fit it into your plan.`, 8000);
+      } else if (saved?.mustVisitError) {
+        showEditWarning(saved.mustVisitError);
+      }
+    } catch {
+      showEditError(`Couldn't save your vote on ${stop.name}. Try again.`);
+    }
+  }
+
   function flash(message: string, ms = 2800) {
     setEditError(null);
     setTimeEditorError(null);
@@ -2794,7 +2833,7 @@ function TripPlanningContent({
   const foldText = (text: string) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   const shownStops = React.useMemo(() => {
     const words = foldText(stopQuery).split(/\s+/).filter(Boolean);
-    return additionalStops.filter((stop) => {
+    const matching = additionalStops.filter((stop) => {
       // 1. Style filter
       if (selectedStyleFilter !== "all") {
         if (!matchesActivityStyle(stop, selectedStyleFilter)) return false;
@@ -2825,7 +2864,17 @@ function TripPlanningContent({
       );
       return words.every((word) => text.includes(word));
     });
-  }, [additionalStops, stopQuery, selectedStyleFilter, selectedLocationFilter, matchesActivityStyle, getSuggestionLocation]);
+    // The group's most-voted suggestions first (Story 41); ties keep the planner's order.
+    return sortByVotes(matching, suggestionVotes.votes, (stop) => stop.placeId ?? stop.place_id);
+  }, [
+    additionalStops,
+    stopQuery,
+    selectedStyleFilter,
+    selectedLocationFilter,
+    matchesActivityStyle,
+    getSuggestionLocation,
+    suggestionVotes.votes,
+  ]);
   const viewingStop =
     additionalStops.find((stop) => stop.id === viewingStopId) ??
     Object.values(linkedPlaces).find((stop) => stop.id === viewingStopId) ??
@@ -4492,6 +4541,7 @@ function TripPlanningContent({
                           tripId={tripId}
                           trip={loadedTrip}
                           currentUserId={firebaseUser?.uid}
+                          isOwner={myRole === "owner"}
                           context={mustVisitContext}
                           canEdit={canEditMustVisit}
                           results={mustVisitResults}
@@ -4912,6 +4962,7 @@ function TripPlanningContent({
                         )}
                         {shownStops.map((suggestion) => {
                           const isAdded = isPlanned(locations, suggestion);
+                          const suggestionPlaceId = suggestion.placeId ?? suggestion.place_id ?? null;
                           return (
                             <article
                               key={suggestion.id}
@@ -4995,11 +5046,36 @@ function TripPlanningContent({
                                   )}
                                 </div>
 
-                                {suggestion.description && (
-                                  <p className="text-[10px] text-muted mt-1 leading-tight line-clamp-2">
+                                <div className="flex items-end gap-1.5 mt-1">
+                                  <p className="min-w-0 flex-1 text-[10px] text-muted leading-tight line-clamp-2">
                                     {suggestion.description}
                                   </p>
-                                )}
+                                  {myRole && suggestionPlaceId && suggestionVotes.vetoed.has(suggestionPlaceId) && (
+                                    <span
+                                      className="wp-tag shrink-0"
+                                      title="The trip's owner took this off the must-visit list, so votes won't add it again"
+                                    >
+                                      Vetoed
+                                    </span>
+                                  )}
+                                  {myRole && suggestionPlaceId && mustVisitPlaceIds.has(suggestionVotes.picked[suggestionPlaceId]) && (
+                                    <span
+                                      className="wp-tag shrink-0"
+                                      title="A majority of the group voted for it, so it's on the trip's must-visit list"
+                                    >
+                                      Must-visit
+                                    </span>
+                                  )}
+                                  {myRole && suggestionPlaceId && (
+                                    <SuggestionVoteButtons
+                                      placeName={suggestion.name}
+                                      votes={suggestionVotes.votes[suggestionPlaceId]}
+                                      myUid={firebaseUser?.uid ?? null}
+                                      usernames={memberUsernames}
+                                      onVote={(vote) => void voteOnStop(suggestion, suggestionPlaceId, vote)}
+                                    />
+                                  )}
+                                </div>
                               </div>
                             </article>
                           );

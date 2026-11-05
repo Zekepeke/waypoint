@@ -36,7 +36,6 @@ from app.schemas.trips import (
     BudgetUpdate,
     DatesUpdate,
     ExcludedLocationsUpdate,
-    LatLngIn,
     MustVisitAdd,
     MustVisitList,
     MustVisitPlace,
@@ -53,6 +52,7 @@ from app.services.places import PlacesService
 from app.services.weather import WeatherService
 from app.services.wikipedia import WikipediaService
 from recommendation_system.api import service
+from recommendation_system.api.group_picks import load_new_must_visits
 from recommendation_system.api.dependencies import get_photo_finder, get_places_client
 from recommendation_system.config import RecommenderConfig, get_recommender_config
 from recommendation_system.places import PlacesClient
@@ -61,7 +61,6 @@ from recommendation_system.schemas import (
     Day,
     GenerateRequest,
     GenerateResponse,
-    MustVisitInput,
     RecommendationList,
     RecommendationStatus,
     TripPlanResponse,
@@ -70,7 +69,6 @@ from recommendation_system.schemas.plan_edit import PlanEditRequest
 from recommendation_system.schemas.responses import PlanSaved
 from recommendation_system.schemas.request import check_off_path
 from recommendation_system.search import off_path_km
-from recommendation_system.search.must_visit import build_trip_area, check_on_trip, load_must_visits
 from scheduling.trip_input_adapter import convert_detour_to_km, trip_json_to_generate_request
 
 router = APIRouter(prefix="/trips", tags=["recommendations"])
@@ -258,28 +256,6 @@ async def edit_plan_days(
     return PlanSaved(days=days, version=version)
 
 
-async def _load_new_must_visits(
-    trip: TripOut, places: list[MustVisitPlace], client: PlacesClient, config: RecommenderConfig
-) -> dict[str, MustVisitPlace]:
-    """Places new to the list, loaded and checked against the trip's stops (422 naming the one that isn't on it), as
-    {picked id: place as OpenStreetMap has it}. One place lookup each (cached for a day)."""
-    if not places:
-        return {}
-    request = trip_json_to_generate_request({**trip.model_dump(by_alias=True), "mustVisit": []})
-    area = await build_trip_area(request.trip_type, request.stops, request.round_trip,
-                                 request.preferences.detour_km, client, config)
-    loaded = await load_must_visits([MustVisitInput(place_id=m.place_id, name=m.name) for m in places],
-                                    client, config, [])
-    check_on_trip(loaded, area, config)
-    # Stored under the id it was picked by (its OSM element), which place lookups resolve again.
-    return {
-        m.place_id: MustVisitPlace(
-            place_id=m.place_id, name=p.name, address=p.address,
-            location=LatLngIn(lat=p.location.lat, lng=p.location.lng), types=list(p.types), primary_type=p.primary_type)
-        for m, p in zip(places, loaded)
-    }
-
-
 def _must_visit_errors() -> dict[int | str, dict[str, object]]:
     return {
         401: {"model": ErrorResponse},
@@ -330,7 +306,7 @@ async def add_must_visit(
         raise MustVisitExists(f"Already added by {existing.added_by_username}." if existing.added_by_username else "Already added.")
     if len(current) >= config_max:
         raise MustVisitTooMany(f"A trip can have at most {config_max} must-visit places.")
-    loaded = await _load_new_must_visits(trip, [MustVisitPlace(place_id=payload.place_id, name=payload.name)], client, config)
+    loaded = await load_new_must_visits(trip, [MustVisitPlace(place_id=payload.place_id, name=payload.name)], client, config)
     doc = trips_repo.must_visit_doc(loaded[payload.place_id], caller, datetime.now(timezone.utc))
     updated = await run_in_threadpool(trips_repo.add_must_visit, db, trip_id, doc, caller.uid, config_max)
     if updated is None:
@@ -349,7 +325,7 @@ async def remove_must_visit(
     caller: UserOut = Depends(require_profile),
     db: FirestoreClient = Depends(get_db),
 ) -> TripOut:
-    """Remove a must-visit place you added (403 not_your_must_visit for anyone else's, the trip's owner included).
+    """Remove a must-visit place you added, or any of them if you own the trip (403 not_your_must_visit otherwise).
     Removing one already gone is not an error. Needs no expectedVersion; the version moves and the response is the
     trip at it. It doesn't plan again."""
     await service.wait_for_pending_save(trip.id)
@@ -385,7 +361,7 @@ async def set_must_visit(
         raise MustVisitTooMany(f"A trip can have at most {max_places} must-visit places.")
 
     on_list = {m.place_id for m in trip.must_visit}
-    loaded = await _load_new_must_visits(trip, [m for m in wanted if m.place_id not in on_list], client, config)
+    loaded = await load_new_must_visits(trip, [m for m in wanted if m.place_id not in on_list], client, config)
     now = datetime.now(timezone.utc)
     new_docs = {place_id: trips_repo.must_visit_doc(m, caller, now) for place_id, m in loaded.items()}
     updated = await run_in_threadpool(

@@ -25,14 +25,14 @@ from trip_assistant.changes.models import PlaceRef
 REGISTRY = ToolRegistry([*READ_TOOLS, *WRITE_TOOLS], allow_writes=True)
 
 
-def _ctx(trip: Any = None) -> ToolContext:
+def _ctx(trip: Any = None, user_id: str = "owner-1") -> ToolContext:
     trip = trip or fx.trip()
     snap = build_snapshot(trip, fx.days(), fx.latest())
 
     async def find_stop(name: str) -> PlaceRef | None:
         return PlaceRef(place_id=f"geo_{name.lower()}", name=name) if name == "Florence" else None
 
-    return ToolContext(trip_id=TRIP_ID, trip=trip, user_id="owner-1", db=MagicMock(), snapshot=snap,
+    return ToolContext(trip_id=TRIP_ID, trip=trip, user_id=user_id, db=MagicMock(), snapshot=snap,
                        preloaded_places=fx.recommendations(), find_stop=find_stop)
 
 
@@ -65,18 +65,29 @@ def test_settings_are_checked_like_their_routes_check_them() -> None:
     assert ctx.change_draft.is_empty
 
 
-def test_the_assistant_will_not_remove_a_must_visit_another_member_added() -> None:
-    trip = fx.trip().model_copy(update={"must_visit": [
-        MustVisitPlace(place_id="p_louvre", name="Louvre Museum", added_by="owner-1"),
+def _with_two_adders() -> Any:
+    return fx.trip().model_copy(update={"must_visit": [
+        MustVisitPlace(place_id="p_louvre", name="Louvre Museum", added_by="owner-1", added_by_username="owner_1"),
         MustVisitPlace(place_id="p_sacre", name="Sacré-Cœur", added_by="editor-1", added_by_username="editor_1")]})
-    ctx = _ctx(trip)
-    theirs = _call(ctx, "propose_trip_change", {"remove_must_visit": ["Sacré-Cœur"]})
-    assert theirs["ok"] is False and "editor_1 added" in theirs["problems"][0] and "only they can" in theirs["problems"][0]
+
+
+def test_the_assistant_will_not_remove_a_must_visit_another_member_added() -> None:
+    ctx = _ctx(_with_two_adders(), user_id="editor-1")
+    theirs = _call(ctx, "propose_trip_change", {"remove_must_visit": ["Louvre Museum"]})
+    assert theirs["ok"] is False and "owner_1 added" in theirs["problems"][0]
+    assert "only they or the trip's owner can" in theirs["problems"][0]
     assert ctx.change_draft.is_empty
     # Their own are fine, and adding is open to everyone.
-    mine = _call(ctx, "propose_trip_change", {"remove_must_visit": ["Louvre Museum"], "add_must_visit": ["Sainte-Chapelle"]})
+    mine = _call(ctx, "propose_trip_change", {"remove_must_visit": ["Sacré-Cœur"], "add_must_visit": ["Sainte-Chapelle"]})
     assert mine["ok"] is True
-    assert [m.name for m in ctx.change_draft.trip_changes.must_visit or []] == ["Sacré-Cœur", "Sainte-Chapelle"]
+    assert [m.name for m in ctx.change_draft.trip_changes.must_visit or []] == ["Louvre Museum", "Sainte-Chapelle"]
+
+
+def test_the_assistant_lets_the_owner_remove_anyones_must_visit() -> None:
+    ctx = _ctx(_with_two_adders())  # as owner-1
+    out = _call(ctx, "propose_trip_change", {"remove_must_visit": ["Sacré-Cœur"]})
+    assert out["ok"] is True
+    assert [m.name for m in ctx.change_draft.trip_changes.must_visit or []] == ["Louvre Museum"]
 
 
 def test_undo_will_not_change_a_must_visit_another_member_added() -> None:
@@ -104,6 +115,9 @@ def test_undo_will_not_change_a_must_visit_another_member_added() -> None:
     with pytest.raises(ChangeStale):
         _check_must_visit_undo(change, state(now=[{"placeId": "o", "name": "O"}], before=[]), "editor-1")
     _check_must_visit_undo(SimpleNamespace(trip_changes=None), state(now=[theirs], before=[]), "editor-1")
+    # The owner may restore (or drop) anyone's.
+    _check_must_visit_undo(change, state(now=[theirs], before=[mine, theirs]), "owner-1")
+    _check_must_visit_undo(change, state(now=[mine, theirs], before=[theirs]), "owner-1")
 
 
 def test_pace_styles_and_must_visits() -> None:
