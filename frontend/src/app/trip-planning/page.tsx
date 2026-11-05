@@ -1864,9 +1864,11 @@ function TripPlanningContent({
       if (tripId && canEditPlan) {
         const opts = loadedTrip?.hotelOptions?.options || [];
         const idx = opts.findIndex((o) => o.id === hotel.id || o.name === hotel.name);
-        void selectTripHotel(tripId, {
+        selectTripHotel(tripId, {
           optionIndex: idx >= 0 ? idx : undefined,
           hotelId: hotel.id,
+        }).catch(() => {
+          // The pick still holds for this visit; saving it again happens on the next pick.
         });
       }
     },
@@ -4294,20 +4296,23 @@ function TripPlanningContent({
         >
           {/* Top Center of Map: Budget Breakdown Pop-Up */}
           {isBudgetOpen && planBudget && (
-            <div className="absolute top-16 sm:top-20 left-1/2 -translate-x-1/2 z-30 w-[92vw] sm:w-[540px] max-h-[78vh] overflow-y-auto bg-panel/95 backdrop-blur-md border border-border rounded-2xl shadow-2xl p-4 animate-in fade-in zoom-in-95 duration-150">
-              <div className="flex items-center justify-between pb-3 mb-3 border-b border-border">
-                <div className="flex items-center gap-2">
-                  <svg className="w-4 h-4 shrink-0 text-amber" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M21 12V7H5a2 2 0 0 1 0-4h14v4" />
-                    <path d="M3 5v14a2 2 0 0 0 2 2h16v-5" />
-                    <path d="M18 12a2 2 0 0 0 0 4h4v-4Z" />
-                  </svg>
-                  <h3 className="font-display text-sm font-bold text-ink">Trip Budget & Cost Breakdown</h3>
+            <div className="absolute top-16 sm:top-20 left-1/2 -translate-x-1/2 z-30 w-[90vw] sm:w-[420px] max-w-[calc(100vw-2rem)] max-h-[78vh] flex flex-col bg-panel/95 backdrop-blur-md border border-teal-500/30 rounded-2xl shadow-xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+              {/* Header, as the flight card's */}
+              <div className="p-3 border-b border-border/60 bg-surface/50 flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-6 h-6 rounded-md bg-teal-500/10 flex items-center justify-center shrink-0 border border-teal-500/20">
+                    <svg className="w-3.5 h-3.5 text-black" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M21 12V7H5a2 2 0 0 1 0-4h14v4" />
+                      <path d="M3 5v14a2 2 0 0 0 2 2h16v-5" />
+                      <path d="M18 12a2 2 0 0 0 0 4h4v-4Z" />
+                    </svg>
+                  </div>
+                  <h3 className="font-bold text-xs text-black truncate">Trip budget</h3>
                 </div>
                 <button
                   type="button"
                   onClick={() => setIsBudgetOpen(false)}
-                  className="p-1.5 rounded-lg text-muted hover:text-ink hover:bg-surface transition-colors cursor-pointer"
+                  className="p-1.5 rounded-lg text-muted hover:text-black hover:bg-surface border border-border/60 transition-colors cursor-pointer"
                   aria-label="Close budget breakdown"
                 >
                   <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
@@ -4315,6 +4320,7 @@ function TripPlanningContent({
                   </svg>
                 </button>
               </div>
+              <div className="p-3 overflow-y-auto min-h-0">
               <BudgetTracker
                 summary={planBudget}
                 visits={locations}
@@ -4349,6 +4355,7 @@ function TripPlanningContent({
                   }
                 }}
               />
+              </div>
             </div>
           )}
 

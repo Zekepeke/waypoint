@@ -182,3 +182,36 @@ def test_the_suggested_places_come_with_their_photos_and_none_is_looked_up_again
     places[1].update({"imageUrl": "https://sb.jpg", "photoChecked": True})
     trip_api.get("/trips/trip-1/suggested-places")
     assert reads == ["trip-1"]  # every place has its photo: nothing more read
+
+
+# ---- the trip form's choices: a round trip, stops on the way, extra destinations ----
+
+
+def test_a_road_trips_round_trip_and_stops_on_the_way_are_saved_and_planned():
+    from app.schemas.trips import TripCreate
+    from scheduling.trip_input_adapter import trip_json_to_generate_request
+    from recommendation_system.tests.fakes.places import place_id_for
+    made = TripCreate.model_validate({
+        "name": "Texas loop", "tripType": "road_trip", "startDate": "2026-12-04", "endDate": "2026-12-10",
+        "startingCity": "Dallas, TX", "startingCityPlaceId": place_id_for("Dallas"),
+        "endingCity": "Austin, TX", "endingCityPlaceId": place_id_for("Austin"), "roundTrip": True,
+        "stopsAlongWay": ["Waco, TX"], "stopsAlongWayPlaceIds": ["place_waco"],
+        "preferences": {"budget": 1500}})
+    assert made.round_trip is True and made.stops_along_way == ["Waco, TX"]
+    planned = trip_json_to_generate_request({**made.model_dump(by_alias=True), "id": "t1"})
+    assert planned.round_trip is True
+    assert [s.name.split(",")[0] for s in planned.stops][:3] == ["Dallas", "Waco", "Austin"]  # the stop on the way
+
+
+def test_a_destination_trips_extra_destinations_are_saved_and_planned():
+    from app.schemas.trips import TripCreate
+    from scheduling.trip_input_adapter import trip_json_to_generate_request
+    from recommendation_system.tests.fakes.places import place_id_for
+    made = TripCreate.model_validate({
+        "name": "Spain and France", "tripType": "destination", "startDate": "2026-12-04", "endDate": "2026-12-10",
+        "primaryDestination": "Barcelona, Spain", "primaryDestinationPlaceId": place_id_for("Barcelona"),
+        "additionalStops": ["Paris, France"], "additionalStopPlaceIds": [place_id_for("Paris")],
+        "preferences": {"budget": 3000}})
+    assert made.additional_stops == ["Paris, France"]
+    planned = trip_json_to_generate_request({**made.model_dump(by_alias=True), "id": "t1"})
+    assert [s.name.split(",")[0] for s in planned.stops] == ["Barcelona", "Paris"]  # the hub, then the extra

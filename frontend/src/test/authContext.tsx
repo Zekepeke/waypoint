@@ -38,7 +38,8 @@ export const auth = {
 
 /** Firebase has answered: a user with a profile. */
 export function signedIn(overrides: Partial<User> = {}) {
-  state = { ...base, firebaseUser: { uid: "uid-1" } as FirebaseUser, profile: { ...profile, ...overrides } };
+  state = { ...base, firebaseUser: { uid: "uid-1", providerData: [] } as unknown as FirebaseUser,
+            profile: { ...profile, ...overrides } };
 }
 
 /** Firebase has answered: nobody is signed in. */
