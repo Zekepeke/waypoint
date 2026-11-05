@@ -620,6 +620,16 @@ class SuggestedPlaceOut(_CamelModel):
     # Destination trips: km from the main destination. Road trips: km off the road, and how far along the drive.
     distance_km: float
     along_km: Optional[float] = None
+    # How it rated in the stored list (places/destination_rules.py): 0-100, and "major", "medium" or "small" (cities
+    # by size), "town" (a smaller place known for tourism) or "sight" (a park or famous sight).
+    score: Optional[float] = None
+    tier: Optional[Literal["major", "medium", "small", "town", "sight"]] = None
+    # Its photo, found once and kept with the plan (or that none was: the card shows a map), so opening the list
+    # looks nothing up again.
+    image_url: Optional[str] = None
+    image_credit: Optional[str] = None
+    image_credit_url: Optional[str] = None
+    photo_checked: bool = False
 
 
 class TripSuggestedPlaces(_CamelModel):

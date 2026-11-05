@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import date
-from typing import Annotated, Optional
+from typing import TYPE_CHECKING, Annotated, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
 from google.cloud.firestore import Client as FirestoreClient
@@ -59,6 +59,9 @@ from recommendation_system.api.dependencies import get_places_client
 from recommendation_system.config import get_recommender_config
 from recommendation_system.places import PlacesClient
 from recommendation_system.storage import repository as recommender_repo
+
+if TYPE_CHECKING:
+    from recommendation_system.search import PlacesToAvoid
 
 logger = logging.getLogger(__name__)
 
@@ -423,6 +426,7 @@ async def select_trip_flight_option(
         if payload.option_index >= len(shown):
             raise HTTPException(status_code=400, detail="Option index out of range")
         flight_resp.flight = shown[payload.option_index]
+        flight_resp.picked = True  # the traveler's own choice: kept over a preferred airline's
         flight_resp.additional_suggestions = [opt for opt in flight_resp.options if opt is not flight_resp.flight]
         chosen_resp["value"] = flight_resp
         return {"flightRoute": flight_resp.model_dump(by_alias=True, mode="json", exclude={"trip_version"})}
@@ -572,17 +576,34 @@ async def get_trip_suggested_places(
     db: FirestoreClient = Depends(get_db),
     places_client: PlacesClient = Depends(get_places_client),
 ) -> TripSuggestedPlaces:
-    """Places worth a stop of their own (search/suggested_places.py): near the main destination on a destination
-    trip, just off the road on a road trip. From the stored list of destinations, so no place searches are made;
-    where it doesn't cover the trip, none are offered and `note` says so. Needs the trip's places located: the
-    generated plan's stops."""
+    """Places worth a stop of their own (search/suggested_places.py): within reach of the destinations on a
+    destination trip; along the road, and the very best around its stops and nights, on a road trip. Found when the
+    plan is made and stored with it, so this is a read: places added to the trip or excluded since are left out.
+    A plan made before they were stored has them worked out now, from its stops. From the stored list of destinations
+    (worldwide), so no place searches are made; where it covers nothing near the trip, none are offered and `note`
+    says so."""
     from recommendation_system.domain import LatLng
+    from recommendation_system.search import PlacesToAvoid
     from recommendation_system.search.suggested_places import suggest_places
+    from scheduling.trip_input_adapter import extract_excluded_places
 
     latest = await asyncio.to_thread(recommender_repo.load_latest, db, trip.id)
     plan_stops = [s for s in (latest or {}).get("stops", []) if (s.get("location") or {}).get("lat") is not None]
     if not plan_stops:
         return TripSuggestedPlaces(note="Suggestions appear once the trip's plan is made.")
+    excluded = extract_excluded_places(trip.model_dump(by_alias=True))
+    avoid = PlacesToAvoid.of(excluded, asyncio.ensure_future(_excluded_areas(trip, places_client)))
+    no_list = "There's no list of cities and parks to suggest around this trip yet."
+    if "suggestedPlaces" in (latest or {}):
+        stored = latest.get("suggestedPlaces")
+        if stored is None:
+            return TripSuggestedPlaces(note=no_list)
+        if any(not (s.get("imageUrl") or s.get("photoChecked")) for s in stored):
+            # photos found since the plan was saved (by generation running late, or the list as it was opened)
+            photos = await asyncio.to_thread(recommender_repo.load_place_photos, db, trip.id)
+            stored = recommender_repo.with_photos([dict(s) for s in stored], photos)
+        return TripSuggestedPlaces(places=await _still_suggested(
+            [SuggestedPlaceOut.model_validate(s) for s in stored], trip, avoid))
     points = [LatLng(float(s["location"]["lat"]), float(s["location"]["lng"])) for s in plan_stops]
     route: Optional[list[LatLng]] = None
     if trip.trip_type == "road_trip":
@@ -593,20 +614,29 @@ async def get_trip_suggested_places(
         saved_points = ((saved or {}).get("route") or {}).get("points") or []
         if len(saved_points) >= 2:
             route = [LatLng(float(p["lat"]), float(p["lng"])) for p in saved_points]
-    from recommendation_system.search import PlacesToAvoid
-    from scheduling.trip_input_adapter import extract_excluded_places
-
-    excluded = extract_excluded_places(trip.model_dump(by_alias=True))
     found = await suggest_places(trip.trip_type, points, places_client, get_recommender_config(), route=route,
-                                 excluded=PlacesToAvoid.of(excluded, _excluded_areas(trip, places_client)))
+                                 excluded=avoid)
     if found is None:
-        return TripSuggestedPlaces(note="Suggested cities and parks are available for trips in the United States "
-                                        "for now.")
-    return TripSuggestedPlaces(places=[
-        SuggestedPlaceOut(place_id=s.place.id, name=s.place.name, latitude=s.place.location.lat,
-                          longitude=s.place.location.lng, kind=s.kind, reason=s.reason, summary=s.place.summary,
-                          population=s.place.population, distance_km=s.distance_km, along_km=s.along_km)
-        for s in found])
+        return TripSuggestedPlaces(note=no_list)
+    return TripSuggestedPlaces(places=await _still_suggested(
+        [SuggestedPlaceOut.model_validate(s.to_json()) for s in found], trip, avoid))
+
+
+async def _still_suggested(places: list[SuggestedPlaceOut], trip: TripOut,
+                           avoid: "PlacesToAvoid") -> list[SuggestedPlaceOut]:
+    """The suggestions less those the trip has taken on since they were found (by name: an added place gets the
+    location search's id, not the list's) and those the traveler has excluded since."""
+    from recommendation_system.domain import LatLng, Place
+
+    def plain(name: Optional[str]) -> str:
+        return (name or "").split(",")[0].strip().casefold()
+
+    on_trip = {plain(n) for n in [*(s.name for s in trip.stops), *trip.additional_stops, *trip.stops_along_way,
+                                  trip.primary_destination, trip.starting_city, trip.ending_city] if n}
+    areas = await avoid.resolved_areas()
+    return [p for p in places
+            if plain(p.name) not in on_trip
+            and avoid.allows(Place(id=p.place_id, name=p.name, location=LatLng(p.latitude, p.longitude)), areas)]
 
 
 @router.post(
@@ -686,6 +716,54 @@ async def get_trip_side_trip_flights(
         return SideTripFlights()
     return (found or SideTripFlights()).for_traveler(
         trip.preferences.preferred_airlines, trip.preferences.excluded_airlines)
+
+
+class SideTripFlightSelect(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+    leg_index: int = Field(ge=0)
+    option_index: int = Field(default=0, ge=0)
+
+
+@router.put(
+    "/{trip_id}/flights/side-trips/select",
+    response_model=SideTripFlights,
+    summary="Pick the flight for one of a destination trip's side-trip legs",
+)
+async def select_side_trip_flight(
+    payload: SideTripFlightSelect,
+    trip: TripOut = Depends(require_trip_role("editor")),
+    expected_version: int = Depends(require_expected_version),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> SideTripFlights:
+    """Keep a flight picked for a side-trip leg (GET /flights/side-trips) with the trip, as the main flight's pick is:
+    the planning page, the calendar's flights and the cost tracker read it from there. optionIndex counts the leg's
+    options as the traveler sees them: without those on airlines the trip avoids. Owners and editors only; 409 if the
+    trip changed since expectedVersion. The pick stands until the side trips are searched again (other dates or
+    places)."""
+    avoid = trip.preferences.excluded_airlines
+    chosen: dict[str, SideTripFlights] = {}
+
+    def apply(transaction: object, trip_ref: object, data: dict) -> dict:
+        stored = data.get("sideTripFlights")
+        if not stored or not isinstance(stored, dict):
+            raise HTTPException(status_code=400, detail="No side-trip flights stored for this trip")
+        flights = SideTripFlights.model_validate(stored)
+        leg = next((l for l in flights.legs if l.index == payload.leg_index), None)
+        if leg is None:
+            raise HTTPException(status_code=400, detail="Leg index out of range")
+        shown = [o for o in leg.options if not o.flies_with(avoid)]
+        if payload.option_index >= len(shown):
+            raise HTTPException(status_code=400, detail="Option index out of range")
+        leg.flight = shown[payload.option_index]
+        leg.picked = True
+        chosen["value"] = flights
+        return {"sideTripFlights": flights.model_dump(by_alias=True, mode="json", exclude={"trip_version"})}
+
+    version = await asyncio.to_thread(mutate_trip, db, trip.id, expected_version, caller.uid, apply)
+    result = chosen["value"].for_traveler(trip.preferences.preferred_airlines, avoid)
+    result.trip_version = version
+    return result
 
 
 @router.get(

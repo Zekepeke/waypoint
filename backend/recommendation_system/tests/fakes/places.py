@@ -81,6 +81,10 @@ KNOWN_FOOD: dict[str, list[tuple[str, str, float, float, str, int]]] = {
     ],
 }
 
+# (south, west, north, east): the contiguous states, Alaska and Hawaii, which KNOWN_DESTINATIONS covers.
+US_BOXES: tuple[tuple[float, float, float, float], ...] = (
+    (24.0, -125.5, 49.9, -66.5), (51.0, -170.0, 72.0, -129.0), (18.5, -161.0, 22.5, -154.0))
+
 # Cities, parks and landmarks worth a trip of their own, roughly with their real Wikidata fame (Wikipedia editions):
 # what search_destinations finds, as the Wikidata query does. (name, wikidata, lat, lng, type, sitelinks, description)
 KNOWN_DESTINATIONS: list[tuple[str, str, float, float, str, int, str]] = [
@@ -270,8 +274,8 @@ class FakePlacesClient:
                             country_code=_country_near(center))
 
     async def stored_destinations_cover(self, *points: LatLng) -> bool:
-        """The United States, like the real stored list."""
-        from recommendation_system.places.destinations import US_BOXES
+        """The United States: the offline stand-in for the stored list knows US places only, so elsewhere is
+        uncovered (as an area the real list has nothing near is)."""
         return all(any(s <= p.lat <= n and w <= p.lng <= e for s, w, n, e in US_BOXES) for p in points)
 
     async def search_destinations(self, center: LatLng, radius_km: float) -> list[Place]:

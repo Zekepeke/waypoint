@@ -22,8 +22,10 @@ def test_destination_trip_end_to_end(config, fake_client):
     result = run(req, fake_client, config)
 
     assert [d.date for d in result.days] == [date(2026, 11, 2), date(2026, 11, 3), date(2026, 11, 4)]
-    assert all(d.kind == "explore" for d in result.days)
-    for day in result.days:
+    # the days at the destination, then the day home: nothing planned but the way home
+    assert [d.kind for d in result.days] == ["explore", "explore", "departure"]
+    assert result.days[-1].activities == [] and result.days[-1].stop_name.startswith("Barcelona →")
+    for day in result.days[:-1]:
         visits = [a for a in day.activities if not a.is_meal]
         assert len(visits) == config.pace["moderate"].activities_per_day
         assert sum(a.is_meal for a in day.activities) == 3
@@ -463,7 +465,7 @@ def test_a_round_trip_outside_the_united_states_comes_home_the_same_route(config
     result = run(request, client, config)
     assert [(l.from_stop, l.to_stop) for l in result.legs] == [(0, 1), (1, 0)] and len(result.stops) == 2
     assert not any(c[0] in ("search_destinations", "compute_leg_routes") for c in client.calls)  # no search, no other road
-    assert any("outside the United States" in w for w in result.warnings)
+    assert any("no list of places worth a trip" in w for w in result.warnings)
     by_id = {r.place_id: r for r in result.recommendations}
     turn = result.legs[0].distance_km
     out, back = set(), set()
@@ -524,9 +526,12 @@ def _hub_request(end_date="2026-11-11", **kw):
 def test_a_destination_trip_with_an_extra_destination_goes_hub_then_side_trip_then_back(config, fake_client):
     result = run(_hub_request(), fake_client, config)  # Barcelona is the hub, Paris the side trip; 10 days
     names = [d.stop_name for d in result.days]
-    assert names[0] == "Barcelona" and names[-1] == "Barcelona" and "Paris" in names[1:-1]
+    assert names[0] == "Barcelona" and "Paris" in names[1:-1]
+    # the last day is the way home and nothing else: back from Paris, and the flight home from Barcelona
+    assert names[-1].startswith("Paris → Barcelona →") and result.days[-1].kind == "departure"
+    assert result.days[-1].activities == [] and result.days[-2].stop_name == "Paris"
     assert names.count("Barcelona") > names.count("Paris") >= 1
-    assert all(d.kind == "explore" for d in result.days) and len(result.days) == 10
+    assert all(d.kind == "explore" for d in result.days[:-1]) and len(result.days) == 10
     assert [(l.from_stop, l.to_stop, l.mode) for l in result.legs] == [(0, 1, "flight"), (1, 0, "flight")]
     # the extra destination really gets activities of its own, in its own area
     paris = [a for d in result.days if d.stop_name == "Paris" for a in d.activities if not a.is_meal]
@@ -538,11 +543,11 @@ def test_a_driven_side_trip_spends_days_on_the_road_and_says_why(config, fake_cl
     note = "No flight was found from Barcelona to Paris, so Paris is planned as a road trip from Barcelona instead."
     result = run(_hub_request(end_date="2026-11-16", additionalMode="road", additionalNote=note), fake_client, config)
     kinds = [d.kind for d in result.days]
-    assert kinds.count("transit") >= 2 and kinds[0] == "explore" and kinds[-1] == "explore"
+    assert kinds.count("transit") >= 2 and kinds[0] == "explore" and kinds[-1] == "departure"
     assert all(l.mode == "road" for l in result.legs) and all(l.transit_days >= 1 for l in result.legs)
     assert note in result.warnings
     names = [d.stop_name for d in result.days]
-    assert names.count("Paris") >= 1 and names[-1] == "Barcelona"
+    assert names.count("Paris") >= 1 and names[-1].startswith("Barcelona →")  # driven back the day before
 
 
 def test_every_night_of_a_destination_trip_with_an_extra_has_a_stay_in_the_place_it_is_slept(config, fake_client):

@@ -28,7 +28,6 @@ export interface PlanningMapAreaProps {
   /** A suggested city or park picked from the Locations tab, pinned and zoomed to on the map. */
   focusPlace?: { id: string; name: string; lat: number; lng: number } | null;
   /** With a suggested place picked: the button that adds it to the trip (top left of the map). */
-  addLocation?: { name: string; busy: boolean; error: string | null; onAdd: () => void } | null;
   tripType?: string | null;
   startCityName?: string | null;
   destinationCityName?: string | null;
@@ -94,7 +93,7 @@ export function PreferredAirlineNotice({
   return (
     <div
       role="status"
-      className="mb-2.5 flex items-start justify-between gap-2 rounded-lg border border-amber/40 bg-amber/10 px-2.5 py-2 text-[11px] text-amber-900 dark:text-amber-200"
+      className="mb-2.5 flex items-start justify-between gap-2 rounded-lg border border-border bg-surface px-2.5 py-2 text-[11px] text-ink"
     >
       <span>
         {better
@@ -105,7 +104,7 @@ export function PreferredAirlineNotice({
         <button
           type="button"
           onClick={onSwap}
-          className="shrink-0 rounded-md border border-amber/50 bg-panel px-2 py-0.5 font-semibold text-amber-900 hover:bg-amber/20 dark:text-amber-200 cursor-pointer"
+          className="shrink-0 rounded-md border border-border bg-panel px-2 py-0.5 font-semibold text-ink hover:bg-surface cursor-pointer"
         >
           {better ? "Swap" : "See options"}
         </button>
@@ -254,7 +253,6 @@ export default function PlanningMapArea({
   routeData,
   routePending,
   focusPlace,
-  addLocation,
   tripType,
   startCityName,
   destinationCityName,
@@ -316,7 +314,7 @@ export default function PlanningMapArea({
   const [internalFlightOpen, setInternalFlightOpen] = useState(false);
   const [isSwappingFlight, setIsSwappingFlight] = useState(false);
   // The flight picked for an additional-destination leg (by leg index) instead of the one found, and the leg whose
-  // options are showing. Kept for this visit; the main flight's choice is the one saved with the trip.
+  // options are showing. The page saves it with the trip (onSideLegPick); without one, it is kept for this visit.
   const [ownLegPicks, setOwnLegPicks] = useState<Record<number, FlightRouteResult>>({});
   const legPicks = sideLegPicks ?? ownLegPicks;
   const pickLeg = (legIndex: number, flight: FlightRouteResult) => {
@@ -397,7 +395,7 @@ export default function PlanningMapArea({
   return (
     <section
       ref={sectionRef}
-      className="order-1 lg:order-2 flex-1 min-h-0 relative bg-surface overflow-hidden"
+      className="@container order-1 lg:order-2 flex-1 min-h-0 relative bg-surface overflow-hidden"
       aria-label="Trip route map"
     >
       {renderMap ? (
@@ -480,11 +478,10 @@ export default function PlanningMapArea({
         </>
       )}
 
-      {/* Top Left of Map: Flight Widget Trigger & Pop-Down Card, and under it the button that adds a picked suggested
-          place */}
-      {(showFlightSection || addLocation) && (
+      {/* Top Left of Map: Flight Widget Trigger & Pop-Down Card */}
+      {showFlightSection && (
         <div
-          className={`absolute ${showFlightSection ? "top-4" : "top-12"} left-4 z-30 flex flex-col items-start gap-2 pointer-events-none [&>*]:pointer-events-auto`}
+          className="absolute top-4 left-4 z-30 flex flex-col items-start gap-2 pointer-events-none [&>*]:pointer-events-auto"
         >
           {showFlightSection && (
           <>
@@ -785,29 +782,6 @@ export default function PlanningMapArea({
             </div>
           )}
           </>
-          )}
-          {addLocation && (
-            <div className="flex flex-col items-start gap-1">
-              <button
-                type="button"
-                onClick={addLocation.onAdd}
-                disabled={addLocation.busy}
-                className="flex items-center gap-2 rounded-xl border border-amber bg-amber px-3.5 py-2 text-xs font-semibold text-white shadow-md transition-colors cursor-pointer hover:bg-amber/90 disabled:cursor-wait disabled:opacity-70"
-                title={`Add ${addLocation.name} to the trip, then regenerate it`}
-              >
-                {addLocation.busy ? (
-                  <span className="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin" />
-                ) : (
-                  <span aria-hidden="true" className="text-sm leading-none">+</span>
-                )}
-                <span>{addLocation.busy ? `Adding ${addLocation.name}…` : "Add additional Location"}</span>
-              </button>
-              {addLocation.error && (
-                <p role="alert" className="max-w-[260px] rounded-lg bg-panel/95 px-2.5 py-1.5 text-[11px] font-medium text-red-600 shadow-sm">
-                  {addLocation.error}
-                </p>
-              )}
-            </div>
           )}
         </div>
       )}

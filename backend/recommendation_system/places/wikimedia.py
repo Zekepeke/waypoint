@@ -158,10 +158,18 @@ async def direct_commons_urls(http: httpx.AsyncClient, user_agent: str, urls: It
     return {url: by_title[f"File:{name}"] for url, name in names.items() if f"File:{name}" in by_title}
 
 
+# "county seat", "state capital", "district town"...: the seat of a region is a town. Kept: the word naming the town.
+SEAT_OF_A_REGION = re.compile(
+    r"\b(?:county|state|provincial|province|regional|region|district|departmental|prefectural|municipal)\s+"
+    r"(seat|capital|town|city|centre|center)\b")
+
+
 def is_region(description: str, region_words: Iterable[str]) -> bool:
     """Whether a lowercase description names a region, not a place to go: its head noun (what comes before "in", "of",
     a comma...) is a county, state, department and the like. "French department" and "region of Italy" are regions;
-    "capital city of Colorado" and "city in the department of Isere" are not."""
+    "capital city of Colorado" and "city in the department of Isere" are not, and nor is a town that is the seat or
+    capital of one ("county seat of Monroe County": Key West)."""
+    description = SEAT_OF_A_REGION.sub(r"\1", description)
     head = re.split(r"\b(?:in|of|and|within|located)\b|[,(;]", description, maxsplit=1)[0].strip()
     if not head:  # "of ..." or "in ...": nothing before it to go on
         head = description

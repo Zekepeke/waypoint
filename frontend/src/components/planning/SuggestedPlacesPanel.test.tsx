@@ -34,9 +34,9 @@ describe("suggested cities and parks", () => {
   });
 
   it("says why there are none when the backend explains, and says so when the request fails", async () => {
-    fetchPlaces.mockResolvedValueOnce({ places: [], note: "Suggested cities and parks are available for trips in the United States for now." });
+    fetchPlaces.mockResolvedValueOnce({ places: [], note: "There's no list of cities and parks to suggest around this trip yet." });
     const { unmount } = render(<SuggestedPlacesPanel tripId="t2" tripType="destination" />);
-    expect(await screen.findByText(/available for trips in the United States/)).toBeInTheDocument();
+    expect(await screen.findByText(/no list of cities and parks to suggest/)).toBeInTheDocument();
     unmount();
     fetchPlaces.mockRejectedValueOnce(new Error("down"));
     render(<SuggestedPlacesPanel tripId="t3" tripType="destination" />);
@@ -56,5 +56,57 @@ describe("suggested cities and parks", () => {
     expect(card).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(card);
     expect(onSelect).toHaveBeenLastCalledWith(null);
+  });
+});
+
+describe("adding a suggested place", () => {
+  const phoenix = { placeId: "wd_Q16556", name: "Phoenix", latitude: 33.4, longitude: -112.07, kind: "city" as const,
+    reason: "Major city", distanceKm: 26, alongKm: 1417 };
+
+  beforeEach(() => fetchPlaces.mockReset());
+
+  it("adds a place from its own card's button, without picking it on the map", async () => {
+    fetchPlaces.mockResolvedValue({ places: [phoenix] });
+    const onAdd = vi.fn();
+    const onSelect = vi.fn();
+    render(<SuggestedPlacesPanel tripId="t5" tripType="road_trip" onAdd={onAdd} onSelect={onSelect} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add Phoenix to the trip" }));
+    expect(onAdd).toHaveBeenCalledWith(phoenix);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("shows the place being added, and why it couldn't be", async () => {
+    fetchPlaces.mockResolvedValue({ places: [phoenix] });
+    const { rerender } = render(
+      <SuggestedPlacesPanel tripId="t6" tripType="road_trip" onAdd={vi.fn()} adding={{ placeId: "wd_Q16556", error: null }} />
+    );
+    expect(await screen.findByRole("button", { name: "Add Phoenix to the trip" })).toBeDisabled();
+    expect(screen.getByText("Adding…")).toBeInTheDocument();
+    rerender(<SuggestedPlacesPanel tripId="t6" tripType="road_trip" onAdd={vi.fn()}
+                                   adding={{ placeId: "wd_Q16556", error: "Couldn't find Phoenix" }} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn't find Phoenix");
+  });
+
+  it("has no add button for someone who can't change the trip", async () => {
+    fetchPlaces.mockResolvedValue({ places: [phoenix] });
+    render(<SuggestedPlacesPanel tripId="t7" tripType="road_trip" />);
+    expect(await screen.findByText("Phoenix")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add Phoenix to the trip" })).toBeNull();
+  });
+});
+
+describe("the suggested places' photos", () => {
+  beforeEach(() => fetchPlaces.mockReset());
+
+  it("opening the list again asks for nothing: the places and their stored photos are kept", async () => {
+    fetchPlaces.mockResolvedValue({ places: [{ placeId: "wd_Q60", name: "New York City", latitude: 40.7, longitude: -74,
+      kind: "city", reason: "Major city", distanceKm: 150, imageUrl: "https://upload.wikimedia.org/nyc.jpg",
+      photoChecked: true }] });
+    const first = render(<SuggestedPlacesPanel tripId="t8" tripType="destination" />);
+    expect(await screen.findByText("New York City")).toBeInTheDocument();
+    first.unmount();
+    render(<SuggestedPlacesPanel tripId="t8" tripType="destination" />);
+    expect(screen.getByText("New York City")).toBeInTheDocument();  // at once, from what was loaded
+    expect(fetchPlaces).toHaveBeenCalledTimes(1);
   });
 });

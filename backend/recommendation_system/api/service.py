@@ -177,6 +177,67 @@ async def _went_somewhere_excluded(
                or search.in_excluded_area(s.location, areas) for s in picked)
 
 
+def _suggestion_photos_before(db: FirestoreClient, trip_id: str) -> dict[str, dict[str, Any]]:
+    """The photos the trip's last plan had for its suggested places (place id -> photo fields): those suggested again
+    keep theirs rather than being looked up again. One read; none when there's no plan (or it can't be read)."""
+    try:
+        latest = repo.load_latest(db, trip_id)
+    except Exception as exc:
+        logger.warning("Couldn't read trip %s's last suggestions: %r", trip_id, exc)
+        return {}
+    return {p["placeId"]: p for p in (latest or {}).get("suggestedPlaces") or []
+            if p.get("placeId") and (p.get("imageUrl") or p.get("photoChecked"))}
+
+
+async def _find_suggestion_photos(places: list[dict[str, Any]], finder: PlacePhotoFinder) -> dict[str, dict[str, Any]]:
+    """A photo for each suggested place that has none yet, set on it (as stored with the plan) and returned as stored
+    in pool/photos (repo.photo_fields) by place id, for when the plan is saved before they're in. A lookup that failed
+    (not one that found nothing) is left for the planning page to try again."""
+    found: dict[str, dict[str, Any]] = {}
+
+    async def one(place: dict[str, Any]) -> None:
+        try:
+            photo, settled = await finder.find_settled(place["name"], LatLng(place["latitude"], place["longitude"]))
+        except Exception:
+            return
+        if not settled:
+            return
+        fields = repo.photo_fields(photo.url if photo else None, photo.credit if photo else None,
+                                   photo.credit_url if photo else None)
+        place.update(fields)
+        found[place["placeId"]] = fields
+
+    await asyncio.gather(*(one(p) for p in places if not (p.get("imageUrl") or p.get("photoChecked"))))
+    return found
+
+
+async def suggested_places_for(result: GenerationResult, request: GenerateRequest, client: PlacesClient,
+                               config: RecommenderConfig) -> Optional[list[dict[str, Any]]]:
+    """The places suggested for the trip to add (search/suggested_places.py), as stored with the plan: around all its
+    places (the traveler's and any the planner added) and, on a road trip, along its road and around each night's
+    town. None when the stored list covers none of the trip; never fails the generation."""
+    from recommendation_system.search.suggested_places import road_trip_path, suggest_places
+
+    try:
+        stops = [s.location for s in result.pool.stops]
+        excluded = list(request.excluded_places) + list(request.preferences.excluded_places)
+        # started now, looked at only if the list covers the trip (a task, so it may go unread)
+        areas = asyncio.ensure_future(search.resolve_excluded_areas(excluded, client, config)) if excluded else None
+        avoid = search.PlacesToAvoid.of(excluded, areas)
+        if request.trip_type == "road_trip":
+            nights = [LatLng(d.overnight_location.lat, d.overnight_location.lng)
+                      for d in result.days if d.overnight_location is not None]
+            route = road_trip_path(stops, result.pool.order, result.days)
+            found = await suggest_places("road_trip", stops, client, config, route=route, excluded=avoid,
+                                         nights=nights)
+        else:
+            found = await suggest_places("destination", stops, client, config, excluded=avoid)
+    except Exception as exc:
+        logger.warning("Finding suggested places failed: %r", exc)
+        return None
+    return None if found is None else [s.to_json() for s in found]
+
+
 def _metadata(result: GenerationResult, fingerprint: str, config: RecommenderConfig, reused: bool,
               activity_types: list[str]) -> dict[str, Any]:
     return {
@@ -390,6 +451,13 @@ async def generate_for_trip(
         logger.warning("Place search failed, falling back to baseline: %r", exc)
         result = _build_fallback_result(request, config, now)
     lap("search_and_plan")
+    # The places worth adding as stops of their own, worked out from the plan's places and nights (distances over the
+    # stored list in memory, no searches) and stored with it: the planning page has them at once, with their photos
+    # (kept from the last plan where it suggested them too, else looked up below with the plan's own).
+    suggested = await suggested_places_for(result, request, client, config)
+    if suggested:
+        repo.with_photos(suggested, await run_in_threadpool(_suggestion_photos_before, db, trip_id))
+    lap("suggested_places")
 
     # Weather, photos and place details touch different fields and different services: fetched side by side.
     async def weather() -> None:
@@ -420,21 +488,25 @@ async def generate_for_trip(
         await _direct_images(result.days, result.recommendations)
         if photo_finder is None:
             return {}
-        return await _find_plan_photos(result.days, result.recommendations, photo_finder)
+        found = await _find_plan_photos(result.days, result.recommendations, photo_finder)
+        # then the suggested places' (stored with the plan when found before it's saved, else on their own)
+        return {**found, **await _find_suggestion_photos(suggested or [], photo_finder)}
 
     photos = asyncio.ensure_future(place_photos())
     others = [asyncio.ensure_future(t) for t in (weather(), wikipedia_photos())]
     enrichment = {photos, details, *others}
     metadata = _metadata(result, fingerprint, config, reused, activity_types)
+    metadata["suggestedPlaces"] = suggested
 
     def save_now() -> "asyncio.Future[None]":
         # Copied on this thread, so enrichment still running can't change the plan while it's written out.
         days = [d.model_copy(deep=True) for d in result.days]
         recs = [r.model_copy(deep=True) for r in result.recommendations]
+        saved = {**metadata, "suggestedPlaces": [dict(p) for p in suggested] if suggested is not None else None}
 
         def save_and_bump() -> None:
             repo.save_generation(db, trip_id, request=request, recommendations=recs, days=days,
-                                 metadata=metadata, generated_at=now)
+                                 metadata=saved, generated_at=now)
             # Only now is the plan complete for anyone reading it, so this is when other members' pages are told.
             try:
                 versions.bump_version(db, trip_id, updated_by)

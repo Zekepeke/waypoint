@@ -35,6 +35,28 @@ def deduplicate_flight_options(options: list[FlightRouteResult]) -> list[FlightR
     return unique
 
 
+# What a search keeps: a busy route (Washington's three airports to London's five) can return hundreds of offers, and
+# every one kept is stored with the trip, whose Firestore document holds at most 1 MiB. The cheapest MAX_CHEAPEST, and
+# then the cheapest of each other airline up to MAX_OPTIONS, so a swap or a preferred airline still has its choice.
+MAX_CHEAPEST = 25
+MAX_OPTIONS = 40
+
+
+def keep_best_options(options: list[FlightRouteResult]) -> list[FlightRouteResult]:
+    """The options worth keeping, in the order given (best first): the first MAX_CHEAPEST, then the first of each
+    airline not among them, up to MAX_OPTIONS."""
+    kept = options[:MAX_CHEAPEST]
+    airlines = {(o.airline or "").strip().lower() for o in kept}
+    for option in options[MAX_CHEAPEST:]:
+        if len(kept) >= MAX_OPTIONS:
+            break
+        airline = (option.airline or "").strip().lower()
+        if airline not in airlines:
+            kept.append(option)
+            airlines.add(airline)
+    return kept
+
+
 async def _search_single_pair(
     departure_city: str,
     destination_city: str,
@@ -97,6 +119,7 @@ async def _search_single_pair(
                 logger.info("Tier 1 (Ignav) returned %d flight options", len(ignav_options))
                 # Ensure public land airport flights are prioritized and seaplanes are not default
                 ignav_options.sort(key=lambda f: (1 if is_seaplane_flight(f) else 0, f.price_usd or 999999.0))
+                ignav_options = keep_best_options(ignav_options)
                 default_flight = ignav_options[0]
                 return FlightRouteResponse(
                     has_flight=True,
@@ -128,6 +151,7 @@ async def _search_single_pair(
                 logger.info("Tier 2 (Duffel) returned %d flight options", len(duffel_options))
                 # Ensure public land airport flights are prioritized and seaplanes are not default
                 duffel_options.sort(key=lambda f: (1 if is_seaplane_flight(f) else 0, f.price_usd or 999999.0))
+                duffel_options = keep_best_options(duffel_options)
                 default_flight = duffel_options[0]
                 return FlightRouteResponse(
                     has_flight=True,

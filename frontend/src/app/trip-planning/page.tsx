@@ -22,6 +22,7 @@ import {
   updateTripExcludedLocations,
   updateTripPreferences,
   selectTripFlightOption,
+  selectSideTripFlight,
   getTripHotels,
   getTripStayHotels,
   getTripSideTripFlights,
@@ -43,6 +44,8 @@ import {
   type TripType,
 } from "@/lib/api";
 import { buildFlightLegs, placeFlightLegs } from "@/lib/flightLegs";
+import { buildTripLogistics } from "@/lib/calendarLogistics";
+import { LogisticsTimeline } from "@/components/calendar/TripLogistics";
 import { auth } from "@/lib/firebase";
 import { Button, Modal, Toast } from "@/components/ui";
 import TripMembersPanel from "@/components/planning/TripMembersPanel";
@@ -95,6 +98,9 @@ import { routes } from "@/lib/routes";
 import { DayWeatherTile, ActivityWeatherTile } from "@/components/WeatherTile";
 import PlaceImage from "@/components/PlaceImage";
 import SuggestedPlacesPanel from "@/components/planning/SuggestedPlacesPanel";
+import PersonalPlanDay from "@/components/planning/PersonalPlanDay";
+import { candidatesFromLocations, firstPinNumber, withPersonalStops } from "@/lib/personalPlans";
+import { groupAddRefusal, shownStopCount, usePersonalPlans } from "@/lib/usePersonalPlans";
 import PlaceFacts from "@/components/PlaceFacts";
 import BudgetTracker, { CostBadge, liveTripBudget } from "@/components/itinerary/BudgetTracker";
 import { fareOf, type SideTripsCost, type StayCost } from "@/lib/tripCosts";
@@ -1453,6 +1459,8 @@ function TripPlanningContent({
         dayWeather: day.dayWeather,
         locations: visits,
         totalStops: visits.length,
+        planDate: day.planDate,
+        kind: day.kind,
       };
     });
   }, [shownLocations, planDaysState]);
@@ -1550,7 +1558,7 @@ function TripPlanningContent({
   const sideTripFlights =
     flightsEnabled && sideTripFlightsFor && sideTripFlightsFor.tripId === tripId ? sideTripFlightsFor.flights : null;
   // The flight picked for each extra-destination leg (by leg index) in place of the one found: shown on the map and
-  // counted by the cost tracker. Kept for this visit (only the main flight's pick is saved with the trip).
+  // counted by the cost tracker at once, and saved with the trip (then it is the leg's own flight, read back as such).
   const [sideLegPicksFor, setSideLegPicksFor] = useState<{ tripId: string | null; picks: Record<number, FlightRouteResult> }>(
     { tripId: null, picks: {} }
   );
@@ -1559,12 +1567,30 @@ function TripPlanningContent({
     [sideLegPicksFor, tripId]
   );
   const pickSideLeg = React.useCallback(
-    (legIndex: number, flight: FlightRouteResult) =>
+    (legIndex: number, flight: FlightRouteResult) => {
       setSideLegPicksFor((prev) => ({
         tripId,
         picks: { ...(prev.tripId === tripId ? prev.picks : {}), [legIndex]: flight },
-      })),
-    [tripId]
+      }));
+      const leg = sideTripFlights?.legs.find((l) => l.index === legIndex);
+      const key = (f: FlightRouteResult) => (f.id || f.flightNumber || "").trim().replace(/\s+/g, "").toUpperCase();
+      const optionIndex = leg?.options?.findIndex((o) => key(o) !== "" && key(o) === key(flight)) ?? -1;
+      if (!tripId || optionIndex < 0) return; // nothing to match it to: the pick stays for this visit only
+      void selectSideTripFlight(tripId, legIndex, optionIndex)
+        .then((saved) => {
+          setSideTripFlightsFor({ tripId, flights: saved });
+          setSideLegPicksFor((prev) => {
+            if (prev.tripId !== tripId) return prev;
+            const rest = { ...prev.picks };
+            delete rest[legIndex]; // saved: the leg's own flight now
+            return { tripId, picks: rest };
+          });
+        })
+        .catch(() => {
+          // not saved (the trip changed meanwhile, or offline): the pick still shows for this visit
+        });
+    },
+    [tripId, sideTripFlights]
   );
   // The flights of a destination trip (A to B, B to C, C to B, B to A…), each a pseudo-day in the day bar: no itinerary
   // day, just that flight's path highlighted on the map.
@@ -1573,9 +1599,8 @@ function TripPlanningContent({
   const shownSuggestedPlace = isAddStopsOpen && additionalMenuTab === "places" ? pickedSuggestedPlace : null;
   // Adding the picked place to the trip, then on to the trip's form to regenerate it with the place in.
   const [addingPlace, setAddingPlace] = useState<{ placeId: string; error: string | null } | null>(null);
-  const addPickedPlace = async () => {
-    const place = shownSuggestedPlace;
-    if (!place || !tripId) return;
+  const addSuggestedPlace = async (place: SuggestedPlace) => {
+    if (!tripId) return;
     setAddingPlace({ placeId: place.placeId, error: null });
     try {
       await addTripAdditionalLocation(tripId, place);
@@ -1587,15 +1612,6 @@ function TripPlanningContent({
       });
     }
   };
-  const addLocation =
-    shownSuggestedPlace && tripId && canEditMustVisit
-      ? {
-          name: shownSuggestedPlace.name,
-          busy: addingPlace?.placeId === shownSuggestedPlace.placeId && addingPlace.error === null,
-          error: addingPlace?.placeId === shownSuggestedPlace.placeId ? addingPlace.error : null,
-          onAdd: () => void addPickedPlace(),
-        }
-      : null;
   const focusPlace = React.useMemo(
     () =>
       shownSuggestedPlace
@@ -1652,7 +1668,7 @@ function TripPlanningContent({
   );
   // Each flight where it happens among the days (the day bar), in the same order as the map's.
   const placedFlightLegs = React.useMemo(
-    () => placeFlightLegs(flightLegs, rawPlanDays.map((d) => d.stopIndex)),
+    () => placeFlightLegs(flightLegs, rawPlanDays.map((d) => d.stopIndex), rawPlanDays.map((d) => d.kind)),
     [flightLegs, rawPlanDays],
   );
   const activeFlightLeg = pickedFlightLeg != null && pickedFlightLeg < flightLegs.length ? pickedFlightLeg : null;
@@ -1684,9 +1700,13 @@ function TripPlanningContent({
   const isRoundRoadTrip =
     (loadedTrip?.tripType ?? tripType) === "road_trip" &&
     Boolean(loadedTrip?.roundTrip ?? loadedTrip?.isRoundTrip ?? loadedTrip?.preferences?.roundTrip);
+  // The way home needs no hotel: a round road trip's last day, and a destination trip's day home (its flights only).
   const homeBoundDay = React.useCallback(
-    (dayNumber: number | null | undefined) => isRoundRoadTrip && dayNumber != null && dayNumber === lastDayNumber,
-    [isRoundRoadTrip, lastDayNumber]
+    (dayNumber: number | null | undefined) =>
+      dayNumber != null &&
+      ((isRoundRoadTrip && dayNumber === lastDayNumber) ||
+        planDaysState.find((d) => d.dayNumber === dayNumber)?.kind === "departure"),
+    [isRoundRoadTrip, lastDayNumber, planDaysState]
   );
   const stayForDayNumber = React.useCallback(
     (dayNumber: number): StayHotels | null => {
@@ -1724,6 +1744,27 @@ function TripPlanningContent({
       })),
     };
   }, [sideTripFlights, sideLegPicks]);
+
+  // A destination trip's day home holds only the way home: its flights (the picks), and checking out. The same entries
+  // the calendar shows (lib/calendarLogistics).
+  const logisticsByDate = React.useMemo(
+    () =>
+      buildTripLogistics({
+        dates: rawPlanDays.map((d) => d.date),
+        tripType: loadedTrip?.tripType ?? tripType,
+        homeFlight: flightsEnabled ? selectedFlight ?? loadedTrip?.flightRoute?.flight ?? null : null,
+        originName: loadedTrip?.startingCity,
+        destinationName: loadedTrip?.primaryDestination ?? loadedTrip?.destinationSummary,
+        sideTripFlights,
+        sideLegPicks,
+        planDays: rawPlanDays,
+        hotelsEnabled,
+        stays: stayHotels,
+        hotelOptions: loadedTrip?.hotelOptions ?? null,
+      }),
+    [rawPlanDays, loadedTrip, tripType, flightsEnabled, selectedFlight, sideTripFlights, sideLegPicks, hotelsEnabled,
+     stayHotels]
+  );
 
   // Whether to say "Hotels cannot be located currently" for a day: the lookup has finished and found no lodging for it.
   // While it is still looking, the day says nothing (no flash of the message before the hotels arrive).
@@ -2123,6 +2164,25 @@ function TripPlanningContent({
     },
   });
 
+  // Each member's private plan for a day (Story 14), next to the group plan. Members only.
+  const personal = usePersonalPlans(tripId, Boolean(tripId && myRole && !accessDenied), loadedTrip?.version);
+  const planDateOf = (dayNumber: number) => planDaysState.find((d) => d.dayNumber === dayNumber)?.planDate ?? null;
+  /** The stops a day's header counts: those of the plan it shows. */
+  const stopCount = (group: DayGroupedLocations) => {
+    const date = planDateOf(group.dayNumber);
+    return shownStopCount(group.totalStops, date ? personal.planFor(date) : null, personal.showsMine(date));
+  };
+  /** The map draws a day's own plan in place of the group's while that day shows My plan. */
+  const mapLocations = React.useMemo(
+    () => withPersonalStops(shownLocations, planDaysState, personal.mineByDay),
+    [shownLocations, planDaysState, personal.mineByDay]
+  );
+  /** The number on a group stop's card is the number of its pin, which counts the plan each day shows. */
+  const pinNumber = (id: string, fallbackIndex: number) => {
+    const at = mapLocations.findIndex((l) => l.id === id);
+    return (at < 0 ? fallbackIndex : at) + 1;
+  };
+
   function flash(message: string, ms = 2800) {
     setEditError(null);
     setTimeEditorError(null);
@@ -2213,6 +2273,8 @@ function TripPlanningContent({
 
   function addAt(dayNumber: number, index: number, suggestion: SwapSuggestion) {
     if (refuseViewOnlyEdit()) return;
+    const refusal = groupAddRefusal(personal, planDateOf(dayNumber), dayNumber);
+    if (refusal) return showEditError(refusal);
     if (isPlanned(locations, suggestion)) {
       showEditError(`${suggestion.name} is already in your itinerary.`);
       return;
@@ -3461,7 +3523,7 @@ function TripPlanningContent({
                             </div>
 
                             <span className="rounded-full bg-surface px-2.5 py-1 text-[11px] font-semibold text-muted shrink-0 border border-border/50">
-                              {dayGroup.totalStops} {dayGroup.totalStops === 1 ? "stop" : "stops"}
+                              {stopCount(dayGroup)} {stopCount(dayGroup) === 1 ? "stop" : "stops"}
                             </span>
                           </div>
 
@@ -3493,8 +3555,20 @@ function TripPlanningContent({
                           />
                         </header>
 
+                        {dayGroup.kind === "departure" && (
+                          <div className="px-1 space-y-2" data-testid="day-home">
+                            <p className="text-xs text-muted">
+                              The way home: nothing else is planned for this day.
+                            </p>
+                            <div className="relative space-y-2">
+                              <LogisticsTimeline items={logisticsByDate.get(dayGroup.planDate ?? "") ?? []} />
+                            </div>
+                          </div>
+                        )}
+
                         {/* Activity tiles for this day, with a slot before, between and after them to add a place,
                             and drag and drop to rearrange them (also across days). */}
+                        <PersonalPlanDay day={planDateOf(dayGroup.dayNumber)} personal={personal} groupVisits={candidatesFromLocations(dayGroup.locations)} firstNumber={firstPinNumber(mapLocations, planDateOf(dayGroup.dayNumber))}>
                         <div
                           className="flex flex-col"
                           onDragOver={(event) =>
@@ -3571,7 +3645,7 @@ function TripPlanningContent({
                                   <div className="flex items-center gap-2.5 min-w-0 w-full">
                                     {/* Circle badge with stop number matching Image 1 */}
                                     <span className="w-6 h-6 rounded-full bg-[#d4a853] text-stone-900 border border-stone-800 flex items-center justify-center font-bold text-xs shrink-0 shadow-2xs select-none">
-                                      {stopIndex + 1}
+                                      {pinNumber(location.id, stopIndex)}
                                     </span>
                                     <h3 className="font-display font-bold text-sm sm:text-base text-ink leading-tight truncate w-full group-hover:text-amber transition-colors">
                                       {location.name}
@@ -3712,6 +3786,7 @@ function TripPlanningContent({
                           })}
                           {renderSlot(dayGroup, dayGroup.locations.length)}
                         </div>
+                        </PersonalPlanDay>
                       </section>
                     );
                   })
@@ -4147,18 +4222,17 @@ function TripPlanningContent({
 
         {/* Right Map Canvas Area with Overlays */}
         <PlanningMapArea
-          locations={shownLocations}
+          locations={mapLocations}
           diffs={preview?.diffs}
           selectedLocation={selectedLocation}
           previewLocation={viewingStop}
           onDismissPreview={() => setViewingStopId(null)}
-          onSelectLocation={selectLocation}
+          onSelectLocation={(loc) => (loc.id.startsWith("personal-") ? undefined : selectLocation(loc))}
           selectedDay={activeDayFilter}
           tripId={tripId}
           routeData={routePending ? null : routeData}
           routePending={routePending}
           focusPlace={focusPlace}
-          addLocation={addLocation}
           tripType={loadedTrip?.tripType ?? tripType}
           startCityName={loadedTrip?.startingCity}
           destinationCityName={loadedTrip?.primaryDestination}
@@ -4283,7 +4357,7 @@ function TripPlanningContent({
           {(additionalStops.length > 0 || mustVisitContext || (tripId && myRole)) && (
             <div
               data-assistant-area
-              className="absolute top-4 right-14 bottom-36 z-20 flex flex-col items-end gap-2 pointer-events-none [&>*]:pointer-events-auto"
+              className="absolute top-4 @max-[44rem]:top-16 right-14 bottom-36 z-20 flex flex-col items-end gap-2 pointer-events-none [&>*]:pointer-events-auto"
             >
               <div className="flex flex-wrap items-center justify-end gap-2">
                 {tripId && myRole && (
@@ -4582,6 +4656,8 @@ function TripPlanningContent({
                       tripType={loadedTrip?.tripType ?? tripType}
                       selectedId={pickedSuggestedPlace?.placeId ?? null}
                       onSelect={setPickedSuggestedPlace}
+                      onAdd={tripId && canEditMustVisit ? (place) => void addSuggestedPlace(place) : undefined}
+                      adding={addingPlace}
                     />
                   ) : additionalMenuTab === "styles" ? (
                     <div className="p-4 overflow-y-auto min-h-0 space-y-3">

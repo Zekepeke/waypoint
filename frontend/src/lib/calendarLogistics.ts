@@ -178,16 +178,10 @@ export function buildTripLogistics(input: LogisticsInputs): Map<string, Calendar
   const last = dates[dates.length - 1];
   if (!first || !last) return new Map();
 
-  // The flight there and back (destination trips).
+  // The flight there (destination trips); the one back is added after the side trips' (below).
   const home = input.homeFlight ?? null;
   if (input.tripType === "destination" && home) {
     items.push(...flightItems("home", home, first, dates, `Flight to ${cityOf(input.destinationName)}`));
-    if (last !== first) {
-      items.push(
-        returnItem("home-return", last, home.destinationAirport.iata || cityOf(input.destinationName),
-                   home.originAirport.iata || cityOf(input.originName), home)
-      );
-    }
   }
 
   // The flights to the extra destinations.
@@ -208,6 +202,15 @@ export function buildTripLogistics(input: LogisticsInputs): Map<string, Calendar
                               flight?.originAirport.iata || cityOf(leg.origin), flight));
       }
     }
+  }
+
+  // The flight home, after any flight back from the last extra destination on the same day (the day home holds both:
+  // back to the main destination, then home from there).
+  if (input.tripType === "destination" && home && last !== first) {
+    items.push(
+      returnItem("home-return", last, home.destinationAirport.iata || cityOf(input.destinationName),
+                 home.originAirport.iata || cityOf(input.originName), home)
+    );
   }
 
   // The long drives: a road trip's driving days, and a destination trip's driven side trips.

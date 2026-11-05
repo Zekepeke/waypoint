@@ -77,11 +77,13 @@ def day_view(snapshot: TripSnapshot, number: int) -> Optional[Facts]:
     if day is None:
         return None
     driving = day.kind == "transit"
+    kind = {"transit": "driving day", "departure": "travel home day (only the flights home)"}.get(day.kind,
+                                                                                               "sightseeing day")
     return compact({
         "day": number,
         "date": day.date.isoformat(),
         "weekday": day.date.strftime("%A"),
-        "kind": "driving day" if driving else "sightseeing day",
+        "kind": kind,
         "stop": day.stop_name,
         "drive_minutes": day.drive_minutes if driving and day.drive_minutes else None,
         "overnight": day.overnight,
@@ -107,6 +109,8 @@ def day_line(day: Day, detailed: bool = True) -> str:
     head = f"Day {day_number(day)} ({day.date.strftime('%a')} {day.date.isoformat()}, {day.stop_name}"
     if day.kind == "transit":
         head += f", driving{f' {day.drive_minutes} min' if day.drive_minutes else ''}"
+    if day.kind == "departure":
+        head += ", travel home: the flights home, nothing else planned"
     if day.overnight:
         head += f", overnight in {day.overnight}"
     head += ")"

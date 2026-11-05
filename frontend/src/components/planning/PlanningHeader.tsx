@@ -141,9 +141,9 @@ export default function PlanningHeader({
   return (
     <header className="shrink-0 border-b border-border bg-panel flex flex-col z-20">
       {/* Row 1: Trip Title, Subtitle, Date Picker, Member Avatars, Share Button */}
-      <div className="min-h-16 py-2 px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
+      <div className="min-h-16 py-2 px-3 sm:px-6 lg:px-8 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         {/* Left: Title and Subtitle */}
-        <div className="min-w-0 flex-1">
+        <div className="min-w-[min(100%,14rem)] flex-1 basis-56">
           <EditableTripTitle title={tripTitle || "Waypoint"} canEdit={canEditTitle} onRename={onRenameTrip} />
           <p className="text-xs text-muted font-medium mt-0.5 truncate">
             {subtitleLabel}
@@ -243,7 +243,7 @@ export default function PlanningHeader({
         </div>
 
         {/* Center/Right: Share & Controls */}
-        <div className="flex items-center gap-2 sm:gap-3">
+        <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-3 [&>*]:whitespace-nowrap">
           <ViewingNow viewers={viewers} />
 
           {locationSharing && (

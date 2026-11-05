@@ -311,7 +311,7 @@ road_trip:
   # through. When none fits, the same road home gets different stops than the way out.
   round_trip:
     min_notability: 40
-    # false: outside the stored destination list (the United States), a round trip comes home the same way, no search.
+    # false: where the stored destination list has nothing near, a round trip comes home the same way, no search.
     search_outside_stored_regions: false
     min_population: 50000
     min_sight_notability: 30
@@ -332,6 +332,57 @@ road_trip:
   # scenic_max_extra_time slower than the fastest.
   scenic_max_extra_time: 0.3
   scenic_probe_every_km: 150
+
+# The stored list of places worth a trip of their own, worldwide (places/destination_rules.py, built by
+# scripts/refresh_destinations.py): suggested places, a round trip's way home, cities on the way. Fame is how many
+# Wikipedia editions cover a place; an English Wikivoyage guide is the sign travelers go there. See DestinationListConfig.
+destinations:
+  # Cities by size: globally recognized cities of a million and up, then medium and small ones.
+  major_population: 1000000
+  major_min_fame: 100
+  medium_population: 350000
+  medium_min_fame: 50
+  medium_min_score: 25
+  small_population: 100000
+  small_min_fame: 40
+  small_min_score: 30          # a city with nothing to go for is one people live in, not one to visit
+  # Smaller places only when known for tourism: a resort town, a World Heritage Site in town, a long English Wikivoyage
+  # guide, or a gateway to a national park, World Heritage Site or ski area.
+  town_min_fame: 40
+  town_min_score: 20
+  town_guide_chars: 15000
+  gateway_guide_chars: 5000
+  draw_km: 25
+  ski_km: 12                   # a ski town has the slopes at hand
+  draw_min_fame: 30
+  ski_area_min_fame: 3
+  whs_min_fame: 10             # a World Heritage historic center in town: the town is famous, the entry rarely is
+  sight_min_fame: 30
+  sight_min_score: 10
+  # A city reaches extent_per_million_km x sqrt(millions of people, counting the places around it), as a metro area.
+  extent_per_million_km: 20
+  cluster_min_population: 50000
+  min_extent_km: 3
+  max_extent_km: 75
+  max_metro_growth: 1.6        # a metro area reaches at most this much further than its city alone
+  # A place inside a bigger city's reach is part of it, unless it rates standalone_score on its own or is known for
+  # tourism; in the city's core (core_share of the city's own reach) it always is (Brooklyn is New York).
+  standalone_score: 55
+  core_share: 0.5
+
+# Places suggested for a trip to add as stops of their own (search/suggested_places.py): found by distance alone from the
+# stored destination list when the plan is made, and stored with it. See SuggestedPlacesConfig.
+suggested_places:
+  destination_radius_km: 966   # destination trips fly there: within 600 mi of any destination
+  off_route_km: 50             # road trips: at most this far off the road (its stops and nights, in order)...
+  route_search_every_km: 150
+  route_search_radius_km: 110
+  top_min_score: 50            # ...and the very best within 200 mi of any stop or night's town
+  top_radius_km: 322
+  min_gap_from_stops_km: 40
+  limit: 25
+  destination_penalty_per_km: 0.001
+  road_penalty_per_km: 0.005
 
 travel:
   detour_factor: 1.3           # straight-line km -> road km

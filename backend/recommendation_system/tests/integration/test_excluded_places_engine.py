@@ -98,12 +98,13 @@ def test_explicitly_chosen_stop_is_not_filtered_by_exclusion(config, fake_client
 
 def test_excluded_styles_filters_matching_candidates(config, fake_client):
     # Without exclusion, Park Güell is planned/recommended
-    base_req = make_request()
+    base_req = make_request(endDate="2026-11-05")
     base_res = run(base_req, fake_client, config)
     assert "Park Güell" in planned_names(base_res)
 
     # Exclude "nature" style
     req = make_request(
+        endDate="2026-11-05",
         excludedStyles=["nature"],
     )
     res = run(req, fake_client, config)

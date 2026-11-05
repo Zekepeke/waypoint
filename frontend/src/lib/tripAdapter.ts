@@ -421,6 +421,8 @@ export interface PlanDaySummary {
   dayTitle: string;
   dayDate: string;
   dayWeather?: PlanDayWeather | null;
+  /** "explore", "transit" (a driving day) or "departure" (a destination trip's last day: the way home only). */
+  kind?: string | null;
 }
 
 export function adaptPlanToTripLocations(
@@ -445,7 +447,8 @@ export function adaptPlanToTripLocations(
       const dayNum = (day.dayIndex ?? dayIdx) + 1;
       const dayDateFormatted = formatPlanDate(day.date) || `Day ${dayNum}`;
       const dayTitle = `Day ${dayNum} · ${day.stopName || `Stop ${dayNum}`}`;
-      days.push({ dayNumber: dayNum, planDate: day.date, dayTitle, dayDate: dayDateFormatted, dayWeather: day.weather });
+      days.push({ dayNumber: dayNum, planDate: day.date, dayTitle, dayDate: dayDateFormatted, dayWeather: day.weather,
+                  kind: day.kind });
 
       (day.activities ?? []).forEach((act, actIdx) => {
         const actId = act.placeId || `act-${dayNum}-${actIdx + 1}`;

@@ -105,6 +105,10 @@ export type DayGroupedLocations = {
   dayWeather?: PlanDayWeather | null;
   locations: TripLocation[];
   totalStops: number;
+  /** The plan's date (YYYY-MM-DD), when the day comes from a plan. */
+  planDate?: string | null;
+  /** The plan's kind of day: "departure" is a destination trip's last day, the way home and nothing else. */
+  kind?: string | null;
 };
 
 export type TripMapRenderProps = {

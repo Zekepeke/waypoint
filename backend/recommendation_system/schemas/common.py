@@ -10,7 +10,9 @@ Pace = Literal["relaxed", "moderate", "packed"]
 StopFrequency = Literal["few", "some", "many"]
 RouteStyle = Literal["fastest", "scenic"]
 RecommendationStatus = Literal["scheduled", "suggested", "below_threshold"]
-DayKind = Literal["explore", "transit"]
+# explore: a day at a place; transit: a day on the road; departure: a destination trip's last day, only the way home
+# (the flight home, and the flight back from the last extra destination when that is the same day).
+DayKind = Literal["explore", "transit", "departure"]
 
 # Firestore doc ids: no "/", not "." or "..", not __.*__.
 TripId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")]

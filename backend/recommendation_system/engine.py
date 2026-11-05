@@ -14,7 +14,7 @@ from recommendation_system.domain import Candidate, Place, ResolvedStop, ScoredC
 from recommendation_system.places import PlacesClient
 from recommendation_system.places.opening_hours import parse_opening_hours
 from recommendation_system.scheduling import PlanContext, plan_road_trip, plan_stay
-from recommendation_system.scheduling.hub_trip import plan_hub_trip
+from recommendation_system.scheduling.hub_trip import departure_day, plan_hub_trip
 from recommendation_system.schemas import (
     BudgetSummary,
     Counts,
@@ -289,17 +289,22 @@ def _plan_once(
             i: round(sum(sc.score for sc in segments.activities(f"stop:{i}")[:top_k]), 3)
             for i in range(num_stops)
         }
+        home = request.departure.name.split(",")[0].strip() if request.departure and request.departure.name else None
         if num_stops <= 1:
-            stop_days = {0: len(dates)}
+            # The days at the destination, then a last day that is only the way home (a day trip has just its day).
+            stay_dates = dates[:-1] if len(dates) > 1 else dates
+            stop_days = {0: len(stay_dates)}
             days = plan_stay(
-                dates, pool.stops[0], pool.bubbles, segments.activities("stop:0"),
+                stay_dates, pool.stops[0], pool.bubbles, segments.activities("stop:0"),
                 segments.meals("stop:0"), ctx, 0
             )
+            if len(dates) > 1:
+                days.append(departure_day(dates[-1], len(days), pool.stops[0].name, home))
             legs: list[LegOut] = []
         else:
-            # The main destination first, a side trip to each extra, and back (scheduling/hub_trip.py).
+            # The main destination first, a side trip to each extra, and the day home (scheduling/hub_trip.py).
             days, legs, stop_days = plan_hub_trip(
-                pool, dates, segments.activities, segments.meals, ctx, request.additional_mode)
+                pool, dates, segments.activities, segments.meals, ctx, request.additional_mode, home)
             if request.additional_note:
                 warnings.append(request.additional_note)
     else:
