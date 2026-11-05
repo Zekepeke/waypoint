@@ -51,11 +51,12 @@ class Verdict:
 
 def verify_plan(before: Sequence[Day], after: Sequence[Day], relaxing: Optional[date] = None, *,
                 latest: Optional[dict[str, Any]] = None,
-                forecasts: Optional[Mapping[date, DayWeather]] = None) -> Verdict:
+                forecasts: Optional[Mapping[date, DayWeather]] = None, fixed_usd: float = 0.0) -> Verdict:
     """What the traveler should know about `after` as an edit of `before`, in words the model and the traveler can
     act on (conflicts/check.py). `relaxing`: the day being made more relaxed, which must end up with fewer stops
     than it had."""
-    verdict = Verdict(conflicts=check_change_set(before, after, latest=latest, forecasts=forecasts))
+    verdict = Verdict(conflicts=check_change_set(before, after, latest=latest, forecasts=forecasts,
+                                                 fixed_usd=fixed_usd))
     if relaxing is not None:
         old = next((d for d in before if d.date == relaxing), None)
         new = next((d for d in after if d.date == relaxing), None)

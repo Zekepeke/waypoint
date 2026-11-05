@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from collections.abc import Sequence
 from typing import Optional
 
 from fastapi import Depends
@@ -12,12 +13,15 @@ from app.config import Settings, get_settings
 from app.dependencies import get_weather_service, get_wikipedia_service, require_profile, require_trip_role
 from app.errors import AssistantUnavailable
 from app.firebase import get_db
+from app.schemas.places import PlaceSearchResult
 from app.schemas.trips import TripOut
 from app.schemas.users import UserOut
 from app.services.weather import WeatherService
 from app.services.wikipedia import WikipediaService
 from recommendation_system.api.dependencies import get_photo_finder, get_places_client
 from recommendation_system.config import RecommenderConfig, get_recommender_config, get_recommender_settings
+from recommendation_system.domain import LatLng
+from recommendation_system.geo import haversine_km
 from recommendation_system.places import PlacesClient
 from recommendation_system.places.photos import PlacePhotoFinder
 from recommendation_system.places.tomtom import TomTomHours
@@ -150,20 +154,37 @@ def get_tomtom() -> TomTomHours:
 _STOP_TYPES = frozenset({"city", "county", "state", "postcode", "suburb", "district", "locality"})
 
 
+# Geocoding is biased toward the trip, never limited to an area around it: a new stop or destination can be far off.
+_ANYWHERE_M = 25_000_000
+
+
+def pick_stop(results: Sequence[PlaceSearchResult], near: Sequence[LatLng]) -> Optional[PlaceRef]:
+    """Of the towns and cities the search found, the one nearest any of `near` (the trip's stops); the first one when
+    the trip's stops aren't known. Many names are shared ("Florence" is ten towns, most in the US), and the search's
+    own order doesn't know where the trip is."""
+    towns = [r for r in results if r.id and set(r.types) & _STOP_TYPES]
+    if near:
+        located = [r for r in towns if r.latitude is not None and r.longitude is not None]
+        if located:
+            def distance(r: PlaceSearchResult) -> float:
+                assert r.latitude is not None and r.longitude is not None
+                return min(haversine_km(LatLng(r.latitude, r.longitude), p) for p in near)
+            towns = sorted(located, key=distance)
+    return PlaceRef(place_id=towns[0].id, name=towns[0].name) if towns else None
+
+
 def get_stop_finder(settings: Settings = Depends(get_settings)) -> Optional[StopFinder]:
-    """Finds a town or city by name for a proposed new stop: one geocoding call (no photos), as the trip form's
-    search. None when no Geoapify key is set."""
+    """Finds a town or city by name for a proposed new stop: one geocoding call, as the trip form's search, biased
+    toward the trip and picking the match nearest it. None when no Geoapify key is set."""
     from app.services.places import PlacesService
 
     if not settings.geoapify_api_key:
         return None
     places = PlacesService(geoapify_key=settings.geoapify_api_key, mapbox_token=settings.mapbox_api_key)
 
-    async def find(name: str) -> Optional[PlaceRef]:
-        for result in await places.search_places(name):
-            if result.id and set(result.types) & _STOP_TYPES:
-                return PlaceRef(place_id=result.id, name=result.name)
-        return None
+    async def find(name: str, near: Sequence[LatLng]) -> Optional[PlaceRef]:
+        bias = (near[0].lat, near[0].lng) if near else None
+        return pick_stop(await places.search_places(name, location=bias, radius_meters=_ANYWHERE_M), near)
 
     return find
 

@@ -121,6 +121,7 @@ def test_questions_are_never_held_back_by_tokens_spent_earlier(harness: Harness)
 
 
 def test_per_user_message_limit(harness: Harness) -> None:
+    """Sending more messages a minute than allowed gets a 429 RATE_LIMITED error."""
     app.dependency_overrides[get_settings] = lambda: Settings(chat_messages_per_minute=1, groq_api_key="test")
     harness.llm.scripts = [reply("ok")]
     conversation_id = _new_conversation(harness)

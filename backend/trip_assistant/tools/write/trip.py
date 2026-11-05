@@ -12,11 +12,12 @@ from collections.abc import Mapping, Sequence
 from datetime import date, timedelta
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.trips import TripOut, check_budget, check_dates
 from app.services import must_visit_rules as rules
 from recommendation_system.config import RecommenderConfig
+from recommendation_system.domain import LatLng
 from scheduling.trip_input_adapter import map_style_to_engine
 from trip_assistant.changes.draft import MIXED
 from trip_assistant.changes.models import FieldDiff, PlaceRef, TripFieldChanges
@@ -30,6 +31,9 @@ NEXT = ("The traveler now sees this change as a card under your answer, with eac
 
 
 class TripChangeArgs(BaseModel):
+    # Fields it doesn't take are kept, to be named back to the model (a smaller model sent "ops", 2026-11-04).
+    model_config = ConfigDict(extra="allow")
+
     shift_days: Optional[int] = Field(default=None, ge=-365, le=365,
                                       description="Move the whole trip this many days (7 = a week later).")
     start_date: Optional[date] = None
@@ -41,7 +45,9 @@ class TripChangeArgs(BaseModel):
     add_must_visit: list[str] = Field(default_factory=list, max_length=5,
                                       description="Trip places or places search_places found (names or ids).")
     remove_must_visit: list[str] = Field(default_factory=list, max_length=5)
-    add_stops: list[str] = Field(default_factory=list, max_length=4, description="Towns or cities (road trips).")
+    add_stops: list[str] = Field(default_factory=list, max_length=4,
+                                 description="Towns or cities: stops along a road trip, or a destination trip's "
+                                             "additional destinations.")
     remove_stops: list[str] = Field(default_factory=list, max_length=4)
     add_excluded: list[str] = Field(default_factory=list, max_length=5,
                                     description="Places the planner should leave out (names or ids).")
@@ -232,8 +238,43 @@ class _Builder:
         if remove:
             self.lines.append(f"Allow {_names(list(remove))} on the trip again")
 
+    def destinations(self, add: Sequence[PlaceRef], remove: Sequence[str]) -> None:
+        """A destination trip's additional destinations (Story 3): its main destination stays first and can't be
+        removed here; the others are added after it, as the trip page's "Add to trip" adds them."""
+        if not add and not remove:
+            return
+        current = self.changes.stops if self.changes.stops is not None else destination_list(self.trip)
+        if not current:
+            raise Problem("This trip has no destination yet; it's set on the trip's edit page.")
+        main, extras = current[0], list(current[1:])
+        for ref in remove:
+            found = _match(extras, ref)
+            if found is None:
+                others = _names([e.name for e in extras])
+                raise Problem(f"'{ref}' isn't one of the trip's additional destinations ({others}); its main "
+                              f"destination, {main.name}, can't be removed here.")
+            extras.remove(found)
+        for place in add:
+            if any(s.place_id == place.place_id or _plain(s.name) == _plain(place.name) for s in [main, *extras]):
+                raise Problem(f"{place.name} is already on this trip.")
+            extras.append(place)
+        new = [main, *extras]
+        limit = self.config.limits.max_stops
+        if len(new) > limit:
+            raise Problem(f"A trip can have at most {limit} destinations.")
+        self.changes.stops = new
+        self.fields.append(FieldDiff(field="stops", label="Destinations", before=" + ".join(s.name for s in current),
+                                     after=" + ".join(s.name for s in new)))
+        if add:
+            self.lines.append(f"Add {_names([p.name for p in add])} as a destination")
+        if remove:
+            self.lines.append(f"Remove {_names(list(remove))} from the destinations")
+
     def stops(self, add: Sequence[PlaceRef], remove: Sequence[str]) -> None:
         if not add and not remove:
+            return
+        if self.trip.trip_type == "destination":
+            self.destinations(add, remove)
             return
         current = self.changes.stops if self.changes.stops is not None else [
             PlaceRef(place_id=s.place_id, name=s.name) for s in self.trip.stops]
@@ -260,6 +301,25 @@ class _Builder:
             self.lines.append(f"Remove {_names(list(remove))} from the stops")
 
 
+def destination_list(trip: TripOut) -> list[PlaceRef]:
+    """A destination trip's destinations, main one first, as planning reads them (scheduling/trip_input_adapter.py):
+    the stored stops when they list the extras too, else the main stop and the form's additional destinations."""
+    if len(trip.stops) > 1:
+        return [PlaceRef(place_id=s.place_id, name=s.name) for s in trip.stops]
+    if trip.stops:
+        main = PlaceRef(place_id=trip.stops[0].place_id, name=trip.stops[0].name)
+    elif trip.primary_destination_place_id and trip.primary_destination:
+        main = PlaceRef(place_id=trip.primary_destination_place_id, name=trip.primary_destination.split(",")[0].strip())
+    else:
+        return []
+    found = [main]
+    for i, name in enumerate(trip.additional_stops):
+        pid = trip.additional_stop_place_ids[i] if i < len(trip.additional_stop_place_ids) else ""
+        if pid and all(p.place_id != pid for p in found):
+            found.append(PlaceRef(place_id=pid, name=name.split(",")[0].strip()))
+    return found
+
+
 async def _trip_place(ctx: ToolContext, ref: str) -> PlaceRef:
     """A place the trip's data has (scored, excluded ones too, or on the itinerary) or that search_places found on
     the trip this turn, as a must-visit or an excluded place: no lookup needed to propose it."""
@@ -277,8 +337,9 @@ async def _trip_place(ctx: ToolContext, ref: str) -> PlaceRef:
 class ProposeTripChange(Tool[TripChangeArgs]):
     name = "propose_trip_change"
     description = ("Propose new trip settings for the traveler to approve: shift or set dates, budget, pace, styles, "
-                   "must-visits (trip places, or any place search_places found on the trip), stops (road trips), "
-                   "excluded places. Applying plans the itinerary again.")
+                   "must-visits (trip places, or any place search_places found on the trip), stops (a road trip's "
+                   "stops along the way, or a destination trip's additional destinations), excluded places. Applying "
+                   "plans the itinerary again.")
     args_model = TripChangeArgs
     read_only = False
 
@@ -293,14 +354,12 @@ class ProposeTripChange(Tool[TripChangeArgs]):
         trip = snapshot.trip
         config = ctx.recommender_config()
         try:
-            if (args.add_stops or args.remove_stops) and trip.trip_type == "destination":
-                raise Problem("This is a destination trip: it's planned around one destination, so stops can't be "
-                              "added or removed. A road trip plans several stops.")
             must_add = [await _trip_place(ctx, ref) for ref in args.add_must_visit]
             excluded_add = [await _trip_place(ctx, ref) for ref in args.add_excluded]
             stops_add: list[PlaceRef] = []
+            near = [LatLng(s.location.lat, s.location.lng) for s in snapshot.stops]  # where the trip is
             for name in args.add_stops:
-                found = await ctx.find_stop(name) if ctx.find_stop else None
+                found = await ctx.find_stop(name, near) if ctx.find_stop else None
                 if found is None:
                     raise Problem(f"Couldn't find a town or city called '{name}'.")
                 stops_add.append(found)
@@ -314,6 +373,13 @@ class ProposeTripChange(Tool[TripChangeArgs]):
             builder.must_visit(must_add, args.remove_must_visit)
         except Problem as exc:
             return {"ok": False, "problems": [str(exc)], "note": "Nothing was proposed. Fix this and call again."}
+        unknown = sorted(args.model_extra or {})
+        if not builder.lines and unknown:
+            fields = ", ".join(TripChangeArgs.model_fields)
+            return {"ok": False, "problems": [f"propose_trip_change doesn't take {', '.join(unknown)}; its fields are "
+                                              f"{fields}. Itinerary edits (adding a place to a day, moving, "
+                                              "removing) are propose_plan_change."],
+                    "note": "Nothing was proposed. Fix this and call again."}
         if not builder.lines:
             return {"ok": False, "problems": ["Those are already the trip's settings."], "note": "Nothing was proposed."}
         draft.propose_trip(builder.changes, builder.fields, builder.lines)

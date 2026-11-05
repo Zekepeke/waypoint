@@ -208,3 +208,38 @@ def test_a_booking_whose_start_carries_its_date_needs_no_day(harness: Harness) -
     change = _book(harness, '{"ops":[{"op":"book","new_place":"Septime","start":"2026-11-03T20:30",'
                             '"end":"2026-11-03T22:00"}]}')
     assert change["summary"] == ["Book Septime on day 2, 20:30-22:00"]
+
+
+ROSCIOLI_ICS = DINNER_ICS.replace(b"Dinner at Le Comptoir", b"Dinner reservation - Roscioli").replace(
+    b"Le Comptoir du Relais, 9 Carrefour de l'Odeon, 75006 Paris", b"Salumeria Roscioli, Via dei Giubbonari 21, Paris")
+
+
+def test_a_booking_goes_to_the_place_at_its_address_when_several_share_the_name(harness: Harness) -> None:
+    # Seen live (2026-11-04): a reservation titled "Roscioli" went to the Roscioli bakery across town, whose hours then
+    # made a false "closed" warning. The file's address picks the restaurant.
+    file_id = _share(harness, ROSCIOLI_ICS, "roscioli.ics")
+    harness.llm.scripts = [tool_calls(("propose_plan_change", '{"ops":[{"op":"book","new_place":"Roscioli","day":2,'
+                                                             '"start":"19:30","end":"21:00"}]}')),
+                           reply("I'd put your Roscioli dinner on day 2.")]
+    events = _ask(harness, _conversation(harness), "", [file_id])
+    change = next(data["change"] for name, data in events if name == "change_set")
+    added = [v for v in change["preview"]["days"][0]["after"] if v.get("change") == "added"]
+    assert [(v["placeId"], v["start"]) for v in added] == [("osm_roscioli", "19:30")]
+    assert not any(c["kind"] == "closed" for c in change.get("conflicts", []))
+
+
+def test_the_address_given_with_a_booking_picks_the_place_too(harness: Harness) -> None:
+    harness.llm.scripts = [tool_calls(("propose_plan_change", '{"ops":[{"op":"book","new_place":"Roscioli","day":2,'
+                                                             '"start":"19:30","end":"21:00",'
+                                                             '"address":"Via dei Giubbonari 21"}]}')),
+                           reply("Booked in.")]
+    events = _ask(harness, _conversation(harness), "I have a table at Roscioli on Via dei Giubbonari at 7:30 on day 2", [])
+    change = next(data["change"] for name, data in events if name == "change_set")
+    assert "Book Roscioli Salumeria con Cucina on day 2, 19:30-21:00" in change["summary"]
+    # Without an address there's no telling them apart beyond the name: the exact name wins, as before.
+    harness.llm.scripts = [tool_calls(("propose_plan_change", '{"ops":[{"op":"book","new_place":"Roscioli","day":2,'
+                                                             '"start":"08:00","end":"08:30"}]}')),
+                           reply("Booked in.")]
+    events = _ask(harness, _conversation(harness), "Breakfast at Roscioli at 8 on day 2", [])
+    change = next(data["change"] for name, data in events if name == "change_set")
+    assert "Book Roscioli on day 2, 08:00-08:30" in change["summary"]

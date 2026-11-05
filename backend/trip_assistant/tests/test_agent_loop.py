@@ -135,6 +135,7 @@ def test_a_failing_tool_tells_the_model_not_to_guess() -> None:
 
 
 def test_tool_results_are_capped() -> None:
+    """A huge tool result is cut off before it goes back to the model, so one lookup can't flood the prompt."""
     llm = ScriptedLLMClient([tool_calls(("huge", '{"day":1}')), reply("ok")])
     _run(llm, ToolRegistry([_HugeTool()]))
     content = llm.calls[1].messages[-1].content or ""
@@ -234,3 +235,18 @@ def test_the_call_after_the_last_tool_round_can_only_answer() -> None:
     llm = ScriptedLLMClient([tool_calls(("get_day", '{"day": 1}'))] * MAX_TOOL_ROUNDS + [reply("Day 1 is set.")])
     _run(llm, ToolRegistry([_DayTool()]))
     assert [len(call.tools) for call in llm.calls] == [1] * MAX_TOOL_ROUNDS + [0]
+
+
+def test_a_refused_edit_is_explained_without_the_tools_instructions() -> None:
+    # Seen live (2026-11-04): with no answer from the model, the traveler was shown the whole problem, instructions to
+    # the model included ("use op book with new_place ... propose it as a must-visit with propose_trip_change").
+    from trip_assistant.agent.loop import for_traveler
+    from trip_assistant.tools.write.plan import NOT_FOUND
+
+    problem = NOT_FOUND.format(ref="Teatro dell'Opera di Roma - Scuola di Danza")
+    assert for_traveler(problem) == "'Teatro dell'Opera di Roma - Scuola di Danza' isn't one of this trip's places."
+    assert for_traveler("A trip can have at most 10 must-visit places.") == (
+        "A trip can have at most 10 must-visit places.")
+    own = ("Sainte-Chapelle is a must-visit Ana added, so only they can take it off the list. Tell the traveler that, "
+           "and offer to change something else.")
+    assert for_traveler(own) == "Sainte-Chapelle is a must-visit Ana added, so only they can take it off the list."

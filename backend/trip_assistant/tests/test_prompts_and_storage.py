@@ -45,6 +45,7 @@ def test_history_replays_questions_and_answers_only() -> None:
     [(0, 0), (3, 0), (7, 0), (8, 4), (11, 4), (12, 8), (15, 8), (16, 12)],
 )
 def test_history_window_start_moves_in_jumps(turns: int, start: int) -> None:
+    """The window of past turns replayed to the model moves in steps, so the prompt stays the same between steps."""
     assert history_window_start(turns) == start
 
 
@@ -56,6 +57,7 @@ def test_question_carries_the_travelers_local_time() -> None:
 
 
 def test_summary_goes_after_the_trip_section() -> None:
+    """A summary of earlier turns goes after the rules and the trip data in the system prompt."""
     messages = build_messages(rules="RULES", trip_section="TRIP", summary="They asked about day 2.", history=[], question="q")
     assert messages[0].content == "RULES\n\n# Trip\nTRIP\n\n# Earlier in this conversation\nThey asked about day 2."
     assert [m.role for m in messages] == ["system", "user"]

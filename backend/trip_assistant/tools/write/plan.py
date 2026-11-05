@@ -36,6 +36,7 @@ from trip_assistant.changes.models import PlaceRef, visit_key
 from trip_assistant.conflicts.alternatives import find_alternatives
 from trip_assistant.conflicts.check import conflict_view
 from trip_assistant.changes.verify import counts_toward_pace, is_stop, pace_limit, verify_plan
+from trip_assistant.context.hotel import hotel_stay_usd
 from trip_assistant.context.hours import minutes
 from trip_assistant.tools.read.itinerary import _plain, _snapshot, no_plan
 from trip_assistant.tools.registry import Tool, ToolContext
@@ -131,6 +132,8 @@ class PlanOp(BaseModel):
     minutes: Optional[int] = Field(default=None, ge=5, le=LAST_END,
                                    validation_alias=AliasChoices("minutes", "duration", "duration_min", "length"),
                                    description="add/move/retime/book: how long it lasts, instead of end.")
+    address: Optional[str] = Field(default=None, max_length=300,
+                                   description="book: the address on the reservation or ticket, as written there.")
 
     @model_validator(mode="before")
     @classmethod
@@ -213,17 +216,50 @@ async def _new_visit(ctx: ToolContext, plan: Plan, ref: str, places: Sequence[Re
     return found
 
 
-async def _booked_visit(ctx: ToolContext, plan: Plan, ref: str) -> Activity:
+def _street(address: Optional[str]) -> list[str]:
+    """The words of an address's street part ("21 Via dei Giubbonari" of "21 Via dei Giubbonari, Rome, Lazio"),
+    plain; [] when there's too little of it to tell places apart by."""
+    words = _plain((address or "").split(",")[0]).split()
+    return words if len(words) >= 2 else []
+
+
+def _at_booked_address(address: Optional[str], booking_text: str) -> bool:
+    """Whether the booking (its address, or the files shared in the conversation) gives this street and number."""
+    street = _street(address)
+    return bool(street) and set(street) <= set(booking_text.split())
+
+
+def _booking_text(ctx: ToolContext, address: Optional[str]) -> str:
+    """What says where a booking is: the address the model passed, and the files shared in this conversation (a
+    reservation's address is in them), plain."""
+    return _plain(" ".join([address or "", *(f.block or f.replay for f in ctx.shared_files.values())]))
+
+
+def _elsewhere(address: Optional[str], booking_text: str) -> bool:
+    """The booking says where it is, and this place's street isn't it."""
+    return bool(booking_text) and bool(_street(address)) and not _at_booked_address(address, booking_text)
+
+
+def _schedulable(rec: Recommendation, plan: Plan) -> Activity:
+    if rec.category == "lodging":
+        raise Problem(f"{rec.name} is lodging, not a stop to schedule.")
+    return activity_from_recommendation(rec, plan.config)
+
+
+async def _booked_visit(ctx: ToolContext, plan: Plan, ref: str, address: Optional[str] = None) -> Activity:
     """The place a booking is at: one of the trip's (by place_id or exact name), else one search_places finds on the
-    trip (found this turn, or searched here), loaded as a new place for the trip (changes/booking.py)."""
+    trip, loaded as a new place for the trip (changes/booking.py). Names are shared (a bakery, a cafe and a
+    restaurant all called Roscioli, the restaurant's reservation titled just "Roscioli"), so when the booking gives
+    an address (the op's, or a file shared in the conversation), the place at that street and number wins over the
+    one whose name matches exactly."""
     wanted = _plain(ref)
+    booking_text = _booking_text(ctx, address)
     stored = await ctx.stored_places()
-    known = [r for r in stored if r.place_id == ref] or [r for r in stored if _plain(r.name) == wanted]
-    if len(known) == 1:
-        if known[0].category == "lodging":
-            raise Problem(f"{known[0].name} is lodging, not a stop to schedule.")
-        return activity_from_recommendation(known[0], plan.config)
-    found = [p for p in ctx.searched.values() if p.place_id == ref or _plain(p.name) == wanted]
+    by_id = [r for r in stored if r.place_id == ref]
+    known = by_id or [r for r in stored if _plain(r.name) == wanted]
+    if len(known) == 1 and (by_id or not _elsewhere(known[0].address, booking_text)):
+        return _schedulable(known[0], plan)
+    found = [p for p in ctx.searched.values() if p.place_id == ref]
     if not found and ctx.search_places is not None:
         try:
             on_trip, off_trip = await ctx.search_places(_snapshot(ctx).trip, ref)
@@ -232,12 +268,20 @@ async def _booked_visit(ctx: ToolContext, plan: Plan, ref: str) -> Activity:
                           "be booked. Try again in a moment.") from None
         for place in on_trip:
             ctx.searched[place.place_id] = PlaceRef(place_id=place.place_id, name=place.name)
-        found = [p for p in on_trip if _plain(p.name) == wanted] or (on_trip if len(on_trip) == 1 else [])
+        at_address = [p for p in on_trip if _at_booked_address(p.address, booking_text)] if booking_text else []
+        if len(at_address) == 1:
+            found = at_address
+        elif len(known) == 1:  # nothing found at the booking's address: the trip's own place of that name
+            return _schedulable(known[0], plan)
+        else:
+            found = [p for p in on_trip if _plain(p.name) == wanted] or (on_trip if len(on_trip) == 1 else [])
         if not on_trip and off_trip:
             raise Problem(f"{off_trip[0].name} isn't on this trip: {off_trip[0].reason}.")
         if len(found) != 1 and on_trip:
             names = ", ".join(f"{p.name} ({p.address or p.place_id}, place_id {p.place_id})" for p in on_trip[:5])
             raise Problem(f"Several places match '{ref}': {names}. Book it by its place_id.")
+    elif not found:
+        found = [p for p in ctx.searched.values() if _plain(p.name) == wanted]
     if len(found) != 1:
         raise Problem(f"'{ref}' isn't one of this trip's places and search_places didn't find it on the trip. Search "
                       "for it by its name as the file or traveler gives it, then book it by the place_id it returns.")
@@ -302,7 +346,7 @@ async def _run_op(ctx: ToolContext, plan: Plan, op: PlanOp, places: Sequence[Rec
             return await _run_op(ctx, plan, op.model_copy(update={
                 "op": "retime" if same_day else "move", "stop": planned, "new_place": None,
                 "day": None if same_day else op.day}), places)
-        visit = await _booked_visit(ctx, plan, ref)
+        visit = await _booked_visit(ctx, plan, ref, op.address)
         placed = plan.place(i, visit, op.start, _length(op, visit.name, op.start, default_minutes(visit, config)))
         ctx.change_draft.booked.add(visit_key(placed))
         return f"Book {placed.name} on day {op.day}, {placed.start_time}-{placed.end_time}"
@@ -420,13 +464,16 @@ async def propose(ctx: ToolContext, ops: Sequence[PlanOp], relaxing: Optional[in
     relaxing_date: Optional[date] = None
     if relaxing is not None:
         relaxing_date = plan.days[plan.day_at(relaxing)].date
-    verdict = verify_plan(snapshot.days, edited, relaxing_date, latest=snapshot.latest, forecasts=forecasts)
+    fixed_usd = hotel_stay_usd(snapshot.trip)
+    verdict = verify_plan(snapshot.days, edited, relaxing_date, latest=snapshot.latest, forecasts=forecasts,
+                          fixed_usd=fixed_usd)
     if verdict.problems:
         return {"ok": False, "problems": verdict.problems,
                 "note": "Nothing was proposed. Revise the edit and call again."}
     alternatives = find_alternatives(before=snapshot.days, proposed=edited, conflicts=verdict.conflicts,
                                      stored=[*stored, *draft.new_places.values()], places=places,
-                                     booked=draft.booked, config=config, latest=snapshot.latest, forecasts=forecasts)
+                                     booked=draft.booked, config=config, latest=snapshot.latest, forecasts=forecasts,
+                                     fixed_usd=fixed_usd)
     draft.propose_days(edited, [line] if line else lines, verdict.warnings, plan.notes,
                        conflicts=[conflict_view(c) for c in verdict.conflicts], alternatives=alternatives)
     changed = {diff.day_number for diff in build_preview(snapshot.days, edited).days}

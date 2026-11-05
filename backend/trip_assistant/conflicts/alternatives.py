@@ -6,7 +6,8 @@ offered (at most MAX_ALTERNATIVES, next to the original on its card, each with i
   overlap/travel  the visit started late enough to get there (later stops pushed back), or another free slot that day,
                   or another day
   rain            another day without rain forecast, or a nearby place indoors (open then) in its slot
-  budget          a nearby, cheaper place of the same kind in the costliest changed visit's slot
+  budget          a nearby, cheaper place of the same kind in the costliest changed visit's slot, or the change
+                  without the costliest place it adds (when it adds more than one)
 
 A visit the traveler booked at a fixed time is never moved: for an overlap with a booking, the other visit moves (or,
 a planned meal overlapping a booked one, is dropped). A version that leaves the plan as it was isn't offered.
@@ -77,9 +78,9 @@ def _point(item: Recommendation | Activity) -> Optional[LatLng]:
 class _Search:
     def __init__(self, before: Sequence[Day], stored: Sequence[Recommendation], places: Sequence[Recommendation],
                  booked: set[str], config: RecommenderConfig, latest: Optional[dict[str, Any]],
-                 forecasts: Mapping[date, DayWeather]) -> None:
+                 forecasts: Mapping[date, DayWeather], fixed_usd: float = 0.0) -> None:
         self.before, self.stored, self.places, self.booked = list(before), list(stored), places, booked
-        self.config, self.latest, self.forecasts = config, latest, forecasts
+        self.config, self.latest, self.forecasts, self.fixed_usd = config, latest, forecasts, fixed_usd
         self.meal_categories = set(config.meals.categories)
 
     def settle(self, plan: Plan) -> Optional[list[Day]]:
@@ -93,7 +94,8 @@ class _Search:
         return edited
 
     def conflicts(self, days: Sequence[Day]) -> list[Conflict]:
-        return check_change_set(self.before, days, latest=self.latest, forecasts=self.forecasts)
+        return check_change_set(self.before, days, latest=self.latest, forecasts=self.forecasts,
+                                fixed_usd=self.fixed_usd)
 
     # ---- fixes ----
 
@@ -197,7 +199,8 @@ class _Search:
                 yield moved
 
     def _cheaper(self, days: Sequence[Day]) -> Iterator[Fix]:
-        """The costliest visit this change added or moved, swapped for a cheaper place of the same kind nearby."""
+        """The costliest visit this change added or moved swapped for a cheaper place of the same kind nearby, and
+        the change without one of the places it adds (the costliest first), in turn."""
         slots = {visit_key(a): (d.date, a.start_time) for d in self.before for a in d.activities}
         changed = [(i, a) for i, d in enumerate(days) for a in d.activities
                    if slots.get(visit_key(a)) != (d.date, a.start_time) and visit_key(a) not in self.booked
@@ -206,11 +209,20 @@ class _Search:
             return
         i, visit = max(changed, key=lambda c: c[1].estimated_cost_usd or 0.0)
         cost = visit.estimated_cost_usd or 0.0
-        yield from self._swapped(
+        swaps = self._swapped(
             days, i, visit,
             lambda r: r.estimated_cost_usd is not None and r.estimated_cost_usd < cost - 1
             and (r.category == visit.category or visit.is_meal),
             lambda r, km: f" (about ${r.estimated_cost_usd:,.0f} instead of ${cost:,.0f}, {km:.1f} km away)")
+        yield from _alternate(swaps, self._without_added(days, [(j, a) for j, a in changed if visit_key(a) not in slots]))
+
+    def _without_added(self, days: Sequence[Day], added: Sequence[tuple[int, Activity]]) -> Iterator[Fix]:
+        """The change without one of the places it adds to the plan, the costliest first, the rest kept. (A change
+        that adds only that one would be the plan as it was, which isn't offered.)"""
+        for i, visit in sorted(added, key=lambda c: -(c[1].estimated_cost_usd or 0.0)):
+            plan = Plan(days, self.config)
+            plan.remove(i, visit)
+            yield f"Without {visit.name} (about ${visit.estimated_cost_usd or 0:,.0f}), keeping the rest", plan
 
     # ---- the search ----
 
@@ -234,7 +246,10 @@ class _Search:
             left = _blocking(self.conflicts(settled))
             if not left:
                 shapes.add(shape)
-                found.append(Alternative(label="; ".join([*labels, label]), days=tuple(settled)))
+                # A step about a place a later step took out ("X at 17:45 instead; Without X") says nothing.
+                gone = {a.name for d in days for a in d.activities} - {a.name for d in settled for a in d.activities}
+                steps = [step for step in labels if not any(step.startswith(f"{name} ") for name in gone)]
+                found.append(Alternative(label="; ".join([*steps, label]), days=tuple(settled)))
             elif len(labels) + 1 < MAX_DEPTH and len(left) < len(blocking):
                 self.search(settled, left, (*labels, label), found, seen, shapes)
 
@@ -250,13 +265,14 @@ def find_alternatives(
     config: RecommenderConfig,
     latest: Optional[dict[str, Any]] = None,
     forecasts: Optional[Mapping[date, DayWeather]] = None,
+    fixed_usd: float = 0.0,
 ) -> list[Alternative]:
     """Up to MAX_ALTERNATIVES versions of `proposed` (an edit of `before`, with `conflicts`) without a blocking
     conflict. `stored`: every place the plan may hold (with any the change books); `places`: those that may be
     swapped in; `booked`: visits at a fixed time, never moved."""
     if not _blocking(conflicts):
         return []
-    search = _Search(before, stored, places, booked, config, latest, forecasts or {})
+    search = _Search(before, stored, places, booked, config, latest, forecasts or {}, fixed_usd)
     found: list[Alternative] = []
     search.search(proposed, conflicts, (), found, set(), set())
     return found

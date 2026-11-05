@@ -23,6 +23,7 @@ from app.schemas.flights import FlightRouteResult
 from app.schemas.trips import TripOut
 from app.services.weather import WeatherService
 from recommendation_system.config import RecommenderConfig, get_recommender_config
+from recommendation_system.domain import LatLng
 from recommendation_system.places.tomtom import TomTomHours
 from recommendation_system.schemas import DayWeather, Recommendation
 from trip_assistant.attachments.models import Attachment
@@ -42,8 +43,9 @@ ArgsT = TypeVar("ArgsT", bound=BaseModel)
 
 # The trip page's flight lookup (app/services/duffel/flights.get_destination_flight_route).
 FlightLookup = Callable[..., Awaitable[Optional[FlightRouteResult]]]
-# A town or city by name, as a trip stop (the place search the trip form uses; one geocoding call).
-StopFinder = Callable[[str], Awaitable[Optional[PlaceRef]]]
+# A town or city by name, as a trip stop (the place search the trip form uses; one geocoding call): of the towns with
+# that name, the one nearest the given points (the trip's stops), so "Florence" on a trip to Rome is Florence, Italy.
+StopFinder = Callable[[str, Sequence[LatLng]], Awaitable[Optional[PlaceRef]]]
 
 
 @dataclass(frozen=True)
@@ -174,7 +176,7 @@ AnyTool = Tool[Any]
 # which validates against the full pydantic model and tells the model what to fix.
 _MODEL_FACING_DROPS = frozenset({
     "title", "minLength", "maxLength", "pattern", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
-    "minItems", "maxItems",
+    "minItems", "maxItems", "additionalProperties",
 })
 
 

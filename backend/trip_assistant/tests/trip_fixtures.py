@@ -5,13 +5,16 @@ business, lodging, and one place out of range)."""
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+from collections.abc import Sequence
 from typing import Any, Optional
 
 from app.schemas.hotels import HotelLocation, HotelOption, HotelSearchResponse
 from app.schemas.trips import MustVisitPlace, PlaceItem, TripOut
+from recommendation_system.domain import LatLng
 from recommendation_system.schemas import Activity, Day, Recommendation
 from recommendation_system.schemas.common import LatLngOut
 from recommendation_system.schemas.itinerary import DayWeather, StopOut
+from trip_assistant.changes.models import PlaceRef
 from trip_assistant.tests.helpers import make_trip
 from trip_assistant.tools.registry import FoundPlace, OffTripPlace
 
@@ -34,6 +37,13 @@ async def search_places(trip: TripOut, query: str) -> tuple[list[FoundPlace], li
     if "septime" in q:  # a restaurant from a shared reservation
         found.append(FoundPlace(place_id="osm_septime", name="Septime", where="In Paris",
                                 address="80 Rue de Charonne"))
+    if "roscioli" in q:  # three places share the name; a reservation's address tells them apart
+        found += [FoundPlace(place_id="osm_roscioli_bakery", name="Roscioli", where="In Paris",
+                             address="48 Via Buonarroti, Paris"),
+                  FoundPlace(place_id="osm_roscioli_cafe", name="Roscioli Caffe", where="In Paris",
+                             address="16 Via dei Giubbonari, Paris"),
+                  FoundPlace(place_id="osm_roscioli", name="Roscioli Salumeria con Cucina", where="In Paris",
+                             address="21 Via dei Giubbonari, Paris")]
     if "colosseum" in q:
         off.append(OffTripPlace(name="Colosseum", reason="In Rome, not on this trip", address="Rome"))
     return found, off
@@ -137,6 +147,13 @@ def trip_with_hotel() -> TripOut:
         hotel=HOTEL, options=[HOTEL, HOSTEL], provider="booking.com")})
 
 
+async def find_stop(name: str, near: Sequence[LatLng] = ()) -> Optional[PlaceRef]:
+    """The trip form's town search, for a proposed new stop or destination: the towns it knows here."""
+    towns = {"florence": PlaceRef(place_id="geo_florence", name="Florence"),
+             "versailles": PlaceRef(place_id="geo_versailles", name="Versailles")}
+    return towns.get(name.strip().lower().split(",")[0])
+
+
 async def load_place(place_id: str) -> Optional[Recommendation]:
     """The place details lookup, offline: the places search_places finds that the trip's data doesn't have."""
     from recommendation_system.config import get_recommender_config
@@ -147,6 +164,12 @@ async def load_place(place_id: str) -> Optional[Recommendation]:
         "osm_septime": Place(id="osm_septime", name="Septime", location=LatLng(48.8536, 2.3807), types=("restaurant",),
                              primary_type="restaurant", address="80 Rue de Charonne, Paris", country_code="FR",
                              opening_hours="Mo-Fr 19:30-22:00"),
+        "osm_roscioli": Place(id="osm_roscioli", name="Roscioli Salumeria con Cucina", location=LatLng(48.8540, 2.3700),
+                              types=("restaurant",), primary_type="restaurant", address="21 Via dei Giubbonari",
+                              country_code="FR"),
+        "osm_roscioli_bakery": Place(id="osm_roscioli_bakery", name="Roscioli", location=LatLng(48.8500, 2.3900),
+                                     types=("bakery",), primary_type="bakery", address="48 Via Buonarroti",
+                                     country_code="FR", opening_hours="Mo-Sa 07:30-20:00"),
         "osm_picasso": Place(id="osm_picasso", name="Musée Picasso", location=LatLng(48.8599, 2.3624),
                              types=("museum",), primary_type="museum", address="5 Rue de Thorigny", country_code="FR"),
     }

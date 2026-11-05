@@ -47,6 +47,7 @@ def _day(ctx: ToolContext, number: int) -> list[tuple[str, str, str]]:
 
 
 def test_write_tools_need_a_writable_registry() -> None:
+    """Edit tools can't be put in the read-only tool set that viewers get."""
     assert all(not tool.read_only for tool in WRITE_TOOLS)
     try:
         ToolRegistry(WRITE_TOOLS)
@@ -137,6 +138,7 @@ def test_moving_to_a_day_its_closed_is_proposed_with_a_warning() -> None:
 
 
 def test_move_and_retime() -> None:
+    """A stop can be moved to another day and time, or retimed on its own day, with a change-log line for each."""
     ctx = _ctx()
     out = _call(ctx, "propose_plan_change", {"ops": [
         {"op": "move", "stop": "Musée d'Orsay", "day": 3, "start": "14:00"},

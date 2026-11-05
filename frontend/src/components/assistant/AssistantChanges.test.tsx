@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import AssistantPanel, { type AssistantPanelHandle } from "@/components/assistant/AssistantPanel";
 import ChangeSetCard from "@/components/assistant/ChangeSetCard";
 import * as assistant from "@/lib/assistant";
-import { ApiError } from "@/lib/api";
+import { API_CONNECTION_CODE, ApiError } from "@/lib/api";
 import { clearAssistantCache } from "@/lib/assistantCache";
 import type { AssistantChangeSet, AssistantMessage, AssistantStreamHandlers } from "@/lib/assistant";
 
@@ -193,6 +193,37 @@ describe("AssistantPanel with a proposed change", () => {
     await askAndGetProposal();
     await userEvent.click(screen.getByRole("button", { name: "Apply change" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("The trip changed after this was proposed");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Apply change" })).toBeEnabled());
+  });
+
+  // Applying a settings change plans the trip again, which can outlast the request: the card asks the stored
+  // conversation how the change stands before calling it failed.
+  const stored = (change: AssistantChangeSet) => ({
+    conversation: {
+      id: "c1", title: "Relax day 1", createdAt: "2026-10-30T10:00:00Z", updatedAt: "2026-10-30T10:01:00Z",
+      messageCount: 2, questionCount: 1,
+    },
+    messages: [{ ...proposal(), change }],
+  });
+  const cutOff = () => new ApiError(0, API_CONNECTION_CODE, "API connection error. Try Again Later.");
+
+  it("shows an apply whose request was cut off as applied when the server applied it", async () => {
+    api.applyAssistantChange.mockRejectedValueOnce(cutOff());
+    api.getConversation.mockResolvedValueOnce(stored({ ...relaxDay1, status: "applied" }));
+    const { onTripChanged } = { onTripChanged: vi.fn() };
+    await askAndGetProposal({ onTripChanged });
+    await userEvent.click(screen.getByRole("button", { name: "Apply change" }));
+    expect(await screen.findByRole("button", { name: "Undo" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(onTripChanged).toHaveBeenCalledWith(expect.objectContaining({ id: relaxDay1.id, status: "applied" }));
+  });
+
+  it("still says an apply failed when the request was cut off before it reached the server", async () => {
+    api.applyAssistantChange.mockRejectedValueOnce(cutOff());
+    api.getConversation.mockResolvedValueOnce(stored(relaxDay1));
+    await askAndGetProposal();
+    await userEvent.click(screen.getByRole("button", { name: "Apply change" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("API connection error");
     await waitFor(() => expect(screen.getByRole("button", { name: "Apply change" })).toBeEnabled());
   });
 });

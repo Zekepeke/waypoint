@@ -5,6 +5,7 @@ from trip_assistant.tests.helpers import EDITOR, OUTSIDER, OWNER, Harness
 
 
 def test_create_list_get_rename_delete(harness: Harness) -> None:
+    """A conversation can be created, listed, opened, renamed and deleted through the API."""
     created = harness.client.post(harness.url(), json={})
     assert created.status_code == 201
     conversation = created.json()

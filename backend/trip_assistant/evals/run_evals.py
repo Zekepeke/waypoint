@@ -86,7 +86,7 @@ async def run_case(case: Case, llm: LLMClient) -> CaseResult:
         return next((a for a in shared if a.id == attachment_id), None)
 
     ctx = ToolContext(trip_id=snapshot.trip_id, trip=snapshot.trip, user_id="eval", snapshot=snapshot,
-                      today=fx.MONDAY, preloaded_places=fx.recommendations(), search_places=fx.search_places,
+                      today=fx.MONDAY, preloaded_places=fx.recommendations(), search_places=fx.search_places, find_stop=fx.find_stop,
                       load_place=fx.load_place, shared_files={f.id: f for f in files},
                       load_attachment=load_attachment)
     registry = VIEWER_TOOLS if case.viewer else EDITOR_TOOLS

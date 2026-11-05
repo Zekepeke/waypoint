@@ -84,6 +84,7 @@ def upload(harness: Harness, data: bytes, name: str, content_type: str = "applic
     (b"PK\x03\x04", None),  # a .docx or .zip
 ])
 def test_kind_comes_from_the_content(head: bytes, kind: str | None) -> None:
+    """A file's type (image, PDF, calendar) is read from its first bytes, not from its name."""
     assert sniff(head) == kind
 
 
@@ -225,6 +226,7 @@ def test_a_file_that_only_starts_like_an_image_is_unreadable(harness: Harness) -
 
 
 def test_large_images_are_shrunk_for_the_model(harness: Harness) -> None:
+    """A big image is scaled down to 1024 px before it's sent to the vision model."""
     harness.reader.answers = [{"text": "", "items": []}]
     upload(harness, make_png(4000, 3000), "big.png", "image/png")
     import base64
@@ -233,6 +235,7 @@ def test_large_images_are_shrunk_for_the_model(harness: Harness) -> None:
 
 
 def test_the_models_items_are_checked() -> None:
+    """Booking items the model reads from a file are validated: bad fields are cleared and junk items dropped."""
     extracted = parse('{"text": 5, "items": [{"title": "Tour", "kind": "spaceflight", "date": "next friday"}, '
                       '{"kind": "ticket"}, "nonsense", {"title": "Show", "start": "21:00", "price": "free"}]}')
     assert [(i.title, i.kind, i.date) for i in extracted.items] == [("Tour", "other", None), ("Show", "other", None)]

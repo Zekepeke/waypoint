@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from app.errors import StopsInvalid
+from app.schemas.places import PlaceSearchResult
 from app.schemas.trips import MustVisitPlace
 from trip_assistant.context.snapshot import build_snapshot
 from trip_assistant.llm.fake import reply, tool_calls
@@ -20,7 +21,10 @@ from trip_assistant.tests.helpers import TRIP_ID, Harness, parse_sse
 from trip_assistant.tools.read import READ_TOOLS
 from trip_assistant.tools.registry import ToolContext, ToolRegistry
 from trip_assistant.tools.write import WRITE_TOOLS
-from trip_assistant.changes.models import PlaceRef
+from recommendation_system.domain import LatLng
+from trip_assistant.api.dependencies import pick_stop
+from trip_assistant.changes.models import PlaceRef, TripFieldChanges
+from trip_assistant.changes.writer import destination_fields
 
 REGISTRY = ToolRegistry([*READ_TOOLS, *WRITE_TOOLS], allow_writes=True)
 
@@ -29,7 +33,7 @@ def _ctx(trip: Any = None) -> ToolContext:
     trip = trip or fx.trip()
     snap = build_snapshot(trip, fx.days(), fx.latest())
 
-    async def find_stop(name: str) -> PlaceRef | None:
+    async def find_stop(name: str, near: object = ()) -> PlaceRef | None:
         return PlaceRef(place_id=f"geo_{name.lower()}", name=name) if name == "Florence" else None
 
     return ToolContext(trip_id=TRIP_ID, trip=trip, user_id="owner-1", db=MagicMock(), snapshot=snap,
@@ -107,6 +111,7 @@ def test_undo_will_not_change_a_must_visit_another_member_added() -> None:
 
 
 def test_pace_styles_and_must_visits() -> None:
+    """A settings change can set the pace, add a travel style and add or remove must-visits."""
     ctx = _ctx()
     out = _call(ctx, "propose_trip_change", {
         "pace": "relaxed", "add_styles": ["nature"], "add_must_visit": ["Sainte-Chapelle"],
@@ -119,11 +124,44 @@ def test_pace_styles_and_must_visits() -> None:
     assert {f.field for f in ctx.change_draft.fields} == {"pace", "styles", "mustVisit"}
 
 
-def test_stops_only_on_road_trips() -> None:
+def test_a_destination_trip_gets_additional_destinations() -> None:
+    # "Push the trip back a week and add Florence as a stop" on a destination trip (Story 9): Florence becomes an
+    # additional destination (Story 3), after the main one, alongside the new dates.
     ctx = _ctx()
-    out = _call(ctx, "propose_trip_change", {"add_stops": ["Florence"]})
-    assert out["ok"] is False and "destination trip" in out["problems"][0]
+    out = _call(ctx, "propose_trip_change", {"shift_days": 7, "add_stops": ["Florence"]})
+    assert out["ok"] is True, out
+    assert out["change_log"] == ["Add Florence as a destination", "Change the dates to Mon Nov 9 - Wed Nov 11"]
+    changes = ctx.change_draft.trip_changes
+    assert changes is not None and [s.place_id for s in changes.stops or []] == ["place-paris", "geo_florence"]
+    assert ("Destinations", "Paris, France", "Paris, France + Florence") in [
+        (f.label, f.before, f.after) for f in ctx.change_draft.fields]
+    assert ctx.db.method_calls == []  # type: ignore[union-attr]
 
+
+def test_a_destination_trips_main_destination_stays() -> None:
+    with_florence = fx.trip().model_copy(update={
+        "additional_stops": ["Florence, Tuscany, Italy"], "additional_stop_place_ids": ["geo_florence"]})
+    removed = _call(_ctx(with_florence), "propose_trip_change", {"remove_stops": ["Florence"]})
+    assert removed["ok"] is True and removed["change_log"] == ["Remove Florence from the destinations"]
+    main = _call(_ctx(with_florence), "propose_trip_change", {"remove_stops": ["Paris"]})
+    assert main["ok"] is False and "main destination, Paris, France, can't be removed" in main["problems"][0]
+    twice = _call(_ctx(with_florence), "propose_trip_change", {"add_stops": ["Florence"]})
+    assert twice["ok"] is False and "already on this trip" in twice["problems"][0]
+
+
+def test_destinations_are_saved_as_the_add_to_trip_route_saves_them() -> None:
+    trip = fx.trip()
+    fields = destination_fields(trip, [PlaceRef(place_id="place-paris", name="Paris, France"),
+                                       PlaceRef(place_id="geo_florence", name="Florence")])
+    assert fields["stops"] == [trip.stops[0].model_dump(by_alias=True),  # the main stop as stored
+                               {"placeId": "geo_florence", "name": "Florence", "description": None, "types": []}]
+    assert (fields["additionalStops"], fields["additionalStopPlaceIds"]) == (["Florence"], ["geo_florence"])
+    # Undo puts back (or deletes, when they weren't there) every field a stops change writes, for either trip type.
+    paths = TripFieldChanges(stops=[]).field_paths()
+    assert {"stops", "additionalStops", "additionalStopPlaceIds", "stopsAlongWay"} <= set(paths)
+
+
+def test_a_road_trip_gets_stops_along_the_way() -> None:
     road = fx.trip().model_copy(update={"trip_type": "road_trip", "stops": [
         fx.trip().stops[0].model_copy(update={"place_id": "geo_rome", "name": "Rome"}),
         fx.trip().stops[0].model_copy(update={"place_id": "geo_venice", "name": "Venice"})]})
@@ -203,6 +241,7 @@ def test_a_failed_apply_puts_everything_back(harness: Harness) -> None:
 
 
 def test_the_stops_route_is_for_road_trips(harness: Harness, monkeypatch: Any) -> None:
+    """The stops route refuses destination trips and duplicate stops, and saves a road trip's stops in order."""
     body = {"stops": [{"placeId": "geo_rome", "name": "Rome"}, {"placeId": "geo_florence", "name": "Florence"},
                       {"placeId": "geo_venice", "name": "Venice"}]}
     refused = harness.client.put(f"/trips/{TRIP_ID}/stops?expectedVersion=0", json=body)
@@ -263,3 +302,68 @@ def test_allowing_an_excluded_place_again_applies_and_undoes(harness: Harness) -
     assert harness.changes.trips[TRIP_ID].excluded_locations == []
     assert harness.client.post(harness.change_url(change["id"], "undo")).status_code == 200
     assert [p.name for p in harness.changes.trips[TRIP_ID].excluded_locations] == ["Tourist Trap Diner"]
+
+
+def _town(place_id: str, address: str, lat: float, lng: float) -> PlaceSearchResult:
+    return PlaceSearchResult(id=place_id, name=address.split(",")[0], formatted_address=address, latitude=lat,
+                             longitude=lng, types=["city", "administrative"])
+
+
+# What geocoding returned for "Florence" (2026-11-04): ten towns, the US ones first, Florence, Italy eighth.
+FLORENCES = [_town("fl_al", "Florence, AL, United States", 34.80, -87.68),
+             _town("fl_sc", "Florence, SC, United States", 34.20, -79.77),
+             _town("fl_ky", "Florence, KY, United States", 39.00, -84.63),
+             _town("fl_it", "Florence, TOS, Italy", 43.77, 11.26),
+             _town("fl_or", "Florence, OR, United States", 43.98, -124.10)]
+
+
+def test_a_new_stop_is_the_town_of_that_name_nearest_the_trip() -> None:
+    rome = LatLng(41.89, 12.48)
+    picked = pick_stop(FLORENCES, [rome])
+    assert picked is not None and picked.place_id == "fl_it"
+    # On a road trip, nearest any of its stops: Portland to San Francisco gets Florence, Oregon.
+    assert (pick_stop(FLORENCES, [LatLng(45.52, -122.68), LatLng(37.77, -122.42)]) or PlaceRef(place_id="", name="")
+            ).place_id == "fl_or"
+    # Where the trip is isn't known: the search's own first town. Not a town at all: nothing.
+    assert (pick_stop(FLORENCES, []) or PlaceRef(place_id="", name="")).place_id == "fl_al"
+    street = PlaceSearchResult(id="st", name="Florence Street", types=["street"], latitude=41.9, longitude=12.5)
+    assert pick_stop([street], [rome]) is None
+
+
+def test_the_trip_tells_the_stop_search_where_it_is() -> None:
+    asked: list[list[LatLng]] = []
+
+    async def find_stop(name: str, near: Any) -> PlaceRef | None:
+        asked.append(list(near))
+        return PlaceRef(place_id="geo_florence", name="Florence")
+
+    ctx = _ctx()
+    ctx = ToolContext(trip_id=TRIP_ID, trip=ctx.trip, user_id="owner-1", db=MagicMock(), snapshot=ctx.snapshot,
+                      preloaded_places=fx.recommendations(), find_stop=find_stop)
+    assert _call(ctx, "propose_trip_change", {"add_stops": ["Florence"]})["ok"] is True
+    assert asked == [[LatLng(fx.PARIS[0], fx.PARIS[1])]]  # the trip's planned stop: Paris
+
+
+def test_search_lists_the_trips_own_place_of_that_name_first() -> None:
+    # Seen live (2026-11-04): the map search found the opera house's dance school, not the opera house the trip has,
+    # and the model went on to treat the opera as a place the trip didn't have.
+    async def search_places(trip: Any, query: str) -> Any:
+        from trip_assistant.tools.registry import FoundPlace
+        return [FoundPlace(place_id="osm_school", name="Musée Rodin - School Shop", where="In Paris")], []
+
+    ctx = _ctx()
+    ctx = ToolContext(trip_id=TRIP_ID, trip=ctx.trip, user_id="owner-1", db=MagicMock(), snapshot=ctx.snapshot,
+                      preloaded_places=fx.recommendations(), search_places=search_places)
+    out = _call(ctx, "search_places", {"query": "Musée Rodin"})
+    first, second = out["on_trip"][:2]
+    assert (first["place_id"], first["in_trip_data"]) == ("p_rodin", True)
+    assert second["place_id"] == "osm_school" and "in_trip_data" not in second
+
+
+def test_a_settings_change_with_fields_it_doesnt_take_says_which() -> None:
+    # Seen live (2026-11-04): a smaller model sent {"ops": [...]}, and was told "Those are already the trip's settings".
+    out = _call(_ctx(), "propose_trip_change", {"ops": [{"op": "add_must_visit", "new_place": "p_sainte"}]})
+    assert out["ok"] is False and out["problems"][0].startswith("propose_trip_change doesn't take ops;")
+    assert "propose_plan_change" in out["problems"][0]
+    spec = next(s for s in REGISTRY.specs() if s.name == "propose_trip_change")
+    assert "additionalProperties" not in json.dumps(spec.parameters)  # nothing extra sent to the model each call

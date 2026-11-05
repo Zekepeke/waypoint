@@ -43,6 +43,7 @@ def test_every_tool_is_read_only_and_in_a_stable_order() -> None:
 
 
 def test_first_stop_on_day_3_and_when() -> None:
+    """Asking about day 3 returns its first stop with the time and cost from the plan."""
     day = _call("get_day", {"day": 3})
     assert day["found"] is True and day["date"] == "2026-11-04"
     assert day["items"][0] == {"place_id": "p_rodin", "name": "Musée Rodin", "category": "museum",
@@ -55,6 +56,7 @@ def test_a_day_the_trip_does_not_have() -> None:
 
 @pytest.mark.parametrize("state", ["not_generated", "placeholder"])
 def test_no_real_plan_is_said_plainly(state: str) -> None:
+    """With no itinerary or only a placeholder, every lookup says so instead of making up an answer."""
     if state == "not_generated":
         ctx = _ctx(days=[], latest=None)
     else:
@@ -68,6 +70,7 @@ def test_no_real_plan_is_said_plainly(state: str) -> None:
 
 
 def test_find_by_name_category_and_meal() -> None:
+    """Itinerary search finds stops by name, by category (museums) and by meal (dinner), and says when nothing matches."""
     orsay = _call("find_in_itinerary", {"query": "orsay"})
     assert orsay["matches"] == [{"day": 1, "date": "2026-11-02", "start": "15:00", "end": "17:00",
                                  "place_id": "p_orsay", "name": "Musée d'Orsay", "category": "museum"}]
@@ -89,6 +92,7 @@ def test_place_details_from_the_itinerary_or_the_trips_places() -> None:
 
 
 def test_place_details_by_name() -> None:
+    """Place details can be looked up by name: itinerary places win, vague names list matches, excluded places stay hidden."""
     bar = _call("get_place_details", {"name": "late bar"})
     assert bar["found"] is True and bar["place_id"] == "p_latebar" and bar["opening_hours"] == "Mo-Su 18:00-02:00"
     louvre = _call("get_place_details", {"name": "Louvre"})
@@ -150,6 +154,7 @@ def test_suggestions_for_a_day_or_a_kind_of_place() -> None:
 
 
 def test_weather_and_budget() -> None:
+    """Weather comes from the stored forecast (or says there is none), and the budget says when costs weren't estimated."""
     weather = _call("get_weather", {"day": 1})
     assert weather["weather"]["condition"] == "Light rain"
     missing = _call("get_weather", {"day": 2})  # no stored forecast and no weather service
