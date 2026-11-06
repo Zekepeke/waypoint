@@ -5,6 +5,9 @@
     sharing   Sharing a trip and making it public (link sharing, Browse Trips, members and roles)
     location  Sharing live locations with the trip's members (Story 38)
     voting    Group voting on suggested activities, and the must-visits a majority adds (Story 41)
+    profile   Changing my profile's username and trip style preferences
+    trips     Creating and viewing multiple trip plans
+    delete    Deleting a trip
 
 Usage, from anywhere in the repo:
     python3 scripts/test_stories.py                   # every story, backend and frontend
@@ -166,6 +169,64 @@ STORIES: dict[str, Story] = {
             "src/lib/mustVisit.test.ts",
             # The header's must-visit count, which group picks add to.
             "src/components/planning/PlanningHeader.test.tsx",
+        ],
+    ),
+    # No frontend tests yet for the profile page (app/profile) or the preferences page (app/preferences).
+    "profile": Story(
+        title="Change username / trip styles",
+        backend=[
+            # Registering: invalid usernames are 422, a taken one is 409 and creates nothing, retrying the same name is
+            # fine, two people racing for one name get exactly one winner, availability checks. The profile:
+            # reading it (404 until it's complete, 401 signed out), changing the username and the saved preferences
+            # (trip styles, accommodations, ...) with PATCH /user/me, rejecting an invalid new username, and fields
+            # that come from the sign-in token never being overwritten by the request body.
+            "app/tests/test_users_api.py",
+        ],
+    ),
+    "trips": Story(
+        title="Create / view multiple trips",
+        backend=[
+            # Creating a destination trip and a road trip, with their preferences (budget, pace, trip styles) and
+            # must-visits stored; a place or route that can't be resolved is 422; a member opening a trip and its
+            # plan; listing the caller's own trips (401 signed out).
+            TRIPS_API + "test_create_destination_trip_success",
+            TRIPS_API + "test_create_road_trip_success",
+            TRIPS_API + "test_trip_preferences_fields",
+            TRIPS_API + "test_create_trip_stores_must_visit_places_with_who_added_them",
+            TRIPS_API + "test_create_destination_trip_invalid_or_unresolvable_location_is_422",
+            TRIPS_API + "test_create_road_trip_no_available_route_is_422",
+            TRIPS_API + "test_create_road_trip_unroutable_stop_fails",
+            TRIPS_API + "test_get_trip_as_member_success",
+            TRIPS_API + "test_get_trip_plan_endpoint",
+            TRIPS_API + "test_list_trips_without_token_is_401",
+            TRIPS_API + "test_list_trips_returns_user_trips",
+            # My Trips finds every trip the user is on (owned and shared, in old and new formats) without duplicates,
+            # and one failing lookup doesn't hide the rest.
+            "app/tests/test_membership_model.py::test_create_trip_puts_the_creator_in_member_ids",
+            "app/tests/test_membership_model.py::test_my_trips_merges_member_ids_and_legacy_trips_without_duplicates",
+            "app/tests/test_membership_model.py::test_my_trips_finds_a_memberuids_only_trip_as_owner",
+            "app/tests/test_membership_model.py::test_a_failing_query_is_logged_and_the_others_still_answer",
+        ],
+        frontend=[
+            # The create-trip form: steps can be visited in any order, and what's missing is listed on the review
+            # page (each linking to its step) with nothing sent until it's filled in.
+            "src/app/trips/create/freeSteps.test.tsx",
+            # Round trips keep the destination the traveler chose instead of the starting city.
+            "src/app/trips/create/roundTripDestination.test.tsx",
+        ],
+    ),
+    # No frontend tests yet for deleting a trip from My Trips (app/trips).
+    "delete": Story(
+        title="Delete a trip",
+        backend=[
+            # Only the owner can delete (an editor or non-member gets 403), and a missing trip is 404.
+            TRIPS_API + "test_delete_trip_as_owner_success",
+            TRIPS_API + "test_delete_trip_as_editor_forbidden",
+            TRIPS_API + "test_delete_trip_as_non_member_forbidden",
+            TRIPS_API + "test_delete_trip_not_found",
+            # In Firestore (emulator): every subcollection goes with the trip (days, members, recommendations, ...),
+            # other trips are left alone, and deleting twice is harmless.
+            "app/tests/test_trip_delete.py",
         ],
     ),
 }
