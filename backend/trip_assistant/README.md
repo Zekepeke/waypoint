@@ -72,7 +72,10 @@ schedule was built around); live TomTom lookups only add nearby places the plan 
 The model doesn't link every place it names, so after the answer the server links each plain mention of an
 itinerary place or a place this turn's tools returned (`agent/links.link_names`; names two places share are left
 alone). Every link opens on the trip page: a place the page doesn't show (a suggestion below Additional Activities'
-cut) is fetched from `GET /trips/{tripId}/assistant/places/{placeId}` for its card and map pin.
+cut) is fetched from `GET /trips/{tripId}/assistant/places/{placeId}` for its card and map pin. `places_near` lists
+the trip's own places first and TomTom's after them (`on_trip: false`); the TomTom places it lists are saved at
+`trips/{tripId}/assistantPlaces/{placeId}` (`context/live_places.py`) so their links open a card and pin too (no "Add
+to itinerary" there: the chat can book one). If that write fails they're named without links.
 
 ## Changing the trip (Story 9)
 

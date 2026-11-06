@@ -27,6 +27,7 @@ from fastapi import APIRouter, Depends, Path, Response, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from google.cloud.firestore import Client as FirestoreClient
+from pydantic import StringConstraints
 
 from app.config import Settings, get_settings
 from app.dependencies import get_weather_service, require_profile
@@ -86,6 +87,7 @@ from trip_assistant.conversations.models import Conversation, SharedFile
 from trip_assistant.conversations.repository import ConversationStore
 from trip_assistant.llm.client import LLMClient
 from trip_assistant.prompts.builder import build_messages, format_local_time, history_window_start
+from trip_assistant.context.live_places import load_live_place
 from trip_assistant.context.snapshot import TripSnapshot, load_trip_snapshot
 from trip_assistant.prompts.context_block import render_trip_section
 from trip_assistant.prompts.system import rules_for
@@ -219,15 +221,20 @@ def delete_conversation(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+# A place id a link may hold: the trip's own (PlaceId), or a TomTom one a nearby answer saved ("tomtom:<id>").
+LinkedPlaceId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_:-]{1,512}$")]
+
+
 @router.get("/{trip_id}/assistant/places/{place_id}", response_model=Recommendation, responses=_ERRORS)
 def get_linked_place(
-    place_id: Annotated[PlaceId, Path()],
+    place_id: Annotated[LinkedPlaceId, Path()],
     trip: TripOut = Depends(require_trip_member),
     db: FirestoreClient = Depends(get_db),
 ) -> Recommendation:
-    """One of the trip's scored places, for the card a place link in an answer opens when the trip page doesn't
-    show that place (a suggestion below Additional Activities' cut, say). One document read."""
-    place = plan_repo.load_recommendation(db, trip.id, place_id)
+    """The place a link in an answer points to, for its card when the trip page doesn't show it: one of the trip's
+    scored places (a suggestion below Additional Activities' cut, say), else a nearby place an answer found that the
+    trip doesn't have (context/live_places.py). One document read, two for the latter."""
+    place = plan_repo.load_recommendation(db, trip.id, place_id) or load_live_place(db, trip.id, place_id)
     if place is None:
         raise PlaceNotFound()
     return place

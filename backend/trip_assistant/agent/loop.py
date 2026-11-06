@@ -68,7 +68,7 @@ LOOKUP_LIMIT_REACHED = {"error": "Lookup limit reached for this question. Answer
 _CLAIMS_CHANGE = re.compile(
     r"\b(draft(ed|ing)?|propos(ed|al|ing)|tap apply|ready to apply|to apply (it|this|the change)|"
     r"apply (it|this|the change) (when|once|if)|"
-    r"I(['’]d| would) (swap|move|replace|add|drop|remove|shift|push|put|lighten|trim)|"
+    r"I(['’]d| would|['’]ll| will) (swap|move|replace|add|drop|remove|shift|push|put|lighten|trim)|"
     r"I(['’]ve| have) (added|removed|swapped|moved|replaced|dropped|changed|shifted|put|made))\b", re.IGNORECASE)
 NO_PROPOSAL_MADE = (
     "You described or offered a change to the trip, but no edit tool ran, so the traveler has nothing to approve. "

@@ -72,6 +72,7 @@ def test_a_place_closed_that_day_says_why_and_gets_a_day_it_is_open() -> None:
     out = _propose(ctx, {"op": "move", "stop": "Louvre", "day": 2, "start": "14:00"})
     [closed] = [c for c in ctx.change_draft.conflicts if c.kind == "closed"]
     assert "Louvre Museum is closed on Tuesdays (Hours: We-Mo 09:00-18:00)" in closed.message
+    assert "Day 2 is a Tuesday (Nov 3), so it would be closed when planned (14:00-" in closed.message
     assert closed.day == 2
     assert out["alternatives"] and "when it's open" in out["alternatives"][0]
     assert "day 3" in out["alternatives"][0]
@@ -247,3 +248,77 @@ def test_the_budget_counts_the_trips_hotel_as_the_trip_pages_tracker_does() -> N
     ctx = _ctx(places, _with_budget(650))
     _propose(ctx, {"op": "add", "new_place": "Sainte-Chapelle", "day": 3, "start": "13:00"})
     assert "budget" not in _kinds(ctx)
+
+
+def test_a_place_closed_all_that_day_is_offered_only_slots_it_is_open_in() -> None:
+    # Seen live (2026-11-06): "Forum Building at 20:30 that day instead, when it's open; Forum Building at 16:30 on
+    # day 14 instead, ..." for a museum closed all Monday: no slot that day is open, and a step a later one moved
+    # again doesn't belong in the label.
+    ctx = _ctx()
+    out = _propose(ctx, {"op": "add", "new_place": "Closed Mondays Gallery", "day": 1, "start": "10:00"})
+    assert "closed" in _kinds(ctx)
+    assert out["alternatives"]
+    for label in out["alternatives"]:
+        assert "that day" not in label, label
+        assert label.count("Closed Mondays Gallery") == 1, label
+    _no_blocking(ctx)
+
+
+def test_rain_from_a_historical_average_says_so_rather_than_calling_it_a_forecast() -> None:
+    """A day too far off for a forecast carries the month's historical average: the warning names it as that."""
+    days = fx.days()
+    assert days[0].weather is not None
+    days[0] = days[0].model_copy(update={"weather": days[0].weather.model_copy(update={"is_historical_average": True})})
+    snap = build_snapshot(fx.trip(), days, dict(fx.latest()))
+    ctx = ToolContext(trip_id="trip-1", trip=fx.trip(), user_id="owner-1", db=MagicMock(), snapshot=snap,
+                      today=date(2026, 10, 30), preloaded_places=_places(),
+                      search_places=fx.search_places, load_place=fx.load_place)
+    _propose(ctx, {"op": "add", "new_place": "Tuileries Garden", "day": 1, "start": "13:45", "minutes": 60})
+    [rain] = [c for c in ctx.change_draft.conflicts if c.kind == "rain"]
+    assert "usually has about a 60% chance of rain around 13:45" in rain.message
+    assert "historical average" in rain.message
+
+
+def test_rain_is_the_hours_chance_not_the_days_highest() -> None:
+    """Hourly points are stored as "HH:00" (app/services/weather.py). Seen live (2026-11-06): read as ISO times only,
+    no hour matched, so a visit at 15:00 (3%) was warned with the day's 92%."""
+    from recommendation_system.schemas.itinerary import HourlyForecastPoint
+
+    days = fx.days()
+    assert days[0].weather is not None
+    hourly = [HourlyForecastPoint(time=f"{h:02d}:00", precipitation_likelihood=3.0 if h < 17 else 81.0,
+                                  condition="Rain" if h >= 17 else "Cloudy") for h in range(24)]
+    days[0] = days[0].model_copy(update={"weather": days[0].weather.model_copy(
+        update={"precipitation_likelihood": 92.0, "hourly_forecast": hourly})})
+
+    def rain_after(op: Mapping[str, object]) -> list[str]:
+        snap = build_snapshot(fx.trip(), days, dict(fx.latest()))
+        ctx = ToolContext(trip_id="trip-1", trip=fx.trip(), user_id="owner-1", db=MagicMock(), snapshot=snap,
+                          today=date(2026, 10, 30), preloaded_places=_places(),
+                          search_places=fx.search_places, load_place=fx.load_place)
+        _propose(ctx, op)
+        return [c.message for c in ctx.change_draft.conflicts if c.kind == "rain"]
+
+    assert rain_after({"op": "add", "new_place": "Tuileries Garden", "day": 1, "start": "13:45", "minutes": 60}) == []
+    [wet] = rain_after({"op": "add", "new_place": "Tuileries Garden", "day": 1, "start": "17:30", "minutes": 60})
+    assert "81% chance of rain around 17:30 (rain)" in wet
+
+
+def test_a_dinner_over_budget_gets_a_cheaper_restaurant_not_a_cafe_or_no_dinner() -> None:
+    """Seen live (2026-11-06): a dinner that took the trip over budget was offered a breakfast cafe that was open then
+    ("La Desayunería instead of Disfrutar") and the day with no dinner at all ("Without Disfrutar")."""
+    star = fx._rec("p_star", "Le Grand Restaurant", "restaurant", (48.8600, 2.3420), 20,  # famous: priced higher
+                   opening_hours="Mo-Su 18:00-23:00", score=4.8, estimated_cost_usd=40.0, notability=60,
+                   wikidata="Q999")
+    cafe = fx._rec("p_cafe_late", "Café du Soir", "cafe", (48.8601, 2.3421), 21,
+                   opening_hours="Mo-Su 08:00-22:00", score=4.0, estimated_cost_usd=8.0)
+    bistro = fx._rec("p_bistro_cheap", "Bistrot Voisin", "restaurant", (48.8603, 2.3418), 22,
+                     opening_hours="Mo-Su 18:00-23:00", score=3.9, estimated_cost_usd=15.0)
+    ctx = _ctx(_places(star, cafe, bistro), _with_budget(175))  # the plan costs $149
+    out = _propose(ctx, {"op": "add", "new_place": "Le Grand Restaurant", "day": 3, "start": "19:00"})
+    assert "budget" in _kinds(ctx)
+    assert out["alternatives"], out
+    for label in out["alternatives"]:
+        assert "Café du Soir" not in label and not label.startswith("Without Le Grand Restaurant"), label
+    assert any(label.startswith("Bistrot Voisin instead of Le Grand Restaurant") for label in out["alternatives"])
+    _no_blocking(ctx)

@@ -1,8 +1,10 @@
 """Real places near a spot, with straight-line distance and whether they're open at a given day and time.
 
 Candidates come from the trip's own scored places (every place the planner found and kept: hundreds per trip, free
-to read once cached) plus, when the question is about hours and TomTom is configured, TomTom's restaurants, cafes,
-bars and shops nearby that the trip doesn't have.
+to read once cached) plus, when only open places are wanted and TomTom is configured, TomTom's restaurants, cafes,
+bars and shops nearby that the trip doesn't have. The trip's places come first; TomTom's fill what's left, marked
+on_trip false. A TomTom place gets a place_id (so the answer links it) only once it's saved for its card
+(context/live_places.py): a link never opens a card that doesn't exist.
 
 The trip's own places always keep the hours stored with the plan, which are the hours the trip page shows and the
 schedule was built around (OSM's, or TomTom's filled in during planning). A live TomTom result for one of them is
@@ -43,6 +45,7 @@ class NearbyPlace:
     address: Optional[str]
     periods: Optional[Periods]
     hours_source: Optional[str]
+    on_trip: bool = True  # one of the trip's scored places (False: a TomTom result the trip doesn't have)
 
     def distance_km(self, anchor: Anchor) -> float:
         return haversine_km(anchor.location, self.location)
@@ -87,6 +90,7 @@ def _from_live(place: LivePlace) -> NearbyPlace:
         address=place.address,
         periods=place.periods,
         hours_source="TomTom (typical week)" if place.periods is not None else None,
+        on_trip=False,
     )
 
 
@@ -122,8 +126,9 @@ async def places_near(
     limit: int = DEFAULT_LIMIT,
     tomtom: Optional[TomTomHours] = None,
 ) -> NearbyResult:
-    """Places within radius_km of the anchor, nearest first. With a date (and optionally a time), open_only keeps
-    only places known to be open then (at that time, or at some point that day)."""
+    """Places within radius_km of the anchor: the trip's own nearest first, then TomTom's. With a date (and
+    optionally a time), open_only keeps only places known to be open then (at that time, or at some point that
+    day); only then is TomTom asked, for the hours OSM lacks."""
     radius = min(max(radius_km, 0.1), MAX_RADIUS_KM)
     wanted = set(categories)
     result = NearbyResult(anchor=anchor, day_date=day_date, start=start, end=end)
@@ -135,7 +140,8 @@ async def places_near(
         and (not wanted or rec.category in wanted)
         and haversine_km(anchor.location, LatLng(rec.location.lat, rec.location.lng)) <= radius
     ]
-    if tomtom is not None and tomtom.configured and day_date is not None and wants_hours(categories):
+    if (tomtom is not None and tomtom.configured and open_only and day_date is not None
+            and wants_hours(categories)):
         live = await tomtom.nearby(anchor.location, radius, frozenset(wanted))
         if live is None:
             result.tomtom_failed = True
@@ -162,13 +168,14 @@ async def places_near(
                 result.closed += 1
                 continue
         kept.append((place, place.distance_km(anchor)))
-    kept.sort(key=lambda pair: pair[1])
+    kept.sort(key=lambda pair: (not pair[0].on_trip, pair[1]))
     result.places = kept[:limit]
     return result
 
 
-def nearby_view(snapshot: TripSnapshot, result: NearbyResult) -> Facts:
-    """The result as the tool returns it."""
+def nearby_view(snapshot: TripSnapshot, result: NearbyResult, *, link_off_trip: bool = False) -> Facts:
+    """The result as the tool returns it. `link_off_trip`: TomTom's places were saved for their cards, so they keep
+    their place_id and can be linked."""
     when = None
     if result.day_date is not None:
         when = result.day_date.strftime("%A %Y-%m-%d")
@@ -178,7 +185,7 @@ def nearby_view(snapshot: TripSnapshot, result: NearbyResult) -> Facts:
     for place, distance in result.places:
         hours = hours_on(place.periods, result.day_date) if result.day_date else None
         places.append(compact({
-            "place_id": place.place_id,
+            "place_id": place.place_id if place.on_trip or link_off_trip else None,
             "name": place.name,
             "category": place.category,
             "distance_km": round(distance, 2),
@@ -186,8 +193,11 @@ def nearby_view(snapshot: TripSnapshot, result: NearbyResult) -> Facts:
             "hours_that_day": (hours or ["closed"]) if hours is not None else "not listed",
             "hours_source": place.hours_source,
             "on_itinerary": scheduled_at(snapshot, place.place_id) or None,
+            "on_trip": None if place.on_trip else False,
         }))
     notes = []
+    if any(not place.on_trip for place, _ in result.places):
+        notes.append("Places with on_trip false come from TomTom and aren't among the trip's places.")
     if result.unknown_hours:
         notes.append(f"{result.unknown_hours} more matching places nearby have no hours listed, so they're left out.")
     if result.tomtom_failed:

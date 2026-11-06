@@ -99,12 +99,16 @@ class _Search:
 
     # ---- fixes ----
 
-    def _moved(self, days: Sequence[Day], i: int, visit: Activity, target: int, why: str) -> Optional[Fix]:
-        """`visit` in the first free slot of day `target` (where it fits and is open, if it can be)."""
+    def _moved(self, days: Sequence[Day], i: int, visit: Activity, target: int, why: str,
+               open_then: bool = False) -> Optional[Fix]:
+        """`visit` in the first free slot of day `target` (where it fits and is open, if it can be). `open_then`:
+        only a slot it's open in (a fix for its being closed that says "when it's open" must be one)."""
         plan = Plan(days, self.config)
         plan.remove(i, visit)
         start = plan.first_slot(target, visit, _length(visit))
         if start is None or (target == i and clock(start) == visit.start_time):
+            return None
+        if open_then and not _open(visit, plan.days[target].date, clock(start), clock(start + _length(visit))):
             return None
         plan.put(target, visit.model_copy(update={"start_time": clock(start),
                                                   "end_time": clock(start + _length(visit))}))
@@ -177,7 +181,7 @@ class _Search:
         if visit_key(visit) in self.booked:
             return
         if conflict.kind == "closed":
-            yield from self._other_slots(days, i, visit, ", when it's open")
+            yield from self._other_slots(days, i, visit, ", when it's open", open_then=True)
         elif conflict.kind in ("overlap", "travel"):
             pushed = self._pushed(days, i, visit)
             if pushed is not None:
@@ -192,9 +196,10 @@ class _Search:
     def _other_days(self, days: Sequence[Day], i: int) -> list[int]:
         return sorted((j for j in range(len(days)) if j != i), key=lambda j: abs(j - i))
 
-    def _other_slots(self, days: Sequence[Day], i: int, visit: Activity, why: str) -> Iterator[Fix]:
+    def _other_slots(self, days: Sequence[Day], i: int, visit: Activity, why: str,
+                     open_then: bool = False) -> Iterator[Fix]:
         for j in [i, *self._other_days(days, i)]:
-            moved = self._moved(days, i, visit, j, why)
+            moved = self._moved(days, i, visit, j, why, open_then)
             if moved is not None:
                 yield moved
 
@@ -211,15 +216,19 @@ class _Search:
         cost = visit.estimated_cost_usd or 0.0
         swaps = self._swapped(
             days, i, visit,
+            # The same kind of place: a dinner at a restaurant gets a cheaper restaurant, not a breakfast cafe that
+            # happens to be open then (seen live 2026-11-06: "La Desayunería instead of Disfrutar").
             lambda r: r.estimated_cost_usd is not None and r.estimated_cost_usd < cost - 1
-            and (r.category == visit.category or visit.is_meal),
+            and r.category == visit.category,
             lambda r, km: f" (about ${r.estimated_cost_usd:,.0f} instead of ${cost:,.0f}, {km:.1f} km away)")
         yield from _alternate(swaps, self._without_added(days, [(j, a) for j, a in changed if visit_key(a) not in slots]))
 
     def _without_added(self, days: Sequence[Day], added: Sequence[tuple[int, Activity]]) -> Iterator[Fix]:
         """The change without one of the places it adds to the plan, the costliest first, the rest kept. (A change
         that adds only that one would be the plan as it was, which isn't offered.)"""
-        for i, visit in sorted(added, key=lambda c: -(c[1].estimated_cost_usd or 0.0)):
+        # A meal isn't dropped to save money (a swapped-in dinner taken out leaves the day with none): a cheaper
+        # place to eat is the fix, offered above.
+        for i, visit in sorted(((i, a) for i, a in added if not a.is_meal), key=lambda c: -(c[1].estimated_cost_usd or 0.0)):
             plan = Plan(days, self.config)
             plan.remove(i, visit)
             yield f"Without {visit.name} (about ${visit.estimated_cost_usd or 0:,.0f}), keeping the rest", plan
@@ -246,9 +255,15 @@ class _Search:
             left = _blocking(self.conflicts(settled))
             if not left:
                 shapes.add(shape)
-                # A step about a place a later step took out ("X at 17:45 instead; Without X") says nothing.
+                # A step about a place a later step took out ("X at 17:45 instead; Without X") says nothing, and
+                # neither does one a later step moved again ("X at 20:30 that day; X at 16:30 on day 14"): the
+                # label says where things end up.
+                names = {a.name for d in (*days, *settled) for a in d.activities}
                 gone = {a.name for d in days for a in d.activities} - {a.name for d in settled for a in d.activities}
-                steps = [step for step in labels if not any(step.startswith(f"{name} ") for name in gone)]
+                chain = [*labels, label]
+                steps = [step for k, step in enumerate(labels)
+                         if not any(step.startswith(f"{name} ") and (name in gone or any(
+                             later.startswith(f"{name} ") for later in chain[k + 1:])) for name in names)]
                 found.append(Alternative(label="; ".join([*steps, label]), days=tuple(settled)))
             elif len(labels) + 1 < MAX_DEPTH and len(left) < len(blocking):
                 self.search(settled, left, (*labels, label), found, seen, shapes)

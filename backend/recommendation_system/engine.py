@@ -249,12 +249,17 @@ def _plan_once(
                     excluded_types.update(cat_cfg.types)
 
     meal_categories = set(config.meals.categories)
+    # Kinds of place that take no time (lodging: where the traveler sleeps, not a sight) are never scored, so never
+    # scheduled or suggested: a famous hotel the landmark search finds (Hotel Arts, W Barcelona) would otherwise be a
+    # 0-minute visit that no edit can save. Road trips pick overnight hotels from pool.candidates themselves.
+    not_visited = {name for name, cat in config.categories.items() if cat.duration_min <= 0}
 
     area_keep = frozenset(explicit_stop_ids)
     road_trip = request.trip_type == "road_trip"
     candidates = [
         c for c in pool.candidates
-        if (c.must_visit or not (excluded_areas and search.in_excluded_area(c.place.location, excluded_areas, area_keep)))
+        if (c.must_visit or c.category not in not_visited)
+        and (c.must_visit or not (excluded_areas and search.in_excluded_area(c.place.location, excluded_areas, area_keep)))
         and (c.must_visit or not (c.place.id in left_out_ids or (c.place.wikidata or "") in left_out_ids
                                   or c.place.name.strip().lower() in left_out_names))
         # A road trip's starting city is where the traveler already is: only breakfast is planned there.

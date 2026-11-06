@@ -162,6 +162,8 @@ def test_a_long_trips_later_days_get_the_short_line() -> None:
     detailed = [line for line in lines if not line.endswith("(get_day for its schedule)")]
     assert 0 < sum(len(line) for line in detailed) <= SCHEDULE_MAX_CHARS
     assert lines[0].endswith("Musée d'Orsay") and lines[-1].endswith("(get_day for its schedule)")
+    # The short line still names every stop, so whether a stop is on the trip never needs a lookup.
+    assert lines[-1].endswith(": stops Musée Rodin; 0 meals; 10:00-11:30 (get_day for its schedule)")
 
 
 def test_anchor_by_place_and_by_time() -> None:

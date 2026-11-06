@@ -450,3 +450,54 @@ def test_a_place_the_trip_doesnt_have_points_to_search_or_the_excluded_list() ->
     out = _call(_ctx_with(fx.days(), trip), "propose_plan_change",
                 {"ops": [{"op": "add", "new_place": "Moulin Rouge", "day": 3}]})
     assert out["ok"] is False and "remove_excluded" in out["problems"][0]
+
+
+def test_a_saved_stop_with_no_time_is_reported_not_a_crash() -> None:
+    """A plan made before lodging was kept out of stops can hold a 0-minute hotel visit (Hotel Arts 08:25-08:25), which
+    the plan's own rules refuse: every edit says so plainly, so the answer can't pretend a change was proposed."""
+    days = fx.days()
+    day2 = days[1]
+    zero = day2.activities[0].model_copy(update={"name": "Hotel Arts", "place_id": "wd_Q1425790",
+                                                  "end_time": day2.activities[0].start_time})
+    days[1] = day2.model_copy(update={"activities": [zero, *day2.activities[1:]]})
+    snap = build_snapshot(fx.trip(), days, fx.latest())
+    ctx = ToolContext(trip_id="trip-1", trip=fx.trip(), user_id="owner-1", db=MagicMock(), snapshot=snap,
+                      today=date(2026, 10, 30), preloaded_places=fx.recommendations())
+    result = _call(ctx, "relax_day", {"day": 1})
+    assert result["ok"] is False
+    assert "Hotel Arts must end after it starts" in result["problems"][0]
+    assert "won't help" in result["note"]
+
+
+def test_replacing_a_stop_with_itself_on_another_day_is_a_move() -> None:
+    """Seen live (2026-11-06): "Move the Forum Building to day 15" came as replace Forum Building with Forum Building,
+    day 15. It's taken as the move it means (one round instead of two); without a day it's still refused, since
+    keeping it on its own day isn't what was asked."""
+    moved = _call(_ctx(), "propose_plan_change", {"ops": [
+        {"op": "replace", "stop": "Musée d'Orsay", "new_place": "Musée d'Orsay", "day": 2, "start": "14:00",
+         "duration_minutes": 60}]})
+    assert moved["ok"] is True, moved
+    assert moved["change_log"] == ["Move Musée d'Orsay from day 1 to day 2, 14:00-15:00"]
+    # Seen live (2026-11-06): the day sent as new_day, which was dropped, so the move was refused twice.
+    new_day = _call(_ctx(), "propose_plan_change", {"ops": [
+        {"op": "move", "stop": "Musée d'Orsay", "new_day": 2, "new_start": "14:00"}]})
+    assert new_day["ok"] is True and new_day["change_log"][0].startswith("Move Musée d'Orsay from day 1 to day 2, 14:00")
+    no_day = _call(_ctx(), "propose_plan_change", {"ops": [
+        {"op": "replace", "stop": "Musée d'Orsay", "new_place": "Musée d'Orsay", "start": "14:00"}]})
+    assert no_day["ok"] is False and "move it" in no_day["problems"][0]
+
+
+def test_an_answer_saying_ill_move_it_without_a_proposal_is_sent_back() -> None:
+    # Seen live (2026-11-06): "I'll remove the Forum Building from Day 12 and add it to Day 15 at 10:00." with no edit
+    # tool called, so there was no card to apply.
+    from trip_assistant.agent.loop import NO_PROPOSAL_MADE
+
+    llm = ScriptedLLMClient([
+        reply("I’ll remove Musée Rodin from Day 3 and add it to Day 2 at 14:00."),
+        tool_calls(("propose_plan_change", '{"ops":[{"op":"move","stop":"Musée Rodin","day":2,"start":"14:00"}]}')),
+        reply("I'd move Musée Rodin to Day 2 at 14:00."),
+    ])
+    ctx = _ctx()
+    _turn(llm, ctx, "Move Musée Rodin to day 2 at 2pm")
+    assert llm.calls[1].messages[-1].content == NO_PROPOSAL_MADE
+    assert ctx.change_draft.summary and ctx.change_draft.summary[0].startswith("Move Musée Rodin from day 3 to day 2")

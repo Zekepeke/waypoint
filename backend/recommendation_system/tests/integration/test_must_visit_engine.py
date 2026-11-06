@@ -244,3 +244,17 @@ def test_a_scenic_route_that_would_strand_a_must_visit_falls_back_to_the_fastest
     result = run(req, fake_client, config)
     assert any("scenic route would leave out" in w for w in result.warnings)
     assert "Cadillac Ranch" in {a.name for a in planned(result) if a.must_visit}
+
+
+def test_a_famous_hotel_the_landmark_search_finds_is_never_a_stop(config, fake_client, monkeypatch):
+    """Lodging takes no time (duration_min 0): a famous hotel among Wikipedia's landmarks (Hotel Arts) would be a
+    0-minute visit that every later edit refuses (it must end after it starts), so it's never scheduled or offered."""
+    from recommendation_system.tests.fakes import places as fake_places
+
+    landmarks = [*fake_places.KNOWN_LANDMARKS["Barcelona"], ("Hotel Arts", "Q1425790", 41.3868, 2.1963, "lodging", 120)]
+    monkeypatch.setitem(fake_places.KNOWN_LANDMARKS, "Barcelona", landmarks)
+    result = run(make_request(), fake_client, config)
+
+    assert "Hotel Arts" not in {a.name for a in planned(result)}
+    assert all(r.status not in ("scheduled", "suggested") for r in result.recommendations if r.name == "Hotel Arts")
+    assert all(a.end_time > a.start_time for a in planned(result) if a.start_time and a.end_time)

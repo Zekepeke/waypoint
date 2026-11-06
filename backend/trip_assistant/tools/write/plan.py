@@ -19,7 +19,7 @@ from collections.abc import Mapping, Sequence
 from datetime import date
 from typing import Literal, Optional, Union
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from app.errors import PlacesUnavailable, PlanEditInvalid
 from recommendation_system.scheduling.edits import activity_from_recommendation, apply_plan_edits
@@ -119,8 +119,10 @@ class PlanOp(BaseModel):
                                                                    "to_place", "to", "replace_with", "venue",
                                                                    "place_name", "restaurant"),
                                      description="add/replace/book: the place to put in (name or place_id).")
-    day: Optional[int] = Field(default=None, ge=1, description="add/move/book: the day it goes on.")
-    on_date: Optional[date] = Field(default=None, validation_alias=AliasChoices("on_date", "date"),
+    day: Optional[int] = Field(default=None, ge=1,
+                               validation_alias=AliasChoices("day", "new_day", "to_day", "target_day", "day_number"),
+                               description="add/move/book: the day it goes on.")
+    on_date: Optional[date] = Field(default=None, validation_alias=AliasChoices("on_date", "date", "new_date"),
                                     description="add/move/book: the date it goes on, instead of day.")
     start: Optional[str] = Field(default=None, pattern=HHMM,
                                  validation_alias=AliasChoices("start", "time", "start_time", "at", "new_start",
@@ -130,7 +132,8 @@ class PlanOp(BaseModel):
                                                              "new_end_time"),
                                description="add/move/retime/book: HH:MM it ends (with start; retime keeps its start).")
     minutes: Optional[int] = Field(default=None, ge=5, le=LAST_END,
-                                   validation_alias=AliasChoices("minutes", "duration", "duration_min", "length"),
+                                   validation_alias=AliasChoices("minutes", "duration", "duration_min", "length",
+                                                                 "duration_minutes", "length_minutes", "duration_mins"),
                                    description="add/move/retime/book: how long it lasts, instead of end.")
     address: Optional[str] = Field(default=None, max_length=300,
                                    description="book: the address on the reservation or ticket, as written there.")
@@ -153,6 +156,16 @@ class PlanOp(BaseModel):
                 return {**{k: v for k, v in data.items() if k not in _START_KEYS},
                         "start": match.group(1), "end": data.get("end") or data.get("end_time") or match.group(2)}
         return data
+
+    @model_validator(mode="after")
+    def _replacing_with_itself_is_a_move(self) -> "PlanOp":
+        """"Replace X with X on day N" (how models often write "move X to day N", seen 2026-11-06): a move. It costs
+        a whole round to be told so, which on a busy model can run the turn out of time. Without a day it stays as
+        written (and is refused with how to move it): a retime would keep it on the wrong day."""
+        if (self.op == "replace" and self.stop and self.new_place and (self.day or self.on_date)
+                and _plain(self.stop) == _plain(self.new_place)):
+            self.op, self.new_place = "move", None
+        return self
 
     @field_validator("start", "end", mode="before")
     @classmethod
@@ -458,6 +471,13 @@ async def propose(ctx: ToolContext, ops: Sequence[PlanOp], relaxing: Optional[in
     except PlanEditInvalid as exc:
         return {"ok": False, "problems": [exc.message or "That edit can't be saved."],
                 "note": "Nothing was proposed. Fix this and call again."}
+    except ValidationError as exc:
+        # A stop already saved on the trip breaks the plan's own rules (one that ends as it starts, from a plan
+        # made before lodging was kept out of stops): no edit can be saved until it's gone, whatever is asked.
+        problem = str(exc.errors()[0].get("msg", "")).removeprefix("Value error, ") if exc.errors() else str(exc)
+        return {"ok": False, "problems": [f"The saved itinerary itself can't be edited: {problem}."],
+                "note": ("Nothing was proposed, and calling again won't help. Tell the traveler that stop is saved "
+                         "on the trip with no time, so the trip can't be changed until it's fixed.")}
     if not build_preview(snapshot.days, edited).days:
         return {"ok": False, "problems": ["These edits leave the itinerary as it is."],
                 "note": "Nothing was proposed."}

@@ -212,3 +212,58 @@ def test_tomtom_classifies_cafes_bars_and_markets() -> None:
     assert tomtom_module._category(poi([9379004], ["bar", "nightlife"])) == "nightlife"
     assert tomtom_module._category(poi([7332005], ["market"])) == "market"
     assert tomtom_module._category(poi([7315017], ["french", "restaurant"])) == "restaurant"
+
+
+def test_trip_places_come_first_and_tomtom_places_are_never_linked(snap: TripSnapshot) -> None:
+    """The trip's own places (each has a card and map pin) lead; TomTom's fill what's left, with no place_id, so an
+    answer can't link a place the trip page can't open."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        # Nearer the Louvre than any of the trip's places.
+        return httpx.Response(200, json={"results": [_tt_result("n1", "Bistro Tout Près", (48.8607, 2.3377), EVERY_DAY)]})
+
+    result = _near(snap, day_date=fx.MONDAY, start="18:30", tomtom=_tomtom(handler))
+    names = [p.name for p, _ in result.places]
+    assert names == ["Late Bar", "Marché Saint-Honoré", "Sainte-Chapelle", "Bistro Tout Près"]
+    view = nearby_view(snap, result)
+    bistro = next(p for p in view["places"] if p["name"] == "Bistro Tout Près")  # type: ignore[union-attr]
+    assert "place_id" not in bistro
+    assert "aren't among the trip's places" in str(view["notes"])
+
+
+def test_tomtom_is_not_asked_when_not_filtering_by_hours(snap: TripSnapshot) -> None:
+    """'What's near' (open_only false) is answered from the trip's places, even with a day given."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("TomTom shouldn't be asked")
+
+    result = _near(snap, day_date=fx.MONDAY, open_only=False, tomtom=_tomtom(handler))
+    assert result.places and all(p.on_trip for p, _ in result.places)
+
+
+def test_tomtom_places_saved_for_their_cards_are_linked(snap: TripSnapshot) -> None:
+    """Once saved (context/live_places.py), a TomTom place keeps its place_id so the answer links it to its card."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"results": [_tt_result("n1", "Bistro Tout Près", (48.8607, 2.3377), EVERY_DAY)]})
+
+    result = _near(snap, day_date=fx.MONDAY, start="18:30", tomtom=_tomtom(handler))
+    places = nearby_view(snap, result, link_off_trip=True)["places"]
+    bistro = next(p for p in places if p["name"] == "Bistro Tout Près")  # type: ignore[union-attr]
+    assert bistro["place_id"] == "tomtom:n1" and bistro["on_trip"] is False
+    late_bar = next(p for p in places if p["name"] == "Late Bar")  # type: ignore[union-attr]
+    assert "on_trip" not in late_bar
+
+
+def test_a_saved_tomtom_place_becomes_a_card_with_its_hours_and_pin(snap: TripSnapshot) -> None:
+    from recommendation_system.config import get_recommender_config
+    from trip_assistant.context.live_places import FOUND_REASON, live_recommendation
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"results": [_tt_result("n1", "Bistro Tout Près", (48.8607, 2.3377), EVERY_DAY)]})
+
+    result = _near(snap, day_date=fx.MONDAY, start="18:30", tomtom=_tomtom(handler))
+    bistro = next(p for p, _ in result.places if not p.on_trip)
+    rec = live_recommendation(bistro, get_recommender_config())
+    assert (rec.place_id, rec.name, rec.category) == ("tomtom:n1", "Bistro Tout Près", "restaurant")
+    assert (rec.location.lat, rec.location.lng) == (48.8607, 2.3377)
+    assert rec.opening_periods and rec.hours_source == "tomtom" and rec.status == "below_threshold"
+    assert rec.opening_hours  # the card shows hours in OSM's format
+    assert rec.reasons == [FOUND_REASON]

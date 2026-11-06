@@ -4,6 +4,11 @@
   trips/{tripId}/assistantChanges/{changeId}/before/{date}   each day as it was before the change was applied (Undo)
   trips/{tripId}/assistantChanges/{changeId}/beforeState/trip     a settings change's trip fields before it, as stored
   trips/{tripId}/assistantChanges/{changeId}/beforeState/latest   generation/latest before it
+  trips/{tripId}/assistantChanges/{changeId}/beforePool/{docId}   a settings change's place pool before it (each
+                                                                 pool document as stored: chunks 0..7, photos)
+
+A settings change plans the trip again, which replaces the whole pool: adding a destination brings in its places
+(hundreds, offered under Additional Activities). Undo writes the pool back as it was, so none of them stay behind.
 
 The days a change replaced are kept apart from it so a long trip's change stays far under Firestore's 1 MB document
 limit. Applying, discarding and undoing a change each happen in one transaction that reads the change and the
@@ -32,6 +37,7 @@ from recommendation_system.storage.repository import (
     DAYS,
     GENERATION,
     LATEST,
+    POOL,
     load_recommendations_by_id,
     queue_recommendations,
 )
@@ -41,6 +47,7 @@ CHANGES = "assistantChanges"
 BEFORE = "before"
 BEFORE_STATE = "beforeState"
 BEFORE_TRIP = "trip"
+BEFORE_POOL = "beforePool"
 # Outcome.trip_updates value for a field to remove (the trip didn't have it before the change).
 DELETE = object()
 
@@ -58,6 +65,9 @@ class PlanState:
     before_latest: Optional[dict[str, Any]] = None  # generation/latest as a settings change found it
     # The trip fields a settings change replaces, as stored: {"fields": {path: value}, "absent": [path, ...]}.
     before_trip: Optional[dict[str, Any]] = None
+    # Whether the pool as a settings change found it was kept (changes applied before it was kept have none: their
+    # Undo can only reset the statuses of the places it touched).
+    has_before_pool: bool = False
 
 
 @dataclass
@@ -74,6 +84,8 @@ class Outcome:
     save_before_latest: Optional[dict[str, Any]] = None
     save_before_trip: Optional[dict[str, Any]] = None
     write_latest: Optional[dict[str, Any]] = None
+    save_pool: bool = False  # keep the trip's pool as it is now, for Undo
+    restore_pool: bool = False  # put the kept pool back in place of the current one
 
 
 Decide = Callable[[ChangeSet, Optional[PlanState]], Outcome]
@@ -82,7 +94,7 @@ Decide = Callable[[ChangeSet, Optional[PlanState]], Outcome]
 def changes_trip(outcome: Outcome) -> bool:
     """Whether the outcome edits the trip or its plan (and so must bump the trip's version)."""
     return bool(outcome.write_days or outcome.delete_days or outcome.write_recs or outcome.trip_updates
-                or outcome.write_latest is not None)
+                or outcome.write_latest is not None or outcome.restore_pool)
 
 
 def acting_user(change: ChangeSet) -> Optional[str]:
@@ -155,6 +167,7 @@ class FirestoreChangeStore:
                 raise ChangeNotFound()
             change = ChangeSet.model_validate(snap.to_dict())
             state: Optional[PlanState] = None
+            kept_pool: list[firestore.DocumentSnapshot] = []
             if rec_ids is not None:
                 trip_snap = trip_ref.get(transaction=tx)
                 if not trip_snap.exists:
@@ -169,13 +182,19 @@ class FirestoreChangeStore:
                 before_trip_snap = change_ref.collection(BEFORE_STATE).document(BEFORE_TRIP).get(transaction=tx)
                 before = sorted((Day.model_validate(d.to_dict())
                                  for d in change_ref.collection(BEFORE).stream(transaction=tx)), key=lambda d: d.date)
+                if change.trip_changes is not None:  # only a settings change keeps the pool
+                    kept_pool = list(change_ref.collection(BEFORE_POOL).stream(transaction=tx))
                 # Only the pool chunks those places are in (at most 8 reads), as part of this transaction.
                 recs = load_recommendations_by_id(self._db, trip_id, rec_ids(change, days, before), tx)
                 state = PlanState(trip=trip, days=days, latest=latest, recs=recs, before=before,
                                   trip_doc=trip_snap.to_dict() or {},
                                   before_latest=before_latest_snap.to_dict() if before_latest_snap.exists else None,
-                                  before_trip=before_trip_snap.to_dict() if before_trip_snap.exists else None)
+                                  before_trip=before_trip_snap.to_dict() if before_trip_snap.exists else None,
+                                  has_before_pool=bool(kept_pool))
             outcome = decide(change, state)
+            # The pool as it is now, read before any write (a transaction's reads come first).
+            pool_now = (list(trip_ref.collection(POOL).stream(transaction=tx))
+                        if outcome.save_pool or outcome.restore_pool else [])
             for day in outcome.write_days:
                 tx.set(trip_ref.collection(DAYS).document(day.date.isoformat()), _day_doc(day))
             for gone in outcome.delete_days:
@@ -189,6 +208,20 @@ class FirestoreChangeStore:
                 tx.set(change_ref.collection(BEFORE_STATE).document(BEFORE_TRIP), outcome.save_before_trip)
             if outcome.write_latest is not None:
                 tx.set(trip_ref.collection(GENERATION).document(LATEST), outcome.write_latest)
+            if outcome.save_pool:
+                now_ids = {doc.id for doc in pool_now}
+                for doc in pool_now:
+                    tx.set(change_ref.collection(BEFORE_POOL).document(doc.id), doc.to_dict() or {})
+                for stale in kept_pool:  # kept by an earlier Apply that was rolled back
+                    if stale.id not in now_ids:
+                        tx.delete(stale.reference)
+            if outcome.restore_pool:
+                kept_ids = {doc.id for doc in kept_pool}
+                for doc in pool_now:
+                    if doc.id not in kept_ids:
+                        tx.delete(doc.reference)
+                for doc in kept_pool:
+                    tx.set(trip_ref.collection(POOL).document(doc.id), doc.to_dict() or {})
             if changes_trip(outcome):
                 # The plan or the trip's fields changed: that is an edit like any other (Story 12), so bump the
                 # version and live/state in this same transaction. (Marking a change "applying", discarding one
@@ -215,6 +248,7 @@ class InMemoryChangeStore:
         self.before: dict[tuple[str, str], dict[date, Day]] = {}
         self.before_latest: dict[tuple[str, str], dict[str, Any]] = {}
         self.before_trip: dict[tuple[str, str], dict[str, Any]] = {}
+        self.before_pool: dict[tuple[str, str], dict[str, Recommendation]] = {}
         self._lock = threading.Lock()
 
     def seed(self, trip: TripOut, days: Sequence[Day], latest: Optional[dict[str, Any]],
@@ -256,8 +290,13 @@ class InMemoryChangeStore:
                 state = PlanState(trip=trip, days=days, latest=self.latest.get(trip_id), recs=recs, before=before,
                                   trip_doc=trip.model_dump(by_alias=True, mode="json"),
                                   before_latest=self.before_latest.get((trip_id, change_id)),
-                                  before_trip=self.before_trip.get((trip_id, change_id)))
+                                  before_trip=self.before_trip.get((trip_id, change_id)),
+                                  has_before_pool=(trip_id, change_id) in self.before_pool)
             outcome = decide(change, state)
+            if outcome.save_pool:
+                self.before_pool[(trip_id, change_id)] = dict(self.recs.get(trip_id, {}))
+            if outcome.restore_pool:
+                self.recs[trip_id] = dict(self.before_pool[(trip_id, change_id)])
             plan = self.days.setdefault(trip_id, {})
             for day in outcome.write_days:
                 plan[day.date] = day

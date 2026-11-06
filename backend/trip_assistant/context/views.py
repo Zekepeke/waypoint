@@ -105,7 +105,9 @@ def _visit(activity: Activity) -> str:
 def day_line(day: Day, detailed: bool = True) -> str:
     """One line per day for the prompt's trip section: where the day is and, `detailed`, every visit with its times
     (meals marked breakfast, lunch or dinner), so what's planned when is answered without a lookup. Not detailed:
-    how many stops and when the day starts and ends."""
+    the stops by name (no times), how many meals, and when the day starts and ends: whether a stop is on the trip, and
+    on which day, never needs a lookup (a long trip's model, shown only counts, said a planned stop wasn't there,
+    2026-11-06)."""
     head = f"Day {day_number(day)} ({day.date.strftime('%a')} {day.date.isoformat()}, {day.stop_name}"
     if day.kind == "transit":
         head += f", driving{f' {day.drive_minutes} min' if day.drive_minutes else ''}"
@@ -121,7 +123,7 @@ def day_line(day: Day, detailed: bool = True) -> str:
     stops = [a for a in day.activities if not a.is_meal]
     first = day.activities[0]
     last = day.activities[-1]
-    return (f"{head}: {len(stops)} stops and {len(day.activities) - len(stops)} meals, "
+    return (f"{head}: stops {', '.join(a.name for a in stops) or 'none'}; {len(day.activities) - len(stops)} meals; "
             f"{first.start_time}-{last.end_time} (get_day for its schedule)")
 
 

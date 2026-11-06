@@ -228,8 +228,14 @@ def test_a_linked_place_can_be_fetched_for_its_card(harness: Harness, monkeypatc
     by_id = {r.place_id: r for r in fx.recommendations()}
     monkeypatch.setattr("recommendation_system.storage.repository.load_recommendation",
                         lambda db, trip_id, place_id: by_id.get(place_id))
+    # A nearby place an answer found that the trip doesn't have (TomTom's), saved for its card.
+    live = by_id["p_latebar"].model_copy(update={"place_id": "tomtom:ab-1_C", "name": "Bar Nou"})
+    monkeypatch.setattr("trip_assistant.api.router.load_live_place",
+                        lambda db, trip_id, place_id: live if place_id == live.place_id else None)
     found = harness.client.get("/trips/trip-1/assistant/places/p_minor")
     assert found.status_code == 200 and found.json()["name"] == "Musée du Minor"
+    tomtom = harness.client.get("/trips/trip-1/assistant/places/tomtom%3Aab-1_C")
+    assert tomtom.status_code == 200 and tomtom.json()["name"] == "Bar Nou"
     assert harness.client.get("/trips/trip-1/assistant/places/p_nowhere").status_code == 404
     harness.as_user("outsider-1")
     assert harness.client.get("/trips/trip-1/assistant/places/p_minor").status_code == 403

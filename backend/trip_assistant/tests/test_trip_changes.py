@@ -241,6 +241,18 @@ def test_apply_writes_the_settings_and_plans_again_then_undo_restores_the_trip(h
     assert [d.model_dump() for d in harness.changes.plan(TRIP_ID)] == before_days  # the new-dated days are gone
 
 
+def test_undo_puts_the_places_back_as_they_were(harness: Harness) -> None:
+    """Planning again replaces the pool (adding a destination brings its places in as suggestions); Undo puts the
+    pool back exactly, so none of them stay under Additional Activities."""
+    change = _propose(harness)
+    before = {pid: rec.model_dump() for pid, rec in harness.changes.recs[TRIP_ID].items()}
+    assert harness.client.post(harness.change_url(change["id"], "apply")).status_code == 200
+    assert "p_uffizi" in harness.changes.recs[TRIP_ID]  # planned again: a new place, and every place re-ranked
+
+    assert harness.client.post(harness.change_url(change["id"], "undo")).status_code == 200
+    assert {pid: rec.model_dump() for pid, rec in harness.changes.recs[TRIP_ID].items()} == before
+
+
 def test_a_failed_apply_puts_everything_back(harness: Harness) -> None:
     change = _propose(harness)
     harness.trip_write_error = StopsInvalid("Florence isn't reachable by road.")
@@ -372,6 +384,25 @@ def test_search_lists_the_trips_own_place_of_that_name_first() -> None:
     first, second = out["on_trip"][:2]
     assert (first["place_id"], first["in_trip_data"]) == ("p_rodin", True)
     assert second["place_id"] == "osm_school" and "in_trip_data" not in second
+
+
+def test_search_with_the_city_added_still_lists_the_planned_stop_first() -> None:
+    # Seen live (2026-11-06): "Move the Forum Building to day 15" - the model searched "Forum Building Barcelona", the
+    # trip's own Forum Building (planned on day 12) wasn't listed, and it proposed CaixaForum as a must-visit instead.
+    async def search_places(trip: Any, query: str) -> Any:
+        from trip_assistant.tools.registry import FoundPlace
+        return [FoundPlace(place_id="osm_caixa", name="CaixaForum Paris", where="In Paris")], []
+
+    ctx = _ctx()
+    ctx = ToolContext(trip_id=TRIP_ID, trip=ctx.trip, user_id="owner-1", db=MagicMock(), snapshot=ctx.snapshot,
+                      preloaded_places=fx.recommendations(), search_places=search_places)
+    out = _call(ctx, "search_places", {"query": "Musée Rodin Paris"})
+    first = out["on_trip"][0]
+    assert (first["place_id"], first["in_trip_data"]) == ("p_rodin", True)
+    assert first["on_itinerary"] == [{"day": 3, "start": "10:00", "end": "11:30"}]
+    assert "never add another" in out["next"]
+    # A short name inside the query isn't taken for the place asked about.
+    assert not any(p.get("in_trip_data") for p in _call(ctx, "search_places", {"query": "Late Barbecue"})["on_trip"])
 
 
 def test_a_settings_change_with_fields_it_doesnt_take_says_which() -> None:

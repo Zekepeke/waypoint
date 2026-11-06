@@ -117,6 +117,15 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> Iterator[Harness]:
             old = changes.plan(trip_id)
             shift = applied.start_date - old[0].date
             changes.days[trip_id] = {d.date + shift: d.model_copy(update={"date": d.date + shift}) for d in old}
+        # Planning again replaces the whole pool, as save_generation does: a new destination's places come in (as
+        # suggestions, under Additional Activities), and the places already there are scored again.
+        pool = changes.recs.get(trip_id, {})
+        if pool:
+            first = next(iter(pool.values()))
+            pool = {pid: rec.model_copy(update={"rank": rec.rank + 1}) for pid, rec in pool.items()}
+            pool["p_uffizi"] = first.model_copy(update={"place_id": "p_uffizi", "name": "Uffizi Gallery",
+                                                        "segment": "stop:1", "status": "suggested"})
+            changes.recs[trip_id] = pool
 
     async def find_stop(name: str, near: object = ()) -> PlaceRef | None:
         return PlaceRef(place_id=f"geo_{name.lower()}", name=name) if name.lower() in {"florence", "bologna"} else None

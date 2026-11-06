@@ -65,7 +65,10 @@ def rain_chance(activity: Activity, day: Day, forecast: Optional[DayWeather]) ->
         return None
     hour = activity.start_time[:2]
     for point in weather.hourly_forecast:
-        if point.time[11:13] == hour and point.precipitation_likelihood is not None:
+        # Stored as "HH:00" (app/services/weather.py); an ISO time ("2026-11-07T15:00") has its hour after the T.
+        # (Read as the ISO form only, no hour ever matched, and every warning gave the day's highest chance.)
+        point_hour = point.time.rpartition("T")[2][:2]
+        if point_hour == hour and point.precipitation_likelihood is not None:
             return round(point.precipitation_likelihood), point.condition or weather.condition
     if weather.precipitation_likelihood is None:
         return None
@@ -129,14 +132,25 @@ def check_change_set(
             if changed:
                 closed = closed_reason(activity, day.date, activity.start_time, activity.end_time)
                 if closed:
-                    conflicts.append(Conflict("closed", f"{closed} It's planned for {label}, "
-                                              f"{activity.start_time}-{activity.end_time}.", number, key))
+                    # The weekday is what makes it closed: named here, so an answer never has to work it out.
+                    # Says outright that it would be closed then: given only the hours and the day, a model wrote
+                    # "closed on Mondays, so it will be open on Day 15 (Monday)" (2026-11-06).
+                    conflicts.append(Conflict("closed", f"{closed} {label} is a {day.date.strftime('%A')} "
+                                              f"({day.date.strftime('%b')} {day.date.day}), so it would be closed "
+                                              f"when planned ({activity.start_time}-{activity.end_time}).",
+                                              number, key))
                 rain = rain_chance(activity, day, (forecasts or {}).get(day.date))
                 if activity.category in OUTDOOR and rain is not None and rain[0] >= RAIN_LIKELY_PCT:
                     conditions = f" ({rain[1].lower()})" if rain[1] else ""
-                    conflicts.append(Conflict(
-                        "rain", f"{activity.name} is outdoors, and {label} has a {rain[0]}% chance of rain around "
-                        f"{activity.start_time}{conditions}.", number, key, {"rain_chance_pct": rain[0]}))
+                    weather = day.weather or (forecasts or {}).get(day.date)
+                    if weather is not None and weather.is_historical_average:  # too far off for a forecast
+                        message = (f"{activity.name} is outdoors, and {label} usually has about a {rain[0]}% chance "
+                                   f"of rain around {activity.start_time} (the month's historical average; there's no "
+                                   "forecast this far ahead).")
+                    else:
+                        message = (f"{activity.name} is outdoors, and {label} has a {rain[0]}% chance of rain around "
+                                   f"{activity.start_time}{conditions}.")
+                    conflicts.append(Conflict("rain", message, number, key, {"rain_chance_pct": rain[0]}))
             if previous is not None and (changed or previous_changed):
                 free = minutes(activity.start_time) - minutes(previous.end_time)
                 needed = activity.travel_minutes_from_previous

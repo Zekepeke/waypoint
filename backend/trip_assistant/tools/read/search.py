@@ -12,13 +12,18 @@ from pydantic import BaseModel, Field
 
 from app.errors import PlacesUnavailable
 from trip_assistant.changes.models import PlaceRef
+from trip_assistant.context.views import scheduled_at
 from trip_assistant.tools.read.itinerary import _plain, _snapshot
 from trip_assistant.tools.registry import Tool, ToolContext
 
 MAX_FOUND = 6
 MAX_OWN = 3  # the trip's own places listed first
+# A trip place whose whole name is in the query ("Forum Building" in "Forum Building Barcelona") is listed too, if its
+# name is at least this long: shorter ones ("Bar", "Nuba") are too likely to be part of something else's name.
+MIN_NAME_IN_QUERY = 6
 
-NEXT = ("A place marked in_trip_data is already one of the trip's places: use it with the edit tools directly. A "
+NEXT = ("A place marked in_trip_data is already one of the trip's places: use it with the edit tools directly (one "
+        "with on_itinerary is already planned then: to change when it is, move or retime it, never add another). A "
         "booking (a reservation or ticket at a set time) goes in with propose_plan_change op book and the place_id. "
         "To put any other one on the trip, propose it as a must-visit: propose_trip_change with add_must_visit and "
         "its place_id (applying plans the itinerary again with it in). Places under off_trip are outside this trip "
@@ -45,16 +50,29 @@ class SearchPlaces(Tool[SearchArgs]):
         # The trip's own places of that name come first: the map search may not know them by the trip's id (a
         # Wikidata sight) or may find something else of that name first (an opera house's dance school, 2026-11-04).
         wanted = _plain(args.query)
-        own: dict[str, tuple[bool, float, str, Optional[str]]] = {}  # id: (not exact, -score, name, address)
+
+        def rank(name: str) -> Optional[int]:
+            """0: the name asked for; 1: named in the query (the model often adds the city: "Forum Building
+            Barcelona"); 2: the query is part of its name; None: not a match."""
+            plain = _plain(name)
+            if not wanted or not plain:
+                return None
+            if plain == wanted:
+                return 0
+            if len(plain) >= MIN_NAME_IN_QUERY and f" {plain} " in f" {wanted} ":
+                return 1
+            return 2 if wanted in plain else None
+
+        own: dict[str, tuple[int, float, str, Optional[str]]] = {}  # id: (rank, -score, name, address)
         for r in stored:
-            if r.category != "lodging" and wanted and wanted in _plain(r.name):
-                own[r.place_id] = (_plain(r.name) != wanted, -r.score, r.name, r.address)
+            if r.category != "lodging" and (k := rank(r.name)) is not None:
+                own[r.place_id] = (k, -r.score, r.name, r.address)
         for day in snapshot.days:  # stops on the itinerary, which the stored places may not hold
             for a in day.activities:
-                if a.place_id and a.place_id not in own and wanted and wanted in _plain(a.name):
-                    own[a.place_id] = (_plain(a.name) != wanted, -(a.score or 0.0), a.name, None)
+                if a.place_id and a.place_id not in own and (k := rank(a.name)) is not None:
+                    own[a.place_id] = (k, -(a.score or 0.0), a.name, None)
         own_found = [{"place_id": pid, "name": name, "address": address, "where": "One of the trip's places",
-                      "in_trip_data": True}
+                      "in_trip_data": True, **({"on_itinerary": at} if (at := scheduled_at(snapshot, pid)) else {})}
                      for pid, (_, _, name, address) in sorted(own.items(), key=lambda kv: kv[1][:2])[:MAX_OWN]]
         on_trip, off_trip = [], []
         if ctx.search_places is not None:

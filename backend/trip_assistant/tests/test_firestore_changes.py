@@ -202,6 +202,38 @@ def test_a_failed_settings_change_leaves_the_trip_as_it_was(db: firestore.Client
     assert retried.status == "applied"
 
 
+def test_undoing_a_settings_change_puts_the_pool_back(db: firestore.Client, trip_id: str) -> None:
+    """Planning again replaces the pool (a new destination's places arrive as suggestions); Undo writes back every
+    pool document as it was, so none of them stay under Additional Activities."""
+    plan_repo._migrate(db, trip_id, fx.recommendations())
+    store = FirestoreChangeStore(db)
+    trip_ref = db.collection("trips").document(trip_id)
+
+    def pool_docs() -> dict[str, dict[str, object]]:
+        return {snap.id: snap.to_dict() or {} for snap in trip_ref.collection("pool").stream()}
+
+    before = pool_docs()
+    before_places = sorted(r.place_id for r in plan_repo.read_pool(db, trip_id).places())
+    change_id = _dates_change(db, trip_id)
+
+    async def write(tid: str, changes: TripFieldChanges) -> None:
+        await _set_dates(db, tid, changes)
+        # Planning again: a whole new pool, with a place the trip didn't have and a photo overlay.
+        first = fx.recommendations()[0]
+        recs = [*fx.recommendations(), first.model_copy(update={"place_id": "p_uffizi", "name": "Uffizi Gallery",
+                                                               "segment": "stop:1", "status": "suggested"})]
+        for n, chunk in plan_repo._chunks(recs).items():
+            plan_repo._pool_ref(db, tid, n).set(plan_repo._pack(chunk))
+        trip_ref.collection("pool").document("photos").set({"p_uffizi": {"imageUrl": "https://x/u.jpg"}})
+
+    asyncio.run(apply_trip_change(store, trip_id, change_id, "owner-1", write))
+    assert "p_uffizi" in {r.place_id for r in plan_repo.read_pool(db, trip_id).places()}
+
+    store.transact(trip_id, change_id, undo_decision("owner-1"), rec_ids=touched_places)
+    assert pool_docs() == before  # the photos document the new plan added is gone too
+    assert sorted(r.place_id for r in plan_repo.read_pool(db, trip_id).places()) == before_places
+
+
 @pytest.mark.parametrize("pooled", [False, True])
 def test_a_booking_at_a_new_place_joins_the_trip_on_apply_and_undoes(
         db: firestore.Client, trip_id: str, pooled: bool) -> None:

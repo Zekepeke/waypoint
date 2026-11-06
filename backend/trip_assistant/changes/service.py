@@ -165,12 +165,14 @@ def _field(doc: dict[str, Any], path: str) -> tuple[bool, Any]:
 
 def _put_back(change: ChangeSet, state: PlanState, *, same_time: bool) -> Outcome:
     """What restores a settings change: the trip's fields, every day as it was (and no others), the generation
-    record, and the statuses of the places those days do or don't plan. `same_time` also puts back the trip's
-    updatedAt, as if it never changed (a failed Apply, which can then be tried again); Undo is a change of its own."""
+    record, and the trip's places: the whole pool as it was (planning again replaced it, adding a new destination's
+    places to Additional Activities), or for a change applied before the pool was kept, the statuses of the places
+    those days do or don't plan. `same_time` also puts back the trip's updatedAt, as if it never changed (a failed
+    Apply, which can then be tried again); Undo is a change of its own."""
     kept_dates = {d.date for d in state.before}
     planned = {a.place_id: d.date for d in state.before for a in d.activities if a.place_id}
     recs = []
-    for rec in state.recs:
+    for rec in state.recs if not state.has_before_pool else ():
         on = planned.get(rec.place_id)
         if on is not None and (rec.status != "scheduled" or rec.scheduled_date != on):
             recs.append(rec.model_copy(update={"status": "scheduled", "scheduled_date": on}))
@@ -187,6 +189,7 @@ def _put_back(change: ChangeSet, state: PlanState, *, same_time: bool) -> Outcom
         write_recs=recs,
         trip_updates={**fields, **{path: DELETE for path in saved.get("absent") or []}},
         write_latest=state.before_latest,
+        restore_pool=state.has_before_pool,
     )
 
 
@@ -210,6 +213,7 @@ def begin_trip_change_decision() -> Decide:
             save_before=list(state.days),
             save_before_latest=state.latest,
             save_before_trip={"fields": before, "absent": [p for p in absent if p != "updatedAt"]},
+            save_pool=True,
         )
 
     return decide

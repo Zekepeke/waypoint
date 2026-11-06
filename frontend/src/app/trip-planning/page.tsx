@@ -3480,7 +3480,8 @@ function TripPlanningContent({
                 )}
 
                 {previewChange && (
-                  <div className="sticky top-0 z-10 rounded-xl border border-ink bg-panel p-3 shadow-md" role="status">
+                  // Above the day cards (z-20): they scroll under it, and a focused day's tall card would hide its buttons
+                  <div className="sticky top-0 z-20 rounded-xl border border-ink bg-panel p-3 shadow-md" role="status">
                     <span className="wp-eyebrow">Previewing the assistant&apos;s change</span>
                     <ul className="mt-1.5 space-y-0.5 text-sm leading-snug text-ink">
                       {previewChange.summary.map((line) => (
@@ -5192,7 +5193,13 @@ function TripPlanningContent({
                         <AssistantPlaceCard
                           place={assistantSuggestion}
                           when={null}
-                          actions={renderStopAddButton(assistantSuggestion, true)}
+                          actions={
+                            // A place a nearby answer found that the trip doesn't have (TomTom's): shown, not
+                            // addable here, since the itinerary holds only the trip's places. The chat can book it.
+                            (assistantSuggestion.placeId ?? "").startsWith("tomtom:")
+                              ? null
+                              : renderStopAddButton(assistantSuggestion, true)
+                          }
                           onClose={closeAssistantPlace}
                         />
                       ) : null}
