@@ -1480,25 +1480,16 @@ function getRegionBucket(text: string): string | null {
   }
 
   // Step Navigation
+  // Every step can be visited in any order, filled in or not: what's missing is checked when the trip is created (on
+  // the review page, before anything is sent). Errors already found stay, so their fields still say so, until fixed.
   function handleNext() {
-    if (currentStep === 1) {
-      const errors = validateStep1();
-      if (Object.keys(errors).length > 0) {
-        setFieldErrors(errors);
-        window.scrollTo({ top: 0, behavior: "smooth" });
-        return;
-      }
-      setFieldErrors({});
-    }
     if (currentStep < 4) {
-      setFieldErrors({});
       setCurrentStep((prev) => prev + 1);
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
   }
 
   function handleBack() {
-    setFieldErrors({});
     if (currentStep > 1) {
       setCurrentStep((prev) => prev - 1);
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1512,10 +1503,10 @@ function getRegionBucket(text: string): string | null {
     e.preventDefault();
     setFieldErrors({});
 
+    // Everything is checked here, before any request: a trip missing what it needs is never sent to the backend.
     const validation = validateStep1();
     if (Object.keys(validation).length > 0) {
-      setFieldErrors(validation);
-      setCurrentStep(1);
+      setFieldErrors(validation); // listed on the review page, and marked on their fields
       window.scrollTo({ top: 0, behavior: "smooth" });
       return;
     }
@@ -1857,6 +1848,30 @@ function getRegionBucket(text: string): string | null {
   }
 
   // Formatting helpers for Review step
+  function goToStep(step: number) {
+    setCurrentStep(step);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  // What the review page lists when the trip can't be created yet: each problem, with the step that fixes it.
+  const FIELD_STEPS: Record<keyof FieldErrors, { label: string; step: number }> = {
+    name: { label: "Trip name", step: 1 },
+    startingCity: { label: "Starting city", step: 1 },
+    primaryDestination: { label: "Destination", step: 1 },
+    endingCity: { label: tripType === "road_trip" && isRoundTrip ? "Destination" : "Ending city", step: 1 },
+    stopsAlongWay: { label: "Stops along the way", step: 1 },
+    detourKm: { label: "Off-path distance", step: 1 },
+    maxOffPathMiles: { label: "Off-path distance", step: 1 },
+    departureDate: { label: "Departure date", step: 1 },
+    returnDate: { label: "Return date", step: 1 },
+    budget: { label: "Budget", step: 1 },
+    mustVisit: { label: "Must-visit places", step: 3 },
+    general: { label: "Trip", step: 1 },
+  };
+  const missing = (Object.entries(fieldErrors) as [keyof FieldErrors, string | undefined][]).filter(
+    ([key, message]) => message && key !== "general"
+  );
+
   function formatDatesDisplay(): string {
     if (!departureDate && !returnDate) return "—";
     if (departureDate && !returnDate) return `${departureDate} → —`;
@@ -1939,21 +1954,7 @@ function getRegionBucket(text: string): string | null {
                     key={step.number}
                     className="flex flex-col items-center relative z-10 cursor-pointer group"
                     onClick={() => {
-                      if (step.number < currentStep) {
-                        setFieldErrors({});
-                        setCurrentStep(step.number);
-                      } else if (step.number > currentStep) {
-                        if (currentStep === 1) {
-                          const errors = validateStep1();
-                          if (Object.keys(errors).length > 0) {
-                            setFieldErrors(errors);
-                            window.scrollTo({ top: 0, behavior: "smooth" });
-                            return;
-                          }
-                        }
-                        setFieldErrors({});
-                        setCurrentStep(step.number);
-                      }
+                      if (step.number !== currentStep) goToStep(step.number);
                     }}
                   >
                     <div
@@ -3104,6 +3105,34 @@ function getRegionBucket(text: string): string | null {
                   Everything look good? Hit generate to build your itinerary.
                 </p>
               </div>
+
+              {missing.length > 0 && (
+                <div
+                  role="alert"
+                  aria-label="What the trip still needs"
+                  className="p-3.5 rounded-xl border border-(color:--color-error) bg-(color:--color-error-subtle) text-xs sm:text-sm space-y-2"
+                >
+                  <p className="font-semibold text-(color:--color-error)">
+                    Before your trip can be created:
+                  </p>
+                  <ul className="space-y-1.5">
+                    {missing.map(([key, message]) => (
+                      <li key={key} className="flex items-start justify-between gap-3">
+                        <span className="text-(color:--color-text-primary)">
+                          <span className="font-semibold">{FIELD_STEPS[key].label}:</span> {message}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => goToStep(FIELD_STEPS[key].step)}
+                          className="shrink-0 text-xs font-semibold text-(color:--color-error) underline bg-transparent border-0 p-0 cursor-pointer"
+                        >
+                          Fix in {stepsList[FIELD_STEPS[key].step - 1].label}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
               {/* Summary Card with Golden Banner */}
               <div className="rounded-xl border border-(color:--color-border)/90 overflow-hidden bg-(color:--color-surface) shadow-xs">
