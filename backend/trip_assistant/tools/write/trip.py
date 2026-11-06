@@ -192,13 +192,13 @@ class _Builder:
             found = _match(new, ref)
             if found is None:
                 raise Problem(f"'{ref}' isn't on the must-visit list ({_names([m.name for m in new])}).")
-            # Must-visits are shared: only the member who added one can take it off (Story 13).
+            # Must-visits are shared: only the member who added one, or the trip's owner, can take it off (Story 13).
             members = {uid: {"role": m.role, "username": m.username} for uid, m in self.trip.trip_members.items()}
             for entry in (m for m in self.trip.must_visit if m.place_id == found.place_id):
-                if rules.entry_added_by(entry.model_dump(), members) != self.user_id:
+                if not rules.can_remove(entry.model_dump(), members, self.user_id):
                     who = rules.entry_username(entry.model_dump(), members) or "another member"
-                    raise Problem(f"{found.name} is a must-visit {who} added, so only they can take it off the list. "
-                                  "Tell the traveler that, and offer to change something else.")
+                    raise Problem(f"{found.name} is a must-visit {who} added, so only they or the trip's owner can "
+                                  "take it off the list. Tell the traveler that, and offer to change something else.")
             new.remove(found)
         for place in add:
             if any(m.place_id == place.place_id for m in new):

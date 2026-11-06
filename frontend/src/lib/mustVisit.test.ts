@@ -84,6 +84,18 @@ describe("mustVisitStopGuard", () => {
     );
   });
 
+  it("tells anyone but the owner that only the owner can remove a place the group voted for", () => {
+    const voted = LIST.map((place) => (place.placeId === "osm_2" ? { ...place, addedBy: "me", addedByVote: true } : place));
+    expect(mustVisitStopGuard(stop(), voted, RESULTS, "me", OWN)).toBe(
+      "Park Guell is a must-visit the group voted for. Only the trip's owner can remove it.",
+    );
+    expect(mustVisitStopGuard(stop(), voted, RESULTS, "owner-uid", OWN, true)).toBe(OWN);
+  });
+
+  it("gives the trip's owner the own-entry wording for every member's must-visit", () => {
+    expect(mustVisitStopGuard(stop(), LIST, RESULTS, "owner-uid", OWN, true)).toBe(OWN);
+  });
+
   it("does not guard a flagged stop once its entry is removed, and never says to ask anyone", () => {
     const afterRemoval = LIST.filter((place) => place.placeId !== "osm_2");
     expect(mustVisitStopGuard(stop(), afterRemoval, RESULTS, "me", OWN)).toBeNull();

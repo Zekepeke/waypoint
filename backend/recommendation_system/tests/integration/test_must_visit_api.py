@@ -302,10 +302,17 @@ def test_put_keeps_who_added_each_place(api, saved):
 
 
 def test_put_cannot_drop_a_place_someone_else_added(api, saved):
-    saved["trip"] = trip(must_visit=[{"placeId": poi_id("Sagrada Família"), "name": "Sagrada Família", "addedBy": "uid-9"}])
+    saved["trip"] = trip(role="editor", extra_owner="uid-8",
+                         must_visit=[{"placeId": poi_id("Sagrada Família"), "name": "Sagrada Família", "addedBy": "uid-9"}])
     res = api.put("/trips/trip-1/must-visit?expectedVersion=0", json={"mustVisit": []})
     assert res.status_code == 403 and res.json()["error"]["code"] == "not_your_must_visit"
     assert len(saved["trip"].must_visit) == 1
+
+
+def test_put_lets_the_owner_drop_a_place_someone_else_added(api, saved):
+    saved["trip"] = trip(must_visit=[{"placeId": poi_id("Sagrada Família"), "name": "Sagrada Família", "addedBy": "uid-9"}])
+    assert api.put("/trips/trip-1/must-visit?expectedVersion=0", json={"mustVisit": []}).status_code == 200
+    assert saved["trip"].must_visit == []
 
 
 def test_put_can_drop_your_own_and_an_old_entry_is_the_owners(api, saved):
@@ -351,8 +358,15 @@ def test_adding_needs_a_member(api, saved, role):
     assert api.post("/trips/trip-1/must-visit", json={"placeId": poi_id("Sagrada Família"), "name": "x"}).status_code == 403
 
 
+def test_the_owner_removes_a_place_someone_else_added(api, saved):
+    saved["trip"] = trip(must_visit=[{"id": "theirs", "placeId": poi_id("Quimet & Quimet"), "name": "Quimet",
+                                      "addedBy": "uid-9"}])
+    assert api.delete("/trips/trip-1/must-visit/theirs").status_code == 200
+    assert saved["trip"].must_visit == []
+
+
 def test_only_the_person_who_added_a_place_removes_it(api, saved):
-    saved["trip"] = trip(must_visit=[
+    saved["trip"] = trip(role="editor", extra_owner="uid-8", must_visit=[
         {"id": "mine", "placeId": poi_id("Sagrada Família"), "name": "Sagrada Família", "addedBy": "uid-1"},
         {"id": "theirs", "placeId": poi_id("Quimet & Quimet"), "name": "Quimet", "addedBy": "uid-9"},
     ])
@@ -361,12 +375,6 @@ def test_only_the_person_who_added_a_place_removes_it(api, saved):
     assert api.delete("/trips/trip-1/must-visit/mine").status_code == 200
     assert [m.id for m in saved["trip"].must_visit] == ["theirs"]
     assert api.delete("/trips/trip-1/must-visit/mine").status_code == 200  # already gone: not an error
-
-
-def test_the_owner_cannot_remove_someone_elses_place_either(api, saved):
-    saved["trip"] = trip(must_visit=[{"id": "x1", "placeId": poi_id("Sagrada Família"), "name": "S", "addedBy": "uid-9"}])
-    assert saved["trip"].trip_members["uid-1"].role == "owner"
-    assert api.delete("/trips/trip-1/must-visit/x1").status_code == 403
 
 
 def test_an_old_entry_without_an_id_is_removed_by_its_place_id(api, saved):

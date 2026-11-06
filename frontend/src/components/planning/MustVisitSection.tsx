@@ -21,6 +21,8 @@ export interface MustVisitSectionProps {
   /** The trip as the page has it; null until it has loaded. Other members' changes arrive here through useLiveTrip. */
   trip: TripResponse | null;
   currentUserId?: string;
+  /** The trip's owner, who may remove anyone's must-visit. */
+  isOwner?: boolean;
   /** Where must-visits can be (the trip's stops); null until they are known. */
   context: MustVisitTripContext | null;
   /** Owners and editors. Anyone else (a shared, read-only view) sees the list with no add or remove. */
@@ -38,7 +40,8 @@ function whoAdded(place: MustVisitPlace): string {
 }
 
 /**
- * The trip's shared must-visit list. Any owner or editor adds places; you remove only the ones you added. Adding or
+ * The trip's shared must-visit list. Any owner or editor adds places; you remove only the ones you added, unless
+ * you own the trip (then any). Only the owner removes a place the group voted for, which vetoes it. Adding or
  * removing never plans the trip again: the section says the changes apply the next time the plan is generated, and
  * lists the places the last plan couldn't fit, with why.
  */
@@ -46,6 +49,7 @@ export default function MustVisitSection({
   tripId,
   trip,
   currentUserId,
+  isOwner = false,
   context,
   canEdit,
   results,
@@ -84,7 +88,11 @@ export default function MustVisitSection({
 
   function remove(place: MustVisitPlace) {
     void run("remove", () => removeTripMustVisit(tripId, place.id || place.placeId), (err) =>
-      err.code === NOT_YOUR_MUST_VISIT_CODE ? `Only ${whoAdded(place)} can remove ${place.name}. Ask them to remove it.` : err.message,
+      err.code !== NOT_YOUR_MUST_VISIT_CODE
+        ? err.message
+        : place.addedByVote
+          ? `The group voted for ${place.name}, so only the trip's owner can remove it.`
+          : `Only ${whoAdded(place)} or the trip's owner can remove ${place.name}. Ask one of them to remove it.`,
     );
   }
 
@@ -92,7 +100,8 @@ export default function MustVisitSection({
     <div className="space-y-3">
       <div>
         <h4 className="wp-h4">Must-visit places</h4>
-        <p className="wp-helper">Places the group wants on the trip. Each person can remove only the ones they added.</p>
+        <p className="wp-helper">Places the group wants on the trip. Each person can remove the ones they added, and the trip&apos;s owner can
+          remove any. Places the group voted for can only be removed by the owner, and votes won&apos;t add them back.</p>
       </div>
 
       {!trip ? (
@@ -110,7 +119,7 @@ export default function MustVisitSection({
             onChange={() => undefined}
             onAdd={add}
             onRemove={remove}
-            canRemove={(place) => !place.addedBy || place.addedBy === currentUserId}
+            canRemove={(place) => isOwner || (!place.addedByVote && (!place.addedBy || place.addedBy === currentUserId))}
             readOnly={!canEdit}
             emptyText={
               canEdit

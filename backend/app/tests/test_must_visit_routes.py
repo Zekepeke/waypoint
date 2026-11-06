@@ -91,18 +91,20 @@ def test_the_response_version_is_current_so_the_next_edit_is_not_refused(team):
     assert team.as_("ann").put(f"/trips/{team.id}/name?expectedVersion={removed}", json={"name": "Barna"}).status_code == 200
 
 
-def test_a_member_removes_their_own_but_not_a_colleagues_and_the_owner_cannot_either(team):
+def test_a_member_removes_their_own_but_not_a_colleagues_and_the_owner_removes_any(team):
     team.as_("ann").post(f"/trips/{team.id}/must-visit", json=SAGRADA)
     team.as_("bo").post(f"/trips/{team.id}/must-visit", json=PETITA)
     ann_entry, bo_entry = (next(m for m in team.stored() if m["addedBy"] == team.uid[n]) for n in ("ann", "bo"))
 
-    for who in ("bo", "owner"):
-        denied = team.as_(who).delete(f"/trips/{team.id}/must-visit/{ann_entry['id']}")
-        assert (denied.status_code, code(denied)) == (403, "not_your_must_visit")
+    denied = team.as_("bo").delete(f"/trips/{team.id}/must-visit/{ann_entry['id']}")
+    assert (denied.status_code, code(denied)) == (403, "not_your_must_visit")
     assert len(team.stored()) == 2
 
     assert team.as_("bo").delete(f"/trips/{team.id}/must-visit/{bo_entry['id']}").status_code == 200
     assert [m["name"] for m in team.stored()] == ["Sagrada Família"]
+
+    assert team.as_("owner").delete(f"/trips/{team.id}/must-visit/{ann_entry['id']}").status_code == 200
+    assert team.stored() == []
 
 
 def test_a_duplicate_is_400_naming_who_added_it(team):

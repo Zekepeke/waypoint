@@ -65,9 +65,29 @@ describe("MustVisitSection", () => {
     expect(screen.queryByRole("button", { name: "Remove Pantheon" })).not.toBeInTheDocument();
   });
 
-  it("an owner gets no Remove on a member's place either", () => {
-    renderSection({ currentUserId: "owner-uid" });
-    expect(screen.queryByRole("button", { name: /^Remove/ })).not.toBeInTheDocument();
+  it("offers Remove on a place the group voted for only to the owner, not even to the member whose vote decided it", () => {
+    const voted = place({ placeId: "v", name: "Trevi Fountain", addedBy: "me", addedByVote: true });
+    renderSection({ trip: tripWith([MINE, voted]) });
+    expect(screen.getByRole("button", { name: "Remove Colosseum" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Remove Trevi Fountain" })).not.toBeInTheDocument();
+    expect(screen.getByText("Picked by group vote (deciding vote: me_user)")).toBeInTheDocument();
+  });
+
+  it("explains that only the owner can remove a group pick when the server refuses", async () => {
+    api.removeTripMustVisit.mockRejectedValue(new ApiError(403, "not_your_must_visit", "picked by group vote", null));
+    const voted = place({ placeId: "v", name: "Trevi Fountain", addedBy: "other", addedByVote: true });
+    renderSection({ trip: tripWith([voted]), currentUserId: "owner-uid", isOwner: true });
+    await userEvent.click(screen.getByRole("button", { name: "Remove Trevi Fountain" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The group voted for Trevi Fountain, so only the trip's owner can remove it.",
+    );
+  });
+
+  it("the trip's owner gets Remove on everyone's places", () => {
+    renderSection({ currentUserId: "owner-uid", isOwner: true });
+    expect(screen.getByRole("button", { name: "Remove Colosseum" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove Pantheon" })).toBeInTheDocument();
+    expect(screen.getByText(/the trip's owner can remove any/)).toBeInTheDocument();
   });
 
   it("shows a loading state until the trip has loaded", () => {
@@ -142,7 +162,7 @@ describe("MustVisitSection", () => {
     // An older entry has no addedBy, so it looks removable; the server knows it is the owner's.
     renderSection({ trip: tripWith([place({ placeId: "z", name: "Old Bridge", addedBy: null, addedByUsername: "olive" })]) });
     await userEvent.click(screen.getByRole("button", { name: "Remove Old Bridge" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Only olive can remove Old Bridge. Ask them to remove it.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Only olive or the trip's owner can remove Old Bridge. Ask one of them to remove it.");
   });
 
   it("shows no error for a 409: the page reports it and loads the latest trip", async () => {

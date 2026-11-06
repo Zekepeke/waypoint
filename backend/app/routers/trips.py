@@ -43,6 +43,8 @@ from app.schemas.trips import (
     RoadTripRouteValidationRequest,
     RoadTripRouteValidationResponse,
     SuggestedPlaceOut,
+    SuggestionVoteIn,
+    SuggestionVotesOut,
     TripCreate,
     TripOut,
     TripSuggestedPlaces,
@@ -56,7 +58,7 @@ from app.services.weather import WeatherService
 from app.services.wikipedia import WikipediaService
 from recommendation_system.api import service as recommender_service
 from recommendation_system.api.dependencies import get_places_client
-from recommendation_system.config import get_recommender_config
+from recommendation_system.config import RecommenderConfig, get_recommender_config
 from recommendation_system.places import PlacesClient
 from recommendation_system.storage import repository as recommender_repo
 
@@ -1144,5 +1146,50 @@ def list_shared_locations(
 ) -> list[MemberLocation]:
     """Last shared position of every member sharing their location, with when it was sent. Members only."""
     return trips_service.list_shared_locations(db, caller, trip_id)
+
+
+@router.get(
+    "/{trip_id}/suggestion-votes",
+    response_model=SuggestionVotesOut,
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+def list_suggestion_votes(
+    trip_id: Annotated[str, Path()],
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> SuggestionVotesOut:
+    """Every member's vote on the trip's suggested activities. Members only. The planner listens to
+    trips/{id}/live/votes instead; this is the same data through the API."""
+    return trips_service.list_suggestion_votes(db, caller, trip_id)
+
+
+@router.put(
+    "/{trip_id}/suggestion-votes",
+    response_model=SuggestionVotesOut,
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def vote_on_suggestion(
+    trip_id: Annotated[str, Path()],
+    payload: SuggestionVoteIn,
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+    client: PlacesClient = Depends(get_places_client),
+    config: RecommenderConfig = Depends(get_recommender_config),
+) -> SuggestionVotesOut:
+    """Vote for a suggested activity (vote null takes the vote back), and get every vote back. Members only; a vote
+    doesn't change the trip's version. A vote that gives the place a majority of the trip's members (more than half)
+    adds it to the must-visit list, which does: see mustVisitAdded / mustVisitError in the response."""
+    return await trips_service.vote_on_suggestion(db, caller, trip_id, payload, client, config)
 
 

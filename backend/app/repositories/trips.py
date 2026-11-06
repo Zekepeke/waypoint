@@ -10,6 +10,7 @@ from google.cloud.firestore import Client as FirestoreClient
 from google.cloud.firestore_v1.base_query import FieldFilter
 from google.cloud.firestore_v1.field_path import FieldPath
 
+from app.repositories import suggestion_votes as votes_repo
 from app.repositories import trip_versions as versions
 from app.repositories.member_records import MEMBERS, write_member_removed
 from app.schemas.trips import MustVisitPlace, PlaceItem, TripCreate, TripOut
@@ -198,11 +199,16 @@ def set_must_visit(
     caller_uid: str, expected_version: Optional[int], max_places: int,
 ) -> Optional[TripOut]:
     """Replace the trip's must-visit list with these places, in this order, under the ownership rules
-    (must_visit_rules.replace_list): the list is read and written in one transaction."""
+    (must_visit_rules.replace_list): the list is read and written in one transaction. Group picks it drops are vetoed
+    (only the owner can drop them), and places it adds by hand lose any veto."""
 
     def apply(transaction, trip_ref, data):  # type: ignore[no-untyped-def]
-        stored = rules.replace_list(
-            list(data.get("mustVisit") or []), wanted_place_ids, new_docs, rules.members_map(data), caller_uid, max_places)
+        before = list(data.get("mustVisit") or [])
+        votes = votes_repo.read_in(transaction, trip_ref)
+        stored = rules.replace_list(before, wanted_place_ids, new_docs, rules.members_map(data), caller_uid, max_places)
+        wanted = set(wanted_place_ids)
+        dropped = {rules.entry_place_id(e) for e in before if rules.is_group_pick(e) and rules.entry_place_id(e) not in wanted}
+        votes_repo.queue_veto_changes(transaction, trip_ref, votes, veto=dropped, lift=set(new_docs))
         return {"mustVisit": stored}
 
     versions.mutate_trip(db, trip_id, expected_version, caller_uid, apply)
@@ -213,10 +219,14 @@ def add_must_visit(
     db: FirestoreClient, trip_id: str, doc: dict[str, Any], caller_uid: str, max_places: int
 ) -> Optional[TripOut]:
     """Append one must-visit place (MustVisitExists / MustVisitTooMany from the list as it is now). Adding is
-    independent of the rest of the trip, so it takes no expectedVersion, but it still bumps the version."""
+    independent of the rest of the trip, so it takes no expectedVersion, but it still bumps the version. A place
+    added by hand loses any veto on it."""
 
     def apply(transaction, trip_ref, data):  # type: ignore[no-untyped-def]
+        votes = votes_repo.read_in(transaction, trip_ref)
         entries = rules.add_entry(list(data.get("mustVisit") or []), doc, rules.members_map(data), max_places)
+        if not rules.is_group_pick(doc):
+            votes_repo.queue_veto_changes(transaction, trip_ref, votes, veto=set(), lift={rules.entry_place_id(doc)})
         return {"mustVisit": entries}
 
     versions.mutate_trip(db, trip_id, None, caller_uid, apply)
@@ -224,14 +234,33 @@ def add_must_visit(
 
 
 def remove_must_visit(db: FirestoreClient, trip_id: str, ref: str, caller_uid: str) -> Optional[TripOut]:
-    """Remove the caller's own must-visit place `ref` (NotYourMustVisit if someone else added it). Like adding,
-    it takes no expectedVersion and bumps the version."""
+    """Remove must-visit place `ref`, if the caller may (must_visit_rules.can_remove; NotYourMustVisit otherwise). A
+    group pick (only the owner can) is vetoed: votes don't add it again. Like adding, it takes no expectedVersion and
+    bumps the version."""
 
     def apply(transaction, trip_ref, data):  # type: ignore[no-untyped-def]
-        entries = rules.remove_entry(list(data.get("mustVisit") or []), ref, rules.members_map(data), caller_uid)
+        before = list(data.get("mustVisit") or [])
+        votes = votes_repo.read_in(transaction, trip_ref)
+        entries = rules.remove_entry(before, ref, rules.members_map(data), caller_uid)
+        found = rules.find_entry(before, ref)
+        if found is not None and rules.is_group_pick(found) and len(entries) < len(before):
+            votes_repo.queue_veto_changes(transaction, trip_ref, votes, veto={rules.entry_place_id(found)}, lift=set())
         return {"mustVisit": entries}
 
     versions.mutate_trip(db, trip_id, None, caller_uid, apply)
+    return get_trip(db, trip_id)
+
+
+def remove_group_pick(db: FirestoreClient, trip_id: str, place_id: str, updated_by: str) -> Optional[TripOut]:
+    """Take a place the group voted on off the list because its votes dropped below a majority (Story 41). Not a
+    veto: a majority can vote it back. Only an entry the group voted on goes (the same place added by hand stays)."""
+
+    def apply(transaction, trip_ref, data):  # type: ignore[no-untyped-def]
+        before = list(data.get("mustVisit") or [])
+        kept = [e for e in before if not (rules.is_group_pick(e) and rules.entry_place_id(e) == place_id)]
+        return {"mustVisit": kept} if len(kept) < len(before) else {}
+
+    versions.mutate_trip(db, trip_id, None, updated_by, apply)
     return get_trip(db, trip_id)
 
 

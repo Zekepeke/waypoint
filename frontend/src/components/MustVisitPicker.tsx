@@ -426,10 +426,16 @@ export function MustVisitPicker({
                 {(place.hint || place.address) && (
                   <span className="block text-xs text-(color:--color-text-secondary) truncate mt-0.5">{place.hint || place.address}</span>
                 )}
-                {place.addedByUsername && (
+                {place.addedByVote ? (
                   <span className="block text-xs text-(color:--color-text-secondary) truncate mt-0.5">
-                    Added by {place.addedByUsername}
+                    Picked by group vote{place.addedByUsername ? ` (deciding vote: ${place.addedByUsername})` : ""}
                   </span>
+                ) : (
+                  place.addedByUsername && (
+                    <span className="block text-xs text-(color:--color-text-secondary) truncate mt-0.5">
+                      Added by {place.addedByUsername}
+                    </span>
+                  )
                 )}
               </span>
               {!disabled && !readOnly && (canRemove?.(place) ?? true) && (

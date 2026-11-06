@@ -2915,8 +2915,13 @@ function getRegionBucket(text: string): string | null {
                   id="must-visit-search"
                   context={mustVisitContext}
                   value={mustVisit}
-                  // Editing a saved trip: a place another member added can't be taken off from here (the save would be refused).
-                  canRemove={(place) => !place.addedBy || place.addedBy === currentUser?.uid}
+                  // Editing a saved trip: a place another member added can't be taken off from here (the save would be
+                  // refused), unless you own the trip.
+                  canRemove={(place) =>
+                    (Boolean(currentUser) && editingTrip?.tripMembers?.[currentUser?.uid ?? ""]?.role === "owner") ||
+                    // A place the group voted for is the owner's to remove (a veto).
+                    (!place.addedByVote && (!place.addedBy || place.addedBy === currentUser?.uid))
+                  }
                   onChange={(places) => {
                     setMustVisit(places);
                     setMustVisitNotice(null);
