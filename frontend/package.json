@@ -9,7 +9,8 @@
     "lint": "eslint",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:acceptance": "vitest run src/test/acceptance"
+    "test:acceptance": "vitest run src/test/acceptance",
+    "test:US1-3": "python3 ../scripts/us1_3.py"
   },
   "dependencies": {
     "firebase": "^12.19.0",

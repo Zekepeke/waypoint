@@ -40,6 +40,7 @@ let role: "owner" | "editor";
 let version: number;
 let nameResponse: () => Response;
 let mustVisits: unknown[];
+let suggestions: unknown[];
 
 function member(r: string, username: string) {
   return { userId: "x", username, role: r, joinedAt: "2026-10-01T00:00:00Z", sharingLocation: false };
@@ -58,7 +59,7 @@ function workspace() {
     location: { lat: 41.4, lng: 2.17 },
   };
   const plan = {
-    tripId: "trip-1", status: "complete", version, legs: [], stops: [], suggestions: [],
+    tripId: "trip-1", status: "complete", version, legs: [], stops: [], suggestions,
     days: [{ date: "2026-11-02", dayNumber: 1, activities: [activity] }],
   };
   return { trip, plan, route: null };
@@ -74,6 +75,7 @@ beforeEach(() => {
   vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } });
   live = null;
   mustVisits = [];
+  suggestions = [];
   role = "editor";
   version = 4;
   nameResponse = () => json({ ...workspace().trip, name: "Renamed", version: version + 1 });
@@ -83,6 +85,11 @@ beforeEach(() => {
     const path = new URL(url).pathname;
     if (path === "/trips/trip-1/workspace") return Promise.resolve(json(workspace()));
     if (path === "/trips/trip-1/name" && init?.method === "PUT") return Promise.resolve(nameResponse());
+    if (path === "/trips/trip-1/preferences" && init?.method === "PUT") {
+      const changes = JSON.parse(init.body as string);
+      return Promise.resolve(json({ ...workspace().trip, preferences: { budget: 1000, ...changes }, version: version + 1 }));
+    }
+    if (path.startsWith("/trips/trip-1/plan") && init?.method === "PUT") return Promise.resolve(json({ ...workspace().plan, version: version + 1 }));
     return Promise.resolve(json({ error: { code: "not_found", message: "nothing here" } }, 404));
   });
   setPathname("/trip-planning", "id=trip-1");
@@ -187,5 +194,34 @@ describe("finding the must-visits", () => {
       expect(JSON.parse(search![1].body as string).q).toBe("cafe de flore"); // the picker searches in lower case
     });
     expect(screen.queryByRole("dialog", { name: /Add a place/ })).not.toBeInTheDocument(); // the picker closed
+  });
+});
+
+
+describe("US1 AC5: activities are excluded from the planning page, without replanning", () => {
+  const preferenceSaves = () =>
+    fetchMock.mock.calls.filter(([u, init]) => new URL(u).pathname === "/trips/trip-1/preferences" && init?.method === "PUT");
+  const generated = () => fetchMock.mock.calls.some(([u]) => new URL(u).pathname.endsWith("/generate"));
+
+  it("a suggested activity is excluded from the suggestions list", async () => {
+    suggestions = [{ placeId: "osm_N2", name: "Park Güell", category: "nature", location: { lat: 41.41, lng: 2.15 },
+                     score: 2.5, status: "suggested", rank: 1 }];
+    await openTrip("editor");
+    await userEvent.click(await screen.findByRole("button", { name: "Open additional activities" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Exclude Park Güell" }));
+    await waitFor(() => expect(preferenceSaves()).toHaveLength(1));
+    const saved = JSON.parse(preferenceSaves()[0][1].body as string);
+    expect(saved.excludedActivities.map((p: { placeId: string }) => p.placeId)).toEqual(["osm_N2"]);
+    expect(screen.queryByRole("button", { name: "Exclude Park Güell" })).not.toBeInTheDocument();  // off the list
+    expect(generated()).toBe(false);  // added to the list for later replans, not a replan now
+  });
+
+  it("an activity in the itinerary is taken out and excluded", async () => {
+    await openTrip("editor");
+    await userEvent.click(await screen.findByRole("button", { name: "Remove Sagrada Família" }));
+    await waitFor(() => expect(preferenceSaves()).toHaveLength(1));
+    const saved = JSON.parse(preferenceSaves()[0][1].body as string);
+    expect(saved.excludedActivities.map((p: { name: string }) => p.name)).toEqual(["Sagrada Família"]);
+    expect(generated()).toBe(false);
   });
 });

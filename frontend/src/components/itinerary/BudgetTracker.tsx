@@ -214,7 +214,6 @@ export default function BudgetTracker({
   stays,
   sideTrips,
 }: BudgetTrackerProps) {
-  const [open, setOpen] = useState(true);
   const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -318,133 +317,145 @@ export default function BudgetTracker({
   );
   if (live.localTransitUsd > 0) rows.push({ label: "Getting around", usd: live.localTransitUsd });
 
+  const left = live.budgetUsd != null ? live.budgetUsd - live.totalUsd : null;
   return (
-    <section className="rounded-xl border border-border bg-surface/40 p-3" aria-label="Trip budget">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="w-full flex items-center justify-between gap-2 bg-transparent border-0 p-0 cursor-pointer text-left"
-        aria-expanded={open}
-      >
-        <span className="min-w-0">
-          <span className="block font-display text-sm font-bold text-ink">
-            {live.budgetUsd != null ? "Trip budget" : "Estimated cost"}
-          </span>
-          <span className={`block text-[11px] mt-0.5 ${over ? "text-red-600 font-semibold" : "text-muted"}`}>
-            {live.budgetUsd != null
-              ? `${formatUsd(live.totalUsd)} of ${formatUsd(live.budgetUsd)}${over ? " (over budget)" : ""}`
-              : `About ${formatUsd(live.totalUsd)} per traveler`}
-          </span>
-        </span>
-        <span className="text-xs font-semibold text-amber shrink-0">{open ? "Hide" : "Show"}</span>
-      </button>
-
-      {live.budgetUsd != null && (
-        <div
-          className="mt-2.5 h-2 w-full rounded-full bg-border/60 overflow-hidden"
-          role="progressbar"
-          aria-valuemin={0}
-          aria-valuemax={Math.round(live.budgetUsd)}
-          aria-valuenow={Math.round(live.totalUsd)}
-          aria-label="Share of budget planned"
-        >
-          <div
-            className={`h-full rounded-full ${over ? "bg-red-500" : share > 0.9 ? "bg-amber" : "bg-green-600"}`}
-            style={{ width: `${Math.max(2, share * 100)}%` }}
-          />
-        </div>
-      )}
-
-      {open && (
-        <div className="mt-3 space-y-2">
-          <dl className="space-y-1.5">
-            {rows.map((row) => (
-              <div key={row.label} className="space-y-1.5">
-                <div className="flex items-baseline justify-between gap-3 text-xs">
-                  <dt className="text-muted min-w-0">
-                    <span className="text-ink">{row.label}</span>
-                    {row.note && <span className="block text-[10px] leading-snug">{row.note}</span>}
-                  </dt>
-                  <dd className="font-semibold text-ink tabular-nums shrink-0">{formatUsd(row.usd)}</dd>
-                </div>
-
-                {row.label === "Lodging" && multiStay && (
-                  <ul className="space-y-1 pl-2 border-l border-border/70">
-                    {stays!.map((stay) => (
-                      <li key={`${stay.checkInDate}-${stay.name}`} className="flex items-baseline justify-between gap-3 text-[11px]">
-                        <span className="min-w-0 text-muted">
-                          <span className="text-ink">{stay.name.split(",")[0]}</span>
-                          {" · "}
-                          {stay.hotel ? stay.hotel.name : "no hotel yet"}
-                          {" · "}
-                          {stay.nights} night{stay.nights === 1 ? "" : "s"}
-                        </span>
-                        <span className="shrink-0 tabular-nums text-ink">
-                          {stay.hotel?.totalPriceUsd ? formatUsd(stay.hotel.totalPriceUsd) : "—"}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {row.label.startsWith("Flights to extra") && sideTrips && sideTrips.legs.length > 0 && (
-                  <ul className="space-y-1 pl-2 border-l border-border/70">
-                    {sideTrips.legs.map((leg) => {
-                      const fare = fareOf(leg.flight);
-                      return (
-                        <li key={leg.label} className="flex items-baseline justify-between gap-3 text-[11px]">
-                          <span className="min-w-0 text-muted">
-                            <span className="text-ink">{leg.label}</span>
-                            {leg.flight ? ` · ${leg.flight.airline}` : " · no flight found"}
-                          </span>
-                          <span className="shrink-0 tabular-nums text-ink">{fare != null ? formatUsd(fare) : "est."}</span>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-                {row.label === "Lodging" && !multiStay && (
-                  <div className="pt-1 pb-1">
-                    <HotelDetailsWidget
-                      tripId={tripId}
-                      hotel={activeHotel ?? hotel ?? hotelResponse?.hotel}
-                      hotelResponse={hotelResponse}
-                      destinationCity={destinationCity ?? summary.transport.destination}
-                      checkInDate={startDate}
-                      checkOutDate={endDate}
-                      defaultExpanded={true}
-                      canEdit={Boolean(onChangeBudget)}
-                      onHotelSelect={(selected) => {
-                        setActiveHotel(selected);
-                        onHotelSelect?.(selected);
-                      }}
-                    />
-                  </div>
-                )}
-              </div>
-            ))}
-            <div className="flex items-baseline justify-between gap-3 text-xs border-t border-border pt-1.5">
-              <dt className="font-semibold text-ink">Total</dt>
-              <dd className="font-bold text-ink tabular-nums">{formatUsd(live.totalUsd)}</dd>
+    <section className="text-xs" aria-label="Trip budget">
+      {/* The total, as the flight card shows its route: big monospaced figures with small labels */}
+      <div className="rounded-xl border border-border/60 bg-surface/50 p-3">
+        <div className="flex items-end justify-between gap-3">
+          <div className="min-w-0">
+            <span className="block text-[11px] font-medium text-muted">
+              {live.budgetUsd != null ? "Planned" : "Estimated cost"}
+            </span>
+            <span className="block text-2xl font-extrabold text-ink font-mono tracking-tight tabular-nums">
+              {formatUsd(live.totalUsd)}
+            </span>
+          </div>
+          {live.budgetUsd != null && (
+            <div className="min-w-0 text-right">
+              <span className="block text-[11px] font-medium text-muted">Budget</span>
+              <span className="block text-base font-extrabold text-ink font-mono tracking-tight tabular-nums">
+                {formatUsd(live.budgetUsd)}
+              </span>
             </div>
-          </dl>
+          )}
+        </div>
+        {live.budgetUsd != null && (
+          <>
+            <div
+              className="mt-2.5 h-1.5 w-full rounded-full bg-border/60 overflow-hidden"
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={Math.round(live.budgetUsd)}
+              aria-valuenow={Math.round(live.totalUsd)}
+              aria-label="Share of budget planned"
+            >
+              <div
+                className={`h-full rounded-full ${over ? "bg-red-500" : share > 0.9 ? "bg-amber" : "bg-teal-500"}`}
+                style={{ width: `${Math.max(2, share * 100)}%` }}
+              />
+            </div>
+            <span
+              className={`mt-1.5 inline-block text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                over
+                  ? "text-red-700 bg-red-500/10 border-red-500/20"
+                  : "text-emerald-700 bg-emerald-500/10 border-emerald-500/20"
+              }`}
+            >
+              {over ? `${formatUsd(-(left ?? 0))} over budget` : `${formatUsd(left ?? 0)} left`}
+            </span>
+          </>
+        )}
+      </div>
+
+      {/* What it's made of: one line each, the stays and side-trip flights under theirs */}
+      <dl className="mt-2 divide-y divide-border/50">
+        {rows.map((row) => (
+          <div key={row.label} className="py-2 space-y-1.5">
+            <div className="flex items-baseline justify-between gap-3">
+              <dt className="min-w-0">
+                <span className="font-semibold text-ink">{row.label}</span>
+                {row.note && <span className="block text-[11px] text-muted leading-snug truncate">{row.note}</span>}
+              </dt>
+              <dd className="font-bold text-ink font-mono tabular-nums shrink-0">{formatUsd(row.usd)}</dd>
+            </div>
+
+            {row.label === "Lodging" && multiStay && (
+              <ul className="space-y-1">
+                {stays!.map((stay) => (
+                  <li key={`${stay.checkInDate}-${stay.name}`} className="flex items-baseline justify-between gap-3 text-[11px]">
+                    <span className="min-w-0 truncate text-muted">
+                      <span className="text-ink">{stay.name.split(",")[0]}</span>
+                      {" · "}
+                      {stay.hotel ? stay.hotel.name : "no hotel yet"}
+                      {" · "}
+                      {stay.nights} night{stay.nights === 1 ? "" : "s"}
+                    </span>
+                    <span className="shrink-0 font-mono tabular-nums text-ink">
+                      {stay.hotel?.totalPriceUsd ? formatUsd(stay.hotel.totalPriceUsd) : "—"}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {row.label.startsWith("Flights to extra") && sideTrips && sideTrips.legs.length > 0 && (
+              <ul className="space-y-1">
+                {sideTrips.legs.map((leg) => {
+                  const fare = fareOf(leg.flight);
+                  return (
+                    <li key={leg.label} className="flex items-baseline justify-between gap-3 text-[11px]">
+                      <span className="min-w-0 truncate text-muted">
+                        <span className="text-ink">{leg.label}</span>
+                        {leg.flight ? ` · ${leg.flight.airline}` : " · no flight found"}
+                      </span>
+                      <span className="shrink-0 font-mono tabular-nums text-ink">{fare != null ? formatUsd(fare) : "est."}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {row.label === "Lodging" && !multiStay && (
+              <HotelDetailsWidget
+                tripId={tripId}
+                hotel={activeHotel ?? hotel ?? hotelResponse?.hotel}
+                hotelResponse={hotelResponse}
+                destinationCity={destinationCity ?? summary.transport.destination}
+                checkInDate={startDate}
+                checkOutDate={endDate}
+                defaultExpanded={false}
+                canEdit={Boolean(onChangeBudget)}
+                // the page saves the pick (once); without it the widget saves it as the trip's hotel
+                onHotelSelect={
+                  onHotelSelect
+                    ? (selected) => {
+                        setActiveHotel(selected);
+                        onHotelSelect(selected);
+                      }
+                    : undefined
+                }
+              />
+            )}
+          </div>
+        ))}
+      </dl>
+
+      {/* Bottom row, as the flight card's: what the numbers mean, and changing the budget */}
+      <div className="pt-2.5 border-t border-border/50 space-y-2">
+        <div className="flex items-start justify-between gap-2">
           <p className={`text-[11px] leading-snug ${over ? "text-red-600" : "text-muted"}`}>
             {statusMessage(summary, live)}
           </p>
-          <p className="text-[10px] text-muted leading-snug">
-            Estimates for one traveler from typical local prices.{" "}
-            {live.lodgingUsd === 0 && "Hotels aren't in this estimate yet. "}
-            The budget is a limit: when the plan fits under it, nothing changes.
-          </p>
-          {onChangeBudget &&
-            (draft == null ? (
-              <button
-                type="button"
-                onClick={() => setDraft(String(Math.round(live.budgetUsd ?? summary.cheapestPlanUsd ?? live.totalUsd)))}
-                className="text-xs font-semibold text-amber bg-transparent border-0 p-0 cursor-pointer hover:underline"
-              >
-                {live.budgetUsd != null ? "Change budget" : "Set a budget"}
-              </button>
-            ) : (
+          {onChangeBudget && draft == null && (
+            <button
+              type="button"
+              onClick={() => setDraft(String(Math.round(live.budgetUsd ?? summary.cheapestPlanUsd ?? live.totalUsd)))}
+              className="shrink-0 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-black bg-teal-500/10 hover:bg-teal-500/20 border border-teal-500/30 dark:bg-teal-900/30 dark:border-teal-700 transition-all cursor-pointer shadow-xs"
+            >
+              {live.budgetUsd != null ? "Change budget" : "Set a budget"}
+            </button>
+          )}
+        </div>
+        {onChangeBudget && draft != null && (
               <form
                 className="space-y-1.5"
                 onSubmit={(event) => {
@@ -461,7 +472,7 @@ export default function BudgetTracker({
                       value={draft}
                       onChange={(e) => setDraft(e.target.value)}
                       aria-label="New budget in US dollars"
-                      className="w-full rounded-md border border-border bg-panel pl-5 pr-2 py-1 text-xs text-ink focus:outline-none focus:border-amber"
+                      className="w-full rounded-md border border-border bg-panel pl-5 pr-2 py-1 text-xs text-ink focus:outline-none focus:border-teal-500"
                       disabled={saving}
                       autoFocus
                     />
@@ -469,7 +480,7 @@ export default function BudgetTracker({
                   <button
                     type="submit"
                     disabled={saving}
-                    className="rounded-md bg-amber px-2.5 py-1 text-xs font-semibold text-white border-0 cursor-pointer disabled:opacity-60"
+                    className="rounded-lg bg-teal-600 hover:bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white border-0 shadow-xs transition-colors cursor-pointer disabled:opacity-60"
                   >
                     {saving ? "Replanning…" : "Save & replan"}
                   </button>
@@ -492,9 +503,13 @@ export default function BudgetTracker({
                 )}
                 {error && <p className="text-[11px] text-red-600">{error}</p>}
               </form>
-            ))}
-        </div>
-      )}
+        )}
+        <p className="text-[10px] text-muted leading-snug">
+          Estimates for one traveler from typical local prices.{" "}
+          {live.lodgingUsd === 0 && "Hotels aren't in this estimate yet. "}
+          The budget is a limit: when the plan fits under it, nothing changes.
+        </p>
+      </div>
     </section>
   );
 }
