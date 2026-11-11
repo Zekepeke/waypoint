@@ -29,7 +29,11 @@ let firestore: Promise<Firestore> | null = null;
  * NEXT_PUBLIC_FIREBASE_FIRESTORE_EMULATOR_HOST is set, e.g. 127.0.0.1:8080.
  */
 export function getFirestoreDb(): Promise<Firestore> {
-  firestore ??= import("firebase/firestore").then(({ connectFirestoreEmulator, getFirestore }) => {
+  firestore ??= import("firebase/firestore").then(({ connectFirestoreEmulator, getFirestore, setLogLevel }) => {
+    // The listeners' stream drops whenever the network does (sleep, a new wifi, an ad blocker) and the SDK reconnects
+    // on its own, warning "WebChannelConnection RPC 'Listen' stream ... transport errored" each time. Real failures
+    // (permission denied, a listener giving up) still reach the listeners' error callbacks and are logged as errors.
+    setLogLevel("error");
     const db = getFirestore(app);
     const host = process.env.NEXT_PUBLIC_FIREBASE_FIRESTORE_EMULATOR_HOST;
     if (host) {

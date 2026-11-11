@@ -4,6 +4,7 @@
 
 import React, { useState } from "react";
 import type { HotelOption } from "@/lib/api";
+import { hiddenDayLabel } from "@/lib/hiddenDates";
 
 /*
  * A stay's hotel, drawn like the flight card (components/planning/PlanningMapArea.tsx): a header with an icon badge, the
@@ -40,6 +41,8 @@ function usd(n: number): string {
 
 function shortDate(iso?: string | null): string | null {
   if (!iso) return null;
+  const hidden = hiddenDayLabel(iso);
+  if (hidden) return hidden;
   const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
   const date = new Date(y, (m || 1) - 1, d || 1);
   return Number.isNaN(date.getTime()) ? null : date.toLocaleDateString("en-US", { month: "short", day: "numeric" });

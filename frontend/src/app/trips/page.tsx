@@ -6,6 +6,8 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError, deleteTrip, listTrips, updateTripName, type TripResponse } from "@/lib/api";
 import EditableTripTitle from "@/components/EditableTripTitle";
 import InviteInbox from "@/components/InviteInbox";
+import PhotoCredit from "@/components/PhotoCredit";
+import TripPhotoDialog from "@/components/TripPhotoDialog";
 import { getDefaultTripPhoto } from "@/lib/defaultTripPhotos";
 import { lookupKnownAirportOrCityCoords } from "@/lib/cityCoords";
 import { getNormalizedCoords } from "@/lib/mapCache";
@@ -240,6 +242,26 @@ export default function TripsPage() {
     } catch (err) {
       if (previous !== undefined) setName(previous);
       throw err instanceof ApiError ? new Error(err.message) : err;
+    }
+  }
+
+  // The trip whose photo is being changed (TripPhotoDialog).
+  const [photoTripId, setPhotoTripId] = useState<string | null>(null);
+  const photoTrip = trips.find((t) => t.id === photoTripId) ?? null;
+
+  function handlePhotoSaved(updated: TripResponse) {
+    const photo = { imageUrl: updated.imageUrl ?? null, imageCredit: null, imageCreditUrl: null };
+    setTrips((current) => current.map((t) => (t.id === updated.id ? { ...t, ...photo } : t)));
+    try {
+      const stored = JSON.parse(localStorage.getItem("waypoint_trips") || "[]");
+      if (Array.isArray(stored)) {
+        localStorage.setItem(
+          "waypoint_trips",
+          JSON.stringify(stored.map((t: { id?: string }) => (t && t.id === updated.id ? { ...t, ...photo } : t)))
+        );
+      }
+    } catch {
+      // The draft copy only fills in placeholders; the saved trip has the new photo
     }
   }
 
@@ -560,23 +582,7 @@ export default function TripsPage() {
                       alt={trip.name}
                       loading="lazy"
                     />
-                    {trip.imageCredit && (
-                      <span className="wp-card-chip wp-card-chip--end wp-card-credit">
-                        {trip.imageCreditUrl ? (
-                          <a
-                            href={trip.imageCreditUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={(e) => e.stopPropagation()}
-                            className="hover:underline"
-                          >
-                            {trip.imageCredit}
-                          </a>
-                        ) : (
-                          trip.imageCredit
-                        )}
-                      </span>
-                    )}
+                    {trip.imageCredit && <PhotoCredit credit={trip.imageCredit} url={trip.imageCreditUrl} />}
                     <div className="wp-card-badges">
                       <span className="wp-badge">{tag}</span>
                       {!isOwner && <span className="wp-badge">Can Edit</span>}
@@ -606,6 +612,25 @@ export default function TripsPage() {
                             onClick={(e) => {
                               e.preventDefault();
                               e.stopPropagation();
+                              setPhotoTripId(trip.id);
+                            }}
+                            onKeyDown={(e) => e.stopPropagation()}
+                            title="Change trip photo"
+                            aria-label={`Change photo: ${trip.name}`}
+                            className="wp-icon-button shrink-0"
+                          >
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <path d="M4 8h3l2-3h6l2 3h3v11H4z" />
+                              <circle cx="12" cy="13" r="3.5" />
+                            </svg>
+                          </button>
+                        )}
+                        {trip.canEdit && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
                               setRenamingTripId(trip.id);
                             }}
                             onKeyDown={(e) => e.stopPropagation()}
@@ -621,10 +646,11 @@ export default function TripsPage() {
                       </span>
                     </div>
 
-                    {/* Owner attribution for shared trips */}
-                    {!isOwner && trip.ownerName && (
-                      <p className="wp-caption mt-2 font-medium" style={{ color: "var(--color-accent)" }}>
-                        Created by @{trip.ownerName}
+                    {/* Owner attribution for shared trips: its line's room is kept even without a name, so View
+                        itinerary sits in the same place on every shared trip's card. */}
+                    {!isOwner && (
+                      <p className="wp-caption mt-2 font-medium min-h-[1lh] truncate" style={{ color: "var(--color-accent)" }}>
+                        {trip.ownerName ? `Created by @${trip.ownerName}` : ""}
                       </p>
                     )}
 
@@ -752,6 +778,16 @@ export default function TripsPage() {
       )}
 
       {/* Confirmation Modal */}
+      {photoTrip && (
+        <TripPhotoDialog
+          open
+          tripId={photoTrip.id}
+          tripName={photoTrip.name}
+          currentUrl={photoTrip.imageUrl || getDefaultTripPhoto(photoTrip.destination, photoTrip.style).url}
+          onClose={() => setPhotoTripId(null)}
+          onSaved={handlePhotoSaved}
+        />
+      )}
       <Modal
         open={tripToDelete !== null}
         onClose={() => setTripToDelete(null)}

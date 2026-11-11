@@ -8,21 +8,27 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Iterable, Optional, Union
+from typing import TYPE_CHECKING, Any, Awaitable, Iterable, Optional, Union
 
 from google.cloud.firestore import Client as FirestoreClient
 from starlette.concurrency import run_in_threadpool
 
+if TYPE_CHECKING:
+    from app.schemas.trips import TripOut
+
 from app.errors import RecommendationsNotGenerated, TripNotFound
 from app.repositories import trip_versions as versions
+from app.repositories.trips import TRIPS
 from app.services.weather import WeatherService
 from app.services.wikipedia import WikipediaService
 from recommendation_system import engine, search
-from recommendation_system.budget import summarize
-from recommendation_system.config import RecommenderConfig, get_recommender_settings
+from recommendation_system.budget import summarize, with_estimates
+from recommendation_system.trip_styles import derive_styles
+from recommendation_system.config import RecommenderConfig, get_recommender_config, get_recommender_settings
 from recommendation_system.domain import Bubble, LatLng, MustVisitSkip, ResolvedStop, RouteLeg, SearchPool
 from recommendation_system.engine import GenerationResult
 from recommendation_system.places import PlacesClient
+from recommendation_system.places import unsuitable
 from recommendation_system.places.details import WikiDetailsClient, fill_plan_details
 from recommendation_system.places.http import shared_http
 from recommendation_system.places.photos import PlacePhotoFinder
@@ -344,7 +350,7 @@ def _build_fallback_result(request: GenerateRequest, config: RecommenderConfig, 
             Day(
                 date=day_date,
                 day_index=day_i,
-                kind="explore" if request.trip_type == "destination" else ("drive" if day_i > 0 else "explore"),
+                kind="explore" if request.trip_type == "destination" else ("transit" if day_i > 0 else "explore"),
                 stop_index=min(day_i, len(request.stops) - 1) if request.stops else 0,
                 stop_name=stop_name,
                 activities=acts,
@@ -423,6 +429,7 @@ async def generate_for_trip(
     await wait_for_pending_save(trip_id)  # an earlier generation still saving: re-plan from what it saves
     fingerprint = search_fingerprint(request, config)
     activity_types = searched_activity_types(request, config)
+    await run_in_threadpool(unsuitable.known_gone.refresh, db)  # places found gone since, never picked again
     stored = None if request.refresh_search else await run_in_threadpool(
         _stored_pool, db, trip_id, fingerprint, activity_types)
     if stored and request.trip_type == "road_trip" and await _went_somewhere_excluded(stored[0], request, client, config):
@@ -444,9 +451,11 @@ async def generate_for_trip(
             MustVisitOutsideTrip,
             RouteNotComputable,
             RouteNotDrivable,
+            TripTooShort,
         )
+        # The traveler's to fix (a 422 that says what to change), not a search failure to cover with a placeholder plan.
         if isinstance(exc, (LocationNotFound, LocationNotAnArea, RouteNotDrivable, RouteNotComputable,
-                            MustVisitNotFound, MustVisitOutsideTrip, MustVisitIsArea)):
+                            MustVisitNotFound, MustVisitOutsideTrip, MustVisitIsArea, TripTooShort)):
             raise
         logger.warning("Place search failed, falling back to baseline: %r", exc)
         result = _build_fallback_result(request, config, now)
@@ -479,7 +488,7 @@ async def generate_for_trip(
         except Exception as wiki_exc:
             logger.warning("Wikipedia photo enrichment failed: %s", wiki_exc)
 
-    details = asyncio.ensure_future(_fill_details(result.days, result.recommendations))
+    details = asyncio.ensure_future(_fill_details(result.days, result.recommendations, db=db, config=config))
 
     async def place_photos() -> dict[str, dict[str, Any]]:
         # Pictures only once the places are chosen and their details are in: one burst of Wikimedia requests at a
@@ -508,8 +517,14 @@ async def generate_for_trip(
             repo.save_generation(db, trip_id, request=request, recommendations=recs, days=days,
                                  metadata=saved, generated_at=now)
             # Only now is the plan complete for anyone reading it, so this is when other members' pages are told.
+            # The styles its plan shows go with it, for Browse Trips (a trip made without choosing any).
+            from app.services.trip_preview import map_points
+
             try:
-                versions.bump_version(db, trip_id, updated_by)
+                versions.bump_version(db, trip_id, updated_by, fields={
+                    "derivedStyles": derive_styles(days, config),
+                    "mapPoints": map_points(saved, request.round_trip),  # where it goes, for Browse Trips' map
+                })
             except TripNotFound:  # deleted while it was being planned: nobody is left to tell
                 logger.info("Trip %s was deleted while its plan was being made", trip_id)
             except Exception:
@@ -718,12 +733,18 @@ def plan_response(trip_id: str, latest: Optional[dict[str, Any]], days: list[Day
     )
 
 
-async def _fill_details(days: list[Day], recommendations: list[Recommendation]) -> None:
-    """What each place is, its website and article (places/details.py); never fails the request."""
+async def _fill_details(days: list[Day], recommendations: list[Recommendation], *, db: Optional[FirestoreClient] = None,
+                        config: Optional[RecommenderConfig] = None) -> None:
+    """What each place is, its website and article (places/details.py); never fails the request. Then any place its
+    article shows gone ("was a restaurant", "has since closed") is left out of the plan and remembered as gone, so
+    later plans don't pick it (places/unsuitable.py)."""
     started = time.perf_counter()
     try:
         client = WikiDetailsClient(shared_http(), get_recommender_settings().wikimedia_user_agent)
         await fill_plan_details(days, recommendations, client)
+        dropped = unsuitable.drop_from_plan(days, recommendations, config or get_recommender_config(), db)
+        if dropped:
+            logger.info("Left out of the plan, gone or blocked: %s", ", ".join(dropped))
     except Exception as exc:
         logger.warning("Place details lookup failed: %r", exc)
     logger.info("Place details took %.2fs", time.perf_counter() - started)
@@ -785,8 +806,9 @@ def current_budget(latest: Optional[dict[str, Any]], days: list[Day]) -> Optiona
     if not stored or any(a.estimated_cost_usd is None for d in days for a in d.activities if a.place_id or a.is_meal):
         return None
     generated = BudgetSummary.model_validate(stored)
-    return summarize(days, generated.transport, generated.budget_usd, float(latest.get("transitPerDayUsd") or 0.0),
-                     cheapest_plan_usd=generated.cheapest_plan_usd, fitted=generated.fitted)
+    current = summarize(days, generated.transport, generated.budget_usd, float(latest.get("transitPerDayUsd") or 0.0),
+                        cheapest_plan_usd=generated.cheapest_plan_usd, fitted=generated.fitted)
+    return with_estimates(current, generated.transport_estimate, generated.lodging_per_night_usd, days)
 
 
 def _changed_days(stored: list[Day], edited: list[Day]) -> list[Day]:
@@ -796,6 +818,35 @@ def _changed_days(stored: list[Day], edited: list[Day]) -> list[Day]:
 
     before = {d.date: visits(d) for d in stored}
     return [d for d in edited if before.get(d.date) != visits(d)]
+
+
+def convert_legacy_styles(db: FirestoreClient, trip: "TripOut", days: list[Day]) -> None:
+    """A trip read with its plan that's missing what it keeps about it (derived_styles or map_points None: planned
+    before they were kept): store them in the background, after the response. Trips that have both are left alone."""
+    if (trip.derived_styles is not None and trip.map_points is not None) or not days:
+        return
+    from recommendation_system.config import get_recommender_config
+
+    asyncio.get_running_loop().run_in_executor(
+        None, remember_trip_styles, db, trip.id, [d.model_copy(deep=True) for d in days], get_recommender_config(),
+        bool(trip.round_trip or trip.is_round_trip))
+
+
+def remember_trip_styles(
+    db: FirestoreClient, trip_id: str, days: list[Day], config: RecommenderConfig, round_trip: bool = False,
+) -> None:
+    """Store what a legacy trip's plan shows (its styles, and its map points from the stored plan's stops), when its
+    plan is read. Derived data, not an edit: no version bump, no updatedAt. Best effort: the next read tries again."""
+    from app.services.trip_preview import map_points
+
+    try:
+        fields: dict[str, Any] = {"derivedStyles": derive_styles(days, config)}
+        latest = repo.load_latest(db, trip_id)
+        if latest:
+            fields["mapPoints"] = map_points(latest, round_trip)
+        db.collection(TRIPS).document(trip_id).update(fields)
+    except Exception as exc:
+        logger.warning("Couldn't store trip %s's styles: %r", trip_id, exc)
 
 
 def save_plan_edits(
@@ -816,7 +867,7 @@ def save_plan_edits(
         # Only the days whose visits moved are written; the rest are already stored as they are.
         repo.queue_plan_edits(db, transaction, trip_id, _changed_days(stored, days), changed)
         saved[:] = days
-        return {}
+        return {"derivedStyles": derive_styles(days, config)}  # the plan's styles, as edited
 
     version = versions.mutate_trip(db, trip_id, expected_version, updated_by, apply)
     return saved, version
@@ -903,7 +954,7 @@ async def get_plan_for_trip(
         recs = pool.places()
         by_id = {r.place_id: r for r in recs}
         try:  # capped like the weather: whatever is still missing is looked up on the next read
-            await asyncio.wait_for(_fill_details(days, recs), WEATHER_BUDGET_S)
+            await asyncio.wait_for(_fill_details(days, recs, db=db), WEATHER_BUDGET_S)
         except asyncio.TimeoutError:
             logger.warning("Place details for trip %s ran long; showing what came back", trip_id)
         suggestions = [by_id.get(s.place_id, s) for s in suggestions]
@@ -912,6 +963,9 @@ async def get_plan_for_trip(
         if found:
             _store_in_background(trip_id, repo.save_place_details, db, trip_id, found)
 
+    # Places found gone or blocked since this plan was made aren't shown (places/unsuitable.py): trips planned before
+    # a rule existed lose them too. The stored plan keeps them; the next edit or generation leaves them out.
+    unsuitable.drop_from_plan(days, suggestions, get_recommender_config(), None)
     logger.info("Read trip %s's plan in %.2fs%s", trip_id, time.perf_counter() - started,
                 f" (filled in {', '.join(filled)})" if filled else "")
     return plan_response(trip_id, latest, days, suggestions)

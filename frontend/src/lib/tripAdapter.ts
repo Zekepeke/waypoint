@@ -6,6 +6,7 @@
  */
 
 import type { StopInput } from "./api";
+import { hiddenDayLabel } from "@/lib/hiddenDates";
 
 export const STYLE_UI_TO_ENGINE: Record<string, string> = {
   // Dropdown style labels/values
@@ -182,6 +183,8 @@ import type { TripLocation, SwapSuggestion, PlaceInfo } from "@/app/trip-plannin
 
 export function formatPlanDate(dateStr?: string | null): string | null {
   if (!dateStr) return null;
+  // A shared trip's stand-in date: no date to show (the day's title already says "Day N").
+  if (hiddenDayLabel(dateStr)) return null;
   try {
     const parts = dateStr.split("-");
     if (parts.length === 3) {
@@ -445,7 +448,7 @@ export function adaptPlanToTripLocations(
 
     plan.days.forEach((day, dayIdx) => {
       const dayNum = (day.dayIndex ?? dayIdx) + 1;
-      const dayDateFormatted = formatPlanDate(day.date) || `Day ${dayNum}`;
+      const dayDateFormatted = hiddenDayLabel(day.date) ? "" : formatPlanDate(day.date) || `Day ${dayNum}`;
       const dayTitle = `Day ${dayNum} · ${day.stopName || `Stop ${dayNum}`}`;
       days.push({ dayNumber: dayNum, planDate: day.date, dayTitle, dayDate: dayDateFormatted, dayWeather: day.weather,
                   kind: day.kind });

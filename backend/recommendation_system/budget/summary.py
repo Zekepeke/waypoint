@@ -24,6 +24,22 @@ def price_activity(activity: Activity, place: Optional[Place], country_code: Opt
     activity.cost_note = cost.note
 
 
+def with_estimates(
+    summary: Optional[BudgetSummary], transport_estimate: Optional[TransportCost], lodging_per_night: Optional[float],
+    days: list[Day],
+) -> Optional[BudgetSummary]:
+    """The summary with what the trip leaves out estimated: getting there (when it suggests no travel) and lodging,
+    a night's rate for each night of the plan (every day but the last)."""
+    if summary is None:
+        return None
+    nights = max(0, len(days) - 1)
+    return summary.model_copy(update={
+        "transport_estimate": transport_estimate,
+        "lodging_per_night_usd": lodging_per_night,
+        "lodging_estimate_usd": round(lodging_per_night * nights, 2) if lodging_per_night is not None else None,
+    })
+
+
 def summarize(
     days: list[Day],
     transport: TransportCost,

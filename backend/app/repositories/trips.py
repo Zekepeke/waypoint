@@ -136,6 +136,18 @@ def get_trip(db: FirestoreClient, trip_id: str) -> Optional[TripOut]:
     return TripOut.model_validate({**data, "id": trip_id})
 
 
+# What a list of trips needs from each (a card on Browse Trips, the homepage or My Trips, and what suggestions rank by):
+# a trip document also holds its stored flight and hotel options, often hundreds of KB, which a list never shows.
+# Lists read only these fields (Firestore's select); opening a trip reads it whole.
+LIST_FIELDS = (
+    "name", "tripType", "startDate", "endDate", "isRoundTrip", "roundTrip", "visibility", "isPublic", "sharedUserIds",
+    "isSharedOnHomepage", "destinationSummary", "description", "primaryDestination", "primaryDestinationPlaceId",
+    "additionalStops", "startingCity", "startingCityPlaceId", "endingCity", "stops", "preferences", "tripMembers",
+    "memberIds", "memberUids", "createdAt", "updatedAt", "version", "updatedBy", "imageUrl", "imageCredit",
+    "imageCreditUrl", "derivedStyles", "mapPoints",
+)
+
+
 def list_user_trips(db: FirestoreClient, user_uid: str) -> list[TripOut]:
     """Every trip the user belongs to: the memberIds query, then the legacy ways a trip recorded its members, for
     trips the backfill hasn't reached. A failing query is logged and skipped, so one broken source doesn't hide the
@@ -170,16 +182,18 @@ def list_user_trips(db: FirestoreClient, user_uid: str) -> list[TripOut]:
                 logger.warning("My Trips: skipped trip %s (%s query, uid=%s): %r", snap.id, label, user_uid, exc)
 
     trips_col = db.collection(TRIPS)
-    collect("memberIds", lambda: trips_col.where(filter=FieldFilter("memberIds", "array_contains", user_uid)))
+    collect("memberIds", lambda: trips_col.where(
+        filter=FieldFilter("memberIds", "array_contains", user_uid)).select(LIST_FIELDS))
     collect(
         "tripMembers",
         lambda: trips_col.where(
-            filter=FieldFilter(FieldPath("tripMembers", user_uid, "role").to_api_repr(), ">=", "")),
+            filter=FieldFilter(FieldPath("tripMembers", user_uid, "role").to_api_repr(), ">=", "")).select(LIST_FIELDS),
     )
-    collect("sharedUserIds", lambda: trips_col.where(filter=FieldFilter("sharedUserIds", "array_contains", user_uid)))
+    collect("sharedUserIds", lambda: trips_col.where(
+        filter=FieldFilter("sharedUserIds", "array_contains", user_uid)).select(LIST_FIELDS))
     collect(
         "memberUids",
-        lambda: trips_col.where(filter=FieldFilter("memberUids", "array_contains", user_uid)),
+        lambda: trips_col.where(filter=FieldFilter("memberUids", "array_contains", user_uid)).select(LIST_FIELDS),
         legacy_owner=True,
     )
     return trips
@@ -287,6 +301,26 @@ def set_public(
     return get_trip(db, trip_id)
 
 
+def set_image(db: FirestoreClient, trip_id: str, image_url: str) -> Optional[TripOut]:
+    """Point the trip at a photo of its own (one the traveler chose: no credit line). None if the trip doesn't exist."""
+    db.collection(TRIPS).document(trip_id).update({
+        "imageUrl": image_url,
+        "imageCredit": None,
+        "imageCreditUrl": None,
+        "updatedAt": datetime.now(timezone.utc),
+    })
+    return get_trip(db, trip_id)
+
+
+def set_description(db: FirestoreClient, trip_id: str, description: Optional[str]) -> Optional[TripOut]:
+    """Set (or, with None, clear) the trip's description. None if the trip doesn't exist."""
+    db.collection(TRIPS).document(trip_id).update({
+        "description": description,
+        "updatedAt": datetime.now(timezone.utc),
+    })
+    return get_trip(db, trip_id)
+
+
 def list_browse_trips(db: FirestoreClient, limit: int) -> list[TripOut]:
     """Public trips their owners listed in Browse Trips, most recently updated first. The newest `limit` are read, so
     the cost is `limit` documents however many trips are listed. Needs the composite index in
@@ -297,7 +331,23 @@ def list_browse_trips(db: FirestoreClient, limit: int) -> list[TripOut]:
         .where(filter=FieldFilter("isSharedOnHomepage", "==", True))
         .order_by("updatedAt", direction=firestore.Query.DESCENDING)
         .limit(limit)
+        .select(LIST_FIELDS)
     )
+    return [TripOut.model_validate({**(snap.to_dict() or {}), "id": snap.id}) for snap in query.stream()]
+
+
+def list_browse_trips_after(db: FirestoreClient, after: Optional[datetime], limit: int) -> list[TripOut]:
+    """The next `limit` listed trips, newest first, updated before `after` (None: from the newest). Browse Trips reads
+    them a batch at a time as the traveler pages through (services/browse.py). Same index as list_browse_trips."""
+    query = (
+        db.collection(TRIPS)
+        .where(filter=FieldFilter("isPublic", "==", True))
+        .where(filter=FieldFilter("isSharedOnHomepage", "==", True))
+        .order_by("updatedAt", direction=firestore.Query.DESCENDING)
+    )
+    if after is not None:
+        query = query.start_after({"updatedAt": after})
+    query = query.limit(limit).select(LIST_FIELDS)
     return [TripOut.model_validate({**(snap.to_dict() or {}), "id": snap.id}) for snap in query.stream()]
 
 

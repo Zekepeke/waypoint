@@ -99,6 +99,13 @@ def test_bump_version_changes_only_the_version(emulator_db, trip):
     assert trips_repo.get_trip(emulator_db, created.id).name == "Rome"
 
 
+def test_bump_version_writes_a_new_plans_styles_with_it(emulator_db, trip):
+    created, caller = trip
+    assert versions.bump_version(emulator_db, created.id, caller.uid, fields={"derivedStyles": ["museums"]}) == 1
+    stored = trips_repo.get_trip(emulator_db, created.id)
+    assert stored.derived_styles == ["museums"] and stored.name == "Rome"
+
+
 def test_a_missing_trip_is_not_found(emulator_db):
     with pytest.raises(TripNotFound):
         versions.mutate_trip(emulator_db, "no-such-trip", 0, "u", lambda txn, ref, data: {})

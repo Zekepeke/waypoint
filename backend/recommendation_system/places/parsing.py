@@ -8,6 +8,7 @@ from typing import Any, Optional
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import LatLng, Place
 from recommendation_system.places.opening_hours import parse_opening_hours
+from recommendation_system.places.unsuitable import osm_says_gone
 
 # Waypoint types whose places are named for their cuisine ("tapas" -> "tapas_restaurant").
 CUISINE_TYPES = {"restaurant"}
@@ -101,6 +102,8 @@ def parse_place(feature: dict[str, Any], config: RecommenderConfig, allow_untype
     raw = (props.get("datasource") or {}).get("raw") or {}
     name = text(props.get("name"), raw.get("name"))
     if name is None or props.get("lat") is None or props.get("lon") is None:
+        return None
+    if osm_says_gone(raw):  # a disused:/abandoned:/was: tag, or an end_date past: it isn't there any more
         return None
     categories = list(props.get("categories") or [])
     wikidata = text(raw.get("wikidata"), (props.get("wiki_and_media") or {}).get("wikidata"))

@@ -120,7 +120,7 @@ def test_a_plan_read_stores_the_details_it_filled_in(store, config, monkeypatch)
     suggestion = next(r for r in store.saved["trip-3"]["recs"] if r.status == "suggested")
     suggestion.about = None
 
-    async def fill(days: list[Day], recs: list[Recommendation]) -> None:
+    async def fill(days: list[Day], recs: list[Recommendation], **_: Any) -> None:
         for rec in recs:
             rec.about = rec.about or f"About {rec.name}"
 

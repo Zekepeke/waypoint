@@ -339,6 +339,14 @@ class SourcesConfig(BaseModel):
     landmark_famous_notability: int
     wikipedia_exclude: list[str]
     wikipedia_gone: list[str]
+    # Places that no longer exist or are on the blocklist (places/unsuitable.py): words in a name marking it closed,
+    # closures in an article's opening, the kinds a first sentence's "was a ..." is about, and the blocklist.
+    place_gone_name_words: list[str] = Field(default_factory=lambda: ["closed", "permanently closed", "defunct",
+                                                                        "demolished"])
+    place_gone_phrases: list[str] = Field(default_factory=list)
+    place_gone_kinds: list[str] = Field(default_factory=list)
+    blocked_place_phrases: list[str] = Field(default_factory=list)
+    blocked_place_wikidata: list[str] = Field(default_factory=list)
     wikipedia_extra_types: dict[str, list[str]]
     wikipedia_location_words: list[str]
     landmark_merge_m: float
@@ -444,6 +452,7 @@ class BudgetConfig(BaseModel):
     ground_usd_per_km: float = Field(ge=0)
     fuel_usd_per_km: float = Field(ge=0)
     local_transit_per_day: float = Field(ge=0)
+    lodging_per_night_usd: float = Field(default=150.0, ge=0)
     fit_strengths: list[float]
     price_reference_usd: float = Field(gt=0)
     cost_penalty_cap: float = Field(gt=0)
@@ -554,6 +563,10 @@ class RecommenderConfig(BaseModel):
     usual_hours: dict[str, str] = Field(default_factory=dict)
     styles: dict[str, StyleConfig]
     default_styles: list[str]
+    # category -> the one style its visits count toward when a trip's styles are worked out from its plan
+    # (recommendation_system/trip_styles.py), for a trip made without choosing any. Each category counts once, so
+    # broad styles that share categories (history, cities, roadside...) don't all tie with the specific ones.
+    inferred_styles: dict[str, str] = Field(default_factory=dict)
     search: SearchConfig
     road_trip: RoadTripConfig
     off_path: OffPathConfig
@@ -577,6 +590,12 @@ class RecommenderConfig(BaseModel):
         unknown = set(self.default_styles) - self.styles.keys()
         if unknown:
             raise ValueError(f"default_styles references unknown styles {sorted(unknown)}")
+        unknown = set(self.inferred_styles) - self.categories.keys()
+        if unknown:
+            raise ValueError(f"inferred_styles references unknown categories {sorted(unknown)}")
+        unknown = set(self.inferred_styles.values()) - self.styles.keys()
+        if unknown:
+            raise ValueError(f"inferred_styles references unknown styles {sorted(unknown)}")
         unknown = set(self.road_trip.always_styles) - self.styles.keys()
         if unknown:
             raise ValueError(f"road_trip.always_styles references unknown styles {sorted(unknown)}")

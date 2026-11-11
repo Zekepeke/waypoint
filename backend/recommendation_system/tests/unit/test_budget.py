@@ -167,6 +167,27 @@ def test_disabled_suggest_transport_leaves_flight_out(config):
     assert cost.kind == "none" and cost.usd == 0 and "disabled" in cost.note.lower()
 
 
+def test_a_trip_without_travel_suggestions_still_has_its_flight_estimated(config):
+    """For someone viewing the trip shared: what getting there would cost, though the trip itself leaves it out."""
+    pool = SearchPool(stops=[_stop(41.39, 2.17, "Barcelona")], legs=[], candidates=[])
+    chicago = _stop(41.88, -87.63, "Chicago")
+    estimate = budget.transport_estimate(make_request(suggest_transport=False), pool, chicago, config)
+    assert estimate is not None and estimate.kind == "flight" and 900 <= estimate.usd <= 1100
+    # With suggestions on, the trip's own transport already has it.
+    assert budget.transport_estimate(make_request(), pool, chicago, config) is None
+
+
+def test_lodging_is_estimated_for_every_night_at_the_destinations_price_level(config):
+    from recommendation_system.schemas import BudgetSummary, Day, TransportCost
+
+    pool = SearchPool(stops=[_stop(41.39, 2.17, "Barcelona")], legs=[], candidates=[])
+    per_night = budget.lodging_per_night(pool, config)
+    assert per_night == round(config.budget.lodging_per_night_usd * config.budget.index_of("es") / 5) * 5
+    days = [Day(date=f"2026-06-0{i}", day_index=i - 1, kind="explore", stop_name="Barcelona") for i in range(1, 5)]
+    summary = budget.with_estimates(BudgetSummary(transport=TransportCost(kind="none")), None, per_night, days)
+    assert summary.lodging_estimate_usd == per_night * 3  # four days, three nights
+
+
 def test_road_trip_pays_fuel_for_every_km(config):
     pool = SearchPool(stops=[_stop(32.8, -96.8, "Dallas"), _stop(37.3, -107.9, "Durango")],
                       legs=[RouteLeg(distance_km=1100, duration_min=660)], candidates=[])

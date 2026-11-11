@@ -3,28 +3,40 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import TripShelf from "@/components/landing/TripShelf";
-import type { FeaturedTrip } from "@/lib/api";
+import type { BrowseTrip } from "@/lib/api";
 
-const api = vi.hoisted(() => ({ listFeaturedTrips: vi.fn(), listBrowseTrips: vi.fn() }));
+const api = vi.hoisted(() => ({ listBrowseTrips: vi.fn() }));
 vi.mock("@/lib/api", () => api);
 
-const trip = (slug: string, days: number, stops: number): FeaturedTrip => ({
-  id: `premade-${slug}`,
-  name: slug,
+const trip = (id: string, overrides: Partial<BrowseTrip> = {}): BrowseTrip => ({
+  id,
+  name: id,
   tripType: "destination",
-  destinationSummary: slug,
-  days,
-  stops,
-  route: [{ lat: 38.7, lng: -9.1 }, { lat: 38.8, lng: -9.4 }],
+  startDate: "2026-06-01",
+  endDate: "2026-06-05",
+  destinationSummary: "Lisbon, Portugal",
+  ownerUsername: "maria",
+  pace: "moderate",
+  styles: ["museums"],
+  updatedAt: "2026-05-01T00:00:00Z",
+  ...overrides,
 });
 
-const FEATURED = [trip("lisbon", 5, 17), trip("pch", 7, 22), trip("smokies", 3, 7)];
-const WITH_PHOTOS = [trip("yosemite", 4, 11), trip("italy", 9, 27)];
+const LISTED = [
+  trip("Lisbon Tiles", { description: "Five days of tiles and tarts." }),
+  trip("West Coast Drive", {
+    tripType: "road_trip",
+    destinationSummary: "San Diego, CA, United States of America → Seattle, WA, United States of America",
+    startDate: "2026-07-01",
+    endDate: "2026-07-02",
+  }),
+  trip("Kyoto Weekend", { destinationSummary: "Kyoto, Japan", endDate: "2026-06-02" }),
+];
 const noop = () => {};
 const filters = { region: "all", style: "all" as const, duration: "all" };
 
 beforeEach(() => {
-  api.listBrowseTrips.mockResolvedValue([]);
+  api.listBrowseTrips.mockReset();
   // jsdom has no scrolling.
   Element.prototype.scrollTo = vi.fn();
   Element.prototype.scrollBy = vi.fn();
@@ -39,93 +51,98 @@ beforeEach(() => {
 
 const renderShelf = (f = filters) => render(<TripShelf filters={f} setStyle={noop} clearFilters={noop} />);
 
-describe("TripShelf premade trips", () => {
-  it("shows placeholders while the trips load, then a card per real trip", async () => {
-    let resolve: (t: FeaturedTrip[]) => void = noop;
-    api.listFeaturedTrips.mockReturnValue(new Promise((r) => (resolve = r)));
+describe("TripShelf: travelers' trips only", () => {
+  it("shows placeholders while the trips load, then a card per listed trip", async () => {
+    let resolve: (t: BrowseTrip[]) => void = noop;
+    api.listBrowseTrips.mockReturnValue(new Promise((r) => (resolve = r)));
     renderShelf();
-    expect(screen.getByRole("list", { name: "Premade trips" })).toHaveAttribute("aria-busy", "true");
-    expect(screen.queryByRole("link", { name: /Lisbon/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "Travelers' trips" })).toHaveAttribute("aria-busy", "true");
 
-    await act(async () => resolve(FEATURED));
-    expect(screen.getByRole("list", { name: "Premade trips" })).toHaveAttribute("aria-busy", "false");
-    expect(screen.getAllByRole("link", { name: /Lisbon|Pacific Coast|Smoky/ })).toHaveLength(3);
+    await act(async () => resolve(LISTED));
+    expect(screen.getByRole("list", { name: "Travelers' trips" })).toHaveAttribute("aria-busy", "false");
+    expect(screen.getAllByRole("link", { name: /Lisbon Tiles|West Coast Drive|Kyoto Weekend/ })).toHaveLength(3);
   });
 
-  it("links every card to the trip's read-only view and takes its numbers from the trip", async () => {
-    api.listFeaturedTrips.mockResolvedValue(FEATURED);
+  it("has no premade (hardcoded) trips", async () => {
+    api.listBrowseTrips.mockResolvedValue(LISTED);
     renderShelf();
-    const lisbon = await screen.findByRole("link", { name: /Five days in Lisbon/ });
-    expect(lisbon).toHaveAttribute("href", "/trip-planning?id=premade-lisbon");
-    expect(within(lisbon).getByText("5 days")).toBeInTheDocument();
-    expect(within(lisbon).getByText(/17 stops/)).toBeInTheDocument();
-    for (const link of screen.getAllByRole("link", { name: /Lisbon|Pacific Coast|Smoky/ })) {
-      expect(link.getAttribute("href")).toMatch(/^\/trip-planning\?id=premade-[a-z0-9-]+$/);
-    }
+    await screen.findByRole("link", { name: /Lisbon Tiles/ });
+    expect(screen.queryByText(/Five days in Lisbon|Pacific Coast Highway/)).not.toBeInTheDocument();
   });
 
-  it("shows all ten trips, each linking to its own read-only trip", async () => {
-    const slugs = ["lisbon", "pch", "smokies", "tokyo", "route66", "chicago", "yosemite", "mexico-city", "italy", "kyoto"];
-    api.listFeaturedTrips.mockResolvedValue(slugs.map((slug, i) => trip(slug, i + 2, 10 + i)));
+  it("shortens where a trip goes and shows its description", async () => {
+    api.listBrowseTrips.mockResolvedValue(LISTED);
     renderShelf();
-    await screen.findByRole("link", { name: /Five days in Lisbon/ });
-    const hrefs = screen.getAllByRole("link").map((a) => a.getAttribute("href")).filter((h) => h?.startsWith("/trip-planning"));
-    expect(hrefs).toEqual(slugs.map((slug) => `/trip-planning?id=premade-${slug}`));
+    const drive = await screen.findByRole("link", { name: /West Coast Drive/ });
+    expect(within(drive).getByText("San Diego → Seattle")).toBeInTheDocument();
+    expect(drive).toHaveAttribute("href", "/trip-planning?id=West%20Coast%20Drive");
+    const lisbon = screen.getByRole("link", { name: /Lisbon Tiles/ });
+    expect(within(lisbon).getByText("Five days of tiles and tarts.")).toBeInTheDocument();
   });
 
-  it("shows no ratings, review counts or prices", async () => {
-    api.listFeaturedTrips.mockResolvedValue(FEATURED);
-    const { container } = renderShelf();
-    await screen.findByRole("link", { name: /Lisbon/ });
-    expect(container.textContent).not.toMatch(/★|\(\d+\)|reviews|\$/);
-  });
+  it("filters by region and by length", async () => {
+    api.listBrowseTrips.mockResolvedValue(LISTED);
+    const { unmount } = renderShelf({ ...filters, region: "asia" });
+    expect(await screen.findByRole("link", { name: /Kyoto Weekend/ })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Lisbon Tiles/ })).not.toBeInTheDocument();
+    unmount();
 
-  it("names the photographer on the card, with the license, for every photo that asks for it", async () => {
-    api.listFeaturedTrips.mockResolvedValue(WITH_PHOTOS);
-    renderShelf();
-    const yosemite = await screen.findByRole("link", { name: /Four days in Yosemite/ });
-    const credit = within(yosemite).getByText("Diliff, CC BY-SA 3.0");
-    expect(credit).toHaveClass("wp-card-credit");
-    const italy = screen.getByRole("link", { name: /Tuscany to the Amalfi Coast/ });
-    expect(within(italy).getByText("Bernard Gagnon, CC BY 4.0")).toHaveClass("wp-card-credit");
-  });
-
-  it("filters by the real trip's length", async () => {
-    api.listFeaturedTrips.mockResolvedValue(FEATURED);
     renderShelf({ ...filters, duration: "weekend" });
-    expect(await screen.findByRole("link", { name: /Smoky/ })).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: /Lisbon/ })).not.toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: /Kyoto Weekend/ })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /West Coast Drive/ })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Lisbon Tiles/ })).not.toBeInTheDocument();
   });
 
-  it("shows a calm fallback, never a made-up card, when the trips can't load, and retries", async () => {
-    api.listFeaturedTrips.mockRejectedValueOnce(new Error("503")).mockResolvedValueOnce(FEATURED);
+  it("shows a calm fallback when the trips can't load, and retries", async () => {
+    api.listBrowseTrips.mockRejectedValueOnce(new Error("503")).mockResolvedValueOnce(LISTED);
     vi.spyOn(console, "warn").mockImplementation(noop);
     renderShelf();
     const note = await screen.findByRole("status");
-    expect(within(note).getByText("Premade trips aren't loading right now")).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: /Lisbon/ })).not.toBeInTheDocument();
-    expect(within(note).getByRole("link", { name: "Plan your own" })).toBeInTheDocument();
-
+    expect(within(note).getByText("Trips aren't loading right now")).toBeInTheDocument();
     await userEvent.click(within(note).getByRole("button", { name: "Try again" }));
-    expect(await screen.findByRole("link", { name: /Lisbon/ })).toBeInTheDocument();
-    expect(api.listFeaturedTrips).toHaveBeenCalledTimes(2);
+    expect(await screen.findByRole("link", { name: /Lisbon Tiles/ })).toBeInTheDocument();
+    expect(api.listBrowseTrips).toHaveBeenCalledTimes(2);
   });
 
-  it("treats an empty answer (nothing seeded yet) like a failure", async () => {
-    api.listFeaturedTrips.mockResolvedValue([]);
+  it("says there are no shared trips yet when none are listed", async () => {
+    api.listBrowseTrips.mockResolvedValue([]);
     renderShelf();
-    expect(await screen.findByText("Premade trips aren't loading right now")).toBeInTheDocument();
+    expect(await screen.findByText("No shared trips yet")).toBeInTheDocument();
   });
 
-  it("asks for only as many community trips as it shows", async () => {
-    api.listFeaturedTrips.mockResolvedValue(FEATURED);
+  it("asks for only as many trips as it shows", async () => {
+    api.listBrowseTrips.mockResolvedValue(LISTED);
     renderShelf();
     await waitFor(() => expect(api.listBrowseTrips).toHaveBeenCalledWith(12));
   });
 
-  it("says no trips match when filters rule out every premade trip", async () => {
-    api.listFeaturedTrips.mockResolvedValue(FEATURED);
-    renderShelf({ ...filters, region: "asia" });
+  it("says no trips match when filters rule out every listed trip", async () => {
+    api.listBrowseTrips.mockResolvedValue(LISTED);
+    renderShelf({ ...filters, region: "oceania" });
     expect(await screen.findByText("No trips match those filters")).toBeInTheDocument();
+  });
+
+  it("labels Waypoint_Originals' trips as curated and everyone else's as community", async () => {
+    api.listBrowseTrips.mockResolvedValue([
+      trip("Team Lisbon", { ownerUsername: "Waypoint_Originals" }),
+      trip("Maria's Lisbon", { ownerUsername: "maria" }),
+    ]);
+    renderShelf();
+    const curated = await screen.findByRole("link", { name: /Team Lisbon/ });
+    expect(within(curated).getByText("Curated by Waypoint")).toBeInTheDocument();
+    expect(within(curated).getByText(/· Curated trip$/)).toBeInTheDocument();
+    const community = screen.getByRole("link", { name: /Maria's Lisbon/ });
+    expect(within(community).getByText("Shared by a traveler")).toBeInTheDocument();
+    expect(within(community).getByText(/· Community trip$/)).toBeInTheDocument();
+  });
+
+  it("ends every card with View itinerary", async () => {
+    api.listBrowseTrips.mockResolvedValue(LISTED);
+    renderShelf();
+    await screen.findByRole("link", { name: /Lisbon Tiles/ });
+    for (const card of screen.getAllByRole("link", { name: /Lisbon Tiles|West Coast Drive|Kyoto Weekend/ })) {
+      const cta = within(card).getByText("View itinerary");
+      expect(cta.parentElement?.lastElementChild).toBe(cta); // last in the card's body, pinned to its bottom
+    }
   });
 });

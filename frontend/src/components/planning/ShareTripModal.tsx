@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui";
-import { updateTripVisibility, type TripMember } from "@/lib/api";
+import { updateTripDescription, updateTripVisibility, type TripMember } from "@/lib/api";
 import TripExportOptions, { type TripExportFormat } from "./TripExportOptions";
 
 type ShareTab = "share" | "export";
@@ -33,7 +33,13 @@ interface ShareTripModalProps {
   /** Whether the trip is listed in Browse Trips (isSharedOnHomepage); only a public trip can be. */
   tripIsListed?: boolean;
   onPublicUpdated?: (visibility: Visibility) => void;
+  /** What the trip is about, shown on its Browse Trips card. Only the owner can write it. */
+  tripDescription?: string | null;
+  onDescriptionUpdated?: (description: string | null) => void;
 }
+
+/** The backend's limit (TRIP_DESCRIPTION_MAX). */
+const DESCRIPTION_MAX = 500;
 
 interface Visibility {
   isPublic: boolean;
@@ -51,6 +57,8 @@ export default function ShareTripModal({
   tripIsPublic = false,
   tripIsListed = false,
   onPublicUpdated,
+  tripDescription = null,
+  onDescriptionUpdated,
 }: ShareTripModalProps) {
   const [copied, setCopied] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<ShareTab>("share");
@@ -60,6 +68,12 @@ export default function ShareTripModal({
   const isPublic = pendingPublic?.isPublic ?? tripIsPublic;
   const isListed = pendingPublic?.isListed ?? (tripIsPublic && tripIsListed);
   const isSavingPublic = pendingPublic !== null;
+  // The description being written; null until the owner starts typing (then the trip's own is shown).
+  const [draft, setDraft] = useState<string | null>(null);
+  const [savingDescription, setSavingDescription] = useState(false);
+  const [descriptionNote, setDescriptionNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const description = draft ?? tripDescription ?? "";
+  const descriptionChanged = draft !== null && draft.trim() !== (tripDescription ?? "").trim();
 
   // Handle escape key
   useEffect(() => {
@@ -82,6 +96,23 @@ export default function ShareTripModal({
       navigator.clipboard.writeText(shareUrl);
       setCopied(true);
       setTimeout(() => setCopied(false), 2500);
+    }
+  }
+
+  async function saveDescription() {
+    if (draft === null) return;
+    setSavingDescription(true);
+    setDescriptionNote(null);
+    try {
+      const updatedTrip = await updateTripDescription(tripId, draft);
+      onDescriptionUpdated?.(updatedTrip.description ?? null);
+      setDraft(null);
+      setDescriptionNote({ ok: true, text: "Description saved" });
+    } catch (err: unknown) {
+      console.error("Failed to save the trip description:", err);
+      setDescriptionNote({ ok: false, text: err instanceof Error ? err.message : "Couldn't save the description." });
+    } finally {
+      setSavingDescription(false);
     }
   }
 
@@ -239,6 +270,49 @@ export default function ShareTripModal({
                     }`}
                   />
                 </button>
+              </div>
+
+              {/* What the trip is about: written before listing it, shown on its Browse Trips card */}
+              <div className="space-y-1.5 p-2.5 rounded-xl border border-border bg-surface-muted/30">
+                <label htmlFor="trip-description" className="text-xs font-semibold text-ink">
+                  Trip description
+                </label>
+                <p className="text-[11px] text-muted">
+                  {isOwner
+                    ? "Shown on the trip's card in Browse Trips. Write it before you list the trip, or edit it any time."
+                    : "Only the trip owner can change this"}
+                </p>
+                <textarea
+                  id="trip-description"
+                  value={description}
+                  onChange={(e) => {
+                    setDraft(e.target.value.slice(0, DESCRIPTION_MAX));
+                    setDescriptionNote(null);
+                  }}
+                  readOnly={!isOwner}
+                  rows={3}
+                  maxLength={DESCRIPTION_MAX}
+                  placeholder={isOwner ? "What makes this trip worth taking? Highlights, who it suits, tips…" : "No description yet"}
+                  className="w-full rounded-lg border border-border bg-panel px-2.5 py-2 text-xs text-ink placeholder:text-muted focus:outline-none focus:border-teal-500 resize-y"
+                />
+                {isOwner && (
+                  <div className="flex items-center justify-between gap-3">
+                    <span
+                      className={`text-[11px] ${descriptionNote ? (descriptionNote.ok ? "text-teal-700" : "text-rose-600") : "text-muted"}`}
+                      role={descriptionNote ? "status" : undefined}
+                    >
+                      {descriptionNote?.text ?? `${description.length}/${DESCRIPTION_MAX}`}
+                    </span>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={saveDescription}
+                      disabled={!descriptionChanged || savingDescription || !tripId}
+                    >
+                      {savingDescription ? "Saving…" : "Save description"}
+                    </Button>
+                  </div>
+                )}
               </div>
 
               {/* Browse Trips listing: only for public trips */}

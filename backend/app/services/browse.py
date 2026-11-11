@@ -1,0 +1,350 @@
+"""Browse Trips, a page at a time (GET /trips/browse/page and /trips/browse/suggested): the page asks for 12 trips
+and gets 12, and more only when the traveler presses View more, searches, or filters, never the whole list.
+
+Listed trips are read newest first in batches (FETCH_BATCH), each batch checked against the section (curated or
+community), the search and the filters, until a page is full; the cursor is when the last trip looked at was updated,
+so the next page carries on from there. Suggestions rank every listed trip for the traveler (up to SUGGEST_SCAN of the
+newest), so they're ranked here, from a listing shared by everyone (listing), and kept per traveler
+(services/suggestions.py).
+
+Regions and the search match the way the homepage's shelf still reads its 12 trips in the browser
+(frontend/src/lib/browseFilters.ts); suggestions are only worked out here.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Literal, Optional
+
+from google.cloud.firestore import Client as FirestoreClient
+
+from app.repositories import trips as trips_repo
+from app.schemas.trips import BrowseTripOut, TripOut
+from app.schemas.users import UserOut
+
+PAGE_SIZE = 12
+FETCH_BATCH = 40
+# At most this many trips are looked at for one page (a search that matches almost nothing stops here, and says so
+# with a cursor to carry on from).
+MAX_SCAN = 400
+SUGGEST_SCAN = 300
+STARTER_COUNT = 6
+STARTER_REASON = "Picked by the Waypoint team to get you started"
+CURATED_USERNAME = "waypoint_originals"
+
+Section = Literal["curated", "community", "all"]
+Region = Literal["north-america", "latin-america", "europe", "asia", "africa-middle-east", "oceania"]
+Budget = Literal["budget", "moderate", "premium"]
+
+
+# --- Regions, from where a trip says it goes (as lib/browseFilters.ts) ---
+
+_COUNTRIES: dict[str, str] = {
+    **dict.fromkeys(["united states", "united states of america", "usa", "canada", "mexico"], "north-america"),
+    **dict.fromkeys([
+        "guatemala", "belize", "costa rica", "panama", "el salvador", "honduras", "nicaragua", "cuba",
+        "dominican republic", "jamaica", "puerto rico", "bahamas", "brazil", "argentina", "chile", "peru", "colombia",
+        "ecuador", "bolivia", "uruguay", "paraguay", "venezuela"], "latin-america"),
+    **dict.fromkeys([
+        "united kingdom", "uk", "england", "scotland", "wales", "ireland", "france", "germany", "italy", "spain",
+        "portugal", "netherlands", "belgium", "luxembourg", "switzerland", "austria", "greece", "croatia", "slovenia",
+        "hungary", "poland", "czechia", "czech republic", "slovakia", "denmark", "norway", "sweden", "finland",
+        "iceland", "estonia", "latvia", "lithuania", "romania", "bulgaria", "serbia", "montenegro", "albania", "malta",
+        "cyprus", "monaco", "andorra"], "europe"),
+    **dict.fromkeys([
+        "japan", "china", "south korea", "korea", "taiwan", "hong kong", "thailand", "vietnam", "viet nam", "cambodia",
+        "laos", "malaysia", "singapore", "indonesia", "philippines", "india", "nepal", "sri lanka", "maldives",
+        "mongolia"], "asia"),
+    **dict.fromkeys([
+        "turkey", "türkiye", "united arab emirates", "israel", "jordan", "qatar", "saudi arabia", "oman", "egypt",
+        "morocco", "tunisia", "south africa", "kenya", "tanzania", "namibia", "botswana", "ghana", "nigeria"],
+        "africa-middle-east"),
+    **dict.fromkeys(["australia", "new zealand", "fiji"], "oceania"),
+}
+_US_AND_CANADA_CODES = frozenset((
+    "al ak az ar ca co ct de fl ga id il in ia ks ky la me md ma mi mn ms mo mt ne nv nh nj nm ny nc nd oh ok or pa ri "
+    "sc sd tn tx ut vt va wa wv wi wy dc on qc bc ab mb sk ns nb nl pe").split())
+_FROM_LAND_MASS = {"north_america": "north-america", "hawaii": "north-america", "puerto_rico": "latin-america",
+                   "japan": "asia", "oceania": "oceania", "iceland": "europe"}
+
+
+def _place_region(place: str) -> Optional[str]:
+    from app.services.trips import _region_bucket
+
+    parts = [p.strip() for p in place.lower().split(",") if p.strip()]
+    for part in reversed(parts):
+        if part in _COUNTRIES:
+            return _COUNTRIES[part]
+    if any(part in _US_AND_CANADA_CODES for part in parts[1:]):
+        return "north-america"
+    bucket = _region_bucket(place)
+    return _FROM_LAND_MASS.get(bucket) if bucket else None
+
+
+def trip_regions(summary: str) -> set[str]:
+    """Every region a trip goes through: a road trip's summary names each end ("Paris, France → Berlin, Germany")."""
+    return {r for place in re.split(r"→|->", summary) if (r := _place_region(place))}
+
+
+# --- Matching ---
+
+MAX_TRIP_DAYS = 30  # the longest trip the trip form allows
+
+
+@dataclass
+class Filters:
+    q: str = ""
+    region: Optional[str] = None
+    styles: list[str] = field(default_factory=list)
+    budget: Optional[str] = None
+    # Trip length, days, both ends included: None for no limit on that side.
+    min_days: Optional[int] = None
+    max_days: Optional[int] = None
+
+
+def trip_days(trip: BrowseTripOut) -> int:
+    return (trip.end_date - trip.start_date).days + 1
+
+
+def is_curated(trip: BrowseTripOut) -> bool:
+    return (trip.owner_username or "").lower() == CURATED_USERNAME
+
+
+def _matches_search(trip: BrowseTripOut, q: str) -> bool:
+    words = q.lower().split()
+    if not words:
+        return True
+    haystack = " ".join([
+        trip.name, trip.destination_summary, f"@{trip.owner_username}" if trip.owner_username else "", trip.pace,
+        *trip.styles, "road trip" if trip.trip_type == "road_trip" else "destination",
+    ]).lower()
+    return all(word in haystack for word in words)
+
+
+def matches(trip: BrowseTripOut, section: Section, filters: Filters) -> bool:
+    if section == "curated" and not is_curated(trip):
+        return False
+    if section == "community" and is_curated(trip):
+        return False
+    if not _matches_search(trip, filters.q):
+        return False
+    if filters.region and filters.region not in trip_regions(trip.destination_summary):
+        return False
+    if filters.styles and not set(trip.styles) & set(filters.styles):
+        return False
+    if filters.budget and trip.budget_band != filters.budget:
+        return False
+    if filters.min_days is not None and trip_days(trip) < filters.min_days:
+        return False
+    if filters.max_days is not None and trip_days(trip) > filters.max_days:
+        return False
+    return True
+
+
+# --- Pages ---
+
+@dataclass
+class Page:
+    items: list[BrowseTripOut]
+    next_cursor: Optional[str]
+
+
+def _listed(trips: list[TripOut]) -> list[BrowseTripOut]:
+    from app.services.trips import browse_out
+
+    return [browse_out(t) for t in trips]
+
+
+def browse_page(db: FirestoreClient, section: Section, filters: Filters, cursor: Optional[str],
+                limit: int = PAGE_SIZE) -> Page:
+    """The next `limit` listed trips that match, newest first, from `cursor` (an ISO time: from where the last page
+    stopped). next_cursor is None when there are no more."""
+    after = datetime.fromisoformat(cursor) if cursor else None
+    found: list[BrowseTripOut] = []
+    scanned = 0
+    while scanned < MAX_SCAN:
+        batch = trips_repo.list_browse_trips_after(db, after, FETCH_BATCH)
+        if not batch:
+            return Page(found, None)
+        for trip, listed in zip(batch, _listed(batch)):
+            scanned += 1
+            after = trip.updated_at
+            if matches(listed, section, filters):
+                found.append(listed)
+                if len(found) == limit:
+                    return Page(found, after.isoformat())
+        if len(batch) < FETCH_BATCH:
+            return Page(found, None)
+    return Page(found, after.isoformat() if after else None)
+
+
+# --- Suggested for You ---
+
+PROFILE_STYLE_WEIGHT = 2.0
+TRIP_STYLE_WEIGHT = 1.0
+MAX_TRIP_STYLE_WEIGHT = 3.0
+PACE_BONUS = 0.75
+TRIP_TYPE_BONUS = 1.0
+EXCLUDED_STYLE_PENALTY = 3.0
+
+
+@dataclass
+class Taste:
+    styles: dict[str, float]
+    excluded_styles: set[str]
+    excluded_places: list[str]
+    pace: Optional[str]
+    trip_types: dict[str, float]
+    own_trip_ids: set[str]
+
+    def has_any(self) -> bool:
+        return bool(self.styles) or bool(self.trip_types)
+
+
+def taste_of(caller: UserOut, own_trips: list[TripOut]) -> Taste:
+    prefs = caller.preferences
+    styles: dict[str, float] = {s: PROFILE_STYLE_WEIGHT for s in (prefs.styles if prefs else [])}
+    from_trips: Counter[str] = Counter()
+    for trip in own_trips:
+        for style in set(trip.preferences.trip_styles or []) | set(trip.preferences.styles or []):
+            from_trips[style] += TRIP_STYLE_WEIGHT
+    for style, weight in from_trips.items():
+        styles[style] = styles.get(style, 0.0) + min(weight, MAX_TRIP_STYLE_WEIGHT)
+    excluded_styles = set(prefs.excluded_styles if prefs else [])
+    for style in excluded_styles:
+        styles.pop(style, None)
+    excluded_places = [(p.name or p.description or "").strip().lower() for p in (prefs.excluded_locations if prefs else [])]
+    pace = prefs.pacing if prefs else None
+    if not pace and own_trips:
+        paces = Counter(t.preferences.pace for t in own_trips if t.preferences.pace)
+        pace = paces.most_common(1)[0][0] if paces else None
+    types: Counter[str] = Counter(t.trip_type for t in own_trips)
+    trip_types = {k: v / len(own_trips) for k, v in types.items()} if own_trips else {}
+    return Taste(styles, excluded_styles, [p for p in excluded_places if p], pace, trip_types,
+                 {t.id for t in own_trips})
+
+
+def _goes_somewhere_excluded(trip: BrowseTripOut, places: list[str]) -> bool:
+    where = f"{trip.destination_summary} {trip.name}".lower()
+    for place in places:
+        name = place.split(",")[0].strip()
+        if name and re.search(rf"\b{re.escape(name)}\b", where):
+            return True
+    return False
+
+
+def _join(words: list[str]) -> str:
+    return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
+
+
+# A style as it reads in "Because you like ...".
+_STYLE_WORDS = {
+    "roadside": "roadside stops",
+    "cities": "city breaks",
+    "family": "family trips",
+    "parks": "parks",
+    "entertainment": "entertainment",
+    "relaxation": "relaxing trips",
+    "adventure": "adventure",
+    "museums": "museums",
+}
+
+
+def _style_words(style: str) -> str:
+    return _STYLE_WORDS.get(style, style.replace("_", " "))
+
+
+def reason_for(top_styles: list[str], trip_type: Optional[str], pace: Optional[str]) -> str:
+    """Why a trip is suggested, about the traveler: "Because you like food and museums, often plan road trips and
+    travel at a relaxed pace". trip_type and pace only when the trip shares them (the kind they plan most, their
+    pace)."""
+    clauses = [f"like {_join([_style_words(s) for s in top_styles])}"]
+    if trip_type:
+        clauses.append("often plan road trips" if trip_type == "road_trip" else "often plan trips to one destination")
+    if pace:
+        clauses.append(f"travel at a {pace} pace")
+    return f"Because you {_join(clauses)}"
+
+
+def suggest(trips: list[BrowseTripOut], taste: Taste) -> list[tuple[BrowseTripOut, str]]:
+    """The listed trips worth this traveler's look, best first, with why. Leaves out their own trips, trips to places
+    they excluded or built around a style they excluded, and trips that share no style they like. A style counts
+    PROFILE_STYLE_WEIGHT from the profile, plus TRIP_STYLE_WEIGHT for each of their trips using it (capped)."""
+    ranked: list[tuple[float, float, BrowseTripOut, str]] = []
+    for trip in trips:
+        if trip.id in taste.own_trip_ids or _goes_somewhere_excluded(trip, taste.excluded_places):
+            continue
+        matched = [s for s in trip.styles if s in taste.styles]
+        if not matched or (trip.styles and trip.styles[0] in taste.excluded_styles):
+            continue
+        score = sum(taste.styles[s] for s in matched)
+        score -= EXCLUDED_STYLE_PENALTY * sum(1 for s in trip.styles if s in taste.excluded_styles)
+        same_pace = taste.pace is not None and trip.pace == taste.pace
+        score += PACE_BONUS if same_pace else 0
+        share = taste.trip_types.get(trip.trip_type, 0.0)
+        score += share * TRIP_TYPE_BONUS
+        if score <= 0:
+            continue
+        top = sorted(matched, key=lambda s: -taste.styles[s])[:2]
+        reason = reason_for(top, trip.trip_type if share >= 0.5 else None, trip.pace if same_pace else None)
+        ranked.append((score, trip.updated_at.timestamp(), trip, reason))
+    ranked.sort(key=lambda r: (-r[0], -r[1]))
+    return [(trip, reason) for _, _, trip, reason in ranked]
+
+
+def _shared_reason(trip: BrowseTripOut) -> str:
+    if is_curated(trip):
+        return STARTER_REASON
+    return f"Recently shared by @{trip.owner_username}" if trip.owner_username else "Recently shared by a traveler"
+
+
+def starters(
+    trips: list[BrowseTripOut], taste: Optional[Taste], count: int = STARTER_COUNT, exclude: frozenset[str] = frozenset(),
+) -> list[tuple[BrowseTripOut, str]]:
+    """Trips to show when there's nothing (or not enough) to suggest from the traveler's tastes: the Waypoint team's
+    first, then the newest community trips, each newest first. Still leaves out their own trips, places they excluded,
+    trips built around a style they excluded, and any in `exclude` (picks already made)."""
+    allowed = [
+        t for t in trips if t.id not in exclude and (taste is None or (
+            t.id not in taste.own_trip_ids and not _goes_somewhere_excluded(t, taste.excluded_places)
+            and not (t.styles and t.styles[0] in taste.excluded_styles)))
+    ]
+    allowed.sort(key=lambda t: (not is_curated(t), -t.updated_at.timestamp()))
+    return [(t, _shared_reason(t)) for t in allowed[:count]]
+
+
+Why = Literal["signed_out", "no_taste", "no_match"]
+
+
+@dataclass
+class SuggestedPage:
+    items: list[tuple[BrowseTripOut, str]]
+    next_offset: Optional[int]
+    # Why there are no picks of the traveler's own (and these are curated stand-ins); None when there are.
+    why: Optional[Why]
+
+
+# --- The listing, shared ---
+
+LISTING_TTL_S = 300.0
+_listing: Optional[tuple[float, list[BrowseTripOut]]] = None
+
+
+def listing(db: FirestoreClient) -> list[BrowseTripOut]:
+    """The newest SUGGEST_SCAN listed trips, kept in memory for LISTING_TTL_S and shared by every traveler: rebuilding
+    someone's suggestions, and the signed-out stand-ins, read from it instead of from Firestore each time."""
+    global _listing
+    now = time.monotonic()
+    if _listing is None or now - _listing[0] > LISTING_TTL_S:
+        _listing = (now, _listed(trips_repo.list_browse_trips_after(db, None, SUGGEST_SCAN)))
+    return _listing[1]
+
+
+def clear_listing() -> None:
+    """Forget the shared listing (tests; a trip just listed or unlisted shows within LISTING_TTL_S anyway)."""
+    global _listing
+    _listing = None

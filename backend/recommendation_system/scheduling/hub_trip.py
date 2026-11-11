@@ -57,7 +57,9 @@ def hub_blocks(total_days: int, extras: int, travel_days: list[int]) -> list[Blo
     assert extras >= 1 and len(travel_days) == extras + 1
     minimum = 2 + extras + sum(travel_days)
     if total_days < minimum:
-        raise TripTooShort()
+        raise TripTooShort(
+            f"This trip needs at least {minimum} days: one or more in each destination, any days of driving between "
+            "them, and the last day for the way home. Add days or remove a destination.")
     spare = total_days - minimum
     shares = _share_out(spare, [1.0] + [EXTRA_WEIGHT] * extras)
     hub = 2 + shares[0]  # the hub's days, and the day home

@@ -12,9 +12,10 @@ import TripPlanningPage from "./page";
 // map, the live listener and presence are stand-ins (useLiveTrip and usePresence have their own tests).
 
 vi.mock("next/navigation", () => import("@/test/navigation"));
+const signIn = vi.hoisted(() => ({ signedIn: true }));
 vi.mock("@/context/AuthContext", () => ({
   useAuth: () => ({
-    firebaseUser: { uid: "uid-1", getIdToken: async () => "token" },
+    firebaseUser: signIn.signedIn ? { uid: "uid-1", getIdToken: async () => "token" } : null,
     profile: { userId: "uid-1", username: "traveler", email: "t@example.com", profilePictureUrl: null, authProvider: "password" },
     loading: false,
     needsProfile: false,
@@ -36,7 +37,7 @@ vi.mock("@/lib/useLiveTrip", () => ({
 }));
 
 const fetchMock = vi.fn();
-let role: "owner" | "editor";
+let role: "owner" | "editor" | "visitor"; // visitor: not on the trip (a public one, opened from Browse Trips)
 let version: number;
 let nameResponse: () => Response;
 let mustVisits: unknown[];
@@ -48,8 +49,10 @@ function member(r: string, username: string) {
 function workspace() {
   const trip = {
     id: "trip-1", name: "Barcelona", tripType: "destination", startDate: "2026-11-02", endDate: "2026-11-03",
-    version, visibility: "private", isPublic: false,
-    tripMembers: { "uid-1": member(role, "traveler"), other: member(role === "owner" ? "editor" : "owner", "friend") },
+    version, visibility: role === "visitor" ? "public" : "private", isPublic: role === "visitor",
+    tripMembers: role === "visitor"
+      ? { other: member("owner", "friend") }
+      : { "uid-1": member(role, "traveler"), other: member(role === "owner" ? "editor" : "owner", "friend") },
     stops: [{ placeId: "osm_R1", name: "Barcelona", location: { lat: 41.38, lng: 2.17 } }],
     preferences: { budget: 1000 },
     mustVisit: mustVisits,
@@ -93,6 +96,7 @@ beforeEach(() => {
     return Promise.resolve(json({ error: { code: "not_found", message: "nothing here" } }, 404));
   });
   setPathname("/trip-planning", "id=trip-1");
+  signIn.signedIn = true;
 });
 
 async function openTrip(as: "owner" | "editor") {
@@ -223,5 +227,40 @@ describe("US1 AC5: activities are excluded from the planning page, without repla
     const saved = JSON.parse(preferenceSaves()[0][1].body as string);
     expect(saved.excludedActivities.map((p: { name: string }) => p.name)).toEqual(["Sagrada Família"]);
     expect(generated()).toBe(false);
+  });
+});
+
+
+describe("Copy to My Trips", () => {
+  async function openAsVisitor() {
+    role = "visitor";
+    render(<TripPlanningPage />);
+    return screen.findByRole("button", { name: "Copy to My Trips" });
+  }
+
+  it("is offered on a trip you aren't on, and opens the copy dialog", async () => {
+    await userEvent.click(await openAsVisitor());
+    expect(await screen.findByRole("dialog", { name: "Copy to My Trips" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Start date")).toBeInTheDocument();
+  });
+
+  it.each(["owner", "editor"] as const)("isn't offered on a trip you're on (%s)", async (as) => {
+    await openTrip(as);
+    expect(screen.queryByRole("button", { name: "Copy to My Trips" })).toBeNull();
+  });
+
+  it("asks someone signed out to sign in first, and comes back to the trip with the dialog open", async () => {
+    signIn.signedIn = false;
+    await userEvent.click(await openAsVisitor());
+    expect(router.push).toHaveBeenCalledWith(
+      `/login?next=${encodeURIComponent("/trip-planning?id=trip-1&copy=1")}`,
+    );
+    expect(screen.queryByRole("dialog", { name: "Copy to My Trips" })).toBeNull();
+  });
+
+  it("opens the dialog by itself on the way back from signing in", async () => {
+    setPathname("/trip-planning", "id=trip-1&copy=1");
+    await openAsVisitor();
+    expect(await screen.findByRole("dialog", { name: "Copy to My Trips" })).toBeInTheDocument();
   });
 });

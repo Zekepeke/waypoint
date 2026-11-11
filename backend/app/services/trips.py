@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import datetime, timezone
+import re
+from datetime import date, datetime, timezone
 from typing import TYPE_CHECKING, Optional
 
 from google.cloud.firestore import Client as FirestoreClient
@@ -21,6 +22,7 @@ from app.repositories import suggestion_votes as votes_repo
 from app.schemas.places import TripRouteResult, TripRouteStop
 from app.schemas.trips import (
     BrowseTripOut,
+    BudgetBand,
     LocationUpdate,
     MemberLocation,
     PlaceItem,
@@ -32,7 +34,7 @@ from app.schemas.trips import (
     TripOut,
 )
 from app.schemas.users import UserOut
-from app.services import access, members as members_service
+from app.services import access, members as members_service, shared_view
 from recommendation_system.api import group_picks, service
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import LatLng
@@ -166,72 +168,50 @@ _NORTH_AMERICA_CITIES = (
 )
 
 
+_HAWAII = ("honolulu", "hawaii", "maui", "kauai", "oahu")
+_JAPAN = ("japan", "tokyo", "kyoto", "osaka", "hokkaido", "hiroshima", "fukuoka", "sapporo")
+_OCEANIA = (
+    "australia", "sydney", "melbourne", "brisbane", "perth", "adelaide", "new zealand", "auckland", "wellington",
+    "christchurch", "canberra", "gold coast", "hobart", "tasmania",
+)
+_EURASIA_COUNTRIES = (
+    "uk", "united kingdom", "great britain", "england", "scotland", "wales", "spain", "france", "germany", "italy",
+    "portugal", "netherlands", "switzerland", "austria", "greece", "china", "india", "thailand", "korea",
+)
+_EURASIA_CITIES = ("paris", "london", "barcelona", "rome", "berlin", "madrid", "amsterdam")
+
+
+def _names_any(lower: str, names: tuple[str, ...]) -> bool:
+    """Whether the text names one of these as whole words: "wales" in "Cardiff, Wales", not "sc" in "Scotland"."""
+    return any(re.search(rf"\b{re.escape(name)}\b", lower) for name in names)
+
+
 def _region_bucket(text: str) -> Optional[str]:
+    """The land mass a place name puts a stop on, when it says (a guess before the stops have coordinates, so only
+    clear mentions count). A country named in the text wins over a city or US state that shares a name with one
+    elsewhere ("Washington, Tyne and Wear, United Kingdom")."""
     lower = text.lower().strip()
-    if any(k in lower for k in ("honolulu", "hawaii", "maui", "kauai", "oahu", ", hi", " hi")):
+    # The parts after the first ("Austin, TX" -> "tx"): a two-letter state code only counts as a part on its own.
+    parts = [part.strip() for part in lower.split(",")][1:]
+    if _names_any(lower, _HAWAII) or "hi" in parts:
         return "hawaii"
-    if any(k in lower for k in ("puerto rico", "san juan", ", pr", " pr")):
+    if _names_any(lower, ("puerto rico",)) or "pr" in parts:
         return "puerto_rico"
-    if any(k in lower for k in ("japan", "tokyo", "kyoto", "osaka", "hokkaido", "hiroshima", "fukuoka", "sapporo")):
+    if _names_any(lower, _JAPAN):
         return "japan"
-    if any(
-        k in lower
-        for k in (
-            "australia",
-            "sydney",
-            "melbourne",
-            "brisbane",
-            "perth",
-            "adelaide",
-            "new zealand",
-            "auckland",
-            "wellington",
-            "christchurch",
-            "canberra",
-            "gold coast",
-            "hobart",
-            "tasmania",
-        )
-    ):
+    if _names_any(lower, _OCEANIA):
         return "oceania"
-    if any(k in lower for k in ("iceland", "reykjavik")):
+    if _names_any(lower, ("iceland", "reykjavik")):
         return "iceland"
-    if any(k in lower for k in ("usa", "united states", "canada", "mexico")):
+    if _names_any(lower, _EURASIA_COUNTRIES):
+        return "eurasia"
+    if _names_any(lower, ("usa", "united states", "canada", "mexico")):
         return "north_america"
-    if any(f", {st}" in lower or lower.endswith(f" {st}") or lower.endswith(f",{st}") for st in _US_STATE_CODES):
+    if any(part in _US_STATE_CODES for part in parts):
         return "north_america"
-    if any(st in lower for st in _US_STATE_NAMES):
+    if _names_any(lower, _US_STATE_NAMES) or _names_any(lower, _NORTH_AMERICA_CITIES):
         return "north_america"
-    if any(c in lower for c in _NORTH_AMERICA_CITIES):
-        return "north_america"
-    if any(
-        k in lower
-        for k in (
-            "uk",
-            "united kingdom",
-            "england",
-            "spain",
-            "france",
-            "germany",
-            "italy",
-            "portugal",
-            "netherlands",
-            "switzerland",
-            "austria",
-            "greece",
-            "china",
-            "india",
-            "thailand",
-            "korea",
-            "paris",
-            "london",
-            "barcelona",
-            "rome",
-            "berlin",
-            "madrid",
-            "amsterdam",
-        )
-    ):
+    if _names_any(lower, _EURASIA_CITIES):
         return "eurasia"
     return None
 
@@ -243,13 +223,21 @@ def _check_names_drivable(names: list[str]) -> None:
         raise RouteNotDrivable("This trip has no available routes between the selected destinations.")
 
 
+def _km(a: tuple[float, float], b: tuple[float, float]) -> float:
+    from recommendation_system.domain import LatLng
+    from recommendation_system.geo.distance import haversine_km
+
+    return haversine_km(LatLng(*a), LatLng(*b))
+
+
 async def _resolve_trip_stops(
     stops: list,
     places_service: Optional[PlacesService],
 ) -> tuple[list[tuple[float, float]], list[TripRouteStop]]:
     has_injected_client = places_service is not None and getattr(places_service, "_client", None) is not None
 
-    async def locate(s) -> Optional[tuple[float, float]]:
+    async def locate(s) -> tuple[Optional[tuple[float, float]], list[tuple[float, float]]]:
+        """The stop's point when its id (or a known city) gives it, else ([], the places its name matches)."""
         lat: Optional[float] = None
         lng: Optional[float] = None
         if s.place_id and not _is_placeholder_stop_id(s.place_id):
@@ -265,17 +253,28 @@ async def _resolve_trip_stops(
             known_coord = _lookup_known_city_coords(getattr(s, "description", None) or s.name)
             if known_coord:
                 lat, lng = known_coord
-        if lat is None and s.name and places_service is not None and places_service.is_configured():
+        if lat is not None and lng is not None:
+            return (lat, lng), []
+        if s.name and places_service is not None and places_service.is_configured():
             found = await places_service.search_places(getattr(s, "description", None) or s.name)
-            if found and found[0].latitude is not None and found[0].longitude is not None:
-                lat, lng = found[0].latitude, found[0].longitude
-        return (lat, lng) if lat is not None and lng is not None else None
+            return None, [(f.latitude, f.longitude) for f in found if f.latitude is not None and f.longitude is not None]
+        return None, []
 
     # Each stop is looked up on its own, so all at once.
     located = await asyncio.gather(*(locate(s) for s in stops))
+    # A stop found only by its name takes the match nearest the trip's other stops, not the first one: "Glasgow"
+    # first matches Glasgow, Kentucky, which would put a Glasgow-to-London trip across the Atlantic. (Its id lookup
+    # fails when Geoapify is briefly unavailable, e.g. rate-limited while a new trip's other lookups run.)
+    anchors = [coord for coord, _ in located if coord is not None]
+    chosen: list[Optional[tuple[float, float]]] = []
+    for coord, matches in located:
+        if coord is None and matches:
+            near = anchors or [c for c in chosen if c is not None]
+            coord = min(matches, key=lambda m: min((_km(m, a) for a in near), default=0.0))
+        chosen.append(coord)
     stop_coords: list[tuple[float, float]] = []
     stop_items: list[TripRouteStop] = []
-    for s, coord in zip(stops, located):
+    for s, coord in zip(stops, chosen):
         if coord is not None:
             stop_coords.append(coord)
             stop_items.append(
@@ -610,6 +609,9 @@ async def create_trip(
                 )
 
     trip = await asyncio.to_thread(trips_repo.create_trip, db, caller=caller, payload=payload)
+    from app.services import suggestions
+
+    suggestions.mark_stale(db, [caller.uid])  # a new trip of theirs changes what they're suggested
     if payload.shared_user_ids:
         # The creator is the only member at creation; anyone named here is invited and joins by accepting.
         await asyncio.to_thread(
@@ -658,27 +660,68 @@ def set_trip_public(
     return updated
 
 
-def list_browse_trips(db: FirestoreClient, limit: int) -> list[BrowseTripOut]:
-    """The trips listed in Browse Trips, as strangers may see them (see BrowseTripOut)."""
-    browse: list[BrowseTripOut] = []
-    for trip in trips_repo.list_browse_trips(db, limit):
-        owner = next((m for m in trip.trip_members.values() if m.role == "owner"), None)
-        browse.append(BrowseTripOut(
-            id=trip.id,
-            name=trip.name,
-            trip_type=trip.trip_type,
-            start_date=trip.start_date,
-            end_date=trip.end_date,
-            destination_summary=trip.destination_summary,
-            owner_username=owner.username if owner else None,
-            pace=trip.preferences.pace,
-            styles=trip.preferences.trip_styles or trip.preferences.styles,
-            image_url=trip.image_url,
-            image_credit=trip.image_credit,
-            updated_at=trip.updated_at,
-        ))
-    return browse
+def set_trip_description(db: FirestoreClient, caller: UserOut, trip_id: str, description: str) -> TripOut:
+    """Write what the trip is about, for its Browse Trips card; blank clears it. Owners only, like listing it: 404 if
+    it's gone, 403 for anyone else."""
+    trip = trips_repo.get_trip(db, trip_id)
+    if trip is None:
+        raise TripNotFound()
+    member = trip.trip_members.get(caller.uid)
+    if member is None or member.role != "owner":
+        raise TripAccessDenied()
+    updated = trips_repo.set_description(db, trip_id, " ".join(description.split()) or None)
+    if updated is None:
+        raise TripNotFound()
+    return updated
 
+
+# The trip's whole budget per traveler, USD: under the first is "budget", from it to the second "moderate", past it
+# "premium".
+BUDGET_BANDS_USD = (1000.0, 3000.0)
+
+
+def budget_band(budget: Optional[float], start: date, end: date) -> Optional[BudgetBand]:
+    """How much a trip costs in all (its budget per traveler), as a band: listings show this, not the owner's exact
+    budget. `start` and `end` aren't used: the band is the trip's total, however long it is."""
+    if not budget or budget <= 0:
+        return None
+    low, high = BUDGET_BANDS_USD
+    return "budget" if budget < low else "moderate" if budget < high else "premium"
+
+
+def browse_out(trip: TripOut) -> BrowseTripOut:
+    """A listed trip as strangers may see it (see BrowseTripOut)."""
+    owner = next((m for m in trip.trip_members.values() if m.role == "owner"), None)
+    # The styles the owner chose; for a trip made without any, the ones its plan shows (none yet on a legacy
+    # trip whose plan hasn't been read since: it lists without styles, as before, until it's converted).
+    chosen = trip.preferences.trip_styles or trip.preferences.styles
+    styles = chosen or trip.derived_styles or []
+    return BrowseTripOut(
+        id=trip.id,
+        name=trip.name,
+        trip_type=trip.trip_type,
+        # Strangers don't see when a trip happens (shared_view): its length, from Day 1.
+        start_date=shared_view.ANCHOR,
+        end_date=shared_view.ANCHOR + (trip.end_date - trip.start_date),
+        destination_summary=trip.destination_summary,
+        description=trip.description,
+        owner_username=owner.username if owner else None,
+        pace=trip.preferences.pace,
+        styles=styles,
+        styles_inferred=not chosen and bool(styles),
+        map_points=trip.map_points or [],
+        image_url=trip.image_url,
+        image_credit=trip.image_credit,
+        image_credit_url=trip.image_credit_url,
+        budget_band=budget_band(trip.preferences.budget, trip.start_date, trip.end_date),
+        updated_at=trip.updated_at,
+    )
+
+
+def list_browse_trips(db: FirestoreClient, limit: int) -> list[BrowseTripOut]:
+    """The newest `limit` trips listed in Browse Trips (the homepage's shelf; Browse Trips pages through them with
+    services/browse.py)."""
+    return [browse_out(trip) for trip in trips_repo.list_browse_trips(db, limit)]
 
 def list_user_trips(
     db: FirestoreClient,
@@ -690,9 +733,13 @@ def list_user_trips(
     return trips_repo.list_user_trips(db, caller.uid)
 
 
-def delete_trip(db: FirestoreClient, trip_id: str) -> None:
-    """Delete a trip (the route has already checked the caller is its owner)."""
+def delete_trip(db: FirestoreClient, trip_id: str, members: Optional[list[str]] = None) -> None:
+    """Delete a trip (the route has already checked the caller is its owner). `members`: who was on it, whose
+    suggestions are ranked from it."""
     trips_repo.delete_trip(db, trip_id)
+    from app.services import suggestions
+
+    suggestions.mark_stale(db, members or [])
 
 
 def remove_trip_member(
@@ -719,6 +766,9 @@ def remove_trip_member(
         return trip
 
     updated = trips_repo.remove_trip_member(db, trip_id, target_user_id, caller.uid)
+    from app.services import suggestions
+
+    suggestions.mark_stale(db, [target_user_id])  # off the trip: it no longer counts toward their suggestions
     if updated is None:
         raise TripNotFound()
     personal_plans_repo.delete_for_user(db, trip_id, target_user_id)  # their private plans go with them

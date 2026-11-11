@@ -44,6 +44,7 @@ import {
   readPersistedTripDates,
 } from "@/components/planning/TripDateRangePicker";
 import { useAuth } from "@/context/AuthContext";
+import { getRegionBucket } from "@/lib/regionBucket";
 import { routes } from "@/lib/routes";
 
 interface FieldErrors {
@@ -488,86 +489,6 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
     return false;
   }
   return true;
-}
-
-const US_STATE_CODES = [
-  "al", "ak", "az", "ar", "ca", "co", "ct", "de", "fl", "ga",
-  "id", "il", "in", "ia", "ks", "ky", "la", "me", "md", "ma",
-  "mi", "mn", "ms", "mo", "mt", "ne", "nv", "nh", "nj", "nm",
-  "ny", "nc", "nd", "oh", "ok", "or", "pa", "ri", "sc", "sd",
-  "tn", "tx", "ut", "vt", "va", "wa", "wv", "wi", "wy", "dc",
-];
-
-const US_STATE_NAMES = [
-  "alabama", "alaska", "arizona", "arkansas", "california", "colorado",
-  "connecticut", "delaware", "florida", "georgia", "idaho", "illinois",
-  "indiana", "iowa", "kansas", "kentucky", "louisiana", "maine",
-  "maryland", "massachusetts", "michigan", "minnesota", "mississippi",
-  "missouri", "montana", "nebraska", "nevada", "new hampshire",
-  "new jersey", "new mexico", "new york", "north carolina", "north dakota",
-  "ohio", "oklahoma", "oregon", "pennsylvania", "rhode island",
-  "south carolina", "south dakota", "tennessee", "texas", "utah",
-  "vermont", "virginia", "washington", "west virginia", "wisconsin",
-  "wyoming", "district of columbia",
-];
-
-const NORTH_AMERICA_CITIES = [
-  "washington", "philadelphia", "new york", "chicago", "los angeles",
-  "san francisco", "san diego", "san jose", "seattle", "boston", "miami",
-  "austin", "dallas", "houston", "nashville", "new orleans", "denver",
-  "las vegas", "atlanta", "portland", "detroit", "phoenix", "baltimore",
-  "pittsburgh", "toronto", "vancouver", "montreal", "ottawa", "calgary",
-  "mexico city", "guadalajara", "monterrey", "cancun", "west lafayette",
-  "indianapolis",
-];
-
-function getRegionBucket(text: string): string | null {
-  const lower = text.toLowerCase().trim();
-  if (!lower) return null;
-  if (["honolulu", "hawaii", "maui", "kauai", "oahu", ", hi", " hi"].some((k) => lower.includes(k))) {
-    return "hawaii";
-  }
-  if (["puerto rico", "san juan", ", pr", " pr"].some((k) => lower.includes(k))) {
-    return "puerto_rico";
-  }
-  if (["japan", "tokyo", "kyoto", "osaka", "hokkaido", "hiroshima", "fukuoka", "sapporo"].some((k) => lower.includes(k))) {
-    return "japan";
-  }
-  if (
-    [
-      "australia", "sydney", "melbourne", "brisbane", "perth", "adelaide",
-      "new zealand", "auckland", "wellington", "christchurch", "canberra",
-      "gold coast", "hobart", "tasmania",
-    ].some((k) => lower.includes(k))
-  ) {
-    return "oceania";
-  }
-  if (["iceland", "reykjavik"].some((k) => lower.includes(k))) {
-    return "iceland";
-  }
-  if (["usa", "united states", "canada", "mexico"].some((k) => lower.includes(k))) {
-    return "north_america";
-  }
-  if (US_STATE_CODES.some((st) => lower.includes(`, ${st}`) || lower.endsWith(` ${st}`) || lower.endsWith(`,${st}`))) {
-    return "north_america";
-  }
-  if (US_STATE_NAMES.some((st) => lower.includes(st))) {
-    return "north_america";
-  }
-  if (NORTH_AMERICA_CITIES.some((c) => lower.includes(c))) {
-    return "north_america";
-  }
-  if (
-    [
-      "uk", "united kingdom", "england", "spain", "france", "germany", "italy",
-      "portugal", "netherlands", "switzerland", "austria", "greece", "china",
-      "india", "thailand", "korea", "paris", "london", "barcelona", "rome",
-      "berlin", "madrid", "amsterdam",
-    ].some((k) => lower.includes(k))
-  ) {
-    return "eurasia";
-  }
-  return null;
 }
 
   // Destination Trip fields (verified OpenStreetMap locations) - default to null (empty) unless a verified query is provided

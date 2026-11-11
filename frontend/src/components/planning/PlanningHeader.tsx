@@ -9,6 +9,7 @@ import type { LocationSharingStatus } from "@/lib/useLocationSharing";
 import type { DayNavItem } from "./DayNavigationRow";
 import type { TripMember, BudgetSummary } from "@/lib/api";
 import { Button } from "@/components/ui";
+import { hiddenDayLabel } from "@/lib/hiddenDates";
 
 export interface PlanningHeaderProps {
   tripTitle?: string | null;
@@ -31,6 +32,8 @@ export interface PlanningHeaderProps {
   onTempUnitChange?: (unit: "F" | "C") => void;
   onBack?: () => void;
   onShare: () => void;
+  /** Copies the trip into the viewer's own trips (CopyTripDialog). Omitted where there's no saved trip to copy. */
+  onCopy?: () => void;
   /** Opens the members panel. Omitted for anyone who isn't a member of the trip. */
   onMembers?: () => void;
   /** Opens the trip's must-visit places. Omitted for anyone who isn't a member of the trip. */
@@ -66,6 +69,11 @@ export interface PlanningHeaderProps {
 
 function formatDateRangeLabel(start?: string | null, end?: string | null): string {
   if (!start) return "";
+  // A shared trip without its dates: its length instead ("Day 1 – Day 5" would say the same, less plainly).
+  if (hiddenDayLabel(start)) {
+    const days = Number((end ? hiddenDayLabel(end) : "Day 1")?.slice(4) ?? 1);
+    return `${days} ${days === 1 ? "day" : "days"}`;
+  }
   const formatPart = (iso: string) => {
     const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
     const dt = new Date(y, m - 1, d);
@@ -97,6 +105,7 @@ export default function PlanningHeader({
   onConfirmDates,
   onDateValidationError,
   onShare,
+  onCopy,
   onMembers,
   onMustVisits,
   mustVisitCount = 0,
@@ -277,6 +286,16 @@ export default function PlanningHeader({
               className="rounded-full border border-stone-800 bg-transparent px-4 py-1.5 text-xs sm:text-sm font-semibold text-stone-900 hover:border-amber hover:text-amber transition-colors cursor-pointer shadow-2xs"
             >
               Members
+            </button>
+          )}
+
+          {onCopy && (
+            <button
+              type="button"
+              onClick={onCopy}
+              className="rounded-full border border-stone-800 bg-transparent px-4 py-1.5 text-xs sm:text-sm font-semibold text-stone-900 hover:border-amber hover:text-amber transition-colors cursor-pointer shadow-2xs"
+            >
+              Copy to My Trips
             </button>
           )}
 

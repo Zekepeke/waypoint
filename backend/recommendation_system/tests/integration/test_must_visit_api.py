@@ -35,7 +35,7 @@ def api(monkeypatch) -> Iterator[TestClient]:
     stored: list[MustVisitPlace] = []  # the trip's own must-visit list, which is what generation plans
     monkeypatch.setattr("app.repositories.trips.get_trip",
                         lambda db, trip_id: owned_trip(trip_id).model_copy(update={"must_visit": list(stored)}))
-    monkeypatch.setattr(service.versions, "bump_version", lambda db, trip_id, updated_by: 1)
+    monkeypatch.setattr(service.versions, "bump_version", lambda db, trip_id, updated_by, fields=None: 1)
 
     async def fake_places():
         yield FakePlacesClient()

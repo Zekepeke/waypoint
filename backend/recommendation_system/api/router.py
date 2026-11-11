@@ -14,6 +14,7 @@ from app.dependencies import (
     get_places_service,
     get_weather_service,
     get_wikipedia_service,
+    optional_profile,
     require_expected_version,
     require_profile,
     require_trip_role,
@@ -183,6 +184,7 @@ async def _with_side_trip_flights(db: FirestoreClient, trip: TripOut, payload: G
 )
 async def get_plan(
     trip: TripOut = Depends(require_trip_role("viewer")),
+    caller: UserOut = Depends(optional_profile),
     db: FirestoreClient = Depends(get_db),
     weather_service: WeatherService = Depends(get_weather_service),
     wikipedia_service: WikipediaService = Depends(get_wikipedia_service),
@@ -204,9 +206,14 @@ async def get_plan(
 
     if inspect.isawaitable(plan_res):
         plan_res = await plan_res
-    return plan_res.model_copy(update={
+    plan_res = plan_res.model_copy(update={
         "version": trip.version,
         "suggestions": service.without_left_out(plan_res.suggestions, trip.preferences.excluded_activities)})
+    service.convert_legacy_styles(db, trip, plan_res.days)  # a trip from before derivedStyles gets them now
+    from app.services import shared_view
+
+    # Someone not on the trip sees it without its dates (Day 1, Day 2...): see shared_view.
+    return shared_view.for_visitor(plan_res, trip) if shared_view.hides_details(trip, caller) else plan_res
 
 
 @router.get(
@@ -548,6 +555,10 @@ async def set_preferences(
         trips_repo.set_preferences, db, trip.id, changes, expected_version, caller.uid)
     if updated is None:
         raise TripNotFound()
+    if {"styles", "tripStyles", "pace"} & changes.keys():  # what suggestions rank this trip's members by
+        from app.services import suggestions
+
+        suggestions.mark_stale(db, list(updated.trip_members))
     return updated
 
 

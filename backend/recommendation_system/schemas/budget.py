@@ -53,4 +53,10 @@ class BudgetSummary(CamelModel):
     fitted: bool = False  # the plan was changed (cheaper places preferred) to fit the budget
     days: list[DayCost] = Field(default_factory=list)
     lodging_included: bool = False
+    # Estimates for what the trip itself leaves out, which the page counts in its cost (BudgetTracker.liveTripBudget):
+    # getting there priced as if travel suggestions were on (None when they are: `transport` already has it), and
+    # a night's lodging, times the plan's nights (used when no hotel is priced: suggestions off, or none found).
+    transport_estimate: Optional[TransportCost] = None
+    lodging_per_night_usd: Optional[float] = None
+    lodging_estimate_usd: Optional[float] = None
     message: str = ""

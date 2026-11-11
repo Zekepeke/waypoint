@@ -4,9 +4,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import ShareTripModal from "@/components/planning/ShareTripModal";
 
 const updateTripVisibility = vi.fn();
+const updateTripDescription = vi.fn();
 vi.mock("@/lib/api", async (original) => ({
   ...(await original<typeof import("@/lib/api")>()),
   updateTripVisibility: (...args: unknown[]) => updateTripVisibility(...args),
+  updateTripDescription: (...args: unknown[]) => updateTripDescription(...args),
 }));
 
 type Props = Partial<React.ComponentProps<typeof ShareTripModal>>;
@@ -22,6 +24,7 @@ const listSwitch = () => screen.getByRole("switch", { name: "List in Browse Trip
 describe("ShareTripModal", () => {
   beforeEach(() => {
     updateTripVisibility.mockReset();
+    updateTripDescription.mockReset();
   });
 
   it("renders nothing while closed", () => {
@@ -34,7 +37,7 @@ describe("ShareTripModal", () => {
     expect(publicSwitch()).toBeDisabled();
     expect(listSwitch()).toBeDisabled();
     expect(publicSwitch()).toHaveAttribute("aria-checked", "true");
-    expect(screen.getAllByText("Only the trip owner can change this")).toHaveLength(2);
+    expect(screen.getAllByText("Only the trip owner can change this")).toHaveLength(3); // link, listing, description
   });
 
   it("makes a private trip public, showing the change while it saves", async () => {
@@ -101,7 +104,7 @@ describe("ShareTripModal", () => {
       Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
       renderModal();
 
-      expect(screen.getByRole("textbox")).toHaveValue(window.location.href);
+      expect(screen.getByDisplayValue(window.location.href)).toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: /Copy Link/ }));
       expect(writeText).toHaveBeenCalledWith(window.location.href);
       expect(screen.getByRole("button", { name: /Copied!/ })).toBeInTheDocument();
@@ -144,5 +147,27 @@ describe("ShareTripModal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close modal" }));
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     expect(onClose).toHaveBeenCalledTimes(4);
+  });
+
+  it("lets the owner write the trip's description and save it", async () => {
+    updateTripDescription.mockResolvedValue({ description: "Tapas, Gaudí and the beach." });
+    const onDescriptionUpdated = vi.fn();
+    renderModal({ isOwner: true, tripDescription: "Old words", onDescriptionUpdated });
+    const box = screen.getByRole("textbox", { name: "Trip description" });
+    expect(box).toHaveValue("Old words");
+    const save = screen.getByRole("button", { name: "Save description" });
+    expect(save).toBeDisabled(); // nothing changed yet
+
+    fireEvent.change(box, { target: { value: "Tapas, Gaudí and the beach." } });
+    await act(async () => fireEvent.click(save));
+    expect(updateTripDescription).toHaveBeenCalledWith("trip-1", "Tapas, Gaudí and the beach.");
+    expect(onDescriptionUpdated).toHaveBeenCalledWith("Tapas, Gaudí and the beach.");
+    expect(screen.getByText("Description saved")).toBeInTheDocument();
+  });
+
+  it("shows other members the description without letting them change it", () => {
+    renderModal({ isOwner: false, tripDescription: "Owner's words" });
+    expect(screen.getByRole("textbox", { name: "Trip description" })).toHaveAttribute("readonly");
+    expect(screen.queryByRole("button", { name: "Save description" })).not.toBeInTheDocument();
   });
 });

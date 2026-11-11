@@ -118,7 +118,10 @@ export function liveTripBudget(input: {
   sideTrips?: SideTripsCost | null;
   stays?: StayCost[] | null;
   hotel?: HotelOption | null;
-}): { live: LiveBudget; costs: ReturnType<typeof tripCosts> } {
+  /** Travel and hotels the trip leaves out (their suggestions switched off, or none priced yet) are counted at the
+   * plan's estimates, so its cost always includes getting there and somewhere to sleep. On unless set to false. */
+  estimateMissing?: boolean;
+}): { live: LiveBudget; costs: ReturnType<typeof tripCosts>; estimated: { transport: boolean; lodging: boolean } } {
   const multiStay = Boolean(input.stays && input.stays.length > 0);
   const costs = tripCosts({
     summary: input.summary,
@@ -127,7 +130,22 @@ export function liveTripBudget(input: {
     stays: input.stays,
     hotel: multiStay ? null : input.hotel,
   });
-  return { live: liveBudget(input.summary, input.visits, costs.transportUsd, costs.lodgingUsd), costs };
+  let transportUsd = costs.transportUsd;
+  let lodgingUsd = costs.lodgingUsd;
+  const estimated = { transport: false, lodging: false };
+  if (input.estimateMissing ?? true) {
+    const travel = input.summary.transportEstimate;
+    if (travel && travel.usd > 0 && input.summary.transport.kind === "none" && !costs.homeIsFare) {
+      transportUsd = Math.max(transportUsd, travel.usd);
+      estimated.transport = true;
+    }
+    const lodging = input.summary.lodgingEstimateUsd ?? 0;
+    if (lodgingUsd <= 0 && lodging > 0) {
+      lodgingUsd = lodging;
+      estimated.lodging = true;
+    }
+  }
+  return { live: liveBudget(input.summary, input.visits, transportUsd, lodgingUsd), costs, estimated };
 }
 
 function transportLabel(summary: BudgetSummary): string {
@@ -192,6 +210,8 @@ export interface BudgetTrackerProps {
   stays?: StayCost[] | null;
   /** The flights (or the drive) to a destination trip's extra destinations, each leg's chosen one. */
   sideTrips?: SideTripsCost | null;
+  /** Travel and hotels the trip leaves out are counted at estimates (see liveTripBudget). On unless set to false. */
+  estimateMissing?: boolean;
 }
 
 export default function BudgetTracker({
@@ -213,6 +233,7 @@ export default function BudgetTracker({
   onHotelSelect,
   stays,
   sideTrips,
+  estimateMissing = true,
 }: BudgetTrackerProps) {
   const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -267,18 +288,26 @@ export default function BudgetTracker({
   }, [hotel, hotelResponse]);
 
   const multiStay = Boolean(stays && stays.length > 0);
-  const { live, costs } = liveTripBudget({ summary, visits, homeFlight: activeFlight, sideTrips, stays, hotel: activeHotel });
+  const { live, costs, estimated } = liveTripBudget({
+    summary, visits, homeFlight: activeFlight, sideTrips, stays, hotel: activeHotel, estimateMissing,
+  });
   const over = live.status === "over";
   const share = live.budgetUsd ? Math.min(1, live.totalUsd / live.budgetUsd) : 0;
 
   const rows: { label: string; usd: number; note?: string }[] = [
-    {
-      label: transportLabel(summary),
-      usd: costs.homeUsd,
-      note: costs.homeIsFare
-        ? `${activeFlight?.airline ? `${activeFlight.airline} ` : ""}real fare, round trip`
-        : summary.transport.note,
-    },
+    estimated.transport && summary.transportEstimate
+      ? {
+          label: transportLabel({ ...summary, transport: summary.transportEstimate }),
+          usd: live.transportUsd,
+          note: `Estimated: ${summary.transportEstimate.note.charAt(0).toLowerCase()}${summary.transportEstimate.note.slice(1)}`,
+        }
+      : {
+          label: transportLabel(summary),
+          usd: costs.homeUsd,
+          note: costs.homeIsFare
+            ? `${activeFlight?.airline ? `${activeFlight.airline} ` : ""}real fare, round trip`
+            : summary.transport.note,
+        },
   ];
   if (costs.sideLegs > 0 || costs.sideTripsUsd > 0) {
     const driven = sideTrips?.mode === "road";
@@ -305,6 +334,8 @@ export default function BudgetTracker({
           (costs.unpricedNights > 0
             ? ` (${costs.unpricedNights} night${costs.unpricedNights === 1 ? "" : "s"} without a hotel yet)`
             : "")
+        : estimated.lodging
+        ? `Estimated: about ${formatUsd(summary.lodgingPerNightUsd ?? 0)} a night`
         : activeHotel
         ? `${activeHotel.name} (${activeHotel.tier})`
         : "Hotel accommodations",

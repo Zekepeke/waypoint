@@ -210,6 +210,18 @@ class AttachmentUnreadable(DomainError): ...
 class AttachmentNotFound(DomainError): ...
 
 
+class TripPhotoTooLarge(DomainError): ...
+
+
+class TripPhotoUnsupported(DomainError): ...
+
+
+class TripPhotoUnreadable(DomainError): ...
+
+
+class TripPhotoNotFound(DomainError): ...
+
+
 # (HTTP status, code, message, field)
 _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     MissingToken: (401, "MISSING_TOKEN", "Authentication is required.", None),
@@ -269,6 +281,11 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     AttachmentUnreadable: (422, "UNREADABLE_FILE", "We couldn't read that file.", "file"),
     # Like conversations, a shared file is private to the member who shared it.
     AttachmentNotFound: (404, "ATTACHMENT_NOT_FOUND", "That file was not found.", None),
+    # A trip's own cover photo (app/services/trip_photos.py): compressed in the browser first, checked again here.
+    TripPhotoTooLarge: (413, "PHOTO_TOO_LARGE", "That photo is too large. Choose a smaller one.", "photo"),
+    TripPhotoUnsupported: (415, "PHOTO_UNSUPPORTED", "Only JPEG, PNG or WebP photos can be used.", "photo"),
+    TripPhotoUnreadable: (422, "PHOTO_UNREADABLE", "We couldn't read that photo. Try another one.", "photo"),
+    TripPhotoNotFound: (404, "PHOTO_NOT_FOUND", "This trip has no photo of its own.", None),
 }
 
 # Transient Firestore failures are our fault, not the caller's.

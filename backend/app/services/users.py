@@ -41,9 +41,14 @@ def update_profile(
         if payload.preferences is not None
         else None
     )
-    return users_repo.update_user(
+    updated = users_repo.update_user(
         db,
         uid=caller.uid,
         username=payload.username,
         preferences=prefs_dict,
     )
+    if prefs_dict is not None:  # Suggested for You is ranked from these: built again on the next visit
+        from app.services import suggestions
+
+        suggestions.mark_stale(db, [caller.uid])
+    return updated

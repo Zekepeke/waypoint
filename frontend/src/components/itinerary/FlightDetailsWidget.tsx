@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import type { FlightRouteResponse, FlightRouteResult, FlightSegment } from "@/lib/api";
 import { getFlightRoutePreview, getTripFlightRoute, selectTripFlightOption } from "@/lib/api";
+import { hiddenDayLabel } from "@/lib/hiddenDates";
 
 export interface FlightDetailsWidgetProps {
   /** Directly supplied flight data if already fetched. */
@@ -56,6 +57,8 @@ export function formatFlightTime(isoString?: string | null): string {
 /** Formats ISO datetime string into "Mon, Jun 15". */
 export function formatFlightDate(isoString?: string | null): string {
   if (!isoString) return "";
+  const hidden = hiddenDayLabel(isoString);
+  if (hidden) return hidden;
   try {
     const d = new Date(isoString);
     if (isNaN(d.getTime())) return "";

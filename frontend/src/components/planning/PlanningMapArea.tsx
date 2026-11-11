@@ -7,6 +7,7 @@ import type { FlightRouteResponse, FlightRouteResult, HotelOption, MemberLocatio
 import { formatFlightTime } from "@/components/itinerary/FlightDetailsWidget";
 import type { MapDiff } from "@/components/TripMap";
 import type { FlightLegView } from "@/lib/flightLegs";
+import { hiddenDayLabel } from "@/lib/hiddenDates";
 
 // The map (and mapbox-gl, the page's largest library) loads in its own bundle: the itinerary shows without waiting
 // for it, and its download starts as soon as this area mounts, alongside the trip's data.
@@ -240,6 +241,8 @@ function sameFlight(a: FlightRouteResult, b: FlightRouteResult): boolean {
 }
 
 function legDate(iso: string): string {
+  const hidden = hiddenDayLabel(iso);
+  if (hidden) return hidden;
   const d = new Date(`${iso}T12:00:00`);
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
