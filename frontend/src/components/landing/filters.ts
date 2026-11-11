@@ -1,5 +1,5 @@
 import type { DropdownOption } from "@/components/Dropdown";
-import { durationBucket, type ShelfTrip, type TripStyle } from "@/lib/premadeTrips";
+import type { TripStyle } from "@/lib/premadeTrips";
 
 export type StyleFilter = TripStyle | "all";
 
@@ -52,13 +52,4 @@ export function createTripUrl({ region, style, duration }: TripFilters): string 
   if (duration !== "all") params.set("duration", duration);
   const qs = params.toString();
   return qs ? `/trips/create?${qs}` : "/trips/create";
-}
-
-/** Whether a premade trip passes the hero search and the style chips. Its length is the real trip's. */
-export function matchesFilters({ trip, content }: ShelfTrip, { region, style, duration }: TripFilters): boolean {
-  return (
-    (region === "all" || content.region === region) &&
-    (style === "all" || content.style === style) &&
-    (duration === "all" || durationBucket(trip.days) === duration)
-  );
 }

@@ -122,6 +122,9 @@ def accept_invite(db: FirestoreClient, caller: UserOut, invite_id: str) -> Invit
     invite = invites_repo.get_invite(db, invite_id)
     if invite is None:  # removed from the trip between the transaction and this read
         raise InviteNotFound()
+    from app.services import suggestions
+
+    suggestions.mark_stale(db, [caller.uid])  # a trip they're on now counts toward their suggestions
     return invite
 
 

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 
-import { matchesFilters, type TripFilters } from "@/components/landing/filters";
 import type { FeaturedTrip } from "@/lib/api";
 import { contentFor, durationBucket, premadeContent, routeMotif, shelfTrips } from "@/lib/premadeTrips";
 
@@ -21,40 +20,6 @@ const featured: FeaturedTrip[] = Object.entries(SEEDED_DAYS).map(([slug, days]) 
   stops: days * 3,
   route: [{ lat: 10, lng: 10 }, { lat: 11, lng: 12 }],
 }));
-
-const ALL: TripFilters = { region: "all", style: "all", duration: "all" };
-const count = (f: Partial<TripFilters>) => shelfTrips(featured).filter((t) => matchesFilters(t, { ...ALL, ...f })).length;
-
-describe("the premade shelf's filters", () => {
-  it("has ten trips, one curated entry for each seeded trip", () => {
-    expect(premadeContent.map((c) => c.slug).sort()).toEqual(Object.keys(SEEDED_DAYS).sort());
-    expect(shelfTrips(featured)).toHaveLength(10);
-  });
-
-  it("shows at least two trips for every region, style and length", () => {
-    for (const region of ["europe", "asia", "north-america"]) expect(count({ region }), region).toBeGreaterThanOrEqual(2);
-    for (const style of ["city", "road", "outdoors", "food"] as const) expect(count({ style }), style).toBeGreaterThanOrEqual(2);
-    for (const duration of ["weekend", "short", "week", "extended"]) expect(count({ duration }), duration).toBeGreaterThanOrEqual(2);
-  });
-
-  it("counts match the table in the plan", () => {
-    expect([count({ region: "europe" }), count({ region: "asia" }), count({ region: "north-america" })]).toEqual([2, 2, 6]);
-    expect([count({ style: "city" }), count({ style: "road" }), count({ style: "outdoors" }), count({ style: "food" })]).toEqual([3, 3, 2, 2]);
-    expect([count({ duration: "weekend" }), count({ duration: "short" }), count({ duration: "week" }), count({ duration: "extended" })]).toEqual([2, 4, 2, 2]);
-  });
-
-  it("filters by the real trip's length, not a stored number", () => {
-    const longer = featured.map((t) => (t.id === "premade-chicago" ? { ...t, days: 10 } : t));
-    const chicago = shelfTrips(longer).find((t) => t.content.slug === "chicago")!;
-    expect(matchesFilters(chicago, { ...ALL, duration: "extended" })).toBe(true);
-    expect(matchesFilters(chicago, { ...ALL, duration: "weekend" })).toBe(false);
-  });
-
-  it("combines filters", () => {
-    expect(count({ region: "europe", style: "road" })).toBe(1);
-    expect(count({ region: "asia", duration: "week" })).toBe(1);
-  });
-});
 
 describe("shelfTrips and contentFor", () => {
   it("ignores trips with no curated content and keeps the curated order", () => {

@@ -113,6 +113,9 @@ def mutate_trip(
     )
 
 
-def bump_version(db: FirestoreClient, trip_id: str, updated_by: Optional[str]) -> int:
-    """Bump the version without changing anything else: for a plan that was just generated and saved."""
-    return mutate_trip(db, trip_id, None, updated_by, lambda transaction, trip_ref, data: {})
+def bump_version(
+    db: FirestoreClient, trip_id: str, updated_by: Optional[str], fields: Optional[dict[str, Any]] = None,
+) -> int:
+    """Bump the version for a plan that was just generated and saved, writing `fields` with it (what the trip keeps
+    about its plan, e.g. derivedStyles) and nothing else."""
+    return mutate_trip(db, trip_id, None, updated_by, lambda transaction, trip_ref, data: dict(fields or {}))

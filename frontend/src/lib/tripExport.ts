@@ -25,7 +25,18 @@ export interface TripExportData {
 export function exportDataFromTrip(
   trip: TripResponse,
   days: PlanDay[],
-  { budget, name = trip.name, tempUnit }: { budget?: BudgetSummary | null; name?: string; tempUnit?: "F" | "C" } = {}
+  {
+    budget,
+    name = trip.name,
+    tempUnit,
+    estimatedCostUsd,
+  }: {
+    budget?: BudgetSummary | null;
+    name?: string;
+    tempUnit?: "F" | "C";
+    /** The cost the page shows (chosen flights and hotels, estimates for what the trip leaves out); else the plan's. */
+    estimatedCostUsd?: number | null;
+  } = {}
 ): TripExportData {
   return {
     tripId: trip.id,
@@ -34,7 +45,7 @@ export function exportDataFromTrip(
     endDate: trip.endDate,
     destination: trip.destinationSummary,
     budgetUsd: trip.preferences?.budget ?? budget?.budgetUsd ?? null,
-    estimatedCostUsd: budget?.totalUsd ?? null,
+    estimatedCostUsd: estimatedCostUsd ?? budget?.totalUsd ?? null,
     pace: trip.preferences?.pace ?? null,
     tempUnit,
     days,

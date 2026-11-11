@@ -67,6 +67,7 @@ import {
   type PlanDaySummary,
 } from "@/lib/tripAdapter";
 import { AVAILABLE_STYLES } from "@/app/trips/create/page";
+import { hiddenDayLabel } from "@/lib/hiddenDates";
 import {
   formatIsoDateDisplay,
   insertVisit,
@@ -96,6 +97,7 @@ import { LocationMultiPicker, type VerifiedPlace } from "@/components/LocationPi
 import TripUnavailable from "@/components/TripUnavailable";
 import { useAuth } from "@/context/AuthContext";
 import { routes } from "@/lib/routes";
+import CopyTripDialog from "@/components/CopyTripDialog";
 import { DayWeatherTile, ActivityWeatherTile } from "@/components/WeatherTile";
 import PlaceImage from "@/components/PlaceImage";
 import SuggestedPlacesPanel from "@/components/planning/SuggestedPlacesPanel";
@@ -200,6 +202,7 @@ function addDaysIso(baseIso: string, offsetDays: number): string {
 }
 
 function formatDayDateLabel(isoDate: string): string {
+  if (hiddenDayLabel(isoDate)) return ""; // a shared trip's stand-in date: the title already says "Day N"
   const d = new Date(`${isoDate.slice(0, 10)}T12:00:00`);
   if (isNaN(d.getTime())) return isoDate;
   return d.toLocaleDateString("en-US", {
@@ -1436,6 +1439,27 @@ function TripPlanningContent({
       setIsShareModalOpen(true);
     });
 
+  // Copy to My Trips: signed out, sign in first and come back here with the dialog open (?copy=1).
+  const [isCopyOpen, setIsCopyOpen] = useState(false);
+  const copyAfterSignIn = searchParams.get("copy") === "1";
+  // Only for trips the viewer isn't on (a premade or community trip, a shared link): not their own or ones they're
+  // invited to, which they already have. Signed out, nobody is on it yet.
+  const canCopy = Boolean(tripId && loadedTrip && !myRole);
+  const showCopyDialog = canCopy && (isCopyOpen || (copyAfterSignIn && Boolean(firebaseUser)));
+  const handleCopy = () => {
+    if (!tripId) return;
+    if (!firebaseUser) {
+      const back = `/trip-planning?id=${encodeURIComponent(tripId)}&copy=1`;
+      router.push(`${routes.login}?next=${encodeURIComponent(back)}`);
+      return;
+    }
+    setIsCopyOpen(true);
+  };
+  const closeCopy = () => {
+    setIsCopyOpen(false);
+    if (copyAfterSignIn && tripId) router.replace(`/trip-planning?id=${encodeURIComponent(tripId)}`);
+  };
+
   const handleViewCalendar =
     onViewCalendar ??
     (() => {
@@ -2003,7 +2027,8 @@ function TripPlanningContent({
           if (!isNaN(base.getTime())) {
             const d = new Date(base);
             d.setDate(d.getDate() + (group.dayNumber - 1));
-            displayDate = d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+            // A shared trip's days have no dates to show: the day's own "Day N" title says which it is.
+            displayDate = hiddenDayLabel(tripStartDate) ? "" : d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
           }
         } catch {
           // ignore
@@ -3250,6 +3275,7 @@ function TripPlanningContent({
         onTempUnitChange={handleTempUnitChange}
         onBack={handleBack}
         onShare={handleShare}
+        onCopy={canCopy ? handleCopy : undefined}
         onMembers={myRole ? () => setIsMembersOpen(true) : undefined}
         onMustVisits={myRole ? () => openMustVisits() : undefined}
         mustVisitCount={savedMustVisit.length}
@@ -4264,12 +4290,15 @@ function TripPlanningContent({
               <p className="text-xs font-semibold">Route Updated</p>
               <p className="text-xs text-muted mt-0.5">{currentSaveStatus}</p>
             </div>
-            <button
-              onClick={handleViewCalendar}
-              className="rounded-lg bg-ink text-white px-4 py-2 text-xs font-semibold border-0 cursor-pointer hover:bg-amber transition-colors"
-            >
-              View Calendar
-            </button>
+            {/* A shared trip has no dates to put on a calendar (only its members see them). */}
+            {!loadedTrip?.detailsHidden && (
+              <button
+                onClick={handleViewCalendar}
+                className="rounded-lg bg-ink text-white px-4 py-2 text-xs font-semibold border-0 cursor-pointer hover:bg-amber transition-colors"
+              >
+                View Calendar
+              </button>
+            )}
           </div>
         </aside>
 
@@ -5319,6 +5348,9 @@ function TripPlanningContent({
       </main>
 
 
+      {loadedTrip && showCopyDialog && (
+        <CopyTripDialog open trip={loadedTrip} onClose={closeCopy} />
+      )}
       <ShareTripModal
         isOpen={isShareModalOpen}
         onClose={() => setIsShareModalOpen(false)}
@@ -5335,6 +5367,10 @@ function TripPlanningContent({
         isOwner={myRole === "owner"}
         tripIsPublic={Boolean(loadedTrip?.isPublic)}
         tripIsListed={Boolean(loadedTrip?.isSharedOnHomepage)}
+        tripDescription={loadedTrip?.description ?? null}
+        onDescriptionUpdated={(description) => {
+          if (loadedTrip) setLoadedTrip({ ...loadedTrip, description });
+        }}
         onPublicUpdated={({ isPublic, isListed }) => {
           if (loadedTrip) {
             setLoadedTrip({
@@ -5352,6 +5388,7 @@ function TripPlanningContent({
                   format,
                   exportDataFromTrip(loadedTrip, rawPlanDays, {
                     budget: planBudget,
+                    estimatedCostUsd: liveBudgetTotal,
                     name: currentTripTitle,
                     tempUnit: activeTempUnit,
                   })

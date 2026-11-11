@@ -250,7 +250,8 @@ def gone(description: Optional[str], config: RecommenderConfig) -> bool:
     if re.search(r"\bruins?\b", text):  # what's left of it is the sight
         return False
     return (text.startswith("former ") or CLOSED_RANGE.search(text) is not None
-            or any(_has_word(text, phrase) for phrase in config.sources.wikipedia_gone))
+            or any(_has_word(text, phrase) for phrase in config.sources.wikipedia_gone)
+            or any(_has_word(text, phrase) for phrase in config.sources.place_gone_phrases))
 
 
 def extra_types(description: Optional[str], config: RecommenderConfig) -> list[str]:

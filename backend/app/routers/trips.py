@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import date
-from typing import TYPE_CHECKING, Annotated, Optional
+from datetime import date, datetime
+from typing import TYPE_CHECKING, Annotated, Literal, Optional, TypeVar
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
+from fastapi import APIRouter, Depends, File, HTTPException, Path, Query, Request, Response, UploadFile, status
 from google.cloud.firestore import Client as FirestoreClient
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
@@ -35,7 +35,10 @@ from app.schemas.places import TripRouteResult
 from app.services.duffel import get_destination_flight_route, get_multi_destination_flight_route
 from app.schemas.trips import (
     AdditionalLocationAdd,
+    BrowsePageOut,
     BrowseTripOut,
+    SuggestedPageOut,
+    SuggestedTripOut,
     FeaturedTripOut,
     LocationUpdate,
     MemberLocation,
@@ -49,6 +52,9 @@ from app.schemas.trips import (
     TripOut,
     TripSuggestedPlaces,
     VisibilityUpdate,
+    DescriptionUpdate,
+    TripCopyOut,
+    TripCopyRequest,
 )
 from app.schemas.users import UserOut
 from app.services import access, members as members_service, trips as trips_service
@@ -107,6 +113,18 @@ def list_trips(
     return trips_service.list_user_trips(db, caller)
 
 
+
+Seen = TypeVar("Seen", bound=BaseModel)
+
+
+def _as_seen_by(caller: UserOut, trip: TripOut, response: Seen) -> Seen:
+    """The response as the caller may see it: everything for the trip's members; for anyone else (a public link,
+    Browse Trips) the dates moved to Day 1, Day 2... and hotels and flights generic, prices kept."""
+    from app.services import shared_view
+
+    return shared_view.for_visitor(response, trip) if shared_view.hides_details(trip, caller) else response
+
+
 @router.get(
     "/browse",
     response_model=list[BrowseTripOut],
@@ -122,6 +140,56 @@ def browse_trips(
 ) -> list[BrowseTripOut]:
     """Public trips their owners listed in Browse Trips, newest first. Open to everyone, signed in or not."""
     return trips_service.list_browse_trips(db, limit)
+
+
+@router.get(
+    "/browse/page",
+    response_model=BrowsePageOut,
+    responses={422: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
+)
+def browse_trips_page(
+    section: Annotated[Literal["curated", "community", "all"], Query()] = "all",
+    q: Annotated[str, Query(max_length=200)] = "",
+    region: Annotated[Optional[Literal["north-america", "latin-america", "europe", "asia", "africa-middle-east",
+                                       "oceania"]], Query()] = None,
+    styles: Annotated[str, Query(max_length=500, description="Comma-separated: any of them")] = "",
+    budget: Annotated[Optional[Literal["budget", "moderate", "premium"]], Query(
+        description="The trip's whole budget per traveler: under $1,000, $1,000-3,000, $3,000 and up")] = None,
+    min_days: Annotated[Optional[int], Query(alias="minDays", ge=1, le=30)] = None,
+    max_days: Annotated[Optional[int], Query(alias="maxDays", ge=1, le=30)] = None,
+    cursor: Annotated[Optional[datetime], Query(description="nextCursor of the page before")] = None,
+    limit: Annotated[int, Query(ge=1, le=48)] = 12,
+    caller: UserOut = Depends(limit_places_optional),
+    db: FirestoreClient = Depends(get_db),
+) -> BrowsePageOut:
+    """Browse Trips a page at a time: the next `limit` listed trips in the section (curated: Waypoint_Originals';
+    community: everyone else's) that match the search and filters, newest first. Open to everyone."""
+    from app.services import browse
+
+    filters = browse.Filters(q=q, region=region, styles=[s for s in styles.split(",") if s], budget=budget,
+                             min_days=min_days, max_days=max_days)
+    page = browse.browse_page(db, section, filters, cursor.isoformat() if cursor else None, limit)
+    return BrowsePageOut(items=page.items, next_cursor=page.next_cursor)
+
+
+@router.get(
+    "/browse/suggested",
+    response_model=SuggestedPageOut,
+    responses={422: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
+)
+def browse_suggested(
+    q: Annotated[str, Query(max_length=200)] = "",
+    caller: UserOut = Depends(limit_places_optional),
+    db: FirestoreClient = Depends(get_db),
+) -> SuggestedPageOut:
+    """Suggested for You: the caller's stored list of up to 10 listed trips ranked for them (their profile's styles
+    and exclusions, and the trips they've planned), rebuilt only when that changes (services/suggestions.py); or a
+    few curated trips when there's nothing to go on (`why` says which). Narrowed by the search."""
+    from app.services import suggestions
+
+    page = suggestions.suggestions_for(db, caller, q)
+    return SuggestedPageOut(
+        items=[SuggestedTripOut(trip=t, reason=r) for t, r in page.items], next_offset=page.next_offset, why=page.why)
 
 
 @router.get(
@@ -285,7 +353,8 @@ async def get_trip_flight_route(
     it spends provider quota and replaces the stored options and the selection). Flights on the trip's avoided
     airlines are left out of the answer (every option found is stored)."""
     resp = await _trip_flight_route(refresh, trip, caller, db)
-    return resp.for_traveler(trip.preferences.preferred_airlines, trip.preferences.excluded_airlines)
+    return _as_seen_by(caller, trip, resp.for_traveler(trip.preferences.preferred_airlines,
+                                                       trip.preferences.excluded_airlines))
 
 
 async def _trip_flight_route(
@@ -487,7 +556,7 @@ async def get_trip_hotels(
 ) -> HotelSearchResponse:
     """Hotel options for a saved trip, without any in a place the traveler excluded."""
     resp = await _load_trip_hotels(refresh, trip, caller, db)
-    return drop_excluded_hotels(resp, await _excluded_areas(trip, places_client))
+    return _as_seen_by(caller, trip, drop_excluded_hotels(resp, await _excluded_areas(trip, places_client)))
 
 
 async def _load_trip_hotels(
@@ -716,8 +785,8 @@ async def get_trip_side_trip_flights(
             getattr(trip.preferences, "preferred_airline", None), refresh=refresh)
     except TripTooShort:
         return SideTripFlights()
-    return (found or SideTripFlights()).for_traveler(
-        trip.preferences.preferred_airlines, trip.preferences.excluded_airlines)
+    return _as_seen_by(caller, trip, (found or SideTripFlights()).for_traveler(
+        trip.preferences.preferred_airlines, trip.preferences.excluded_airlines))
 
 
 class SideTripFlightSelect(BaseModel):
@@ -790,7 +859,8 @@ async def get_trip_stay_hotels(
         return TripStayHotels()
     if refresh:
         access.check_trip_role(trip, caller, "editor")
-    return await stay_search.stay_hotels(db, trip, caller, places_client, places_service, refresh)
+    return _as_seen_by(caller, trip,
+                       await stay_search.stay_hotels(db, trip, caller, places_client, places_service, refresh))
 
 
 @router.put(
@@ -874,9 +944,13 @@ async def select_trip_hotel(
         503: {"model": ErrorResponse},
     },
 )
-def get_trip(trip: TripOut = Depends(require_trip_role("viewer"))) -> TripOut:
-    """Fetch details of a specific trip. Members, and anyone at all if the trip is public or link-shared."""
-    return trip
+def get_trip(
+    trip: TripOut = Depends(require_trip_role("viewer")),
+    caller: UserOut = Depends(optional_profile),
+) -> TripOut:
+    """Fetch details of a specific trip. Members, and anyone at all if the trip is public or link-shared (who see it
+    without its dates or real hotels and flights: app/services/shared_view.py)."""
+    return _as_seen_by(caller, trip, trip)
 
 
 @router.put(
@@ -925,6 +999,123 @@ def set_trip_visibility(
     return trips_service.set_trip_public(db, caller, trip_id, payload.is_public, payload.is_listed)
 
 
+@router.put(
+    "/{trip_id}/description",
+    response_model=TripOut,
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+def set_trip_description(
+    trip_id: Annotated[str, Path()],
+    payload: DescriptionUpdate,
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> TripOut:
+    """What the trip is about, shown on its Browse Trips card (at most 500 characters; blank clears it). Owners
+    only, like listing the trip."""
+    return trips_service.set_trip_description(db, caller, trip_id, payload.description)
+
+
+@router.post(
+    "/{trip_id}/copy",
+    response_model=TripCopyOut,
+    status_code=status.HTTP_201_CREATED,
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def copy_trip(
+    payload: TripCopyRequest,
+    trip: TripOut = Depends(require_trip_role("viewer")),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> TripCopyOut:
+    """Copy a trip the caller can see (a premade or community trip, or their own) into a new private trip they own,
+    on their dates (at least as many days as the original: 422 TRIP_TOO_SHORT otherwise), with flight and hotel
+    suggestions on or off. Signed-in users only. See app/services/trip_copies.py for what comes along."""
+    from starlette.concurrency import run_in_threadpool
+
+    from app.services import trip_copies
+
+    await recommender_service.wait_for_pending_save(trip.id)  # copy a plan that's finished saving
+    created, plan_copied = await run_in_threadpool(
+        trip_copies.copy_trip, db, caller, trip, start_date=payload.start_date, end_date=payload.end_date,
+        suggest_hotels=payload.suggest_hotels, suggest_transport=payload.suggest_transport,
+        starting_city=payload.starting_city, starting_city_place_id=payload.starting_city_place_id)
+    from app.services import suggestions
+
+    suggestions.mark_stale(db, [caller.uid])  # the copy is their trip now: it counts toward their suggestions
+    return TripCopyOut(trip=created, plan_copied=plan_copied)
+
+
+@router.put(
+    "/{trip_id}/photo",
+    response_model=TripOut,
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        413: {"model": ErrorResponse},
+        415: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def set_trip_photo(
+    request: Request,
+    photo: UploadFile = File(...),
+    trip: TripOut = Depends(require_trip_role("editor")),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> TripOut:
+    """Give the trip a photo of its own: a JPEG, PNG or WebP of at most 400 KB and 2400 px on its longest side
+    (the page compresses it first). Checked from its bytes; anything else is refused and nothing changes. Owners and
+    editors only."""
+    from starlette.concurrency import run_in_threadpool
+
+    from app.errors import TripNotFound, TripPhotoTooLarge
+    from app.repositories import trips as trips_repo
+    from app.services import trip_photos
+
+    length = request.headers.get("content-length")
+    if length is not None and length.isdigit() and int(length) > trip_photos.MAX_BYTES + 16 * 1024:
+        raise TripPhotoTooLarge()
+    data = await photo.read(trip_photos.MAX_BYTES + 1)  # one byte past the cap is enough to know it's over
+    content_type, width, height = trip_photos.check_photo(data)
+    saved_at = await run_in_threadpool(
+        trip_photos.save_photo, db, trip.id, data, content_type, width, height, caller.uid)
+    # The version in the address makes each new photo a new URL, so browsers and CDNs can keep one for good.
+    url = f"{str(request.base_url).rstrip('/')}/trips/{trip.id}/photo?v={int(saved_at.timestamp() * 1000)}"
+    updated = await run_in_threadpool(trips_repo.set_image, db, trip.id, url)
+    if updated is None:
+        raise TripNotFound()
+    return updated
+
+
+@router.get("/{trip_id}/photo", responses={404: {"model": ErrorResponse}})
+def get_trip_photo(trip_id: Annotated[str, Path()], db: FirestoreClient = Depends(get_db)) -> Response:
+    """The photo the trip's owner or an editor chose. Open to anyone with the trip's id (an <img> sends no token),
+    like the rest of a trip's pictures; each new photo has a new address, so it's cached for good."""
+    from app.errors import TripPhotoNotFound
+    from app.services import trip_photos
+
+    found = trip_photos.load_photo(db, trip_id)
+    if found is None:
+        raise TripPhotoNotFound()
+    data, content_type = found
+    return Response(content=data, media_type=content_type,
+                    headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+
 @router.get(
     "/{trip_id}/workspace",
     response_model=TripWorkspace,
@@ -951,6 +1142,39 @@ async def get_trip_workspace(
     trip_id = trip.id
     if await recommender_service.wait_for_pending_save(trip_id):  # a generation just saved: the version moved with it
         trip = await asyncio.to_thread(trips_service.get_trip, db, caller, trip_id)
+
+    # A trip with hotels on but none picked yet gets its first options, looked for alongside reading the plan (not
+    # after it). Only for its members: a visitor's look never searches, or writes to someone else's trip.
+    from app.services import shared_view
+
+    async def first_hotels() -> Optional[HotelSearchResponse]:
+        dest = (
+            trip.primary_destination
+            or (trip.additional_stops[0] if trip.additional_stops else None)
+            or (trip.stops[0].name if trip.stops else None)
+            or ""
+        )
+        if not dest:
+            return None
+        try:
+            found = await search_destination_hotels(
+                destination=dest,
+                check_in_date=trip.start_date.isoformat() if trip.start_date else None,
+                check_out_date=trip.end_date.isoformat() if trip.end_date else None,
+                adults=1,
+                accommodations=trip.preferences.accommodations,
+                excluded_accommodations=getattr(trip.preferences, "excluded_accommodations", None),
+            )
+        except Exception as h_err:
+            logger.warning("Could not pre-fetch hotel options for workspace %s: %r", trip_id, h_err)
+            return None
+        return found if found.has_hotels else None
+
+    wants_hotels = (getattr(trip.preferences, "suggest_hotels", True)
+                    and (not trip.hotel_options or not trip.hotel_options.has_hotels)
+                    and not shared_view.hides_details(trip, caller))
+    hotels_task = asyncio.ensure_future(first_hotels()) if wants_hotels else None
+
     plan = await recommender_service.get_plan_for_trip(
         db, trip_id, weather_service=weather_service, wikipedia_service=wikipedia_service)
     plan = plan.model_copy(update={
@@ -964,41 +1188,24 @@ async def get_trip_workspace(
         except Exception as exc:  # the page draws the plan without the route line, as when GET /route fails
             logger.warning("No route for trip %s's workspace: %r", trip_id, exc)
 
-    # Pre-select hotel recommendation if enabled and not already populated
-    if getattr(trip.preferences, "suggest_hotels", True) and (not trip.hotel_options or not trip.hotel_options.has_hotels):
-        dest = (
-            trip.primary_destination
-            or (trip.additional_stops[0] if trip.additional_stops else None)
-            or (trip.stops[0].name if trip.stops else None)
-            or ""
-        )
-        if dest:
-            try:
-                hotel_resp = await search_destination_hotels(
-                    destination=dest,
-                    check_in_date=trip.start_date.isoformat() if trip.start_date else None,
-                    check_out_date=trip.end_date.isoformat() if trip.end_date else None,
-                    adults=1,
-                    accommodations=trip.preferences.accommodations,
-                    excluded_accommodations=getattr(trip.preferences, "excluded_accommodations", None),
-                )
-                if hotel_resp.has_hotels:
-                    trip.hotel_options = hotel_resp
-                    asyncio.create_task(
-                        asyncio.to_thread(
-                            lambda: db.collection("trips").document(trip_id).set(
-                                {"hotelOptions": hotel_resp.model_dump(by_alias=True, mode="json")},
-                                merge=True,
-                            )
-                        )
+    if hotels_task is not None:
+        hotel_resp = await hotels_task
+        if hotel_resp is not None:
+            trip.hotel_options = hotel_resp
+            asyncio.create_task(
+                asyncio.to_thread(
+                    lambda: db.collection("trips").document(trip_id).set(
+                        {"hotelOptions": hotel_resp.model_dump(by_alias=True, mode="json")},
+                        merge=True,
                     )
-            except Exception as h_err:
-                logger.warning("Could not pre-fetch hotel options for workspace %s: %r", trip_id, h_err)
+                )
+            )
 
     if trip.hotel_options is not None and trip.excluded_locations:  # only the response drops them; the stored ones stay
         trip = trip.model_copy(update={"hotel_options": drop_excluded_hotels(
             trip.hotel_options, await _excluded_areas(trip, places_client))})
-    return TripWorkspace(trip=trip, plan=plan, route=route)
+    recommender_service.convert_legacy_styles(db, trip, plan.days)  # a trip from before derivedStyles gets them now
+    return _as_seen_by(caller, trip, TripWorkspace(trip=trip, plan=plan, route=route))
 
 
 @router.get(
@@ -1037,7 +1244,7 @@ def delete_trip(
     db: FirestoreClient = Depends(get_db),
 ) -> Response:
     """Delete a trip by ID. Owners only."""
-    trips_service.delete_trip(db, trip.id)
+    trips_service.delete_trip(db, trip.id, members=list(trip.trip_members))
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

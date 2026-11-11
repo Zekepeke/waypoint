@@ -27,6 +27,24 @@ import LocationsPanel from "@/components/LocationsPanel";
 import type { FlightLegView } from "@/lib/flightLegs";
 import { buildDaySequence, coversEnds, haversineKm, sliceRouteByKm, usesRouteAsDriven, withHotelEnds } from "@/lib/dayRoute";
 
+const WEBGL_MESSAGE =
+  "This browser won't give the map WebGL right now. Fully quit and reopen the browser; if it persists, check WebGL in chrome://gpu (or your browser's equivalent).";
+
+/** Whether the browser can give the map a WebGL context (what Mapbox GL needs to draw). Browsers can refuse one even
+ * with hardware acceleration on: after the GPU process crashes or a page loses its context, Chrome blocks WebGL for
+ * the rest of the session, and some GPUs/drivers are on its blocklist. */
+function webglAvailable(): boolean {
+  try {
+    const canvas = document.createElement("canvas");
+    const gl = canvas.getContext("webgl2") ?? canvas.getContext("webgl");
+    // Hand the probe's context back right away: browsers allow only a handful at once (the map needs one of them).
+    gl?.getExtension("WEBGL_lose_context")?.loseContext();
+    return gl !== null;
+  } catch {
+    return false;
+  }
+}
+
 export type TripMapProps = {
   locations: TripLocation[];
   selectedLocation?: TripLocation | null;
@@ -718,6 +736,9 @@ export default function TripMap({
 
   // React state for the initialized map instance ensures effects run immediately once the style is loaded
   const [mapInstance, setMapInstance] = useState<mapboxgl.Map | null>(null);
+  // The map a step may draw on: the one this component holds now. Switching trips removes the old map and makes a new
+  // one in the same render, so effects that still see the old one (removed: no canvas to add markers to) skip it.
+  const isLiveMap = (map: mapboxgl.Map | null): map is mapboxgl.Map => map !== null && map === mapRef.current;
   const [loading, setLoading] = useState(hasMapData);
   const [error, setError] = useState<string | null>(null);
   const [isFromCache, setIsFromCache] = useState(false);
@@ -924,6 +945,16 @@ export default function TripMap({
       return;
     }
 
+    // Without WebGL (hardware acceleration off, or the GPU blocklisted) Mapbox throws and leaves a half-made canvas
+    // in the container; say so up front instead of constructing a map that can't draw.
+    if (!webglAvailable()) {
+      queueMicrotask(() => {
+        setError(WEBGL_MESSAGE);
+        setLoading(false);
+      });
+      return;
+    }
+
     let map: mapboxgl.Map;
     try {
       map = new mapboxgl.Map({
@@ -943,8 +974,10 @@ export default function TripMap({
         preserveDrawingBuffer: true,
       });
     } catch (err) {
+      // Mapbox leaves its canvas behind, so the next try (React re-runs effects) would start in a non-empty container.
+      containerRef.current?.replaceChildren();
       queueMicrotask(() => {
-        setError(err instanceof Error ? err.message : "This browser can't display the map (WebGL unavailable).");
+        setError(err instanceof Error && !/WebGL/i.test(err.message) ? err.message : WEBGL_MESSAGE);
         setLoading(false);
       });
       return;
@@ -1088,7 +1121,7 @@ export default function TripMap({
   // 2. Render Custom Numbered Markers, Density Circles & Combined Clusters
   useEffect(() => {
     const map = mapInstance;
-    if (!map) return;
+    if (!isLiveMap(map)) return;
 
     const isDestination = tripType === "destination";
     const isDayFiltered = selectedDay != null;
@@ -1309,7 +1342,7 @@ export default function TripMap({
   // The first time, the map already opened framed (or where the traveler left it); later changes glide.
   const framedOnceRef = useRef(false);
   useEffect(() => {
-    if (!mapInstance) return;
+    if (!isLiveMap(mapInstance)) return;
     const first = !framedOnceRef.current;
     framedOnceRef.current = true;
     if (first && restoredViewRef.current) return;
@@ -1335,7 +1368,7 @@ export default function TripMap({
   const prevSelectedIdRef = useRef<string | null>(selectedLocation?.id ?? null);
   useEffect(() => {
     const map = mapInstance;
-    if (!map) return;
+    if (!isLiveMap(map)) return;
     const prevId = prevSelectedIdRef.current;
     prevSelectedIdRef.current = selectedLocation?.id ?? null;
 
@@ -1369,7 +1402,7 @@ export default function TripMap({
   const focusId = focusPlace?.id ?? null;
   useEffect(() => {
     const map = mapInstance;
-    if (!map) return;
+    if (!isLiveMap(map)) return;
     focusMarkerRef.current?.remove();
     focusMarkerRef.current = null;
     if (focusPlace) {
@@ -1403,7 +1436,7 @@ export default function TripMap({
   // 3b. Preview Pin for Additional Activities: draws a standout pin and glides camera to it
   useEffect(() => {
     const map = mapInstance;
-    if (!map) return;
+    if (!isLiveMap(map)) return;
 
     const currentPreviewId = previewLocation?.id ?? (previewLocation?.name ? `preview-${previewLocation.name}` : null);
     const prevPreviewId = prevPreviewIdRef.current;
@@ -1461,7 +1494,7 @@ export default function TripMap({
   // view shows its stops and route, not one night's hotel)
   useEffect(() => {
     const map = mapInstance;
-    if (!map) return;
+    if (!isLiveMap(map)) return;
 
     if (hotelMarkerRef.current) {
       hotelMarkerRef.current.remove();
@@ -1493,7 +1526,7 @@ export default function TripMap({
   // chosen hotel, the options for it (a chosen hotel is the main hotel pin above)
   useEffect(() => {
     const map = mapInstance;
-    if (!map) return;
+    if (!isLiveMap(map)) return;
     dayHotelMarkersRef.current.forEach((m) => m.remove());
     dayHotelMarkersRef.current = [];
     const shown = new Set<string>();
@@ -1525,7 +1558,7 @@ export default function TripMap({
   // 3c. Dynamically gray out routes and flight paths when an additional activity is previewed
   useEffect(() => {
     const map = mapInstance;
-    if (!map) return;
+    if (!isLiveMap(map)) return;
     const hasPreview = Boolean(previewLocation);
 
     if (map.getLayer("route")) {
@@ -1589,7 +1622,7 @@ export default function TripMap({
   // When a specific day is selected, the full trip route is grayed out and the selected day's route is highlighted on top.
   useEffect(() => {
     const map = mapInstance;
-    if (!map) return;
+    if (!isLiveMap(map)) return;
 
     // A route is drawn once for what it depends on (the day, its hotels, its stretch of the route, the stops). The
     // props that make it up arrive one after another when a day is picked, so drawing waits for the hotels to be
@@ -1939,7 +1972,7 @@ export default function TripMap({
   // bar only it is, the others and the pins grayed out. A single itinerary day shows none.
   useEffect(() => {
     const map = mapInstance;
-    if (!map) return;
+    if (!isLiveMap(map)) return;
     const clear = () => {
       try {
         for (const id of flightLineIdsRef.current) {
@@ -2081,7 +2114,7 @@ export default function TripMap({
   // later ones. The map doesn't pan to it, since the traveler may be far from the trip while planning.
   useEffect(() => {
     const map = mapInstance;
-    if (!map) return;
+    if (!isLiveMap(map)) return;
     setAccuracyCircles(
       map,
       SELF_ACCURACY_SOURCE,
@@ -2122,7 +2155,7 @@ export default function TripMap({
   // stop sharing. Clicking a pin shows who it is and when the position was sent.
   useEffect(() => {
     const map = mapInstance;
-    if (!map) return;
+    if (!isLiveMap(map)) return;
     const pins = memberPinsRef.current;
     const now = Date.now();
     const current = new Set<string>();
@@ -2173,7 +2206,7 @@ export default function TripMap({
   const focusOnPerson = useCallback(
     (userId: string | null) => {
       const map = mapInstance;
-      if (!map) return;
+      if (!isLiveMap(map)) return;
       if (userId === null) {
         if (!selfPosition) return;
         focusOnPosition(map, selfPosition, selfPosition.accuracy);

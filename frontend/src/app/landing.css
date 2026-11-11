@@ -147,19 +147,26 @@ html[data-theme-fade] body { transition-property: background-color, color, borde
 .lp-post-link { display: flex; flex: 1; flex-direction: column; min-width: 0; overflow: hidden; border: var(--border-line) solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); color: inherit; text-decoration: none; transition: transform var(--duration-tab) var(--ease-standard); }
 .lp-post-link:hover { transform: translateY(-4px); }
 .lp-post-link:focus-visible { outline: none; box-shadow: var(--focus-ring); }
-.lp-post-photo { position: relative; flex: 1 1 6rem; min-height: 5.5rem; overflow: hidden; background: var(--color-surface-muted); }
+/* The photo takes all the card's spare height (no blank space under short text), with the trip's name over it. */
+.lp-post-photo { position: relative; flex: 1 1 11rem; min-height: 9rem; overflow: hidden; background: var(--color-surface-muted); }
+.lp-post-shade { position: absolute; inset: 0; z-index: 1; pointer-events: none; background: linear-gradient(to top, rgba(12, 18, 24, 0.85) 0%, rgba(12, 18, 24, 0.35) 45%, rgba(12, 18, 24, 0) 70%); }
+.lp-post-photo .lp-post-tag { z-index: 2; }
+.lp-post-photo .lp-post-days { z-index: 2; top: var(--space-3); bottom: auto; }
+.lp-post-caption { position: absolute; z-index: 2; inset-inline: 0; bottom: 0; display: grid; gap: 2px; padding: var(--space-4); color: #fff; }
+.lp-post-caption .lp-post-title { color: #fff; }
+.lp-post-where { margin: 0; overflow: hidden; font-size: var(--font-size-caption); opacity: 0.9; text-overflow: ellipsis; white-space: nowrap; }
 .lp-post-img { object-fit: cover; transform: translateX(var(--lp-drift, 0)) scale(1.14); transition: scale var(--duration-image) var(--ease-standard); }
 .lp-post-link:hover .lp-post-img { scale: 1.04; }
 .lp-post-photo .wp-badge { position: absolute; z-index: 1; top: var(--space-3); left: var(--space-3); }
 .lp-post-photo .wp-card-chip { z-index: 1; }
-.lp-post-body { display: grid; gap: var(--space-4); padding: var(--space-5); }
-.lp-post-text { display: grid; gap: var(--space-1); }
-.lp-post-text .wp-body-sm { min-height: 3.1em; }
-.lp-post-title { margin: 0; color: var(--color-text-primary); font: var(--font-weight-semibold) 1.25rem/1.2 var(--font-display); letter-spacing: -0.02em; }
-.lp-post-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding-top: var(--space-3); border-top: var(--border-hairline) solid var(--color-border); }
-.lp-post-route { flex: none; width: 3.75rem; height: 2.5rem; overflow: visible; }
-.lp-post-route path { fill: none; stroke: var(--route-line); stroke-width: 7; stroke-dasharray: 2 18; stroke-linecap: round; }
-.lp-post-route circle { fill: var(--color-sun); stroke: var(--color-border-strong); stroke-width: 5; }
+/* The body fills the postcard and its text takes the same room on every card, so View itinerary sits at the bottom
+   in the same place on all of them, however long a trip's name or description. */
+/* Under the photo, only what it needs: a line about the trip, its description (2 lines' room on every card, so the
+   buttons line up across the row), and View itinerary. */
+.lp-post-body { display: flex; flex: none; flex-direction: column; gap: var(--space-2); padding: var(--space-4); }
+.lp-post-blurb { margin: 0; min-height: 2lh; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.lp-post-title { margin: 0; color: var(--color-text-primary); font: var(--font-weight-semibold) 1.25rem/1.2 var(--font-display); letter-spacing: -0.02em; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.lp-post-cta { margin-top: var(--space-1); align-self: stretch; }
 /* Loading placeholders keep the row's shape; they are not links. */
 .lp-post--skeleton .lp-post-link { pointer-events: none; }
 .lp-post--skeleton .lp-post-link:hover { transform: none; }
@@ -167,8 +174,8 @@ html[data-theme-fade] body { transition-property: background-color, color, borde
 .lp-skel-title { height: 1.25rem; width: 70%; }
 .lp-skel-line { height: 0.875rem; width: 100%; }
 .lp-skel-line--short { width: 60%; }
-.lp-skel-route { width: 3.75rem; height: 2.5rem; }
 .lp-skel-meta { height: 0.875rem; width: 40%; }
+.lp-skel-button { height: 2rem; width: 100%; margin-top: var(--space-1); border-radius: var(--radius-full); }
 .lp-post-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
 .lp-post--end { width: clamp(15rem, 20vw, 19rem); }
 .lp-post-end { display: grid; flex: 1; align-content: center; justify-items: start; gap: var(--space-4); padding: var(--space-8); border: var(--border-line) dashed var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); }
@@ -181,16 +188,14 @@ html[data-theme-fade] body { transition-property: background-color, color, borde
 /* Short windows: tighter cards and a tighter header, so the photo keeps a useful share of the card. */
 @media (max-height: 52rem) {
   .lp-shelf .lp-head-stack { gap: var(--space-2); }
-  .lp-post-body { gap: var(--space-3); padding: var(--space-4); }
-  .lp-post-text .wp-body-sm { min-height: 0; }
-  .lp-post-foot { padding-top: var(--space-2); }
-  .lp-post-route { width: 3rem; height: 2rem; }
+  .lp-post-body { gap: var(--space-2); padding: var(--space-3); }
+  .lp-post-photo { min-height: 7rem; }
   .lp-shelf-progress { height: 2.25rem; }
 }
 
 /* Shorter still (1280 x 720 and below): the blurb gives up its second line before the photo gives up any more height. */
 @media (max-height: 46rem) {
-  .lp-post-text .wp-body-sm { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; }
+  .lp-post-blurb { min-height: 1lh; -webkit-line-clamp: 1; }
 }
 
 /* The row's progress, drawn as the page's dotted route with a pin travelling along it. */

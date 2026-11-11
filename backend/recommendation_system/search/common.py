@@ -12,6 +12,7 @@ from recommendation_system import geo
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import Bubble, Candidate, LatLng, Place, ResolvedStop, SearchArea
 from recommendation_system.places import PlacesClient
+from recommendation_system.places.unsuitable import unsuitable_candidate
 from recommendation_system.schemas import GenerateRequest, StopInput
 from recommendation_system.schemas.common import TripType
 
@@ -238,6 +239,9 @@ class CandidateCollector:
             existing.landmark |= landmark
             return
         if place.business_status not in (None, "OPERATIONAL"):
+            return
+        # Closed by its name, found gone before, or on the blocklist (places/unsuitable.py): never planned.
+        if unsuitable_candidate(place.name, place.summary, place.wikidata, self._config):
             return
         candidate = self._locate(place)
         if candidate is not None:

@@ -1006,6 +1006,11 @@ function CalendarPageContent() {
         }
 
         if (!isMounted) return;
+        if (loadedTripObj?.detailsHidden) {
+          // Someone who isn't on the trip sees it without dates: there's nothing to lay out on a calendar.
+          router.replace(`/trip-planning?id=${encodeURIComponent(tripId!)}`);
+          return;
+        }
         if (loadedTripObj) {
           setTrip(loadedTripObj);
           if (loadedTripObj.startDate && loadedTripObj.endDate) {
@@ -1057,7 +1062,7 @@ function CalendarPageContent() {
     return () => {
       isMounted = false;
     };
-  }, [tripId]);
+  }, [tripId, router]);
 
   // Active day object for Day View
   const activeDay = useMemo(() => {

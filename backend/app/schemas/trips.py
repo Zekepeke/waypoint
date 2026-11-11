@@ -181,6 +181,44 @@ class StopsUpdate(_CamelModel):
     stops: list[PlaceItem] = Field(min_length=2, max_length=20)
 
 
+class TripCopyRequest(_CamelModel):
+    """Body of POST /trips/{tripId}/copy: the copy's dates (at least as many days as the original) and whether it
+    suggests flights and hotels."""
+
+    start_date: date
+    end_date: date
+    suggest_hotels: bool = True
+    suggest_transport: bool = True
+    # A destination trip's new departure city (where its flights leave from), picked from the place search; left out
+    # to keep the original's.
+    starting_city: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    starting_city_place_id: Optional[str] = Field(default=None, min_length=1, max_length=300)
+
+    @model_validator(mode="after")
+    def _ends_after_it_starts(self) -> "TripCopyRequest":
+        if (self.starting_city is None) != (self.starting_city_place_id is None):
+            raise ValueError("startingCity and startingCityPlaceId go together")
+        if self.end_date < self.start_date:
+            raise ValueError("endDate must be on or after startDate")
+        return self
+
+
+class TripCopyOut(_CamelModel):
+    """The new trip, and whether the original's plan came with it (False: generate one for the new dates)."""
+
+    trip: TripOut
+    plan_copied: bool
+
+
+TRIP_DESCRIPTION_MAX = 500
+
+
+class DescriptionUpdate(_CamelModel):
+    """Body of PUT /trips/{tripId}/description: what the trip is about, for people browsing it. Blank clears it."""
+
+    description: str = Field(default="", max_length=TRIP_DESCRIPTION_MAX)
+
+
 class VisibilityUpdate(_CamelModel):
     """Body of PUT /trips/{tripId}/visibility: whether anyone with the trip's link can view it, and whether it's
     listed in Browse Trips (left out: unchanged). A listed trip must be public; making it private unlists it."""
@@ -195,9 +233,17 @@ class VisibilityUpdate(_CamelModel):
         return self
 
 
+BudgetBand = Literal["budget", "moderate", "premium"]
+
+
+class MapPoint(_CamelModel):
+    lat: float
+    lng: float
+
+
 class BrowseTripOut(_CamelModel):
     """A trip listed in Browse Trips (GET /trips/browse). Only what a stranger may see: no members' emails or ids,
-    no budget."""
+    and no budget, only how it spends per day (budget_band) to filter by."""
 
     id: str
     name: str
@@ -205,12 +251,43 @@ class BrowseTripOut(_CamelModel):
     start_date: date
     end_date: date
     destination_summary: str
+    description: Optional[str] = None
     owner_username: Optional[str] = None
     pace: Pace = "moderate"
     styles: list[str] = Field(default_factory=list)
+    # The owner chose no styles, so `styles` are the ones its plan shows (TripOut.derived_styles).
+    styles_inferred: bool = False
+    # Where the trip goes, for a map preview: its stops in order (TripOut.map_points); [] when not known yet.
+    map_points: list[MapPoint] = Field(default_factory=list)
     image_url: Optional[str] = None
     image_credit: Optional[str] = None
+    image_credit_url: Optional[str] = None  # the photo's page (its license and author), for the credit's link
+    # The trip's whole budget per traveler, as a band (app/services/trips.budget_band); None when it has no budget.
+    budget_band: Optional[BudgetBand] = None
     updated_at: datetime
+
+
+class BrowsePageOut(_CamelModel):
+    """A page of Browse Trips (GET /trips/browse/page): the next trips that match, and where the next page starts
+    (None: no more)."""
+
+    items: list[BrowseTripOut]
+    next_cursor: Optional[str] = None
+
+
+class SuggestedTripOut(_CamelModel):
+    trip: BrowseTripOut
+    reason: str
+
+
+class SuggestedPageOut(_CamelModel):
+    """A page of Suggested for You (GET /trips/browse/suggested). `why`: there are no picks of the traveler's own
+    (signed_out, no_taste: no styles or trips to go on, no_match: nothing listed matches), and these are a few
+    curated trips instead; None when they're the traveler's own picks."""
+
+    items: list[SuggestedTripOut]
+    next_offset: Optional[int] = None
+    why: Optional[Literal["signed_out", "no_taste", "no_match"]] = None
 
 
 class FeaturedRoutePoint(_CamelModel):
@@ -509,6 +586,8 @@ class TripOut(_CamelModel):
     shared_user_ids: list[str] = Field(default_factory=list)
     is_shared_on_homepage: bool = False
     destination_summary: str
+    # The owner's words about the trip, shown on its Browse Trips card (PUT /trips/{tripId}/description).
+    description: Optional[str] = None
 
     stops: list[PlaceItem] = Field(default_factory=list)
     primary_destination: Optional[str] = None
@@ -547,6 +626,17 @@ class TripOut(_CamelModel):
     stay_hotels: list[StayHotels] = Field(default_factory=list)
     # A destination trip's flights to its extra destinations (GET /trips/{id}/flights/side-trips), or why it drives.
     side_trip_flights: Optional[SideTripFlights] = None
+    # The styles the trip's plan shows (recommendation_system/trip_styles.py), for Browse Trips when it was made
+    # without choosing any. Worked out whenever its plan is generated or edited; None on a trip whose plan hasn't
+    # been since this was added (a legacy trip: filled in when its plan is next read, or by
+    # scripts/backfill_trip_styles.py). [] when the plan is too small to say.
+    derived_styles: Optional[list[str]] = None
+    # The stops' points in driving order, for Browse Trips' map preview (app/services/trip_preview.py). None on a trip
+    # whose plan hasn't been generated or read since this was added (filled in like derived_styles).
+    map_points: Optional[list[MapPoint]] = None
+    # Set only on what a visitor (not a member) is sent: its dates are moved and its hotels and flights are generic
+    # (app/services/shared_view.py), so the page shows Day 1, Day 2... and "Hotel" / "Flight".
+    details_hidden: bool = False
 
     @model_validator(mode="before")
     @classmethod

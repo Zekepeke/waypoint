@@ -1,176 +1,424 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
-import { Button, Card, Input } from "@/components/ui";
-import { listBrowseTrips, type BrowseTrip } from "@/lib/api";
-import { getDefaultTripPhoto } from "@/lib/defaultTripPhotos";
+import { AVAILABLE_STYLES } from "@/app/trips/create/page";
+import Dropdown from "@/components/Dropdown";
+import LengthFilter from "@/components/browse/LengthFilter";
+import SuggestedTripCard, { SuggestedTripCardSkeleton } from "@/components/browse/SuggestedTripCard";
+import { Button, Input } from "@/components/ui";
+import { useAuth } from "@/context/AuthContext";
+import {
+  browseSuggested,
+  browseTripsPage,
+  type BrowseTrip,
+  type BudgetBand,
+  type NoSuggestionsReason,
+} from "@/lib/api";
 import { routes } from "@/lib/routes";
+import {
+  BROWSE_REGIONS,
+  BUDGET_BANDS,
+  MAX_TRIP_DAYS,
+  NO_FILTERS,
+  hasFilters,
+  styleLabel,
+  stylesInUse,
+  type BrowseFilters,
+} from "@/lib/browseFilters";
 
-/** Whole days from start to end, both included ("2026-06-01" to "2026-06-03" is 3). */
-function tripDays(startDate: string, endDate: string): number {
-  const ms = Date.parse(endDate) - Date.parse(startDate);
-  return Number.isFinite(ms) ? Math.max(1, Math.round(ms / 86_400_000) + 1) : 1;
+/** Trips a section loads at a time: its first page, and each "View more". */
+const PAGE_SIZE = 12;
+/** How long the search waits after the last keystroke before asking for trips again. */
+const SEARCH_PAUSE_MS = 300;
+
+type Tab = "suggested" | "curated" | "community";
+
+/** The page's heading, for the tab being viewed: what the trips under it are. */
+const HEADINGS: Record<Tab, { eyebrow: string; title: ReactNode }> = {
+  suggested: { eyebrow: "Picked for your tastes", title: <>Suggested for <span className="wp-emphasis">You</span></> },
+  curated: { eyebrow: "Premade trips", title: <>Curated by the <span className="wp-emphasis">Waypoint Team</span></> },
+  community: { eyebrow: "Shared by travelers", title: <>Community <span className="wp-emphasis">Trips</span></> },
+};
+
+const accentLink = { color: "var(--color-accent)" } as const;
+
+/** Every trip style, as the trip form names them, then any other a listed trip uses ("landmarks"). */
+function allStyles(trips: BrowseTrip[]): { value: string; label: string }[] {
+  const known = AVAILABLE_STYLES.map((s) => ({ value: s.value, label: s.label }));
+  const extra = stylesInUse(trips)
+    .filter((style) => !known.some((k) => k.value === style))
+    .map((style) => ({ value: style, label: styleLabel(style) }));
+  return [...known, ...extra];
 }
 
-const pinIcon = (
-  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
-    <path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z" />
-    <circle cx="12" cy="9.5" r="2.5" />
-  </svg>
-);
+/** A section's own filters: region, budget and every trip style. */
+function SectionFilters({ id, label, trips, filters, setFilters }: {
+  id: string;
+  label: string;
+  trips: BrowseTrip[];
+  filters: BrowseFilters;
+  setFilters: (update: (f: BrowseFilters) => BrowseFilters) => void;
+}) {
+  const styleOptions = allStyles(trips);
+  const setLength = useCallback(
+    (minDays: number, maxDays: number) => setFilters((f) => ({ ...f, minDays, maxDays })),
+    [setFilters],
+  );
+  const toggleStyle = (style: string) =>
+    setFilters((f) => ({
+      ...f,
+      styles: f.styles.includes(style) ? f.styles.filter((s) => s !== style) : [...f.styles, style],
+    }));
+  return (
+    <div className="mb-6 space-y-3" role="group" aria-label={`Filter ${label}`} id={`browse-${id}-filters`}>
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="w-56">
+          <Dropdown
+            label="Region"
+            options={BROWSE_REGIONS}
+            value={filters.region}
+            onChange={(region) => setFilters((f) => ({ ...f, region }))}
+          />
+        </div>
+        <div className="w-56">
+          <Dropdown
+            label="Budget"
+            options={BUDGET_BANDS}
+            value={filters.budget}
+            onChange={(budget) => setFilters((f) => ({ ...f, budget: budget as BudgetBand | "all" }))}
+          />
+        </div>
+        <LengthFilter min={filters.minDays} max={filters.maxDays} onChange={setLength} />
+        {/* After Length, at the row's right end: when it appears nothing else moves. */}
+        {hasFilters(filters) && (
+          <Button variant="secondary" size="sm" className="ml-auto" onClick={() => setFilters(() => NO_FILTERS)}>
+            Clear filters
+          </Button>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Trip styles">
+          {styleOptions.map((style) => (
+            <button
+              key={style.value}
+              type="button"
+              className="wp-chip"
+              aria-pressed={filters.styles.includes(style.value)}
+              onClick={() => toggleStyle(style.value)}
+            >
+              {style.label}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
 
-/** Whether a trip matches every word of a search: in its name, destination, creator, pace, style or type. */
-function matchesSearch(trip: BrowseTrip, query: string): boolean {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return true;
-  const haystack = [
-    trip.name,
-    trip.destinationSummary,
-    trip.ownerUsername ? `@${trip.ownerUsername}` : "",
-    trip.pace,
-    ...trip.styles,
-    trip.tripType === "road_trip" ? "road trip" : "destination",
-  ]
-    .join(" ")
-    .toLowerCase();
-  return words.every((word) => haystack.includes(word));
+/** One page of a section: its trips (with why, for suggestions), and where the next page starts. */
+interface Loaded {
+  items: { trip: BrowseTrip; reason?: string }[];
+  next: string | number | null;
+  why?: NoSuggestionsReason | null;
+}
+
+/** What a section asks the server for: its first page (`from` null), or the one after. */
+type Load = (filters: BrowseFilters, query: string, from: string | number | null) => Promise<Loaded>;
+
+// One list of up to 10, kept for the traveler on the server: nothing more to page through.
+const loadSuggested: Load = async (_filters, query) => {
+  const page = await browseSuggested({ q: query });
+  return { items: page.items, next: null, why: page.why };
+};
+
+const loadSection = (section: "curated" | "community"): Load => async (filters, query, from) => {
+  const page = await browseTripsPage({
+    section,
+    q: query,
+    region: filters.region === "all" ? null : filters.region,
+    styles: filters.styles,
+    budget: filters.budget === "all" ? null : filters.budget,
+    // The whole 1-30 range is every trip: no limit asked for.
+    minDays: filters.minDays > 1 ? filters.minDays : null,
+    maxDays: filters.maxDays < MAX_TRIP_DAYS ? filters.maxDays : null,
+    cursor: typeof from === "string" ? from : null,
+    limit: PAGE_SIZE,
+  });
+  return { items: page.items.map((trip) => ({ trip })), next: page.nextCursor };
+};
+
+const LOADERS: Record<Tab, Load> = {
+  suggested: loadSuggested,
+  curated: loadSection("curated"),
+  community: loadSection("community"),
+};
+
+/**
+ * A titled group of trip cards, its heading styled like the home page's premade trips. It loads its own trips from
+ * the server a page at a time (PAGE_SIZE): the first page the first time it's shown, the next on View more, and
+ * the first again when the search or its filters change. Never every listed trip at once.
+ */
+function TripSection({ tab, intro, empty, label, query, hidden, feature = false, explain }: {
+  tab: Tab;
+  intro?: string;
+  /** What the section says when nothing matches (the search and filters aside). */
+  empty: ReactNode;
+  /** The section's trips in words ("curated trips"). */
+  label: string;
+  /** The page's search, already paused on. */
+  query: string;
+  /** Not the tab being viewed: keeps what it loaded, and loads nothing until it's first shown. */
+  hidden: boolean;
+  /** Large cards with a map, and no filters (Suggested for You: already picked for the traveler). */
+  feature?: boolean;
+  /** Said above a page of curated stand-ins, by why there are no suggestions of the traveler's own. */
+  explain?: (why: NoSuggestionsReason) => ReactNode;
+}) {
+  const [filters, setFilters] = useState<BrowseFilters>(NO_FILTERS);
+  const [shown, setShown] = useState(!hidden);
+  const [items, setItems] = useState<Loaded["items"] | null>(null);
+  const [next, setNext] = useState<Loaded["next"]>(null);
+  const [why, setWhy] = useState<NoSuggestionsReason | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const latest = useRef(0); // the newest request: an older one's answer is dropped
+
+  if (!hidden && !shown) setShown(true); // first shown: from now on it loads
+
+  useEffect(() => {
+    if (!shown) return;
+    const request = ++latest.current;
+    LOADERS[tab](filters, query, null)
+      .then((page) => {
+        if (request !== latest.current) return;
+        setItems(page.items);
+        setNext(page.next);
+        setWhy(page.why ?? null);
+        setError(null);
+      })
+      .catch((err: unknown) => {
+        if (request !== latest.current) return;
+        console.error(`Failed to load ${label}:`, err);
+        setError("We couldn't load these trips right now. Check your connection and try again.");
+      });
+  }, [shown, tab, filters, query, label, attempt]);
+
+  const changeFilters = useCallback((update: (f: BrowseFilters) => BrowseFilters) => {
+    setItems(null); // the first page again, for the new filters
+    setFilters(update);
+  }, []);
+
+  async function viewMore() {
+    if (next === null || loadingMore) return;
+    setLoadingMore(true);
+    const request = latest.current;
+    try {
+      const page = await LOADERS[tab](filters, query, next);
+      if (request !== latest.current) return;
+      setItems((current) => [...(current ?? []), ...page.items]);
+      setNext(page.next);
+    } catch (err) {
+      console.error(`Failed to load more ${label}:`, err);
+      setError("We couldn't load more trips right now. Try again.");
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
+  const trips = items?.map((i) => i.trip) ?? [];
+  return (
+    // Named by its tab; the page's heading says what's under it (HEADINGS).
+    <section aria-labelledby={`browse-tab-${tab}`} id={`browse-${tab}`} role="tabpanel" hidden={hidden}>
+      <div className="mb-4 grid gap-2 empty:hidden">
+        {intro && !why && <p className="wp-body-sm" style={{ color: "var(--color-text-secondary)" }}>{intro}</p>}
+        {why && explain && items && items.length > 0 && (
+          <div className="wp-body-sm space-y-1" style={{ color: "var(--color-text-secondary)" }}>
+            {why === "no_match" ? (
+              // Nothing matched: one line, straight on to the stand-ins.
+              <p>No trips match your styles yet. In the meantime, check out a few trips from the Waypoint team and the community:</p>
+            ) : (
+              <>
+                {explain(why)}
+                <p>Meanwhile, a few trips from the Waypoint team and other travelers:</p>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+      {!feature && <SectionFilters id={tab} label={label} trips={trips} filters={filters} setFilters={changeFilters} />}
+      {error && items === null ? (
+        <div className="wp-state" role="alert">
+          <p className="wp-body">{error}</p>
+          <div className="mt-6">
+            <Button variant="secondary" onClick={() => setAttempt((n) => n + 1)}>Retry</Button>
+          </div>
+        </div>
+      ) : items === null ? (
+        // Shaped like what's coming: Suggested for You's banner and cards, or the tabs' cards, three to a row.
+        <div aria-busy="true" aria-label={`Loading ${label}`} className={feature ? "space-y-8" : undefined}>
+          {feature && <SuggestedTripCardSkeleton top />}
+          <div className="grid auto-rows-fr gap-6 sm:grid-cols-2 xl:grid-cols-3">
+            {[1, 2, 3].map((n) => <SuggestedTripCardSkeleton key={n} reason={feature} />)}
+          </div>
+        </div>
+      ) : items.length === 0 ? (
+        hasFilters(filters) ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="wp-body-sm" style={{ color: "var(--color-text-secondary)" }}>No {label} match these filters.</p>
+            <Button variant="secondary" size="sm" onClick={() => changeFilters(() => NO_FILTERS)}>Clear filters</Button>
+          </div>
+        ) : (
+          <div className="wp-body-sm" style={{ color: "var(--color-text-secondary)" }}>
+            {why && explain ? explain(why) : empty}
+          </div>
+        )
+      ) : (
+        <>
+          {feature ? (
+            // A feed of picks: the top one as a wide banner, then the rest two (on wide screens three) to a row.
+            <div className="space-y-8">
+              <SuggestedTripCard trip={items[0].trip} reason={items[0].reason} top />
+              {items.length > 1 && (
+                <div className="grid auto-rows-fr gap-6 sm:grid-cols-2 xl:grid-cols-3">
+                  {items.slice(1).map(({ trip, reason }) => (
+                    <SuggestedTripCard key={trip.id} trip={trip} reason={reason} />
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            // The same cards as Suggested for You's, three to a row, without the reason.
+            // Every row the same height (auto-rows-fr), so View itinerary lines up down the page as well as across it.
+            <div className="grid auto-rows-fr gap-6 sm:grid-cols-2 xl:grid-cols-3">
+              {items.map(({ trip }) => <SuggestedTripCard key={trip.id} trip={trip} />)}
+            </div>
+          )}
+          <div className="mt-8 flex flex-col items-center gap-3">
+            <p className="wp-caption" style={{ color: "var(--color-text-secondary)" }}>
+              Showing {items.length} {label}{next === null ? "" : " so far"}
+            </p>
+            {error && <p className="wp-caption" role="alert" style={{ color: "var(--color-error)" }}>{error}</p>}
+            {next !== null && (
+              <Button variant="secondary" onClick={viewMore} loading={loadingMore} disabled={loadingMore}>
+                View more
+              </Button>
+            )}
+          </div>
+        </>
+      )}
+    </section>
+  );
 }
 
 /** Browse Trips: trips other travelers made public and chose to list. Open to everyone, signed in or not. */
 export default function BrowseTripsPage() {
-  const [trips, setTrips] = useState<BrowseTrip[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [attempt, setAttempt] = useState(0);
-  const [query, setQuery] = useState("");
-  const shownTrips = trips?.filter((trip) => matchesSearch(trip, query)) ?? null;
-
+  const { firebaseUser, loading: authLoading } = useAuth();
+  const signedIn = Boolean(firebaseUser);
+  const [typed, setTyped] = useState("");
+  const [query, setQuery] = useState(""); // the search, once typing pauses: what the sections ask the server for
   useEffect(() => {
-    let cancelled = false;
-    listBrowseTrips()
-      .then((result) => {
-        if (!cancelled) setTrips(result);
-      })
-      .catch((err: unknown) => {
-        console.error("Failed to load Browse Trips:", err);
-        if (!cancelled) setError("We couldn't load trips right now. Check your connection and try again.");
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [attempt]);
+    const timer = setTimeout(() => setQuery(typed.trim()), SEARCH_PAUSE_MS);
+    return () => clearTimeout(timer);
+  }, [typed]);
 
-  function retry() {
-    setError(null);
-    setTrips(null);
-    setAttempt((n) => n + 1);
-  }
+  // One section at a time. Until the traveler picks: their suggestions when signed in, else the curated trips.
+  const [pickedTab, setPickedTab] = useState<Tab | null>(null);
+  const tab: Tab = pickedTab ?? (signedIn ? "suggested" : "curated");
+  const tabs: { id: Tab; label: string }[] = [
+    { id: "suggested", label: "Suggested for You" },
+    { id: "curated", label: "Curated" },
+    { id: "community", label: "Community" },
+  ];
+
+  // Why Suggested for You has no picks of the traveler's own (it shows a few curated trips instead).
+  const explain = (why: NoSuggestionsReason): ReactNode =>
+    why === "signed_out" ? (
+      <p>
+        <a className="font-semibold underline" style={accentLink} href={`${routes.login}?next=${encodeURIComponent("/browse")}`}>
+          Sign in
+        </a>{" "}
+        to see trips picked for the styles you like and the trips you&apos;ve planned.
+      </p>
+    ) : why === "no_taste" ? (
+      <p>
+        Add the trip styles you like to your{" "}
+        <a className="font-semibold underline" style={accentLink} href={routes.profile}>profile</a>, or plan a trip, and
+        trips that match will show here.
+      </p>
+    ) : (
+      <p>No listed trips match your styles yet, leaving out places and styles you&apos;ve excluded. Check back soon.</p>
+    );
 
   return (
     <main className="wp-container wp-section">
-      <div className="mb-8">
-        <h1 className="wp-h2">Browse Trips</h1>
-        <p className="wp-body-sm mt-2" style={{ color: "var(--color-text-secondary)" }}>
-          Itineraries other travelers made public and shared. Open one to see the full plan.
-        </p>
-        <div className="mt-6 max-w-xl">
+      {/* The open tab's heading on the left, the search beside it (below it on a narrow screen). */}
+      <div className="mb-8 flex flex-col gap-4 md:flex-row md:items-end md:justify-between md:gap-8">
+        <div className="min-w-0 grid gap-2">
+          <span className="wp-eyebrow">{HEADINGS[tab].eyebrow}</span>
+          <h1 className="wp-h2" aria-live="polite">{HEADINGS[tab].title}</h1>
+        </div>
+        <div className="w-full md:max-w-md md:shrink-0">
           <Input
             type="search"
             aria-label="Search trips"
             placeholder="Search by destination, trip name, creator, or style"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            disabled={!trips || trips.length === 0}
+            value={typed}
+            onChange={(e) => setTyped(e.target.value)}
           />
         </div>
       </div>
 
-      {error ? (
-        <div className="wp-state" role="alert">
-          <p className="wp-body">{error}</p>
-          <div className="mt-6">
-            <Button variant="secondary" onClick={retry}>Retry</Button>
-          </div>
-        </div>
-      ) : trips === null || shownTrips === null ? (
-        <div className="wp-card-grid" aria-busy="true">
-          {[1, 2, 3].map((n) => (
-            <Card key={n}>
-              <div className="wp-skeleton" style={{ height: "12.5rem", borderRadius: 0 }} />
-              <Card.Body className="space-y-3">
-                <div className="wp-skeleton" style={{ height: "1.25rem", width: "66%" }} />
-                <div className="wp-skeleton" style={{ height: "1rem", width: "50%" }} />
-                <div className="wp-skeleton" style={{ height: "2.25rem", marginTop: "1.5rem" }} />
-              </Card.Body>
-            </Card>
-          ))}
-        </div>
-      ) : trips.length === 0 ? (
-        <div className="wp-state">
-          <p className="wp-h4">No shared trips yet</p>
-          <p className="wp-body-sm mx-auto mt-1 max-w-sm" style={{ color: "var(--color-text-secondary)" }}>
-            Make one of your trips public from its Share menu and list it here for other travelers to find.
-          </p>
-          <div className="mt-6">
-            <Button href={routes.createTrip}>Plan a trip →</Button>
-          </div>
-        </div>
-      ) : shownTrips.length === 0 ? (
-        <div className="wp-state">
-          <p className="wp-h4">No trips match &ldquo;{query.trim()}&rdquo;</p>
-          <p className="wp-body-sm mx-auto mt-1 max-w-sm" style={{ color: "var(--color-text-secondary)" }}>
-            Try a city, country, or trip style instead.
-          </p>
-          <div className="mt-6">
-            <Button variant="secondary" onClick={() => setQuery("")}>Clear search</Button>
-          </div>
-        </div>
-      ) : (
-        <div className="wp-card-grid">
-          {shownTrips.map((trip) => {
-            const href = `/trip-planning?id=${encodeURIComponent(trip.id)}`;
-            const days = tripDays(trip.startDate, trip.endDate);
-            return (
-              <Card key={trip.id} href={href} aria-label={`Open ${trip.name}`} className="flex flex-col">
-                <Card.Image>
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={trip.imageUrl || getDefaultTripPhoto(trip.destinationSummary).url}
-                    alt=""
-                    loading="lazy"
-                  />
-                  {trip.imageCredit && (
-                    <span className="wp-card-chip wp-card-chip--end wp-card-credit">{trip.imageCredit}</span>
-                  )}
-                  <div className="wp-card-badges">
-                    <span className="wp-badge">{trip.tripType === "road_trip" ? "ROAD TRIP" : "DESTINATION"}</span>
-                  </div>
-                </Card.Image>
-                <Card.Body className="flex flex-col flex-1">
-                  <h3 className="wp-h4">{trip.name}</h3>
-                  <div className="wp-meta flex items-center gap-1.5 mt-2">
-                    {pinIcon}
-                    <span className="truncate">{trip.destinationSummary}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="shrink-0">{days} {days === 1 ? "day" : "days"}</span>
-                  </div>
-                  {trip.ownerUsername && (
-                    <p className="wp-caption mt-2 font-medium" style={{ color: "var(--color-accent)" }}>
-                      Created by @{trip.ownerUsername}
-                    </p>
-                  )}
-                  <p className="wp-body-sm mt-3 capitalize" style={{ color: "var(--color-text-secondary)" }}>
-                    {[`${trip.pace} pace`, ...trip.styles.slice(0, 3)].join(" · ")}
-                  </p>
-                  <div className="mt-auto pt-6">
-                    <span className="wp-button wp-button--secondary wp-button--sm w-full">View itinerary</span>
-                  </div>
-                </Card.Body>
-              </Card>
-            );
-          })}
-        </div>
+      <div className="mb-8 flex flex-wrap gap-2" role="tablist" aria-label="Which trips to show">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            role="tab"
+            id={`browse-tab-${t.id}`}
+            aria-selected={tab === t.id}
+            aria-controls={`browse-${t.id}`}
+            className="wp-chip"
+            onClick={() => setPickedTab(t.id)}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Suggestions depend on who's signed in: they wait for that, and start over when it changes. */}
+      {!authLoading && (
+        <TripSection
+          key={firebaseUser?.uid ?? "signed-out"}
+          tab="suggested"
+          hidden={tab !== "suggested"}
+          feature
+          query={query}
+          empty={query ? "No suggestions match your search." : "No listed trips to suggest yet."}
+          explain={explain}
+          label="suggested trips"
+        />
       )}
+      <TripSection
+        tab="curated"
+        hidden={tab !== "curated"}
+        query={query}
+        empty={query ? "No curated trips match your search." : "No curated trips are listed yet."}
+        label="curated trips"
+      />
+      <TripSection
+        tab="community"
+        hidden={tab !== "community"}
+        query={query}
+        empty={query ? "No community trips match your search." : (
+          <div className="space-y-3">
+            <p>No travelers have listed a trip yet. Make one of yours public from its Share menu to list it here.</p>
+            <Button href={routes.createTrip} size="sm">Plan a trip →</Button>
+          </div>
+        )}
+        label="community trips"
+      />
     </main>
   );
 }

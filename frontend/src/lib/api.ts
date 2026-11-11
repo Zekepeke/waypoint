@@ -184,7 +184,8 @@ async function request<T>(
   explicitToken?: string,
 ): Promise<T> {
   const headers = new Headers(init.headers);
-  if (init.body) headers.set("Content-Type", "application/json");
+  // A file upload (FormData) sets its own multipart type, with the boundary; everything else sent is JSON.
+  if (init.body && !(init.body instanceof FormData)) headers.set("Content-Type", "application/json");
   const token = explicitToken ?? (await currentToken());
   if (token) headers.set("Authorization", `Bearer ${token}`);
 
@@ -923,6 +924,55 @@ export async function updateTripName(tripId: string, name: string, token?: strin
  * Let anyone with the trip's link view it (read-only), or make it private again (which also unlists it).
  * `isListed` lists or unlists it in Browse Trips; left out, the listing stays as it is. Owners only.
  */
+/** Give the trip a photo of its own: one prepareTripPhoto (lib/tripPhoto.ts) already shrank and compressed. The
+ * backend checks it again and refuses it (PHOTO_TOO_LARGE, PHOTO_UNSUPPORTED, PHOTO_UNREADABLE) without changing the
+ * trip. Owners and editors only. */
+export function setTripPhoto(tripId: string, photo: Blob, token?: string): Promise<TripResponse> {
+  const body = new FormData();
+  body.append("photo", photo, photo.type === "image/webp" ? "photo.webp" : "photo.jpg");
+  return request<TripResponse>(
+    `/trips/${encodeURIComponent(tripId)}/photo`,
+    { method: "PUT", body, timeoutMs: 30_000 },
+    token,
+  ).then(trackTrip);
+}
+
+export interface TripCopyRequest {
+  startDate: string;
+  endDate: string;
+  suggestHotels: boolean;
+  suggestTransport: boolean;
+  /** A destination trip's new departure city, from the place search; left out to keep the original's. */
+  startingCity?: string;
+  startingCityPlaceId?: string;
+}
+
+/**
+ * Copy a trip the traveler can see (a premade or community trip, or their own) into a new private trip they own, on
+ * their dates (at least as many days as the original). planCopied: the original's plan came along, moved to the new
+ * dates; otherwise (a longer trip) generate one. Signed in only.
+ */
+export function copyTrip(
+  tripId: string,
+  body: TripCopyRequest,
+  token?: string,
+): Promise<{ trip: TripResponse; planCopied: boolean }> {
+  return request<{ trip: TripResponse; planCopied: boolean }>(
+    `/trips/${encodeURIComponent(tripId)}/copy`,
+    { method: "POST", body: JSON.stringify(body), timeoutMs: 30_000 },
+    token,
+  ).then((copied) => ({ ...copied, trip: trackTrip(copied.trip) }));
+}
+
+/** What the trip is about, shown on its Browse Trips card (at most 500 characters; blank clears it). Owners only. */
+export function updateTripDescription(tripId: string, description: string, token?: string): Promise<TripResponse> {
+  return request<TripResponse>(
+    `/trips/${encodeURIComponent(tripId)}/description`,
+    { method: "PUT", body: JSON.stringify({ description }) },
+    token,
+  ).then(trackTrip);
+}
+
 export function updateTripVisibility(
   tripId: string,
   isPublic: boolean,
@@ -936,7 +986,56 @@ export function updateTripVisibility(
   );
 }
 
-/** A trip listed in Browse Trips: only what anyone may see (no members, no budget). */
+export type BrowseSection = "curated" | "community" | "all";
+
+export interface BrowsePageQuery {
+  section: BrowseSection;
+  q?: string;
+  region?: string | null;
+  styles?: string[];
+  budget?: BudgetBand | null;
+  /** Trip length, days, both ends included; left out for no limit on that side. */
+  minDays?: number | null;
+  maxDays?: number | null;
+  /** nextCursor of the page before; left out for the first page. */
+  cursor?: string | null;
+  limit?: number;
+}
+
+/** Browse Trips a page at a time: the next trips in the section that match the search and filters, newest first. */
+export function browseTripsPage(query: BrowsePageQuery): Promise<{ items: BrowseTrip[]; nextCursor: string | null }> {
+  const params = new URLSearchParams({ section: query.section, limit: String(query.limit ?? 12) });
+  if (query.q?.trim()) params.set("q", query.q.trim());
+  if (query.region) params.set("region", query.region);
+  if (query.styles?.length) params.set("styles", query.styles.join(","));
+  if (query.budget) params.set("budget", query.budget);
+  if (query.minDays) params.set("minDays", String(query.minDays));
+  if (query.maxDays) params.set("maxDays", String(query.maxDays));
+  if (query.cursor) params.set("cursor", query.cursor);
+  return request<{ items: BrowseTrip[]; nextCursor: string | null }>(`/trips/browse/page?${params}`);
+}
+
+/** Why Suggested for You has no picks of the traveler's own (and shows a few curated trips instead). */
+export type NoSuggestionsReason = "signed_out" | "no_taste" | "no_match";
+
+/**
+ * Suggested for You: the signed-in traveler's list of up to 10 listed trips, each with why. Kept for them on the
+ * server and rebuilt only when what it's ranked from changes (backend/app/services/suggestions.py).
+ */
+export function browseSuggested(
+  query: { q?: string } = {},
+  token?: string,
+): Promise<{ items: { trip: BrowseTrip; reason: string }[]; nextOffset: number | null; why: NoSuggestionsReason | null }> {
+  const params = new URLSearchParams();
+  if (query.q?.trim()) params.set("q", query.q.trim());
+  const qs = params.toString();
+  return request(`/trips/browse/suggested${qs ? `?${qs}` : ""}`, {}, token);
+}
+
+/** A listed trip's whole budget per traveler: under $1,000, $1,000-3,000, $3,000 and up. */
+export type BudgetBand = "budget" | "moderate" | "premium";
+
+/** A trip listed in Browse Trips: only what anyone may see (no members, and its budget only as a band). */
 export interface BrowseTrip {
   id: string;
   name: string;
@@ -944,11 +1043,21 @@ export interface BrowseTrip {
   startDate: string;
   endDate: string;
   destinationSummary: string;
+  /** The owner's words about the trip (PUT /trips/{id}/description). */
+  description?: string | null;
   ownerUsername?: string | null;
   pace: Pace;
   styles: string[];
+  /** The owner chose no styles: `styles` are the ones the trip's plan shows (mostly museums, say). */
+  stylesInferred?: boolean;
+  /** The photo's page (its author and license), which the credit links to. */
+  imageCreditUrl?: string | null;
+  /** Where the trip goes, its stops in order (kept on the trip for a map preview; not drawn on any card now). */
+  mapPoints?: { lat: number; lng: number }[];
   imageUrl?: string | null;
   imageCredit?: string | null;
+  /** The trip's whole budget per traveler, as a band (the amount isn't listed); null when it has no budget. */
+  budgetBand?: BudgetBand | null;
   updatedAt: string;
 }
 
@@ -1107,6 +1216,11 @@ export interface TripResponse {
   sharedUserIds?: string[];
   isSharedOnHomepage?: boolean;
   destinationSummary: string;
+  /** The owner's words about the trip, for its Browse Trips card. */
+  description?: string | null;
+  /** Sent to someone who isn't on the trip: its dates are stand-ins (lib/hiddenDates.ts) and its hotels and flights
+   * are a generic "Hotel" / "Flight", priced as the real ones. */
+  detailsHidden?: boolean;
   imageUrl?: string | null;
   imageCredit?: string | null;
   imageCreditUrl?: string | null;
@@ -1336,6 +1450,11 @@ export interface BudgetSummary {
   days: DayCost[];
   lodgingIncluded: boolean;
   message: string;
+  /** Getting there priced as if the trip suggested travel, for one that doesn't (absent when it does). */
+  transportEstimate?: TransportCost | null;
+  /** A night's mid-range lodging where the trip goes, and that times the plan's nights. */
+  lodgingPerNightUsd?: number | null;
+  lodgingEstimateUsd?: number | null;
 }
 
 export interface TripPlanResponse {

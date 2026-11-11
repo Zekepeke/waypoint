@@ -71,6 +71,28 @@ def transport_cost(
                                    "note": f"{main.note}; plus {what}"})
 
 
+def transport_estimate(
+    request: GenerateRequest, pool: SearchPool, departure: Optional[ResolvedStop], config: RecommenderConfig,
+) -> Optional[TransportCost]:
+    """Getting there priced as if the trip suggested travel, for a trip that doesn't, so its cost still counts it
+    (None when it does: then transport_cost has it). From distance, like the rest."""
+    if _suggests_transport(request):
+        return None
+    on = request.model_copy(update={
+        "suggest_transport": True,
+        "real_flight_cost_usd": None,
+        "preferences": request.preferences.model_copy(update={"suggest_transport": True}),
+    })
+    estimate = transport_cost(on, pool, departure, config)
+    return estimate if estimate.kind != "none" else None
+
+
+def lodging_per_night(pool: SearchPool, config: RecommenderConfig) -> float:
+    """A night's mid-range lodging for one where the trip goes (its first stop's price level), to the nearest $5."""
+    index = config.budget.index_of(pool.stops[0].country_code if pool.stops else None)
+    return float(round(config.budget.lodging_per_night_usd * index / 5) * 5)
+
+
 def _suggests_transport(request: GenerateRequest) -> bool:
     return bool(getattr(request.preferences, "suggest_transport", True) and getattr(request, "suggest_transport", True))
 

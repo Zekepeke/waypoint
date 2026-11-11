@@ -260,8 +260,10 @@ def test_trip_flight_route_cached_in_trip_plan():
     mock_trip.trip_type = "destination"
     mock_trip.starting_city = "Chicago"
     mock_trip.ending_city = "Paris"
+    mock_trip.trip_members = {"uid-1": MagicMock(role="owner")}  # a member: sees the real flight
 
     app.dependency_overrides[get_db] = lambda: mock_db
+    app.dependency_overrides[dependencies.optional_profile] = lambda: make_profile("uid-1")
     try:
         with patch("app.dependencies.access.load_trip_for_role", return_value=mock_trip):
             with patch("app.routers.trips.get_destination_flight_route") as mock_fetch:

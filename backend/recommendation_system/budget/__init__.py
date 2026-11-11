@@ -2,8 +2,14 @@
 
 from recommendation_system.budget.fit import apply_price_penalty, headline_sights, note_free_places
 from recommendation_system.budget.pricing import Cost, activity_cost, meal_cost, meal_kind_at, parse_charge, place_cost
-from recommendation_system.budget.summary import price_activity, summarize
-from recommendation_system.budget.transport import local_transit_per_day, resolve_departure, transport_cost
+from recommendation_system.budget.summary import price_activity, summarize, with_estimates
+from recommendation_system.budget.transport import (
+    local_transit_per_day,
+    lodging_per_night,
+    resolve_departure,
+    transport_cost,
+    transport_estimate,
+)
 
 __all__ = [
     "Cost",
@@ -20,4 +26,7 @@ __all__ = [
     "resolve_departure",
     "summarize",
     "transport_cost",
+    "transport_estimate",
+    "lodging_per_night",
+    "with_estimates",
 ]

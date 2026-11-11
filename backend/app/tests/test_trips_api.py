@@ -1567,7 +1567,8 @@ def test_browse_trips_as_guest_hides_member_details():
     newer.to_dict.return_value["tripMembers"]["owner-2"].update({"username": "zeke", "email": "zeke@example.com"})
     mock_db = MagicMock()
     ordered = mock_db.collection.return_value.where.return_value.where.return_value.order_by.return_value
-    ordered.limit.return_value.stream.return_value = [newer, older]  # Firestore sorts and cuts, newest first
+    # Firestore sorts, cuts and (select) reads only what a card needs, newest first
+    ordered.limit.return_value.select.return_value.stream.return_value = [newer, older]
     app.dependency_overrides[get_db] = lambda: mock_db
     try:
         res = client.get("/trips/browse")  # no token
@@ -1633,5 +1634,164 @@ def test_a_round_trips_route_goes_through_the_return_stop_and_back_to_the_start(
         assert len(coords) == 4  # Dallas, Durango, Albuquerque, and back to Dallas: it finishes at the start
         assert coords[0] == coords[-1] and coords[1] != coords[2]
         assert [s["name"] for s in res.json()["stops"]] == ["Dallas", "Durango", "Albuquerque", "Dallas"]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_a_road_trip_across_great_britain_passes_the_name_check():
+    """Glasgow to London was refused: ", Scotland" read as ", SC" (South Carolina), so the two ends looked to be on
+    different continents before any routing was asked."""
+    from app.errors import RouteNotDrivable
+    from app.services.trips import _check_names_drivable
+
+    _check_names_drivable(["Glasgow, Scotland, United Kingdom", "London, England, United Kingdom"])
+    _check_names_drivable(["Cardiff, Wales, United Kingdom", "Notting Hill, London", "Edinburgh, Scotland"])
+    _check_names_drivable(["Barcelona, Catalonia, Spain", "Paris, France"])
+    with pytest.raises(RouteNotDrivable):
+        _check_names_drivable(["Glasgow, Scotland, United Kingdom", "Boston, MA"])
+
+
+@pytest.mark.parametrize(("name", "region"), [
+    ("Glasgow, Scotland, United Kingdom", "eurasia"),
+    ("Cardiff, Wales, United Kingdom", "eurasia"),
+    ("Notting Hill, London", "eurasia"),
+    ("Barcelona, Catalonia, Spain", "eurasia"),
+    ("Washington, Tyne and Wear, United Kingdom", "eurasia"),
+    ("Paris, TX", "north_america"),
+    ("Seattle, WA", "north_america"),
+    ("Honolulu, HI", "hawaii"),
+    ("Prague, Czechia", None),
+])
+def test_place_names_only_count_whole_words_toward_a_region(name, region):
+    from app.services.trips import _region_bucket
+
+    assert _region_bucket(name) == region
+
+
+def test_a_stop_found_by_name_takes_the_match_near_the_trips_other_stops():
+    """When Geoapify can't look a stop up by its id (rate-limited while a new trip's other lookups run), the stop is
+    found by its name. "Glasgow" first matches Glasgow, Kentucky: the route lookup took it and refused Glasgow to
+    London as an ocean crossing (GET /trips/{id}/route, 422)."""
+    import asyncio
+
+    from app.schemas.places import PlaceSearchResult
+    from app.schemas.trips import PlaceItem
+    from app.services.trips import _check_coordinates_drivable, _resolve_trip_stops
+
+    class IdLookupDown:
+        _client = None
+
+        def is_configured(self) -> bool:
+            return True
+
+        async def get_place_location(self, place_id: str):
+            return (51.5074, -0.1278) if place_id == "london-id" else None  # Glasgow's lookup failed
+
+        async def search_places(self, query: str):
+            assert query == "Glasgow"
+            return [
+                PlaceSearchResult(id="ky", name="Glasgow", latitude=36.9959, longitude=-85.9125),
+                PlaceSearchResult(id="sct", name="Glasgow", latitude=55.8612, longitude=-4.2502),
+            ]
+
+    coords, items = asyncio.run(_resolve_trip_stops(
+        [PlaceItem(place_id="glasgow-id", name="Glasgow"), PlaceItem(place_id="london-id", name="London")],
+        IdLookupDown(),
+    ))
+    assert coords == [(55.8612, -4.2502), (51.5074, -0.1278)]
+    _check_coordinates_drivable(coords)  # no ocean in the way
+
+
+@pytest.mark.parametrize(("budget", "band"), [(None, None), (0, None), (400, "budget"), (999, "budget"),
+                                              (1000, "moderate"), (2999, "moderate"), (3000, "premium")])
+def test_a_listed_trip_shows_its_whole_budget_as_a_band(budget, band):
+    """The trip's total per traveler: under $1,000 is budget, under $3,000 moderate, the rest premium, however long the
+    trip. The amount itself stays private."""
+    from datetime import date
+
+    from app.services.trips import budget_band
+
+    assert budget_band(budget, date(2026, 6, 1), date(2026, 6, 5)) == band
+    assert budget_band(budget, date(2026, 6, 1), date(2026, 6, 28)) == band  # a longer trip: the same band
+
+
+def test_the_owner_writes_a_trips_description_tidied_and_blank_clears_it():
+    client = TestClient(app)
+    app.dependency_overrides[dependencies.require_profile] = lambda: make_profile(uid="owner-1")
+    mock_db = MagicMock()
+    doc_ref = mock_db.collection.return_value.document.return_value
+    doc_ref.get.return_value = _trip_doc("owner-1")
+    app.dependency_overrides[get_db] = lambda: mock_db
+    try:
+        res = client.put("/trips/trip-1/description", json={"description": "  Five days of\n tapas and tiles. "})
+        assert res.status_code == 200
+        assert doc_ref.update.call_args.args[0]["description"] == "Five days of tapas and tiles."
+        client.put("/trips/trip-1/description", json={"description": "   "})
+        assert doc_ref.update.call_args.args[0]["description"] is None
+        too_long = client.put("/trips/trip-1/description", json={"description": "x" * 501})
+        assert too_long.status_code == 422
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_only_the_owner_writes_a_trips_description():
+    client = TestClient(app)
+    app.dependency_overrides[dependencies.require_profile] = lambda: make_profile(uid="editor-1")
+    mock_db = MagicMock()
+    doc_ref = mock_db.collection.return_value.document.return_value
+    doc_ref.get.return_value = _trip_doc(
+        "owner-1", extra_members={"editor-1": {"role": "editor", "joinedAt": datetime.now(timezone.utc).isoformat()}})
+    app.dependency_overrides[get_db] = lambda: mock_db
+    try:
+        res = client.put("/trips/trip-1/description", json={"description": "Mine now"})
+        assert res.status_code == 403
+        doc_ref.update.assert_not_called()
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_lists_of_trips_read_only_what_a_card_needs():
+    """A trip document carries its stored flight and hotel options (often hundreds of KB): lists leave them out."""
+    from app.repositories import trips as trips_repo
+
+    db = MagicMock()
+    query = db.collection.return_value.where.return_value.where.return_value.order_by.return_value
+    query.limit.return_value.select.return_value.stream.return_value = []
+    trips_repo.list_browse_trips_after(db, None, 40)
+    selected = set(query.limit.return_value.select.call_args.args[0])
+    assert {"name", "preferences", "tripMembers", "imageUrl", "derivedStyles"} <= selected
+    assert not {"flightRoute", "hotelOptions", "stayHotels", "sideTripFlights"} & selected
+
+
+@pytest.mark.parametrize(("viewer", "searched"), [("ws-owner", True), ("stranger", False)])
+def test_a_trip_without_hotels_gets_its_first_options_only_for_its_members(monkeypatch, viewer, searched):
+    """A visitor opening a public trip doesn't set off a live hotel search, or write hotels into someone else's
+    trip; the owner's first visit looks for them alongside reading the plan."""
+    from app.rate_limit import limit_places_optional
+    from app.schemas.hotels import HotelSearchResponse
+    from recommendation_system.schemas import TripPlanResponse
+
+    trip = _workspace_trip("destination", "ws-owner").model_copy(update={
+        "visibility": "public", "is_public": True, "primary_destination": "Lisbon"})
+    db = MagicMock()
+    app.dependency_overrides[dependencies.optional_profile] = lambda: make_profile(uid=viewer)
+    app.dependency_overrides[limit_places_optional] = lambda: make_profile(uid=viewer)
+    app.dependency_overrides[get_db] = lambda: db
+    monkeypatch.setattr("app.repositories.trips.get_trip", lambda _db, _tid: trip)
+
+    async def plan(db, trip_id, **kwargs):
+        return TripPlanResponse(trip_id=trip_id, status="complete")
+
+    calls: list[str] = []
+
+    async def hotels(**kwargs):
+        calls.append(kwargs["destination"])
+        return HotelSearchResponse(has_hotels=False)
+
+    monkeypatch.setattr("recommendation_system.api.service.get_plan_for_trip", plan)
+    monkeypatch.setattr("app.routers.trips.search_destination_hotels", hotels)
+    try:
+        assert TestClient(app).get("/trips/trip-ws-1/workspace").status_code == 200
+        assert calls == (["Lisbon"] if searched else [])
     finally:
         app.dependency_overrides.clear()

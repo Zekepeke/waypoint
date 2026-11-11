@@ -140,20 +140,27 @@ def plan(
     transport = budget.transport_cost(request, pool, departure, config)
     transit = budget.local_transit_per_day(request, pool, config)
     limit = request.preferences.budget_usd
+    # What the trip leaves out (travel or hotel suggestions off), estimated so its cost still counts them.
+    estimated_transport = budget.transport_estimate(request, pool, departure, config)
+    per_night = budget.lodging_per_night(pool, config)
+
+    def finished(result: GenerationResult) -> GenerationResult:
+        result.budget = budget.with_estimates(result.budget, estimated_transport, per_night, result.days)
+        return result
 
     result = _plan_once(request, pool, config, now, transport, transit, 0.0, excluded_areas or [])
     if limit is None or result.budget is None or result.budget.total_usd <= limit:
-        return result
+        return finished(result)
     cheapest = result.budget.total_usd
     for strength in config.budget.fit_strengths:
         attempt = _plan_once(request, pool, config, now, transport, transit, strength, excluded_areas or [])
         if attempt.budget is None:
             continue
         if attempt.budget.total_usd <= limit:
-            return attempt
+            return finished(attempt)
         cheapest = min(cheapest, attempt.budget.total_usd)
     result.budget = budget.summarize(result.days, transport, limit, transit, cheapest_plan_usd=cheapest)
-    return result
+    return finished(result)
 
 
 def _is_candidate_excluded(

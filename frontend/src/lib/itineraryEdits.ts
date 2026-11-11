@@ -11,6 +11,7 @@
 import type { SwapSuggestion, TripLocation } from "@/app/trip-planning/page";
 import type { PlanDayEdit } from "@/lib/api";
 import { formatTimeRange, type PlanDaySummary } from "@/lib/tripAdapter";
+import { hiddenDayLabel } from "@/lib/hiddenDates";
 
 export const GAP_MIN = 15;
 const DAY_START_MIN = 6 * 60;
@@ -836,6 +837,8 @@ function addDaysToIso(isoDate: string, offsetDays: number): string | null {
 /** Format an ISO `YYYY-MM-DD` string into a human-readable date label (e.g., `"Oct 12, 2026"`). */
 export function formatIsoDateDisplay(isoDate?: string | null): string {
   if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate.slice(0, 10))) return isoDate || "";
+  const hidden = hiddenDayLabel(isoDate);
+  if (hidden) return hidden;
   const [y, m, d] = isoDate.slice(0, 10).split("-").map(Number);
   const dt = new Date(y, m - 1, d);
   if (isNaN(dt.getTime())) return isoDate;

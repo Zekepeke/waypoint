@@ -184,6 +184,28 @@ styles:
   family:        {label: Family,        categories: [family, entertainment, park]}
   roadside:      {label: Roadside stops, categories: [landmark, viewpoint, nature, park]}
 default_styles: [sightseeing, museums]
+# A trip made without choosing styles gets them worked out from its plan (recommendation_system/trip_styles.py), for
+# Browse Trips' style filter and suggestions: each visit counts toward its category's one style here. Meals, cafes and
+# lodging count toward none. Styles that only gather others' categories (landmarks, history, parks, cities, roadside)
+# are never inferred.
+inferred_styles:
+  landmark: sightseeing
+  viewpoint: sightseeing
+  plaza: sightseeing
+  worship: sightseeing
+  museum: museums
+  art: art
+  performing_arts: art
+  market: food
+  nightlife: nightlife
+  nature: nature
+  park: nature
+  beach: beaches
+  shopping: shopping
+  entertainment: entertainment
+  spa: relaxation
+  adventure: adventure
+  family: family
 
 # Destination trips and road-trip stops are covered edge to edge by non-overlapping
 # "bubbles" (a hex grid of circles over the place's area). Each bubble gets one OSM category
@@ -526,6 +548,9 @@ budget:
   ground_usd_per_km: 0.15
   fuel_usd_per_km: 0.10
   local_transit_per_day: 12
+  # A night's lodging when the plan has no hotel to price (a mid-range room for one, scaled by the price index):
+  # counted in the trip's cost when hotel suggestions are off, so it never leaves somewhere to sleep out.
+  lodging_per_night_usd: 150
   # Fitting: when the plan costs more than the budget, it's planned again with expensive places scoring lower,
   # a step stronger each time (score minus strength * cost / price_reference_usd, at most cost_penalty_cap of
   # it), until it fits. Scores of a city's top sights sit within a few tenths of each other, so the steps start
@@ -626,7 +651,29 @@ sources:
   # Places that no longer exist: their description says so ("Defunct restaurant", "destroyed in 1871"), starts
   # with "Former" ("Former train station"; "Mosque and former church" is still a mosque), or ends in a closed
   # date range ("Royal palace in Paris (1564-1883)"; "built 1163-1345" doesn't count). Ruins are kept.
-  wikipedia_gone: [defunct, demolished, destroyed, dissolved, burned down, no longer exists]
+  wikipedia_gone: [defunct, demolished, destroyed, dissolved, burned down, no longer exists, permanently closed]
+  # The same for any place, from what's known after planning (places/unsuitable.py). A name marked closed
+  # ("Cascabel (closed)", "Joe's Diner - permanently closed"); a closure anywhere in its article's opening (not "closed
+  # in 2016" alone: the Palmer House closed in 2020 and opened again); or a first sentence saying what it was
+  # ("Euclid Beach Park was an amusement park", "Mamnoon was a restaurant"), for these kinds of place.
+  place_gone_name_words: [closed, permanently closed, defunct, demolished, out of business]
+  # Not "closed to the public": it's mostly for a while (Cecilienhof, for renovations; the Poe House, in 2012, then
+  # open again).
+  place_gone_phrases: [has since closed, have since closed, permanently closed, closed permanently, ceased operations,
+                       ceased operating, ceased trading, closed its doors for good, no longer open, no longer operates,
+                       no longer in operation, went out of business]
+  place_gone_kinds: [museum, restaurant, cafe, café, coffeehouse, bar, pub, tavern, nightclub, club, theatre, theater,
+                     cinema, movie theater, shop, store, department store, mall, shopping centre, shopping center,
+                     zoo, amusement park, theme park, water park, attraction, ride, gallery, art gallery, hotel, inn,
+                     market, aquarium, brewery, winery, bakery, diner, bistro, venue, music venue, arcade, casino,
+                     funfair, observatory deck, visitor centre, visitor center]
+  # Never planned or shown: places whose name or short description names a hate group (matched as whole phrases, in
+  # names and "what it is" descriptions only: a civil rights museum's article can name the Klan), and places by
+  # Wikidata id. Add to either list as needed.
+  blocked_place_phrases: [ku klux klan, kkk, neo-nazi, neo nazi, white power, white nationalist, white nationalism,
+                          white supremacist, white supremacy, aryan nations, aryan brotherhood, hate group,
+                          westboro baptist, national socialist movement, patriot front, proud boys]
+  blocked_place_wikidata: []
   # Where a description stops saying what a place is and starts saying where it is.
   # "Of the" too: "Male religious congregation of the Catholic Church" is a congregation, not a church.
   wikipedia_location_words: [in, near, at, "on", by, located, above, below, within, outside, overlooking, along,
