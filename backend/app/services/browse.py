@@ -13,9 +13,11 @@ Regions and the search match the way the homepage's shelf still reads its 12 tri
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 import statistics
+import threading
 import time
 from collections import Counter
 from dataclasses import dataclass, field
@@ -27,6 +29,8 @@ from google.cloud.firestore import Client as FirestoreClient
 from app.repositories import trips as trips_repo
 from app.schemas.trips import BrowseTripOut, TripOut
 from app.schemas.users import UserOut
+
+logger = logging.getLogger(__name__)
 
 PAGE_SIZE = 12
 FETCH_BATCH = 40
@@ -106,6 +110,8 @@ class Filters:
     # Trip length, days, both ends included: None for no limit on that side.
     min_days: Optional[int] = None
     max_days: Optional[int] = None
+    # "road_trip" or "destination": only that kind of trip (Browse Trips' collections, e.g. Road trips).
+    trip_type: Optional[str] = None
 
 
 def trip_days(trip: BrowseTripOut) -> int:
@@ -143,6 +149,8 @@ def matches(trip: BrowseTripOut, section: Section, filters: Filters) -> bool:
     if filters.min_days is not None and trip_days(trip) < filters.min_days:
         return False
     if filters.max_days is not None and trip_days(trip) > filters.max_days:
+        return False
+    if filters.trip_type and trip.trip_type != filters.trip_type:
         return False
     return True
 
@@ -386,13 +394,52 @@ class Listed:
 _listing: Optional[tuple[float, list[Listed]]] = None
 
 
+_listing_lock = threading.Lock()
+
+
 def _listed_with_budget(db: FirestoreClient) -> list[Listed]:
+    """The shared listing, read again once it's LISTING_TTL_S old. One read at a time: requests that find it stale
+    together (the Collections tab asks for its eight rows at once) wait for that read rather than each making their
+    own, which would cost SUGGEST_SCAN documents apiece."""
     global _listing
-    now = time.monotonic()
-    if _listing is None or now - _listing[0] > LISTING_TTL_S:
+    current = _listing
+    if current is not None and time.monotonic() - current[0] <= LISTING_TTL_S:
+        return current[1]
+    with _listing_lock:
+        current = _listing  # read while this one waited for the lock: use it
+        if current is None or time.monotonic() - current[0] > LISTING_TTL_S:
+            current = (time.monotonic(), _read_listing(db))
+            _listing = current
+        return current[1]
+
+
+def _read_listing(db: FirestoreClient) -> list[Listed]:
+    """Every listed trip, newest first: from the browse index (services/browse_index.py: a few documents), or, until
+    it's been built, the SUGGEST_SCAN newest listed trips themselves."""
+    from app.services import browse_index
+
+    entries = None
+    try:
+        entries = browse_index.read_entries(db)
+    except Exception as exc:  # the trips themselves, then
+        logger.warning("Couldn't read the browse index: %r", exc)
+    if entries is None:
         trips = trips_repo.list_browse_trips_after(db, None, SUGGEST_SCAN)
-        _listing = (now, [Listed(out, t.preferences.budget) for t, out in zip(trips, _listed(trips))])
-    return _listing[1]
+        return [Listed(out, t.preferences.budget) for t, out in zip(trips, _listed(trips))]
+    listed: list[Listed] = []
+    for entry in entries:
+        try:
+            listed.append(Listed(BrowseTripOut.model_validate(entry), entry.get("budget")))
+        except Exception as exc:  # one card that can't be read doesn't hide the rest
+            logger.warning("Skipping a browse index entry: %r", exc)
+    listed.sort(key=lambda t: t.out.updated_at, reverse=True)
+    return listed
+
+
+def cached_ids() -> Optional[set[str]]:
+    """The listed trips' ids as this process last read them, without reading anything; None when it hasn't yet."""
+    current = _listing
+    return {t.out.id for t in current[1]} if current is not None else None
 
 
 def listing(db: FirestoreClient) -> list[BrowseTripOut]:
@@ -416,8 +463,10 @@ def _sort_key(sort: Sort):  # type: ignore[no-untyped-def]
         return lambda t: (t.out.rating_average is None, sign * (t.out.rating_average or 0), -t.out.rating_count,
                           newest(t))
     if sort in ("price_asc", "price_desc"):
+        # What it actually costs (its card's price), else the budget its owner set until the price is known.
         sign = 1 if sort == "price_asc" else -1
-        return lambda t: (not t.budget, sign * (t.budget or 0), newest(t))
+        price = lambda t: t.out.cost_usd if t.out.cost_usd is not None else t.budget
+        return lambda t: (not price(t), sign * (price(t) or 0), newest(t))
     if sort in ("length_asc", "length_desc"):
         sign = 1 if sort == "length_asc" else -1
         return lambda t: (sign * trip_days(t.out), newest(t))
@@ -441,3 +490,38 @@ def clear_listing() -> None:
     """Forget the shared listing (tests; a trip just listed or unlisted shows within LISTING_TTL_S anyway)."""
     global _listing
     _listing = None
+
+
+# --- Collections: Browse Trips' trips grouped by theme ---
+# The same themes as the page's (frontend/src/lib/browseCollections.ts), by id: each a set of filters over every listed
+# trip, curated and travelers' alike, the highest rated first.
+
+COLLECTIONS: dict[str, Filters] = {
+    "weekend": Filters(max_days=3),
+    "week": Filters(min_days=5, max_days=9),
+    "road": Filters(trip_type="road_trip"),
+    "food": Filters(styles=["food"]),
+    "outdoors": Filters(styles=["nature", "beaches", "adventure", "parks"]),
+    "culture": Filters(styles=["museums", "sightseeing"]),
+    "budget": Filters(budget="budget"),
+    "europe": Filters(region="europe"),
+}
+
+
+@dataclass
+class CollectionRow:
+    id: str
+    items: list[BrowseTripOut]
+    more: bool
+
+
+def collections(db: FirestoreClient, q: str = "", per_row: int = PAGE_SIZE) -> list[CollectionRow]:
+    """Every collection's first `per_row` trips (that match the search), in one go from the shared listing: one
+    request for the whole Collections tab. Empty ones are left out."""
+    rows: list[CollectionRow] = []
+    for collection_id, base in COLLECTIONS.items():
+        filters = Filters(**{**base.__dict__, "q": q})
+        page = sorted_page(db, "all", filters, "rating_desc", None, per_row)
+        if page.items:
+            rows.append(CollectionRow(collection_id, page.items, page.next_cursor is not None))
+    return rows

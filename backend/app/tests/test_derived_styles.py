@@ -37,7 +37,7 @@ def test_a_legacy_trip_document_still_loads_and_is_marked_as_never_worked_out():
     (_trip(derivedStyles=[]), [], False),
 ])
 def test_browse_listings_fall_back_to_the_plans_styles(monkeypatch, trip, styles, inferred):
-    monkeypatch.setattr(trips_service.trips_repo, "list_browse_trips", lambda _db, _limit: [trip])
+    monkeypatch.setattr(trips_service.trips_repo, "list_browse_trips_after", lambda _db, _after, _limit: [trip])
     listed = trips_service.list_browse_trips(MagicMock(), 10)[0]
     assert (listed.styles, listed.styles_inferred) == (styles, inferred)
 
@@ -96,8 +96,11 @@ def test_reading_a_legacy_trips_plan_stores_its_map_points_too(monkeypatch):
 
 def test_listings_carry_the_map_points(monkeypatch):
     trip = _trip(mapPoints=[{"lat": 1.0, "lng": 2.0}])
-    monkeypatch.setattr(trips_service.trips_repo, "list_browse_trips", lambda _db, _limit: [trip])
+    monkeypatch.setattr(trips_service.trips_repo, "list_browse_trips_after", lambda _db, _after, _limit: [trip])
     assert trips_service.list_browse_trips(MagicMock(), 10)[0].map_points[0].lat == 1.0
     legacy = _trip()
-    monkeypatch.setattr(trips_service.trips_repo, "list_browse_trips", lambda _db, _limit: [legacy])
+    from app.services.browse import clear_listing
+
+    clear_listing()  # the listing is kept for a few minutes: read the new one
+    monkeypatch.setattr(trips_service.trips_repo, "list_browse_trips_after", lambda _db, _after, _limit: [legacy])
     assert trips_service.list_browse_trips(MagicMock(), 10)[0].map_points == []

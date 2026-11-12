@@ -47,7 +47,7 @@ def update_profile(
         username=payload.username,
         preferences=prefs_dict,
     )
-    if prefs_dict is not None:  # Suggested for You is ranked from these: built again on the next visit
+    if prefs_dict is not None or payload.username is not None:  # Suggested for You: built again in the background
         from app.services import suggestions
 
         suggestions.mark_stale(db, [caller.uid])

@@ -897,6 +897,22 @@ export async function updateTripMustVisit(
   ).then(trackTrip);
 }
 
+/**
+ * Replace a saved trip's extra places, in order: a destination trip's additional stops, or a road trip's stops along
+ * the way (its start and end stay). Places left out are removed, new ones added. Regenerate afterwards.
+ */
+export async function updateTripPlaces(
+  tripId: string,
+  places: { placeId: string; name: string; description?: string; types?: string[] }[],
+  token?: string,
+): Promise<TripResponse> {
+  return request<TripResponse>(
+    `/trips/${encodeURIComponent(tripId)}/places?${expectedVersion(tripId)}`,
+    { method: "PUT", body: JSON.stringify({ places }) },
+    token,
+  ).then(trackTrip);
+}
+
 /** Replace a saved trip's excluded locations (places to not suggest). Regenerate afterwards. */
 export async function updateTripExcludedLocations(
   tripId: string,
@@ -1017,6 +1033,8 @@ export interface BrowsePageQuery {
   /** Trip length, days, both ends included; left out for no limit on that side. */
   minDays?: number | null;
   maxDays?: number | null;
+  /** Only road trips, or only destination trips (Browse Trips' collections); left out for both. */
+  tripType?: TripType | null;
   /** The order; the server's default is highest rated first. */
   sort?: string | null;
   /** nextCursor of the page before; left out for the first page. */
@@ -1033,9 +1051,18 @@ export function browseTripsPage(query: BrowsePageQuery): Promise<{ items: Browse
   if (query.budget) params.set("budget", query.budget);
   if (query.minDays) params.set("minDays", String(query.minDays));
   if (query.maxDays) params.set("maxDays", String(query.maxDays));
+  if (query.tripType) params.set("tripType", query.tripType);
   if (query.sort) params.set("sort", query.sort);
   if (query.cursor) params.set("cursor", query.cursor);
   return request<{ items: BrowseTrip[]; nextCursor: string | null }>(`/trips/browse/page?${params}`);
+}
+
+/** Browse Trips' Collections tab in one request: each collection (by id) with its best rated trips, empty ones left out. */
+export function browseCollections(q = ""): Promise<{ collections: { id: string; items: BrowseTrip[]; more: boolean }[] }> {
+  const params = new URLSearchParams();
+  if (q.trim()) params.set("q", q.trim());
+  const qs = params.toString();
+  return request(`/trips/browse/collections${qs ? `?${qs}` : ""}`);
 }
 
 /** Why Suggested for You has no picks of the traveler's own (and shows a few curated trips instead). */
@@ -1084,6 +1111,8 @@ export interface BrowseTrip {
   imageCredit?: string | null;
   /** The trip's whole budget per traveler, as a band (the amount isn't listed); null when it has no budget. */
   budgetBand?: BudgetBand | null;
+  /** What the trip comes to for one traveler as planned (not its owner's budget); null until it's been worked out. */
+  costUsd?: number | null;
   updatedAt: string;
 }
 
@@ -1791,6 +1820,19 @@ export interface TripWorkspace {
 // landing during the first load, share one request. Keyed by the version the tab knew when it asked: once an edit
 // of ours or a conflict moves that, the next read is a fresh request.
 const workspaceRequests = new Map<string, Promise<TripWorkspace>>();
+
+/** A trip as Browse Trips and the homepage show it: as a visitor sees it, with its ratings and whether it's the
+ * caller's. One read on the server (its stored preview). */
+export interface TripPreview extends TripWorkspace {
+  rating: { average: number | null; count: number };
+  mine: boolean;
+}
+
+export function getTripPreview(tripId: string, signedIn = false): Promise<TripPreview> {
+  // Signed out, the CDN may answer it (the same for everyone). Signed in, the answer says whether the trip is ours:
+  // a URL of its own, so no shared cache can hand a member the signed-out copy (whatever it makes of Vary).
+  return request<TripPreview>(`/trips/${encodeURIComponent(tripId)}/preview${signedIn ? "?viewer=signed-in" : ""}`);
+}
 
 export function getTripWorkspace(tripId: string, token?: string): Promise<TripWorkspace> {
   const key = `${tripId}@${tripVersions.get(tripId) ?? "unknown"}`;

@@ -50,42 +50,71 @@ def _list(db: Db, *trips: TripOut) -> None:
         db.store[f"trips/{t.id}"] = t.model_dump(by_alias=True)
 
 
-def test_builds_ten_once_then_reads_them_back(world):
+def _inline(monkeypatch, user: UserOut | None = None) -> None:
+    """Background work runs at once (to see what it stores), with the traveler it looks up."""
+    from app.services import background
+
+    monkeypatch.setattr(background, "MODE", "inline")
+    monkeypatch.setattr("app.repositories.users.get_user", lambda _db, _uid: user)
+
+
+def test_builds_ten_once_then_reads_them_back_in_one_read(world):
     db, listings, _ = world
     _list(db, *[_trip(i, styles=["food"]) for i in range(15)])
     first = suggestions.suggestions_for(db, _me(styles=["food"]), now=NOW)
     assert len(first.items) == 10 and first.why is None
-    stored = db.store["users/me/suggestions/current"]
-    assert stored["tripIds"] == [t.id for t, _ in first.items] and stored["stale"] is False
+    stored = db.store["forYou/me"]
+    assert (stored["uid"], stored["username"], stored["stale"]) == ("me", "me", False)
+    assert [i["trip"]["id"] for i in stored["items"]] == [t.id for t, _ in first.items]
+    assert stored["items"][0]["trip"]["name"] == first.items[0][0].name  # the card itself, not just its id
     assert listings == [browse.SUGGEST_SCAN]
 
     browse.clear_listing()  # a later visit, the shared listing gone too
+    db.get_all = None  # and no trip is read: the cards are stored
     again = suggestions.suggestions_for(db, _me(styles=["food"]), now=NOW + timedelta(hours=3))
-    assert [t.id for t, _ in again.items] == stored["tripIds"]
-    assert listings == [browse.SUGGEST_SCAN]  # read back: nothing ranked, no listing read
+    assert [t.id for t, _ in again.items] == [i["trip"]["id"] for i in stored["items"]]
+    # Read back, nothing ranked: the shared listing (kept for everyone a few minutes) is read only for the cards'
+    # current prices and ratings, and the trips themselves never.
+    assert listings == [browse.SUGGEST_SCAN, browse.SUGGEST_SCAN]
     assert again.items[0][1] == "Because you like food"
+    suggestions.suggestions_for(db, _me(styles=["food"]), now=NOW + timedelta(hours=3))
+    assert len(listings) == 2  # the listing kept: nothing read again
 
 
-def test_marked_stale_it_is_built_again(world):
-    db, listings, _ = world
+def test_marked_stale_it_is_built_again_in_the_background(world, monkeypatch):
+    db, _, _ = world
     _list(db, *[_trip(i, styles=["food"] if i < 5 else ["museums"]) for i in range(12)])
     matched = lambda page: [t.id for t, r in page.items if r.startswith("Because you")]
     first = suggestions.suggestions_for(db, _me(styles=["food"]), now=NOW)
     assert set(matched(first)) == {f"t{i}" for i in range(5)}
-    suggestions.mark_stale(db, ["me"])  # e.g. they changed their profile's styles
-    browse.clear_listing()
+    _inline(monkeypatch, _me(styles=["museums"]))
+    suggestions.mark_stale(db, ["me"])  # they changed their profile's styles: rebuilt then, not on their next visit
+    assert db.store["forYou/me"]["stale"] is False
     rebuilt = suggestions.suggestions_for(db, _me(styles=["museums"]), now=NOW)
     assert set(matched(rebuilt)) == {f"t{i}" for i in range(5, 12)}
-    assert len(listings) == 2
 
 
-def test_a_day_old_list_is_built_again(world):
+def test_a_stale_list_shows_as_stored_while_the_new_one_is_built(world, monkeypatch):
+    db, listings, _ = world
+    _list(db, *[_trip(i, styles=["food"] if i < 5 else ["museums"]) for i in range(12)])
+    first = suggestions.suggestions_for(db, _me(styles=["food"]), now=NOW)
+    db.store["forYou/me"]["stale"] = True  # marked while background work was off
+    _inline(monkeypatch)
+    shown = suggestions.suggestions_for(db, _me(styles=["museums"]), now=NOW)
+    assert [t.id for t, _ in shown.items] == [t.id for t, _ in first.items]  # nobody waited for the new list
+    assert db.store["forYou/me"]["stale"] is False  # it's ready for the next visit
+    assert "t5" in [i["trip"]["id"] for i in db.store["forYou/me"]["items"][:7]]
+
+
+def test_a_day_old_list_is_built_again_in_the_background(world, monkeypatch):
     db, listings, _ = world
     _list(db, *[_trip(i) for i in range(10)])
     suggestions.suggestions_for(db, _me(styles=["food"]), now=NOW)
     browse.clear_listing()
-    suggestions.suggestions_for(db, _me(styles=["food"]), now=NOW + suggestions.MAX_AGE + timedelta(minutes=1))
-    assert len(listings) == 2
+    _inline(monkeypatch)
+    later = NOW + suggestions.MAX_AGE + timedelta(minutes=1)
+    assert len(suggestions.suggestions_for(db, _me(styles=["food"]), now=later).items) == 10
+    assert len(listings) == 2 and db.store["forYou/me"]["builtAt"] == later
 
 
 def test_trips_unlisted_since_drop_out_and_too_few_left_rebuilds(world):
@@ -93,15 +122,18 @@ def test_trips_unlisted_since_drop_out_and_too_few_left_rebuilds(world):
     _list(db, *[_trip(i) for i in range(10)])
     suggestions.suggestions_for(db, _me(styles=["food"]), now=NOW)
     db.store["trips/t0"]["isSharedOnHomepage"] = False
+    browse.clear_listing()
+    browse.listing(db)  # this process reads the listing again (for anyone's page)
     one_gone = suggestions.suggestions_for(db, _me(styles=["food"]), now=NOW)
     assert "t0" not in [t.id for t, _ in one_gone.items] and len(one_gone.items) == 9
-    assert len(listings) == 1  # nine left: still the stored list
+    assert len(listings) == 2  # nine left: still the stored list, nothing ranked
 
     for i in range(1, 6):
         del db.store[f"trips/t{i}"]
     browse.clear_listing()
+    browse.listing(db)
     suggestions.suggestions_for(db, _me(styles=["food"]), now=NOW)
-    assert len(listings) == 2  # four left: built again
+    assert len(db.store["forYou/me"]["items"]) == 4  # four left: built again, from what's listed now
 
 
 def test_with_nothing_of_their_own_it_stores_curated_stand_ins_and_why(world):
@@ -109,7 +141,7 @@ def test_with_nothing_of_their_own_it_stores_curated_stand_ins_and_why(world):
     _list(db, *[_trip(i, owner="Waypoint_Originals") for i in range(8)])
     page = suggestions.suggestions_for(db, _me(), now=NOW)
     assert page.why == "no_taste" and len(page.items) == browse.STARTER_COUNT
-    assert db.store["users/me/suggestions/current"]["why"] == "no_taste"
+    assert db.store["forYou/me"]["why"] == "no_taste"
     assert suggestions.suggestions_for(db, _me(), now=NOW).why == "no_taste"  # read back
 
 
@@ -120,7 +152,7 @@ def test_signed_out_everyone_gets_the_same_curated_few_from_the_shared_listing(w
         page = suggestions.suggestions_for(db, None, now=NOW)
         assert page.why == "signed_out" and len(page.items) == 3
     assert listings == [browse.SUGGEST_SCAN]  # one listing read for all three
-    assert not any(p.startswith("users/") for p in db.store)
+    assert not any(p.startswith("forYou/") for p in db.store)
 
 
 def test_the_search_narrows_the_stored_list(world):
@@ -150,7 +182,7 @@ def test_changing_profile_preferences_marks_it(monkeypatch, marked):
     users_service.update_profile(MagicMock(), caller, UserUpdate(preferences=UserPreferences(styles=["food"])))
     assert marked == [{"me"}]
     users_service.update_profile(MagicMock(), caller, UserUpdate(username="new_name"))
-    assert marked == [{"me"}]  # a new username changes nothing it's ranked from
+    assert marked == [{"me"}, {"me"}]  # stored with their username: built again with the new one
 
 
 def test_deleting_a_trip_marks_everyone_who_was_on_it(monkeypatch, marked):
@@ -177,7 +209,7 @@ def test_joining_a_trip_marks_the_one_who_joined(monkeypatch, marked):
 def test_mark_stale_flags_the_stored_list(world):
     db, _, _ = world
     suggestions.mark_stale(db, ["me", "guest", ""])
-    assert db.store == {"users/me/suggestions/current": {"stale": True}}
+    assert db.store == {"forYou/me": {"stale": True}}
 
 
 @pytest.mark.parametrize(("styles", "trip_type", "pace", "reason"), [
@@ -195,8 +227,8 @@ def test_a_list_stored_in_an_older_format_is_built_again(world):
     db, listings, _ = world
     _list(db, *[_trip(i) for i in range(10)])
     suggestions.suggestions_for(db, _me(styles=["food"]), now=NOW)
-    db.store["users/me/suggestions/current"]["format"] = 1  # say, reasons worded the old way
-    db.store["users/me/suggestions/current"]["reasons"] = {"t0": "Matches your interest in food"}
+    db.store["forYou/me"]["format"] = 4  # say, reasons worded the old way
+    db.store["forYou/me"]["items"][0]["reason"] = "Matches your interest in food"
     browse.clear_listing()
     page = suggestions.suggestions_for(db, _me(styles=["food"]), now=NOW)
     assert len(listings) == 2
@@ -220,3 +252,19 @@ def test_with_no_picks_community_trips_fill_in_after_the_teams(world):
     page = suggestions.suggestions_for(db, None, now=NOW)
     assert page.items[0][0].id == "t0" and len(page.items) == browse.STARTER_COUNT
     assert page.items[1][1] == "Recently shared by @ana"
+
+
+def test_a_stored_list_shows_each_trips_card_as_it_is_now_with_its_price(world):
+    db, _, _ = world
+    _list(db, *[_trip(i, styles=["food"]) for i in range(10)])
+    suggestions.suggestions_for(db, _me(styles=["food"]), now=NOW)  # stored before trips had prices
+    assert db.store["forYou/me"]["items"][0]["trip"].get("costUsd") is None
+    browse.clear_listing()
+    priced = [t.model_copy(update={"name": "Renamed"}) for t in [_trip(i, styles=["food"]) for i in range(10)]]
+    from app.services.trips import browse_out
+    cards = [browse_out(t).model_copy(update={"cost_usd": 1000.0 + i}) for i, t in enumerate(priced)]
+    browse._listing = (__import__("time").monotonic(), [browse.Listed(c, None) for c in cards])
+    page = suggestions.suggestions_for(db, _me(styles=["food"]), now=NOW)
+    assert {t.cost_usd for t, _ in page.items} == {1000.0 + i for i in range(10)}
+    assert {t.name for t, _ in page.items} == {"Renamed"}
+    assert all(r == "Because you like food" for _, r in page.items)  # the reasons stay as stored

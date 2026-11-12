@@ -79,7 +79,7 @@ describe("TripShelf: travelers' trips only", () => {
     renderShelf();
     const drive = await screen.findByRole("link", { name: /West Coast Drive/ });
     expect(within(drive).getByText("San Diego → Seattle")).toBeInTheDocument();
-    expect(drive).toHaveAttribute("href", "/trip-planning?id=West%20Coast%20Drive&via=browse");
+    expect(drive).toHaveAttribute("href", "/trip-preview?id=West%20Coast%20Drive");
     const lisbon = screen.getByRole("link", { name: /Lisbon Tiles/ });
     expect(within(lisbon).getByText("Five days of tiles and tarts.")).toBeInTheDocument();
   });

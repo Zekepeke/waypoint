@@ -15,6 +15,7 @@ import {
   updateTripBudget,
   updateTripDates,
   updateTripMustVisit,
+  updateTripPlaces,
   updateTripName,
   updateTripPreferences,
   validateMustVisitPlaces,
@@ -451,7 +452,9 @@ function CreateTripForm() {
 
   const paramRegion = searchParams.get("region") || "";
   const paramDestination = searchParams.get("destination") || "";
-  const paramStyle = searchParams.get("style") || "";
+  // One style ("food"), or several, comma-separated, from Browse Trips' "plan one yourself" ("food,museums").
+  const paramStyles = (searchParams.get("style") || "").split(",").map((s) => s.trim()).filter(Boolean);
+  const paramStyle = paramStyles[0] ?? "";
   const paramDuration = searchParams.get("duration") || "";
   const paramTripType = searchParams.get("tripType") || "";
   const paramStartDate = searchParams.get("startDate") || "";
@@ -573,8 +576,7 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
   const [isRoundTrip, setIsRoundTrip] = useState<boolean>(false);
   const [selectedStyles, setSelectedStyles] = useState<string[]>(() => {
     if (paramStyle) {
-      const match = matchStyleOption(paramStyle);
-      return match ? [match] : [];
+      return Array.from(new Set(paramStyles.map(matchStyleOption).filter((s): s is string => Boolean(s))));
     }
     const userStyles = profile?.preferences?.styles;
     const userExcluded = profile?.preferences?.excludedStyles ?? [];
@@ -1194,6 +1196,18 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
     const before = (trip.mustVisit ?? []).map((m) => m.placeId).join(",");
     if (mustVisit.map((m) => m.placeId).join(",") !== before) {
       updated = await updateTripMustVisit(tripId, mustVisit.map(toStoredMustVisit), token);
+    }
+
+    // The extra places (a destination trip's additional stops, a road trip's stops along the way), when changed:
+    // removed, added or put in another order.
+    const extras = tripType === "destination" ? additionalStops : stopsAlongWay;
+    const savedExtras = (tripType === "destination" ? trip.additionalStopPlaceIds : trip.stopsAlongWayPlaceIds) ?? [];
+    if (extras.map((p) => p.placeId).join(",") !== savedExtras.join(",")) {
+      updated = await updateTripPlaces(
+        tripId,
+        extras.map((p) => ({ placeId: p.placeId, name: p.name, description: p.description, types: p.types ?? [] })),
+        token,
+      );
     }
 
     setCreationStage("planning");
@@ -1957,9 +1971,11 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
               {isEditing && (
                 <p className="rounded-xl border border-(color:--color-accent)/40 bg-(color:--color-surface) px-3.5 py-3 text-xs sm:text-sm text-(color:--color-accent) leading-relaxed">
                   You&apos;re editing <span className="font-semibold">{editingTrip?.name}</span>. Change the dates, budget,
-                  style, pace, off-path distance or must-visit places, then save to regenerate its itinerary. The trip
-                  type and places stay as they are; make a new trip to go somewhere else. Saving replaces any changes
-                  you made to the itinerary by hand.
+                  style, pace, off-path distance, must-visit places or the{" "}
+                  {tripType === "destination" ? "additional stops" : "stops along the way"}, then save to regenerate its
+                  itinerary. The trip type, {tripType === "destination" ? "starting city and destination" : "start and end"}{" "}
+                  stay as they are; make a new trip to go somewhere else. Saving replaces any changes you made to the
+                  itinerary by hand.
                 </p>
               )}
 
@@ -2178,7 +2194,8 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                     placeName={primaryDestination?.name}
                   />
 
-                  <fieldset disabled={isEditing} className="contents">
+                  {/* Editable when editing too: places can be removed and added, then the trip is planned again. */}
+                  <fieldset className="contents">
                   <LocationMultiPicker
                     label="Additional Stops"
                     placeholder="Search another stop..."
@@ -2320,6 +2337,8 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                     </div>
                   </div>
 
+                  </fieldset>
+                  {/* Editable when editing too (the start, end and round trip stay as they are). */}
                   <LocationMultiPicker
                     label="Stops Along the Way"
                     placeholder="Search waypoint or attraction..."
@@ -2408,7 +2427,6 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                     </p>
                   )}
 
-                  </fieldset>
                   <OffPathDistanceField
                     tripType="road_trip"
                     value={detourKm}

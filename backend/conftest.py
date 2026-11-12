@@ -13,3 +13,11 @@ def _fresh_profile_cache() -> Iterator[None]:
     forget_profile()
     yield
     forget_profile()
+
+
+@pytest.fixture(autouse=True)
+def _no_background_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Work done after a response (app/services/background.py) is off unless a test turns it on ("inline")."""
+    from app.services import background
+
+    monkeypatch.setattr(background, "MODE", "off")

@@ -82,7 +82,6 @@ describe("CopyTripDialog", () => {
     generateTripPlan.mockResolvedValue({});
     render(<CopyTripDialog open trip={LISBON} onClose={() => {}} />);
     fireEvent.change(end(), { target: { value: "2026-05-22" } });
-    expect(screen.getByText(/8 days: longer than the original's 5/)).toBeInTheDocument();
     await act(async () => fireEvent.click(copyButton()));
     expect(generateTripPlan).toHaveBeenCalledWith("copy-2");
     expect(push).toHaveBeenCalledWith("/trip-planning?id=copy-2");

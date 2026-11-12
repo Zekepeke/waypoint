@@ -105,7 +105,7 @@ def test_browse_listings_give_a_trips_length_but_not_its_dates(monkeypatch):
     from app.services import trips as trips_service
 
     trip = _trip()
-    monkeypatch.setattr(trips_service.trips_repo, "list_browse_trips", lambda _db, _limit: [trip])
+    monkeypatch.setattr(trips_service.trips_repo, "list_browse_trips_after", lambda _db, _after, _limit: [trip])
     listed = trips_service.list_browse_trips(MagicMock(), 10)[0]
     assert listed.start_date == shared_view.ANCHOR
     assert (listed.end_date - listed.start_date).days == 9  # ten days, as the trip

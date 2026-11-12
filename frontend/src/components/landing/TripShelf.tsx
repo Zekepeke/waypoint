@@ -7,6 +7,7 @@ import { STYLES, createTripUrl, type StyleFilter, type TripFilters } from "@/com
 import { useAuth } from "@/context/AuthContext";
 import { browseSuggested, listBrowseTrips, type BrowseTrip } from "@/lib/api";
 import { routes } from "@/lib/routes";
+import PlaceAndPrice from "@/components/browse/TripPrice";
 import { isCurated, tripRegions } from "@/lib/browseFilters";
 import { getDefaultTripPhoto } from "@/lib/defaultTripPhotos";
 import { shortPlaces } from "@/lib/placeNames";
@@ -63,7 +64,7 @@ function CommunityPostcard({ trip, index }: { trip: BrowseTrip; index: number })
   const curated = isCurated(trip);
   return (
     <li className="lp-post" data-post style={{ "--lp-i": index } as React.CSSProperties}>
-      <Link className="lp-post-link" href={`/trip-planning?id=${encodeURIComponent(trip.id)}&via=browse`} draggable={false}>
+      <Link className="lp-post-link" href={routes.tripPreview(trip.id)} draggable={false}>
         <div className="lp-post-photo">
           {/* A trip's own photo can come from any host, so a plain img rather than next/image. */}
           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -80,7 +81,8 @@ function CommunityPostcard({ trip, index }: { trip: BrowseTrip; index: number })
           <span className="wp-card-chip wp-card-chip--end lp-post-days">{days} {days === 1 ? "day" : "days"}</span>
           <div className="lp-post-caption">
             <h3 className="lp-post-title">{trip.name}</h3>
-            <p className="lp-post-where" title={trip.destinationSummary}>{shortPlaces(trip.destinationSummary)}</p>
+            <PlaceAndPrice className="lp-post-where" place={shortPlaces(trip.destinationSummary)}
+              title={trip.destinationSummary} costUsd={trip.costUsd} />
           </div>
         </div>
         <div className="lp-post-body">

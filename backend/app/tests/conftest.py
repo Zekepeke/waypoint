@@ -123,6 +123,13 @@ def _fresh_route_caches() -> None:
 
 
 @pytest.fixture(autouse=True)
+def _fresh_browse_listing() -> None:
+    """The listed trips are kept in memory for a few minutes, shared by every request; each test lists its own."""
+    from app.services.browse import clear_listing
+    clear_listing()
+
+
+@pytest.fixture(autouse=True)
 def _fresh_weather_state() -> None:
     """Forecasts and Open-Meteo outages are remembered across requests; each test mocks its own."""
     from app.services.weather import reset_weather_state

@@ -119,7 +119,6 @@ export default function CopyTripDialog({ open, trip, onClose }: CopyTripDialogPr
       open={open}
       onClose={() => !busy && onClose()}
       title="Copy to My Trips"
-      description={`${trip.name}: a copy you own and can change. The original stays as it is.`}
       busy={busy}
       footer={
         <>
@@ -162,11 +161,6 @@ export default function CopyTripDialog({ open, trip, onClose }: CopyTripDialogPr
               />
             </label>
           </div>
-          <p className="text-[11px] text-muted">
-            {chosenDays > length
-              ? `${chosenDays} days: longer than the original's ${length}, so a new plan is made for your dates.`
-              : `${length} ${length === 1 ? "day" : "days"}, like the original: its plan comes with it. It can be longer, not shorter.`}
-          </p>
         </fieldset>
 
         {trip.tripType === "destination" && (
@@ -229,7 +223,6 @@ export default function CopyTripDialog({ open, trip, onClose }: CopyTripDialogPr
             />
             Suggest hotels
           </label>
-          <p className="text-[11px] text-muted">Left off, they&apos;re still estimated in the trip&apos;s cost.</p>
         </fieldset>
 
         {(problem || error) && (

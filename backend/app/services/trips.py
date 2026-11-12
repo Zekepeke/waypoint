@@ -723,8 +723,11 @@ def browse_out(trip: TripOut) -> BrowseTripOut:
 
 def list_browse_trips(db: FirestoreClient, limit: int) -> list[BrowseTripOut]:
     """The newest `limit` trips listed in Browse Trips (the homepage's shelf; Browse Trips pages through them with
-    services/browse.py)."""
-    return [browse_out(trip) for trip in trips_repo.list_browse_trips(db, limit)]
+    services/browse.py): from the shared listing (newest first, read at most every few minutes), not a read of their
+    own on every visit to the homepage."""
+    from app.services import browse
+
+    return browse.listing(db)[:limit]
 
 def list_user_trips(
     db: FirestoreClient,

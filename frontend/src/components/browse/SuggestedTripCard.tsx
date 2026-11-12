@@ -4,12 +4,14 @@ import { useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "r
 
 import PhotoCredit from "@/components/PhotoCredit";
 import RatingPopover from "@/components/browse/RatingPopover";
+import PlaceAndPrice, { tripPriceLabel } from "@/components/browse/TripPrice";
 import { Card } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
 import { getTripRating, rateTrip, type BrowseTrip } from "@/lib/api";
 import { BUDGET_BANDS, isCurated } from "@/lib/browseFilters";
 import { getDefaultTripPhoto } from "@/lib/defaultTripPhotos";
 import { shortPlaces } from "@/lib/placeNames";
+import { routes } from "@/lib/routes";
 
 function tripDays(trip: BrowseTrip): number {
   const ms = Date.parse(trip.endDate) - Date.parse(trip.startDate);
@@ -124,6 +126,8 @@ export default function SuggestedTripCard({ trip, reason, top = false }: {
   const place = shortPlaces(trip.destinationSummary);
   // On the photo's corner (the facts line below no longer repeats it).
   const kind = trip.tripType === "road_trip" ? "ROAD TRIP" : "DESTINATION TRIP";
+  // The top pick shows its price large in the photo's corner; the other cards at the end of the place's line.
+  const topPrice = top ? tripPriceLabel(trip.costUsd) : null;
   const facts = [
     `${days} ${days === 1 ? "day" : "days"}`,
     ...(budget && budget.value !== "all" ? [budget.label] : []),
@@ -190,7 +194,7 @@ export default function SuggestedTripCard({ trip, reason, top = false }: {
     return (
       <div className="relative">
       <Card
-        href={`/trip-planning?id=${encodeURIComponent(trip.id)}&via=browse`}
+        href={routes.tripPreview(trip.id)}
         aria-label={`Open ${trip.name}`}
         className="group relative block overflow-hidden"
       >
@@ -203,12 +207,23 @@ export default function SuggestedTripCard({ trip, reason, top = false }: {
             <span className="wp-badge">{kind}</span>
           </div>
           {ratingTag}
-          <div className={`absolute inset-x-0 bottom-0 space-y-3 p-5 sm:p-8 ${credit ? "pb-9 sm:pb-10" : ""}`} style={{ color: "#fff" }}>
+          {/* The price, large and bold, in the photo's bottom right corner (above the photo's credit). */}
+          {topPrice && (
+            <p
+              className={`absolute right-5 z-[1] text-right leading-none sm:right-8 ${credit ? "bottom-9 sm:bottom-10" : "bottom-5 sm:bottom-8"}`}
+              style={{ color: "#fff" }}
+              aria-label={`About ${topPrice} per traveler`}
+            >
+              <span className="block font-display text-4xl font-bold sm:text-5xl">{topPrice}</span>
+              <span className="mt-1 block text-xs font-semibold opacity-90">per traveler</span>
+            </p>
+          )}
+          <div className={`absolute inset-x-0 bottom-0 space-y-3 p-5 sm:p-8 ${credit ? "pb-9 sm:pb-10" : ""} ${topPrice ? "pr-36 sm:pr-56" : ""}`} style={{ color: "#fff" }}>
             {reason && <Reason>{reason}</Reason>}
             <h3 className="font-display text-3xl font-semibold leading-tight line-clamp-2 sm:text-4xl" title={trip.name}>
               {trip.name}
             </h3>
-            <p className="text-sm opacity-90" title={trip.destinationSummary}>{[place, ...facts].join(" · ")}</p>
+            <p className="truncate text-sm opacity-90" title={trip.destinationSummary}>{[place, ...facts].join(" · ")}</p>
             {trip.description && (
               <p className="hidden max-w-2xl text-sm opacity-90 line-clamp-2 sm:block">{trip.description}</p>
             )}
@@ -225,7 +240,7 @@ export default function SuggestedTripCard({ trip, reason, top = false }: {
   return (
     <div className="relative h-full">
     <Card
-      href={`/trip-planning?id=${encodeURIComponent(trip.id)}&via=browse`}
+      href={routes.tripPreview(trip.id)}
       aria-label={`Open ${trip.name}`}
       className="group flex h-full flex-col overflow-hidden"
     >
@@ -242,7 +257,8 @@ export default function SuggestedTripCard({ trip, reason, top = false }: {
           <h3 className="font-display text-2xl font-semibold leading-tight line-clamp-2" title={trip.name}>
             {trip.name}
           </h3>
-          <p className="mt-0.5 truncate text-sm opacity-90" title={trip.destinationSummary}>{place}</p>
+          <PlaceAndPrice className="mt-0.5 text-sm opacity-90" place={place} title={trip.destinationSummary}
+            costUsd={trip.costUsd} />
         </div>
         {credit}
       </div>

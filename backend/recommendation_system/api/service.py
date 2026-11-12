@@ -853,6 +853,9 @@ def remember_trip_styles(
             if cost is not None:
                 fields["dailyCostUsd"] = cost
         db.collection(TRIPS).document(trip_id).update(fields)
+        from app.services import browse_index
+
+        browse_index.trip_changed(db, trip_id)  # its card shows them too
     except Exception as exc:
         logger.warning("Couldn't store trip %s's styles: %r", trip_id, exc)
 
