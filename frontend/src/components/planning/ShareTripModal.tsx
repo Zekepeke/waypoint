@@ -36,6 +36,8 @@ interface ShareTripModalProps {
   /** What the trip is about, shown on its Browse Trips card. Only the owner can write it. */
   tripDescription?: string | null;
   onDescriptionUpdated?: (description: string | null) => void;
+  /** Someone who can only view the trip: the dialog is just its link to copy (no settings, no export). */
+  linkOnly?: boolean;
 }
 
 /** The backend's limit (TRIP_DESCRIPTION_MAX). */
@@ -59,6 +61,7 @@ export default function ShareTripModal({
   onPublicUpdated,
   tripDescription = null,
   onDescriptionUpdated,
+  linkOnly = false,
 }: ShareTripModalProps) {
   const [copied, setCopied] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<ShareTab>("share");
@@ -166,7 +169,8 @@ export default function ShareTripModal({
           </button>
         </div>
 
-        {/* Tabs */}
+        {/* Tabs (a view-only trip has only its link to share: no tabs) */}
+        {!linkOnly && (
         <div className="flex gap-1 px-5 border-b border-border" role="tablist" aria-label="Share options">
           {TABS.map((tab) => {
             const isActive = activeTab === tab.id;
@@ -190,12 +194,13 @@ export default function ShareTripModal({
             );
           })}
         </div>
+        )}
 
         {/* Scrollable Content */}
         <div
           id="share-tab-panel"
-          role="tabpanel"
-          aria-labelledby={`share-tab-${activeTab}`}
+          role={linkOnly ? undefined : "tabpanel"}
+          aria-labelledby={linkOnly ? undefined : `share-tab-${activeTab}`}
           className="p-5 space-y-6 overflow-y-auto"
         >
           {activeTab === "share" ? (
@@ -238,6 +243,7 @@ export default function ShareTripModal({
                 </button>
               </div>
 
+              {!linkOnly && (<>
               {/* Public link: anyone with the link can view the trip, read-only */}
               <div className="flex items-center justify-between gap-3 p-2.5 rounded-xl border border-border bg-surface-muted/30">
                 <div className="min-w-0">
@@ -350,6 +356,7 @@ export default function ShareTripModal({
                 </button>
               </div>
               {publicError && <p className="text-xs text-rose-600 py-1">{publicError}</p>}
+              </>)}
             </div>
 
             {onManageMembers && (

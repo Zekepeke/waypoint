@@ -18,6 +18,8 @@ const TripMap = dynamic(loadTripMap, {
 });
 
 export interface PlanningMapAreaProps {
+  /** Leave out the flight widget: a community trip opened from Browse Trips. */
+  hideFlights?: boolean;
   locations: TripLocation[];
   selectedLocation: TripLocation | null;
   onSelectLocation: (location: TripLocation) => void;
@@ -289,12 +291,13 @@ export default function PlanningMapArea({
   dayHotelOptions,
   dayStartHotel,
   diffs,
+  hideFlights = false,
 }: PlanningMapAreaProps) {
   useEffect(() => {
     void loadTripMap();
   }, []);
 
-  const showsFlightButton = Boolean(
+  const showsFlightButton = !hideFlights && Boolean(
     selectedFlight || flightResponse?.flight || flightResponse?.hasFlight || (sideTripFlights?.legs.length ?? 0) > 0 ||
     tripType === "destination" || (startCityName && destinationCityName)
   );
@@ -380,7 +383,7 @@ export default function PlanningMapArea({
 
   const sideLegs = sideTripFlights?.legs ?? [];
 
-  const showFlightSection = Boolean(
+  const showFlightSection = !hideFlights && Boolean(
     activeFlight ||
     sideLegs.length > 0 ||
     flightResponse?.hasFlight ||

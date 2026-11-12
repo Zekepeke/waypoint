@@ -65,6 +65,8 @@ export interface PlanningHeaderProps {
    * own total when not given. */
   totalUsd?: number | null;
   onOpenBudget?: () => void;
+  /** Leave out how many travelers are on it (and the cost per person): a community trip opened from Browse Trips. */
+  hideTravelers?: boolean;
 }
 
 function formatDateRangeLabel(start?: string | null, end?: string | null): string {
@@ -124,11 +126,13 @@ export default function PlanningHeader({
   budgetSummary,
   totalUsd,
   onOpenBudget,
+  hideTravelers = false,
 }: PlanningHeaderProps) {
   const tripTypeLabel = tripType === "destination" ? "Destination Trip" : "Road Trip";
   const dateRangeStr = formatDateRangeLabel(startDate, endDate);
   const travelerCount = members && members.length > 0 ? members.length : 4;
-  const subtitleLabel = `${dateRangeStr ? `${dateRangeStr} · ` : ""}${travelerCount} traveler${travelerCount > 1 ? "s" : ""}`;
+  const travelersLabel = hideTravelers ? "" : `${travelerCount} traveler${travelerCount > 1 ? "s" : ""}`;
+  const subtitleLabel = [dateRangeStr, travelersLabel].filter(Boolean).join(" · ");
 
   // Avatar list for top right matching user image
   const memberList = members && members.length > 0
@@ -231,7 +235,7 @@ export default function PlanningHeader({
                   </>
                 )}
               </span>
-              {travelerCount > 1 && (
+              {!hideTravelers && travelerCount > 1 && (
                 <span className="text-[10px] text-muted font-normal hidden lg:inline">
                   (${Math.round((totalUsd ?? budgetSummary.totalUsd) / travelerCount).toLocaleString()}/person)
                 </span>

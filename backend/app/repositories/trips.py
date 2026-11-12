@@ -144,7 +144,7 @@ LIST_FIELDS = (
     "isSharedOnHomepage", "destinationSummary", "description", "primaryDestination", "primaryDestinationPlaceId",
     "additionalStops", "startingCity", "startingCityPlaceId", "endingCity", "stops", "preferences", "tripMembers",
     "memberIds", "memberUids", "createdAt", "updatedAt", "version", "updatedBy", "imageUrl", "imageCredit",
-    "imageCreditUrl", "derivedStyles", "mapPoints",
+    "imageCreditUrl", "derivedStyles", "mapPoints", "ratingSum", "ratingCount", "dailyCostUsd",
 )
 
 

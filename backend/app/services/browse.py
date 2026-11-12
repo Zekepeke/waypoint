@@ -13,7 +13,9 @@ Regions and the search match the way the homepage's shelf still reads its 12 tri
 
 from __future__ import annotations
 
+import math
 import re
+import statistics
 import time
 from collections import Counter
 from dataclasses import dataclass, field
@@ -190,6 +192,12 @@ MAX_TRIP_STYLE_WEIGHT = 3.0
 PACE_BONUS = 0.75
 TRIP_TYPE_BONUS = 1.0
 EXCLUDED_STYLE_PENALTY = 3.0
+# Spending: a trip costing a day what the traveler's own trips do gets up to COST_BONUS, less the further it is, and
+# nothing at COST_RANGE times as much (or a COST_RANGE-th as much) or beyond. Similar enough to say so in its reason
+# from SIMILAR_COST on (within about 1.5 times).
+COST_BONUS = 1.0
+COST_RANGE = 3.0
+SIMILAR_COST = 0.6
 
 
 @dataclass
@@ -200,6 +208,9 @@ class Taste:
     pace: Optional[str]
     trip_types: dict[str, float]
     own_trip_ids: set[str]
+    # What their own trips spend a day (the middle one), from their plans' costs, else their budgets: None with
+    # neither (then cost plays no part).
+    daily_cost: Optional[float] = None
 
     def has_any(self) -> bool:
         return bool(self.styles) or bool(self.trip_types)
@@ -225,7 +236,32 @@ def taste_of(caller: UserOut, own_trips: list[TripOut]) -> Taste:
     types: Counter[str] = Counter(t.trip_type for t in own_trips)
     trip_types = {k: v / len(own_trips) for k, v in types.items()} if own_trips else {}
     return Taste(styles, excluded_styles, [p for p in excluded_places if p], pace, trip_types,
-                 {t.id for t in own_trips})
+                 {t.id for t in own_trips}, usual_daily_cost(own_trips))
+
+
+def _trip_daily_cost(trip: TripOut) -> Optional[float]:
+    """What a trip spends a day: its plan's cost (dailyCostUsd), else its budget over its days (a plan made before
+    costs were kept, or none yet: the budget is what they meant to spend)."""
+    if trip.daily_cost_usd is not None and trip.daily_cost_usd > 0:
+        return trip.daily_cost_usd
+    budget = trip.preferences.budget
+    if budget is not None and budget > 0:
+        return float(budget) / ((trip.end_date - trip.start_date).days + 1)
+    return None
+
+
+def usual_daily_cost(own_trips: list[TripOut]) -> Optional[float]:
+    """What the traveler's own trips spend a day: the middle of them (one lavish trip doesn't move it)."""
+    costs = sorted(c for c in (_trip_daily_cost(t) for t in own_trips) if c is not None)
+    return statistics.median(costs) if costs else None
+
+
+def cost_closeness(trip_cost: Optional[float], usual: Optional[float]) -> float:
+    """How near a trip's daily cost is to the traveler's usual, 1 (the same) to 0 (COST_RANGE times apart or more,
+    either way: half as much is as far as twice as much). 0 when either isn't known."""
+    if not trip_cost or not usual or trip_cost <= 0 or usual <= 0:
+        return 0.0
+    return max(0.0, 1.0 - abs(math.log(trip_cost / usual)) / math.log(COST_RANGE))
 
 
 def _goes_somewhere_excluded(trip: BrowseTripOut, places: list[str]) -> bool:
@@ -258,22 +294,27 @@ def _style_words(style: str) -> str:
     return _STYLE_WORDS.get(style, style.replace("_", " "))
 
 
-def reason_for(top_styles: list[str], trip_type: Optional[str], pace: Optional[str]) -> str:
+def reason_for(top_styles: list[str], trip_type: Optional[str], pace: Optional[str],
+               similar_cost: bool = False) -> str:
     """Why a trip is suggested, about the traveler: "Because you like food and museums, often plan road trips and
     travel at a relaxed pace". trip_type and pace only when the trip shares them (the kind they plan most, their
-    pace)."""
+    pace); similar_cost when it spends a day about what their trips do."""
     clauses = [f"like {_join([_style_words(s) for s in top_styles])}"]
     if trip_type:
         clauses.append("often plan road trips" if trip_type == "road_trip" else "often plan trips to one destination")
     if pace:
         clauses.append(f"travel at a {pace} pace")
+    if similar_cost:
+        clauses.append("spend about this much a day on your trips")
     return f"Because you {_join(clauses)}"
 
 
 def suggest(trips: list[BrowseTripOut], taste: Taste) -> list[tuple[BrowseTripOut, str]]:
     """The listed trips worth this traveler's look, best first, with why. Leaves out their own trips, trips to places
     they excluded or built around a style they excluded, and trips that share no style they like. A style counts
-    PROFILE_STYLE_WEIGHT from the profile, plus TRIP_STYLE_WEIGHT for each of their trips using it (capped)."""
+    PROFILE_STYLE_WEIGHT from the profile, plus TRIP_STYLE_WEIGHT for each of their trips using it (capped). On top:
+    the same pace, the kind of trip they plan most, and spending a day about what their own trips do (COST_BONUS,
+    less the further from it)."""
     ranked: list[tuple[float, float, BrowseTripOut, str]] = []
     for trip in trips:
         if trip.id in taste.own_trip_ids or _goes_somewhere_excluded(trip, taste.excluded_places):
@@ -287,10 +328,13 @@ def suggest(trips: list[BrowseTripOut], taste: Taste) -> list[tuple[BrowseTripOu
         score += PACE_BONUS if same_pace else 0
         share = taste.trip_types.get(trip.trip_type, 0.0)
         score += share * TRIP_TYPE_BONUS
+        closeness = cost_closeness(trip.daily_cost_usd, taste.daily_cost)
+        score += closeness * COST_BONUS
         if score <= 0:
             continue
         top = sorted(matched, key=lambda s: -taste.styles[s])[:2]
-        reason = reason_for(top, trip.trip_type if share >= 0.5 else None, trip.pace if same_pace else None)
+        reason = reason_for(top, trip.trip_type if share >= 0.5 else None, trip.pace if same_pace else None,
+                            similar_cost=closeness >= SIMILAR_COST)
         ranked.append((score, trip.updated_at.timestamp(), trip, reason))
     ranked.sort(key=lambda r: (-r[0], -r[1]))
     return [(trip, reason) for _, _, trip, reason in ranked]
@@ -331,17 +375,66 @@ class SuggestedPage:
 # --- The listing, shared ---
 
 LISTING_TTL_S = 300.0
-_listing: Optional[tuple[float, list[BrowseTripOut]]] = None
+@dataclass(frozen=True)
+class Listed:
+    """A listed trip as strangers see it, with its budget (private: only sorted by, never sent)."""
+
+    out: BrowseTripOut
+    budget: Optional[float]
+
+
+_listing: Optional[tuple[float, list[Listed]]] = None
+
+
+def _listed_with_budget(db: FirestoreClient) -> list[Listed]:
+    global _listing
+    now = time.monotonic()
+    if _listing is None or now - _listing[0] > LISTING_TTL_S:
+        trips = trips_repo.list_browse_trips_after(db, None, SUGGEST_SCAN)
+        _listing = (now, [Listed(out, t.preferences.budget) for t, out in zip(trips, _listed(trips))])
+    return _listing[1]
 
 
 def listing(db: FirestoreClient) -> list[BrowseTripOut]:
     """The newest SUGGEST_SCAN listed trips, kept in memory for LISTING_TTL_S and shared by every traveler: rebuilding
-    someone's suggestions, and the signed-out stand-ins, read from it instead of from Firestore each time."""
-    global _listing
-    now = time.monotonic()
-    if _listing is None or now - _listing[0] > LISTING_TTL_S:
-        _listing = (now, _listed(trips_repo.list_browse_trips_after(db, None, SUGGEST_SCAN)))
-    return _listing[1]
+    someone's suggestions, the signed-out stand-ins and sorted Browse Trips pages read from it instead of from
+    Firestore each time."""
+    return [t.out for t in _listed_with_budget(db)]
+
+
+# --- Sorted pages ---
+
+Sort = Literal["rating_desc", "rating_asc", "price_asc", "price_desc", "length_asc", "length_desc", "newest", "oldest"]
+
+
+def _sort_key(sort: Sort):  # type: ignore[no-untyped-def]
+    """How to order listed trips for `sort`. What a sort can't place (no rating, no budget) goes last either way; ties
+    go to more ratings, then the newest."""
+    newest = lambda t: -t.out.updated_at.timestamp()
+    if sort in ("rating_desc", "rating_asc"):
+        sign = -1 if sort == "rating_desc" else 1
+        return lambda t: (t.out.rating_average is None, sign * (t.out.rating_average or 0), -t.out.rating_count,
+                          newest(t))
+    if sort in ("price_asc", "price_desc"):
+        sign = 1 if sort == "price_asc" else -1
+        return lambda t: (not t.budget, sign * (t.budget or 0), newest(t))
+    if sort in ("length_asc", "length_desc"):
+        sign = 1 if sort == "length_asc" else -1
+        return lambda t: (sign * trip_days(t.out), newest(t))
+    if sort == "oldest":
+        return lambda t: t.out.updated_at.timestamp()
+    return newest
+
+
+def sorted_page(db: FirestoreClient, section: Section, filters: Filters, sort: Sort, cursor: Optional[str],
+                limit: int = PAGE_SIZE) -> Page:
+    """A page of the section's matching trips in `sort`'s order, from the shared listing (the SUGGEST_SCAN newest,
+    kept LISTING_TTL_S). `cursor`: how many came before (the page before's next_cursor)."""
+    start = int(cursor) if cursor and cursor.isdigit() else 0
+    matching = sorted((t for t in _listed_with_budget(db) if matches(t.out, section, filters)), key=_sort_key(sort))
+    page = [t.out for t in matching[start:start + limit]]
+    end = start + len(page)
+    return Page(page, str(end) if end < len(matching) else None)
 
 
 def clear_listing() -> None:

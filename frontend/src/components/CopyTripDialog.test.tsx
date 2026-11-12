@@ -112,9 +112,9 @@ describe("CopyTripDialog", () => {
     expect(copyTrip.mock.calls[0][1]).not.toHaveProperty("startingCity");
   });
 
-  it("asks for a new starting city when leaving from somewhere else, and plans the copy for it", async () => {
+  it("asks for a new starting city when leaving from somewhere else, and keeps the plan (no new one made)", async () => {
     vi.useRealTimers(); // the place search waits on timers
-    copyTrip.mockResolvedValue({ trip: { id: "copy-5" }, planCopied: false });
+    copyTrip.mockResolvedValue({ trip: { id: "copy-5" }, planCopied: true });
     generateTripPlan.mockResolvedValue({});
     const user = userEvent.setup();
     render(<CopyTripDialog open trip={LISBON} onClose={() => {}} />);
@@ -124,12 +124,11 @@ describe("CopyTripDialog", () => {
 
     await user.type(document.getElementById("copy-departure-city") as HTMLInputElement, "Bos");
     await user.click(await screen.findByRole("button", { name: /^Boston/ }, { timeout: 4000 }));
-    expect(screen.getByText(/A new starting city gets a new plan/)).toBeInTheDocument();
     await user.click(copyButton());
     expect(copyTrip.mock.calls[0][1]).toMatchObject({
       startingCity: "Boston, Massachusetts, United States", startingCityPlaceId: "osm_boston",
     });
-    expect(generateTripPlan).toHaveBeenCalledWith("copy-5");
+    expect(generateTripPlan).not.toHaveBeenCalled();
   });
 
   it("asks a road trip nothing about where it leaves from (it starts at its first stop)", () => {

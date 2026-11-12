@@ -99,3 +99,22 @@ def summarize(
         message += " Picking cheaper places to eat would bring it back down."
     summary.message = message
     return summary
+
+
+def plan_is_priced(days: list[Day]) -> bool:
+    """Every visit and meal in the plan has its estimated cost (plans made before costs were estimated don't)."""
+    return bool(days) and all(a.estimated_cost_usd is not None for d in days for a in d.activities
+                              if a.place_id or a.is_meal)
+
+
+def daily_cost_usd(days: list[Day], transit_per_day: float) -> Optional[float]:
+    """What the plan spends a day on the ground for one traveler: its visits, meals and getting around, over the
+    days it has things planned (not a destination trip's last day, only the way home). Leaves out getting there
+    (that's where the traveler lives, not the trip) and lodging (not planned), so trips of any length, from anywhere,
+    compare. None for a plan without costs. Stored on the trip (dailyCostUsd) for recommending trips that cost about
+    what a traveler's own do (app/services/browse.py)."""
+    if not plan_is_priced(days):
+        return None
+    planned = [d for d in days if d.kind != "departure"] or days
+    spent = sum(a.estimated_cost_usd or 0.0 for d in planned for a in d.activities)
+    return round(spent / len(planned) + transit_per_day, 2)

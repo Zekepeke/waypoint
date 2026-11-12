@@ -210,6 +210,12 @@ class AttachmentUnreadable(DomainError): ...
 class AttachmentNotFound(DomainError): ...
 
 
+class RatingNotAllowed(DomainError): ...
+
+
+class RatingInvalid(DomainError): ...
+
+
 class TripPhotoTooLarge(DomainError): ...
 
 
@@ -282,6 +288,9 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     # Like conversations, a shared file is private to the member who shared it.
     AttachmentNotFound: (404, "ATTACHMENT_NOT_FOUND", "That file was not found.", None),
     # A trip's own cover photo (app/services/trip_photos.py): compressed in the browser first, checked again here.
+    # Rating a shared trip (app/services/ratings.py): the message says why it can't be rated.
+    RatingNotAllowed: (403, "RATING_NOT_ALLOWED", "This trip can't be rated.", None),
+    RatingInvalid: (422, "RATING_INVALID", "Rate trips from 1 to 5 stars, in half stars.", "stars"),
     TripPhotoTooLarge: (413, "PHOTO_TOO_LARGE", "That photo is too large. Choose a smaller one.", "photo"),
     TripPhotoUnsupported: (415, "PHOTO_UNSUPPORTED", "Only JPEG, PNG or WebP photos can be used.", "photo"),
     TripPhotoUnreadable: (422, "PHOTO_UNREADABLE", "We couldn't read that photo. Try another one.", "photo"),

@@ -713,7 +713,10 @@ def browse_out(trip: TripOut) -> BrowseTripOut:
         image_url=trip.image_url,
         image_credit=trip.image_credit,
         image_credit_url=trip.image_credit_url,
+        rating_average=round(trip.rating_sum / trip.rating_count, 1) if trip.rating_count else None,
+        rating_count=trip.rating_count,
         budget_band=budget_band(trip.preferences.budget, trip.start_date, trip.end_date),
+        daily_cost_usd=trip.daily_cost_usd,
         updated_at=trip.updated_at,
     )
 

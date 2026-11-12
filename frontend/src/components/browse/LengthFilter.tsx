@@ -17,10 +17,12 @@ const clamp = (n: number) => Math.min(MAX_TRIP_DAYS, Math.max(1, Math.round(n)))
  * down). The shorter end never passes the longer. The new range is handed on once it settles, so dragging or typing
  * asks for trips once, not at every step.
  */
-export default function LengthFilter({ min, max, onChange }: {
+export default function LengthFilter({ min, max, onChange, className = "" }: {
   min: number;
   max: number;
   onChange: (min: number, max: number) => void;
+  /** Its width in the row: the slider takes whatever the boxes beside it leave. */
+  className?: string;
 }) {
   const id = useId();
   const [range, setRange] = useState<[number, number]>([min, max]);
@@ -83,12 +85,12 @@ export default function LengthFilter({ min, max, onChange }: {
   };
 
   return (
-    <div className="w-[30rem] max-w-full" role="group" aria-labelledby={`${id}-label`}>
+    <div className={`max-w-full ${className}`} role="group" aria-labelledby={`${id}-label`}>
       <span id={`${id}-label`} className="wp-label">Length</span>
-      {/* Always one row: the slider on the left, the lengths to type on its right (the slider narrows to fit). */}
+      {/* Always one row: the slider on the left, taking the width the boxes leave (never under 6rem), the lengths to type on its right. */}
       <div className="mt-2 flex items-center gap-3">
       <div
-        className="wp-dual-range min-w-[6rem] flex-1"
+        className="wp-dual-range min-w-24 flex-1"
         style={{ "--lo": `${pct(range[0])}%`, "--hi": `${pct(range[1])}%` } as React.CSSProperties}
       >
         <input
@@ -121,7 +123,7 @@ export default function LengthFilter({ min, max, onChange }: {
           onBlur={() => commitTyped(0)}
           onKeyDown={(e) => e.key === "Enter" && commitTyped(0)}
         />
-        <span>to</span>
+        <span aria-hidden="true">-</span>
         <input
           // A plain box (no up/down arrows) that takes digits; the keyboard on a phone is the number pad.
           type="text"

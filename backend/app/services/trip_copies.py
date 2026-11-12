@@ -4,10 +4,12 @@ they can see, as a new private trip they own and can change.
 The copy keeps where the trip goes and how it was planned (its stops, must-visits, styles, pace, budget, photo and
 description), on the dates the traveler picks, with flight and hotel suggestions on or off as they choose, and for a
 destination trip the departure city they pick (or the original's). It's never shorter than the original (the plan's
-days wouldn't fit). On a trip of the same length and departure its plan is copied as well, every date moved to the new
-ones, so it opens with the same itinerary. A longer trip, or one leaving from somewhere else, gets a new plan made for
-it (the page generates it): the original's search comes along either way (dates and departure aren't part of it, see
-search/fingerprint.py), so that plan is made from the same places without searching again.
+days wouldn't fit). On a trip of the same length its plan is copied as well, every date moved to the new ones, so it
+opens with the same itinerary: the point is copying the whole trip. Leaving from another city changes only getting
+there and back (the flight, priced again from the new city; the flights themselves are looked up for it on the trip
+page), never the days. A longer trip gets a new plan made for it (the page generates it): the original's search comes
+along (dates and departure aren't part of it, see search/fingerprint.py), so that plan is made from the same places
+without searching again.
 
 Left behind: the original's members, invites, votes, chat, personal plans and live state; its chosen flights and
 hotels (for other dates); its listing in Browse Trips. The copy is private until its new owner shares it.
@@ -28,6 +30,10 @@ from app.repositories.trips import TRIPS
 from app.schemas.trips import TripOut
 from app.schemas.users import UserOut
 from app.services import shared_view, trip_photos
+from recommendation_system.budget.transport import for_new_departure
+from recommendation_system.config import RecommenderConfig, get_recommender_config
+from recommendation_system.domain import LatLng, ResolvedStop
+from recommendation_system.schemas import BudgetSummary, Day, TransportCost
 
 # Subcollections of a trip that hold its plan, copied as they are (dates moved): the days (one per date, named by
 # it), the search pool's chunks and photo overlay, and the latest generation and stored route.
@@ -66,6 +72,59 @@ def _write(db: FirestoreClient, ops: list[tuple[Any, dict[str, Any]]]) -> None:
         batch.commit()
 
 
+def _with_travel(latest: dict[str, Any], days: list[dict[str, Any]], *, departure: Optional[ResolvedStop],
+                 departure_name: Optional[str], departure_place_id: Optional[str], new_departure: bool,
+                 suggest_transport: bool, config: RecommenderConfig) -> dict[str, Any]:
+    """The copied plan's generation/latest with getting there as the copy has it: from its departure city, and with
+    travel suggested or not. The days and their costs are the original's; only the trip's way there (and so its
+    totals) changes. A plan stored without a budget, or a road trip (it starts at its first stop), is left as it is."""
+    request = dict(latest.get("request") or {})
+    stored_budget = latest.get("budget")
+    stops = latest.get("stops") or []
+    if request.get("tripType") == "road_trip" or not stored_budget or not stops:
+        return latest
+    was_suggesting = bool(request.get("suggestTransport", True)
+                          and (request.get("preferences") or {}).get("suggestTransport", True))
+    if not new_departure and was_suggesting == suggest_transport:
+        return latest
+    if new_departure:
+        request["departure"] = {"placeId": departure_place_id, "name": departure_name}
+        request["realFlightCostUsd"] = None  # a fare from the old city
+    request["suggestTransport"] = suggest_transport
+    request["preferences"] = {**(request.get("preferences") or {}), "suggestTransport": suggest_transport}
+
+    generated = BudgetSummary.model_validate(stored_budget)
+    if new_departure:
+        hub = stops[0]
+        at = hub.get("location") or {}
+        transport, estimate = for_new_departure(
+            generated.transport, generated.transport_estimate, departure, str(hub.get("name") or ""),
+            LatLng(float(at.get("lat") or 0.0), float(at.get("lng") or 0.0)), suggest_transport, config)
+    else:
+        # The same city, only suggested or not now: its cost moves between the trip's and the estimate.
+        on = generated.transport if generated.transport.kind != "none" else generated.transport_estimate
+        if on is None:
+            return {**latest, "request": request}
+        transport, estimate = (on, None) if suggest_transport else (
+            TransportCost(kind="none", note="Travel suggestions disabled for this trip."), on)
+    from recommendation_system.api.service import current_budget
+
+    moved = {**latest, "request": request,
+             "budget": generated.model_copy(update={"transport": transport, "transport_estimate": estimate}).model_dump(
+                 by_alias=True, mode="json")}
+    try:
+        plan_days = [Day.model_validate(d) for d in days]
+    except ValueError:  # a day stored in an older shape: the way there changes, the totals are worked out on read
+        return moved
+    summary = current_budget(moved, plan_days)
+    if summary is not None:
+        if generated.cheapest_plan_usd is not None:  # its own way there, cheaper or dearer by as much
+            summary = summary.model_copy(update={
+                "cheapest_plan_usd": generated.cheapest_plan_usd + transport.usd - generated.transport.usd})
+        moved["budget"] = summary.model_dump(by_alias=True, mode="json")
+    return moved
+
+
 def copy_trip(
     db: FirestoreClient,
     caller: UserOut,
@@ -77,9 +136,12 @@ def copy_trip(
     suggest_transport: bool,
     starting_city: Optional[str] = None,
     starting_city_place_id: Optional[str] = None,
+    departure: Optional[ResolvedStop] = None,
+    config: Optional[RecommenderConfig] = None,
 ) -> tuple[TripOut, bool]:
     """The new trip, and whether its plan was copied (False: the page makes one for it). TripTooShort when the dates
-    are fewer days than the original's. starting_city (with its place id): a destination trip's new departure city."""
+    are fewer days than the original's. starting_city (with its place id): a destination trip's new departure city;
+    `departure` is that city loaded (its location, to price getting there; None leaves that out of the cost)."""
     days = (end_date - start_date).days + 1
     source_days = (source.end_date - source.start_date).days + 1
     if days < source_days:
@@ -133,11 +195,20 @@ def copy_trip(
             data["imageUrl"] = data["imageUrl"].replace(f"/trips/{source.id}/photo", f"/trips/{new_ref.id}/photo")
 
     planned = source_ref.collection("generation").document("latest").get().exists
-    plan_copied = planned and days == source_days and not new_departure
+    # Same length: the whole plan, whichever city it leaves from (only getting there changes: _with_travel).
+    plan_copied = planned and days == source_days
+    copied_days: list[dict[str, Any]] = []
     if planned:
         for name in _PLAN_COLLECTIONS if plan_copied else _SEARCH_COLLECTIONS:
             for doc in source_ref.collection(name).stream():
                 moved = shared_view.shift_dates(doc.to_dict() or {}, delta)
+                if name == "days":
+                    copied_days.append(moved)
+                elif plan_copied and name == "generation" and doc.id == "latest":
+                    moved = _with_travel(moved, copied_days, departure=departure, departure_name=starting_city,
+                                         departure_place_id=starting_city_place_id, new_departure=new_departure,
+                                         suggest_transport=suggest_transport,
+                                         config=config or get_recommender_config())
                 # A day is stored under its date: it moves with it.
                 doc_id = shared_view.shift_dates(doc.id, delta) if name == "days" else doc.id
                 ops.append((new_ref.collection(name).document(doc_id), moved))

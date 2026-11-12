@@ -986,6 +986,26 @@ export function updateTripVisibility(
   );
 }
 
+export interface TripRating {
+  /** The signed-in traveler's own rating, if they've rated it. */
+  myRating: number | null;
+  average: number | null;
+  count: number;
+}
+
+/** A shared trip's ratings, and the signed-in traveler's own. */
+export function getTripRating(tripId: string): Promise<TripRating> {
+  return request<TripRating>(`/trips/${encodeURIComponent(tripId)}/rating`);
+}
+
+/** Rate a shared trip 1-5 stars in half stars (again replaces it); signed in, not on the trip. */
+export function rateTrip(tripId: string, stars: number): Promise<TripRating> {
+  return request<TripRating>(`/trips/${encodeURIComponent(tripId)}/rating`, {
+    method: "PUT",
+    body: JSON.stringify({ stars }),
+  });
+}
+
 export type BrowseSection = "curated" | "community" | "all";
 
 export interface BrowsePageQuery {
@@ -997,6 +1017,8 @@ export interface BrowsePageQuery {
   /** Trip length, days, both ends included; left out for no limit on that side. */
   minDays?: number | null;
   maxDays?: number | null;
+  /** The order; the server's default is highest rated first. */
+  sort?: string | null;
   /** nextCursor of the page before; left out for the first page. */
   cursor?: string | null;
   limit?: number;
@@ -1011,6 +1033,7 @@ export function browseTripsPage(query: BrowsePageQuery): Promise<{ items: Browse
   if (query.budget) params.set("budget", query.budget);
   if (query.minDays) params.set("minDays", String(query.minDays));
   if (query.maxDays) params.set("maxDays", String(query.maxDays));
+  if (query.sort) params.set("sort", query.sort);
   if (query.cursor) params.set("cursor", query.cursor);
   return request<{ items: BrowseTrip[]; nextCursor: string | null }>(`/trips/browse/page?${params}`);
 }
@@ -1052,6 +1075,9 @@ export interface BrowseTrip {
   stylesInferred?: boolean;
   /** The photo's page (its author and license), which the credit links to. */
   imageCreditUrl?: string | null;
+  /** Travelers' ratings: their average (1-5, one decimal) and how many; null with none yet. */
+  ratingAverage?: number | null;
+  ratingCount?: number;
   /** Where the trip goes, its stops in order (kept on the trip for a map preview; not drawn on any card now). */
   mapPoints?: { lat: number; lng: number }[];
   imageUrl?: string | null;

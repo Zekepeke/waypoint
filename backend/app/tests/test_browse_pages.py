@@ -145,3 +145,55 @@ def test_the_length_filter_is_limited_to_a_month(listed):
         assert TestClient(app).get("/trips/browse/page", params={"minDays": 3, "maxDays": 7}).status_code == 200
     finally:
         app.dependency_overrides.clear()
+
+
+def _rated(i: int, average=None, count=0, budget=None, days=5, owner="maria") -> TripOut:
+    t = _trip(i, budget=budget, owner=owner)
+    return t.model_copy(update={
+        "rating_sum": (average or 0) * count, "rating_count": count,
+        "end_date": t.start_date + timedelta(days=days - 1)})
+
+
+@pytest.mark.parametrize(("sort", "order"), [
+    ("rating_desc", ["t1", "t3", "t2", "t0"]),  # 4.8, 4.0 (more ratings), 4.0, unrated last
+    ("rating_asc", ["t3", "t2", "t1", "t0"]),   # 4.0 (more ratings first), 4.0, 4.8, unrated still last
+    ("price_asc", ["t2", "t1", "t3", "t0"]),    # $500, $2,000, $4,000, no budget last
+    ("price_desc", ["t3", "t1", "t2", "t0"]),
+    ("length_asc", ["t3", "t0", "t1", "t2"]),   # 2, 5, 9, 14 days
+    ("length_desc", ["t2", "t1", "t0", "t3"]),
+    ("oldest", ["t3", "t2", "t1", "t0"]),       # t0 is the newest
+])
+def test_sorted_pages(listed, sort, order):
+    trips, _ = listed
+    trips += [_rated(0, days=5), _rated(1, 4.8, 3, 2000, days=9), _rated(2, 4.0, 2, 500, days=14),
+              _rated(3, 4.0, 6, 4000, days=2)]
+    page = browse.sorted_page(None, "all", browse.Filters(), sort, None)
+    assert [t.id for t in page.items] == order
+
+
+def test_a_sorted_list_pages_12_at_a_time_and_keeps_its_filters(listed):
+    trips, _ = listed
+    trips += [_rated(i, 1 + (i % 9) / 2, 1, owner="Waypoint_Originals" if i % 2 else "ana") for i in range(30)]
+    first = browse.sorted_page(None, "curated", browse.Filters(), "rating_desc", None)
+    assert len(first.items) == 12 and first.next_cursor == "12"
+    second = browse.sorted_page(None, "curated", browse.Filters(), "rating_desc", first.next_cursor)
+    assert len(second.items) == 3 and second.next_cursor is None
+    every = first.items + second.items
+    assert all(browse.is_curated(t) for t in every)
+    averages = [t.rating_average for t in every]
+    assert averages == sorted(averages, reverse=True)
+
+
+def test_the_endpoint_sorts_highest_rated_first_unless_asked(listed):
+    trips, _ = listed
+    trips += [_rated(0, 3.0, 1), _rated(1, 5.0, 1), _rated(2)]
+    app.dependency_overrides[get_db] = lambda: MagicMock()
+    try:
+        client = TestClient(app)
+        by_default = client.get("/trips/browse/page", params={"section": "community"}).json()
+        assert [t["id"] for t in by_default["items"]] == ["t1", "t0", "t2"]
+        newest = client.get("/trips/browse/page", params={"section": "community", "sort": "newest"}).json()
+        assert [t["id"] for t in newest["items"]] == ["t0", "t1", "t2"]
+        assert client.get("/trips/browse/page", params={"sort": "cheapest"}).status_code == 422
+    finally:
+        app.dependency_overrides.clear()

@@ -1442,6 +1442,7 @@ function TripPlanningContent({
   // Copy to My Trips: signed out, sign in first and come back here with the dialog open (?copy=1).
   const [isCopyOpen, setIsCopyOpen] = useState(false);
   const copyAfterSignIn = searchParams.get("copy") === "1";
+  const communityViaParam = searchParams.get("via") === "browse" ? "&via=browse" : "";
   // Only for trips the viewer isn't on (a premade or community trip, a shared link): not their own or ones they're
   // invited to, which they already have. Signed out, nobody is on it yet.
   const canCopy = Boolean(tripId && loadedTrip && !myRole);
@@ -1449,7 +1450,7 @@ function TripPlanningContent({
   const handleCopy = () => {
     if (!tripId) return;
     if (!firebaseUser) {
-      const back = `/trip-planning?id=${encodeURIComponent(tripId)}&copy=1`;
+      const back = `/trip-planning?id=${encodeURIComponent(tripId)}${communityViaParam}&copy=1`;
       router.push(`${routes.login}?next=${encodeURIComponent(back)}`);
       return;
     }
@@ -1457,7 +1458,7 @@ function TripPlanningContent({
   };
   const closeCopy = () => {
     setIsCopyOpen(false);
-    if (copyAfterSignIn && tripId) router.replace(`/trip-planning?id=${encodeURIComponent(tripId)}`);
+    if (copyAfterSignIn && tripId) router.replace(`/trip-planning?id=${encodeURIComponent(tripId)}${communityViaParam}`);
   };
 
   const handleViewCalendar =
@@ -1483,6 +1484,12 @@ function TripPlanningContent({
 
   // Owners and editors can rearrange the plan (and a preview without a saved trip is the viewer's own).
   const canEditPlan = (!tripId || canEditMustVisit) && previewChange === null;
+  // Someone who can only look at the trip (a visitor, a shared link): nothing they do is saved, so no save status.
+  const viewOnly = Boolean(tripId) && !canEditMustVisit;
+  // A community or premade trip opened from Browse Trips or the homepage (their links add ?via=browse), by someone
+  // not on it: just the plan, without the traveler count, flights, hotels, weather or additional activities. A trip
+  // opened from a share link keeps those.
+  const communityView = viewOnly && searchParams.get("via") === "browse";
   const preview = React.useMemo(
     () => (previewChange ? previewLocations(locations, previewChange) : null),
     [locations, previewChange]
@@ -2609,7 +2616,7 @@ function TripPlanningContent({
     );
     setSuggestionsError(null);
 
-    if (!loadSuggestions) return;
+    if (!loadSuggestions || viewOnly) return; // no swaps for someone who can only look
     setSuggestionsLoading(true);
     try {
       const result = await loadSuggestions(location);
@@ -3268,7 +3275,7 @@ function TripPlanningContent({
         onRenameTrip={handleRenameTrip}
         tripType={loadedTrip?.tripType ?? tripType}
         stopCount={locations.length}
-        saveStatus={currentSaveStatus}
+        saveStatus={viewOnly ? null : currentSaveStatus}
         onFlushSave={flushPlanSave}
         isLoading={activeLoading}
         tempUnit={activeTempUnit}
@@ -3302,9 +3309,10 @@ function TripPlanningContent({
         dayItems={dayNavItems}
         selectedDay={activeDayFilter}
         onSelectDay={handleSelectDay}
-        flightLegs={placedFlightLegs}
-        activeFlightLeg={activeFlightLeg}
+        flightLegs={communityView ? [] : placedFlightLegs}
+        activeFlightLeg={communityView ? null : activeFlightLeg}
         onSelectFlightLeg={handleSelectFlightLeg}
+        hideTravelers={communityView}
         members={loadedTrip?.tripMembers ? Object.values(loadedTrip.tripMembers) : []}
         budgetSummary={planBudget}
         totalUsd={liveBudgetTotal}
@@ -3607,6 +3615,7 @@ function TripPlanningContent({
                           </div>
 
                           {/* Weather of the day sitting below the day numbering title */}
+                          {!communityView && (
                           <div className={isFiltered ? "w-full min-w-0 overflow-hidden" : "flex items-center gap-2 flex-wrap min-w-0"}>
                             <DayWeatherTile
                               weather={dayGroup.dayWeather}
@@ -3619,8 +3628,10 @@ function TripPlanningContent({
                               </span>
                             )}
                           </div>
+                          )}
 
                           {/* Daily Hotel / Accommodation on the top bar */}
+                          {!communityView && (
                           <DayAccommodationBar
                             dayNumber={dayGroup.dayNumber}
                             totalDays={dayGroups.length}
@@ -3632,6 +3643,7 @@ function TripPlanningContent({
                             destinationCity={stayForDayNumber(dayGroup.dayNumber)?.name ?? (getDayCity(dayGroup, loadedTrip) || loadedTrip?.primaryDestination)}
                             onHotelSelect={(hotel) => handleHotelSelectForDay(dayGroup.dayNumber, hotel)}
                           />
+                          )}
                         </header>
 
                         {dayGroup.kind === "departure" && (
@@ -3777,6 +3789,15 @@ function TripPlanningContent({
                                             setEditingTimeId(null);
                                           }}
                                         />
+                                      ) : displayTimeWindow && !canEditPlan ? (
+                                        // Nothing to change for someone looking at the trip: the time as it is.
+                                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-[#E2EBDC] text-[#2D4A22] border border-[#D0DFC6] w-fit">
+                                          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                                            <circle cx="8" cy="8" r="7" />
+                                            <path d="M8 4v4l2.5 2.5" />
+                                          </svg>
+                                          <span>{displayTimeWindow}</span>
+                                        </span>
                                       ) : displayTimeWindow ? (
                                         <button
                                           type="button"
@@ -3802,14 +3823,16 @@ function TripPlanningContent({
                                       <div className="flex items-center justify-between gap-1.5 flex-wrap w-full">
                                         <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                                           {/* Weather Pill matching ☀️ 19° */}
-                                          <ActivityWeatherTile
-                                            weather={location.weather}
-                                            dayWeather={dayGroup.dayWeather}
-                                            startTime={location.startTime}
-                                            endTime={location.endTime}
-                                            variant="pill"
-                                            unit={activeTempUnit}
-                                          />
+                                          {!communityView && (
+                                            <ActivityWeatherTile
+                                              weather={location.weather}
+                                              dayWeather={dayGroup.dayWeather}
+                                              startTime={location.startTime}
+                                              endTime={location.endTime}
+                                              variant="pill"
+                                              unit={activeTempUnit}
+                                            />
+                                          )}
 
                                           {/* Category Pill matching Monument / Café / Landmark */}
                                           {displayCategory && (
@@ -3818,8 +3841,11 @@ function TripPlanningContent({
                                             </span>
                                           )}
 
-                                          {/* Must-visit badge */}
-                                          {isGuarded(location) && (
+                                          {/* What it costs, for someone looking at the trip (planners see it in the budget) */}
+                                          {viewOnly && location.estimatedCostUsd != null && <CostBadge visit={location} />}
+
+                                          {/* Must-visit badge: the planners' list, not something a viewer acts on */}
+                                          {!viewOnly && isGuarded(location) && (
                                             <span className="wp-tag" title="On the trip's must-visit list">
                                               Must-visit
                                             </span>
@@ -4088,6 +4114,7 @@ function TripPlanningContent({
                     )}
 
                     {/* Weather Forecast Section for Planned Time at Location */}
+                    {!communityView && (
                     <div className="mt-4 pt-3 border-t border-border">
                       <ActivityWeatherTile
                         activityName={selectedLocation.name}
@@ -4114,11 +4141,13 @@ function TripPlanningContent({
                         unit={activeTempUnit}
                       />
                     </div>
+                    )}
 
                     <div className="mt-4 pt-3 border-t border-border">
                       <PlaceFacts
-                        reasons={selectedLocation.reasons}
-                        score={selectedLocation.score}
+                        // Why the planner picked it and its score are for planning; a viewer gets the place itself.
+                        reasons={viewOnly ? null : selectedLocation.reasons}
+                        score={viewOnly ? null : selectedLocation.score}
                         isMeal={selectedLocation.isMeal}
                         about={selectedLocation.about}
                         address={selectedLocation.address}
@@ -4132,7 +4161,7 @@ function TripPlanningContent({
                   </div>
                 </section>
 
-                {selectedLocation && isGuarded(selectedLocation) && (
+                {!viewOnly && selectedLocation && isGuarded(selectedLocation) && (
                   <div
                     className="wp-helper"
                     style={{ border: "var(--border-hairline) solid var(--color-border)", borderRadius: "var(--radius-sm)", background: "var(--color-warning-subtle)", color: "var(--color-warning)", padding: "var(--space-3)" }}
@@ -4141,7 +4170,8 @@ function TripPlanningContent({
                   </div>
                 )}
 
-                {/* Suggestions List */}
+                {/* Suggestions List: swapping is planning, so only for those who can change the plan */}
+                {!viewOnly && (<>
                 <div className="flex items-end justify-between gap-3 pt-1">
                   <div>
                     <h2 className="font-display text-base font-bold">Suggested Swaps</h2>
@@ -4281,15 +4311,20 @@ function TripPlanningContent({
                     </p>
                   </div>
                 )}
+                </>)}
               </div>
             ) : null}
           </div>
 
+          {/* Nothing to show a visitor here: no save status, and (no dates) no calendar. */}
+          {!(viewOnly && loadedTrip?.detailsHidden) && (
           <div className="hidden lg:flex shrink-0 border-t border-border p-4 items-center justify-between gap-3 bg-panel">
-            <div>
-              <p className="text-xs font-semibold">Route Updated</p>
-              <p className="text-xs text-muted mt-0.5">{currentSaveStatus}</p>
-            </div>
+            {viewOnly ? <div /> : (
+              <div>
+                <p className="text-xs font-semibold">Route Updated</p>
+                <p className="text-xs text-muted mt-0.5">{currentSaveStatus}</p>
+              </div>
+            )}
             {/* A shared trip has no dates to put on a calendar (only its members see them). */}
             {!loadedTrip?.detailsHidden && (
               <button
@@ -4300,6 +4335,7 @@ function TripPlanningContent({
               </button>
             )}
           </div>
+          )}
         </aside>
 
         {/* Right Map Canvas Area with Overlays */}
@@ -4351,7 +4387,7 @@ function TripPlanningContent({
               }
             }
           }}
-          saveStatus={currentSaveStatus}
+          saveStatus={viewOnly ? null : currentSaveStatus}
           onFlushSave={flushPlanSave}
           isLoading={activeLoading}
           selfPosition={locationSharing.position}
@@ -4361,9 +4397,10 @@ function TripPlanningContent({
           onToggleFlight={toggleFlightModal}
           onCloseFlight={() => setIsFlightOpen(false)}
           dayRouteSpan={dayRouteSpan}
-          dayHotelOptions={hotelsEnabled ? dayHotelOptions : []}
-          dayStartHotel={dayStartHotel}
-          hotel={hotelsEnabled ? activeDayHotel : null}
+          hideFlights={communityView}
+          dayHotelOptions={hotelsEnabled && !communityView ? dayHotelOptions : []}
+          dayStartHotel={communityView ? null : dayStartHotel}
+          hotel={hotelsEnabled && !communityView ? activeDayHotel : null}
           onSelectHotel={(h) => {
             if (activeDayFilter != null) {
               handleHotelSelectForDay(activeDayFilter, h);
@@ -4440,8 +4477,9 @@ function TripPlanningContent({
           )}
 
           {/* Top right of the map: the trip assistant (Story 8) and Additional Activities as pills side by side.
-              Opening one shows its card under the pills and collapses the other. */}
-          {(additionalStops.length > 0 || mustVisitContext || (tripId && myRole)) && (
+              Opening one shows its card under the pills and collapses the other. Someone who can only look at the
+              trip gets no Additional Activities (it's for planning: places to add, must-visits, exclusions, styles). */}
+          {((tripId && myRole) || (!viewOnly && (additionalStops.length > 0 || mustVisitContext))) && (
             <div
               data-assistant-area
               className="absolute top-4 @max-[44rem]:top-16 right-14 bottom-36 z-20 flex flex-col items-end gap-2 pointer-events-none [&>*]:pointer-events-auto"
@@ -4467,6 +4505,7 @@ function TripPlanningContent({
                     <span>Ask about this trip</span>
                   </button>
                 )}
+                {!viewOnly && (
                 <button
                   type="button"
                   onClick={toggleAddStopsModal}
@@ -4499,8 +4538,9 @@ function TripPlanningContent({
                     <path d="M6 4l4 4-4 4" />
                   </svg>
                 </button>
+                )}
               </div>
-              {isAddStopsOpen ? (
+              {isAddStopsOpen && !viewOnly ? (
                 <div className="w-[420px] sm:w-[480px] rounded-2xl border border-border bg-panel/95 backdrop-blur-md shadow-xl overflow-hidden flex flex-col min-h-0 max-h-full transition-all animate-in fade-in zoom-in-95 duration-150">
                   {/* Tile Header */}
                   <div className="p-3.5 border-b border-border bg-surface/50">
@@ -5367,6 +5407,7 @@ function TripPlanningContent({
         isOwner={myRole === "owner"}
         tripIsPublic={Boolean(loadedTrip?.isPublic)}
         tripIsListed={Boolean(loadedTrip?.isSharedOnHomepage)}
+        linkOnly={viewOnly}
         tripDescription={loadedTrip?.description ?? null}
         onDescriptionUpdated={(description) => {
           if (loadedTrip) setLoadedTrip({ ...loadedTrip, description });

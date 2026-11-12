@@ -23,6 +23,7 @@ from app.services.weather import WeatherService
 from app.services.wikipedia import WikipediaService
 from recommendation_system import engine, search
 from recommendation_system.budget import summarize, with_estimates
+from recommendation_system.budget.summary import daily_cost_usd, plan_is_priced
 from recommendation_system.trip_styles import derive_styles
 from recommendation_system.config import RecommenderConfig, get_recommender_config, get_recommender_settings
 from recommendation_system.domain import Bubble, LatLng, MustVisitSkip, ResolvedStop, RouteLeg, SearchPool
@@ -524,6 +525,8 @@ async def generate_for_trip(
                 versions.bump_version(db, trip_id, updated_by, fields={
                     "derivedStyles": derive_styles(days, config),
                     "mapPoints": map_points(saved, request.round_trip),  # where it goes, for Browse Trips' map
+                    # What it spends a day, for recommending trips that cost about what this traveler's do.
+                    "dailyCostUsd": daily_cost_usd(days, result.transit_per_day),
                 })
             except TripNotFound:  # deleted while it was being planned: nobody is left to tell
                 logger.info("Trip %s was deleted while its plan was being made", trip_id)
@@ -821,9 +824,11 @@ def _changed_days(stored: list[Day], edited: list[Day]) -> list[Day]:
 
 
 def convert_legacy_styles(db: FirestoreClient, trip: "TripOut", days: list[Day]) -> None:
-    """A trip read with its plan that's missing what it keeps about it (derived_styles or map_points None: planned
-    before they were kept): store them in the background, after the response. Trips that have both are left alone."""
-    if (trip.derived_styles is not None and trip.map_points is not None) or not days:
+    """A trip read with its plan that's missing what it keeps about it (derived_styles, map_points or daily_cost_usd
+    None: planned before they were kept): store them in the background, after the response. Trips that have them all
+    are left alone (and a plan without costs never gets a daily cost, so it isn't tried again for that)."""
+    missing_cost = trip.daily_cost_usd is None and plan_is_priced(days)
+    if (trip.derived_styles is not None and trip.map_points is not None and not missing_cost) or not days:
         return
     from recommendation_system.config import get_recommender_config
 
@@ -844,6 +849,9 @@ def remember_trip_styles(
         latest = repo.load_latest(db, trip_id)
         if latest:
             fields["mapPoints"] = map_points(latest, round_trip)
+            cost = daily_cost_usd(days, float(latest.get("transitPerDayUsd") or 0.0))
+            if cost is not None:
+                fields["dailyCostUsd"] = cost
         db.collection(TRIPS).document(trip_id).update(fields)
     except Exception as exc:
         logger.warning("Couldn't store trip %s's styles: %r", trip_id, exc)
@@ -856,8 +864,10 @@ def save_plan_edits(
     """Apply the traveler's edits (scheduling/edits.py) to the stored plan and save them, with the new version of
     the trip. The plan is read, edited and written in one transaction with the version check and bump, so an edit
     made on an older version (TripConflict) never overwrites a newer plan."""
-    if repo.load_latest(db, trip_id) is None:
+    latest = repo.load_latest(db, trip_id)
+    if latest is None:
         raise RecommendationsNotGenerated()
+    transit_per_day = float(latest.get("transitPerDayUsd") or 0.0)
     saved: list[Day] = []
 
     def apply(transaction, trip_ref, data):  # type: ignore[no-untyped-def]
@@ -867,7 +877,8 @@ def save_plan_edits(
         # Only the days whose visits moved are written; the rest are already stored as they are.
         repo.queue_plan_edits(db, transaction, trip_id, _changed_days(stored, days), changed)
         saved[:] = days
-        return {"derivedStyles": derive_styles(days, config)}  # the plan's styles, as edited
+        # The plan's styles and what it spends a day, as edited.
+        return {"derivedStyles": derive_styles(days, config), "dailyCostUsd": daily_cost_usd(days, transit_per_day)}
 
     version = versions.mutate_trip(db, trip_id, expected_version, updated_by, apply)
     return saved, version
