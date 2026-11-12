@@ -267,6 +267,10 @@ class BrowseTripOut(_CamelModel):
     rating_count: int = 0
     # The trip's whole budget per traveler, as a band (app/services/trips.budget_band); None when it has no budget.
     budget_band: Optional[BudgetBand] = None
+    # What the trip comes to for one traveler, as its plan is (the preview's total: its visits, meals and getting
+    # around, plus estimates for places to stay and travel there and back), not the budget its owner set. None
+    # until its preview has been built (services/browse_index.py).
+    cost_usd: Optional[float] = None
     # What its plan spends a day (TripOut.daily_cost_usd): only for recommending it (services/browse.py), never sent.
     daily_cost_usd: Optional[float] = Field(default=None, exclude=True)
     updated_at: datetime
@@ -283,6 +287,21 @@ class BrowsePageOut(_CamelModel):
 class SuggestedTripOut(_CamelModel):
     trip: BrowseTripOut
     reason: str
+
+
+class CollectionRowOut(_CamelModel):
+    """One of Browse Trips' collections (frontend/src/lib/browseCollections.ts names them): its best rated trips,
+    and whether it has more than these."""
+
+    id: str
+    items: list[BrowseTripOut]
+    more: bool = False
+
+
+class CollectionsOut(_CamelModel):
+    """Browse Trips' Collections tab in one response (GET /trips/browse/collections): every collection with trips."""
+
+    collections: list[CollectionRowOut]
 
 
 class SuggestedPageOut(_CamelModel):
@@ -776,6 +795,14 @@ class SuggestedPlaceOut(_CamelModel):
 class TripSuggestedPlaces(_CamelModel):
     places: list[SuggestedPlaceOut] = Field(default_factory=list)
     note: Optional[str] = None  # why there are none, when that's not just "none found"
+
+
+class TripPlacesUpdate(_CamelModel):
+    """Body of PUT /trips/{tripId}/places: the trip's places besides its main ones, as the trip's form lists them, in
+    order, each from the location search. A destination trip's additional destinations, or a road trip's stops along
+    the way (between its start and end). The whole list: a place left out is removed, a new one added."""
+
+    places: list[PlaceItem] = Field(default_factory=list, max_length=18)
 
 
 class AdditionalLocationAdd(_CamelModel):

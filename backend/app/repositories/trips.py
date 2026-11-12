@@ -283,6 +283,12 @@ def set_name(db: FirestoreClient, trip_id: str, name: str, expected_version: Opt
     return _edit(db, trip_id, expected_version, updated_by, {"name": name})
 
 
+def _index_changed(db: FirestoreClient, trip_id: str) -> None:
+    from app.services import browse_index
+
+    browse_index.trip_changed(db, trip_id)
+
+
 def set_public(
     db: FirestoreClient, trip_id: str, is_public: bool, is_listed: Optional[bool] = None,
 ) -> Optional[TripOut]:
@@ -298,6 +304,7 @@ def set_public(
     elif is_listed is not None:
         update_data["isSharedOnHomepage"] = is_listed
     db.collection(TRIPS).document(trip_id).update(update_data)
+    _index_changed(db, trip_id)  # its Browse Trips card and preview, in the background
     return get_trip(db, trip_id)
 
 
@@ -309,6 +316,7 @@ def set_image(db: FirestoreClient, trip_id: str, image_url: str) -> Optional[Tri
         "imageCreditUrl": None,
         "updatedAt": datetime.now(timezone.utc),
     })
+    _index_changed(db, trip_id)  # its Browse Trips card and preview, in the background
     return get_trip(db, trip_id)
 
 
@@ -318,6 +326,7 @@ def set_description(db: FirestoreClient, trip_id: str, description: Optional[str
         "description": description,
         "updatedAt": datetime.now(timezone.utc),
     })
+    _index_changed(db, trip_id)  # its Browse Trips card and preview, in the background
     return get_trip(db, trip_id)
 
 
@@ -414,6 +423,7 @@ def delete_trip(db: FirestoreClient, trip_id: str) -> None:
     Firestore does not cascade, and recursive_delete batches the writes itself. Deleting a missing
     trip is a no-op, so this is safe to retry."""
     db.recursive_delete(db.collection(TRIPS).document(trip_id))
+    _index_changed(db, trip_id)  # out of Browse Trips, and its preview gone
 
 
 def remove_trip_member(

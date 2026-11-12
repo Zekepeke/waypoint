@@ -1573,10 +1573,12 @@ def test_browse_trips_as_guest_hides_member_details():
     try:
         res = client.get("/trips/browse")  # no token
         assert res.status_code == 200
-        # The newest 60 are asked for in the query, so reads don't grow with the number of listed trips.
+        # Read from the shared listing (the newest SUGGEST_SCAN, kept a few minutes for every request), so reads
+        # don't grow with the number of listed trips or of visits.
         mock_db.collection.return_value.where.return_value.where.return_value.order_by.assert_called_once()
         assert mock_db.collection.return_value.where.return_value.where.return_value.order_by.call_args.args == ("updatedAt",)
-        ordered.limit.assert_called_once_with(60)
+        from app.services.browse import SUGGEST_SCAN
+        ordered.limit.assert_called_once_with(SUGGEST_SCAN)
         data = res.json()
         assert [t["id"] for t in data] == ["trip-new", "trip-old"]
         assert data[0]["ownerUsername"] == "zeke"

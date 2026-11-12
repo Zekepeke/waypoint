@@ -1490,6 +1490,11 @@ function TripPlanningContent({
   // not on it: just the plan, without the traveler count, flights, hotels, weather or additional activities. A trip
   // opened from a share link keeps those.
   const communityView = viewOnly && searchParams.get("via") === "browse";
+  // Browse Trips and the homepage now open trips in their own showcase (/trip-preview): a link made before that
+  // (with ?via=browse) goes there, for anyone who can only look at the trip.
+  useEffect(() => {
+    if (communityView && tripId) router.replace(routes.tripPreview(tripId));
+  }, [communityView, tripId, router]);
   const preview = React.useMemo(
     () => (previewChange ? previewLocations(locations, previewChange) : null),
     [locations, previewChange]

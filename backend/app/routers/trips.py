@@ -35,7 +35,10 @@ from app.schemas.places import TripRouteResult
 from app.services.duffel import get_destination_flight_route, get_multi_destination_flight_route
 from app.schemas.trips import (
     AdditionalLocationAdd,
+    TripPlacesUpdate,
     BrowsePageOut,
+    CollectionRowOut,
+    CollectionsOut,
     BrowseTripOut,
     SuggestedPageOut,
     SuggestedTripOut,
@@ -60,7 +63,7 @@ from app.schemas.trips import (
 )
 from app.schemas.users import UserOut
 from app.services import access, members as members_service, trips as trips_service
-from app.schemas.workspace import TripWorkspace
+from app.schemas.workspace import TripPreview, TripWorkspace
 from app.services.places import PlacesService
 from app.services.weather import WeatherService
 from app.services.wikipedia import WikipediaService
@@ -119,6 +122,18 @@ def list_trips(
 Seen = TypeVar("Seen", bound=BaseModel)
 
 
+# Browse Trips' responses, kept by the CDN and browsers for a short while (the same for everyone, so shared): most
+# visits are then answered without reaching the backend or Firestore. A minute, then served stale while it's
+# refreshed for up to five more, so an owner's change or a new listing shows within about a minute.
+BROWSE_CACHE = "public, max-age=30, s-maxage=60, stale-while-revalidate=300"
+# Responses that depend on who's asking (a signed-in caller's "is this mine"): never kept by a shared cache.
+PERSONAL_CACHE = "private, no-store"
+
+
+def _cache_publicly(response: Response) -> None:
+    response.headers["Cache-Control"] = BROWSE_CACHE
+
+
 def _as_seen_by(caller: UserOut, trip: TripOut, response: Seen) -> Seen:
     """The response as the caller may see it: everything for the trip's members; for anyone else (a public link,
     Browse Trips) the dates moved to Day 1, Day 2... and hotels and flights generic, prices kept."""
@@ -136,11 +151,14 @@ def _as_seen_by(caller: UserOut, trip: TripOut, response: Seen) -> Seen:
     },
 )
 def browse_trips(
+    response: Response,
     limit: Annotated[int, Query(ge=1, le=100)] = 60,
     caller: UserOut = Depends(limit_places_optional),
     db: FirestoreClient = Depends(get_db),
 ) -> list[BrowseTripOut]:
-    """Public trips their owners listed in Browse Trips, newest first. Open to everyone, signed in or not."""
+    """Public trips their owners listed in Browse Trips, newest first. Open to everyone, signed in or not; the same
+    for everyone, so the CDN keeps it (BROWSE_CACHE)."""
+    _cache_publicly(response)
     return trips_service.list_browse_trips(db, limit)
 
 
@@ -150,6 +168,7 @@ def browse_trips(
     responses={422: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
 )
 def browse_trips_page(
+    response: Response,
     section: Annotated[Literal["curated", "community", "all"], Query()] = "all",
     q: Annotated[str, Query(max_length=200)] = "",
     region: Annotated[Optional[Literal["north-america", "latin-america", "europe", "asia", "africa-middle-east",
@@ -159,6 +178,8 @@ def browse_trips_page(
         description="The trip's whole budget per traveler: under $1,000, $1,000-3,000, $3,000 and up")] = None,
     min_days: Annotated[Optional[int], Query(alias="minDays", ge=1, le=30)] = None,
     max_days: Annotated[Optional[int], Query(alias="maxDays", ge=1, le=30)] = None,
+    trip_type: Annotated[Optional[Literal["road_trip", "destination"]], Query(
+        alias="tripType", description="Only road trips, or only destination trips")] = None,
     sort: Annotated[Literal["rating_desc", "rating_asc", "price_asc", "price_desc", "length_asc", "length_desc",
                             "newest", "oldest"], Query(description="Highest rated first unless asked")] = "rating_desc",
     cursor: Annotated[Optional[str], Query(max_length=64, description="nextCursor of the page before")] = None,
@@ -172,17 +193,34 @@ def browse_trips_page(
     from app.services import browse
 
     filters = browse.Filters(q=q, region=region, styles=[s for s in styles.split(",") if s], budget=budget,
-                             min_days=min_days, max_days=max_days)
-    if sort == "newest":  # straight from Firestore, newest first: always up to date
-        if cursor:
-            try:
-                datetime.fromisoformat(cursor)
-            except ValueError:
-                cursor = None  # a cursor from another sort: start over
-        page = browse.browse_page(db, section, filters, cursor, limit)
-    else:  # sorted from the shared listing (services/browse.sorted_page)
-        page = browse.sorted_page(db, section, filters, sort, cursor, limit)
+                             min_days=min_days, max_days=max_days, trip_type=trip_type)
+    # Every order from the shared listing (services/browse.sorted_page: the browse index, read at most every few
+    # minutes), never a read of the trips themselves per page.
+    page = browse.sorted_page(db, section, filters, sort, cursor, limit)
+    _cache_publicly(response)  # the same for everyone who asks for this page
     return BrowsePageOut(items=page.items, next_cursor=page.next_cursor)
+
+
+@router.get(
+    "/browse/collections",
+    response_model=CollectionsOut,
+    responses={422: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
+)
+def browse_collections(
+    response: Response,
+    q: Annotated[str, Query(max_length=200)] = "",
+    limit: Annotated[int, Query(ge=1, le=24, description="Trips per collection")] = 12,
+    caller: UserOut = Depends(limit_places_optional),
+    db: FirestoreClient = Depends(get_db),
+) -> CollectionsOut:
+    """Browse Trips' Collections tab in one request: each collection's best rated trips (curated and travelers'
+    alike) that match the search, the empty ones left out. Open to everyone; from the shared listing, so no reads
+    of its own."""
+    from app.services import browse
+
+    rows = browse.collections(db, q, limit)
+    _cache_publicly(response)
+    return CollectionsOut(collections=[CollectionRowOut(id=r.id, items=r.items, more=r.more) for r in rows])
 
 
 @router.get(
@@ -761,6 +799,35 @@ async def add_trip_additional_location(
     return updated
 
 
+@router.put(
+    "/{trip_id}/places",
+    response_model=TripOut,
+    summary="Replace the trip's additional destinations or stops along the way",
+)
+def update_trip_places(
+    payload: TripPlacesUpdate,
+    trip: TripOut = Depends(require_trip_role("editor")),
+    expected_version: int = Depends(require_expected_version),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> TripOut:
+    """The trip's places besides its main ones, as the form lists them: a destination trip's additional
+    destinations, a road trip's stops along the way (its start and end stay). The whole list, in order: places left
+    out are removed and new ones added. 422 for a place listed twice, or one more than a trip can have. Owners and
+    editors only; 409 if the trip changed since expectedVersion. Generate again afterwards (the form does)."""
+    from app.repositories import trips as trips_repo
+    from app.services import additional_locations
+
+    limit = get_recommender_config().limits.max_stops
+    fields = (additional_locations.destination_places_fields(trip, payload.places, limit)
+              if trip.trip_type == "destination"
+              else additional_locations.road_trip_places_fields(trip, payload.places, limit))
+    updated = trips_repo.set_fields(db, trip.id, fields, expected_version, caller.uid)
+    if updated is None:
+        raise TripNotFound()
+    return updated
+
+
 @router.get(
     "/{trip_id}/flights/side-trips",
     response_model=SideTripFlights,
@@ -1179,6 +1246,39 @@ def get_trip_photo(trip_id: Annotated[str, Path()], db: FirestoreClient = Depend
     data, content_type = found
     return Response(content=data, media_type=content_type,
                     headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+
+@router.get(
+    "/{trip_id}/preview",
+    response_model=TripPreview,
+    responses={403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
+)
+async def get_trip_preview(
+    response: Response,
+    trip_id: str,
+    caller: UserOut = Depends(optional_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> TripPreview:
+    """A trip as Browse Trips and the homepage show it: the trip and its plan as a visitor sees them, its route and
+    ratings, and whether the caller is on it. One read: its stored preview (services/browse_index.py), kept up to
+    date in the background as the trip changes. A trip with none yet (or a private one, for its members) has it
+    worked out now, and a public one's is kept for next time. 404/403 as GET /trips/{id}."""
+    from app.services import browse_index
+
+    stored = await asyncio.to_thread(browse_index.read_preview, db, trip_id)
+    if stored is None:
+        trip = await asyncio.to_thread(access.load_trip_for_role, db, caller, trip_id, "viewer")
+        stored = await asyncio.to_thread(
+            browse_index.store_preview if trip.is_public else browse_index.build_preview, db, trip)
+    seen = stored["workspace"]
+    signed_out = caller.uid == "guest"
+    # Signed out it's the same for everyone (a public trip as a visitor sees it): the CDN keeps it. Signed in it says
+    # whether the trip is the caller's, so no shared cache may keep it.
+    response.headers["Cache-Control"] = BROWSE_CACHE if signed_out and stored.get("format") else PERSONAL_CACHE
+    if signed_out:
+        response.headers["Vary"] = "Authorization"
+    return TripPreview(trip=seen["trip"], plan=seen["plan"], route=seen.get("route"), rating=stored.get("rating") or {},
+                       mine=not signed_out and caller.uid in (stored.get("memberIds") or []))
 
 
 @router.get(

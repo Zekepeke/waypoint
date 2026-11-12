@@ -11,16 +11,20 @@ const browseTripsPage = vi.fn<(q: BrowsePageQuery) => Promise<{ items: BrowseTri
 const browseSuggested = vi.fn<(q: { q?: string }) => Promise<{
   items: { trip: BrowseTrip; reason: string }[]; nextOffset: number | null; why: NoSuggestionsReason | null;
 }>>();
+const browseCollections = vi.fn<(q: string) => Promise<{ collections: { id: string; items: BrowseTrip[]; more: boolean }[] }>>();
 const rateTrip = vi.fn();
 const getTripRating = vi.fn();
 vi.mock("@/lib/api", () => ({
   browseTripsPage: (q: BrowsePageQuery) => browseTripsPage(q),
   browseSuggested: (q: { q?: string }) => browseSuggested(q),
+  browseCollections: (q: string) => browseCollections(q),
   rateTrip: (...a: unknown[]) => rateTrip(...a),
   getTripRating: (...a: unknown[]) => getTripRating(...a),
 }));
 vi.mock("@/context/AuthContext", () => import("@/test/authContext"));
+vi.mock("next/navigation", () => import("@/test/navigation"));
 
+import { router, setPathname } from "@/test/navigation";
 import BrowseTripsPage from "@/app/browse/page";
 
 function trip(id: string, name: string, ownerUsername: string | null, overrides: Partial<BrowseTrip> = {}): BrowseTrip {
@@ -36,6 +40,8 @@ const isTeam = (t: BrowseTrip) => t.ownerUsername === "Waypoint_Originals";
 
 beforeEach(() => {
   signedOut();
+  setPathname("/browse");
+  router.replace.mockReset();
   listed = [trip("a", "Lisbon in Three Days", "Waypoint_Originals"), trip("b", "My Lisbon Weekend", "maria")];
   browseTripsPage.mockReset();
   browseTripsPage.mockImplementation(async (q) => {
@@ -49,9 +55,11 @@ beforeEach(() => {
   });
   browseSuggested.mockReset();
   browseSuggested.mockResolvedValue({ items: [], nextOffset: null, why: "signed_out" });
+  browseCollections.mockReset();
+  browseCollections.mockResolvedValue({ collections: [] });
 });
 
-const TABS = { suggested: /^Suggested for You/, curated: /^Curated/, community: /^Community/ };
+const TABS = { suggested: /^Suggested for You/, collections: /^Collections/, curated: /^Curated/, community: /^Community/ };
 
 /** Switch to a section's tab and hand back its panel (the others are hidden). */
 async function view(which: keyof typeof TABS): Promise<HTMLElement> {
@@ -111,7 +119,8 @@ describe("Browse Trips loads a page at a time", () => {
     await userEvent.click(filtersOf("curated").getByRole("button", { name: "Food & Dining" }));
     await waitFor(() => expect(browseTripsPage).toHaveBeenLastCalledWith(
       expect.objectContaining({ section: "curated", styles: ["food"] })));
-    expect(await curatedPanel.findByText("No curated trips match these filters.")).toBeInTheDocument();
+    expect(await curatedPanel.findByText("No plans matching your requirements. Try planning one yourself!")).toBeInTheDocument();
+    expect(curatedPanel.getByRole("link", { name: "Plan this trip" })).toHaveAttribute("href", "/trips/create?style=food");
 
     const community = within(await view("community"));
     expect(await community.findByRole("link", { name: "Open Food Week" })).toBeInTheDocument();
@@ -278,10 +287,11 @@ describe("Browse Trips loads a page at a time", () => {
     expect(await screen.findByRole("link", { name: "Open Lisbon in Three Days" })).toBeInTheDocument();
   });
 
-  it("always shows all three tabs", async () => {
+  it("always shows all four tabs, Collections between Suggested and Curated", async () => {
     listed = [];
     render(<BrowseTripsPage />);
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Suggested for You", "Curated", "Community"]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(
+      ["Suggested for You", "Collections", "Curated", "Community"]);
     expect(await within(await view("community")).findByText(/No travelers have listed a trip yet/)).toBeInTheDocument();
   });
 
@@ -408,3 +418,102 @@ describe("Suggested for You", () => {
     expect(await panel.findByText(/Add the trip styles you like/)).toBeInTheDocument();
   });
 });
+
+describe("Browse Trips remembers what's looked at in its URL", () => {
+  it("opens on the tab, search and filters a link carries", async () => {
+    setPathname("/browse", "tab=curated&q=lisbon&styles=food&max=7&sort=newest");
+    render(<BrowseTripsPage />);
+    await waitFor(() => expect(browseTripsPage).toHaveBeenCalledWith(expect.objectContaining({
+      section: "curated", q: "lisbon", styles: ["food"], maxDays: 7, sort: "newest" })));
+    expect(screen.getByRole("tab", { name: TABS.curated })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("searchbox", { name: "Search trips" })).toHaveValue("lisbon");
+    expect(screen.getByRole("button", { name: "Food & Dining" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("writes the tab and the open tab's filters to the URL as they change", async () => {
+    render(<BrowseTripsPage />);
+    const panel = within(await view("community"));
+    await panel.findByRole("link", { name: "Open My Lisbon Weekend" });
+    await userEvent.click(screen.getByRole("button", { name: "Food & Dining" }));
+    await waitFor(() => expect(router.replace).toHaveBeenLastCalledWith("/browse?tab=community&styles=food", { scroll: false }));
+  });
+
+  it("ignores what a link gets wrong", async () => {
+    setPathname("/browse", "tab=nowhere&region=mars&budget=lots&min=40&sort=random");
+    render(<BrowseTripsPage />);
+    await waitFor(() => expect(browseTripsPage).toHaveBeenCalled());
+    expect(browseTripsPage).toHaveBeenLastCalledWith(expect.objectContaining({
+      section: "curated", region: null, budget: null, minDays: null, sort: "rating_desc" }));
+  });
+});
+
+describe("nothing matching: plan one yourself", () => {
+  it("says so and links to the trip form filled in from the search and filters", async () => {
+    setPathname("/browse", "tab=community&q=Kyoto&styles=food,museums&budget=budget&min=4");
+    listed = [];
+    render(<BrowseTripsPage />);
+    expect(await screen.findByText("No plans matching your requirements. Try planning one yourself!")).toBeInTheDocument();
+    const href = screen.getByRole("link", { name: "Plan this trip" }).getAttribute("href") ?? "";
+    const plan = new URL(href, "http://x");
+    expect(plan.pathname).toBe("/trips/create");
+    expect(Object.fromEntries(plan.searchParams)).toEqual({
+      destination: "Kyoto", style: "food,museums", duration: "3", budget: "900" });
+  });
+});
+
+describe("Collections", () => {
+  it("loads every row in one request, leaving out the empty ones", async () => {
+    browseCollections.mockResolvedValue({ collections: [
+      { id: "weekend", items: [trip("w", "Lisbon Weekend", "maria")], more: false },
+      { id: "road", items: [trip("r", "Route 66", "Waypoint_Originals", { tripType: "road_trip" })], more: false },
+    ] });
+    render(<BrowseTripsPage />);
+    await userEvent.click(screen.getByRole("tab", { name: TABS.collections }));
+    const weekend = await screen.findByRole("region", { name: "Weekend getaways" });
+    expect(within(weekend).getByRole("link", { name: "Open Lisbon Weekend" })).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Road trips" })).getByRole("link", { name: "Open Route 66" }))
+      .toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Under $1,000" })).toBeNull(); // empty: left out
+    expect(browseCollections).toHaveBeenCalledTimes(1);
+    expect(browseTripsPage.mock.calls.filter(([q]) => q.section === "all")).toHaveLength(0); // no request per row
+  });
+
+  it("offers to plan one when no collection has trips", async () => {
+    browseCollections.mockResolvedValue({ collections: [] });
+    render(<BrowseTripsPage />);
+    await userEvent.click(screen.getByRole("tab", { name: TABS.collections }));
+    expect(await screen.findByText("No plans matching your requirements. Try planning one yourself!")).toBeInTheDocument();
+  });
+
+  it("opens a collection whole from the URL, and goes back to every row", async () => {
+    setPathname("/browse", "tab=collections&collection=road");
+    listed = [trip("r", "Route 66", "bob", { tripType: "road_trip" })];
+    render(<BrowseTripsPage />);
+    expect(await screen.findByRole("heading", { level: 2, name: "Road trips" })).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Open Route 66" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "← All collections" }));
+    await waitFor(() => expect(router.replace).toHaveBeenLastCalledWith("/browse?tab=collections", { scroll: false }));
+  });
+});
+
+describe("the top pick's price", () => {
+  it("is large, bold and in the photo's bottom right corner; the other cards keep it on the place's line", async () => {
+    signedIn({ preferences: { styles: ["food"] } });
+    browseSuggested.mockResolvedValue({
+      items: [
+        { trip: trip("s1", "Lisbon Food Crawl", "maria", { costUsd: 1840 }), reason: "Because you like food" },
+        { trip: trip("s2", "Madrid Tapas", "ana", { costUsd: 920 }), reason: "Because you like food" },
+      ],
+      nextOffset: null, why: null,
+    });
+    render(<BrowseTripsPage />);
+    const top = await screen.findByRole("link", { name: "Open Lisbon Food Crawl" });
+    const price = within(top).getByLabelText("About $1,840 per traveler");
+    expect(price).toHaveClass("absolute", "right-5");
+    expect(within(price).getByText("$1,840")).toHaveClass("font-bold", "text-4xl");
+    expect(within(price).getByText("per traveler")).toBeInTheDocument();
+    const other = screen.getByRole("link", { name: "Open Madrid Tapas" });
+    expect(within(other).getByLabelText("About $920 per traveler")).not.toHaveClass("absolute");
+  });
+});
+

@@ -80,6 +80,15 @@ def test_sections_search_and_filters_are_applied_on_the_server(listed):
     assert page(budget="moderate") == ["t1"]  # $2,000 in all
 
 
+def test_trips_can_be_filtered_by_kind(listed):
+    trips, _ = listed
+    trips += [_trip(0, trip_type="road_trip"), _trip(1), _trip(2, trip_type="road_trip")]
+    page = lambda **f: [t.id for t in browse.browse_page(None, "all", browse.Filters(**f), None).items]
+    assert page(trip_type="road_trip") == ["t0", "t2"]
+    assert page(trip_type="destination") == ["t1"]
+    assert page() == ["t0", "t1", "t2"]
+
+
 def test_a_search_matching_little_keeps_reading_until_a_page_fills(listed):
     trips, reads = listed
     trips += [_trip(i, where="Lisbon, Portugal" if i % 10 else "Kyoto, Japan") for i in range(100)]
@@ -197,3 +206,40 @@ def test_the_endpoint_sorts_highest_rated_first_unless_asked(listed):
         assert client.get("/trips/browse/page", params={"sort": "cheapest"}).status_code == 422
     finally:
         app.dependency_overrides.clear()
+
+
+def test_requests_that_find_the_listing_stale_together_read_it_once(monkeypatch):
+    """The Collections tab asks for its eight rows at once: one read of the listed trips, not eight."""
+    import threading
+
+    reads: list[int] = []
+    started = threading.Event()
+
+    def slow_read(_db, _after, limit):
+        reads.append(limit)
+        started.wait(0.2)  # long enough for the others to arrive while it reads
+        return [_trip(0)]
+
+    monkeypatch.setattr(browse.trips_repo, "list_browse_trips_after", slow_read)
+    pages: list[list[str]] = []
+    threads = [threading.Thread(target=lambda: pages.append(
+        [t.id for t in browse.sorted_page(None, "all", browse.Filters(), "rating_desc", None).items])) for _ in range(8)]
+    for t in threads:
+        t.start()
+    started.set()
+    for t in threads:
+        t.join()
+    assert reads == [browse.SUGGEST_SCAN]
+    assert pages == [["t0"]] * 8
+
+
+def test_the_homepage_shelf_reads_from_the_shared_listing(monkeypatch):
+    from app.services import trips as trips_service
+
+    reads: list[int] = []
+    monkeypatch.setattr(browse.trips_repo, "list_browse_trips_after",
+                        lambda _db, _after, limit: reads.append(limit) or [_trip(i) for i in range(20)])
+    assert [t.id for t in trips_service.list_browse_trips(None, 12)] == [f"t{i}" for i in range(12)]
+    trips_service.list_browse_trips(None, 12)
+    browse.sorted_page(None, "all", browse.Filters(), "rating_desc", None)
+    assert reads == [browse.SUGGEST_SCAN]  # once, for the homepage and Browse Trips alike

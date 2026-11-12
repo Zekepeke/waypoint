@@ -136,3 +136,32 @@ def test_removing_a_member_through_the_route_removes_their_places_and_only_their
     assert res.status_code == 200
     assert [m["name"] for m in res.json()["mustVisit"]] == ["Llibreria Petita"]
     assert [m["addedBy"] for m in team.stored()] == [team.uid["bo"]]
+
+
+# --- Editing a trip's extra places (PUT /trips/{tripId}/places), on the same trip ---
+
+def test_an_editor_replaces_the_trips_extra_destinations_and_a_stranger_cant(team):
+    version = team.as_("owner").get(f"/trips/{team.id}").json()["version"]
+    places = [{"placeId": place_id_for("Girona"), "name": "Girona"}, {"placeId": place_id_for("Sitges"), "name": "Sitges"}]
+    res = team.as_("ann").put(f"/trips/{team.id}/places?expectedVersion={version}", json={"places": places})
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["additionalStopPlaceIds"] == [place_id_for("Girona"), place_id_for("Sitges")]
+    assert [s["name"] for s in body["stops"]] == ["Barcelona", "Girona", "Sitges"]
+
+    # Removing one keeps the other, and an edit on the old version is refused.
+    stale = team.as_("ann").put(f"/trips/{team.id}/places?expectedVersion={version}", json={"places": []})
+    assert stale.status_code == 409
+    res = team.as_("ann").put(f"/trips/{team.id}/places?expectedVersion={body['version']}",
+                              json={"places": places[1:]})
+    assert [s["name"] for s in res.json()["stops"]] == ["Barcelona", "Sitges"]
+
+    denied = team.as_("out").put(f"/trips/{team.id}/places?expectedVersion={res.json()['version']}", json={"places": []})
+    assert denied.status_code in (403, 404)
+
+
+def test_a_place_listed_twice_is_refused(team):
+    version = team.as_("owner").get(f"/trips/{team.id}").json()["version"]
+    twice = [{"placeId": place_id_for("Barcelona"), "name": "Barcelona"}]
+    res = team.as_("owner").put(f"/trips/{team.id}/places?expectedVersion={version}", json={"places": twice})
+    assert res.status_code == 422

@@ -1,10 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { AVAILABLE_STYLES } from "@/app/trips/create/page";
 import Dropdown from "@/components/Dropdown";
+import Collections, { PlanItYourself } from "@/components/browse/Collections";
 import LengthFilter from "@/components/browse/LengthFilter";
 import SuggestedTripCard, { SuggestedTripCardSkeleton } from "@/components/browse/SuggestedTripCard";
 import { Button, Input } from "@/components/ui";
@@ -16,6 +18,7 @@ import {
   type BudgetBand,
   type NoSuggestionsReason,
 } from "@/lib/api";
+import { filtersFromParams, filtersToParams, planTripUrl } from "@/lib/browseCollections";
 import { routes } from "@/lib/routes";
 import {
   BROWSE_REGIONS,
@@ -35,11 +38,13 @@ const PAGE_SIZE = 12;
 /** How long the search waits after the last keystroke before asking for trips again. */
 const SEARCH_PAUSE_MS = 300;
 
-type Tab = "suggested" | "curated" | "community";
+type Tab = "suggested" | "collections" | "curated" | "community";
+const TABS: Tab[] = ["suggested", "collections", "curated", "community"];
 
 /** The page's heading, for the tab being viewed: what the trips under it are. */
 const HEADINGS: Record<Tab, { eyebrow: string; title: ReactNode }> = {
   suggested: { eyebrow: "Trips we think will match your tastes", title: <>Suggested for <span className="wp-emphasis">You</span></> },
+  collections: { eyebrow: "Trips grouped by what they're best for", title: <>Trip <span className="wp-emphasis">Collections</span></> },
   curated: { eyebrow: "Premade trips expertly created from the Waypoint team", title: <>Curated by the <span className="wp-emphasis">Waypoint Team</span></> },
   community: { eyebrow: "Shared by fellow travelers in the Waypoint community", title: <>Community <span className="wp-emphasis">Trips</span></> },
 };
@@ -172,7 +177,7 @@ const loadSection = (section: "curated" | "community"): Load => async (filters, 
   return { items: page.items.map((trip) => ({ trip })), next: page.nextCursor };
 };
 
-const LOADERS: Record<Tab, Load> = {
+const LOADERS: Record<Exclude<Tab, "collections">, Load> = {
   suggested: loadSuggested,
   curated: loadSection("curated"),
   community: loadSection("community"),
@@ -183,8 +188,10 @@ const LOADERS: Record<Tab, Load> = {
  * the server a page at a time (PAGE_SIZE): the first page the first time it's shown, the next on View more, and
  * the first again when the search or its filters change. Never every listed trip at once.
  */
-function TripSection({ tab, intro, empty, label, query, hidden, feature = false, explain, filtersSlot }: {
-  tab: Tab;
+function TripSection({
+  tab, intro, empty, label, query, hidden, feature = false, explain, filtersSlot, initialFilters, onFiltersChange,
+}: {
+  tab: Exclude<Tab, "collections">;
   intro?: string;
   /** What the section says when nothing matches (the search and filters aside). */
   empty: ReactNode;
@@ -200,8 +207,15 @@ function TripSection({ tab, intro, empty, label, query, hidden, feature = false,
   explain?: (why: NoSuggestionsReason) => ReactNode;
   /** Where its filters go: the panel at the top of the page, with the heading, search and tabs. */
   filtersSlot?: HTMLElement | null;
+  /** The filters it starts with: the page's URL's, when it was opened on this tab. */
+  initialFilters?: BrowseFilters;
+  /** Told each time its filters change, so the page can keep them in its URL. */
+  onFiltersChange?: (tab: Tab, filters: BrowseFilters) => void;
 }) {
-  const [filters, setFilters] = useState<BrowseFilters>(NO_FILTERS);
+  const [filters, setFilters] = useState<BrowseFilters>(initialFilters ?? NO_FILTERS);
+  useEffect(() => {
+    onFiltersChange?.(tab, filters);
+  }, [tab, filters, onFiltersChange]);
   const [shown, setShown] = useState(!hidden);
   const [items, setItems] = useState<Loaded["items"] | null>(null);
   const [next, setNext] = useState<Loaded["next"]>(null);
@@ -294,13 +308,9 @@ function TripSection({ tab, intro, empty, label, query, hidden, feature = false,
           </div>
         </div>
       ) : items.length === 0 ? (
-        hasFilters(filters) ? (
-          <div className="flex flex-wrap items-center gap-3">
-            <p className="wp-body-sm" style={{ color: "var(--color-text-secondary)" }}>No {label} match these filters.</p>
-            <Button variant="secondary" size="sm" onClick={() => changeFilters((f) => ({ ...NO_FILTERS, sort: f.sort }))}>
-              Clear filters
-            </Button>
-          </div>
+        !feature && (hasFilters(filters) || query) ? (
+          // Nothing listed fits what was asked for: plan one like it, the trip form filled in from it.
+          <PlanItYourself href={planTripUrl(filters, query)} />
         ) : (
           <div className="wp-body-sm" style={{ color: "var(--color-text-secondary)" }}>
             {why && explain ? explain(why) : empty}
@@ -344,12 +354,28 @@ function TripSection({ tab, intro, empty, label, query, hidden, feature = false,
   );
 }
 
-/** Browse Trips: trips other travelers made public and chose to list. Open to everyone, signed in or not. */
-export default function BrowseTripsPage() {
+/**
+ * Browse Trips: trips other travelers made public and chose to list. Open to everyone, signed in or not. What's
+ * looked at is kept in the URL (?tab=, q=, the open tab's filters, collection=), so a filtered view can be shared
+ * and Back from a trip comes back to it.
+ */
+function BrowseTripsContent() {
   const { firebaseUser, loading: authLoading } = useAuth();
   const signedIn = Boolean(firebaseUser);
-  const [typed, setTyped] = useState("");
-  const [query, setQuery] = useState(""); // the search, once typing pauses: what the sections ask the server for
+  const router = useRouter();
+  const params = useSearchParams();
+  // What the URL asked for when the page opened: read once (later changes to the URL are the page's own).
+  const [fromUrl] = useState(() => {
+    const tab = params.get("tab");
+    return {
+      tab: TABS.includes(tab as Tab) ? (tab as Tab) : null,
+      q: params.get("q") ?? "",
+      filters: filtersFromParams(params),
+      collection: params.get("collection"),
+    };
+  });
+  const [typed, setTyped] = useState(fromUrl.q);
+  const [query, setQuery] = useState(fromUrl.q.trim()); // the search, once typing pauses: what the sections ask for
   useEffect(() => {
     const timer = setTimeout(() => setQuery(typed.trim()), SEARCH_PAUSE_MS);
     return () => clearTimeout(timer);
@@ -357,13 +383,33 @@ export default function BrowseTripsPage() {
 
   // One section at a time. Until the traveler picks: their suggestions when signed in, else the curated trips.
   const [filtersSlot, setFiltersSlot] = useState<HTMLDivElement | null>(null);
-  const [pickedTab, setPickedTab] = useState<Tab | null>(null);
+  const [pickedTab, setPickedTab] = useState<Tab | null>(fromUrl.tab);
   const tab: Tab = pickedTab ?? (signedIn ? "suggested" : "curated");
   const tabs: { id: Tab; label: string }[] = [
     { id: "suggested", label: "Suggested for You" },
+    { id: "collections", label: "Collections" },
     { id: "curated", label: "Curated" },
     { id: "community", label: "Community" },
   ];
+  const [collection, setCollection] = useState<string | null>(fromUrl.tab === "collections" ? fromUrl.collection : null);
+  // Each tab's filters as it last reported them, for the URL.
+  const [tabFilters, setTabFilters] = useState<Partial<Record<Tab, BrowseFilters>>>({});
+  const reportFilters = useCallback((t: Tab, f: BrowseFilters) => setTabFilters((prev) => ({ ...prev, [t]: f })), []);
+  const initialFor = (t: Tab) => (fromUrl.tab === t ? fromUrl.filters : undefined);
+
+  // Keep what's looked at in the URL: the tab, the search, and the open tab's filters (or collection).
+  useEffect(() => {
+    const next = new URLSearchParams();
+    if (pickedTab) next.set("tab", pickedTab);
+    if (query) next.set("q", query);
+    if (tab === "collections") {
+      if (collection) next.set("collection", collection);
+    } else if (tab !== "suggested" && tabFilters[tab]) {
+      filtersToParams(tabFilters[tab] as BrowseFilters, next);
+    }
+    const url = next.toString() ? `/browse?${next}` : "/browse";
+    if (url !== `/browse${window.location.search}`) router.replace(url, { scroll: false });
+  }, [pickedTab, tab, query, collection, tabFilters, router]);
 
   // Why Suggested for You has no picks of the traveler's own (it shows a few curated trips instead).
   const explain = (why: NoSuggestionsReason): ReactNode =>
@@ -447,6 +493,9 @@ export default function BrowseTripsPage() {
           filtersSlot={filtersSlot}
         />
       )}
+      <section aria-labelledby="browse-tab-collections" id="browse-collections" role="tabpanel" hidden={tab !== "collections"}>
+        {tab === "collections" && <Collections query={query} open={collection} onOpen={setCollection} />}
+      </section>
       <TripSection
         tab="curated"
         hidden={tab !== "curated"}
@@ -454,6 +503,8 @@ export default function BrowseTripsPage() {
         empty={query ? "No curated trips match your search." : "No curated trips are listed yet."}
         label="curated trips"
         filtersSlot={filtersSlot}
+        initialFilters={initialFor("curated")}
+        onFiltersChange={reportFilters}
       />
       <TripSection
         tab="community"
@@ -467,7 +518,17 @@ export default function BrowseTripsPage() {
         )}
         label="community trips"
         filtersSlot={filtersSlot}
+        initialFilters={initialFor("community")}
+        onFiltersChange={reportFilters}
       />
     </main>
+  );
+}
+
+export default function BrowseTripsPage() {
+  return (
+    <Suspense fallback={null}>
+      <BrowseTripsContent />
+    </Suspense>
   );
 }

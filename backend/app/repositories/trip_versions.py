@@ -106,11 +106,16 @@ def mutate_trip(
 ) -> int:
     """Apply an edit to the trip if it is still at expected_version, and return the new version. Raises
     TripNotFound, or TripConflict carrying the version the trip is at now. expected_version None skips the
-    comparison but still bumps (for changes that must always go through, like removing a member)."""
-    return _mutate(
+    comparison but still bumps (for changes that must always go through, like removing a member). Its Browse Trips
+    card and preview are brought up to date afterwards, in the background (services/browse_index.py)."""
+    version = _mutate(
         db.transaction(max_attempts=_ATTEMPTS), db.collection(TRIPS).document(trip_id),
         expected_version, updated_by, apply,
     )
+    from app.services import browse_index
+
+    browse_index.trip_changed(db, trip_id)
+    return version
 
 
 def bump_version(

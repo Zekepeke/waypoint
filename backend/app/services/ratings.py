@@ -87,4 +87,8 @@ def rate(db: FirestoreClient, trip: TripOut, caller: UserOut, stars: float) -> T
         transaction.update(trip_ref, {"ratingSum": totals.sum, "ratingCount": totals.count})
         return totals
 
-    return save(db.transaction())
+    totals = save(db.transaction())
+    from app.services import browse_index
+
+    browse_index.rating_changed(db, trip, totals.average, totals.count)  # its card and preview, in the background
+    return totals

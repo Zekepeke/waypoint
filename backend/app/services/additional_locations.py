@@ -102,3 +102,62 @@ def road_trip_fields(trip: TripOut, stop: PlaceItem, at: LatLng, located: dict[s
         "stopsAlongWay": [s.description or s.name for s in middle],
         "stopsAlongWayPlaceIds": [s.place_id for s in middle],
     }
+
+
+def _main_destination(trip: TripOut) -> Optional[PlaceItem]:
+    """A destination trip's main destination: its first saved stop, else the form's primary destination."""
+    if trip.stops:
+        return trip.stops[0]
+    if trip.primary_destination and trip.primary_destination_place_id:
+        return PlaceItem(place_id=trip.primary_destination_place_id,
+                         name=trip.primary_destination.split(",")[0].strip(), description=trip.primary_destination)
+    return None
+
+
+def _no_repeats(places: Sequence[PlaceItem], taken: set[str]) -> None:
+    seen = set(taken)
+    for place in places:
+        if place.place_id in seen:
+            raise StopsInvalid(f"{place.name} is on this trip more than once.")
+        seen.add(place.place_id)
+
+
+def destination_places_fields(trip: TripOut, places: Sequence[PlaceItem], max_stops: int) -> dict[str, Any]:
+    """The fields a destination trip saves with `places` as its additional destinations (in place of the ones it
+    has): the form's lists, and its stops (main destination first) when it keeps them in full."""
+    main = _main_destination(trip)
+    if main is None:
+        raise StopsInvalid("Choose this trip's destination before adding more destinations.")
+    _no_repeats(places, {main.place_id})
+    if len(places) + 1 > max_stops:
+        raise StopsInvalid(f"A trip can have at most {max_stops} stops.")
+    fields: dict[str, Any] = {
+        "additionalStops": [p.description or p.name for p in places],
+        "additionalStopPlaceIds": [p.place_id for p in places],
+    }
+    if trip.stops:  # stops saved in full (main destination and extras) are what planning reads
+        fields["stops"] = [main.model_dump(by_alias=True), *(p.model_dump(by_alias=True) for p in places)]
+    return fields
+
+
+def road_trip_places_fields(trip: TripOut, places: Sequence[PlaceItem], max_stops: int) -> dict[str, Any]:
+    """The fields a road trip saves with `places` as its stops along the way, in the order given (in place of the
+    ones it has): its start, then them, then its end (a round trip's destination, then home), as planning reads."""
+    stops = _road_stops(trip)
+    if len(stops) < 2:
+        raise StopsInvalid("Add a start and an end to this road trip before adding stops along the way.")
+    start = stops[0]
+    round_trip = trip.round_trip is True or trip.is_round_trip is True
+    # What stays: the start, and the end (a round trip's destination, if it has one, and the way home).
+    end = [s for s in stops[1:] if s.place_id == trip.ending_city_place_id and s.place_id != start.place_id][:1]
+    home = [start] if round_trip else ([] if end else [stops[-1]])
+    tail = [*end, *home]
+    _no_repeats(places, {start.place_id, *(s.place_id for s in tail)})
+    path = [start, *places, *tail]
+    if len(path) > max_stops:
+        raise StopsInvalid(f"A trip can have at most {max_stops} stops.")
+    return {
+        "stops": [s.model_dump(by_alias=True) for s in path],
+        "stopsAlongWay": [p.description or p.name for p in places],
+        "stopsAlongWayPlaceIds": [p.place_id for p in places],
+    }
