@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 SUGGESTIONS = "suggestions"
 CURRENT = "current"
 # Bumped when what's stored changes (the reasons' wording, say): a list stored before is built again.
-FORMAT = 3
+FORMAT = 4  # 4: ranked by what trips spend a day too
 SUGGESTED_COUNT = 10
 MAX_AGE = timedelta(hours=24)
 # Fewer than this still listed (others were unlisted or deleted since): build the list again.

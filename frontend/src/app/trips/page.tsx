@@ -22,92 +22,6 @@ import { Button, Card, Modal, Toast } from "@/components/ui";
 import { takeFlashMessage } from "@/lib/flashMessage";
 import { routes } from "@/lib/routes";
 
-interface FeaturedTrip {
-  id: string;
-  name: string;
-  tag: string;
-  price: string;
-  destination: string;
-  duration: string;
-  description: string;
-  imageUrl: string;
-}
-
-const FEATURED_TRIPS: FeaturedTrip[] = [
-  {
-    id: "featured-amalfi",
-    name: "Amalfi Coast Escape",
-    tag: "COASTAL",
-    price: "$3,840",
-    destination: "Positano, Italy",
-    duration: "9 days",
-    description:
-      "Cliffside villages, cerulean caves, and the scent of lemon groves - the definitive Mediterranean slow trip.",
-    imageUrl:
-      "https://images.unsplash.com/photo-1533105079780-92b9be482077?auto=format&fit=crop&w=800&q=80",
-  },
-  {
-    id: "featured-kyoto",
-    name: "Kyoto in Autumn",
-    tag: "CULTURAL",
-    price: "$4,200",
-    destination: "Kyoto, Japan",
-    duration: "12 days",
-    description:
-      "Temple gardens ablaze with maple red, silent ryokan mornings, and tea ceremony afternoons.",
-    imageUrl:
-      "https://images.unsplash.com/photo-1493976040374-85c8e12f0c0e?auto=format&fit=crop&w=800&q=80",
-  },
-  {
-    id: "featured-patagonia",
-    name: "Patagonia Trek",
-    tag: "ADVENTURE",
-    price: "$5,100",
-    destination: "Torres del Paine, Chile",
-    duration: "14 days",
-    description:
-      "Raw granite towers, turquoise lakes, and glaciers under the southern lights.",
-    imageUrl:
-      "https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=800&q=80",
-  },
-  {
-    id: "featured-marrakech",
-    name: "Marrakech & the Desert",
-    tag: "DESERT",
-    price: "$2,950",
-    destination: "Morocco",
-    duration: "10 days",
-    description:
-      "Medina souks, riad courtyards, and a night under the Sahara stars in a canvas camp.",
-    imageUrl:
-      "https://images.unsplash.com/photo-1539020140153-e479b8c22e70?auto=format&fit=crop&w=800&q=80",
-  },
-  {
-    id: "featured-greek",
-    name: "Greek Island Hop",
-    tag: "ISLANDS",
-    price: "$3,600",
-    destination: "Santorini · Milos · Naxos",
-    duration: "11 days",
-    description:
-      "Three islands, one ferry pass, and the kind of sunsets people frame on their walls.",
-    imageUrl:
-      "https://images.unsplash.com/photo-1570077188670-e3a8d69ac5ff?auto=format&fit=crop&w=800&q=80",
-  },
-  {
-    id: "featured-norway",
-    name: "Norwegian Fjords",
-    tag: "SCENIC",
-    price: "$4,750",
-    destination: "Bergen, Norway",
-    duration: "8 days",
-    description:
-      "Dramatic waterways carved by ice, midnight sun hikes, and cozy fishing village overnights.",
-    imageUrl:
-      "https://images.unsplash.com/photo-1531366936337-7c912a4589a7?auto=format&fit=crop&w=800&q=80",
-  },
-];
-
 interface SavedTrip {
   id: string;
   userId?: string;
@@ -147,7 +61,6 @@ export default function TripsPage() {
   const initialLocal = useRef<SavedTrip[]>([]);
   const [trips, setTrips] = useState<SavedTrip[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
-  const [activeTab, setActiveTab] = useState<"featured" | "my_trips">("my_trips");
   const [subFilter, setSubFilter] = useState<"all" | "created" | "shared">("all");
   const [renamingTripId, setRenamingTripId] = useState<string | null>(null);
   const [tripToDelete, setTripToDelete] = useState<{ id: string; name: string } | null>(null);
@@ -390,14 +303,10 @@ export default function TripsPage() {
         const combined = [...mappedRemote, ...unsyncedDrafts];
 
         setTrips(combined);
-        if (combined.length > 0) {
-          setActiveTab("my_trips");
-        }
       } catch (err) {
         console.warn("Could not fetch trips from Firestore, showing local drafts:", err);
         if (!cancelled && userLocalDrafts.length > 0) {
           setTrips(userLocalDrafts);
-          setActiveTab("my_trips");
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -453,320 +362,270 @@ export default function TripsPage() {
     <main className="wp-container wp-section">
       <InviteInbox onAccepted={() => setReloadKey((key) => key + 1)} />
 
-      {/* Page heading and tab toggle */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
-        <div>
-          <h1 className="wp-h2">{activeTab === "featured" ? "Curated Itineraries" : "Your Journeys"}</h1>
-          <p className="wp-body-sm mt-2" style={{ color: "var(--color-text-secondary)" }}>
-            {activeTab === "featured"
-              ? "Handcrafted itineraries designed for authentic travel pacing and discovery."
-              : "Manage and revisit your custom itineraries."}
-          </p>
-        </div>
-
-        <div className="wp-segmented self-start sm:self-auto">
-          <button type="button" className="wp-segment" aria-pressed={activeTab === "featured"} onClick={() => setActiveTab("featured")}>
-            Curated (6)
-          </button>
-          <button type="button" className="wp-segment" aria-pressed={activeTab === "my_trips"} onClick={() => setActiveTab("my_trips")}>
-            My Trips {trips.length > 0 && `(${trips.length})`}
-          </button>
-        </div>
+      {/* Page heading (curated and community trips are on Browse Trips) */}
+      <div className="mb-8">
+        <h1 className="wp-h2">Your Journeys</h1>
+        <p className="wp-body-sm mt-2" style={{ color: "var(--color-text-secondary)" }}>
+          Manage and revisit your custom itineraries.
+        </p>
       </div>
 
-      {/* FEATURED ITINERARIES GRID */}
-      {activeTab === "featured" && (
-        <div className="wp-card-grid">
-          {FEATURED_TRIPS.map((trip) => (
-            <Card key={trip.id} className="flex flex-col">
-              <Card.Image>
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={trip.imageUrl} alt={trip.name} loading="lazy" />
-                <span className="wp-badge">{trip.tag}</span>
-              </Card.Image>
-              <Card.Body className="flex flex-col flex-1">
-                <div className="flex items-baseline justify-between gap-3">
-                  <h3 className="wp-h4">{trip.name}</h3>
-                  <span className="wp-h4 shrink-0">{trip.price}</span>
-                </div>
-                <div className="wp-meta flex items-center gap-1.5 mt-2">
-                  {pinIcon}
-                  <span className="truncate">{trip.destination}</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="shrink-0">{trip.duration}</span>
-                </div>
-                <p className="wp-body-sm line-clamp-2 mt-3" style={{ color: "var(--color-text-secondary)" }}>
-                  {trip.description}
-                </p>
-                <div className="mt-auto pt-6">
-                  <Button href={`${routes.createTrip}?template=${encodeURIComponent(trip.name)}`} variant="secondary" size="sm" className="w-full">
-                    View itinerary
-                  </Button>
-                </div>
-              </Card.Body>
-            </Card>
-          ))}
-        </div>
-      )}
-
-      {/* MY SAVED TRIPS TAB */}
-      {activeTab === "my_trips" && (
-        <div>
-          {loading && trips.length === 0 ? (
-            <div className="wp-card-grid" aria-busy="true">
-              {[1, 2, 3].map((n) => (
-                <Card key={n}>
-                  <div className="wp-skeleton" style={{ height: "12.5rem", borderRadius: 0 }} />
-                  <Card.Body className="space-y-3">
-                    <div className="wp-skeleton" style={{ height: "1.25rem", width: "66%" }} />
-                    <div className="wp-skeleton" style={{ height: "1rem", width: "50%" }} />
-                    <div className="wp-skeleton" style={{ height: "2.25rem", marginTop: "1.5rem" }} />
-                  </Card.Body>
-                </Card>
-              ))}
+      {/* MY SAVED TRIPS */}
+      <div>
+        {loading && trips.length === 0 ? (
+          <div className="wp-card-grid" aria-busy="true">
+            {[1, 2, 3].map((n) => (
+              <Card key={n}>
+                <div className="wp-skeleton" style={{ height: "12.5rem", borderRadius: 0 }} />
+                <Card.Body className="space-y-3">
+                  <div className="wp-skeleton" style={{ height: "1.25rem", width: "66%" }} />
+                  <div className="wp-skeleton" style={{ height: "1rem", width: "50%" }} />
+                  <div className="wp-skeleton" style={{ height: "2.25rem", marginTop: "1.5rem" }} />
+                </Card.Body>
+              </Card>
+            ))}
+          </div>
+        ) : trips.length === 0 ? (
+          <div className="wp-state">
+            <p className="wp-h4">No saved trips yet</p>
+            <p className="wp-body-sm mx-auto mt-1 max-w-sm" style={{ color: "var(--color-text-secondary)" }}>
+              Create your own custom route, or copy one of the curated or community trips on Browse Trips.
+            </p>
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+              <Button href={routes.createTrip}>Plan your first trip →</Button>
+              <Button variant="secondary" href={routes.browseTrips}>
+                Browse trips
+              </Button>
             </div>
-          ) : trips.length === 0 ? (
-            <div className="wp-state">
-              <p className="wp-h4">No saved trips yet</p>
-              <p className="wp-body-sm mx-auto mt-1 max-w-sm" style={{ color: "var(--color-text-secondary)" }}>
-                Create your own custom route or customize one of our curated itineraries.
-              </p>
-              <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-                <Button href={routes.createTrip}>Plan your first trip →</Button>
-                <Button variant="secondary" onClick={() => setActiveTab("featured")}>
-                  Browse curated
-                </Button>
-              </div>
-            </div>
-          ) : (() => {
-            const createdTrips = trips.filter((t) => t.isOwner !== false);
-            const sharedTrips = trips.filter((t) => t.isOwner === false);
+          </div>
+        ) : (() => {
+          const createdTrips = trips.filter((t) => t.isOwner !== false);
+          const sharedTrips = trips.filter((t) => t.isOwner === false);
 
-            const renderTripCard = (trip: SavedTrip) => {
-              const days = calculateDays(trip.departureDate, trip.returnDate);
-              const isOwner = trip.isOwner !== false;
-              const tag = isOwner
-                ? trip.style
-                  ? trip.style.toUpperCase()
-                  : trip.type === "road_trip"
-                    ? "ROAD TRIP"
-                    : "DESTINATION"
-                : "SHARED TRIP";
-              const price = trip.budget
-                ? `$${Number(trip.budget).toLocaleString()}`
-                : "$-";
-
-              return (
-                <Card
-                  key={trip.id}
-                  interactive
-                  role="link"
-                  tabIndex={0}
-                  aria-label={`Open ${trip.name}`}
-                  onClick={() => openTrip(trip.id)}
-                  onKeyDown={(e) => {
-                    if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
-                      e.preventDefault();
-                      openTrip(trip.id);
-                    }
-                  }}
-                  onMouseEnter={() => handleMouseEnterTrip(trip.id)}
-                  onMouseLeave={() => handleMouseLeaveTrip(trip.id)}
-                  onTouchStart={() => void prefetchTripWorkspace(trip.id)}
-                  className="flex flex-col cursor-pointer"
-                >
-                  <Card.Image>
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={trip.imageUrl || getDefaultTripPhoto(trip.destination, trip.style).url}
-                      alt={trip.name}
-                      loading="lazy"
-                    />
-                    {trip.imageCredit && <PhotoCredit credit={trip.imageCredit} url={trip.imageCreditUrl} />}
-                    <div className="wp-card-badges">
-                      <span className="wp-badge">{tag}</span>
-                      {!isOwner && <span className="wp-badge">Can Edit</span>}
-                    </div>
-                  </Card.Image>
-
-                  <Card.Body className="flex flex-col flex-1">
-                    <h3 className="min-w-0">
-                      <EditableTripTitle
-                        title={trip.name}
-                        canEdit={Boolean(trip.canEdit)}
-                        onRename={(name) => handleRenameTrip(trip.id, name)}
-                        editWith="external"
-                        editing={renamingTripId === trip.id}
-                        onEditingChange={(on) => setRenamingTripId(on ? trip.id : null)}
-                        textClassName="wp-h4"
-                        inputClassName="wp-h4 w-full max-w-[16rem]"
-                      />
-                    </h3>
-                    <div className="mt-1 flex items-center justify-between gap-3">
-                      <span className="wp-h4">{price}</span>
-                      <span className="flex shrink-0 items-center gap-1.5">
-                        <span className="wp-meta">{days} days</span>
-                        {trip.canEdit && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              setPhotoTripId(trip.id);
-                            }}
-                            onKeyDown={(e) => e.stopPropagation()}
-                            title="Change trip photo"
-                            aria-label={`Change photo: ${trip.name}`}
-                            className="wp-icon-button shrink-0"
-                          >
-                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                              <path d="M4 8h3l2-3h6l2 3h3v11H4z" />
-                              <circle cx="12" cy="13" r="3.5" />
-                            </svg>
-                          </button>
-                        )}
-                        {trip.canEdit && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              setRenamingTripId(trip.id);
-                            }}
-                            onKeyDown={(e) => e.stopPropagation()}
-                            title="Rename trip"
-                            aria-label={`Rename trip: ${trip.name}`}
-                            className="wp-icon-button shrink-0"
-                          >
-                            <svg width="13" height="13" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-                              <path d="m13.5 3.5 3 3L7 16H4v-3L13.5 3.5Z" />
-                            </svg>
-                          </button>
-                        )}
-                      </span>
-                    </div>
-
-                    {/* Owner attribution for shared trips: its line's room is kept even without a name, so View
-                        itinerary sits in the same place on every shared trip's card. */}
-                    {!isOwner && (
-                      <p className="wp-caption mt-2 font-medium min-h-[1lh] truncate" style={{ color: "var(--color-accent)" }}>
-                        {trip.ownerName ? `Created by @${trip.ownerName}` : ""}
-                      </p>
-                    )}
-
-                    <div className="wp-meta mt-auto pt-6 flex items-center justify-start gap-1.5 min-w-0">
-                      {pinIcon}
-                      <span className="truncate">{trip.destination || "Flexible Route"}</span>
-                    </div>
-
-                    <div className="pt-3 flex items-center gap-2">
-                      <Button
-                        href={`/trip-planning?id=${encodeURIComponent(trip.id)}`}
-                        variant="secondary"
-                        size="sm"
-                        className="flex-1"
-                        onMouseEnter={() => handleMouseEnterTrip(trip.id)}
-                        onMouseLeave={() => handleMouseLeaveTrip(trip.id)}
-                        onFocus={() => void prefetchTripWorkspace(trip.id)}
-                        onTouchStart={() => void prefetchTripWorkspace(trip.id)}
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        View itinerary
-                      </Button>
-                      {/* Only owners get the delete button */}
-                      {isOwner && (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setTripToDelete({ id: trip.id, name: trip.name });
-                          }}
-                          title="Delete trip"
-                          aria-label={`Delete ${trip.name}`}
-                        >
-                          {trashIcon}
-                        </Button>
-                      )}
-                    </div>
-                  </Card.Body>
-                </Card>
-              );
-            };
+          const renderTripCard = (trip: SavedTrip) => {
+            const days = calculateDays(trip.departureDate, trip.returnDate);
+            const isOwner = trip.isOwner !== false;
+            const tag = isOwner
+              ? trip.style
+                ? trip.style.toUpperCase()
+                : trip.type === "road_trip"
+                  ? "ROAD TRIP"
+                  : "DESTINATION"
+              : "SHARED TRIP";
+            const price = trip.budget
+              ? `$${Number(trip.budget).toLocaleString()}`
+              : "$-";
 
             return (
-              <div className="space-y-8">
-                {/* Sub-navigation filters */}
-                <div className="flex flex-wrap items-center gap-2 pb-4" style={{ borderBottom: "var(--border-hairline) solid var(--color-border)" }}>
-                  <button type="button" className="wp-chip" aria-pressed={subFilter === "all"} onClick={() => setSubFilter("all")}>
-                    All Journeys ({trips.length})
-                  </button>
-                  <button type="button" className="wp-chip" aria-pressed={subFilter === "created"} onClick={() => setSubFilter("created")}>
-                    Created by You ({createdTrips.length})
-                  </button>
-                  <button type="button" className="wp-chip" aria-pressed={subFilter === "shared"} onClick={() => setSubFilter("shared")}>
-                    Trips You&apos;re Added To ({sharedTrips.length})
-                  </button>
-                </div>
+              <Card
+                key={trip.id}
+                interactive
+                role="link"
+                tabIndex={0}
+                aria-label={`Open ${trip.name}`}
+                onClick={() => openTrip(trip.id)}
+                onKeyDown={(e) => {
+                  if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+                    e.preventDefault();
+                    openTrip(trip.id);
+                  }
+                }}
+                onMouseEnter={() => handleMouseEnterTrip(trip.id)}
+                onMouseLeave={() => handleMouseLeaveTrip(trip.id)}
+                onTouchStart={() => void prefetchTripWorkspace(trip.id)}
+                className="flex flex-col cursor-pointer"
+              >
+                <Card.Image>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={trip.imageUrl || getDefaultTripPhoto(trip.destination, trip.style).url}
+                    alt={trip.name}
+                    loading="lazy"
+                  />
+                  {trip.imageCredit && <PhotoCredit credit={trip.imageCredit} url={trip.imageCreditUrl} />}
+                  <div className="wp-card-badges">
+                    <span className="wp-badge">{tag}</span>
+                    {!isOwner && <span className="wp-badge">Can Edit</span>}
+                  </div>
+                </Card.Image>
 
-                {/* Panel Section: Created by You */}
-                {(subFilter === "all" || subFilter === "created") && (
-                  <section className="space-y-4">
-                    {subFilter === "all" && (
-                      <div className="pb-2" style={{ borderBottom: "var(--border-hairline) solid var(--color-border)" }}>
-                        <h2 className="wp-h3">Trips Created by You ({createdTrips.length})</h2>
-                        <p className="wp-body-sm mt-1" style={{ color: "var(--color-text-secondary)" }}>
-                          Itineraries you own and manage. You can edit, share, or delete these trips.
-                        </p>
-                      </div>
+                <Card.Body className="flex flex-col flex-1">
+                  <h3 className="min-w-0">
+                    <EditableTripTitle
+                      title={trip.name}
+                      canEdit={Boolean(trip.canEdit)}
+                      onRename={(name) => handleRenameTrip(trip.id, name)}
+                      editWith="external"
+                      editing={renamingTripId === trip.id}
+                      onEditingChange={(on) => setRenamingTripId(on ? trip.id : null)}
+                      textClassName="wp-h4"
+                      inputClassName="wp-h4 w-full max-w-[16rem]"
+                    />
+                  </h3>
+                  <div className="mt-1 flex items-center justify-between gap-3">
+                    <span className="wp-h4">{price}</span>
+                    <span className="flex shrink-0 items-center gap-1.5">
+                      <span className="wp-meta">{days} days</span>
+                      {trip.canEdit && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setPhotoTripId(trip.id);
+                          }}
+                          onKeyDown={(e) => e.stopPropagation()}
+                          title="Change trip photo"
+                          aria-label={`Change photo: ${trip.name}`}
+                          className="wp-icon-button shrink-0"
+                        >
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M4 8h3l2-3h6l2 3h3v11H4z" />
+                            <circle cx="12" cy="13" r="3.5" />
+                          </svg>
+                        </button>
+                      )}
+                      {trip.canEdit && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setRenamingTripId(trip.id);
+                          }}
+                          onKeyDown={(e) => e.stopPropagation()}
+                          title="Rename trip"
+                          aria-label={`Rename trip: ${trip.name}`}
+                          className="wp-icon-button shrink-0"
+                        >
+                          <svg width="13" height="13" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                            <path d="m13.5 3.5 3 3L7 16H4v-3L13.5 3.5Z" />
+                          </svg>
+                        </button>
+                      )}
+                    </span>
+                  </div>
+
+                  {/* Owner attribution for shared trips: its line's room is kept even without a name, so View
+                      itinerary sits in the same place on every shared trip's card. */}
+                  {!isOwner && (
+                    <p className="wp-caption mt-2 font-medium min-h-[1lh] truncate" style={{ color: "var(--color-accent)" }}>
+                      {trip.ownerName ? `Created by @${trip.ownerName}` : ""}
+                    </p>
+                  )}
+
+                  <div className="wp-meta mt-auto pt-6 flex items-center justify-start gap-1.5 min-w-0">
+                    {pinIcon}
+                    <span className="truncate">{trip.destination || "Flexible Route"}</span>
+                  </div>
+
+                  <div className="pt-3 flex items-center gap-2">
+                    <Button
+                      href={`/trip-planning?id=${encodeURIComponent(trip.id)}`}
+                      variant="secondary"
+                      size="sm"
+                      className="flex-1"
+                      onMouseEnter={() => handleMouseEnterTrip(trip.id)}
+                      onMouseLeave={() => handleMouseLeaveTrip(trip.id)}
+                      onFocus={() => void prefetchTripWorkspace(trip.id)}
+                      onTouchStart={() => void prefetchTripWorkspace(trip.id)}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      View itinerary
+                    </Button>
+                    {/* Only owners get the delete button */}
+                    {isOwner && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setTripToDelete({ id: trip.id, name: trip.name });
+                        }}
+                        title="Delete trip"
+                        aria-label={`Delete ${trip.name}`}
+                      >
+                        {trashIcon}
+                      </Button>
                     )}
+                  </div>
+                </Card.Body>
+              </Card>
+            );
+          };
 
-                    {createdTrips.length === 0 ? (
-                      <div className="wp-state">
-                        <p className="wp-h4">No trips created by you yet</p>
-                        <div className="mt-4 flex justify-center">
-                          <Button href={routes.createTrip} size="sm">Plan a Trip →</Button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="wp-card-grid">{createdTrips.map(renderTripCard)}</div>
-                    )}
-                  </section>
-                )}
+          return (
+            <div className="space-y-8">
+              {/* Sub-navigation filters */}
+              <div className="flex flex-wrap items-center gap-2 pb-4" style={{ borderBottom: "var(--border-hairline) solid var(--color-border)" }}>
+                <button type="button" className="wp-chip" aria-pressed={subFilter === "all"} onClick={() => setSubFilter("all")}>
+                  All Journeys ({trips.length})
+                </button>
+                <button type="button" className="wp-chip" aria-pressed={subFilter === "created"} onClick={() => setSubFilter("created")}>
+                  Created by You ({createdTrips.length})
+                </button>
+                <button type="button" className="wp-chip" aria-pressed={subFilter === "shared"} onClick={() => setSubFilter("shared")}>
+                  Trips You&apos;re Added To ({sharedTrips.length})
+                </button>
+              </div>
 
-                {/* Panel Section: Trips You're Added To (Shared With You) */}
-                {(subFilter === "all" || subFilter === "shared") && (
-                  <section
-                    className="space-y-4"
-                    style={subFilter === "all" && createdTrips.length > 0 ? { paddingTop: "var(--space-6)", borderTop: "var(--border-hairline) solid var(--color-border)" } : undefined}
-                  >
+              {/* Panel Section: Created by You */}
+              {(subFilter === "all" || subFilter === "created") && (
+                <section className="space-y-4">
+                  {subFilter === "all" && (
                     <div className="pb-2" style={{ borderBottom: "var(--border-hairline) solid var(--color-border)" }}>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h2 className="wp-h3">Trips You&apos;re Added To ({sharedTrips.length})</h2>
-                        <span className="wp-tag">Collaborator</span>
-                      </div>
+                      <h2 className="wp-h3">Trips Created by You ({createdTrips.length})</h2>
                       <p className="wp-body-sm mt-1" style={{ color: "var(--color-text-secondary)" }}>
-                        Trips created by other travelers where you have been invited to collaborate and edit.
+                        Itineraries you own and manage. You can edit, share, or delete these trips.
                       </p>
                     </div>
+                  )}
 
-                    {sharedTrips.length === 0 ? (
-                      <div className="wp-state">
-                        <p className="wp-h4">No shared trips yet</p>
-                        <p className="wp-body-sm mx-auto mt-1 max-w-sm" style={{ color: "var(--color-text-secondary)" }}>
-                          When someone adds your username or email to their trip, it will appear in this panel.
-                        </p>
+                  {createdTrips.length === 0 ? (
+                    <div className="wp-state">
+                      <p className="wp-h4">No trips created by you yet</p>
+                      <div className="mt-4 flex justify-center">
+                        <Button href={routes.createTrip} size="sm">Plan a Trip →</Button>
                       </div>
-                    ) : (
-                      <div className="wp-card-grid">{sharedTrips.map(renderTripCard)}</div>
-                    )}
-                  </section>
-                )}
-              </div>
-            );
-          })()}
-        </div>
-      )}
+                    </div>
+                  ) : (
+                    <div className="wp-card-grid">{createdTrips.map(renderTripCard)}</div>
+                  )}
+                </section>
+              )}
+
+              {/* Panel Section: Trips You're Added To (Shared With You) */}
+              {(subFilter === "all" || subFilter === "shared") && (
+                <section
+                  className="space-y-4"
+                  style={subFilter === "all" && createdTrips.length > 0 ? { paddingTop: "var(--space-6)", borderTop: "var(--border-hairline) solid var(--color-border)" } : undefined}
+                >
+                  <div className="pb-2" style={{ borderBottom: "var(--border-hairline) solid var(--color-border)" }}>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="wp-h3">Trips You&apos;re Added To ({sharedTrips.length})</h2>
+                      <span className="wp-tag">Collaborator</span>
+                    </div>
+                    <p className="wp-body-sm mt-1" style={{ color: "var(--color-text-secondary)" }}>
+                      Trips created by other travelers where you have been invited to collaborate and edit.
+                    </p>
+                  </div>
+
+                  {sharedTrips.length === 0 ? (
+                    <div className="wp-state">
+                      <p className="wp-h4">No shared trips yet</p>
+                      <p className="wp-body-sm mx-auto mt-1 max-w-sm" style={{ color: "var(--color-text-secondary)" }}>
+                        When someone adds your username or email to their trip, it will appear in this panel.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="wp-card-grid">{sharedTrips.map(renderTripCard)}</div>
+                  )}
+                </section>
+              )}
+            </div>
+          );
+        })()}
+      </div>
 
       <Toast message={flashMessage} onClose={() => setFlashMessage(null)} />
 

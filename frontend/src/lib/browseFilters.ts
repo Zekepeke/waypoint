@@ -4,6 +4,23 @@ import { getRegionBucket } from "@/lib/regionBucket";
 /** The longest trip there can be (the trip form's limit): the length filter's top end. */
 export const MAX_TRIP_DAYS = 30;
 
+/** How Browse Trips' Curated and Community tabs order their trips (backend/app/services/browse.py sorted_page). */
+export type BrowseSort =
+  | "rating_desc" | "rating_asc" | "price_asc" | "price_desc" | "length_asc" | "length_desc" | "newest" | "oldest";
+
+export const SORTS: { value: BrowseSort; label: string }[] = [
+  { value: "rating_desc", label: "Rating: high to low" },
+  { value: "rating_asc", label: "Rating: low to high" },
+  { value: "price_asc", label: "Price: low to high" },
+  { value: "price_desc", label: "Price: high to low" },
+  { value: "length_asc", label: "Length: short to long" },
+  { value: "length_desc", label: "Length: long to short" },
+  { value: "newest", label: "Newest" },
+  { value: "oldest", label: "Oldest" },
+];
+
+export const DEFAULT_SORT: BrowseSort = "rating_desc";
+
 /** Filters on the Browse Trips page. "all" (or none chosen) lets every trip through. */
 export interface BrowseFilters {
   region: string;
@@ -12,9 +29,13 @@ export interface BrowseFilters {
   /** Trip length, days, both ends included: 1 to MAX_TRIP_DAYS is every trip. */
   minDays: number;
   maxDays: number;
+  /** The order, not a filter: Clear filters leaves it. */
+  sort: BrowseSort;
 }
 
-export const NO_FILTERS: BrowseFilters = { region: "all", styles: [], budget: "all", minDays: 1, maxDays: MAX_TRIP_DAYS };
+export const NO_FILTERS: BrowseFilters = {
+  region: "all", styles: [], budget: "all", minDays: 1, maxDays: MAX_TRIP_DAYS, sort: DEFAULT_SORT,
+};
 
 /** The account the Waypoint team lists its own trips under. */
 export const CURATED_USERNAME = "Waypoint_Originals";
@@ -38,9 +59,9 @@ export const BROWSE_REGIONS: { value: string; label: string }[] = [
 /** The trip's whole budget per traveler, however long (BUDGET_BANDS_USD in backend/app/services/trips.py). */
 export const BUDGET_BANDS: { value: BudgetBand | "all"; label: string; meta?: string }[] = [
   { value: "all", label: "Any budget" },
-  { value: "budget", label: "Budget", meta: "Under $1,000 total" },
-  { value: "moderate", label: "Mid-range", meta: "$1,000–3,000 total" },
-  { value: "premium", label: "Premium", meta: "$3,000+ total" },
+  { value: "budget", label: "Budget", meta: "Under $1,000" },
+  { value: "moderate", label: "Mid-range", meta: "$1,000–3,000" },
+  { value: "premium", label: "Premium", meta: "$3,000+" },
 ];
 
 const COUNTRIES: Record<string, string> = {

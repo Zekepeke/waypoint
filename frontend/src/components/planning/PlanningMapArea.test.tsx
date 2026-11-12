@@ -20,4 +20,15 @@ describe("the planning map", () => {
     );
     expect(screen.queryByRole("button", { name: /Add additional Location/ })).not.toBeInTheDocument();
   });
+
+  it("shows the flight widget, unless it's a community trip opened from Browse Trips", () => {
+    const props = {
+      locations: [], selectedLocation: null, onSelectLocation: () => {}, tripType: "destination" as const,
+      startCityName: "Dallas", destinationCityName: "Paris",
+    };
+    const { rerender } = render(<PlanningMapArea {...props} />);
+    expect(screen.getByRole("button", { name: "Open flight details" })).toBeInTheDocument();
+    rerender(<PlanningMapArea {...props} hideFlights />);
+    expect(screen.queryByRole("button", { name: "Open flight details" })).not.toBeInTheDocument();
+  });
 });

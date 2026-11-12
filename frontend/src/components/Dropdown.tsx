@@ -15,9 +15,12 @@ interface DropdownProps {
   onChange: (value: string) => void;
   /** "field" is a labeled form control; "search" is a segment inside .wp-search. */
   variant?: "field" | "search";
+  /** Smaller text for the options' `meta` (a price range beside a short label), so it takes less room. */
+  smallMeta?: boolean;
 }
 
-export default function Dropdown({ label, options, value, onChange, variant = "field" }: DropdownProps) {
+export default function Dropdown({ label, options, value, onChange, variant = "field", smallMeta = false }: DropdownProps) {
+  const metaClass = smallMeta ? "wp-meta wp-meta--small" : "wp-meta";
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -62,7 +65,7 @@ export default function Dropdown({ label, options, value, onChange, variant = "f
   const valueNode = (
     <span className="wp-select-value">
       {selected.label}
-      {selected.meta && <span className="wp-meta">{selected.meta}</span>}
+      {selected.meta && <span className={metaClass}>{selected.meta}</span>}
     </span>
   );
 
@@ -102,7 +105,7 @@ export default function Dropdown({ label, options, value, onChange, variant = "f
           onClick={() => choose(o.value)}
         >
           <span>{o.label}</span>
-          {o.meta && <span className="wp-meta">{o.meta}</span>}
+          {o.meta && <span className={metaClass}>{o.meta}</span>}
         </button>
       ))}
     </div>

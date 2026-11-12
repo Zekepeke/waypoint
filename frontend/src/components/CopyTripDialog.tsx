@@ -46,8 +46,8 @@ function defaultStart(trip: CopyTripDialogProps["trip"]): string {
 /**
  * Copy a trip into the traveler's own trips: pick its dates (as long as the original by default, and never shorter,
  * so its plan still fits), where a destination trip leaves from (the original's city, or another), and whether it
- * suggests flights and hotels, then open the copy. A copy as long as the original, leaving from the same city, keeps
- * its plan; otherwise a new plan is made for it, from the same places.
+ * suggests flights and hotels, then open the copy. A copy as long as the original keeps its plan, from whichever city
+ * it leaves (only the way there changes); a longer one gets a new plan made for it, from the same places.
  */
 export default function CopyTripDialog({ open, trip, onClose }: CopyTripDialogProps) {
   const router = useRouter();
@@ -203,11 +203,6 @@ export default function CopyTripDialog({ open, trip, onClose }: CopyTripDialogPr
                 placeholder="e.g. New York, NY"
                 disabled={busy}
               />
-            )}
-            {movesDeparture && (
-              <p className="text-[11px] text-muted">
-                A new starting city gets a new plan made for it, from the same places (its flights and cost change).
-              </p>
             )}
           </fieldset>
         )}

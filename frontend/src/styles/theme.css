@@ -288,6 +288,8 @@
 .wp-textarea { min-height: 6rem; resize: vertical; }
 .wp-input-wrap { position: relative; }
 .wp-input-wrap .wp-control { padding-right: var(--space-10); }
+/* An icon at the control's right edge (the search box's magnifier): shows what the box is for, takes no clicks. */
+.wp-input-icon { position: absolute; top: 50%; right: var(--space-3); transform: translateY(-50%); color: var(--color-text-secondary); pointer-events: none; }
 .wp-input-action { position: absolute; right: var(--space-3); top: 50%; translate: 0 -50%; border: 0; background: transparent; color: var(--color-text-secondary); cursor: pointer; }
 
 .wp-option { position: relative; display: flex; flex-direction: column; justify-content: space-between; padding: var(--space-4); border: var(--border-line) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text-primary); text-align: left; cursor: pointer; transition: border-color var(--duration-hover), background var(--duration-hover); }
@@ -300,11 +302,16 @@
 .wp-option:disabled { opacity: 0.4; cursor: not-allowed; background: var(--color-surface-muted); }
 .wp-segmented { display: inline-flex; gap: var(--space-1); padding: var(--space-1); border: var(--border-line) solid var(--color-border-strong); border-radius: var(--radius-full); background: var(--color-surface-muted); }
 .wp-segment { min-height: var(--control-height-sm); padding-inline: var(--space-5); border: 0; border-radius: var(--radius-full); background: transparent; color: var(--color-text-secondary); font: var(--font-weight-bold) var(--font-size-body-sm)/1 var(--font-body); cursor: pointer; }
-.wp-segment[aria-pressed='true'] { color: var(--color-background); background: var(--color-text-primary); }
+.wp-segment[aria-pressed='true'], .wp-segment[aria-selected='true'] { color: var(--color-background); background: var(--color-text-primary); }
 .wp-tabs { display: flex; border-bottom: var(--border-hairline) solid var(--color-border); }
 .wp-tab { flex: 1; padding: var(--space-3); border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--color-text-secondary); font: var(--font-weight-medium) var(--font-size-body-sm)/1 var(--font-body); cursor: pointer; }
 .wp-tab[aria-selected='true'] { border-bottom-color: var(--color-highlight); color: var(--color-text-primary); font-weight: var(--font-weight-semibold); }
 .wp-chip { padding: var(--space-2) var(--space-4); border: var(--border-line) solid var(--color-border-strong); border-radius: var(--radius-full); background: transparent; color: var(--color-text-primary); font: var(--font-weight-semibold) var(--font-size-body-sm)/1 var(--font-body); cursor: pointer; transition: all var(--duration-hover); }
+.wp-chip-scroller { overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+.wp-chip-scroller::-webkit-scrollbar { display: none; }
+/* Browse Trips: the heading, search, tabs and filters on a panel, as the app's cards are. */
+.wp-browse-top { min-width: 0; padding: var(--space-6); border: var(--border-line) solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); }
+@media (min-width: 768px) { .wp-browse-top { padding: var(--space-8); } }
 .wp-chip:hover { background: var(--color-surface); }
 .wp-chip[aria-pressed='true'], .wp-chip[aria-selected='true'] { background: var(--color-text-primary); color: var(--color-background); }
 
@@ -362,6 +369,11 @@
 .wp-card-credit a:hover, .wp-card-credit [role='link']:hover { text-decoration: underline; }
 .wp-avatar { width: 1.75rem; height: 1.75rem; border: var(--border-line) solid var(--color-border-strong); border-radius: var(--radius-full); object-fit: cover; background: var(--color-sun); color: var(--color-on-sun); display: inline-flex; align-items: center; justify-content: center; font-size: var(--font-size-caption); font-weight: var(--font-weight-bold); }
 .wp-meta { color: var(--color-text-secondary); font-size: .8rem; }
+.wp-meta--small { font-size: .7rem; }
+/* The smaller meta sits at the right end: of each option, and of the closed dropdown's value (before its chevron). */
+.wp-meta--small { margin-left: auto; text-align: right; white-space: nowrap; }
+.wp-dropdown-item.wp-select-option:has(> .wp-meta--small) { display: flex; }
+.wp-select-value:has(> .wp-meta--small) { flex: 1; justify-content: space-between; }
 .wp-skeleton { border-radius: var(--radius-sm); background: var(--color-surface-muted); animation: waypoint-pulse 1.5s ease-in-out infinite; }
 .wp-image-fallback { width: 100%; height: 100%; display: grid; place-items: center; color: var(--color-text-secondary); background: var(--color-surface-muted); }
 
@@ -483,12 +495,12 @@ html[data-lp-sky='dark']:not([data-theme='dark']) .wp-navbar--landing .wp-accoun
 
 /* Two range inputs laid over one track (Browse Trips' trip length): only their handles take the pointer, and the band
    between them (--lo to --hi) is filled. */
-.wp-dual-range { position: relative; height: 1.5rem; }
-.wp-dual-range::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 4px; margin-top: -2px; border-radius: var(--radius-full);
+.wp-dual-range { position: relative; height: 1.25rem; }
+.wp-dual-range::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 3px; margin-top: -1.5px; border-radius: var(--radius-full);
   background: linear-gradient(to right, var(--color-border) var(--lo), var(--color-accent) var(--lo), var(--color-accent) var(--hi), var(--color-border) var(--hi)); }
 .wp-dual-range input[type='range'] { position: absolute; inset: 0; width: 100%; margin: 0; background: none; pointer-events: none; appearance: none; -webkit-appearance: none; }
-.wp-dual-range input[type='range']::-webkit-slider-thumb { pointer-events: auto; appearance: none; -webkit-appearance: none; width: 1.1rem; height: 1.1rem; border-radius: 50%; background: var(--color-surface); border: 2px solid var(--color-accent); cursor: pointer; }
-.wp-dual-range input[type='range']::-moz-range-thumb { pointer-events: auto; width: 1rem; height: 1rem; border-radius: 50%; background: var(--color-surface); border: 2px solid var(--color-accent); cursor: pointer; }
+.wp-dual-range input[type='range']::-webkit-slider-thumb { pointer-events: auto; appearance: none; -webkit-appearance: none; width: 0.9rem; height: 0.9rem; border-radius: 50%; background: var(--color-surface); border: 2px solid var(--color-accent); cursor: pointer; }
+.wp-dual-range input[type='range']::-moz-range-thumb { pointer-events: auto; width: 0.8rem; height: 0.8rem; border-radius: 50%; background: var(--color-surface); border: 2px solid var(--color-accent); cursor: pointer; }
 .wp-dual-range input[type='range']::-moz-range-track { background: none; }
 .wp-dual-range input[type='range']:focus-visible::-webkit-slider-thumb { box-shadow: var(--focus-ring); }
 

@@ -11,9 +11,13 @@ const browseTripsPage = vi.fn<(q: BrowsePageQuery) => Promise<{ items: BrowseTri
 const browseSuggested = vi.fn<(q: { q?: string }) => Promise<{
   items: { trip: BrowseTrip; reason: string }[]; nextOffset: number | null; why: NoSuggestionsReason | null;
 }>>();
+const rateTrip = vi.fn();
+const getTripRating = vi.fn();
 vi.mock("@/lib/api", () => ({
   browseTripsPage: (q: BrowsePageQuery) => browseTripsPage(q),
   browseSuggested: (q: { q?: string }) => browseSuggested(q),
+  rateTrip: (...a: unknown[]) => rateTrip(...a),
+  getTripRating: (...a: unknown[]) => getTripRating(...a),
 }));
 vi.mock("@/context/AuthContext", () => import("@/test/authContext"));
 
@@ -53,6 +57,11 @@ const TABS = { suggested: /^Suggested for You/, curated: /^Curated/, community: 
 async function view(which: keyof typeof TABS): Promise<HTMLElement> {
   await userEvent.click(screen.getByRole("tab", { name: TABS[which] }));
   return document.getElementById(`browse-${which}`) as HTMLElement;
+}
+
+/** The open section's filters and styles, in the panel at the top of the page (beside the heading and tabs). */
+function filtersOf(which: keyof typeof TABS) {
+  return within(document.getElementById(`browse-${which}-filters`) as HTMLElement);
 }
 
 describe("Browse Trips loads a page at a time", () => {
@@ -99,7 +108,7 @@ describe("Browse Trips loads a page at a time", () => {
     render(<BrowseTripsPage />);
     const curatedPanel = within(await view("curated"));
     await curatedPanel.findByRole("link", { name: "Open Team Museums" });
-    await userEvent.click(curatedPanel.getByRole("button", { name: "Food & Dining" }));
+    await userEvent.click(filtersOf("curated").getByRole("button", { name: "Food & Dining" }));
     await waitFor(() => expect(browseTripsPage).toHaveBeenLastCalledWith(
       expect.objectContaining({ section: "curated", styles: ["food"] })));
     expect(await curatedPanel.findByText("No curated trips match these filters.")).toBeInTheDocument();
@@ -113,48 +122,151 @@ describe("Browse Trips loads a page at a time", () => {
     render(<BrowseTripsPage />);
     const panel = within(await view("curated"));
     for (const name of ["Sightseeing", "Culture & Museums", "Food & Dining", "Beaches & Coast"]) {
-      expect(panel.getByRole("button", { name })).toBeInTheDocument();
+      expect(filtersOf("curated").getByRole("button", { name })).toBeInTheDocument();
     }
-    expect(panel.getByRole("button", { name: /Region/ })).toBeInTheDocument();
-    expect(panel.getByRole("button", { name: /Budget/ })).toBeInTheDocument();
+    expect(filtersOf("curated").getByRole("button", { name: /Region/ })).toBeInTheDocument();
+    expect(filtersOf("curated").getByRole("button", { name: /Budget/ })).toBeInTheDocument();
   });
 
   it("filters a section by trip length, and by budget as the trip's total", async () => {
     render(<BrowseTripsPage />);
     const panel = within(await view("curated"));
     await panel.findByRole("link", { name: "Open Lisbon in Three Days" });
-    fireEvent.change(panel.getByRole("textbox", { name: "Longest trip, days (type)" }), { target: { value: "5" } });
-    fireEvent.blur(panel.getByRole("textbox", { name: "Longest trip, days (type)" }));
+    fireEvent.change(filtersOf("curated").getByRole("textbox", { name: "Longest trip, days (type)" }), { target: { value: "5" } });
+    fireEvent.blur(filtersOf("curated").getByRole("textbox", { name: "Longest trip, days (type)" }));
     await waitFor(() => expect(browseTripsPage).toHaveBeenLastCalledWith(
       expect.objectContaining({ section: "curated", minDays: null, maxDays: 5 })));
 
-    await userEvent.click(panel.getByRole("button", { name: /Budget/ }));
-    expect(panel.getByRole("option", { name: /Under \$1,000 total/ })).toBeInTheDocument();
-    expect(panel.getByRole("option", { name: /\$3,000\+ total/ })).toBeInTheDocument();
+    await userEvent.click(filtersOf("curated").getByRole("button", { name: /Budget/ }));
+    expect(filtersOf("curated").getByRole("option", { name: /Under \$1,000/ })).toBeInTheDocument();
+    expect(filtersOf("curated").getByRole("option", { name: /\$3,000\+/ })).toBeInTheDocument();
+  });
+
+  it("puts the open tab's filters on the top panel with the heading and search, its styles on one scrolling line", async () => {
+    render(<BrowseTripsPage />);
+    await view("curated");
+    const top = screen.getByRole("heading", { level: 1 }).closest(".wp-browse-top") as HTMLElement;
+    expect(top).toContainElement(screen.getByRole("searchbox", { name: "Search trips" }));
+    expect(top).toContainElement(screen.getByRole("group", { name: "Filter curated trips" }));
+    const styles = screen.getByRole("group", { name: "Trip styles" });
+    expect(styles).toHaveClass("flex-nowrap");
+    expect(styles.parentElement).toHaveClass("wp-chip-scroller");
+    await view("suggested"); // no filters there: the panel holds no others'
+    expect(screen.queryByRole("group", { name: /^Filter / })).not.toBeInTheDocument();
   });
 
   it("heads the page with the open tab's title, shown once", async () => {
     render(<BrowseTripsPage />);
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Curated by the Waypoint Team");
-    expect(screen.getByText("Premade trips")).toBeInTheDocument();
+    expect(screen.getByText("Premade trips expertly created from the Waypoint team")).toBeInTheDocument();
     await view("community");
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Community Trips");
+    expect(screen.getByText("Shared by fellow travelers in the Waypoint community")).toBeInTheDocument();
     await view("suggested");
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Suggested for You");
+    expect(screen.getByText("Trips we think will match your tastes")).toBeInTheDocument();
     expect(screen.queryByText("Browse Trips")).not.toBeInTheDocument();
     expect(screen.getAllByRole("heading", { name: /Suggested for You/ })).toHaveLength(1);
   });
 
-  it("puts Clear filters after Length, at the right of the row, once there's something to clear", async () => {
+  it("puts Sort by and then Clear filters at the right of the row, Clear once there's something to clear", async () => {
     render(<BrowseTripsPage />);
     const panel = within(await view("curated"));
     await panel.findByRole("link", { name: "Open Lisbon in Three Days" });
-    expect(panel.queryByRole("button", { name: "Clear filters" })).not.toBeInTheDocument();
-    await userEvent.click(panel.getByRole("button", { name: "Food & Dining" }));
-    const clear = await panel.findByRole("button", { name: "Clear filters" });
-    const length = panel.getByRole("group", { name: "Length" });
-    expect(length.nextElementSibling).toBe(clear); // right after Length, last in the controls' row
-    expect(clear).toHaveClass("ml-auto"); // pushed to the row's right end
+    expect(filtersOf("curated").queryByRole("button", { name: "Clear filters" })).not.toBeInTheDocument();
+    await userEvent.click(filtersOf("curated").getByRole("button", { name: "Food & Dining" }));
+    const clear = await filtersOf("curated").findByRole("button", { name: "Clear filters" });
+    const sort = filtersOf("curated").getByRole("button", { name: /Sort by/ });
+    const right = clear.parentElement as HTMLElement;
+    expect(right).toHaveClass("ml-auto"); // pushed to the row's right end
+    expect(right.contains(sort)).toBe(true);
+    expect(sort.compareDocumentPosition(clear) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("sorts highest rated first by default, and asks the server again in another order", async () => {
+    render(<BrowseTripsPage />);
+    const panel = within(await view("curated"));
+    await panel.findByRole("link", { name: "Open Lisbon in Three Days" });
+    expect(browseTripsPage).toHaveBeenLastCalledWith(expect.objectContaining({ section: "curated", sort: "rating_desc" }));
+    expect(filtersOf("curated").getByRole("button", { name: /Sort by/ })).toHaveTextContent("Rating: high to low");
+
+    await userEvent.click(filtersOf("curated").getByRole("button", { name: /Sort by/ }));
+    for (const name of ["Rating: low to high", "Price: low to high", "Price: high to low", "Length: short to long",
+                        "Newest", "Oldest"]) {
+      expect(filtersOf("curated").getByRole("option", { name })).toBeInTheDocument();
+    }
+    await userEvent.click(filtersOf("curated").getByRole("option", { name: "Price: low to high" }));
+    await waitFor(() => expect(browseTripsPage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ section: "curated", sort: "price_asc" })));
+    expect(filtersOf("curated").queryByRole("button", { name: "Clear filters" })).not.toBeInTheDocument(); // an order isn't a filter
+  });
+
+  it("keeps the order when the filters are cleared", async () => {
+    render(<BrowseTripsPage />);
+    const panel = within(await view("curated"));
+    await panel.findByRole("link", { name: "Open Lisbon in Three Days" });
+    await userEvent.click(filtersOf("curated").getByRole("button", { name: /Sort by/ }));
+    await userEvent.click(filtersOf("curated").getByRole("option", { name: "Newest" }));
+    await userEvent.click(filtersOf("curated").getByRole("button", { name: "Food & Dining" }));
+    await userEvent.click(await filtersOf("curated").findByRole("button", { name: "Clear filters" }));
+    await waitFor(() => expect(browseTripsPage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ styles: [], sort: "newest" })));
+  });
+
+  it("shows each trip's rating on its photo's top right, and rating it opens a pop-up, not the trip", async () => {
+    listed = [
+      trip("a", "Team Lisbon", "Waypoint_Originals", { ratingAverage: 4.5, ratingCount: 12, imageCredit: "Jane Doe" }),
+      trip("b", "Unrated Lisbon", "Waypoint_Originals"),
+    ];
+    render(<BrowseTripsPage />);
+    const card = await screen.findByRole("link", { name: "Open Team Lisbon" });
+    const tag = within(card).getByRole("button", { name: /Rated 4.5 out of 5 by 12 travelers/ });
+    expect(tag).toHaveTextContent("4.5(12)");
+    expect(within(screen.getByRole("link", { name: "Open Unrated Lisbon" })).getByRole("button", { name: "Rate this trip" }))
+      .toHaveTextContent("Rate");
+    // The credit is on the photo's bottom right (not pinned to its top).
+    const credit = within(card).getByText("Jane Doe");
+    expect(credit).toHaveClass("wp-card-chip--end");
+    expect(credit.style.top).toBe("");
+
+    const followed = fireEvent.click(tag); // false: the card's link was not followed
+    expect(followed).toBe(false);
+    const popup = await screen.findByRole("dialog", { name: "Rate this trip" });
+    expect(popup.closest("[aria-modal]")).toBeNull(); // a pop-up from the card, not an overlay
+    expect(card.contains(popup)).toBe(false); // beside the link, so clicking in it doesn't open the trip
+  });
+
+  it("shows a picked rating at once and saves it in the background", async () => {
+    signedIn();
+    let settle: (v: unknown) => void = () => {};
+    rateTrip.mockReturnValue(new Promise((r) => (settle = r)));
+    getTripRating.mockResolvedValue({ myRating: null, average: 4, count: 2 });
+    listed = [trip("a", "Team Lisbon", "Waypoint_Originals", { ratingAverage: 4, ratingCount: 2 })];
+    render(<BrowseTripsPage />);
+    await view("curated"); // signed in, it opens on Suggested for You
+    const card = await screen.findByRole("link", { name: "Open Team Lisbon" });
+    await userEvent.click(within(card).getByRole("button", { name: /Rated 4.0/ }));
+    await userEvent.click(await screen.findByRole("radio", { name: "5 stars" }));
+
+    expect(screen.queryByRole("dialog", { name: "Rate this trip" })).not.toBeInTheDocument(); // closed at once
+    expect(within(card).getByRole("button", { name: /Rated 4.3 out of 5 by 3 travelers/ })).toBeInTheDocument();
+    expect(rateTrip).toHaveBeenCalledWith("a", 5);
+    await act(async () => settle({ myRating: 5, average: 4.4, count: 3 })); // the server's totals settle it
+    expect(within(card).getByRole("button", { name: /Rated 4.4 out of 5 by 3 travelers/ })).toBeInTheDocument();
+  });
+
+  it("goes back to the rating it showed when saving fails, and says so", async () => {
+    signedIn();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    rateTrip.mockRejectedValue(new Error("offline"));
+    getTripRating.mockResolvedValue({ myRating: null, average: null, count: 0 });
+    listed = [trip("a", "Team Lisbon", "Waypoint_Originals")];
+    render(<BrowseTripsPage />);
+    await view("curated");
+    const card = await screen.findByRole("link", { name: "Open Team Lisbon" });
+    await userEvent.click(within(card).getByRole("button", { name: "Rate this trip" }));
+    await userEvent.click(await screen.findByRole("radio", { name: "3 stars" }));
+    expect(await within(card).findByRole("button", { name: /couldn't be saved/ })).toHaveTextContent("Rate");
   });
 
   it("says why when loading fails, and retries", async () => {
@@ -192,13 +304,16 @@ it("shows Curated and Community trips as compact photo cards: the creator only o
   render(<BrowseTripsPage />);
   const team = await screen.findByRole("link", { name: "Open Team Lisbon" });
   expect(within(team).queryByText(/by @/)).not.toBeInTheDocument();
-  expect(within(team).getByText("3 days · Destination · Waypoint team")).toBeInTheDocument();
+  expect(within(team).getByText("3 days · Waypoint team")).toBeInTheDocument();
+  expect(within(team).getByText("DESTINATION TRIP")).toBeInTheDocument(); // the photo's corner, not "Curated"
+  expect(within(team).queryByText("CURATED")).not.toBeInTheDocument();
   expect(within(team).getByText("Tiles and tarts.")).toBeInTheDocument();
   expect(within(team).queryByText(/pace/i)).not.toBeInTheDocument();
 
   const community = within(await view("community"));
   const maria = await community.findByRole("link", { name: "Open Maria's Lisbon" });
-  expect(within(maria).getByText("3 days · Destination · by @maria")).toBeInTheDocument();
+  expect(within(maria).getByText("3 days · by @maria")).toBeInTheDocument();
+  expect(within(maria).getByText("DESTINATION TRIP").parentElement).toHaveClass("wp-card-badges"); // community too
   expect(within(maria).queryByText(/pace/i)).not.toBeInTheDocument();
   expect(within(maria).getByText("View itinerary")).toBeInTheDocument();
 });
@@ -243,15 +358,16 @@ describe("Suggested for You", () => {
     expect(within(porto).queryByText("TOP PICK FOR YOU")).not.toBeInTheDocument();
     expect(within(porto).getByText("Your moderate pace")).toBeInTheDocument();
     // In the card's badge row, not pinned on their own (two lone badges would sit on top of each other).
-    expect(within(porto).getByText("CURATED").parentElement).toHaveClass("wp-card-badges");
+    expect(within(porto).getByText("ROAD TRIP").parentElement).toHaveClass("wp-card-badges");
     expect(within(top).getByText("TOP PICK FOR YOU").parentElement).toHaveClass("wp-card-badges");
-    expect(within(porto).getByText("3 days · Road trip · Waypoint team")).toBeInTheDocument();
+    expect(within(porto).getByText("3 days · Waypoint team")).toBeInTheDocument();
+    expect(within(porto).queryByText("CURATED")).not.toBeInTheDocument();
     expect(within(porto).getByText("View itinerary")).toBeInTheDocument();
     expect(within(panel.getByRole("link", { name: "Open Madrid Tapas" })).getByText(/by @ana/)).toBeInTheDocument();
 
     // On the smaller cards: the trip's details, then its description, then why it's suggested, then the button.
     const madrid = panel.getByRole("link", { name: "Open Madrid Tapas" });
-    const order = ["3 days · Destination · by @ana", "Matches your interest in food", "View itinerary"]
+    const order = ["3 days · by @ana", "Matches your interest in food", "View itinerary"]
       .map((text) => within(madrid).getByText(text));
     expect(order[0].compareDocumentPosition(order[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(order[1].compareDocumentPosition(order[2]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

@@ -157,24 +157,6 @@ function transportLabel(summary: BudgetSummary): string {
   return "Getting there";
 }
 
-/** What to tell the traveler about the plan as it stands. The server's message holds until they edit the plan. */
-function statusMessage(summary: BudgetSummary, live: LiveBudget): string {
-  if (Math.abs(live.totalUsd - summary.totalUsd) < 1 && live.lodgingUsd === 0) return summary.message;
-  if (live.budgetUsd == null) {
-    return live.lodgingUsd > 0
-      ? `This plan comes to about ${formatUsd(live.totalUsd)} for one traveler, including lodging.`
-      : `This plan comes to about ${formatUsd(live.totalUsd)} for one traveler, not counting hotels.`;
-  }
-  if (live.status === "within") {
-    return `About ${formatUsd(live.totalUsd)} of your ${formatUsd(live.budgetUsd)} budget, ${formatUsd(
-      live.budgetUsd - live.totalUsd
-    )} to spare.${live.lodgingUsd > 0 ? " Includes lodging." : " Hotels aren't in this estimate yet."}`;
-  }
-  return `Your changes bring the plan to about ${formatUsd(live.totalUsd)}, ${formatUsd(
-    live.totalUsd - live.budgetUsd
-  )} over your ${formatUsd(live.budgetUsd)} budget. Swap a few paid stops for free ones to bring it back down.`;
-}
-
 export interface BudgetTrackerProps {
   summary: BudgetSummary;
   visits: CostedVisit[];
@@ -470,13 +452,11 @@ export default function BudgetTracker({
         ))}
       </dl>
 
-      {/* Bottom row, as the flight card's: what the numbers mean, and changing the budget */}
+      {/* Bottom row, as the flight card's: changing the budget (for those who can edit the trip) */}
+      {onChangeBudget && (
       <div className="pt-2.5 border-t border-border/50 space-y-2">
-        <div className="flex items-start justify-between gap-2">
-          <p className={`text-[11px] leading-snug ${over ? "text-red-600" : "text-muted"}`}>
-            {statusMessage(summary, live)}
-          </p>
-          {onChangeBudget && draft == null && (
+        <div className="flex items-start justify-end gap-2">
+          {draft == null && (
             <button
               type="button"
               onClick={() => setDraft(String(Math.round(live.budgetUsd ?? summary.cheapestPlanUsd ?? live.totalUsd)))}
@@ -486,7 +466,7 @@ export default function BudgetTracker({
             </button>
           )}
         </div>
-        {onChangeBudget && draft != null && (
+        {draft != null && (
               <form
                 className="space-y-1.5"
                 onSubmit={(event) => {
@@ -535,12 +515,8 @@ export default function BudgetTracker({
                 {error && <p className="text-[11px] text-red-600">{error}</p>}
               </form>
         )}
-        <p className="text-[10px] text-muted leading-snug">
-          Estimates for one traveler from typical local prices.{" "}
-          {live.lodgingUsd === 0 && "Hotels aren't in this estimate yet. "}
-          The budget is a limit: when the plan fits under it, nothing changes.
-        </p>
       </div>
+      )}
     </section>
   );
 }

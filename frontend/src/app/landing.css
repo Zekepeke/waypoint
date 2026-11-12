@@ -132,6 +132,8 @@ html[data-theme-fade] body { transition-property: background-color, color, borde
 .lp-shelf-head > * { min-width: 0; }
 .lp-shelf .lp-title { font-size: clamp(2.25rem, min(4.4vw, 6.2vh), 4.25rem); }
 .lp-shelf-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-5); }
+.lp-shelf-side { display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-3); }
+.lp-shelf-browse { gap: var(--space-2); background: var(--color-surface); white-space: nowrap; }
 .lp-filters { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); max-width: 32rem; }
 .lp-filters .wp-chip { background: var(--color-surface); }
 .lp-filters .wp-chip[aria-pressed='true'] { background: var(--color-text-primary); }
@@ -182,7 +184,6 @@ html[data-theme-fade] body { transition-property: background-color, color, borde
 
 /* A row that all fits (few trips after filtering) is centered, with nothing to scroll: no arrows, and the pin rests at the end of its route. */
 .lp-shelf[data-fits] .lp-shelf-track { justify-content: center; cursor: default; }
-.lp-shelf[data-fits] .lp-shelf-arrows { display: none; }
 .lp-shelf[data-fits] .lp-shelf-progress { pointer-events: none; cursor: default; }
 
 /* Short windows: tighter cards and a tighter header, so the photo keeps a useful share of the card. */
@@ -218,6 +219,7 @@ html[data-theme-fade] body { transition-property: background-color, color, borde
 
 @media (max-width: 47.99rem) {
   .lp-shelf-head { flex-direction: column; align-items: flex-start; gap: var(--space-5); }
+  .lp-shelf-side { width: 100%; align-items: flex-start; }
   .lp-shelf-controls, .lp-filters { justify-content: flex-start; max-width: none; }
   .lp-shelf { height: max(41rem, calc(100vh - var(--lp-nav-h))); height: max(41rem, calc(100svh - var(--lp-nav-h))); }
   .lp-shelf-controls { width: 100%; }

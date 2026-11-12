@@ -263,4 +263,67 @@ describe("Copy to My Trips", () => {
     await openAsVisitor();
     expect(await screen.findByRole("dialog", { name: "Copy to My Trips" })).toBeInTheDocument();
   });
+
+  it("shows a visitor no save status, and a Share that's only the link", async () => {
+    await userEvent.click(await openAsVisitor());
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByText(/saved to cloud|save to cloud|saving to cloud/i)).toBeNull();
+    expect(screen.queryByText("Route Updated")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Share" }));
+    expect(await screen.findByRole("button", { name: /Copy Link/ })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "Export" })).toBeNull();
+    expect(screen.queryByRole("switch")).toBeNull();
+  });
+});
+
+describe("a community trip opened from Browse Trips", () => {
+  async function openAsVisitor(search: string) {
+    role = "visitor";
+    setPathname("/trip-planning", search);
+    render(<TripPlanningPage />);
+    await screen.findByRole("button", { name: "Copy to My Trips" });
+  }
+
+  it("leaves out the traveler count", async () => {
+    await openAsVisitor("id=trip-1&via=browse");
+    expect(screen.queryByText(/\d+ travelers?/)).toBeNull();
+  });
+
+  it("keeps it on a trip opened from a share link", async () => {
+    await openAsVisitor("id=trip-1");
+    expect(screen.getByText(/1 traveler/)).toBeInTheDocument();
+  });
+
+  it("keeps where it came from through signing in to copy it", async () => {
+    signIn.signedIn = false;
+    await openAsVisitor("id=trip-1&via=browse");
+    await userEvent.click(screen.getByRole("button", { name: "Copy to My Trips" }));
+    expect(router.push).toHaveBeenCalledWith(
+      `/login?next=${encodeURIComponent("/trip-planning?id=trip-1&via=browse&copy=1")}`,
+    );
+  });
+});
+
+describe("someone who can only look at the trip", () => {
+  async function openAs(as: "visitor" | "editor") {
+    role = as;
+    render(<TripPlanningPage />);
+    await screen.findByRole("heading", { name: "Sagrada Família" });
+  }
+
+  it("gets no planning controls: no Additional Activities, a time that's only text, nothing to remove", async () => {
+    await openAs("visitor");
+    expect(screen.queryByRole("button", { name: "Open additional activities" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /10:00/ })).toBeNull();
+    expect(screen.getAllByText(/10:00/).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: "Remove Sagrada Família" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Change time of Sagrada Família" })).toBeNull();
+  });
+
+  it("is unlike an editor's, who has them all", async () => {
+    await openAs("editor");
+    expect(screen.getByRole("button", { name: "Open additional activities" })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /10:00/ }).length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: "Remove Sagrada Família" })).toBeInTheDocument();
+  });
 });

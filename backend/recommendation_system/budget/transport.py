@@ -8,11 +8,12 @@ closer than budget.flight_min_km is a train, bus or car ride instead. Road trips
 from __future__ import annotations
 
 import logging
+import re
 from typing import Optional
 
 from recommendation_system import geo
 from recommendation_system.config import RecommenderConfig
-from recommendation_system.domain import ResolvedStop, SearchPool
+from recommendation_system.domain import LatLng, ResolvedStop, SearchPool
 from recommendation_system.places import PlacesClient
 from recommendation_system.schemas import GenerateRequest, TransportCost
 
@@ -126,13 +127,54 @@ def _main_transport_cost(
             destination=destination.name,
             note=f"Real flight price, about {km:,.0f} km each way",
         )
+    return departure_leg(departure.name, departure.location, destination.name, destination.location, config)
+
+
+def departure_leg(origin: str, origin_at: LatLng, destination: str, destination_at: LatLng,
+                  config: RecommenderConfig) -> TransportCost:
+    """A destination trip's way there and back from its departure city, from distance: a round-trip flight, or a
+    train, bus or car ride when the city is closer than budget.flight_min_km."""
+    b = config.budget
+    km = geo.haversine_km(origin_at, destination_at)
     if km < b.flight_min_km:
         return TransportCost(kind="ground", usd=_nearest_ten(2 * km * b.ground_usd_per_km), distance_km=round(km),
-                             origin=departure.name, destination=destination.name,
+                             origin=origin, destination=destination,
                              note=f"Round trip by train, bus or car, about {km:,.0f} km each way")
     return TransportCost(kind="flight", usd=_nearest_ten(b.flight_base_usd + b.flight_usd_per_km * km),
-                         distance_km=round(km), origin=departure.name, destination=destination.name,
+                         distance_km=round(km), origin=origin, destination=destination,
                          note=f"Round-trip economy flight, about {km:,.0f} km each way")
+
+
+_SIDE_NOTE = re.compile(r"(?:; plus | Side trips: )(.+?)\.?$")
+
+
+def for_new_departure(
+    stored: TransportCost, stored_estimate: Optional[TransportCost], departure: Optional[ResolvedStop],
+    destination: str, destination_at: LatLng, suggests: bool, config: RecommenderConfig,
+) -> tuple[TransportCost, Optional[TransportCost]]:
+    """A plan's getting there (and its estimate, for a trip that suggests no travel) leaving from another city, the
+    plan itself as it was: a copy of a trip from somewhere else. The side trips to extra destinations cost what
+    they did (they leave from the destination, not from home). `departure` None: the city couldn't be loaded, so
+    getting there is left out, as when planning."""
+    if departure is None:
+        main = TransportCost(kind="none", destination=destination,
+                             note="Couldn't locate your departure city, so getting there isn't included.")
+    else:
+        main = departure_leg(departure.name, departure.location, destination, destination_at, config)
+    side = next((t for t in (stored, stored_estimate) if t is not None and t.side_trips_usd > 0), None)
+    on = main
+    if side is not None:
+        found = _SIDE_NOTE.search(side.note)
+        what = found.group(1) if found else "side trips to the extra destinations"
+        extra = side.side_trips_usd
+        on = (main.model_copy(update={"usd": extra, "side_trips_usd": extra,
+                                      "note": f"{main.note} Side trips: {what}.".strip()})
+              if main.kind == "none" else
+              main.model_copy(update={"usd": main.usd + extra, "side_trips_usd": extra,
+                                      "note": f"{main.note}; plus {what}"}))
+    if suggests:
+        return on, None
+    return TransportCost(kind="none", note="Travel suggestions disabled for this trip."), (on if on.kind != "none" else None)
 
 
 def local_transit_per_day(request: GenerateRequest, pool: SearchPool, config: RecommenderConfig) -> float:

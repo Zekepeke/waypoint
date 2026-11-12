@@ -4,7 +4,9 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { STYLES, createTripUrl, type StyleFilter, type TripFilters } from "@/components/landing/filters";
-import { listBrowseTrips, type BrowseTrip } from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
+import { browseSuggested, listBrowseTrips, type BrowseTrip } from "@/lib/api";
+import { routes } from "@/lib/routes";
 import { isCurated, tripRegions } from "@/lib/browseFilters";
 import { getDefaultTripPhoto } from "@/lib/defaultTripPhotos";
 import { shortPlaces } from "@/lib/placeNames";
@@ -61,7 +63,7 @@ function CommunityPostcard({ trip, index }: { trip: BrowseTrip; index: number })
   const curated = isCurated(trip);
   return (
     <li className="lp-post" data-post style={{ "--lp-i": index } as React.CSSProperties}>
-      <Link className="lp-post-link" href={`/trip-planning?id=${encodeURIComponent(trip.id)}`} draggable={false}>
+      <Link className="lp-post-link" href={`/trip-planning?id=${encodeURIComponent(trip.id)}&via=browse`} draggable={false}>
         <div className="lp-post-photo">
           {/* A trip's own photo can come from any host, so a plain img rather than next/image. */}
           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -120,18 +122,40 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
   const pinRef = useRef<HTMLSpanElement>(null);
   const [edges, setEdges] = useState({ start: true, end: false, fits: false });
   const [entered, setEntered] = useState(false);
-  const [community, setCommunity] = useState<{ status: "loading" | "ready" | "failed"; trips: BrowseTrip[] }>({
+  const [community, setCommunity] = useState<{
+    status: "loading" | "ready" | "failed";
+    trips: BrowseTrip[];
+    /** The signed-in traveler's Suggested for You, rather than the newest listed trips. */
+    suggested?: boolean;
+  }>({
     status: "loading",
     trips: [],
   });
   const [attempt, setAttempt] = useState(0);
+  const { firebaseUser, loading: authLoading } = useAuth();
+  const uid = firebaseUser?.uid ?? null;
 
-  // The trips travelers made public and listed in Browse Trips: the shelf is theirs alone.
+  // Signed in, with enough to go on: their Suggested for You (the same list as Browse Trips). Otherwise, signed out
+  // or too little to suggest from (Browse Trips shows stand-ins then), the newest trips listed in Browse Trips.
   useEffect(() => {
+    if (authLoading) return;
     let cancelled = false;
-    listBrowseTrips(COMMUNITY_LIMIT)
-      .then((result) => {
-        if (!cancelled) setCommunity({ status: "ready", trips: result.slice(0, COMMUNITY_LIMIT) });
+    const newest = () => listBrowseTrips(COMMUNITY_LIMIT).then((result) => ({ trips: result.slice(0, COMMUNITY_LIMIT), suggested: false }));
+    const load = uid
+      ? browseSuggested()
+          .then((page) =>
+            page.why === null && page.items.length > 0
+              ? { trips: page.items.map((i) => i.trip).slice(0, COMMUNITY_LIMIT), suggested: true }
+              : newest(),
+          )
+          .catch((err: unknown) => {
+            console.warn("Couldn't load suggestions for the shelf, showing the newest trips:", err);
+            return newest();
+          })
+      : newest();
+    load
+      .then(({ trips, suggested }) => {
+        if (!cancelled) setCommunity({ status: "ready", trips, suggested });
       })
       .catch((err: unknown) => {
         console.warn("Couldn't load travelers' trips for the shelf:", err);
@@ -140,7 +164,7 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
     return () => {
       cancelled = true;
     };
-  }, [attempt]);
+  }, [attempt, authLoading, uid]);
 
   const retryTrips = () => {
     setCommunity({ status: "loading", trips: [] });
@@ -368,11 +392,17 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
     <section className="lp-shelf" id="trips" ref={sectionRef} aria-labelledby="lp-trips-title" data-entered={entered || undefined} data-fits={edges.fits || undefined}>
       <div className="lp-shelf-head">
         <div className="lp-head-stack">
-          <span className="wp-eyebrow">Shared by travelers</span>
+          <span className="wp-eyebrow">{community.suggested ? "Suggested for you" : "Shared by travelers"}</span>
           <h2 className="lp-title" id="lp-trips-title">
             Start from someone else&apos;s <span className="wp-emphasis">good idea</span>
           </h2>
         </div>
+        <div className="lp-shelf-side">
+        {/* Every trip on the shelf, and more, with filters: Browse Trips. Above the shelf's own controls. */}
+        <Link className="wp-button wp-button--secondary wp-button--sm lp-shelf-browse" href={routes.browseTrips} draggable={false}>
+          Browse the full collection
+          {ARROW("M5 12h14M13 6l6 6-6 6")}
+        </Link>
         <div className="lp-shelf-controls">
           <div className="lp-filters" role="group" aria-label="Filter trips by style" ref={filtersRef}>
             {STYLES.map((s) => (
@@ -395,6 +425,7 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
               {ARROW("M5 12h14M13 6l6 6-6 6")}
             </button>
           </div>
+        </div>
         </div>
       </div>
 

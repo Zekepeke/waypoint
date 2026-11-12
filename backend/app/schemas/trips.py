@@ -262,8 +262,13 @@ class BrowseTripOut(_CamelModel):
     image_url: Optional[str] = None
     image_credit: Optional[str] = None
     image_credit_url: Optional[str] = None  # the photo's page (its license and author), for the credit's link
+    # Travelers' ratings of the trip (app/services/ratings.py): their average, 1-5, and how many; None with none.
+    rating_average: Optional[float] = None
+    rating_count: int = 0
     # The trip's whole budget per traveler, as a band (app/services/trips.budget_band); None when it has no budget.
     budget_band: Optional[BudgetBand] = None
+    # What its plan spends a day (TripOut.daily_cost_usd): only for recommending it (services/browse.py), never sent.
+    daily_cost_usd: Optional[float] = Field(default=None, exclude=True)
     updated_at: datetime
 
 
@@ -288,6 +293,20 @@ class SuggestedPageOut(_CamelModel):
     items: list[SuggestedTripOut]
     next_offset: Optional[int] = None
     why: Optional[Literal["signed_out", "no_taste", "no_match"]] = None
+
+
+class RatingIn(_CamelModel):
+    """Body of PUT /trips/{tripId}/rating: 1 to 5 stars, in half stars."""
+
+    stars: float
+
+
+class RatingOut(_CamelModel):
+    """The caller's rating of the trip (None: not rated yet) and the trip's ratings now."""
+
+    my_rating: Optional[float] = None
+    average: Optional[float] = None
+    count: int = 0
 
 
 class FeaturedRoutePoint(_CamelModel):
@@ -631,9 +650,15 @@ class TripOut(_CamelModel):
     # been since this was added (a legacy trip: filled in when its plan is next read, or by
     # scripts/backfill_trip_styles.py). [] when the plan is too small to say.
     derived_styles: Optional[list[str]] = None
+    # What its plan spends a day on the ground for one traveler (visits, meals, getting around; not getting there or
+    # lodging), from recommendation_system.budget.daily_cost_usd. None until a plan with costs is made or read.
+    daily_cost_usd: Optional[float] = None
     # The stops' points in driving order, for Browse Trips' map preview (app/services/trip_preview.py). None on a trip
     # whose plan hasn't been generated or read since this was added (filled in like derived_styles).
     map_points: Optional[list[MapPoint]] = None
+    # Travelers' ratings, totalled (app/services/ratings.py): what listings show the average of.
+    rating_sum: float = 0.0
+    rating_count: int = 0
     # Set only on what a visitor (not a member) is sent: its dates are moved and its hotels and flights are generic
     # (app/services/shared_view.py), so the page shows Day 1, Day 2... and "Hotel" / "Flight".
     details_hidden: bool = False

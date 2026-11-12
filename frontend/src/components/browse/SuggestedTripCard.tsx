@@ -1,10 +1,12 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 
 import PhotoCredit from "@/components/PhotoCredit";
+import RatingPopover from "@/components/browse/RatingPopover";
 import { Card } from "@/components/ui";
-import type { BrowseTrip } from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
+import { getTripRating, rateTrip, type BrowseTrip } from "@/lib/api";
 import { BUDGET_BANDS, isCurated } from "@/lib/browseFilters";
 import { getDefaultTripPhoto } from "@/lib/defaultTripPhotos";
 import { shortPlaces } from "@/lib/placeNames";
@@ -56,6 +58,55 @@ function Reason({ children, inline = false }: { children: ReactNode; inline?: bo
 }
 
 /**
+ * The trip's rating on its photo's top-right corner: the average and how many ("★ 4.5 (12)"), or "Rate" with none
+ * yet. The card is a link, and a button can't sit inside one, so this is a role="button" that opens the rating
+ * pop-up without following the link. `failed`: the traveler's last rating didn't save (shown on the tag).
+ */
+function RatingTag({ average, count, failed, onOpen }: {
+  average: number | null;
+  count: number;
+  failed: boolean;
+  onOpen: () => void;
+}) {
+  const open = (e: MouseEvent | KeyboardEvent) => {
+    e.preventDefault(); // not the card's link
+    e.stopPropagation();
+    onOpen();
+  };
+  const label = failed
+    ? "Your rating couldn't be saved. Rate this trip"
+    : average != null
+      ? `Rated ${average.toFixed(1)} out of 5 by ${count} ${count === 1 ? "traveler" : "travelers"}. Rate this trip`
+      : "Rate this trip";
+  return (
+    <span
+      role="button"
+      tabIndex={0}
+      aria-label={label}
+      title={label}
+      onClick={open}
+      onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && open(e)}
+      className="absolute right-3 top-3 z-[1] inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold shadow-sm hover:brightness-95"
+      style={{
+        background: "var(--color-surface)",
+        color: "var(--color-text-primary)",
+        boxShadow: failed ? "0 0 0 2px var(--color-error, #dc2626)" : undefined,
+      }}
+    >
+      <span aria-hidden="true" style={{ color: "var(--color-sun, #f5b301)" }}>★</span>
+      {average != null ? (
+        <>
+          <span className="tabular-nums">{average.toFixed(1)}</span>
+          <span className="font-normal" style={{ color: "var(--color-text-secondary)" }}>({count})</span>
+        </>
+      ) : (
+        <span>Rate</span>
+      )}
+    </span>
+  );
+}
+
+/**
  * A trip suggested for the traveler, as a recommendation rather than a listing: a big photo carrying the trip's name
  * and why it's suggested. The first is the top pick, a wide banner; the rest are tall photo cards, two to a row, with
  * a few facts under the picture. Text takes the same room on every card, so View itinerary lines up across a row.
@@ -71,9 +122,10 @@ export default function SuggestedTripCard({ trip, reason, top = false }: {
   const budget = BUDGET_BANDS.find((b) => b.value === trip.budgetBand);
   const curated = isCurated(trip);
   const place = shortPlaces(trip.destinationSummary);
+  // On the photo's corner (the facts line below no longer repeats it).
+  const kind = trip.tripType === "road_trip" ? "ROAD TRIP" : "DESTINATION TRIP";
   const facts = [
     `${days} ${days === 1 ? "day" : "days"}`,
-    trip.tripType === "road_trip" ? "Road trip" : "Destination",
     ...(budget && budget.value !== "all" ? [budget.label] : []),
     ...(curated ? ["Waypoint team"] : trip.ownerUsername ? [`by @${trip.ownerUsername}`] : []),
   ];
@@ -86,15 +138,59 @@ export default function SuggestedTripCard({ trip, reason, top = false }: {
       className="absolute inset-0 h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
     />
   );
-  // At the top of the photo: the bottom carries the trip's name. Across from the badges.
-  const credit = (side: "start" | "end") => trip.imageCredit && (
-    <PhotoCredit credit={trip.imageCredit} url={trip.imageCreditUrl} insideLink side={side} top />
+  // The photo's bottom right, along its very foot (the name above leaves it room); its top right is the rating.
+  const credit = trip.imageCredit && (
+    <PhotoCredit credit={trip.imageCredit} url={trip.imageCreditUrl} insideLink side="end" />
+  );
+  const { firebaseUser } = useAuth();
+  const [rating, setRating] = useState({ average: trip.ratingAverage ?? null, count: trip.ratingCount ?? 0 });
+  const [mine, setMine] = useState<number | null>(null); // the traveler's own rating, once known
+  const [ratingOpen, setRatingOpen] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  function openRating() {
+    setRatingOpen(true);
+    // Their rating so far, looked up alongside (the stars don't wait for it).
+    if (firebaseUser && mine == null) {
+      getTripRating(trip.id).then((r) => setMine((m) => m ?? r.myRating)).catch(() => {});
+    }
+  }
+
+  // Picking is the decision: the pop-up closes and the card shows the new rating at once, saved in the background.
+  // The server's answer settles the totals; if it fails, the card goes back to what it showed and its tag says so.
+  function pick(stars: number) {
+    setRatingOpen(false);
+    setFailed(false);
+    const before = rating;
+    const previous = mine;
+    const sum = (before.average ?? 0) * before.count;
+    const count = previous == null ? before.count + 1 : before.count;
+    const average = count ? Math.round(((sum - (previous ?? 0) + stars) / count) * 10) / 10 : null;
+    setRating({ average, count });
+    setMine(stars);
+    rateTrip(trip.id, stars)
+      .then((saved) => setRating({ average: saved.average, count: saved.count }))
+      .catch((err: unknown) => {
+        console.warn("Couldn't save the rating:", err);
+        setRating(before);
+        setMine(previous);
+        setFailed(true);
+      });
+  }
+
+  const ratingTag = (
+    <RatingTag average={rating.average} count={rating.count} failed={failed} onOpen={openRating} />
+  );
+  // Beside the card's link, not in it (a click in the pop-up must not open the trip), over its photo's top right.
+  const ratingPopover = ratingOpen && (
+    <RatingPopover current={mine} onPick={pick} onClose={() => setRatingOpen(false)} />
   );
 
   if (top) {
     return (
+      <div className="relative">
       <Card
-        href={`/trip-planning?id=${encodeURIComponent(trip.id)}`}
+        href={`/trip-planning?id=${encodeURIComponent(trip.id)}&via=browse`}
         aria-label={`Open ${trip.name}`}
         className="group relative block overflow-hidden"
       >
@@ -104,9 +200,10 @@ export default function SuggestedTripCard({ trip, reason, top = false }: {
           {/* In the card's badge row: a .wp-badge alone in a card is pinned to its corner, so two would overlap. */}
           <div className="wp-card-badges">
             <span className="wp-badge">TOP PICK FOR YOU</span>
-            {curated && <span className="wp-badge">CURATED</span>}
+            <span className="wp-badge">{kind}</span>
           </div>
-          <div className="absolute inset-x-0 bottom-0 space-y-3 p-5 sm:p-8" style={{ color: "#fff" }}>
+          {ratingTag}
+          <div className={`absolute inset-x-0 bottom-0 space-y-3 p-5 sm:p-8 ${credit ? "pb-9 sm:pb-10" : ""}`} style={{ color: "#fff" }}>
             {reason && <Reason>{reason}</Reason>}
             <h3 className="font-display text-3xl font-semibold leading-tight line-clamp-2 sm:text-4xl" title={trip.name}>
               {trip.name}
@@ -117,15 +214,18 @@ export default function SuggestedTripCard({ trip, reason, top = false }: {
             )}
             <span className="wp-button wp-button--primary wp-button--sm">View itinerary →</span>
           </div>
-          {credit("end")}
+          {credit}
         </div>
       </Card>
+      {ratingPopover}
+      </div>
     );
   }
 
   return (
+    <div className="relative h-full">
     <Card
-      href={`/trip-planning?id=${encodeURIComponent(trip.id)}`}
+      href={`/trip-planning?id=${encodeURIComponent(trip.id)}&via=browse`}
       aria-label={`Open ${trip.name}`}
       className="group flex h-full flex-col overflow-hidden"
     >
@@ -133,19 +233,18 @@ export default function SuggestedTripCard({ trip, reason, top = false }: {
       <div className="relative aspect-[4/3] overflow-hidden">
         {photo}
         <div className="absolute inset-0" style={SHADE} />
-        {curated && (
-          <div className="wp-card-badges">
-            <span className="wp-badge">CURATED</span>
-          </div>
-        )}
-        <div className="absolute inset-x-0 bottom-0 p-4" style={{ color: "#fff" }}>
+        <div className="wp-card-badges">
+          <span className="wp-badge">{kind}</span>
+        </div>
+        {ratingTag}
+        <div className={`absolute inset-x-0 bottom-0 p-4 ${credit ? "pb-8" : ""}`} style={{ color: "#fff" }}>
           {/* The name sits right on top of the place: both read as one caption on the photo. */}
           <h3 className="font-display text-2xl font-semibold leading-tight line-clamp-2" title={trip.name}>
             {trip.name}
           </h3>
           <p className="mt-0.5 truncate text-sm opacity-90" title={trip.destinationSummary}>{place}</p>
         </div>
-        {credit("end")}
+        {credit}
       </div>
       {/* The trip's details right under its name, then its description; why it's suggested (when it is) sits at the
           bottom, set apart, just above View itinerary. */}
@@ -159,6 +258,8 @@ export default function SuggestedTripCard({ trip, reason, top = false }: {
         <span className="wp-button wp-button--secondary wp-button--sm mt-auto w-full">View itinerary</span>
       </div>
     </Card>
+    {ratingPopover}
+    </div>
   );
 }
 

@@ -35,3 +35,16 @@ describe("PlanningHeader must-visits button", () => {
     expect(screen.queryByRole("button", { name: /^Must-visits/ })).not.toBeInTheDocument();
   });
 });
+
+describe("PlanningHeader traveler count", () => {
+  it("says how many travelers are on the trip", () => {
+    renderHeader({ startDate: "2026-06-01", endDate: "2026-06-05" });
+    expect(screen.getByText(/4 travelers/)).toBeInTheDocument();
+  });
+
+  it("leaves it out for a community trip opened from Browse Trips", () => {
+    renderHeader({ startDate: "2026-06-01", endDate: "2026-06-05", hideTravelers: true });
+    expect(screen.queryByText(/travelers?/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Jun 1/)).toBeInTheDocument();
+  });
+});

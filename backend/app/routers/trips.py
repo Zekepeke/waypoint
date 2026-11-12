@@ -55,6 +55,8 @@ from app.schemas.trips import (
     DescriptionUpdate,
     TripCopyOut,
     TripCopyRequest,
+    RatingIn,
+    RatingOut,
 )
 from app.schemas.users import UserOut
 from app.services import access, members as members_service, trips as trips_service
@@ -157,18 +159,29 @@ def browse_trips_page(
         description="The trip's whole budget per traveler: under $1,000, $1,000-3,000, $3,000 and up")] = None,
     min_days: Annotated[Optional[int], Query(alias="minDays", ge=1, le=30)] = None,
     max_days: Annotated[Optional[int], Query(alias="maxDays", ge=1, le=30)] = None,
-    cursor: Annotated[Optional[datetime], Query(description="nextCursor of the page before")] = None,
+    sort: Annotated[Literal["rating_desc", "rating_asc", "price_asc", "price_desc", "length_asc", "length_desc",
+                            "newest", "oldest"], Query(description="Highest rated first unless asked")] = "rating_desc",
+    cursor: Annotated[Optional[str], Query(max_length=64, description="nextCursor of the page before")] = None,
     limit: Annotated[int, Query(ge=1, le=48)] = 12,
     caller: UserOut = Depends(limit_places_optional),
     db: FirestoreClient = Depends(get_db),
 ) -> BrowsePageOut:
     """Browse Trips a page at a time: the next `limit` listed trips in the section (curated: Waypoint_Originals';
-    community: everyone else's) that match the search and filters, newest first. Open to everyone."""
+    community: everyone else's) that match the search and filters, in `sort`'s order (highest rated first by
+    default). Open to everyone."""
     from app.services import browse
 
     filters = browse.Filters(q=q, region=region, styles=[s for s in styles.split(",") if s], budget=budget,
                              min_days=min_days, max_days=max_days)
-    page = browse.browse_page(db, section, filters, cursor.isoformat() if cursor else None, limit)
+    if sort == "newest":  # straight from Firestore, newest first: always up to date
+        if cursor:
+            try:
+                datetime.fromisoformat(cursor)
+            except ValueError:
+                cursor = None  # a cursor from another sort: start over
+        page = browse.browse_page(db, section, filters, cursor, limit)
+    else:  # sorted from the shared listing (services/browse.sorted_page)
+        page = browse.sorted_page(db, section, filters, sort, cursor, limit)
     return BrowsePageOut(items=page.items, next_cursor=page.next_cursor)
 
 
@@ -1038,6 +1051,7 @@ async def copy_trip(
     trip: TripOut = Depends(require_trip_role("viewer")),
     caller: UserOut = Depends(require_profile),
     db: FirestoreClient = Depends(get_db),
+    places_client: PlacesClient = Depends(get_places_client),
 ) -> TripCopyOut:
     """Copy a trip the caller can see (a premade or community trip, or their own) into a new private trip they own,
     on their dates (at least as many days as the original: 422 TRIP_TOO_SHORT otherwise), with flight and hotel
@@ -1047,14 +1061,65 @@ async def copy_trip(
     from app.services import trip_copies
 
     await recommender_service.wait_for_pending_save(trip.id)  # copy a plan that's finished saving
+    # A new departure city keeps the plan; only getting there is priced again, from where the city is (one cached
+    # lookup). Not found: the copy is made all the same, without that cost.
+    departure = None
+    if (trip.trip_type == "destination" and payload.starting_city_place_id
+            and payload.starting_city_place_id != trip.starting_city_place_id):
+        try:
+            departure = await places_client.place_area(payload.starting_city_place_id, -1, payload.starting_city or "")
+        except Exception as exc:
+            logger.warning("Couldn't load the copy's departure city %s: %r", payload.starting_city_place_id, exc)
     created, plan_copied = await run_in_threadpool(
         trip_copies.copy_trip, db, caller, trip, start_date=payload.start_date, end_date=payload.end_date,
         suggest_hotels=payload.suggest_hotels, suggest_transport=payload.suggest_transport,
-        starting_city=payload.starting_city, starting_city_place_id=payload.starting_city_place_id)
+        starting_city=payload.starting_city, starting_city_place_id=payload.starting_city_place_id,
+        departure=departure)
     from app.services import suggestions
 
     suggestions.mark_stale(db, [caller.uid])  # the copy is their trip now: it counts toward their suggestions
     return TripCopyOut(trip=created, plan_copied=plan_copied)
+
+
+@router.get(
+    "/{trip_id}/rating",
+    response_model=RatingOut,
+    responses={403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+)
+def get_trip_rating(
+    trip: TripOut = Depends(require_trip_role("viewer")),
+    caller: UserOut = Depends(optional_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> RatingOut:
+    """The trip's ratings (average and count), and the caller's own rating of it if they've rated it."""
+    from app.services import ratings
+
+    mine = ratings.my_rating(db, trip.id, caller.uid) if caller.uid and caller.uid != "guest" else None
+    totals = ratings.Totals(trip.rating_sum, trip.rating_count)
+    return RatingOut(my_rating=mine, average=totals.average, count=totals.count)
+
+
+@router.put(
+    "/{trip_id}/rating",
+    response_model=RatingOut,
+    responses={401: {"model": ErrorResponse}, 403: {"model": ErrorResponse}, 404: {"model": ErrorResponse},
+               422: {"model": ErrorResponse}},
+)
+def rate_trip(
+    payload: RatingIn,
+    trip: TripOut = Depends(require_trip_role("viewer")),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> RatingOut:
+    """Rate a shared trip from 1 to 5 stars, in half stars (rating again replaces it). Signed in, and not on the
+    trip. Returns the trip's ratings now."""
+    from app.errors import RatingInvalid
+    from app.services import ratings
+
+    if not ratings.valid_stars(payload.stars):
+        raise RatingInvalid()
+    totals = ratings.rate(db, trip, caller, payload.stars)
+    return RatingOut(my_rating=payload.stars, average=totals.average, count=totals.count)
 
 
 @router.put(

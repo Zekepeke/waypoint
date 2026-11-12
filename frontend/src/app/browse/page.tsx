@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 import { AVAILABLE_STYLES } from "@/app/trips/create/page";
 import Dropdown from "@/components/Dropdown";
@@ -21,6 +22,8 @@ import {
   BUDGET_BANDS,
   MAX_TRIP_DAYS,
   NO_FILTERS,
+  SORTS,
+  type BrowseSort,
   hasFilters,
   styleLabel,
   stylesInUse,
@@ -36,9 +39,9 @@ type Tab = "suggested" | "curated" | "community";
 
 /** The page's heading, for the tab being viewed: what the trips under it are. */
 const HEADINGS: Record<Tab, { eyebrow: string; title: ReactNode }> = {
-  suggested: { eyebrow: "Picked for your tastes", title: <>Suggested for <span className="wp-emphasis">You</span></> },
-  curated: { eyebrow: "Premade trips", title: <>Curated by the <span className="wp-emphasis">Waypoint Team</span></> },
-  community: { eyebrow: "Shared by travelers", title: <>Community <span className="wp-emphasis">Trips</span></> },
+  suggested: { eyebrow: "Trips we think will match your tastes", title: <>Suggested for <span className="wp-emphasis">You</span></> },
+  curated: { eyebrow: "Premade trips expertly created from the Waypoint team", title: <>Curated by the <span className="wp-emphasis">Waypoint Team</span></> },
+  community: { eyebrow: "Shared by fellow travelers in the Waypoint community", title: <>Community <span className="wp-emphasis">Trips</span></> },
 };
 
 const accentLink = { color: "var(--color-accent)" } as const;
@@ -71,7 +74,7 @@ function SectionFilters({ id, label, trips, filters, setFilters }: {
       styles: f.styles.includes(style) ? f.styles.filter((s) => s !== style) : [...f.styles, style],
     }));
   return (
-    <div className="mb-6 space-y-3" role="group" aria-label={`Filter ${label}`} id={`browse-${id}-filters`}>
+    <div className="space-y-3" role="group" aria-label={`Filter ${label}`} id={`browse-${id}-filters`}>
       <div className="flex flex-wrap items-end gap-3">
         <div className="w-56">
           <Dropdown
@@ -85,25 +88,45 @@ function SectionFilters({ id, label, trips, filters, setFilters }: {
           <Dropdown
             label="Budget"
             options={BUDGET_BANDS}
+            smallMeta
             value={filters.budget}
             onChange={(budget) => setFilters((f) => ({ ...f, budget: budget as BudgetBand | "all" }))}
           />
         </div>
-        <LengthFilter min={filters.minDays} max={filters.maxDays} onChange={setLength} />
-        {/* After Length, at the row's right end: when it appears nothing else moves. */}
-        {hasFilters(filters) && (
-          <Button variant="secondary" size="sm" className="ml-auto" onClick={() => setFilters(() => NO_FILTERS)}>
+        {/* The slider stretches over what the row has left once Sort by and Clear filters are placed. */}
+        <LengthFilter min={filters.minDays} max={filters.maxDays} onChange={setLength} className="min-w-[17rem] flex-1" />
+        {/* The order, then Clear filters, at the row's right end. Clear keeps its place when there's nothing to clear
+            (there, but unseen), so nothing moves or wraps when it appears. */}
+        <div className="ml-auto flex items-end gap-3">
+          <div className="w-56">
+            <Dropdown
+              label="Sort by"
+              options={SORTS}
+              value={filters.sort}
+              onChange={(sort) => setFilters((f) => ({ ...f, sort: sort as BrowseSort }))}
+            />
+          </div>
+          <Button
+            variant="secondary"
+            size="sm"
+            className={hasFilters(filters) ? "" : "invisible"}
+            aria-hidden={!hasFilters(filters)}
+            tabIndex={hasFilters(filters) ? undefined : -1}
+            disabled={!hasFilters(filters)}
+            onClick={() => setFilters((f) => ({ ...NO_FILTERS, sort: f.sort }))}
+          >
             Clear filters
           </Button>
-        )}
+        </div>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="flex flex-wrap gap-2" role="group" aria-label="Trip styles">
+      {/* One line of styles, scrolled sideways when there are more than fit. */}
+      <div className="wp-chip-scroller">
+        <div className="flex flex-nowrap gap-2" role="group" aria-label="Trip styles">
           {styleOptions.map((style) => (
             <button
               key={style.value}
               type="button"
-              className="wp-chip"
+              className="wp-chip shrink-0 whitespace-nowrap"
               aria-pressed={filters.styles.includes(style.value)}
               onClick={() => toggleStyle(style.value)}
             >
@@ -142,6 +165,7 @@ const loadSection = (section: "curated" | "community"): Load => async (filters, 
     // The whole 1-30 range is every trip: no limit asked for.
     minDays: filters.minDays > 1 ? filters.minDays : null,
     maxDays: filters.maxDays < MAX_TRIP_DAYS ? filters.maxDays : null,
+    sort: filters.sort,
     cursor: typeof from === "string" ? from : null,
     limit: PAGE_SIZE,
   });
@@ -159,7 +183,7 @@ const LOADERS: Record<Tab, Load> = {
  * the server a page at a time (PAGE_SIZE): the first page the first time it's shown, the next on View more, and
  * the first again when the search or its filters change. Never every listed trip at once.
  */
-function TripSection({ tab, intro, empty, label, query, hidden, feature = false, explain }: {
+function TripSection({ tab, intro, empty, label, query, hidden, feature = false, explain, filtersSlot }: {
   tab: Tab;
   intro?: string;
   /** What the section says when nothing matches (the search and filters aside). */
@@ -174,6 +198,8 @@ function TripSection({ tab, intro, empty, label, query, hidden, feature = false,
   feature?: boolean;
   /** Said above a page of curated stand-ins, by why there are no suggestions of the traveler's own. */
   explain?: (why: NoSuggestionsReason) => ReactNode;
+  /** Where its filters go: the panel at the top of the page, with the heading, search and tabs. */
+  filtersSlot?: HTMLElement | null;
 }) {
   const [filters, setFilters] = useState<BrowseFilters>(NO_FILTERS);
   const [shown, setShown] = useState(!hidden);
@@ -247,7 +273,11 @@ function TripSection({ tab, intro, empty, label, query, hidden, feature = false,
           </div>
         )}
       </div>
-      {!feature && <SectionFilters id={tab} label={label} trips={trips} filters={filters} setFilters={changeFilters} />}
+      {/* In the top panel, while this is the tab being viewed (the section keeps its filters while hidden). */}
+      {!feature && !hidden && filtersSlot && createPortal(
+        <SectionFilters id={tab} label={label} trips={trips} filters={filters} setFilters={changeFilters} />,
+        filtersSlot,
+      )}
       {error && items === null ? (
         <div className="wp-state" role="alert">
           <p className="wp-body">{error}</p>
@@ -267,7 +297,9 @@ function TripSection({ tab, intro, empty, label, query, hidden, feature = false,
         hasFilters(filters) ? (
           <div className="flex flex-wrap items-center gap-3">
             <p className="wp-body-sm" style={{ color: "var(--color-text-secondary)" }}>No {label} match these filters.</p>
-            <Button variant="secondary" size="sm" onClick={() => changeFilters(() => NO_FILTERS)}>Clear filters</Button>
+            <Button variant="secondary" size="sm" onClick={() => changeFilters((f) => ({ ...NO_FILTERS, sort: f.sort }))}>
+              Clear filters
+            </Button>
           </div>
         ) : (
           <div className="wp-body-sm" style={{ color: "var(--color-text-secondary)" }}>
@@ -324,6 +356,7 @@ export default function BrowseTripsPage() {
   }, [typed]);
 
   // One section at a time. Until the traveler picks: their suggestions when signed in, else the curated trips.
+  const [filtersSlot, setFiltersSlot] = useState<HTMLDivElement | null>(null);
   const [pickedTab, setPickedTab] = useState<Tab | null>(null);
   const tab: Tab = pickedTab ?? (signedIn ? "suggested" : "curated");
   const tabs: { id: Tab; label: string }[] = [
@@ -353,8 +386,10 @@ export default function BrowseTripsPage() {
 
   return (
     <main className="wp-container wp-section">
+      {/* The top of the page on a panel of its own: the heading, search, tabs, and the open tab's filters and styles. */}
+      <div className="wp-browse-top mb-8">
       {/* The open tab's heading on the left, the search beside it (below it on a narrow screen). */}
-      <div className="mb-8 flex flex-col gap-4 md:flex-row md:items-end md:justify-between md:gap-8">
+      <div className="mb-6 flex flex-col gap-4 md:flex-row md:items-end md:justify-between md:gap-8">
         <div className="min-w-0 grid gap-2">
           <span className="wp-eyebrow">{HEADINGS[tab].eyebrow}</span>
           <h1 className="wp-h2" aria-live="polite">{HEADINGS[tab].title}</h1>
@@ -366,11 +401,19 @@ export default function BrowseTripsPage() {
             placeholder="Search by destination, trip name, creator, or style"
             value={typed}
             onChange={(e) => setTyped(e.target.value)}
+            adornment={
+              <svg className="wp-input-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" />
+                <path d="m20 20-3.5-3.5" />
+              </svg>
+            }
           />
         </div>
       </div>
 
-      <div className="mb-8 flex flex-wrap gap-2" role="tablist" aria-label="Which trips to show">
+      {/* The same switch as My Trips had between its trips and the curated ones. */}
+      <div className="wp-segmented max-w-full overflow-x-auto" role="tablist" aria-label="Which trips to show">
         {tabs.map((t) => (
           <button
             key={t.id}
@@ -379,12 +422,15 @@ export default function BrowseTripsPage() {
             id={`browse-tab-${t.id}`}
             aria-selected={tab === t.id}
             aria-controls={`browse-${t.id}`}
-            className="wp-chip"
+            className="wp-segment whitespace-nowrap"
             onClick={() => setPickedTab(t.id)}
           >
             {t.label}
           </button>
         ))}
+      </div>
+      {/* The open tab's filters (TripSection puts them here). */}
+      <div ref={setFiltersSlot} className="mt-6 empty:hidden" />
       </div>
 
       {/* Suggestions depend on who's signed in: they wait for that, and start over when it changes. */}
@@ -398,6 +444,7 @@ export default function BrowseTripsPage() {
           empty={query ? "No suggestions match your search." : "No listed trips to suggest yet."}
           explain={explain}
           label="suggested trips"
+          filtersSlot={filtersSlot}
         />
       )}
       <TripSection
@@ -406,6 +453,7 @@ export default function BrowseTripsPage() {
         query={query}
         empty={query ? "No curated trips match your search." : "No curated trips are listed yet."}
         label="curated trips"
+        filtersSlot={filtersSlot}
       />
       <TripSection
         tab="community"
@@ -418,6 +466,7 @@ export default function BrowseTripsPage() {
           </div>
         )}
         label="community trips"
+        filtersSlot={filtersSlot}
       />
     </main>
   );

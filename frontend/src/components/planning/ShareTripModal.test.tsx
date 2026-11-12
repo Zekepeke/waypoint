@@ -170,4 +170,13 @@ describe("ShareTripModal", () => {
     expect(screen.getByRole("textbox", { name: "Trip description" })).toHaveAttribute("readonly");
     expect(screen.queryByRole("button", { name: "Save description" })).not.toBeInTheDocument();
   });
+
+  it("is only the trip's link for someone who can just view it", () => {
+    renderModal({ linkOnly: true, isOwner: false, tripIsPublic: true, onExport: vi.fn() });
+    expect(screen.getByDisplayValue(window.location.href)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Copy Link/ })).toBeInTheDocument();
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument(); // no Export
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Trip description" })).not.toBeInTheDocument();
+  });
 });

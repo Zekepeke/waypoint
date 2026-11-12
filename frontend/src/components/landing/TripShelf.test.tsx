@@ -5,8 +5,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import TripShelf from "@/components/landing/TripShelf";
 import type { BrowseTrip } from "@/lib/api";
 
-const api = vi.hoisted(() => ({ listBrowseTrips: vi.fn() }));
+const api = vi.hoisted(() => ({ listBrowseTrips: vi.fn(), browseSuggested: vi.fn() }));
 vi.mock("@/lib/api", () => api);
+const auth = vi.hoisted(() => ({ user: null as { uid: string } | null }));
+vi.mock("@/context/AuthContext", () => ({ useAuth: () => ({ firebaseUser: auth.user, loading: false }) }));
 
 const trip = (id: string, overrides: Partial<BrowseTrip> = {}): BrowseTrip => ({
   id,
@@ -37,6 +39,8 @@ const filters = { region: "all", style: "all" as const, duration: "all" };
 
 beforeEach(() => {
   api.listBrowseTrips.mockReset();
+  api.browseSuggested.mockReset();
+  auth.user = null;
   // jsdom has no scrolling.
   Element.prototype.scrollTo = vi.fn();
   Element.prototype.scrollBy = vi.fn();
@@ -75,7 +79,7 @@ describe("TripShelf: travelers' trips only", () => {
     renderShelf();
     const drive = await screen.findByRole("link", { name: /West Coast Drive/ });
     expect(within(drive).getByText("San Diego → Seattle")).toBeInTheDocument();
-    expect(drive).toHaveAttribute("href", "/trip-planning?id=West%20Coast%20Drive");
+    expect(drive).toHaveAttribute("href", "/trip-planning?id=West%20Coast%20Drive&via=browse");
     const lisbon = screen.getByRole("link", { name: /Lisbon Tiles/ });
     expect(within(lisbon).getByText("Five days of tiles and tarts.")).toBeInTheDocument();
   });
@@ -144,5 +148,55 @@ describe("TripShelf: travelers' trips only", () => {
       const cta = within(card).getByText("View itinerary");
       expect(cta.parentElement?.lastElementChild).toBe(cta); // last in the card's body, pinned to its bottom
     }
+  });
+
+  it("links to Browse Trips, where the shelf's trips (and more) are", async () => {
+    api.listBrowseTrips.mockResolvedValue([]);
+    renderShelf();
+    expect(screen.getByRole("link", { name: "Browse the full collection" })).toHaveAttribute("href", "/browse");
+  });
+});
+
+describe("TripShelf: a signed-in traveler's suggestions", () => {
+  const SUGGESTED = [trip("Porto Food Week", { styles: ["food"] }), trip("Seville Tapas")];
+
+  it("mirrors their Suggested for You when there's enough to suggest from", async () => {
+    auth.user = { uid: "me" };
+    api.browseSuggested.mockResolvedValue({
+      items: SUGGESTED.map((t) => ({ trip: t, reason: "Because you like food" })), nextOffset: null, why: null,
+    });
+    renderShelf();
+    expect(await screen.findByRole("link", { name: /Porto Food Week/ })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Seville Tapas/ })).toBeInTheDocument();
+    expect(screen.getByText("Suggested for you")).toBeInTheDocument();
+    expect(api.listBrowseTrips).not.toHaveBeenCalled();
+  });
+
+  it.each(["no_taste", "no_match"] as const)(
+    "shows the newest listed trips when there's too little to suggest from (%s)",
+    async (why) => {
+      auth.user = { uid: "me" };
+      api.browseSuggested.mockResolvedValue({ items: [{ trip: trip("Stand-in"), reason: "" }], nextOffset: null, why });
+      api.listBrowseTrips.mockResolvedValue(LISTED);
+      renderShelf();
+      expect(await screen.findByRole("link", { name: /Lisbon Tiles/ })).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: /Stand-in/ })).not.toBeInTheDocument();
+      expect(screen.getByText("Shared by travelers")).toBeInTheDocument();
+    },
+  );
+
+  it("shows the newest listed trips when the suggestions can't be loaded", async () => {
+    auth.user = { uid: "me" };
+    api.browseSuggested.mockRejectedValue(new Error("down"));
+    api.listBrowseTrips.mockResolvedValue(LISTED);
+    renderShelf();
+    expect(await screen.findByRole("link", { name: /Lisbon Tiles/ })).toBeInTheDocument();
+  });
+
+  it("never asks for suggestions signed out", async () => {
+    api.listBrowseTrips.mockResolvedValue(LISTED);
+    renderShelf();
+    expect(await screen.findByRole("link", { name: /Lisbon Tiles/ })).toBeInTheDocument();
+    expect(api.browseSuggested).not.toHaveBeenCalled();
   });
 });

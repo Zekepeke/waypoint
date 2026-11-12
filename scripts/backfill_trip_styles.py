@@ -1,11 +1,13 @@
-"""Give every existing trip its derivedStyles (the styles its plan shows, recommendation_system/trip_styles.py) and
-mapPoints (where it goes, for Browse Trips' map preview, app/services/trip_preview.py).
+"""Give every existing trip its derivedStyles (the styles its plan shows, recommendation_system/trip_styles.py),
+mapPoints (where it goes, for Browse Trips' map preview, app/services/trip_preview.py) and dailyCostUsd (what its plan
+spends a day, recommendation_system/budget/summary.py, for matching Suggested for You to what a traveler spends; only
+for plans with costs).
 
 Browse Trips files a trip made without choosing styles under these. New and regenerated plans store them, and a
-legacy trip gets them the next time its plan is read; this converts the rest at once. Only those two fields are
+legacy trip gets them the next time its plan is read; this converts the rest at once. Only those fields are
 written: no version bump, no updatedAt, nothing else on the trip changes.
 
-Safe to run again: a trip that already has both (even empty lists) is left alone, unless --all. A trip
+Safe to run again: a trip that already has all three (even empty lists) is left alone, unless --all. A trip
 with no plan yet is skipped (it gets them when its plan is generated).
 Uses the Firebase credentials in the repo's .env, so this talks to the project that file points at.
 
@@ -30,6 +32,7 @@ from app.config import get_settings  # noqa: E402
 from app.firebase import get_db  # noqa: E402
 from app.repositories.trips import TRIPS  # noqa: E402
 from app.services.trip_preview import map_points  # noqa: E402
+from recommendation_system.budget.summary import daily_cost_usd  # noqa: E402
 from recommendation_system.config import RecommenderConfig, get_recommender_config  # noqa: E402
 from recommendation_system.storage import repository as plans  # noqa: E402
 from recommendation_system.trip_styles import derive_styles  # noqa: E402
@@ -39,7 +42,7 @@ def run(db: FirestoreClient, config: RecommenderConfig, *, dry_run: bool, every_
     counts = {"converted": 0, "already": 0, "no_plan": 0, "failed": 0}
     for snap in db.collection(TRIPS).stream():
         data = snap.to_dict() or {}
-        if "derivedStyles" in data and "mapPoints" in data and not every_trip:
+        if "derivedStyles" in data and "mapPoints" in data and "dailyCostUsd" in data and not every_trip:
             counts["already"] += 1
             continue
         try:
@@ -53,13 +56,17 @@ def run(db: FirestoreClient, config: RecommenderConfig, *, dry_run: bool, every_
             counts["no_plan"] += 1
             continue
         styles = derive_styles(days, config)
+        daily = daily_cost_usd(days, float((latest or {}).get("transitPerDayUsd") or 0.0))
         points = map_points(latest or {}, bool(data.get("roundTrip") or data.get("isRoundTrip")))
         chosen = (data.get("preferences") or {}).get("tripStyles") or (data.get("preferences") or {}).get("styles")
         note = "  (owner chose styles: these only fill in if they're removed)" if chosen else ""
         print(("[dry run] " if dry_run else "") + f"{snap.id} {data.get('name', '')!r}: {styles or '[] (too few visits)'}"
-              + f", {len(points)} map points" + note)
+              + f", {len(points)} map points, " + (f"${daily:,.0f} a day" if daily is not None else "no costs") + note)
         if not dry_run:
-            snap.reference.update({"derivedStyles": styles, "mapPoints": points})
+            fields = {"derivedStyles": styles, "mapPoints": points}
+            if daily is not None:
+                fields["dailyCostUsd"] = daily
+            snap.reference.update(fields)
         counts["converted"] += 1
     return counts
 
