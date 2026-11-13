@@ -1,0 +1,76 @@
+"use client";
+
+import type { DropdownOption } from "@/components/Dropdown";
+import { UNASSIGNED } from "@/components/packing/PackingItemForm";
+import { EVERYONE, isPacked, type PackingItem } from "@/lib/packing";
+
+interface PackingItemRowProps {
+  item: PackingItem;
+  myUid: string | null;
+  assigneeOptions: DropdownOption[];
+  onToggle: (packed: boolean) => void;
+  onAssign: (assignee: string | null) => void;
+  onEdit: () => void;
+  onRemove: () => void;
+}
+
+/** One item: check it off, see why it was suggested, change who brings it, edit or remove it. */
+export default function PackingItemRow({ item, myUid, assigneeOptions, onToggle, onAssign, onEdit, onRemove }: PackingItemRowProps) {
+  const packed = isPacked(item, myUid);
+  const checkboxId = `packing-${item.id}`;
+  const forEveryone = item.assignee === EVERYONE;
+
+  return (
+    <li className="group flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5 border-b border-border/70 last:border-b-0">
+      <input
+        id={checkboxId}
+        type="checkbox"
+        checked={packed}
+        onChange={(e) => onToggle(e.target.checked)}
+        className="h-5 w-5 shrink-0 cursor-pointer accent-amber"
+      />
+      <label htmlFor={checkboxId} className="flex-1 min-w-[10rem] cursor-pointer">
+        <span className={`text-sm font-semibold ${packed ? "text-muted line-through" : "text-ink"}`}>
+          {item.name}
+          {item.quantity > 1 && <span className="ml-1.5 font-mono text-xs text-muted">×{item.quantity}</span>}
+        </span>
+        {item.reason && <span className="block text-xs text-muted mt-0.5">{item.reason}</span>}
+        {forEveryone && <span className="sr-only">Everyone brings their own; this is your copy.</span>}
+      </label>
+      <div className="flex items-center gap-1.5 ml-auto">
+        <select
+          aria-label={`Who's bringing ${item.name}`}
+          value={item.assignee ?? UNASSIGNED}
+          onChange={(e) => onAssign(e.target.value === UNASSIGNED ? null : e.target.value)}
+          className="max-w-[10rem] rounded-full border border-border bg-panel px-3 py-1 text-xs font-semibold text-ink cursor-pointer hover:border-amber focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber"
+        >
+          {assigneeOptions.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          onClick={onEdit}
+          aria-label={`Edit ${item.name}`}
+          className="rounded-lg p-1.5 text-muted hover:text-ink hover:bg-surface-muted border-0 bg-transparent cursor-pointer"
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+            <path d="M11.5 2.5l2 2L6 12H4v-2l7.5-7.5z" strokeLinejoin="round" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          onClick={onRemove}
+          aria-label={`Remove ${item.name}`}
+          className="rounded-lg p-1.5 text-muted hover:text-(--color-error) hover:bg-surface-muted border-0 bg-transparent cursor-pointer"
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
+          </svg>
+        </button>
+      </div>
+    </li>
+  );
+}

@@ -1482,6 +1482,14 @@ function TripPlanningContent({
       router.push(tripId ? `/calendar?id=${encodeURIComponent(tripId)}` : "/calendar");
     });
 
+  // The group packing list (Sprint 3, Story 4): its own page, like the calendar. Members only.
+  const handleViewPacking = tripId
+    ? () => {
+        void flushPlanSave();
+        router.push(routes.tripPacking(tripId));
+      }
+    : undefined;
+
   // Owners and editors can rearrange the plan (and a preview without a saved trip is the viewer's own).
   const canEditPlan = (!tripId || canEditMustVisit) && previewChange === null;
   // Someone who can only look at the trip (a visitor, a shared link): nothing they do is saved, so no save status.
@@ -3289,6 +3297,7 @@ function TripPlanningContent({
         onShare={handleShare}
         onCopy={canCopy ? handleCopy : undefined}
         onMembers={myRole ? () => setIsMembersOpen(true) : undefined}
+        onPacking={myRole ? handleViewPacking : undefined}
         onMustVisits={myRole ? () => openMustVisits() : undefined}
         mustVisitCount={savedMustVisit.length}
         role={myRole === "owner" || myRole === "editor" ? myRole : null}
@@ -4332,12 +4341,22 @@ function TripPlanningContent({
             )}
             {/* A shared trip has no dates to put on a calendar (only its members see them). */}
             {!loadedTrip?.detailsHidden && (
-              <button
-                onClick={handleViewCalendar}
-                className="rounded-lg bg-ink text-white px-4 py-2 text-xs font-semibold border-0 cursor-pointer hover:bg-amber transition-colors"
-              >
-                View Calendar
-              </button>
+              <div className="flex items-center gap-2">
+                {myRole && handleViewPacking && (
+                  <button
+                    onClick={handleViewPacking}
+                    className="rounded-lg border border-ink bg-transparent text-ink px-4 py-2 text-xs font-semibold cursor-pointer hover:border-amber hover:text-amber transition-colors"
+                  >
+                    Packing List
+                  </button>
+                )}
+                <button
+                  onClick={handleViewCalendar}
+                  className="rounded-lg bg-ink text-white px-4 py-2 text-xs font-semibold border-0 cursor-pointer hover:bg-amber transition-colors"
+                >
+                  View Calendar
+                </button>
+              </div>
             )}
           </div>
           )}

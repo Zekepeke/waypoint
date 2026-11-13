@@ -38,6 +38,9 @@ export interface PlanningHeaderProps {
   onMembers?: () => void;
   /** Opens the trip's must-visit places. Omitted for anyone who isn't a member of the trip. */
   onMustVisits?: () => void;
+  /** Opens the trip's packing list. Omitted for anyone who isn't a member. Shown below lg, where the sidebar's own
+   * Packing List button (beside View Calendar) is hidden. */
+  onPacking?: () => void;
   /** How many must-visit places the trip has, shown on the button. */
   mustVisitCount?: number;
   /** The signed-in user's role on this trip, shown as a badge by the title. */
@@ -110,6 +113,7 @@ export default function PlanningHeader({
   onCopy,
   onMembers,
   onMustVisits,
+  onPacking,
   mustVisitCount = 0,
   role = null,
   viewers = [],
@@ -290,6 +294,16 @@ export default function PlanningHeader({
               className="rounded-full border border-stone-800 bg-transparent px-4 py-1.5 text-xs sm:text-sm font-semibold text-stone-900 hover:border-amber hover:text-amber transition-colors cursor-pointer shadow-2xs"
             >
               Members
+            </button>
+          )}
+
+          {onPacking && (
+            <button
+              type="button"
+              onClick={onPacking}
+              className="lg:hidden rounded-full border border-stone-800 bg-transparent px-4 py-1.5 text-xs sm:text-sm font-semibold text-stone-900 hover:border-amber hover:text-amber transition-colors cursor-pointer shadow-2xs"
+            >
+              Packing
             </button>
           )}
 
