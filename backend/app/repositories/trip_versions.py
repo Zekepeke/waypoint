@@ -10,6 +10,9 @@ on every bump, and on its own (no bump) when someone turns sharing on or off.
 
 What does NOT bump: location sharing, and the background fills of weather, photos and place details. They don't
 change what an editor decided, so they must not cause conflicts.
+
+Every edit through mutate_trip also keeps the version it replaces in the trip's history (trip_history.py), and
+records itself on the trip as lastEdit.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from google.cloud import firestore
 from google.cloud.firestore import Client as FirestoreClient
 
 from app.errors import TripConflict, TripNotFound
+from app.repositories import trip_history as history
 
 TRIPS = "trips"
 LIVE = "live"
@@ -84,6 +88,8 @@ def _mutate(
     expected_version: Optional[int],
     updated_by: Optional[str],
     apply: Apply,
+    label: Optional[str],
+    restored_from: Optional[int],
 ) -> int:
     snap = trip_ref.get(transaction=transaction)
     if not snap.exists:
@@ -91,10 +97,13 @@ def _mutate(
     data = snap.to_dict() or {}
     current = stored_version(data)
     check_version(current, expected_version)
+    previous = history.read(transaction, trip_ref, data)  # the version this edit replaces, read before its own reads
 
     fields = apply(transaction, trip_ref, data)
 
-    return queue_bump(transaction, trip_ref, data, updated_by, fields)
+    previous.queue(transaction)
+    edit = history.edit_fields(current + 1, updated_by, datetime.now(timezone.utc), label, restored_from)
+    return queue_bump(transaction, trip_ref, data, updated_by, {**fields, **edit})
 
 
 def mutate_trip(
@@ -103,19 +112,25 @@ def mutate_trip(
     expected_version: Optional[int],
     updated_by: Optional[str],
     apply: Apply,
+    *,
+    label: Optional[str] = None,
+    restored_from: Optional[int] = None,
 ) -> int:
     """Apply an edit to the trip if it is still at expected_version, and return the new version. Raises
     TripNotFound, or TripConflict carrying the version the trip is at now. expected_version None skips the
-    comparison but still bumps (for changes that must always go through, like removing a member)."""
+    comparison but still bumps (for changes that must always go through, like removing a member). `label` names the
+    edit in the version history where its changes alone wouldn't ("Planned the itinerary")."""
     return _mutate(
         db.transaction(max_attempts=_ATTEMPTS), db.collection(TRIPS).document(trip_id),
-        expected_version, updated_by, apply,
+        expected_version, updated_by, apply, label, restored_from,
     )
 
 
 def bump_version(
     db: FirestoreClient, trip_id: str, updated_by: Optional[str], fields: Optional[dict[str, Any]] = None,
+    label: Optional[str] = None,
 ) -> int:
     """Bump the version for a plan that was just generated and saved, writing `fields` with it (what the trip keeps
     about its plan, e.g. derivedStyles) and nothing else."""
-    return mutate_trip(db, trip_id, None, updated_by, lambda transaction, trip_ref, data: dict(fields or {}))
+    return mutate_trip(db, trip_id, None, updated_by, lambda transaction, trip_ref, data: dict(fields or {}),
+                       label=label)

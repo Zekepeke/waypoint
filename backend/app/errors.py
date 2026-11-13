@@ -150,6 +150,15 @@ class TripConflict(DomainError):
 class ExpectedVersionRequired(DomainError): ...
 
 
+# ---- version history ----
+
+
+class VersionNotFound(DomainError): ...
+
+
+class VersionIsCurrent(DomainError): ...
+
+
 class QueryTooShort(DomainError): ...
 
 
@@ -256,6 +265,8 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     NotAMember: (403, "not_a_member", "You are not a member of this trip.", None),
     OwnerOnly: (403, "owner_only", "Only the trip's owner can do that.", None),
     TripConflict: (409, "trip_conflict", "This trip was just updated by someone else.", None),
+    VersionNotFound: (404, "version_not_found", "That version of the trip wasn't found.", None),
+    VersionIsCurrent: (400, "version_is_current", "That's the trip as it is now, so there's nothing to restore.", None),
     ExpectedVersionRequired: (400, "expected_version_required", "Send the trip version you are editing as expectedVersion.", "expectedVersion"),
     QueryTooShort: (400, "query_too_short", "Type at least 2 characters to search.", "q"),
     CannotInviteSelf: (400, "cannot_invite_self", "You can't invite yourself.", "uid"),

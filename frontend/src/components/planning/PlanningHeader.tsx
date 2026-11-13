@@ -40,6 +40,8 @@ export interface PlanningHeaderProps {
   onMustVisits?: () => void;
   /** How many must-visit places the trip has, shown on the button. */
   mustVisitCount?: number;
+  /** Opens the trip's version history. Omitted for anyone who can't restore a version (only owners and editors can). */
+  onVersionHistory?: () => void;
   /** The signed-in user's role on this trip, shown as a badge by the title. */
   role?: "owner" | "editor" | null;
   /** Other members with the trip open right now. */
@@ -109,6 +111,7 @@ export default function PlanningHeader({
   onMembers,
   onMustVisits,
   mustVisitCount = 0,
+  onVersionHistory,
   role = null,
   viewers = [],
   onSettings,
@@ -276,6 +279,12 @@ export default function PlanningHeader({
           {onMustVisits && (
             <Button variant="secondary" size="sm" onClick={onMustVisits}>
               Must-visits ({mustVisitCount})
+            </Button>
+          )}
+
+          {onVersionHistory && (
+            <Button variant="secondary" size="sm" onClick={onVersionHistory}>
+              Version history
             </Button>
           )}
 

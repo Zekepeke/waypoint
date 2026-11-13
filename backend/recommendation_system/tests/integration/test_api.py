@@ -61,7 +61,8 @@ def client(monkeypatch) -> Iterator[tuple[TestClient, FakeStore, list[FakePlaces
         monkeypatch.setattr(service.repo, name, getattr(store, name))
     clients: list[FakePlacesClient] = []
     monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, trip_id: owned_trip(trip_id))
-    monkeypatch.setattr(service.versions, "bump_version", lambda db, trip_id, updated_by, fields=None: 1)
+    monkeypatch.setattr(service.versions, "bump_version", lambda db, trip_id, updated_by, fields=None, label=None: 1)
+    monkeypatch.setattr(service.history, "save_current", lambda db, trip_id: None)  # no trip history without Firestore
 
     async def fake_places():
         c = FakePlacesClient()
@@ -180,7 +181,7 @@ def test_a_generated_plan_stores_the_styles_it_shows_with_the_trip(client, monke
     api, store, _ = client
     bumped: list[dict] = []
     monkeypatch.setattr(service.versions, "bump_version",
-                        lambda db, trip_id, updated_by, fields=None: bumped.append(fields or {}) or 1)
+                        lambda db, trip_id, updated_by, fields=None, label=None: bumped.append(fields or {}) or 1)
     res = api.post("/trips/trip-1/generate?expectedVersion=0", json=BODY)
     assert res.status_code == 200, res.text
     from recommendation_system.config import get_recommender_config

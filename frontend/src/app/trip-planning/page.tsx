@@ -43,6 +43,10 @@ import {
   type TripRouteResult,
   type TripResponse,
   type TripType,
+  getTripVersionPreview,
+  restoreTripVersion,
+  type TripVersion,
+  type TripVersionPreview,
 } from "@/lib/api";
 import { buildFlightLegs, placeFlightLegs } from "@/lib/flightLegs";
 import { buildTripLogistics } from "@/lib/calendarLogistics";
@@ -50,6 +54,7 @@ import { LogisticsTimeline } from "@/components/calendar/TripLogistics";
 import { auth } from "@/lib/firebase";
 import { Button, Modal, Toast } from "@/components/ui";
 import TripMembersPanel from "@/components/planning/TripMembersPanel";
+import VersionHistoryPanel, { formatVersionTime } from "@/components/planning/VersionHistoryPanel";
 import {
   forgetSharedTripWorkspace,
   readSharedTripWorkspace,
@@ -265,6 +270,13 @@ const PREVIEW_TAG: Record<AssistantVisitChange, { label: string; className: stri
   moved: { label: "Moved here in this change", className: "text-(--color-warning)" },
   retimed: { label: "New time in this change", className: "text-(--color-warning)" },
   removed: { label: "Removed in this change", className: "text-muted line-through" },
+};
+// Previewing an earlier version: each stop is marked by how that version differs from the trip now.
+const VERSION_TAG: Record<AssistantVisitChange, { label: string; className: string }> = {
+  added: { label: "Removed since this version", className: "text-(--color-success)" },
+  moved: { label: "On another day now", className: "text-(--color-warning)" },
+  retimed: { label: "At another time now", className: "text-(--color-warning)" },
+  removed: { label: "Added since this version", className: "text-muted line-through" },
 };
 
 /** The trip is gone, or the signed-in user isn't on it (and it isn't public): show "no access", not the raw error. */
@@ -650,6 +662,10 @@ function TripPlanningContent({
 
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [isMembersOpen, setIsMembersOpen] = useState(false);
+  const [isVersionHistoryOpen, setIsVersionHistoryOpen] = useState(false);
+  // An earlier version shown on the planner in place of the trip (nothing changes until Restore).
+  const [versionPreview, setVersionPreview] = useState<TripVersionPreview | null>(null);
+  const [restoringVersion, setRestoringVersion] = useState(false);
   const [accessDenied, setAccessDenied] = useState(false);
   const [accessKind, setAccessKind] = useState<"missing" | "private">("private");
   // Bumped by "Try again" on a trip that failed to load: the loading effect runs again.
@@ -1482,11 +1498,38 @@ function TripPlanningContent({
     });
 
   // Owners and editors can rearrange the plan (and a preview without a saved trip is the viewer's own).
-  const canEditPlan = (!tripId || canEditMustVisit) && previewChange === null;
-  const preview = React.useMemo(
-    () => (previewChange ? previewLocations(locations, previewChange) : null),
-    [locations, previewChange]
+  const canEditPlan = (!tripId || canEditMustVisit) && previewChange === null && versionPreview === null;
+  const previewSource = React.useMemo(
+    () => previewChange ?? (versionPreview ? { preview: { days: versionPreview.days } } : null),
+    [previewChange, versionPreview]
   );
+  const preview = React.useMemo(
+    () => (previewSource ? previewLocations(locations, previewSource) : null),
+    [locations, previewSource]
+  );
+  const previewTags = previewChange ? PREVIEW_TAG : VERSION_TAG;
+
+  // A version being previewed is compared with the trip again when the trip changes (another member's edit, or a
+  // restore here that hit a conflict); a version that's gone, or is now the trip itself, ends the preview.
+  const previewedVersion = versionPreview?.version.version ?? null;
+  const previewComparedAt = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    const shownVersion = loadedTrip?.version;
+    if (!tripId || previewedVersion === null || previewComparedAt.current === shownVersion) return;
+    let cancelled = false;
+    getTripVersionPreview(tripId, previewedVersion)
+      .then((shown) => {
+        if (cancelled) return;
+        previewComparedAt.current = shownVersion;
+        setVersionPreview(shown);
+      })
+      .catch(() => {
+        if (!cancelled) setVersionPreview(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tripId, previewedVersion, loadedTrip?.version]);
   // What the itinerary and map show: the trip's stops, or the previewed change's.
   const shownLocations = preview?.locations ?? locations;
   const editDays = React.useMemo(() => planDays(planDaysState, locations), [planDaysState, locations]);
@@ -2255,6 +2298,42 @@ function TripPlanningContent({
     setTimeEditorError(null);
     setNotice(message);
     window.setTimeout(() => setNotice(""), ms);
+  }
+
+  /** Show an earlier version on the planner in place of the trip, its differences marked. Changes nothing. */
+  async function handlePreviewVersion(version: TripVersion) {
+    if (!tripId) return;
+    try {
+      const shown = await getTripVersionPreview(tripId, version.version);
+      previewComparedAt.current = loadedTrip?.version;
+      setPreviewChange(null);
+      setVersionPreview(shown);
+      setIsVersionHistoryOpen(false);
+      scrollSidebarToTop();
+    } catch (err) {
+      showEditError(err instanceof ApiError ? err.message : "Couldn't open that version. Please try again.");
+    }
+  }
+
+  /** Change the trip to the previewed version. It's a new version, so restoring the one it replaced undoes it. */
+  async function handleRestoreVersion() {
+    if (!tripId || !versionPreview || restoringVersion) return;
+    const when = formatVersionTime(versionPreview.version.at);
+    setRestoringVersion(true);
+    try {
+      await flushPlanSave(); // an edit still saving moves the trip's version first
+      await restoreTripVersion(tripId, versionPreview.version.version);
+      setVersionPreview(null);
+      await refreshWorkspaceRef.current?.({ force: true });
+      flash(`Restored the version from ${when || "earlier"}. To undo it, restore the one before it.`, 6000);
+    } catch (err) {
+      // A trip changed meanwhile shows the conflict toast and loads it; the preview below is compared again.
+      if (!isTripConflict(err)) {
+        showEditError(err instanceof ApiError ? err.message : "Couldn't restore that version. Please try again.");
+      }
+    } finally {
+      setRestoringVersion(false);
+    }
   }
 
   /** Save one version of the plan, one save at a time so they land in order. */
@@ -3279,6 +3358,7 @@ function TripPlanningContent({
         onMembers={myRole ? () => setIsMembersOpen(true) : undefined}
         onMustVisits={myRole ? () => openMustVisits() : undefined}
         mustVisitCount={savedMustVisit.length}
+        onVersionHistory={canEditMustVisit ? () => setIsVersionHistoryOpen(true) : undefined}
         role={myRole === "owner" || myRole === "editor" ? myRole : null}
         viewers={viewers}
         regenerateHref={tripId && canEditMustVisit ? `/trips/create?edit=${encodeURIComponent(tripId)}` : null}
@@ -3534,6 +3614,48 @@ function TripPlanningContent({
                   </div>
                 )}
 
+                {versionPreview && !previewChange && (
+                  <div className="sticky top-0 z-20 rounded-xl border border-ink bg-panel p-3 shadow-md" role="status">
+                    <span className="wp-eyebrow">
+                      Previewing the version from {formatVersionTime(versionPreview.version.at) || "earlier"}
+                    </span>
+                    <p className="mt-1 text-sm leading-snug text-ink">
+                      {versionPreview.version.byName ? `@${versionPreview.version.byName}` : "Someone"}:{" "}
+                      {versionPreview.version.summary.join("; ") || "Edited the trip"}
+                    </p>
+                    {versionPreview.fields.length > 0 && (
+                      <ul className="mt-1.5 space-y-0.5 text-sm leading-snug text-ink">
+                        {versionPreview.fields.map((field) => (
+                          <li key={field.field}>
+                            {field.label}: {field.after} <span className="wp-meta">(now {field.before})</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <p className="wp-meta mt-1.5">
+                      The trip hasn&apos;t changed. Stops{" "}
+                      <span className="text-(--color-success) font-semibold">removed since</span>,{" "}
+                      <span className="text-(--color-warning) font-semibold">moved since</span> and{" "}
+                      <span className="font-semibold line-through">added since</span> are marked.
+                      {versionPreview.days.length === 0 && versionPreview.fields.length === 0 && " This version's itinerary is the same as now."}
+                    </p>
+                    {versionPreview.version.partial && (
+                      <p className="wp-meta mt-1">Restoring it keeps the trip&apos;s current flights and hotels.</p>
+                    )}
+                    <div className="mt-2.5 flex flex-wrap gap-2">
+                      <Button size="sm" loading={restoringVersion} onClick={() => void handleRestoreVersion()}>
+                        Restore
+                      </Button>
+                      <Button size="sm" variant="secondary" onClick={() => setIsVersionHistoryOpen(true)}>
+                        Version history
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => setVersionPreview(null)}>
+                        Back to current
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
                 {visibleDayGroups.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-border p-8 text-center bg-surface/30 my-4">
                     <p className="text-sm font-semibold text-ink">
@@ -3709,8 +3831,8 @@ function TripPlanningContent({
                                   }`}
                                 >
                                   {preview?.diffs[location.id] && (
-                                    <p className={`-mt-1 text-[11px] font-semibold ${PREVIEW_TAG[preview.diffs[location.id]].className}`}>
-                                      {PREVIEW_TAG[preview.diffs[location.id]].label}
+                                    <p className={`-mt-1 text-[11px] font-semibold ${previewTags[preview.diffs[location.id]].className}`}>
+                                      {previewTags[preview.diffs[location.id]].label}
                                     </p>
                                   )}
                                   {placing && nearRank(location.id) >= 0 && (
@@ -5261,7 +5383,10 @@ function TripPlanningContent({
                       beforeApply={flushPlanSave}
                       onTripChanged={(change) => void handleAssistantChange(change)}
                       previewingId={previewChange?.id ?? null}
-                      onPreviewChange={setPreviewChange}
+                      onPreviewChange={(change) => {
+                        if (change) setVersionPreview(null);
+                        setPreviewChange(change);
+                      }}
                       expanded={assistantExpanded}
                       onToggleExpanded={toggleAssistantExpanded}
                     />
@@ -5409,6 +5534,15 @@ function TripPlanningContent({
             if (tripId) forgetSharedTripWorkspace(tripId);
             handleBack();
           }}
+        />
+      </Modal>
+
+      <Modal open={isVersionHistoryOpen} onClose={() => setIsVersionHistoryOpen(false)} title="Version history" size="wide">
+        <VersionHistoryPanel
+          tripId={tripId || ""}
+          tripVersion={loadedTrip?.version}
+          previewingVersion={versionPreview?.version.version ?? null}
+          onPreview={(version) => void handlePreviewVersion(version)}
         />
       </Modal>
     </div>

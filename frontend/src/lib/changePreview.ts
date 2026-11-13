@@ -1,5 +1,5 @@
 import type { TripLocation } from "@/components/planning/types";
-import type { AssistantChangeSet, AssistantVisit, AssistantVisitChange } from "@/lib/assistant";
+import type { AssistantDayDiff, AssistantVisit, AssistantVisitChange } from "@/lib/assistant";
 
 /** The itinerary as an assistant change would leave it (Story 9's "Preview on trip"): the trip page shows these in
  * place of its own stops, each changed one marked, without changing anything. Days the change doesn't touch are
@@ -38,7 +38,10 @@ function minutes(hhmm: string | null | undefined): number {
   return (h || 0) * 60 + (m || 0);
 }
 
-export function previewLocations(locations: TripLocation[], change: AssistantChangeSet): ChangePreview {
+/** Anything with a day-by-day before/after: an assistant change, or an earlier version of the trip. */
+export type PreviewSource = { preview: { days: AssistantDayDiff[] } };
+
+export function previewLocations(locations: TripLocation[], change: PreviewSource): ChangePreview {
   const changedDays = new Set(change.preview.days.map((day) => day.dayNumber));
   const known = new Map(locations.map((loc) => [keyOf(loc.placeId, loc.name), loc]));
   const shown: TripLocation[] = locations.filter((loc) => !changedDays.has(loc.dayNumber ?? 1));
