@@ -228,6 +228,18 @@ class TripPhotoUnreadable(DomainError): ...
 class TripPhotoNotFound(DomainError): ...
 
 
+class PackingItemNotFound(DomainError): ...
+
+
+class PackingListFull(DomainError): ...
+
+
+class InvalidAssignee(DomainError): ...
+
+
+class NoItinerary(DomainError): ...
+
+
 # (HTTP status, code, message, field)
 _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     MissingToken: (401, "MISSING_TOKEN", "Authentication is required.", None),
@@ -295,6 +307,11 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     TripPhotoUnsupported: (415, "PHOTO_UNSUPPORTED", "Only JPEG, PNG or WebP photos can be used.", "photo"),
     TripPhotoUnreadable: (422, "PHOTO_UNREADABLE", "We couldn't read that photo. Try another one.", "photo"),
     TripPhotoNotFound: (404, "PHOTO_NOT_FOUND", "This trip has no photo of its own.", None),
+    # The group packing list (app/services/packing.py).
+    PackingItemNotFound: (404, "PACKING_ITEM_NOT_FOUND", "That item isn't on this packing list anymore.", None),
+    PackingListFull: (422, "PACKING_LIST_FULL", "This packing list is full. Remove some items to add more.", None),
+    InvalidAssignee: (422, "INVALID_ASSIGNEE", "Items can be assigned to everyone or to someone on this trip.", "assignee"),
+    NoItinerary: (409, "NO_ITINERARY", "This trip has no itinerary yet. Generate one first, then suggest a packing list from it.", None),
 }
 
 # Transient Firestore failures are our fault, not the caller's.

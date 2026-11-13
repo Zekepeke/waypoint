@@ -1,0 +1,87 @@
+"""The group packing list's API shapes (Sprint 3, Story 4; routers/packing.py)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic.alias_generators import to_camel
+
+from app.services.packing_rules import PackingCategory
+
+# Who brings an item: "everyone" (each member packs their own), one member's uid, or None (not decided yet).
+EVERYONE = "everyone"
+MAX_ITEMS = 200  # a list this long is plenty, and keeps its one Firestore doc small
+
+
+class _CamelModel(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+
+class PackingItemOut(_CamelModel):
+    id: str
+    name: str
+    category: PackingCategory
+    quantity: int
+    source: Literal["suggested", "custom"]
+    rule_key: Optional[str] = None
+    reason: Optional[str] = None  # why it was suggested ("Rain likely on Day 2 (60% chance)")
+    assignee: Optional[str] = None  # "everyone", a current member's uid, or None
+    # Who checked it off, and when. On an "everyone" item each member checks their own; any other item is packed
+    # once anyone checks it. Current members only.
+    packed_by: dict[str, datetime] = Field(default_factory=dict)
+    created_by: Optional[str] = None
+    updated_at: Optional[datetime] = None
+
+
+class PackingGeneration(_CamelModel):
+    """What the last generate call changed, for a "3 new suggestions" note."""
+
+    added: int = 0
+    updated: int = 0
+    removed: int = 0
+
+
+class PackingListOut(_CamelModel):
+    items: list[PackingItemOut] = Field(default_factory=list)  # by category, then the order they were suggested or added
+    generated_at: Optional[datetime] = None  # None until suggestions were first generated
+    generated_for_version: Optional[int] = None  # the trip's version they were generated from
+    trip_version: int = 0
+    # The trip changed since the suggestions were made: regenerating may add some.
+    stale: bool = False
+    generation: Optional[PackingGeneration] = None  # set only on the response to a generate call
+
+
+def _clean_name(value: str) -> str:
+    cleaned = " ".join(value.split())
+    if not cleaned:
+        raise ValueError("Give the item a name.")
+    return cleaned
+
+
+class PackingItemCreate(_CamelModel):
+    name: str = Field(min_length=1, max_length=80)
+    category: PackingCategory = "Misc"
+    quantity: int = Field(default=1, ge=1, le=99)
+    assignee: Optional[str] = Field(default=None, max_length=128)
+
+    _name = field_validator("name")(_clean_name)
+
+
+class PackingItemUpdate(_CamelModel):
+    """Only the fields sent change; send "assignee": null to unassign."""
+
+    name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    category: Optional[PackingCategory] = None
+    quantity: Optional[int] = Field(default=None, ge=1, le=99)
+    assignee: Optional[str] = Field(default=None, max_length=128)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: Optional[str]) -> Optional[str]:
+        return None if value is None else _clean_name(value)
+
+
+class PackedUpdate(_CamelModel):
+    packed: bool
