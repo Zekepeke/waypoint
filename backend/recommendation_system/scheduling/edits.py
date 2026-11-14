@@ -78,8 +78,11 @@ def closed_reason(base: Activity, day_date: date, start_time: str, end_time: str
 
 
 def activity_from_recommendation(rec: Recommendation, config: RecommenderConfig) -> Activity:
-    """A scored place as a visit in the plan (times are set by the caller)."""
+    """A scored place as a visit a traveler added to the plan (times are set by the caller). Every caller is one of the
+    traveler's own adds (an edit, a swap, a personal plan, the assistant), so the visit's source is "user"; the planner
+    makes its visits in timing.py."""
     return Activity(
+        source="user",
         place_id=rec.place_id,
         name=rec.name,
         category=rec.category,

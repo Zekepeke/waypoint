@@ -47,6 +47,7 @@ class Trip:
             yield FakePlacesClient(config)
 
         app.dependency_overrides[dependencies.require_profile] = lambda: owner
+        app.dependency_overrides[dependencies.optional_profile] = lambda: owner  # reads check the token themselves
         app.dependency_overrides[get_db] = lambda: db
         app.dependency_overrides[get_places_client] = fake_places
         self.api = TestClient(app)
