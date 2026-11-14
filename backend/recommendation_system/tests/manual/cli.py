@@ -257,7 +257,8 @@ def print_result(result: engine.GenerationResult, elapsed: float, top: int) -> N
         for a in d.activities:
             travel = f"  +{a.travel_minutes_from_previous}m travel" if a.travel_minutes_from_previous else ""
             score = f"  {a.score:.2f}" if a.score is not None else ""
-            mark = "★ " if a.place_id and a.place_id == d.pillar_place_id else ("🍽 " if a.is_meal else "")
+            mark = ("📌 PINNED " if a.source == "pinned" else "★ " if a.place_id and a.place_id == d.pillar_place_id
+                    else ("🍽 " if a.is_meal else ""))
             rec = by_id.get(a.place_id) if a.place_id else None
             where = ""
             if rec is not None and rec.segment == "route":
@@ -268,10 +269,33 @@ def print_result(result: engine.GenerationResult, elapsed: float, top: int) -> N
             print(f"    {a.start_time}-{a.end_time}  {mark}{a.name} ({a.category}){score}{travel}{where}")
 
 
-async def run(spec: dict[str, Any], client: PlacesClient, config: RecommenderConfig) -> tuple[engine.GenerationResult, float]:
+def parse_pins(pins: list[str], spec: dict[str, Any]) -> list[Any]:
+    """--pin "DAY|HH:MM-HH:MM|Title|Venue|lat,lng" (DAY counts from 1) as the planner's fixed blocks."""
+    from datetime import date, timedelta
+
+    from recommendation_system.domain import LatLng
+    from recommendation_system.scheduling.pinned import FixedBlock, minutes
+
+    start = date.fromisoformat(spec["startDate"])
+    blocks = []
+    for i, pin in enumerate(pins):
+        day, times, title, venue, where = (part.strip() for part in pin.split("|"))
+        begin, end = times.split("-")
+        lat, lng = (float(x) for x in where.split(","))
+        blocks.append(FixedBlock(pinned_id=f"pin{i + 1}", title=title, day=start + timedelta(days=int(day) - 1),
+                                 start=minutes(begin), end=minutes(end), location=LatLng(lat, lng), venue_name=venue))
+    return blocks
+
+
+async def run(spec: dict[str, Any], client: PlacesClient, config: RecommenderConfig,
+              pinned: Optional[list[Any]] = None) -> tuple[engine.GenerationResult, float]:
+    """Plan as the app does: stay days plan around pinned items, travel days get theirs put in after (service)."""
+    from recommendation_system.api.service import _with_pinned
+
     request = GenerateRequest.model_validate(spec)
     started = time.perf_counter()
-    result = await engine.generate(request, client, config)
+    result = await engine.generate(request, client, config, pinned=pinned or ())
+    _with_pinned(result, pinned or [], config)
     return result, time.perf_counter() - started
 
 
@@ -316,6 +340,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--json", type=Path, help="write the full result to this file")
     parser.add_argument("--save", metavar="TRIP_ID", help="also store the result in Firestore under trips/TRIP_ID")
     parser.add_argument("--top", type=int, default=15, help="how many scored candidates to list")
+    parser.add_argument("--pin", action="append", default=[], metavar='"DAY|HH:MM-HH:MM|TITLE|VENUE|LAT,LNG"',
+                        help="a pinned item (an event at a fixed time) on trip day DAY (1 = the first); repeatable")
     args = parser.parse_args(argv)
 
     config = load_config(args.config) if args.config else load_config()
@@ -339,9 +365,11 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     print("\nCalling the real APIs (Geoapify/OpenStreetMap, Wikipedia/Wikidata, Mapbox)...")
 
+    pinned = parse_pins(args.pin, spec)
+
     async def go() -> tuple[engine.GenerationResult, float]:
         async with make_client() as client:
-            return await run(spec, client, config)
+            return await run(spec, client, config, pinned)
 
     try:
         result, elapsed = asyncio.run(go())
@@ -360,6 +388,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             "counts": result.counts.model_dump(by_alias=True),
             "recommendations": [r.model_dump(by_alias=True, mode="json") for r in result.recommendations],
             "warnings": result.warnings,
+            "pinned": [{"day": b.day.isoformat(), "start": b.start, "end": b.end, "title": b.title,
+                        "venue": b.venue_name} for b in pinned],
         }, indent=2))
         print(f"\nWrote {args.json}")
     if args.save:

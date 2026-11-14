@@ -1,0 +1,185 @@
+"""The planner on stay days with pinned items (PlanContext.fixed_blocks, day_clock.py): each pinned stop is in its day
+at its time, nothing overlaps it or leaves too little time to get to or from its venue, meals move around it or are
+skipped, must-visits are planned around it, and its venue isn't also a visit that day. Without any, plans are
+exactly as before (also checked against saved plans when this changed)."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import date, datetime, timezone
+from typing import Optional
+
+from recommendation_system import engine
+from recommendation_system.api import service
+from recommendation_system.domain import LatLng
+from recommendation_system.scheduling.pinned import FixedBlock, minutes
+from recommendation_system.schemas import Day
+from recommendation_system.tests.fakes.places import FakePlacesClient, poi_id
+from recommendation_system.tests.helpers import make_request, road_trip_request
+
+NOW = datetime(2026, 10, 1, tzinfo=timezone.utc)
+DAY1, DAY2 = date(2026, 11, 2), date(2026, 11, 3)
+BARCELONA = LatLng(41.3874, 2.1686)
+
+
+def block(day: date, start: str, end: str, pid: str = "pin1", *, title: str = "Concert", venue: str = "Palau",
+          at: LatLng = BARCELONA, place_id: Optional[str] = None) -> FixedBlock:
+    return FixedBlock(pinned_id=pid, title=title, day=day, start=minutes(start), end=minutes(end), location=at,
+                      venue_name=venue, venue_place_id=place_id)
+
+
+def plan(config, request=None, *blocks: FixedBlock):
+    return asyncio.run(engine.generate(request or make_request(), FakePlacesClient(config), config, now=NOW,
+                                       pinned=blocks))
+
+
+def the_day(result, when: date) -> Day:
+    return next(d for d in result.days if d.date == when)
+
+
+def assert_clear_of_pins(day: Day) -> None:
+    """In time order, nothing overlapping, and a pinned stop reached and left with the travel time it takes."""
+    acts = day.activities
+    assert [a.start_time for a in acts] == sorted(a.start_time for a in acts), [(a.name, a.start_time) for a in acts]
+    for prev, nxt in zip(acts, acts[1:]):
+        assert minutes(prev.end_time) <= minutes(nxt.start_time), (prev.name, prev.end_time, nxt.name, nxt.start_time)
+        if prev.source == "pinned" or nxt.source == "pinned":
+            assert minutes(prev.end_time) + nxt.travel_minutes_from_previous <= minutes(nxt.start_time), \
+                (prev.name, prev.end_time, nxt.travel_minutes_from_previous, nxt.name, nxt.start_time)
+
+
+def pinned_stops(day: Day) -> list[tuple[str, str, str]]:
+    return [(a.pinned_id or "", a.start_time, a.end_time) for a in day.activities if a.source == "pinned"]
+
+
+def test_a_block_mid_day_has_visits_before_and_after_it(config):
+    result = plan(config, None, block(DAY1, "14:00", "16:00"))
+    day = the_day(result, DAY1)
+    assert pinned_stops(day) == [("pin1", "14:00", "16:00")]
+    assert_clear_of_pins(day)
+    visits = [a for a in day.activities if a.source == "planner" and not a.is_meal]
+    assert any(a.end_time <= "14:00" for a in visits) and any(a.start_time >= "16:00" for a in visits)
+    stop = next(a for a in day.activities if a.source == "pinned")
+    assert stop.place_id is None and stop.category == "event"
+
+
+def test_a_block_over_lunch_moves_lunch_after_it_or_skips_it(config):
+    result = plan(config, None, block(DAY1, "12:00", "14:00"))
+    day = the_day(result, DAY1)
+    assert_clear_of_pins(day)
+    lunch_window = config.meals.lunch
+    meals = [a for a in day.activities if a.is_meal]
+    lunch = [a for a in meals if minutes("11:00") <= minutes(a.start_time) <= lunch_window.latest + 60]
+    for a in lunch:  # if it's kept, it's after the event and close to its window
+        assert minutes(a.start_time) >= minutes("14:00")
+    assert len(meals) >= 2  # breakfast and dinner are untouched
+
+
+def test_two_blocks_in_one_day(config):
+    result = plan(config, None, block(DAY1, "10:00", "11:30", "a"), block(DAY1, "19:00", "21:00", "b", title="Opera"))
+    day = the_day(result, DAY1)
+    assert pinned_stops(day) == [("a", "10:00", "11:30"), ("b", "19:00", "21:00")]
+    assert_clear_of_pins(day)
+    assert [a.name for a in day.activities].count("Concert") == 1
+
+
+def test_blocks_at_the_start_and_the_end_of_the_day(config):
+    result = plan(config, None, block(DAY1, "07:00", "09:00", "early", title="Sunrise tour"),
+                  block(DAY1, "21:30", "23:30", "late", title="Late show"))
+    day = the_day(result, DAY1)
+    assert pinned_stops(day) == [("early", "07:00", "09:00"), ("late", "21:30", "23:30")]
+    assert_clear_of_pins(day)
+    assert day.activities[0].source == "pinned" and day.activities[-1].source == "pinned"
+    assert any(a.source == "planner" and not a.is_meal for a in day.activities)
+
+
+def test_a_must_visit_is_planned_around_a_block_not_dropped(config):
+    # A bookshop nothing but the must-visit list would pick: it's only planned because it's a must-visit.
+    name = "Llibreria Petita"
+    request = make_request(mustVisit=[{"placeId": poi_id(name), "name": name}])
+    on, visit = next((d.date, a) for d in plan(config, request).days for a in d.activities if a.name == name)
+    # An event right over the time the planner gave it, across town.
+    result = plan(config, request, block(on, visit.start_time, visit.end_time, at=LatLng(41.40, 2.15)))
+    assert pinned_stops(the_day(result, on)) == [("pin1", visit.start_time, visit.end_time)]
+    placed = [a for d in result.days for a in d.activities if a.name == name]
+    assert len(placed) == 1 and placed[0].must_visit
+    for d in result.days:
+        assert_clear_of_pins(d)
+    assert not any(name in w for w in result.warnings)
+
+
+def test_the_pinned_venue_isnt_also_a_visit_that_day(config):
+    before = plan(config)
+    visit = next(a for a in the_day(before, DAY1).activities if a.place_id and not a.is_meal)
+    venue = LatLng(visit.location.lat, visit.location.lng)
+    # An evening event at a place the plan visits that day, named as the plan names it (no shared place id).
+    result = plan(config, None, block(DAY1, "21:00", "22:30", venue=visit.name, at=venue))
+    day = the_day(result, DAY1)
+    assert visit.place_id not in [a.place_id for a in day.activities]
+    assert pinned_stops(day) == [("pin1", "21:00", "22:30")]
+    # ... and by the provider's id when it's the same as the place's.
+    by_id = plan(config, None, block(DAY1, "21:00", "22:30", venue="Some hall", place_id=visit.place_id,
+                                     at=LatLng(0, 0)))
+    assert visit.place_id not in [a.place_id for a in the_day(by_id, DAY1).activities]
+
+
+def test_no_blocks_or_blocks_outside_the_trip_plan_exactly_as_without(config):
+    plain = plan(config)
+    outside = plan(config, None, block(date(2027, 1, 1), "10:00", "12:00"))
+    assert [d.model_dump() for d in plain.days] == [d.model_dump() for d in outside.days]
+    assert plain.warnings == outside.warnings
+
+
+def test_on_a_travel_day_the_stop_is_put_in_after_planning(config):
+    request = road_trip_request()
+    driving = next(d for d in plan(config, request).days if d.kind == "transit")
+    pin = block(driving.date, "20:00", "21:00", at=LatLng(35.0, -106.6))
+    result = plan(config, request, pin)
+    assert not pinned_stops(the_day(result, driving.date))  # the planner leaves travel days to the placement
+    service._with_pinned(result, [pin], config)
+    day = the_day(result, driving.date)
+    assert pinned_stops(day) == [("pin1", "20:00", "21:00")]
+    assert any("travel day" in w for w in result.warnings)
+
+
+def test_a_stay_day_isnt_placed_twice_after_planning(config):
+    pin = block(DAY1, "14:00", "16:00")
+    result = plan(config, None, pin)
+    before = [d.model_dump() for d in result.days]
+    service._with_pinned(result, [pin], config)
+    assert [d.model_dump() for d in result.days] == before
+
+
+def _dinners(day: Day, config) -> list:
+    """Meals that start in the afternoon or evening (dinner, moved or not)."""
+    return [a for a in day.activities if a.is_meal and minutes(a.start_time) >= config.meals.dinner.earliest - 120]
+
+
+def test_an_evening_event_moves_dinner_up_before_it_rather_than_skipping_it(config):
+    # A 19:30 opera running past the dinner window (18:30-20:30 starts): dinner can't go after it, nor in its
+    # window before it, so it starts up to 90 minutes early instead.
+    result = plan(config, None, block(DAY2, "19:30", "22:00", title="Opera"))
+    day = the_day(result, DAY2)
+    assert_clear_of_pins(day)
+    dinner = _dinners(day, config)
+    assert len(dinner) == 1, [(a.name, a.start_time) for a in day.activities]
+    earliest = config.meals.dinner.earliest
+    assert earliest - 90 <= minutes(dinner[0].start_time) < earliest
+    assert dinner[0].end_time <= "19:30"
+
+
+def test_a_packed_afternoon_leaves_room_for_the_early_dinner(config):
+    request = make_request(preferences={"styles": ["museums", "food", "sightseeing"], "pace": "packed"})
+    result = plan(config, request, block(DAY2, "19:00", "21:30", title="Game"))
+    day = the_day(result, DAY2)
+    assert_clear_of_pins(day)
+    dinner = _dinners(day, config)
+    assert len(dinner) == 1 and dinner[0].end_time <= "19:00"
+
+
+def test_dinner_is_skipped_only_when_even_the_early_slot_doesnt_fit(config):
+    # 17:30 is too soon for a 75-minute dinner starting at 17:00 at the earliest.
+    result = plan(config, None, block(DAY2, "17:30", "22:00", title="Long show"))
+    day = the_day(result, DAY2)
+    assert_clear_of_pins(day)
+    assert _dinners(day, config) == []

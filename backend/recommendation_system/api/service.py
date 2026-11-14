@@ -340,7 +340,7 @@ async def generate_for_trip(
     lap("stored_pool")
 
     try:
-        result = await engine.generate(request, client, config, pool=pool, now=now)
+        result = await engine.generate(request, client, config, pool=pool, now=now, pinned=pinned)
     except _TRAVELERS_TO_FIX:
         raise  # a 422 that says what to change
     except Exception as exc:
@@ -466,16 +466,17 @@ async def generate_for_trip(
 
 
 def _with_pinned(result: GenerationResult, pinned: Sequence[FixedBlock], config: RecommenderConfig) -> None:
-    """Put each pinned item into its day of the new plan at its time (scheduling/pinned.py), as adding it did: the
-    places it overlaps go back to the suggestions. A must-visit it overlaps makes way, with a warning: the item was on
-    the trip first. Items whose day the plan doesn't have are left for the traveler (they're flagged)."""
+    """Pinned items on the plan's travel days (driving, transit, the way home), which the planner doesn't walk with a
+    day clock: each goes into its day at its time as adding it did (scheduling/pinned.py), the places it overlaps back
+    to the suggestions, and a must-visit it overlaps makes way, with a warning. Stay days already have theirs (the
+    planner plans around them), and items whose day the plan doesn't have are left for the traveler (flagged)."""
     if not pinned:
         return
     days = {d.date: i for i, d in enumerate(result.days)}
     by_id = {r.place_id: r for r in result.recommendations}
     for block in sorted(pinned, key=lambda b: (b.day, b.start)):
         i = days.get(block.day)
-        if i is None:
+        if i is None or any(a.pinned_id == block.pinned_id for a in result.days[i].activities):
             continue
         placement = place_pinned(result.days[i], block, config, must_visit="make_way")
         result.days[i] = placement.day

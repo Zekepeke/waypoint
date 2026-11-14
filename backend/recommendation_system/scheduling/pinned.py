@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Literal, Optional
+from typing import Iterable, Literal, Optional
 
 from app.errors import MustVisitOverlap
 from recommendation_system import geo
@@ -92,14 +92,27 @@ def _normalized(name: str) -> str:
     return " ".join(name.lower().split())
 
 
+def is_venue(place_id: Optional[str], name: str, location: Optional[LatLng], block: FixedBlock) -> bool:
+    """Whether a place is the block's venue: the same place id, or the same name within SAME_VENUE_KM."""
+    if block.venue_place_id and place_id == block.venue_place_id:
+        return True
+    return (location is not None and _normalized(name) == _normalized(block.venue_name)
+            and geo.haversine_km(location, block.location) <= SAME_VENUE_KM)
+
+
 def is_same_venue(activity: Activity, block: FixedBlock) -> bool:
     if activity.source == "pinned":
         return False
-    if block.venue_place_id and activity.place_id == block.venue_place_id:
-        return True
-    return (activity.location is not None and _normalized(activity.name) == _normalized(block.venue_name)
-            and geo.haversine_km(LatLng(activity.location.lat, activity.location.lng), block.location)
-            <= SAME_VENUE_KM)
+    where = LatLng(activity.location.lat, activity.location.lng) if activity.location is not None else None
+    return is_venue(activity.place_id, activity.name, where, block)
+
+
+def blocks_by_day(blocks: Iterable[FixedBlock]) -> dict[date, list[FixedBlock]]:
+    """PlanContext.fixed_blocks: each day's blocks in time order."""
+    by_day: dict[date, list[FixedBlock]] = {}
+    for block in sorted(blocks, key=lambda b: (b.day, b.start)):
+        by_day.setdefault(block.day, []).append(block)
+    return by_day
 
 
 def _meal_window(meal: Activity, config: RecommenderConfig) -> MealWindow:
