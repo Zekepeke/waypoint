@@ -36,6 +36,8 @@ export interface PlanningHeaderProps {
   onCopy?: () => void;
   /** Opens the members panel. Omitted for anyone who isn't a member of the trip. */
   onMembers?: () => void;
+  /** Finish the trip's planning (owners and editors): it opens as the trip and its photo album from then on. */
+  onFinish?: () => void;
   /** Opens the trip's must-visit places. Omitted for anyone who isn't a member of the trip. */
   onMustVisits?: () => void;
   /** How many must-visit places the trip has, shown on the button. */
@@ -109,6 +111,7 @@ export default function PlanningHeader({
   onShare,
   onCopy,
   onMembers,
+  onFinish,
   onMustVisits,
   mustVisitCount = 0,
   role = null,
@@ -281,6 +284,16 @@ export default function PlanningHeader({
             <Button variant="secondary" size="sm" onClick={onMustVisits}>
               Must-visits ({mustVisitCount})
             </Button>
+          )}
+
+          {onFinish && (
+            <button
+              type="button"
+              onClick={onFinish}
+              className="rounded-full border border-stone-800 bg-stone-900 px-4 py-1.5 text-xs sm:text-sm font-semibold text-white hover:bg-amber hover:border-amber transition-colors cursor-pointer shadow-2xs"
+            >
+              Finish trip plan
+            </button>
           )}
 
           {onMembers && (

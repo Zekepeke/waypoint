@@ -32,6 +32,14 @@ scoring:
   secondary_type_affinity: 0.7 # one of its other types is
   max_reasons: 3
   strong_notability: 20        # Wikipedia editions at which fame is worth a reason string
+  # Categories a trip gets only a little of. Every city has dozens of churches, temples and mosques, most of them
+  # local parishes in OpenStreetMap with a Wikipedia article or two, and sightseeing styles take them in as
+  # landmarks: a plan full of them reads like a pilgrimage. So only the famous ones count (Sagrada Familia ~110
+  # editions, Notre-Dame ~90, Senso-ji ~60, St Patrick's in New York ~45; a cathedral known only locally is 10-20),
+  # and only a few a trip: one per `per_days` days, most famous first. A world-famous one (`iconic_notability`:
+  # St Peter's, the Pantheon, Hagia Sophia) is planned whatever the cap, and counts toward it; so is a must-visit.
+  limited_categories:
+    worship: {min_notability: 30, per_days: 3, iconic_notability: 80}
 
 # Meal spots are scored on their own terms, so the best local food wins over chains: serving the
 # country's own cuisine (local_cuisines below; from OSM's cuisine tag), famous enough for Wikipedia
@@ -245,6 +253,16 @@ search:
   # budget, so more were dropped: it gets long_trip_deadline_s instead.
   long_trip_deadline_s: 5.0
   long_trip_km: 1000
+  # Credits and the free plan's rate (Geoapify: 3,000 credits a day, 5 requests a second, shared by the team): a
+  # generation makes at most max_place_searches category searches (each a request, and a credit per 20 results).
+  # A trip with many stops gets fewer bubbles a stop (never under min_bubbles_per_stop) rather than more searches,
+  # its own stops first; anything still over is thinned along the route. Requests are spaced
+  # geoapify_requests_per_second apart, so the deadline grows with how many there are (up to max_deadline_s).
+  max_place_searches: 36
+  stop_search_share: 0.7       # of max_place_searches, for a road trip's stops (the rest: meals and stays en route)
+  min_bubbles_per_stop: 2
+  geoapify_requests_per_second: 4.5
+  max_deadline_s: 12.0
   # When resolving what the user typed, only areas count (a city, region or park), never businesses
   # that share the name ("Barcelona" -> the city, not FC Barcelona's stadium). These are Geoapify
   # result types (autocomplete) and category prefixes (place details).

@@ -672,12 +672,23 @@ class TripOut(_CamelModel):
     # What its plan spends a day on the ground for one traveler (visits, meals, getting around; not getting there or
     # lodging), from recommendation_system.budget.daily_cost_usd. None until a plan with costs is made or read.
     daily_cost_usd: Optional[float] = None
+    # What the trip comes to for one traveler, flights and places to stay included (estimated when not priced), from
+    # recommendation_system.budget.total_cost_usd: what trips are matched by. None until a plan with costs is made.
+    cost_usd: Optional[float] = None
     # The stops' points in driving order, for Browse Trips' map preview (app/services/trip_preview.py). None on a trip
     # whose plan hasn't been generated or read since this was added (filled in like derived_styles).
     map_points: Optional[list[MapPoint]] = None
     # Travelers' ratings, totalled (app/services/ratings.py): what listings show the average of.
     rating_sum: float = 0.0
     rating_count: int = 0
+    # When its planning was finished (PUT /trips/{tripId}/finished): from then on its people see the trip itself
+    # and its shared photo album, not the planner. None while it's being planned.
+    finished_at: Optional[datetime] = None
+    finished_by: Optional[str] = None
+    # When the trip was ended for good (POST /trips/{tripId}/end, the owner only, once it's finished): nothing on it
+    # can be changed from then on (app/services/trip_ended.py), and it goes on to its review.
+    ended_at: Optional[datetime] = None
+    ended_by: Optional[str] = None
     # Set only on what a visitor (not a member) is sent: its dates are moved and its hotels and flights are generic
     # (app/services/shared_view.py), so the page shows Day 1, Day 2... and "Hotel" / "Flight".
     details_hidden: bool = False
@@ -810,3 +821,66 @@ class AdditionalLocationAdd(_CamelModel):
     name: str = Field(min_length=1, max_length=200)
     latitude: float = Field(ge=-90, le=90)
     longitude: float = Field(ge=-180, le=180)
+
+
+class FinishedUpdate(_CamelModel):
+    """Body of PUT /trips/{tripId}/finished: planning done (the trip view and its photo album from now on), or
+    back to planning."""
+
+    finished: bool
+
+
+class AlbumLocation(_CamelModel):
+    """Where an album photo was taken: one of the trip's places (by its id), or a name the traveler typed; and
+    where on the map, when known (from the photo, or the place)."""
+
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    place_id: Optional[str] = Field(default=None, max_length=300)
+    lat: Optional[float] = Field(default=None, ge=-90, le=90)
+    lng: Optional[float] = Field(default=None, ge=-180, le=180)
+
+
+class AlbumPhotoOut(_CamelModel):
+    """A photo in a trip's shared album (GET /trips/{tripId}/album). Its image is GET .../album/{id}/image."""
+
+    id: str
+    # Which day of the trip it's from (1 = the first), and when it was taken, when known.
+    day: Optional[int] = None
+    taken_at: Optional[datetime] = None
+    location: Optional[AlbumLocation] = None
+    caption: Optional[str] = None
+    width: int
+    height: int
+    uploaded_by: str
+    uploaded_by_username: Optional[str] = None
+    created_at: datetime
+
+
+class AlbumOut(_CamelModel):
+    photos: list[AlbumPhotoOut]
+    # How many more the album can take.
+    remaining: int
+
+
+class JournalEntryIn(_CamelModel):
+    """Body of POST /trips/{tripId}/journal: what the traveler wrote, the day it's about, and where (both optional)."""
+
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    day: Optional[int] = Field(default=None, ge=1, le=60)
+    location: Optional[AlbumLocation] = None
+
+
+class JournalEntryOut(_CamelModel):
+    """An entry in a trip's shared journal (GET /trips/{tripId}/journal)."""
+
+    id: str
+    text: str
+    day: Optional[int] = None
+    location: Optional[AlbumLocation] = None
+    created_by: str
+    created_by_username: Optional[str] = None
+    created_at: datetime
+
+
+class JournalOut(_CamelModel):
+    entries: list[JournalEntryOut]

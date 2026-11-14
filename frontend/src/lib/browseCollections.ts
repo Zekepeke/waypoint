@@ -24,15 +24,37 @@ export interface TripCollection {
   tripType?: TripType;
 }
 
+/**
+ * Every collection, in the order the tab shows them (the same ids and filters as COLLECTIONS in
+ * backend/app/services/browse.py). Each holds Waypoint's curated trips and travelers' trips rated 4.6 or higher; one
+ * no trip fits yet isn't shown until one does, so new ones can be added ahead of the trips for them.
+ */
 export const COLLECTIONS: TripCollection[] = [
   { id: "weekend", title: "Weekend getaways", blurb: "Three days or less, for a long weekend.", filters: { maxDays: 3 } },
   { id: "week", title: "A week away", blurb: "Five to nine days: time to settle in.", filters: { minDays: 5, maxDays: 9 } },
+  { id: "long", title: "The long way", blurb: "Ten days or more, for the trip of the year.", filters: { minDays: 10 } },
   { id: "road", title: "Road trips", blurb: "Stop by stop, with the drive part of the trip.", filters: {}, tripType: "road_trip" },
+  { id: "scenic", title: "Scenic drives", blurb: "Road trips for the views and the stops along the way.", filters: { styles: ["roadside", "nature"] }, tripType: "road_trip" },
+  { id: "city", title: "City breaks", blurb: "One city, its neighborhoods and its sights.", filters: { styles: ["cities"] }, tripType: "destination" },
   { id: "food", title: "For food lovers", blurb: "Markets, local dishes and places worth the wait.", filters: { styles: ["food"] } },
-  { id: "outdoors", title: "Into the outdoors", blurb: "Parks, coastlines and trails.", filters: { styles: ["nature", "beaches", "adventure", "parks"] } },
+  { id: "outdoors", title: "Into the outdoors", blurb: "National parks, gardens and trails.", filters: { styles: ["nature", "parks"] } },
+  { id: "beaches", title: "Beach escapes", blurb: "Sand, coastlines and time by the water.", filters: { styles: ["beaches"] } },
+  { id: "adventure", title: "For the adventurous", blurb: "Hikes, slopes and something to get the heart going.", filters: { styles: ["adventure"] } },
   { id: "culture", title: "Museums & culture", blurb: "Galleries, landmarks and history.", filters: { styles: ["museums", "sightseeing"] } },
+  { id: "history", title: "History buffs", blurb: "Old towns, monuments and the stories behind them.", filters: { styles: ["history", "landmarks"] } },
+  { id: "art", title: "Art & performance", blurb: "Galleries, theaters and concert halls.", filters: { styles: ["art"] } },
+  { id: "nightlife", title: "After dark", blurb: "Bars, shows and nights out.", filters: { styles: ["nightlife", "entertainment"] } },
+  { id: "family", title: "Family friendly", blurb: "Zoos, aquariums and days the kids will remember.", filters: { styles: ["family"] } },
+  { id: "relax", title: "Slow & relaxing", blurb: "Spas, parks and an easy pace.", filters: { styles: ["relaxation"] } },
+  { id: "shopping", title: "Shop till you drop", blurb: "Markets, boutiques and the big streets for it.", filters: { styles: ["shopping"] } },
   { id: "budget", title: "Under $1,000", blurb: "Whole trips for less than $1,000 a traveler.", filters: { budget: "budget" } },
+  { id: "premium", title: "Treat yourself", blurb: "$3,000 and up, for when it's worth it.", filters: { budget: "premium" } },
+  { id: "north-america", title: "Across North America", blurb: "From big cities to national parks.", filters: { region: "north-america" } },
   { id: "europe", title: "Around Europe", blurb: "Cities and countryside across Europe.", filters: { region: "europe" } },
+  { id: "asia", title: "Through Asia", blurb: "Temples, street food and skylines.", filters: { region: "asia" } },
+  { id: "latin-america", title: "Central & South America", blurb: "Ruins, rainforests and colorful cities.", filters: { region: "latin-america" } },
+  { id: "africa-middle-east", title: "Africa & the Middle East", blurb: "Souks, safaris and ancient wonders.", filters: { region: "africa-middle-east" } },
+  { id: "oceania", title: "Down under & the Pacific", blurb: "Australia, New Zealand and the islands.", filters: { region: "oceania" } },
 ];
 
 export function collectionById(id: string | null | undefined): TripCollection | null {

@@ -27,9 +27,11 @@ def _me(**prefs: Any) -> UserOut:
 
 def _listed(i: int, *, styles: list[str], pace: str = "moderate", trip_type: str = "destination",
             where: str = "Lisbon, Portugal", daily_cost: Optional[float] = None, age_h: int = 0) -> BrowseTripOut:
+    # A 5-day trip: `daily_cost` is what it costs a day all in (its card's price over its days).
     return BrowseTripOut(id=f"t{i}", name=f"Trip {i}", trip_type=trip_type, start_date=date(2000, 1, 3),
                          end_date=date(2000, 1, 7), destination_summary=where, pace=pace, styles=styles,
-                         daily_cost_usd=daily_cost, updated_at=T0 - timedelta(hours=age_h))
+                         cost_usd=daily_cost * 5 if daily_cost is not None else None,
+                         updated_at=T0 - timedelta(hours=age_h))
 
 
 def _own(i: int, *, styles: Optional[list[str]] = None, pace: Optional[str] = None, trip_type: str = "destination",
@@ -40,7 +42,7 @@ def _own(i: int, *, styles: Optional[list[str]] = None, pace: Optional[str] = No
         "visibility": "private", "destinationSummary": "Somewhere",
         "preferences": {"styles": styles or [], "tripStyles": styles or [], "pace": pace or "moderate", "budget": budget},
         "tripMembers": {"me": {"userId": "me", "username": "me", "role": "owner", "joinedAt": T0}},
-        "dailyCostUsd": daily_cost, "createdAt": T0, "updatedAt": T0,
+        "costUsd": daily_cost * days if daily_cost is not None else None, "createdAt": T0, "updatedAt": T0,
     })
 
 
@@ -139,9 +141,20 @@ def test_their_usual_daily_cost_is_the_middle_of_their_trips():
     assert browse.usual_daily_cost(trips) == 120
 
 
-def test_a_trip_planned_before_costs_were_kept_counts_its_budget_per_day():
+def test_a_trip_without_a_plans_cost_counts_its_budget_per_day_all_in_too():
     assert browse.usual_daily_cost([_own(1, budget=1000, days=5)]) == 200
     assert browse.usual_daily_cost([_own(1)]) is None  # neither: cost plays no part
+    # The plan's total wins over the budget.
+    assert browse.usual_daily_cost([_own(1, budget=9000, daily_cost=90), _own(2, budget=200, daily_cost=110)]) == 100
+
+
+def test_flights_and_places_to_stay_count_in_what_a_trip_costs():
+    """A cheap trip on the ground but with long flights isn't a cheap trip: it's matched by what it costs all in."""
+    own = [_own(1, daily_cost=400)]  # their trips: $400 a day all in
+    taste = browse.taste_of(_me(styles=["food"]), own)
+    near = _listed(1, styles=["food"], daily_cost=380, age_h=1)
+    ground_only = _listed(2, styles=["food"], daily_cost=60)  # cheap only if its flights and hotels didn't count
+    assert [t.id for t, _ in browse.suggest([ground_only, near], taste)][0] == "t1"
 
 
 @pytest.mark.parametrize(("trip", "usual", "closeness"), [
@@ -211,10 +224,12 @@ def test_a_plan_without_costs_has_no_daily_cost():
     assert daily_cost_usd([], 10) is None
 
 
-def test_a_trips_daily_cost_is_used_to_match_but_never_sent():
-    trip = _own(1, daily_cost=140.0).model_copy(update={"is_public": True, "is_shared_on_homepage": True})
+def test_a_trips_card_shows_its_all_in_price_and_never_its_spend_on_the_ground():
+    trip = _own(1, daily_cost=140.0, days=5).model_copy(update={
+        "is_public": True, "is_shared_on_homepage": True, "daily_cost_usd": 55.0})
     out = browse_out(trip)
-    assert out.daily_cost_usd == 140.0
+    assert out.cost_usd == 700.0  # the price on its card: flights and places to stay included
+    assert out.daily_cost_usd == 55.0
     assert "dailyCostUsd" not in out.model_dump(by_alias=True)
     assert "dailyCostUsd" not in out.model_dump_json(by_alias=True)
 
@@ -230,3 +245,51 @@ def test_a_legacy_plan_read_back_gets_its_daily_cost_kept():
     service.remember_trip_styles(db, "trip-1", [_day(1, 20, 30)], get_recommender_config())
     written = db.collection.return_value.document.return_value.update.call_args.args[0]
     assert written["dailyCostUsd"] == pytest.approx(60.0)
+
+
+# --- Hotel and flight choices never count: they're easily changed on any trip ---
+
+def _own_with(i: int, **prefs: Any) -> TripOut:
+    trip = _own(i, styles=["food"], daily_cost=100)
+    return trip.model_copy(update={"preferences": trip.preferences.model_copy(update=prefs)})
+
+
+def test_hotel_and_airline_choices_on_their_trips_change_nothing():
+    listed = [_listed(1, styles=["food"], daily_cost=100), _listed(2, styles=["food"], daily_cost=300, age_h=1),
+              _listed(3, styles=["food"], trip_type="road_trip", age_h=2)]
+    plain = browse.suggest(listed, browse.taste_of(_me(styles=["food"]), [_own(1, styles=["food"], daily_cost=100)]))
+    choosy = browse.suggest(listed, browse.taste_of(_me(styles=["food"]), [_own_with(
+        1, accommodations=["hostel"], excluded_accommodations=["hotel"], preferred_airlines=["TAP"],
+        excluded_airlines=["Ryanair"], suggest_hotels=False, suggest_transport=False)]))
+    assert choosy == plain
+
+
+def test_hotel_and_airline_choices_in_the_profile_change_nothing():
+    listed = [_listed(1, styles=["food"]), _listed(2, styles=["food"], age_h=1)]
+    plain = browse.suggest(listed, browse.taste_of(_me(styles=["food"]), []))
+    choosy = browse.suggest(listed, browse.taste_of(_me(
+        styles=["food"], accommodations=["luxury hotel"], excluded_accommodations=["hostel"],
+        preferred_airlines=["Delta"], excluded_airlines=["Spirit"], suggest_hotels=False, suggest_transport=False), []))
+    assert choosy == plain
+
+
+def test_the_kind_of_trip_still_counts():
+    taste = browse.taste_of(_me(styles=["food"]), [_own(1, trip_type="road_trip"), _own(2, trip_type="road_trip")])
+    picks = browse.suggest([_listed(1, styles=["food"]), _listed(2, styles=["food"], trip_type="road_trip", age_h=1)],
+                           taste)
+    assert [t.id for t, _ in picks] == ["t2", "t1"]
+    assert "often plan road trips" in picks[0][1]
+
+
+def test_a_plans_total_counts_its_flights_and_places_to_stay():
+    from recommendation_system.budget.summary import total_cost_usd
+    from recommendation_system.schemas import BudgetSummary, TransportCost
+
+    summary = BudgetSummary(total_usd=0, transport=TransportCost(kind="flight", usd=700), activities_usd=24,
+                            meals_usd=20, local_transit_usd=30, lodging_estimate_usd=240)
+    assert total_cost_usd(summary) == 24 + 20 + 30 + 240 + 700
+    off = summary.model_copy(update={"transport": TransportCost(kind="none"),
+                                     "transport_estimate": TransportCost(kind="flight", usd=500)})
+    assert total_cost_usd(off) == 24 + 20 + 30 + 240 + 500  # travel not suggested: its estimate still counts
+    assert total_cost_usd(summary.model_copy(update={"lodging_included": True})) == 24 + 20 + 30 + 700
+    assert total_cost_usd(None) is None

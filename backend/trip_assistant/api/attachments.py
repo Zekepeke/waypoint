@@ -26,8 +26,9 @@ from trip_assistant.attachments.repository import AttachmentStore
 from trip_assistant.attachments.service import read_attachment
 from trip_assistant.attachments.sniff import MAX_BYTES
 from trip_assistant.llm.client import JSONCompleter
+from app.services.trip_ended import refuse_ended_trip_edits
 
-router = APIRouter(prefix="/trips", tags=["assistant"])
+router = APIRouter(prefix="/trips", tags=["assistant"], dependencies=[Depends(refuse_ended_trip_edits)])  # an ended trip takes no edits
 
 _MULTIPART_OVERHEAD = 64 * 1024  # the form's boundaries and headers around the file
 

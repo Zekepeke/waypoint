@@ -45,6 +45,16 @@ class ProminenceConfig(BaseModel):
     tourist_attraction_type: float
 
 
+class LimitedCategory(BaseModel):
+    """A category a trip gets only a little of (scoring.limited_categories): only its famous places, and a few."""
+    # Wikipedia editions a place needs to be planned at all (a must-visit always is).
+    min_notability: int = Field(ge=0)
+    # At most one for every this many days of the trip (rounded up: a 1-3 day trip gets one), the most famous first.
+    per_days: int = Field(ge=1)
+    # World-famous ones (St Peter's, the Pantheon, Notre-Dame) are planned whatever the cap; they count toward it.
+    iconic_notability: int = Field(ge=0)
+
+
 class ScoringConfig(BaseModel):
     threshold: float
     weights: Weights
@@ -57,6 +67,7 @@ class ScoringConfig(BaseModel):
     secondary_type_affinity: float
     max_reasons: int
     strong_notability: int
+    limited_categories: dict[str, LimitedCategory] = {}
 
 
 class MealWeights(BaseModel):
@@ -190,6 +201,11 @@ class SearchConfig(BaseModel):
     deadline_s: float
     landmark_grace_s: float
     long_trip_deadline_s: float = 5.0
+    max_place_searches: int = 36
+    stop_search_share: float = 0.7
+    min_bubbles_per_stop: int = 2
+    geoapify_requests_per_second: float = 4.5
+    max_deadline_s: float = 12.0
     long_trip_km: float = 1000.0
     max_activity_results: int
     max_meal_results: int

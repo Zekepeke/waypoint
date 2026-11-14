@@ -230,15 +230,17 @@ def test_rate_limited_request_is_retried_once(monkeypatch: pytest.MonkeyPatch) -
 def test_requests_are_spaced_under_tomtoms_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     """Requests that start together are given slots 1/MAX_PER_SECOND apart (checked on the waits it schedules, not
     on wall-clock timing, which a busy machine skews)."""
-    monkeypatch.setattr(tomtom, "MAX_PER_SECOND", 20)  # 50 ms apart
+    from recommendation_system.places import pacing
+
+    monkeypatch.setattr(tomtom._pacer, "per_second", 20)  # 50 ms apart
     clock = [100.0]
-    monkeypatch.setattr(tomtom.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(pacing.time, "monotonic", lambda: clock[0])
     waits: list[float] = []
 
     async def no_sleep(seconds: float) -> None:
         waits.append(round(seconds, 3))
 
-    monkeypatch.setattr(tomtom.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr(pacing.asyncio, "sleep", no_sleep)
     client = tomtom.TomTomHours("k", http=httpx.AsyncClient(transport=httpx.MockTransport(lambda request: _ok([]))))
 
     async def three() -> None:

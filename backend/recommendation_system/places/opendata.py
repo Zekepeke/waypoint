@@ -35,7 +35,9 @@ PARK_TAGS = ("nature_reserve", "national_park", "protected_area")
 # Recent place and landmark searches, shared across requests (see places/cache.py): parsed places, copied out
 # on every hit since generation fills in fields as sightings merge.
 SEARCH_CACHE_TTL_S = 24 * 3600
-_search_cache: TTLCache[list[Place]] = TTLCache(SEARCH_CACHE_TTL_S, max_items=2000)
+# Place and landmark searches are kept a week: what's in a city changes slowly, and each one asked again costs credits.
+PLACE_SEARCH_CACHE_TTL_S = 7 * 24 * 3600
+_search_cache: TTLCache[list[Place]] = TTLCache(PLACE_SEARCH_CACHE_TTL_S, max_items=2000)
 _area_cache: TTLCache[list[ResolvedStop]] = TTLCache(SEARCH_CACHE_TTL_S, max_items=500)  # stops, departure cities
 # Driving routes, shared across requests: creating a road trip checks its legs, generating it routes it, and the
 # plan page draws it, all over the same stops. An empty list remembers that there's no drivable route.

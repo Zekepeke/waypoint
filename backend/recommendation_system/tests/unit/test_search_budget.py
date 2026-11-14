@@ -1,99 +1,139 @@
-"""How many requests a trip's searches cost: activities and meals share one request, scenic routing only samples the
-roads it compares, and cities added on the way are searched lighter than the traveler's own stops."""
+"""Fewer credits a trip, and searches that keep within Geoapify's free plan (search/common.py, places/pacing.py):
+a budget of place searches shared out between a trip's stops, the rest thinned along the route; requests spaced
+under the plan's rate, with a deadline that allows for it; and a service that isn't connecting skipped for a while
+rather than waited on, search after search."""
+
+from __future__ import annotations
+
 import asyncio
 
 import httpx
+import pytest
 
-from recommendation_system.domain import LatLng, Place
-from recommendation_system.places import OpenDataPlacesClient
-from recommendation_system.search.common import cover_stop
-from recommendation_system.tests.fakes.places import FakePlacesClient, bowed_route, straight_line_route
-from recommendation_system.tests.helpers import road_trip_request, stop
+from app.errors import PlacesUnavailable
+from recommendation_system.config import get_recommender_config
+from recommendation_system.domain import LatLng, SearchArea
+from recommendation_system.places import geoapify, pacing
+from recommendation_system.places.geoapify import GeoapifyClient
+from recommendation_system.search.common import paced_deadline, stop_bubble_budget, within_search_budget
 
-
-def _client(config, answer):
-    client = OpenDataPlacesClient(geoapify_key="k", mapbox_token="", config=config,
-                                  http=httpx.AsyncClient(), owns_http=False)
-    asked: list[tuple[tuple[str, ...], int]] = []
-
-    async def search(center, radius_km, categories, limit):
-        asked.append((tuple(categories), limit))
-        return answer(categories, limit)
-
-    client.geoapify.search = search  # type: ignore[method-assign]
-    return client, asked
+HERE = LatLng(53.48, -2.24)
 
 
-def _places(kind: str, count: int, start: int = 0) -> list[Place]:
-    return [Place(id=f"{kind}{i}", name=f"{kind} {i}", location=LatLng(41.38, 2.17), types=(kind,), primary_type=kind)
-            for i in range(start, start + count)]
+@pytest.fixture
+def config():
+    return get_recommender_config()
 
 
-def test_things_to_do_and_places_to_eat_are_one_request_where_the_circle_isnt_full(config):
-    client, asked = _client(config, lambda cats, limit: _places("museum", 20) + _places("restaurant", 15))
-    found = asyncio.run(client.search_nearby(LatLng(41.38, 2.17), 1.234, ["museum", "restaurant"]))
-    assert len(asked) == 1 and asked[0][1] == config.search.max_activity_results + config.search.max_meal_results
-    assert len(found) == 35
+def _areas(stop_bubbles: dict[str, int], route: int = 0, landmarks: int = 0) -> list[SearchArea]:
+    areas = [SearchArea(HERE, 2.0, ["restaurant"], f"stop:{i}", f"{name} bubble {b}", b)
+             for i, (name, count) in enumerate(stop_bubbles.items()) for b in range(count)]
+    areas += [SearchArea(HERE, 20.0, ["restaurant"], "route", f"route km {k * 50} meals") for k in range(route)]
+    areas += [SearchArea(HERE, 10.0, [], "route", f"landmarks {k}", landmarks=True) for k in range(landmarks)]
+    return areas
 
 
-def test_a_kind_crowded_out_of_a_full_circle_is_asked_for_again_on_its_own(config):
-    full = config.search.max_activity_results + config.search.max_meal_results
+# --- How many searches a trip makes ---
 
-    def answer(cats, limit):
-        if limit == full:  # a dense city: the nearest are nearly all restaurants
-            return _places("restaurant", full - 5) + _places("museum", 5)
-        return _places("museum", limit, start=100)
-
-    client, asked = _client(config, answer)
-    found = asyncio.run(client.search_nearby(LatLng(41.39, 2.18), 2.345, ["museum", "restaurant"]))
-    assert len(asked) == 2 and asked[1][1] == config.search.max_activity_results  # just the crowded-out kind
-    assert sum(p.primary_type == "museum" for p in found) == 5 + config.search.max_activity_results
+def test_a_trip_with_few_stops_searches_each_as_fully_as_before(config):
+    assert stop_bubble_budget(1, config) == config.search.max_bubbles_per_stop
+    assert stop_bubble_budget(3, config) == config.search.max_bubbles_per_stop
 
 
-def test_a_bubble_is_one_search(config):
-    from recommendation_system.domain import ResolvedStop
-    barcelona = ResolvedStop(index=0, query="Barcelona", name="Barcelona", place_id="bcn",
-                             location=LatLng(41.3874, 2.1686), radius_km=5)
-    bubbles, areas = cover_stop(barcelona, 0, ["museums"], config)
-    assert len(areas) == len(bubbles)
-    assert set(config.meal_types()) <= set(areas[0].included_types)
-    light, light_areas = cover_stop(barcelona, 0, ["museums"], config, max_bubbles=2)
-    assert len(light) <= 2 and len(light_areas) == len(light)
+def test_a_trip_with_many_stops_searches_each_more_lightly_but_never_too_little(config):
+    many = stop_bubble_budget(10, config)
+    assert many < config.search.max_bubbles_per_stop
+    assert many * 10 <= config.search.max_place_searches
+    assert stop_bubble_budget(60, config) == config.search.min_bubbles_per_stop
 
 
-def test_scenic_routing_samples_its_alternatives_within_one_budget_and_skips_a_leg_with_no_choice(config):
-    from recommendation_system.search.road_trip import _scenic_leg
-
-    a, b = LatLng(32.78, -96.80), LatLng(39.74, -104.99)  # about 1,100 km
-    fast = straight_line_route([a, b], config)
-    options = [fast, bowed_route(a, b, 40, 85, config), bowed_route(a, b, -40, 85, config)]
-
-    class Client(FakePlacesClient):
-        def __init__(self, cfg, routes):
-            super().__init__(cfg)
-            self.routes = routes
-
-        async def compute_leg_routes(self, origin, destination, *, alternatives=False, avoid_highways=False):
-            return [] if avoid_highways else self.routes
-
-    many = Client(config, options)
-    asyncio.run(_scenic_leg(many, a, b, 15, config))
-    probes = sum(1 for kind, _ in many.calls if kind == "search_landmarks")
-    assert 0 < probes <= config.road_trip.scenic_max_probes
-
-    single = Client(config, [fast])
-    route, sampled = asyncio.run(_scenic_leg(single, a, b, 15, config))
-    assert route is fast and sampled == []
-    assert not any(kind == "search_landmarks" for kind, _ in single.calls)
+def test_a_road_trips_stops_leave_room_for_the_road(config):
+    shared = stop_bubble_budget(6, config, config.search.stop_search_share)
+    assert shared * 6 <= config.search.max_place_searches * config.search.stop_search_share
 
 
-def test_a_city_added_on_the_way_is_searched_lighter_than_the_travelers_own_stops(config):
-    from datetime import datetime, timezone
+def test_within_the_budget_nothing_is_dropped(config):
+    areas = _areas({"Liverpool": 4, "Manchester": 4}, route=5, landmarks=6)
+    assert within_search_budget(areas, config) == areas
 
-    from recommendation_system import engine
 
-    client = FakePlacesClient(config)
-    request = road_trip_request(stops=[stop("Dallas"), stop("Los Angeles")], endDate="2026-11-14")
-    result = asyncio.run(engine.generate(request, client, config, now=datetime(2026, 10, 1, tzinfo=timezone.utc)))
-    added = [s for s in result.stops if s.name not in ("Dallas", "Los Angeles")]
-    assert added and all(s.bubbles <= config.road_trip.en_route.max_bubbles for s in added)
+def test_over_it_the_stops_are_kept_and_the_route_thinned_evenly(config):
+    cap = config.search.max_place_searches
+    areas = _areas({"Liverpool": 8, "Manchester": 8}, route=60, landmarks=12)
+    kept = within_search_budget(areas, config)
+    category = [a for a in kept if not a.landmarks]
+    assert len(category) == cap
+    assert sum(a.segment.startswith("stop") for a in category) == 16  # every bubble of the traveler's own stops
+    route = [int(a.label.split()[2]) for a in category if a.segment == "route"]
+    assert route[0] == 0 and route[-1] > 2000  # the whole road still covered, start to end, more widely spaced
+    assert sum(a.landmarks for a in kept) == 12  # Wikipedia's landmark searches cost no credits: all kept
+
+
+def test_stops_alone_over_the_budget_keep_each_ones_first_bubbles(config):
+    cap = config.search.max_place_searches
+    stops = {f"Stop{i}": 5 for i in range(cap // 2)}  # half the cap's stops, five bubbles each
+    kept = [a for a in within_search_budget(_areas(stops, route=10), config) if not a.landmarks]
+    assert len(kept) == cap
+    assert {a.label for a in kept if a.label.endswith("bubble 0")} == {f"Stop{i} bubble 0" for i in range(cap // 2)}
+    assert all(a.segment.startswith("stop") for a in kept)
+
+
+# --- The deadline, for requests sent at the paced rate ---
+
+def test_the_deadline_allows_for_sending_every_search_at_the_paced_rate(config):
+    s = config.search
+    assert paced_deadline(_areas({"Lisbon": 3}), s.deadline_s, config) == s.deadline_s  # a few: as before
+    many = paced_deadline(_areas({"A": 8, "B": 8}, route=10), s.deadline_s, config)
+    assert many == pytest.approx(26 / s.geoapify_requests_per_second + 2.0)
+    assert paced_deadline(_areas({"A": 8}, route=200), s.deadline_s, config) == s.max_deadline_s  # never past it
+    assert paced_deadline(_areas({}, landmarks=50), s.deadline_s, config) == s.deadline_s  # landmarks aren't paced
+
+
+# --- Pacing and skipping a service that isn't connecting ---
+
+def test_requests_that_start_together_are_spaced_under_the_rate(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(pacing.time, "monotonic", lambda: clock[0])
+    pacer = pacing.Pacer(4.0)
+    assert [pacer.delay() for _ in range(4)] == [0.0, 0.25, 0.5, 0.75]
+    clock[0] += 5.0  # a quiet while later: no wait
+    assert pacer.delay() == 0.0
+
+
+def test_a_service_that_keeps_failing_to_connect_is_skipped_for_a_while(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(pacing.time, "monotonic", lambda: clock[0])
+    breaker = pacing.Breaker("Test", failures=3, cool_down_s=30)
+    breaker.failed()
+    breaker.failed()
+    breaker.succeeded()  # answered in between: the count starts over
+    breaker.failed()
+    breaker.failed()
+    assert not breaker.is_open()
+    breaker.failed()
+    assert breaker.is_open()
+    clock[0] += 31
+    assert not breaker.is_open()  # then tried again
+
+
+def test_geoapify_stops_waiting_on_timeouts_once_it_isnt_connecting(config, monkeypatch):
+    monkeypatch.setattr(geoapify, "_pacer", pacing.Pacer(1000.0))  # no waits in the test
+    calls: list[str] = []
+
+    def down(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        raise httpx.ConnectTimeout("no route")
+
+    client = GeoapifyClient("key", httpx.AsyncClient(transport=httpx.MockTransport(down)), config,
+                            asyncio.Semaphore(4))
+
+    async def search() -> None:
+        with pytest.raises(PlacesUnavailable):
+            await client.search(HERE, 2.0, ["catering.restaurant"], 20)
+
+    async def many() -> None:
+        for _ in range(10):
+            await search()
+
+    asyncio.run(many())
+    assert len(calls) == pacing.Breaker.FAILURES  # the rest failed at once, without a request (or a credit)

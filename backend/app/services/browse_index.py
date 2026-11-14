@@ -78,7 +78,10 @@ def entry_for(trip: TripOut, cost_usd: Optional[float] = None) -> dict[str, Any]
     its budget and daily cost (used to sort and match, never sent)."""
     from app.services.trips import browse_out
 
-    entry = browse_out(trip).model_copy(update={"cost_usd": cost_usd}).model_dump(by_alias=True, mode="json")
+    out = browse_out(trip)
+    if cost_usd is not None:  # as the preview totals it; else the trip's own (stored with its plan)
+        out = out.model_copy(update={"cost_usd": cost_usd})
+    entry = out.model_dump(by_alias=True, mode="json")
     entry["dailyCostUsd"] = trip.daily_cost_usd
     entry["budget"] = trip.preferences.budget
     return entry

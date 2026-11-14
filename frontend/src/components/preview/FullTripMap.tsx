@@ -3,18 +3,14 @@
 import dynamic from "next/dynamic";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import PlaceImage from "@/components/PlaceImage";
-import { formatUsd } from "@/components/itinerary/BudgetTracker";
 import type { TripLocation } from "@/components/planning/types";
-import type { TripPlanResponse, TripResponse, TripRouteResult } from "@/lib/api";
-import { getNormalizedCoords } from "@/lib/mapCache";
+import AddActivityPhoto from "@/components/trip/AddActivityPhoto";
+import DirectionsMenu from "@/components/trip/DirectionsMenu";
+import WriteAboutButton from "@/components/trip/WriteAboutButton";
+import MapPlaceCard from "@/components/trip/MapPlaceCard";
+import { getTripRoute, type AlbumPhoto, type TripPlanResponse, type TripResponse, type TripRouteResult } from "@/lib/api";
 import { adaptPlanToTripLocations } from "@/lib/tripAdapter";
 
-function clock(time?: string | null): string {
-  const [h, m] = (time ?? "").split(":").map(Number);
-  if (!Number.isFinite(h)) return "";
-  return `${((h + 11) % 12) + 1}:${String(m || 0).padStart(2, "0")} ${h >= 12 ? "PM" : "AM"}`;
-}
 
 // The planner's map (Mapbox GL), loaded only when the full map is opened.
 const TripMap = dynamic(() => import("@/components/TripMap"), {
@@ -27,16 +23,44 @@ export interface FullTripMapProps {
   plan: TripPlanResponse;
   route?: TripRouteResult | null;
   onClose: () => void;
+  /** The day it opens on (null: all of them). */
+  initialDay?: number | null;
+  /** A picked place's card offers directions to it (a finished trip, used on the trip). */
+  withDirections?: boolean;
+  /** A picked place's card offers to add photos of it to the album (a finished trip), handed back here. */
+  onPhotoAdded?: (photo: AlbumPhoto) => void;
+  /** A picked place's card offers to write a journal entry about it (a finished trip). */
+  onWriteAbout?: (place: TripLocation) => void;
 }
 
 /**
- * The trip preview's map, full screen: every place on the trip as the planner draws it (numbered pins, a road trip's
+ * The trip preview's map, in a pop-up over the page: every place on the trip as the planner draws it (numbered pins, a road trip's
  * route), to pan and zoom around, one day at a time or all of them. Picking a pin says what it is. Closes on Escape,
  * the close button, or the Back to the trip button.
  */
-export default function FullTripMap({ trip, plan, route, onClose }: FullTripMapProps) {
-  const [day, setDay] = useState<number | null>(null);
+export default function FullTripMap({ trip, plan, route, onClose, initialDay = null, withDirections = false, onPhotoAdded, onWriteAbout }: FullTripMapProps) {
+  const [day, setDay] = useState<number | null>(initialDay);
   const [picked, setPicked] = useState<TripLocation | null>(null);
+  // A road trip's whole route, for "All days": the preview's own, else asked for once the map opens (a preview made
+  // before its route was kept). Without it the map would route through every pin at once, which is more stops than
+  // the routing services take, and draw a dotted guess.
+  const needsRoute = trip.tripType === "road_trip" && !(route?.points?.length);
+  const [fetched, setFetched] = useState<{ points: TripRouteResult["points"]; distance?: string; duration?: string } | null>(null);
+  const [routeLookup, setRouteLookup] = useState<"idle" | "loading" | "done">(needsRoute ? "loading" : "idle");
+  useEffect(() => {
+    if (!needsRoute) return;
+    let live = true;
+    getTripRoute(trip.id)
+      .then((r) => {
+        if (live && r?.points?.length) setFetched({ points: r.points, distance: r.distanceText, duration: r.durationText });
+      })
+      .catch(() => {}) // drawn without it, as the planner does when its route can't be had
+      .finally(() => live && setRouteLookup("done"));
+    return () => {
+      live = false;
+    };
+  }, [needsRoute, trip.id]);
+  const routePoints = route?.points?.length ? route.points : fetched?.points ?? null;
   const closeRef = useRef<HTMLButtonElement>(null);
 
   const { locations, days } = useMemo(() => adaptPlanToTripLocations(plan, trip), [plan, trip]);
@@ -61,6 +85,8 @@ export default function FullTripMap({ trip, plan, route, onClose }: FullTripMapP
   }, [onClose]);
 
   return (
+    // A pop-up over the preview: the page dims behind it, and clicking there closes it.
+    <div className="tp-fullmap-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
     <div className="tp-fullmap" role="dialog" aria-modal="true" aria-label={`Map of ${trip.name}`}>
       <div className="tp-fullmap-bar">
         <div className="min-w-0">
@@ -94,53 +120,25 @@ export default function FullTripMap({ trip, plan, route, onClose }: FullTripMapP
           selectedDay={day}
           tripId={trip.id}
           tripType={trip.tripType}
-          routePoints={route?.points ?? null}
-          routeDistance={route?.distanceText}
-          routeDuration={route?.durationText}
+          routePoints={routePoints}
+          routePending={routeLookup === "loading"}
+          routeDistance={route?.distanceText ?? fetched?.distance}
+          routeDuration={route?.durationText ?? fetched?.duration}
           startCityName={trip.startingCity}
           destinationCityName={trip.primaryDestination}
         />
         {shown && (
-          // The picked place, simply: its photo, name, when, what it is and what it costs, and a line about it.
-          <div className="tp-fullmap-card" role="status">
-            <PlaceImage
-              key={shown.id}
-              name={shown.name}
-              lat={getNormalizedCoords(shown)?.lat}
-              lng={getNormalizedCoords(shown)?.lng}
-              imageUrl={shown.imageUrl}
-              stored={shown}
-              priority
-              className="tp-fullmap-photo"
-            />
-            <div className="min-w-0 flex-1">
-              <p className="tp-fullmap-eyebrow">
-                Day {shown.dayNumber}
-                {shown.startTime ? ` · ${clock(shown.startTime)}` : ""}
-                {shown.endTime ? ` – ${clock(shown.endTime)}` : ""}
-              </p>
-              <p className="tp-stop-name mt-1">{shown.name}</p>
-              <p className="tp-fullmap-facts">
-                {shown.category && <span className="capitalize">{shown.category.replace(/_/g, " ")}</span>}
-                {shown.estimatedCostUsd != null && (
-                  <span className="tp-fullmap-price">
-                    {shown.estimatedCostUsd > 0 ? `${formatUsd(shown.estimatedCostUsd)} per person` : "Free"}
-                  </span>
-                )}
-              </p>
-              {(shown.summary || shown.about || shown.description) && (
-                <p className="wp-body-sm tp-muted tp-clamp mt-1">{shown.summary || shown.about || shown.description}</p>
-              )}
-              {shown.address && <p className="tp-muted text-[11px] mt-1 truncate">{shown.address}</p>}
-            </div>
-            <button type="button" className="tp-fullmap-close" onClick={() => setPicked(null)} aria-label="Close">
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                <path d="M4 4l8 8M12 4l-8 8" />
-              </svg>
-            </button>
-          </div>
+          <MapPlaceCard place={shown} onClose={() => setPicked(null)}
+            actions={withDirections ? <DirectionsMenu place={shown} /> : undefined}
+            photoAction={onPhotoAdded || onWriteAbout ? (
+              <>
+                {onPhotoAdded && <AddActivityPhoto key={shown.id} tripId={trip.id} place={shown} onAdded={onPhotoAdded} />}
+                {onWriteAbout && <WriteAboutButton place={shown} onWrite={onWriteAbout} />}
+              </>
+            ) : undefined} />
         )}
       </div>
+    </div>
     </div>
   );
 }

@@ -5,7 +5,7 @@ import logging
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Annotated, Literal, Optional, TypeVar
 
-from fastapi import APIRouter, Depends, File, HTTPException, Path, Query, Request, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Query, Request, Response, UploadFile, status
 from google.cloud.firestore import Client as FirestoreClient
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
@@ -39,6 +39,12 @@ from app.schemas.trips import (
     BrowsePageOut,
     CollectionRowOut,
     CollectionsOut,
+    FinishedUpdate,
+    AlbumOut,
+    JournalEntryIn,
+    JournalEntryOut,
+    JournalOut,
+    AlbumPhotoOut,
     BrowseTripOut,
     SuggestedPageOut,
     SuggestedTripOut,
@@ -72,13 +78,14 @@ from recommendation_system.api.dependencies import get_places_client
 from recommendation_system.config import RecommenderConfig, get_recommender_config
 from recommendation_system.places import PlacesClient
 from recommendation_system.storage import repository as recommender_repo
+from app.services.trip_ended import refuse_ended_trip_edits
 
 if TYPE_CHECKING:
     from recommendation_system.search import PlacesToAvoid
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/trips", tags=["trips"])
+router = APIRouter(prefix="/trips", tags=["trips"], dependencies=[Depends(refuse_ended_trip_edits)])  # an ended trip takes no edits
 
 
 @router.post(
@@ -169,7 +176,7 @@ def browse_trips(
 )
 def browse_trips_page(
     response: Response,
-    section: Annotated[Literal["curated", "community", "all"], Query()] = "all",
+    section: Annotated[Literal["curated", "community", "all", "collection"], Query()] = "all",
     q: Annotated[str, Query(max_length=200)] = "",
     region: Annotated[Optional[Literal["north-america", "latin-america", "europe", "asia", "africa-middle-east",
                                        "oceania"]], Query()] = None,
@@ -213,8 +220,8 @@ def browse_collections(
     caller: UserOut = Depends(limit_places_optional),
     db: FirestoreClient = Depends(get_db),
 ) -> CollectionsOut:
-    """Browse Trips' Collections tab in one request: each collection's best rated trips (curated and travelers'
-    alike) that match the search, the empty ones left out. Open to everyone; from the shared listing, so no reads
+    """Browse Trips' Collections tab in one request: each collection's best rated trips (every curated trip, and
+    travelers' rated 4.6 or higher: browse.COLLECTION_MIN_RATING) that match the search, the empty ones left out. Open to everyone; from the shared listing, so no reads
     of its own."""
     from app.services import browse
 
@@ -1058,6 +1065,77 @@ def rename_trip(
 
 
 @router.put(
+    "/{trip_id}/finished",
+    response_model=TripOut,
+    responses={401: {"model": ErrorResponse}, 403: {"model": ErrorResponse}, 404: {"model": ErrorResponse},
+               409: {"model": ErrorResponse}},
+)
+def set_trip_finished(
+    payload: FinishedUpdate,
+    trip: TripOut = Depends(require_trip_role("editor")),
+    expected_version: int = Depends(require_expected_version),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> TripOut:
+    """Finish the trip's planning (owners and editors): from then on its people open the trip itself and its shared
+    photo album rather than the planner. Or take it back to planning (the owner only). 409 trip_conflict if the trip
+    is no longer at expectedVersion. The others on the trip are told, as for any edit."""
+    from datetime import timezone
+
+    from app.errors import OwnerOnly, TripNotFound
+    from app.repositories import trip_versions as versions, trips as trips_repo
+
+    if not payload.finished and trip.trip_members[caller.uid].role != "owner":
+        raise OwnerOnly("Only the trip's owner can take it back to planning.")
+    recommender_service.wait_for_pending_save_sync(trip.id)  # a generation still saving bumps the version first
+    now = datetime.now(timezone.utc)
+    fields = {"finishedAt": now, "finishedBy": caller.uid} if payload.finished else {"finishedAt": None, "finishedBy": None}
+    versions.mutate_trip(db, trip.id, expected_version, caller.uid, lambda _t, _ref, _data: fields)
+    updated = trips_repo.get_trip(db, trip.id)
+    if updated is None:
+        raise TripNotFound()
+    return updated
+
+
+@router.post(
+    "/{trip_id}/end",
+    response_model=TripOut,
+    responses={401: {"model": ErrorResponse}, 403: {"model": ErrorResponse}, 404: {"model": ErrorResponse},
+               409: {"model": ErrorResponse}},
+)
+def end_trip(
+    trip: TripOut = Depends(require_trip_role("owner")),
+    expected_version: int = Depends(require_expected_version),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> TripOut:
+    """End the trip for good (the owner only, once its planning is finished): from then on nothing on it can be
+    changed, its plan, album or journal (app/services/trip_ended.py), and it goes on to its review. It can't be
+    undone. 409 TRIP_NOT_FINISHED while it's still being planned, TRIP_ENDED if it already has been, trip_conflict
+    if it's no longer at expectedVersion."""
+    from datetime import timezone
+
+    from app.errors import TripEnded, TripNotFinished, TripNotFound
+    from app.repositories import trip_versions as versions, trips as trips_repo
+
+    if trip.ended_at is not None:
+        raise TripEnded()
+    if trip.finished_at is None:
+        raise TripNotFinished("Finish the trip's planning before ending it.")
+
+    def apply(_t, _ref, data):  # type: ignore[no-untyped-def]
+        if data.get("endedAt"):
+            raise TripEnded()  # ended meanwhile, by another tab
+        return {"endedAt": datetime.now(timezone.utc), "endedBy": caller.uid}
+
+    versions.mutate_trip(db, trip.id, expected_version, caller.uid, apply)
+    updated = trips_repo.get_trip(db, trip.id)
+    if updated is None:
+        raise TripNotFound()
+    return updated
+
+
+@router.put(
     "/{trip_id}/visibility",
     response_model=TripOut,
     responses={
@@ -1246,6 +1324,168 @@ def get_trip_photo(trip_id: Annotated[str, Path()], db: FirestoreClient = Depend
     data, content_type = found
     return Response(content=data, media_type=content_type,
                     headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+
+# --- The trip's shared photo album (services/trip_album.py): its members only ---
+
+@router.get(
+    "/{trip_id}/album",
+    response_model=AlbumOut,
+    responses={401: {"model": ErrorResponse}, 403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+)
+def get_trip_album(
+    trip: TripOut = Depends(require_trip_role("viewer")),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> AlbumOut:
+    """The album's photos (their details; each image is .../album/{photoId}/image), by day. The trip's members only."""
+    from app.services import trip_album
+
+    trip_album.check_member(trip, caller)
+    photos = trip_album.list_photos(db, trip.id)
+    return AlbumOut(photos=photos, remaining=max(0, trip_album.MAX_PHOTOS - len(photos)))
+
+
+@router.post(
+    "/{trip_id}/album",
+    response_model=AlbumPhotoOut,
+    status_code=status.HTTP_201_CREATED,
+    responses={401: {"model": ErrorResponse}, 403: {"model": ErrorResponse}, 404: {"model": ErrorResponse},
+               409: {"model": ErrorResponse}, 413: {"model": ErrorResponse}, 415: {"model": ErrorResponse},
+               422: {"model": ErrorResponse}},
+)
+async def add_trip_album_photo(
+    request: Request,
+    photo: UploadFile = File(...),
+    day: Optional[int] = Form(default=None, ge=1, le=60),
+    taken_at: Optional[datetime] = Form(default=None, alias="takenAt"),
+    location: Optional[str] = Form(default=None, max_length=1000, description="JSON: {name, placeId?, lat?, lng?}"),
+    caption: Optional[str] = Form(default=None, max_length=300),
+    trip: TripOut = Depends(require_trip_role("viewer")),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> AlbumPhotoOut:
+    """Add a photo to the album: a JPEG, PNG or WebP of at most 900 KB and 2400 px on its longest side (the page
+    compresses it first), with the day it's from, when it was taken, where, and a caption, any of them optional.
+    Checked from its bytes; anything else is refused and nothing is saved. The trip's members only."""
+    from starlette.concurrency import run_in_threadpool
+
+    from app.errors import AlbumLocationInvalid, TripPhotoTooLarge
+    from app.schemas.trips import AlbumLocation
+    from app.services import trip_album
+
+    trip_album.check_member(trip, caller)
+    length = request.headers.get("content-length")
+    if length is not None and length.isdigit() and int(length) > trip_album.MAX_BYTES + 32 * 1024:
+        raise TripPhotoTooLarge("That photo is too large, even compressed. Choose a smaller one.")
+    data = await photo.read(trip_album.MAX_BYTES + 1)
+    where: Optional[AlbumLocation] = None
+    if location:
+        try:
+            where = AlbumLocation.model_validate_json(location)
+        except ValueError as exc:
+            raise AlbumLocationInvalid() from exc
+    if taken_at is not None and taken_at.tzinfo is None:  # a camera's clock has no zone: kept as it reads
+        from datetime import timezone
+
+        taken_at = taken_at.replace(tzinfo=timezone.utc)
+    return await run_in_threadpool(trip_album.add_photo, db, trip, caller, data, day=day, taken_at=taken_at,
+                                   location=where, caption=caption)
+
+
+@router.get(
+    "/{trip_id}/album/{photo_id}/image",
+    responses={401: {"model": ErrorResponse}, 403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+)
+def get_trip_album_image(
+    photo_id: Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")],
+    size: Annotated[Literal["thumb", "full"], Query()] = "full",
+    trip: TripOut = Depends(require_trip_role("viewer")),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> Response:
+    """A photo from the album (or its thumbnail), for a signed-in member only. A photo never changes once added, so
+    the member's browser keeps it."""
+    from app.services import trip_album
+
+    trip_album.check_member(trip, caller)
+    data, content_type = trip_album.load_image(db, trip.id, photo_id, size)
+    return Response(content=data, media_type=content_type, headers={"Cache-Control": "private, max-age=31536000, immutable"})
+
+
+@router.delete(
+    "/{trip_id}/album/{photo_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={401: {"model": ErrorResponse}, 403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+)
+def delete_trip_album_photo(
+    photo_id: Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")],
+    trip: TripOut = Depends(require_trip_role("viewer")),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> Response:
+    """Take a photo out of the album: whoever added it, or the trip's owner."""
+    from app.services import trip_album
+
+    trip_album.remove_photo(db, trip, caller, photo_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- The trip's shared journal (services/trip_journal.py): its members only, beside the photo album ---
+
+@router.get(
+    "/{trip_id}/journal",
+    response_model=JournalOut,
+    responses={401: {"model": ErrorResponse}, 403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+)
+def get_trip_journal(
+    trip: TripOut = Depends(require_trip_role("viewer")),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> JournalOut:
+    """The journal's entries, by day. The trip's members only."""
+    from app.services import trip_album, trip_journal
+
+    trip_album.check_member(trip, caller)
+    return JournalOut(entries=trip_journal.list_entries(db, trip.id))
+
+
+@router.post(
+    "/{trip_id}/journal",
+    response_model=JournalEntryOut,
+    status_code=status.HTTP_201_CREATED,
+    responses={401: {"model": ErrorResponse}, 403: {"model": ErrorResponse}, 404: {"model": ErrorResponse},
+               409: {"model": ErrorResponse}, 422: {"model": ErrorResponse}},
+)
+def add_trip_journal_entry(
+    payload: JournalEntryIn,
+    trip: TripOut = Depends(require_trip_role("viewer")),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> JournalEntryOut:
+    """Write a journal entry (1-2,000 characters), with the day it's about and the place, both optional. The trip's
+    members only, once its planning is finished."""
+    from app.services import trip_journal
+
+    return trip_journal.add_entry(db, trip, caller, payload.text, payload.day, payload.location)
+
+
+@router.delete(
+    "/{trip_id}/journal/{entry_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={401: {"model": ErrorResponse}, 403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+)
+def delete_trip_journal_entry(
+    entry_id: Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")],
+    trip: TripOut = Depends(require_trip_role("viewer")),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> Response:
+    """Take a journal entry out: whoever wrote it, or the trip's owner."""
+    from app.services import trip_journal
+
+    trip_journal.remove_entry(db, trip, caller, entry_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get(

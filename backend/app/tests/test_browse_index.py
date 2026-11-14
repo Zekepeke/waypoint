@@ -242,10 +242,16 @@ def test_until_the_index_is_built_the_listed_trips_are_read(db, monkeypatch):
     assert [t.id for t in browse.listing(db)] == ["t7"]
 
 
+def _rated(trip: TripOut, average: float, count: int = 2) -> TripOut:
+    return trip.model_copy(update={"rating_sum": average * count, "rating_count": count})
+
+
 def test_the_collections_tab_in_one_request(db, monkeypatch):
-    browse_index.put_entry(db, _trip(1, trip_type="road_trip", styles=["roadside"]))
-    browse_index.put_entry(db, _trip(2, styles=["food"]))
-    browse_index.put_entry(db, _trip(3, owner="Waypoint_Originals", styles=["food"]))
+    browse_index.put_entry(db, _rated(_trip(1, trip_type="road_trip", styles=["roadside"]), 4.8))
+    browse_index.put_entry(db, _rated(_trip(2, styles=["food"]), 4.6))
+    browse_index.put_entry(db, _trip(3, owner="Waypoint_Originals", styles=["food"]))  # curated: in, unrated
+    browse_index.put_entry(db, _rated(_trip(4, styles=["food"]), 4.5))  # a traveler's, rated under 4.6: out
+    browse_index.put_entry(db, _trip(5, styles=["food"]))  # a traveler's, not rated yet: out
     app.dependency_overrides[get_db] = lambda: db
     try:
         res = TestClient(app).get("/trips/browse/collections")
@@ -254,8 +260,18 @@ def test_the_collections_tab_in_one_request(db, monkeypatch):
     assert res.status_code == 200, res.text
     rows = {r["id"]: [t["id"] for t in r["items"]] for r in res.json()["collections"]}
     assert rows["road"] == ["t1"]
-    assert sorted(rows["food"]) == ["t2", "t3"]  # curated and travelers' alike
-    assert "budget" not in rows  # empty: left out
+    assert sorted(rows["food"]) == ["t2", "t3"]  # curated, and travelers' rated 4.6 or higher
+    assert "budget" not in rows and "oceania" not in rows  # empty: left out until a trip fits
+
+
+def test_a_collections_see_all_page_keeps_to_the_same_trips(db):
+    browse_index.put_entry(db, _rated(_trip(1), 4.9))
+    browse_index.put_entry(db, _rated(_trip(2), 3.0))
+    browse_index.put_entry(db, _trip(3, owner="Waypoint_Originals"))
+    page = browse.sorted_page(db, "collection", browse.Filters(styles=["food"]), "rating_desc", None)
+    assert [t.id for t in page.items] == ["t1", "t3"]  # the best rated first, then the curated one with no ratings
+    everything = browse.sorted_page(db, "all", browse.Filters(styles=["food"]), "rating_desc", None)
+    assert len(everything.items) == 3  # the other tabs still list every trip
 
 
 # --- A trip's preview in one read ---

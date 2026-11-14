@@ -41,6 +41,7 @@ let role: "owner" | "editor" | "visitor"; // visitor: not on the trip (a public 
 let version: number;
 let nameResponse: () => Response;
 let mustVisits: unknown[];
+let finishedAt: string | null = null;
 let suggestions: unknown[];
 
 function member(r: string, username: string) {
@@ -56,6 +57,7 @@ function workspace() {
     stops: [{ placeId: "osm_R1", name: "Barcelona", location: { lat: 41.38, lng: 2.17 } }],
     preferences: { budget: 1000 },
     mustVisit: mustVisits,
+    finishedAt,
   };
   const activity = {
     placeId: "osm_N1", name: "Sagrada Família", category: "sights", startTime: "10:00", endTime: "11:30",
@@ -78,6 +80,7 @@ beforeEach(() => {
   vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } });
   live = null;
   mustVisits = [];
+  finishedAt = null;
   suggestions = [];
   role = "editor";
   version = 4;
@@ -93,6 +96,9 @@ beforeEach(() => {
       return Promise.resolve(json({ ...workspace().trip, preferences: { budget: 1000, ...changes }, version: version + 1 }));
     }
     if (path.startsWith("/trips/trip-1/plan") && init?.method === "PUT") return Promise.resolve(json({ ...workspace().plan, version: version + 1 }));
+    if (path === "/trips/trip-1/finished" && init?.method === "PUT") {
+      return Promise.resolve(json({ ...workspace().trip, finishedAt: "2026-11-01T00:00:00Z", version: version + 1 }));
+    }
     return Promise.resolve(json({ error: { code: "not_found", message: "nothing here" } }, 404));
   });
   setPathname("/trip-planning", "id=trip-1");
@@ -327,3 +333,39 @@ describe("someone who can only look at the trip", () => {
     expect(screen.getByRole("button", { name: "Remove Sagrada Família" })).toBeInTheDocument();
   });
 });
+
+describe("finishing the trip plan", () => {
+  it("is offered to an editor, asks first, then opens the trip and its photo album", async () => {
+    await openTrip("editor");
+    await userEvent.click(screen.getByRole("button", { name: "Finish trip plan" }));
+    const dialog = await screen.findByRole("dialog", { name: "Finish the trip plan?" });
+    expect(dialog).toHaveTextContent("Lock the location editing of this trip. Can be reversed anytime.");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Finish trip plan" }));
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/trip-album?id=trip-1"));
+    const call = fetchMock.mock.calls.find(([url]) => new URL(url as string).pathname === "/trips/trip-1/finished");
+    expect(JSON.parse((call?.[1] as RequestInit).body as string)).toEqual({ finished: true });
+  });
+
+  it("can be put off", async () => {
+    await openTrip("owner");
+    await userEvent.click(screen.getByRole("button", { name: "Finish trip plan" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Keep planning" }));
+    expect(screen.queryByRole("dialog", { name: "Finish the trip plan?" })).toBeNull();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/finished"))).toBe(false);
+  });
+
+  it("isn't offered to someone who can only look at the trip", async () => {
+    role = "visitor";
+    render(<TripPlanningPage />);
+    await screen.findByRole("button", { name: "Copy to My Trips" });
+    expect(screen.queryByRole("button", { name: "Finish trip plan" })).toBeNull();
+  });
+
+  it("sends the people on a finished trip to the trip and its album", async () => {
+    finishedAt = "2026-11-01T00:00:00Z";
+    role = "editor";
+    render(<TripPlanningPage />);
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/trip-album?id=trip-1"));
+  });
+});
+
