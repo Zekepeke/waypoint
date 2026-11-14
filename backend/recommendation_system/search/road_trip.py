@@ -42,7 +42,10 @@ from recommendation_system.search.common import (
     off_path_km,
     resolve_stop,
     road_trip_roles,
+    paced_deadline,
     run_searches,
+    stop_bubble_budget,
+    within_search_budget,
     stop_locator,
 )
 from recommendation_system.search.must_visit import (
@@ -290,16 +293,20 @@ async def road_trip_pool(
     bubbles: list[Bubble] = []
     areas: list[SearchArea] = []
     excluded = list(set(request.excluded_styles) | set(request.preferences.excluded_styles))
+    # The stops' part of the search budget, shared out: a long trip with many stops searches each more lightly.
+    per_stop = stop_bubble_budget(len(spots) + (1 if destination is not None else 0), config,
+                                  config.search.stop_search_share)
     for i in spots:
         # A city added on the way gets a night or two at most: a few bubbles and one landmark search at its center.
         light = i in on_the_way
         stop_bubbles, stop_areas = cover_stop(stops[i], len(bubbles), styles, config, excluded_styles=excluded,
-                                              max_bubbles=rt.en_route.max_bubbles if light else None)
+                                              max_bubbles=min(rt.en_route.max_bubbles, per_stop) if light else per_stop)
         bubbles += stop_bubbles
         areas += landmark_areas(stops[i], config, center_only=light) + stop_areas
     areas += landmark_areas(stops[0], config, center_only=True)  # one thing to do before leaving; meals come from the corridor
     if destination is not None:
-        dest_bubbles, dest_areas = cover_stop(stops[destination], len(bubbles), styles, config, excluded_styles=excluded)
+        dest_bubbles, dest_areas = cover_stop(stops[destination], len(bubbles), styles, config, excluded_styles=excluded,
+                                              max_bubbles=per_stop)
         bubbles += dest_bubbles
         areas += landmark_areas(stops[destination], config) + dest_areas
     areas += corridor_areas(frame, half_width, config.meal_types(), [stops[i] for i in spots], config)
@@ -308,7 +315,9 @@ async def road_trip_pool(
     areas += route_landmark_areas(frame, config) + lodging_areas(frame, config)
     route_km = sum(leg.distance_km for leg in route.legs)
     deadline = config.search.long_trip_deadline_s if route_km >= config.search.long_trip_km else config.search.deadline_s
-    results = sampled + await run_searches(client, areas, deadline, config.search.landmark_grace_s)
+    areas = within_search_budget(areas, config)  # credits and the rate limit: thinned along the route if over
+    results = sampled + await run_searches(client, areas, paced_deadline(areas, deadline, config),
+                                           config.search.landmark_grace_s)
 
     total_km = sum(leg.distance_km for leg in route.legs)
     spot_locators = [stop_locator(stops[i], [b for b in bubbles if b.stop_index == i], config) for i in spots]

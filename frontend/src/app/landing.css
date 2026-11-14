@@ -212,10 +212,10 @@ html[data-theme-fade] body { transition-property: background-color, color, borde
 .lp-shelf-progress[data-dragging] .lp-shelf-pin { box-shadow: 0 0 0 5px var(--color-sun-subtle); }
 .lp-shelf-arrows { display: flex; gap: var(--space-2); }
 .lp-shelf-arrow { width: var(--control-height-md); height: var(--control-height-md); display: grid; place-items: center; border: var(--border-line) solid var(--color-border-strong); border-radius: var(--radius-full); background: var(--color-surface); color: var(--color-text-primary); cursor: pointer; transition: background var(--duration-hover), transform var(--duration-fast), opacity var(--duration-hover); }
-.lp-shelf-arrow:hover:not(:disabled) { background: var(--color-text-primary); color: var(--color-background); }
-.lp-shelf-arrow:active:not(:disabled) { transform: scale(0.95); }
+.lp-shelf-arrow:hover:not(:disabled):not([aria-disabled='true']) { background: var(--color-text-primary); color: var(--color-background); }
+.lp-shelf-arrow:active:not(:disabled):not([aria-disabled='true']) { transform: scale(0.95); }
 .lp-shelf-arrow:focus-visible { outline: none; box-shadow: var(--focus-ring); }
-.lp-shelf-arrow:disabled { cursor: default; opacity: 0.35; }
+.lp-shelf-arrow:disabled, .lp-shelf-arrow[aria-disabled='true'] { cursor: default; opacity: 0.35; }
 
 @media (max-width: 47.99rem) {
   .lp-shelf-head { flex-direction: column; align-items: flex-start; gap: var(--space-5); }

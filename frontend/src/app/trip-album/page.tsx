@@ -1,0 +1,1006 @@
+"use client";
+
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+
+import type { TripLocation } from "@/components/planning/types";
+import TripCompanion from "@/components/trip/TripCompanion";
+import { Button, Modal } from "@/components/ui";
+import { useAuth } from "@/context/AuthContext";
+import {
+  ApiError,
+  addAlbumPhoto,
+  addJournalEntry,
+  deleteAlbumPhoto,
+  deleteJournalEntry,
+  fetchAlbumImage,
+  getTripAlbum,
+  getTripJournal,
+  endTrip,
+  getTripWorkspace,
+  setTripFinished,
+  type AlbumLocation,
+  type AlbumPhoto,
+  type JournalEntry,
+  type TripWorkspace,
+} from "@/lib/api";
+import {
+  albumPlaces,
+  dayOfTrip,
+  nearestPlace,
+  onDay,
+  orderOn,
+  prepareAlbumPhoto,
+  type AlbumPlace,
+  type PreparedAlbumPhoto,
+} from "@/lib/albumPhoto";
+import { shortPlaces } from "@/lib/placeNames";
+import { ACCEPT_ATTRIBUTE, TripPhotoError } from "@/lib/tripPhoto";
+
+/**
+ * A trip's shared photo album, for the people on it: add photos (checked, compressed, and their day and place
+ * filled in from the photo when it says), tag each with the day and place, and see everyone's by day.
+ */
+
+const CUSTOM = "__custom";
+/** How often the album asks for everyone's new photos and entries while it's on screen. */
+const LIVE_MS = 20_000;
+
+interface Staged {
+  key: string;
+  fileName: string;
+  status: "preparing" | "ready" | "uploading" | "failed";
+  error?: string;
+  photo?: PreparedAlbumPhoto;
+  day: number | null;
+  /** A place's key, CUSTOM for a typed name, or "" for none. */
+  place: string;
+  customName: string;
+  caption: string;
+  /** What came from the photo itself, to say so. */
+  filled: { day: boolean; place: boolean };
+}
+
+function dayLabel(startDate: string, day: number): string {
+  const date = new Date(`${startDate.slice(0, 10)}T00:00:00`);
+  date.setDate(date.getDate() + day - 1);
+  return `Day ${day} · ${date.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}`;
+}
+
+function dateRange(start: string, end: string): string {
+  const fmt = (iso: string) => new Date(`${iso.slice(0, 10)}T00:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  return start.slice(0, 10) === end.slice(0, 10) ? fmt(start) : `${fmt(start)} – ${fmt(end)}`;
+}
+
+function tripLength(trip: { startDate: string; endDate: string }): number {
+  const ms = Date.parse(trip.endDate) - Date.parse(trip.startDate);
+  return Number.isFinite(ms) ? Math.max(1, Math.round(ms / 86_400_000) + 1) : 1;
+}
+
+// Thumbnails and photos fetched once per visit (with the member's token), as object URLs.
+const imageCache = new Map<string, Promise<string>>();
+function albumImage(tripId: string, photoId: string, size: "thumb" | "full"): Promise<string> {
+  const key = `${tripId}/${photoId}/${size}`;
+  let found = imageCache.get(key);
+  if (!found) {
+    found = fetchAlbumImage(tripId, photoId, size).then((blob) => URL.createObjectURL(blob));
+    found.catch(() => imageCache.delete(key)); // tried again next time
+    imageCache.set(key, found);
+  }
+  return found;
+}
+
+function AlbumImage({ tripId, photo, size, className, alt }: {
+  tripId: string; photo: AlbumPhoto; size: "thumb" | "full"; className?: string; alt: string;
+}) {
+  const [src, setSrc] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let live = true;
+    albumImage(tripId, photo.id, size).then(
+      (url) => live && setSrc(url),
+      () => live && setFailed(true),
+    );
+    return () => {
+      live = false;
+    };
+  }, [tripId, photo.id, size]);
+  if (failed) return <div className={`wp-album-missing ${className ?? ""}`}>Couldn&apos;t load this photo</div>;
+  if (!src) return <div className={`wp-skeleton ${className ?? ""}`} aria-hidden="true" />;
+  // A blob of the member's own album: not something next/image can optimize.
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img src={src} alt={alt} className={className} />;
+}
+
+/** The trip's places to tag a photo or entry with: with a day picked, only that day's (and the destinations). */
+function PlaceSelect({ places, value, onChange, id, day = null }: {
+  places: AlbumPlace[]; value: string; onChange: (v: string) => void; id: string;
+  /** The day picked first: its places only. Null: every day's. */
+  day?: number | null;
+}) {
+  const byDay = new Map<number, AlbumPlace[]>();
+  const stops: AlbumPlace[] = [];
+  for (const p of places.filter((place) => onDay(place, day))) {
+    if (p.day == null) stops.push(p);
+    else {
+      const shownOn = day ?? p.day; // under the picked day, else under its first
+      byDay.set(shownOn, [...(byDay.get(shownOn) ?? []), p]);
+    }
+  }
+  // Each day's places in the order the day visits them.
+  for (const [d, list] of byDay) list.sort((a, b) => orderOn(a, d) - orderOn(b, d));
+  return (
+    <select id={id} className="wp-control" value={value} onChange={(e) => onChange(e.target.value)}>
+      <option value="">No place</option>
+      {[...byDay.entries()].map(([day, list]) => (
+        <optgroup key={day} label={`Day ${day}`}>
+          {list.map((p) => <option key={p.key} value={p.key}>{p.name}</option>)}
+        </optgroup>
+      ))}
+      {stops.length > 0 && (
+        <optgroup label="Destinations">
+          {stops.map((p) => <option key={p.key} value={p.key}>{p.name}</option>)}
+        </optgroup>
+      )}
+      <option value={CUSTOM}>Somewhere else…</option>
+    </select>
+  );
+}
+
+interface Group {
+  key: string;
+  label: string;
+  photos: AlbumPhoto[];
+  /** Journal entries about the same day or place, shown above its photos. */
+  entries: JournalEntry[];
+}
+
+const FAR = "9999";
+/** Within a group: by day, then when taken, then when added. */
+const inOrder = (list: AlbumPhoto[]) =>
+  [...list].sort((a, b) =>
+    (a.day ?? 1e4) - (b.day ?? 1e4) || (a.takenAt ?? FAR).localeCompare(b.takenAt ?? FAR)
+    || a.createdAt.localeCompare(b.createdAt));
+const entriesInOrder = (list: JournalEntry[]) =>
+  [...list].sort((a, b) => (a.day ?? 1e4) - (b.day ?? 1e4) || a.createdAt.localeCompare(b.createdAt));
+
+/** One group per day of the trip that has photos or journal entries, in order, then the ones without a day. */
+function byDay(photos: AlbumPhoto[], entries: JournalEntry[], days: number, startDate: string): Group[] {
+  return [
+    ...Array.from({ length: days }, (_, i) => ({ key: `d${i + 1}`, label: dayLabel(startDate, i + 1),
+      photos: inOrder(photos.filter((p) => p.day === i + 1)),
+      entries: entriesInOrder(entries.filter((e) => e.day === i + 1)) })),
+    { key: "none", label: "Other moments", photos: inOrder(photos.filter((p) => p.day == null)),
+      entries: entriesInOrder(entries.filter((e) => e.day == null)) },
+  ].filter((g) => g.photos.length + g.entries.length > 0);
+}
+
+
+/** A place's name as photos and entries are grouped and filtered by ("" for none). */
+const placeName = (l: { location: AlbumLocation | null }) => l.location?.name.trim() || "";
+
+/**
+ * The photos a journal entry goes with: about an activity (it has a place), the photos from that place on its day;
+ * about a day (no place), all of that day's photos. An entry with no day has none (unless it names a place: then
+ * that place's, any day).
+ */
+function photosFor(entry: JournalEntry, photos: AlbumPhoto[]): AlbumPhoto[] {
+  const place = placeName(entry);
+  if (entry.day == null) return place ? inOrder(photos.filter((p) => placeName(p) === place)) : [];
+  return inOrder(photos.filter((p) => p.day === entry.day && (!place || placeName(p) === place)));
+}
+
+/** Today's day of the trip while it's on (a journal entry is most likely about today); null otherwise. */
+function todayOfTrip(startDate: string, days: number): number | null {
+  const start = new Date(`${startDate.slice(0, 10)}T00:00:00`);
+  const now = new Date();
+  const day = Math.floor((new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() - start.getTime()) / 86_400_000) + 1;
+  return day >= 1 && day <= days ? day : null;
+}
+
+/**
+ * How far into the trip today is, as a bar: the days gone and today's, of all of them. Before it starts, how long
+ * until it does; after its last day, done.
+ */
+function TripProgress({ startDate, days, ended }: { startDate: string; days: number; ended: boolean }) {
+  const start = new Date(`${startDate.slice(0, 10)}T00:00:00`);
+  const now = new Date();
+  const day = Math.floor((new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() - start.getTime()) / 86_400_000) + 1;
+  const done = ended || day > days;
+  const label = ended ? "Trip ended" : day > days ? "Trip complete" : day < 1
+    ? `Starts in ${1 - day} day${1 - day === 1 ? "" : "s"}` : `Day ${day} of ${days}`;
+  const share = done ? 1 : day < 1 ? 0 : day / days;
+  return (
+    <div className="wp-trip-progress">
+      <div className="wp-trip-progress-label">
+        <span>{label}</span>
+        {!done && day >= 1 && <span className="wp-trip-progress-left">{days - day === 0 ? "Last day" : `${days - day} to go`}</span>}
+      </div>
+      <div className="wp-trip-progress-track" role="progressbar" aria-label="How far into the trip"
+        aria-valuemin={0} aria-valuemax={days} aria-valuenow={Math.round(share * days)} aria-valuetext={label}>
+        <span className="wp-trip-progress-fill" style={{ width: `${Math.round(share * 100)}%` }} />
+        {Array.from({ length: Math.max(0, days - 1) }, (_, i) => (
+          <span key={i} className="wp-trip-progress-tick" style={{ left: `${((i + 1) / days) * 100}%` }} aria-hidden="true" />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** The round + button at the bottom left, and what it opens to: add photos, or write a journal entry. */
+function AddMenu({ open, onToggle, onPhotos, onJournal, disabled }: {
+  open: boolean;
+  onToggle: (open: boolean) => void;
+  onPhotos: () => void;
+  onJournal: () => void;
+  disabled: boolean;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => {
+      if (box.current && !box.current.contains(e.target as Node)) onToggle(false);
+    };
+    const escape = (e: KeyboardEvent) => e.key === "Escape" && onToggle(false);
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [open, onToggle]);
+  return (
+    <div ref={box} className="wp-fab" data-open={open || undefined}>
+      {open && (
+        <div className="wp-fab-menu" role="menu" aria-label="Add to the album">
+          <button type="button" role="menuitem" className="wp-fab-option" onClick={onPhotos} disabled={disabled}>
+            <svg className="wp-fab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+              strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M4 8h3l2-3h6l2 3h3v11H4z" />
+              <circle cx="12" cy="13" r="3.5" />
+            </svg>
+            Add photos
+          </button>
+          <button type="button" role="menuitem" className="wp-fab-option" onClick={onJournal}>
+            <svg className="wp-fab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+              strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M15.5 4.5l4 4L9 19H5v-4z" />
+              <path d="M13.5 6.5l4 4" />
+            </svg>
+            Write a journal entry
+          </button>
+        </div>
+      )}
+      <button type="button" className="wp-fab-button" aria-expanded={open} aria-haspopup="menu"
+        aria-label={open ? "Close" : "Add to the album"} onClick={() => onToggle(!open)}>
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"
+          strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+      </button>
+    </div>
+  );
+}
+
+function AlbumContent() {
+  const tripId = useSearchParams().get("id");
+  const { firebaseUser } = useAuth();
+  const uid = firebaseUser?.uid ?? null;
+  const [workspace, setWorkspace] = useState<TripWorkspace | null>(null);
+  const [photos, setPhotos] = useState<AlbumPhoto[] | null>(null);
+  const [remaining, setRemaining] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [staged, setStaged] = useState<Staged[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [opened, setOpened] = useState<AlbumPhoto | null>(null);
+  // How the album is laid out: by the trip's days, or by where the photos were taken.
+  // Narrowing the album: one day, one place, or both (null: all of them).
+  const [dayFilter, setDayFilter] = useState<number | "none" | null>(null);
+  const [placeFilter, setPlaceFilter] = useState<string | null>(null);
+  // The trip's schedule and map first (what's used on the trip), its photos a tab away.
+  const [view, setView] = useState<"plan" | "photos" | "journal">("plan");
+  // A journal entry opened: on its page, with the photos of its day (and place) beside it.
+  const [openedEntry, setOpenedEntry] = useState<JournalEntry | null>(null);
+  // The day the Plan tab shows (today's while the trip is on, else the first): what's added there is about it.
+  const [planDay, setPlanDay] = useState<number | null>(null);
+  // The journal, and what's being added: the + button's menu, then photos or an entry, each in a pop-up.
+  const [journal, setJournal] = useState<JournalEntry[]>([]);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [addingPhotos, setAddingPhotos] = useState(false);
+  const [writing, setWriting] = useState(false);
+  const [draft, setDraft] = useState({ text: "", day: null as number | null, place: "", customName: "" });
+  const [saving, setSaving] = useState(false);
+  const [draftError, setDraftError] = useState<string | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const counter = useRef(0);
+
+  useEffect(() => {
+    if (!tripId || !uid) return;
+    let live = true;
+    Promise.all([getTripWorkspace(tripId), getTripAlbum(tripId), getTripJournal(tripId).catch(() => ({ entries: [] }))])
+      .then(([w, album, notes]) => {
+        if (!live) return;
+        setWorkspace(w);
+        setPhotos(album.photos);
+        setRemaining(album.remaining);
+        setJournal(notes.entries);
+      })
+      .catch((err: unknown) => {
+        if (!live) return;
+        setError(err instanceof ApiError && err.status === 403
+          ? "Only the people on this trip can see its photo album."
+          : err instanceof ApiError && err.status === 404 ? "This trip doesn't exist any more."
+          : "We couldn't load the album right now. Try again in a moment.");
+      });
+    return () => {
+      live = false;
+    };
+  }, [tripId, uid]);
+
+  // Live: everyone's new photos and entries show up without a reload. Asked for again every LIVE_MS while the page is
+  // on screen, and at once when it's come back to (another tab, the phone unlocked); never while it's hidden.
+  const finished = Boolean(workspace?.trip.finishedAt);
+  useEffect(() => {
+    if (!tripId || !finished) return;
+    let live = true;
+    const refresh = () => {
+      if (document.visibilityState !== "visible") return;
+      Promise.all([getTripAlbum(tripId), getTripJournal(tripId)])
+        .then(([album, notes]) => {
+          if (!live) return;
+          setPhotos(album.photos);
+          setRemaining(album.remaining);
+          setJournal(notes.entries);
+        })
+        .catch(() => {}); // tried again on the next tick
+    };
+    const timer = window.setInterval(refresh, LIVE_MS);
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      live = false;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [tripId, finished]);
+
+  const trip = workspace?.trip ?? null;
+  const places = useMemo(
+    () => (workspace ? albumPlaces(workspace.plan.days, workspace.plan.stops) : []),
+    [workspace],
+  );
+  const days = trip ? tripLength(trip) : 0;
+  // A day's entries in the order of its activities, the ones about no activity of that day last.
+  const entryOrder = (e: JournalEntry) =>
+    orderOn(places.find((p) => (e.location?.placeId && p.placeId === e.location.placeId) || p.name === e.location?.name),
+      e.day);
+
+  // Write about one of the trip's activities (from its card on the map): its day and place already picked.
+  const writeAbout = useCallback((activity: TripLocation) => {
+    const key = activity.placeId || activity.name;
+    setDraft({ text: "", day: activity.dayNumber ?? null, place: places.some((p) => p.key === key) ? key : "", customName: "" });
+    setDraftError(null);
+    setWriting(true);
+  }, [places]);
+  const isOwner = Boolean(trip && uid && trip.tripMembers?.[uid]?.role === "owner");
+  const router = useRouter();
+  const [reopening, setReopening] = useState(false);
+  const ended = Boolean(trip?.endedAt);
+  const [confirmingEnd, setConfirmingEnd] = useState(false);
+  const [ending, setEnding] = useState(false);
+  const [endError, setEndError] = useState<string | null>(null);
+  // The owner ends the trip for good: locked for everyone, then on to its review.
+  async function finishForGood() {
+    if (!tripId) return;
+    setEnding(true);
+    setEndError(null);
+    try {
+      const updated = await endTrip(tripId);
+      setWorkspace((w) => (w ? { ...w, trip: updated } : w));
+      setConfirmingEnd(false);
+      setMenuOpen(false);
+      router.push(`/trip-review?id=${encodeURIComponent(tripId)}`);
+    } catch (err) {
+      setEndError(err instanceof ApiError ? err.message : "We couldn't end the trip. Try again.");
+    } finally {
+      setEnding(false);
+    }
+  }
+  // The owner takes the trip back to planning: everyone on it gets the planner again.
+  async function backToPlanning() {
+    if (!tripId) return;
+    setReopening(true);
+    try {
+      await setTripFinished(tripId, false);
+      router.push(`/trip-planning?id=${encodeURIComponent(tripId)}`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "We couldn't take the trip back to planning. Try again.");
+      setReopening(false);
+    }
+  }
+
+  // Free the previews' memory when they're no longer shown.
+  const previews = useRef(new Set<string>());
+  useEffect(() => () => previews.current.forEach((url) => URL.revokeObjectURL(url)), []);
+
+  const update = (key: string, change: Partial<Staged>) =>
+    setStaged((list) => list.map((s) => (s.key === key ? { ...s, ...change } : s)));
+
+  async function addFiles(files: FileList | File[]) {
+    if (!trip) return;
+    const fresh: Staged[] = Array.from(files).map((file) => ({
+      key: `p${++counter.current}`, fileName: file.name, status: "preparing", day: null, place: "", customName: "",
+      caption: "", filled: { day: false, place: false },
+    }));
+    setStaged((list) => [...list, ...fresh]);
+    // One at a time: decoding several large photos at once can run a phone out of memory.
+    for (const [i, file] of Array.from(files).entries()) {
+      const key = fresh[i].key;
+      try {
+        const photo = await prepareAlbumPhoto(file);
+        previews.current.add(photo.previewUrl);
+        // The photo's own date, else (added from the Plan tab) the day being looked at there.
+        const fromPhoto = dayOfTrip(trip, photo.takenAt);
+        const day = fromPhoto ?? (view === "plan" ? planDay : null);
+        // The place it was taken at, among that day's (the place list follows the day picked).
+        const near = nearestPlace(places.filter((place) => onDay(place, day)), photo.gps);
+        update(key, {
+          status: "ready", photo, day, place: near?.key ?? "", filled: { day: fromPhoto != null, place: near != null },
+        });
+      } catch (err) {
+        update(key, {
+          status: "failed",
+          error: err instanceof TripPhotoError ? err.message : "We couldn't read that photo. Try another one.",
+        });
+      }
+    }
+  }
+
+  function discard(key: string) {
+    setStaged((list) => {
+      const gone = list.find((s) => s.key === key);
+      if (gone?.photo) {
+        URL.revokeObjectURL(gone.photo.previewUrl);
+        previews.current.delete(gone.photo.previewUrl);
+      }
+      return list.filter((s) => s.key !== key);
+    });
+  }
+
+  function locationOf(s: Staged): AlbumLocation | null {
+    if (s.place === CUSTOM) {
+      const name = s.customName.trim();
+      return name ? { name, lat: s.photo?.gps?.lat ?? null, lng: s.photo?.gps?.lng ?? null } : null;
+    }
+    const place = places.find((p) => p.key === s.place);
+    return place ? { name: place.name, placeId: place.placeId ?? null, lat: place.lat ?? null, lng: place.lng ?? null } : null;
+  }
+
+  async function uploadAll() {
+    if (!tripId) return;
+    setUploading(true);
+    for (const s of staged.filter((x) => x.status === "ready" && x.photo)) {
+      update(s.key, { status: "uploading", error: undefined });
+      try {
+        const added = await addAlbumPhoto(tripId, (s.photo as PreparedAlbumPhoto).blob, {
+          day: s.day, takenAt: s.photo?.takenAt ?? null, location: locationOf(s), caption: s.caption,
+        });
+        setPhotos((list) => [...(list ?? []), added]);
+        setRemaining((n) => Math.max(0, n - 1));
+        discard(s.key);
+      } catch (err) {
+        update(s.key, { status: "ready", error: err instanceof ApiError ? err.message : "Upload failed. Try again." });
+      }
+    }
+    setUploading(false);
+    // Everything uploaded: the pop-up closes (anything that failed stays, with why).
+    setStaged((list) => {
+      if (list.length === 0) setAddingPhotos(false);
+      return list;
+    });
+  }
+
+  async function saveEntry() {
+    if (!tripId) return;
+    const where = draft.place === CUSTOM
+      ? (draft.customName.trim() ? { name: draft.customName.trim() } : null)
+      : (() => {
+          const place = places.find((p) => p.key === draft.place);
+          return place ? { name: place.name, placeId: place.placeId ?? null, lat: place.lat ?? null, lng: place.lng ?? null } : null;
+        })();
+    setSaving(true);
+    setDraftError(null);
+    try {
+      const entry = await addJournalEntry(tripId, { text: draft.text.trim(), day: draft.day, location: where });
+      setJournal((list) => [...list, entry]);
+      setWriting(false);
+      setDraft({ text: "", day: null, place: "", customName: "" });
+    } catch (err) {
+      setDraftError(err instanceof ApiError ? err.message : "That entry couldn't be saved. Try again.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function removeEntry(entry: JournalEntry) {
+    if (!tripId) return;
+    try {
+      await deleteJournalEntry(tripId, entry.id);
+      setJournal((list) => list.filter((e) => e.id !== entry.id));
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "We couldn't remove that entry. Try again.");
+    }
+  }
+
+  async function remove(photo: AlbumPhoto) {
+    if (!tripId) return;
+    setRemoving(true);
+    try {
+      await deleteAlbumPhoto(tripId, photo.id);
+      setPhotos((list) => (list ?? []).filter((p) => p.id !== photo.id));
+      setRemaining((n) => n + 1);
+      setOpened(null);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "We couldn't remove that photo. Try again.");
+    } finally {
+      setRemoving(false);
+    }
+  }
+
+  const onDrop = (e: DragEvent) => {
+    e.preventDefault();
+    setDragging(false);
+    if (e.dataTransfer.files.length) void addFiles(e.dataTransfer.files);
+  };
+
+  if (!tripId) return <main className="wp-container wp-section"><p className="wp-body">No trip to show.</p></main>;
+  if (error && !trip) {
+    return (
+      <main className="wp-container wp-section">
+        <div className="wp-state" role="alert">
+          <p className="wp-body">{error}</p>
+          <div className="mt-6"><Button variant="secondary" href="/trips">Back to My Trips</Button></div>
+        </div>
+      </main>
+    );
+  }
+  if (!trip || photos === null) {
+    return (
+      <main className="wp-container wp-section" aria-busy="true" aria-label="Loading the album">
+        <div className="wp-skeleton h-10 w-1/2" />
+        <div className="wp-skeleton mt-6 h-40 w-full" />
+      </main>
+    );
+  }
+
+  const ready = staged.filter((s) => s.status === "ready").length;
+  // The filters first (a day, a place, or both), then the groups.
+  const keep = (l: { day: number | null; location: AlbumLocation | null }) =>
+    (dayFilter == null || (dayFilter === "none" ? l.day == null : l.day === dayFilter))
+    && (placeFilter == null || (placeFilter === "" ? !placeName(l) : placeName(l) === placeFilter));
+  const shownPhotos = photos.filter(keep);
+  const shownEntries = journal.filter(keep);
+  const filtering = dayFilter != null || placeFilter != null;
+  const placeOptions = [...new Set([...photos, ...journal].map(placeName).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const groups = view === "journal" ? byDay([], shownEntries, days, trip.startDate) : byDay(shownPhotos, [], days, trip.startDate);
+  const photoTile = (p: AlbumPhoto) => (
+    <li key={p.id}>
+      <button type="button" className="wp-album-tile" onClick={() => setOpened(p)}
+        aria-label={`Open photo${p.location ? ` at ${p.location.name}` : ""}${p.caption ? `: ${p.caption}` : ""}`}>
+        <AlbumImage tripId={tripId} photo={p} size="thumb" className="wp-album-thumb" alt="" />
+        {p.location?.name && <span className="wp-album-tile-place">{p.location.name}</span>}
+      </button>
+    </li>
+  );
+
+  return (
+    <main className="wp-container wp-section">
+      {/* The trip itself, its planning done: what it is, its days at a glance, then everyone's photos */}
+      <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
+        <div className="grid gap-2">
+          <Link href="/trips" className="wp-album-back">← My Trips</Link>
+          <h1 className="wp-h2">{trip.name}</h1>
+          <p className="wp-body-sm" style={{ color: "var(--color-text-secondary)" }}>
+            {dateRange(trip.startDate, trip.endDate)} · {shortPlaces(trip.destinationSummary)}
+          </p>
+        </div>
+        {isOwner && trip.finishedAt && !ended && (
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" size="sm" onClick={() => void backToPlanning()} loading={reopening}>
+              Back to planning
+            </Button>
+            <Button variant="danger" size="sm" onClick={() => { setEndError(null); setConfirmingEnd(true); }}>
+              End trip
+            </Button>
+          </div>
+        )}
+      </div>
+      {trip.finishedAt && <TripProgress startDate={trip.startDate} days={days} ended={ended} />}
+      {ended && (
+        // Ended for good: shown as it was, and nothing on it can be changed.
+        <div className="wp-trip-ended" role="status">
+          <p className="wp-body-sm">This trip has ended. Its plan, photos and journal are kept as they are and can&apos;t be changed.</p>
+          <Button size="sm" href={`/trip-review?id=${encodeURIComponent(tripId)}`}>Review the trip</Button>
+        </div>
+      )}
+
+      {!trip.finishedAt ? (
+        // Opened directly while the trip is still being planned: the album comes once the plan's finished.
+        <div className="wp-state">
+          <p className="wp-body">The photo album opens once the trip&apos;s plan is finished.</p>
+          <div className="mt-6">
+            <Button href={`/trip-planning?id=${encodeURIComponent(tripId)}`}>Go to the planner</Button>
+          </div>
+        </div>
+      ) : (
+      <>
+      {/* While on the trip: its schedule and map (Plan); and everyone's photos (Photos) */}
+      <div className="wp-segmented mb-6" role="tablist" aria-label="Trip">
+        <button type="button" role="tab" className="wp-segment" aria-selected={view === "plan"} onClick={() => setView("plan")}>
+          Plan
+        </button>
+        <button type="button" role="tab" className="wp-segment" aria-selected={view === "photos"} onClick={() => setView("photos")}>
+          Photos{photos.length > 0 ? ` (${photos.length})` : ""}
+        </button>
+        <button type="button" role="tab" className="wp-segment" aria-selected={view === "journal"} onClick={() => setView("journal")}>
+          Journal{journal.length > 0 ? ` (${journal.length})` : ""}
+        </button>
+      </div>
+
+      {view === "plan" ? (
+        workspace && (
+          <TripCompanion trip={trip} plan={workspace.plan} route={workspace.route} onDayChange={setPlanDay}
+            readOnly={ended}
+            onWriteAbout={writeAbout}
+            onPhotoAdded={(added) => {
+              setPhotos((list) => [...(list ?? []), added]);
+              setRemaining((n) => Math.max(0, n - 1));
+            }} />
+        )
+      ) : (
+      <>
+      <p className="wp-body-sm mb-4" style={{ color: "var(--color-text-secondary)" }}>
+        {view === "photos"
+          ? `${photos.length} ${photos.length === 1 ? "photo" : "photos"} from everyone on the trip`
+          : `${journal.length} journal ${journal.length === 1 ? "entry" : "entries"} from everyone on the trip`}
+      </p>
+
+      {error && <p className="wp-caption mb-6" role="alert" style={{ color: "var(--color-error)" }}>{error}</p>}
+
+      {(view === "photos" ? photos.length : journal.length) > 0 && (
+        <div className="wp-album-filters mb-6" role="group" aria-label="Filter the album">
+          <label className="grid gap-1">
+            <span className="wp-label">Day</span>
+            <select className="wp-control" value={dayFilter ?? ""}
+              onChange={(e) => setDayFilter(e.target.value === "" ? null : e.target.value === "none" ? "none" : Number(e.target.value))}>
+              <option value="">All days</option>
+              {Array.from({ length: days }, (_, i) => (
+                <option key={i} value={i + 1}>{dayLabel(trip.startDate, i + 1)}</option>
+              ))}
+              <option value="none">No day given</option>
+            </select>
+          </label>
+          <label className="grid gap-1">
+            <span className="wp-label">Place</span>
+            <select className="wp-control" value={placeFilter ?? "__all"}
+              onChange={(e) => setPlaceFilter(e.target.value === "__all" ? null : e.target.value)}>
+              <option value="__all">All places</option>
+              {placeOptions.map((name) => <option key={name} value={name}>{name}</option>)}
+              <option value="">No place given</option>
+            </select>
+          </label>
+          {filtering && (
+            <Button variant="secondary" size="sm" onClick={() => {
+              setDayFilter(null);
+              setPlaceFilter(null);
+            }}>
+              Clear filters
+            </Button>
+          )}
+        </div>
+      )}
+
+      {groups.length === 0 ? (
+        <div className="wp-state">
+          <p className="wp-body">
+            {filtering ? "Nothing from that day or place yet."
+              : view === "photos" ? "No photos yet. Add the first with the + button."
+              : "No journal entries yet. Write the first with the + button."}
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-10">
+          {groups.map((g) => (
+            <section key={g.key} aria-labelledby={`album-${g.key}`}>
+              <h2 id={`album-${g.key}`} className="wp-album-title mb-4">{g.label}</h2>
+              {view === "photos" ? (
+                <ul className="wp-album-grid">{g.photos.map(photoTile)}</ul>
+              ) : (
+                // Each entry: a page from the journal; opened, it shows the photos of its day (and place) too.
+                <ul className="wp-journal-list">
+                  {[...g.entries].sort((a, b) => entryOrder(a) - entryOrder(b) || a.createdAt.localeCompare(b.createdAt)).map((e) => {
+                    const matched = photosFor(e, photos).length;
+                    return (
+                      <li key={e.id}>
+                        <button type="button" className="wp-journal-card" onClick={() => setOpenedEntry(e)}
+                          aria-label={`Open journal entry${e.location ? ` at ${e.location.name}` : ""}`}>
+                          <span className="wp-journal-card-text">{e.text}</span>
+                          <span className="wp-journal-meta">
+                            {[e.createdByUsername ? `@${e.createdByUsername}` : null, e.location?.name,
+                              matched > 0 ? `${matched} ${matched === 1 ? "photo" : "photos"}` : null]
+                              .filter(Boolean).join(" · ")}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+          ))}
+        </div>
+      )}
+      </>
+      )}
+      </>
+      )}
+
+      {/* Adding to the album: a round + button, bottom left, that opens to photos or a journal entry */}
+      {trip.finishedAt && !ended && (
+        <AddMenu open={menuOpen} onToggle={setMenuOpen} disabled={remaining === 0}
+          onPhotos={() => {
+            setMenuOpen(false);
+            setAddingPhotos(true);
+          }}
+          onJournal={() => {
+            setMenuOpen(false);
+            // About the day being looked at on the Plan tab; on Photos, today's while the trip is on.
+            setDraft((d) => ({ ...d, day: d.day ?? (view === "plan" ? planDay : null) ?? todayOfTrip(trip.startDate, days) }));
+            setWriting(true);
+          }} />
+      )}
+
+      {addingPhotos && (
+        <Modal open size="wide" title="Add photos" busy={uploading}
+          onClose={() => setAddingPhotos(false)}>
+        <div className="wp-album-add">
+        <label
+          className="wp-album-drop"
+          data-dragging={dragging || undefined}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={onDrop}
+        >
+          <input
+            ref={inputRef}
+            type="file"
+            accept={ACCEPT_ATTRIBUTE}
+            multiple
+            className="sr-only"
+            aria-label="Choose photos to add"
+            disabled={remaining === 0}
+            onChange={(e) => {
+              if (e.target.files?.length) void addFiles(e.target.files);
+              e.target.value = "";
+            }}
+          />
+          <span className="wp-body font-semibold">Drop photos here, or choose them</span>
+          <span className="wp-caption" style={{ color: "var(--color-text-secondary)" }}>
+            JPEG, PNG, WebP or HEIC, up to 20 MB each. They&apos;re made smaller before uploading.
+          </span>
+        </label>
+
+        {staged.length > 0 && (
+          <ul className="wp-album-staged">
+            {staged.map((s) => (
+              <li key={s.key} className="wp-album-staged-item" aria-busy={s.status === "preparing" || s.status === "uploading"}>
+                {s.photo ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={s.photo.previewUrl} alt={`Preview of ${s.fileName}`} className="wp-album-staged-photo" />
+                ) : (
+                  <div className={`wp-album-staged-photo ${s.status === "preparing" ? "wp-skeleton" : "wp-album-missing"}`} />
+                )}
+                <div className="grid min-w-0 flex-1 gap-2">
+                  <div className="flex items-start justify-between gap-3">
+                    <p className="wp-body-sm truncate font-semibold" title={s.fileName}>{s.fileName}</p>
+                    <button type="button" className="wp-album-x" onClick={() => discard(s.key)}
+                      aria-label={`Don't add ${s.fileName}`} disabled={s.status === "uploading"}>✕</button>
+                  </div>
+                  {s.status === "preparing" && <p className="wp-caption">Checking and compressing…</p>}
+                  {s.status === "failed" && <p className="wp-caption" role="alert" style={{ color: "var(--color-error)" }}>{s.error}</p>}
+                  {(s.status === "ready" || s.status === "uploading") && (
+                    <>
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <label className="grid gap-1">
+                          <span className="wp-label">Day{s.filled.day && <span className="wp-album-hint"> · from the photo</span>}</span>
+                          <select className="wp-control" value={s.day ?? ""}
+                            onChange={(e) => {
+                              const day = e.target.value ? Number(e.target.value) : null;
+                              // A place not planned on the new day can't stay picked.
+                              const place = places.find((p) => p.key === s.place);
+                              update(s.key, { day, ...(place && !onDay(place, day) ? { place: "" } : {}) });
+                            }}>
+                            <option value="">No day</option>
+                            {Array.from({ length: days }, (_, i) => (
+                              <option key={i} value={i + 1}>{dayLabel(trip.startDate, i + 1)}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="grid gap-1">
+                          <span className="wp-label">Place{s.filled.place && <span className="wp-album-hint"> · from the photo</span>}</span>
+                          <PlaceSelect id={`place-${s.key}`} places={places} value={s.place} day={s.day}
+                            onChange={(place) => update(s.key, { place })} />
+                        </label>
+                      </div>
+                      {s.place === CUSTOM && (
+                        <input className="wp-control" placeholder="Where was it taken?" maxLength={120}
+                          aria-label="Where it was taken" value={s.customName}
+                          onChange={(e) => update(s.key, { customName: e.target.value })} />
+                      )}
+                      <input className="wp-control" placeholder="Add a caption (optional)" maxLength={300}
+                        aria-label="Caption" value={s.caption} onChange={(e) => update(s.key, { caption: e.target.value })} />
+                      {s.error && <p className="wp-caption" role="alert" style={{ color: "var(--color-error)" }}>{s.error}</p>}
+                    </>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {staged.length > 0 && (
+          <div className="flex flex-wrap items-center justify-end gap-3">
+            <span className="wp-caption" style={{ color: "var(--color-text-secondary)" }}>
+              {remaining} more {remaining === 1 ? "photo fits" : "photos fit"} in the album
+            </span>
+            <Button onClick={uploadAll} loading={uploading} disabled={uploading || ready === 0 || ready > remaining}>
+              Upload {ready} {ready === 1 ? "photo" : "photos"}
+            </Button>
+          </div>
+        )}
+      </div>
+        </Modal>
+      )}
+
+      {writing && (
+        <Modal open size="wide" title="Write a journal entry" busy={saving} onClose={() => setWriting(false)}
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setWriting(false)} disabled={saving}>Cancel</Button>
+              <Button onClick={() => void saveEntry()} loading={saving} disabled={!draft.text.trim()}>Save entry</Button>
+            </>
+          }>
+          <div className="grid gap-3">
+            {/* Written on the same ruled page an entry is read on */}
+            <div className="wp-paper wp-paper--writing">
+              {draft.day && <p className="wp-paper-date">{dayLabel(trip.startDate, draft.day)}</p>}
+              <textarea className="wp-paper-input wp-journal-input" rows={12} maxLength={2000} autoFocus
+                placeholder="What happened today? What do you want to remember?" aria-label="Journal entry"
+                value={draft.text} onChange={(e) => setDraft({ ...draft, text: e.target.value })} />
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <label className="grid gap-1">
+                <span className="wp-label">Day</span>
+                <select className="wp-control" value={draft.day ?? ""}
+                  onChange={(e) => {
+                    const day = e.target.value ? Number(e.target.value) : null;
+                    // A place not planned on the new day can't stay picked.
+                    const place = places.find((p) => p.key === draft.place);
+                    setDraft({ ...draft, day, ...(place && !onDay(place, day) ? { place: "" } : {}) });
+                  }}>
+                  <option value="">No day</option>
+                  {Array.from({ length: days }, (_, i) => (
+                    <option key={i} value={i + 1}>{dayLabel(trip.startDate, i + 1)}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="grid gap-1">
+                <span className="wp-label">Place</span>
+                <PlaceSelect id="journal-place" places={places} value={draft.place} day={draft.day}
+                  onChange={(place) => setDraft({ ...draft, place })} />
+              </label>
+            </div>
+            {draft.place === CUSTOM && (
+              <input className="wp-control" placeholder="Where?" maxLength={120} aria-label="Where it was"
+                value={draft.customName} onChange={(e) => setDraft({ ...draft, customName: e.target.value })} />
+            )}
+            {draftError && <p className="wp-helper wp-helper--error" role="alert">{draftError}</p>}
+          </div>
+        </Modal>
+      )}
+
+      {openedEntry && (() => {
+        const e = openedEntry;
+        const with_ = photosFor(e, photos);
+        return (
+          <Modal open size="wide" onClose={() => setOpenedEntry(null)}
+            title={e.location?.name ?? (e.day ? `Day ${e.day}` : "Journal entry")}
+            description={[e.day ? dayLabel(trip.startDate, e.day) : null,
+              e.createdByUsername ? `Written by @${e.createdByUsername}` : null].filter(Boolean).join(" · ")}
+            footer={!ended && (e.createdBy === uid || isOwner) ? (
+              <Button variant="danger" onClick={() => {
+                setOpenedEntry(null);
+                void removeEntry(e);
+              }}>Remove entry</Button>
+            ) : undefined}>
+            <div className="wp-journal-spread" data-with-photos={with_.length > 0 || undefined}>
+              {/* The entry on a sheet of paper */}
+              <article className="wp-paper" aria-label="Journal entry">
+                {e.day && <p className="wp-paper-date">{dayLabel(trip.startDate, e.day)}</p>}
+                <p className="wp-paper-text">{e.text}</p>
+                {e.createdByUsername && <p className="wp-paper-sign">— @{e.createdByUsername}</p>}
+              </article>
+              {with_.length > 0 && (
+                <ul className="wp-journal-photos" aria-label={e.location ? `Photos at ${e.location.name}` : "Photos from that day"}>
+                  {with_.map((p) => (
+                    <li key={p.id}>
+                      <button type="button" className="wp-album-tile" onClick={() => {
+                        setOpenedEntry(null);
+                        setOpened(p);
+                      }} aria-label={`Open photo${p.location ? ` at ${p.location.name}` : ""}`}>
+                        <AlbumImage tripId={tripId} photo={p} size="thumb" className="wp-album-thumb" alt="" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </Modal>
+        );
+      })()}
+
+      {opened && (
+        <Modal
+          open
+          size="wide"
+          onClose={() => setOpened(null)}
+          busy={removing}
+          title={opened.location?.name ?? (opened.day ? `Day ${opened.day}` : "Photo")}
+          description={[
+            opened.day ? dayLabel(trip.startDate, opened.day) : null,
+            opened.uploadedByUsername ? `Added by @${opened.uploadedByUsername}` : null,
+          ].filter(Boolean).join(" · ")}
+          footer={
+            !ended && (opened.uploadedBy === uid || isOwner) ? (
+              <Button variant="danger" onClick={() => void remove(opened)} loading={removing}>Remove photo</Button>
+            ) : undefined
+          }
+        >
+          <AlbumImage tripId={tripId} photo={opened} size="full" className="wp-album-full"
+            alt={opened.caption ?? opened.location?.name ?? "A photo from the trip"} />
+          {opened.caption && <p className="wp-body mt-3">{opened.caption}</p>}
+        </Modal>
+      )}
+
+      {confirmingEnd && (
+        <Modal open title="End this trip?" busy={ending} onClose={() => setConfirmingEnd(false)}
+          description="This can't be undone."
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setConfirmingEnd(false)} disabled={ending}>Keep it going</Button>
+              <Button variant="danger" onClick={() => void finishForGood()} loading={ending}>End trip</Button>
+            </>
+          }>
+          <p className="wp-body">
+            Ending the trip locks it for everyone on it: its plan, photos and journal stay as they are and can&apos;t be
+            changed, and it can&apos;t go back to planning. You&apos;ll go on to review it.
+          </p>
+          {endError && <p className="wp-body-sm mt-3" role="alert" style={{ color: "var(--color-error)" }}>{endError}</p>}
+        </Modal>
+      )}
+    </main>
+  );
+}
+
+export default function TripAlbumPage() {
+  return (
+    <Suspense fallback={null}>
+      <AlbumContent />
+    </Suspense>
+  );
+}

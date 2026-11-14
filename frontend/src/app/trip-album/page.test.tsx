@@ -1,0 +1,560 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { signedIn } from "@/test/authContext";
+import { router, setPathname } from "@/test/navigation";
+
+import TripAlbumPage from "./page";
+
+// The album page with the backend and the browser's photo work as stand-ins: jsdom can't decode or compress a
+// picture, so prepareAlbumPhoto (lib/albumPhoto.ts, tested on its own) hands back what a real photo would.
+
+vi.mock("next/navigation", () => import("@/test/navigation"));
+vi.mock("@/context/AuthContext", () => import("@/test/authContext"));
+// The trip's schedule and map (its own tests): a stand-in that says which trip it shows, and that it's on day 2.
+vi.mock("@/components/trip/TripCompanion", async () => {
+  const { useEffect } = await import("react");
+  return {
+    default: function Companion({ trip, onDayChange, onWriteAbout, readOnly }: {
+      trip: { name: string }; onDayChange?: (d: number) => void; onWriteAbout?: (place: unknown) => void;
+      readOnly?: boolean;
+    }) {
+      useEffect(() => onDayChange?.(2), [onDayChange]);
+      return (
+        <div data-testid="companion" data-readonly={readOnly ? "yes" : "no"}>
+          Plan of {trip.name}
+          {/* An activity's card on the map: "Write about it" */}
+          <button type="button" onClick={() => onWriteAbout?.({ id: "x", name: "Belém Tower", placeId: "belem", dayNumber: 1 })}>
+            Write about Belém Tower
+          </button>
+        </div>
+      );
+    },
+  };
+});
+
+const api = vi.hoisted(() => ({
+  getTripWorkspace: vi.fn(),
+  getTripAlbum: vi.fn(),
+  addAlbumPhoto: vi.fn(),
+  deleteAlbumPhoto: vi.fn(),
+  fetchAlbumImage: vi.fn(),
+  setTripFinished: vi.fn(),
+  endTrip: vi.fn(),
+  getTripJournal: vi.fn(),
+  addJournalEntry: vi.fn(),
+  deleteJournalEntry: vi.fn(),
+}));
+vi.mock("@/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/api")>()), ...api }));
+
+const prepare = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/albumPhoto", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/albumPhoto")>()),
+  prepareAlbumPhoto: prepare,
+}));
+
+const WORKSPACE = {
+  trip: {
+    id: "trip-1", name: "Lisbon with friends", tripType: "destination", startDate: "2026-06-01", endDate: "2026-06-03",
+    destinationSummary: "Lisbon", additionalStops: [], stopsAlongWay: [], preferences: {}, isRoundTrip: false,
+    visibility: "private", createdAt: "", updatedAt: "", shareLink: null, packingList: [], finishedAt: "2026-05-30T10:00:00Z",
+    tripMembers: { "uid-1": { userId: "uid-1", username: "traveler", role: "editor" },
+                   "uid-2": { userId: "uid-2", username: "ana", role: "owner" } },
+  },
+  plan: {
+    tripId: "trip-1", status: "complete", legs: [], suggestions: [],
+    stops: [{ index: 0, query: "Lisbon", name: "Lisbon", placeId: "lisbon", location: { lat: 38.72, lng: -9.14 }, radiusKm: 10 }],
+    days: [{ date: "2026-06-01", dayIndex: 0, kind: "explore", stopName: "Lisbon", activities: [
+      { placeId: "belem", name: "Belém Tower", category: "landmark", startTime: "10:00", endTime: "11:00",
+        location: { lat: 38.6916, lng: -9.216 } }] }],
+  },
+};
+
+const photo = (id: string, extra: Record<string, unknown> = {}) => ({
+  id, day: 1, takenAt: null, location: { name: "Belém Tower" }, caption: null, width: 800, height: 600,
+  uploadedBy: "uid-2", uploadedByUsername: "ana", createdAt: "2026-06-01T10:00:00Z", ...extra,
+});
+
+beforeEach(() => {
+  Object.values(api).forEach((f) => f.mockReset());
+  prepare.mockReset();
+  signedIn();
+  setPathname("/trip-album", "id=trip-1");
+  api.getTripWorkspace.mockResolvedValue(WORKSPACE);
+  api.getTripAlbum.mockResolvedValue({ photos: [photo("a1"), photo("a2", { day: null, location: null })], remaining: 10 });
+  api.fetchAlbumImage.mockResolvedValue(new Blob(["x"], { type: "image/jpeg" }));
+  api.getTripJournal.mockResolvedValue({ entries: [] });
+  globalThis.URL.createObjectURL = vi.fn(() => "blob:preview");
+  globalThis.URL.revokeObjectURL = vi.fn();
+});
+
+/** The page, on its Photos tab (it opens on the trip's plan). */
+async function renderPhotos() {
+  render(<TripAlbumPage />);
+  await userEvent.click(await screen.findByRole("tab", { name: /^Photos/ }));
+}
+
+/** The page, on its Journal tab. */
+async function renderJournal() {
+  render(<TripAlbumPage />);
+  await userEvent.click(await screen.findByRole("tab", { name: /^Journal/ }));
+}
+
+/** The + button, then "Add photos": the uploader, in its pop-up. */
+async function openAddPhotos() {
+  await userEvent.click(await screen.findByRole("button", { name: "Add to the album" }));
+  await userEvent.click(screen.getByRole("menuitem", { name: /Add photos/ }));
+  return screen.findByLabelText("Choose photos to add");
+}
+
+const file = (name = "IMG_0001.jpg") => new File([new Uint8Array([0xff, 0xd8, 0xff])], name, { type: "image/jpeg" });
+
+describe("a trip's shared photo album", () => {
+  it("shows everyone's photos by day", async () => {
+    await renderPhotos();
+    expect(await screen.findByRole("heading", { level: 1, name: "Lisbon with friends" })).toBeInTheDocument();
+    const day1 = screen.getByRole("region", { name: /^Day 1 · Mon, Jun 1/ });
+    expect(within(day1).getByRole("button", { name: "Open photo at Belém Tower" })).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Other moments" })).getAllByRole("button")).toHaveLength(1);
+    expect(screen.getByRole("tab", { name: "Journal" })).toBeInTheDocument(); // entries on their own tab
+    expect(screen.getByText("2 photos from everyone on the trip")).toBeInTheDocument();
+    expect(screen.queryByText("Your trip")).not.toBeInTheDocument(); // just its name, dates and places
+    expect(screen.getByText("Jun 1 – Jun 3 · Lisbon")).toBeInTheDocument();
+  });
+
+  it("fills a new photo's day and place from the photo, and uploads it with them", async () => {
+    prepare.mockResolvedValue({ blob: new Blob(["small"]), width: 2000, height: 1500, previewUrl: "blob:p",
+      takenAt: "2026-06-01T10:20:00", gps: { lat: 38.692, lng: -9.215 } });
+    api.addAlbumPhoto.mockResolvedValue(photo("new", { uploadedBy: "uid-1", caption: "Sunset" }));
+    await renderPhotos();
+    const input = await openAddPhotos();
+    fireEvent.change(input, { target: { files: [file()] } });
+
+    const day = await within(await screen.findByRole("dialog", { name: "Add photos" })).findByRole("combobox", { name: /^Day/ });
+    expect(day).toHaveValue("1");
+    expect(within(screen.getByRole("dialog", { name: "Add photos" })).getByText(/^Day/, { selector: ".wp-label" }))
+      .toHaveTextContent("from the photo");
+    expect(within(screen.getByRole("dialog", { name: "Add photos" })).getByRole("combobox", { name: /^Place/ })).toHaveValue("belem");
+    await userEvent.type(screen.getByRole("textbox", { name: "Caption" }), "Sunset");
+    await userEvent.click(screen.getByRole("button", { name: "Upload 1 photo" }));
+
+    await waitFor(() => expect(api.addAlbumPhoto).toHaveBeenCalledTimes(1));
+    const [tripId, blob, details] = api.addAlbumPhoto.mock.calls[0];
+    expect(tripId).toBe("trip-1");
+    expect(blob).toBeInstanceOf(Blob);
+    expect(details).toEqual({ day: 1, takenAt: "2026-06-01T10:20:00", caption: "Sunset",
+      location: { name: "Belém Tower", placeId: "belem", lat: 38.6916, lng: -9.216 } });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add photos" })).toBeNull()); // done: out of the list
+    expect(screen.getByText("3 photos from everyone on the trip")).toBeInTheDocument();
+  });
+
+  it("lets a place be typed when it isn't one of the trip's", async () => {
+    prepare.mockResolvedValue({ blob: new Blob(["small"]), width: 2000, height: 1500, previewUrl: "blob:p",
+      takenAt: null, gps: null });
+    api.addAlbumPhoto.mockResolvedValue(photo("new"));
+    await renderPhotos();
+    fireEvent.change(await openAddPhotos(), { target: { files: [file()] } });
+    const place = await within(await screen.findByRole("dialog", { name: "Add photos" })).findByRole("combobox", { name: /^Place/ });
+    expect(within(screen.getByRole("dialog", { name: "Add photos" })).getByRole("combobox", { name: /^Day/ })).toHaveValue(""); // nothing to go on: left to the traveler
+    await userEvent.selectOptions(place, "Somewhere else…");
+    await userEvent.type(screen.getByRole("textbox", { name: "Where it was taken" }), "Our hostel");
+    await userEvent.click(screen.getByRole("button", { name: "Upload 1 photo" }));
+    await waitFor(() => expect(api.addAlbumPhoto.mock.calls[0][2].location).toEqual({ name: "Our hostel", lat: null, lng: null }));
+  });
+
+  it("says why a file can't be added, and doesn't upload it", async () => {
+    const { TripPhotoError } = await import("@/lib/tripPhoto");
+    prepare.mockRejectedValue(new TripPhotoError("Only JPEG, PNG or WebP photos can be used."));
+    await renderPhotos();
+    fireEvent.change(await openAddPhotos(), { target: { files: [file("doc.pdf")] } });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Only JPEG, PNG or WebP photos can be used.");
+    expect(screen.getByRole("button", { name: "Upload 0 photos" })).toBeDisabled();
+  });
+
+  it("doesn't offer to remove someone else's photo", async () => {
+    await renderPhotos();
+    await userEvent.click(await screen.findByRole("button", { name: "Open photo at Belém Tower" }));
+    expect(await screen.findByRole("dialog")).toHaveTextContent("Added by @ana");
+    expect(screen.queryByRole("button", { name: "Remove photo" })).toBeNull(); // ana's, and we're an editor
+  });
+
+  it("lets whoever added a photo remove it", async () => {
+    api.getTripAlbum.mockResolvedValue({ photos: [photo("mine", { uploadedBy: "uid-1" })], remaining: 10 });
+    api.deleteAlbumPhoto.mockResolvedValue(undefined);
+    await renderPhotos();
+    await userEvent.click(await screen.findByRole("button", { name: "Open photo at Belém Tower" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Remove photo" }));
+    await waitFor(() => expect(api.deleteAlbumPhoto).toHaveBeenCalledWith("trip-1", "mine"));
+    await waitFor(() => expect(screen.getByText("No photos yet. Add the first with the + button.")).toBeInTheDocument());
+  });
+
+  it("is only for the people on the trip", async () => {
+    const { ApiError } = await import("@/lib/api");
+    api.getTripAlbum.mockRejectedValue(new ApiError(403, "not_a_member", "nope"));
+    render(<TripAlbumPage />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Only the people on this trip can see its photo album.");
+  });
+
+  it("opens on the trip's plan (schedule and map), its photos a tab away", async () => {
+    render(<TripAlbumPage />);
+    expect(await screen.findByTestId("companion")).toHaveTextContent("Plan of Lisbon with friends");
+    expect(screen.getByRole("tab", { name: "Plan" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByLabelText("Choose photos to add")).toBeNull();
+    await userEvent.click(screen.getByRole("tab", { name: "Photos (2)" }));
+    expect(screen.queryByTestId("companion")).toBeNull();
+    expect(screen.getByRole("button", { name: "Add to the album" })).toBeInTheDocument();
+  });
+
+  it("opens the album only once the trip's plan is finished", async () => {
+    api.getTripWorkspace.mockResolvedValue({ ...WORKSPACE, trip: { ...WORKSPACE.trip, finishedAt: null } });
+    render(<TripAlbumPage />);
+    expect(await screen.findByText("The photo album opens once the trip's plan is finished.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Go to the planner" })).toHaveAttribute("href", "/trip-planning?id=trip-1");
+    expect(screen.queryByLabelText("Choose photos to add")).toBeNull();
+  });
+
+  it("lets the trip's owner take it back to planning", async () => {
+    signedIn({ userId: "uid-2" });
+    api.setTripFinished.mockResolvedValue({ ...WORKSPACE.trip, finishedAt: null });
+    const owned = { ...WORKSPACE, trip: { ...WORKSPACE.trip,
+      tripMembers: { "uid-1": { userId: "uid-1", username: "traveler", role: "owner" } } } };
+    api.getTripWorkspace.mockResolvedValue(owned);
+    render(<TripAlbumPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Back to planning" }));
+    await waitFor(() => expect(api.setTripFinished).toHaveBeenCalledWith("trip-1", false));
+    expect(router.push).toHaveBeenCalledWith("/trip-planning?id=trip-1");
+  });
+
+  it("doesn't offer an editor the way back to planning", async () => {
+    render(<TripAlbumPage />);
+    await screen.findByRole("heading", { level: 1 });
+    expect(screen.queryByRole("button", { name: "Back to planning" })).toBeNull();
+  });
+
+  it("adds from a round + button that opens to photos or a journal entry", async () => {
+    await renderPhotos();
+    expect(screen.queryByLabelText("Choose photos to add")).toBeNull(); // no add-photos area on the page
+    const plus = screen.getByRole("button", { name: "Add to the album" });
+    expect(plus.closest(".wp-fab")).not.toBeNull();
+    await userEvent.click(plus);
+    const menu = screen.getByRole("menu", { name: "Add to the album" });
+    expect(within(menu).getAllByRole("menuitem").map((b) => b.textContent?.trim())).toEqual([
+      "Add photos", "Write a journal entry"]);
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("writes a journal entry with its day and place, shown with that day's photos", async () => {
+    api.addJournalEntry.mockResolvedValue({ id: "j1", text: "Got lost in Alfama. Best mistake.", day: 1,
+      location: { name: "Belém Tower" }, createdBy: "uid-1", createdByUsername: "traveler", createdAt: "2026-06-01T20:00:00Z" });
+    await renderPhotos();
+    await userEvent.click(screen.getByRole("button", { name: "Add to the album" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: /Write a journal entry/ }));
+    const dialog = screen.getByRole("dialog", { name: "Write a journal entry" });
+    expect(within(dialog).getByRole("button", { name: "Save entry" })).toBeDisabled(); // nothing written yet
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Journal entry" }), "Got lost in Alfama. Best mistake.");
+    await userEvent.selectOptions(within(dialog).getByRole("combobox", { name: "Day" }), "1");
+    await userEvent.selectOptions(within(dialog).getByRole("combobox", { name: "Place" }), "belem");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save entry" }));
+    await waitFor(() => expect(api.addJournalEntry).toHaveBeenCalledWith("trip-1", {
+      text: "Got lost in Alfama. Best mistake.", day: 1,
+      location: { name: "Belém Tower", placeId: "belem", lat: 38.6916, lng: -9.216 } }));
+    expect(screen.queryByRole("dialog", { name: "Write a journal entry" })).toBeNull();
+    // On the Journal tab, not among the photos.
+    expect(screen.queryByText("Got lost in Alfama. Best mistake.")).toBeNull();
+    await userEvent.click(screen.getByRole("tab", { name: "Journal (1)" }));
+    const day1 = screen.getByRole("region", { name: /^Day 1/ });
+    expect(within(day1).getByText("Got lost in Alfama. Best mistake.")).toBeInTheDocument();
+    expect(screen.getByText("1 journal entry from everyone on the trip")).toBeInTheDocument();
+  });
+
+  it("lets whoever wrote an entry remove it, from its page", async () => {
+    api.getTripJournal.mockResolvedValue({ entries: [
+      { id: "mine", text: "Mine", day: 1, location: null, createdBy: "uid-1", createdByUsername: "traveler", createdAt: "" },
+      { id: "ana", text: "Ana's", day: 1, location: null, createdBy: "uid-2", createdByUsername: "ana", createdAt: "" },
+    ] });
+    api.deleteJournalEntry.mockResolvedValue(undefined);
+    await renderJournal();
+    const [mine, anas] = await screen.findAllByRole("button", { name: /^Open journal entry/ });
+    await userEvent.click(anas);
+    expect(screen.queryByRole("button", { name: "Remove entry" })).toBeNull(); // ana's: we're an editor
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(mine);
+    await userEvent.click(screen.getByRole("button", { name: "Remove entry" }));
+    await waitFor(() => expect(api.deleteJournalEntry).toHaveBeenCalledWith("trip-1", "mine"));
+    expect(screen.queryByText("Mine")).toBeNull();
+  });
+
+  it("has no by day / by place switch: the filters do that", async () => {
+    await renderPhotos();
+    expect(screen.queryByRole("group", { name: "Group photos by" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "By place" })).toBeNull();
+    expect(screen.getByRole("group", { name: "Filter the album" })).toBeInTheDocument();
+  });
+
+  it("filters the album by day, by place, or both, and clears", async () => {
+    api.getTripAlbum.mockResolvedValue({ photos: [
+      photo("a", { day: 1, location: { name: "Belém Tower" } }),
+      photo("b", { day: 2, location: { name: "Sintra" } }),
+      photo("c", { day: 2, location: { name: "Belém Tower" } }),
+    ], remaining: 10 });
+    api.getTripJournal.mockResolvedValue({ entries: [
+      { id: "j", text: "Palace day", day: 2, location: { name: "Sintra" }, createdBy: "uid-2", createdByUsername: "ana", createdAt: "" },
+    ] });
+    await renderPhotos();
+    const filters = screen.getByRole("group", { name: "Filter the album" });
+    const tiles = () => screen.queryAllByRole("button", { name: /^Open photo/ }).map((b) => b.getAttribute("aria-label"));
+    expect(tiles()).toHaveLength(3);
+
+    await userEvent.selectOptions(within(filters).getByRole("combobox", { name: "Day" }), "2");
+    expect(tiles()).toEqual(["Open photo at Sintra", "Open photo at Belém Tower"]);
+
+    await userEvent.selectOptions(within(filters).getByRole("combobox", { name: "Place" }), "Belém Tower");
+    expect(tiles()).toEqual(["Open photo at Belém Tower"]); // day 2 and Belém Tower
+
+    await userEvent.selectOptions(within(filters).getByRole("combobox", { name: "Day" }), "3");
+    expect(screen.getByText("Nothing from that day or place yet.")).toBeInTheDocument();
+
+    await userEvent.click(within(filters).getByRole("button", { name: "Clear filters" }));
+    expect(tiles()).toHaveLength(3);
+    expect(within(filters).queryByRole("button", { name: "Clear filters" })).toBeNull();
+  });
+
+  it("opens an activity's entry as a page, with the photos from that place that day", async () => {
+    api.getTripAlbum.mockResolvedValue({ photos: [
+      photo("same", { day: 2, location: { name: "Sintra" } }),
+      photo("other", { day: 2, location: { name: "Cascais" } }),
+      photo("day1", { day: 1, location: { name: "Sintra" } }),
+    ], remaining: 10 });
+    api.getTripJournal.mockResolvedValue({ entries: [
+      { id: "j", text: "Palace day", day: 2, location: { name: "Sintra" }, createdBy: "uid-2", createdByUsername: "ana", createdAt: "" },
+    ] });
+    await renderJournal();
+    const card = await screen.findByRole("button", { name: "Open journal entry at Sintra" });
+    expect(card).toHaveTextContent("1 photo"); // it says it has photos
+    await userEvent.click(card);
+    const dialog = screen.getByRole("dialog", { name: "Sintra" });
+    expect(within(dialog).getByRole("article", { name: "Journal entry" })).toHaveClass("wp-paper"); // a sheet of paper
+    expect(within(dialog).getByText("Palace day")).toBeInTheDocument();
+    const shown = within(dialog).getByRole("list", { name: "Photos at Sintra" });
+    expect(within(shown).getAllByRole("button")).toHaveLength(1); // Sintra on day 2: not Cascais, not day 1's
+    await userEvent.click(within(shown).getByRole("button"));
+    expect(screen.getByRole("dialog", { name: "Sintra" })).not.toHaveTextContent("Palace day"); // the photo, opened
+  });
+
+  it("opens a day's entry with all of that day's photos, and one with none just as its page", async () => {
+    api.getTripAlbum.mockResolvedValue({ photos: [
+      photo("a", { day: 2, location: { name: "Sintra" } }),
+      photo("b", { day: 2, location: { name: "Cascais" } }),
+    ], remaining: 10 });
+    api.getTripJournal.mockResolvedValue({ entries: [
+      { id: "d", text: "What a day", day: 2, location: null, createdBy: "uid-2", createdByUsername: "ana", createdAt: "" },
+      { id: "e", text: "Quiet one", day: 3, location: null, createdBy: "uid-2", createdByUsername: "ana", createdAt: "" },
+    ] });
+    await renderJournal();
+    const [day2, day3] = await screen.findAllByRole("button", { name: "Open journal entry" });
+    await userEvent.click(day2);
+    expect(within(screen.getByRole("list", { name: "Photos from that day" })).getAllByRole("button")).toHaveLength(2);
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(day3);
+    expect(screen.getByRole("article", { name: "Journal entry" })).toHaveTextContent("Quiet one");
+    expect(screen.queryByRole("list", { name: "Photos from that day" })).toBeNull();
+  });
+
+  it("adds photos and journal entries from the Plan tab too, about the day it's showing", async () => {
+    prepare.mockResolvedValue({ blob: new Blob(["small"]), width: 2000, height: 1500, previewUrl: "blob:p",
+      takenAt: null, gps: null }); // nothing in the photo to go on
+    render(<TripAlbumPage />);
+    await screen.findByTestId("companion");
+    expect(screen.getByRole("tab", { name: "Plan" })).toHaveAttribute("aria-selected", "true");
+
+    // A journal entry: about the day the plan shows.
+    await userEvent.click(screen.getByRole("button", { name: "Add to the album" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: /Write a journal entry/ }));
+    expect(within(screen.getByRole("dialog", { name: "Write a journal entry" })).getByRole("combobox", { name: "Day" }))
+      .toHaveValue("2");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    // A photo without a date of its own: that day too, and not said to be "from the photo".
+    await userEvent.click(screen.getByRole("button", { name: "Add to the album" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: /Add photos/ }));
+    fireEvent.change(await screen.findByLabelText("Choose photos to add"), { target: { files: [file()] } });
+    const dialog = screen.getByRole("dialog", { name: "Add photos" });
+    expect(await within(dialog).findByRole("combobox", { name: /^Day/ })).toHaveValue("2");
+    expect(within(dialog).queryByText(/from the photo/)).toBeNull();
+  });
+
+  it("lists a photo's places by the day picked first, and clears one not on a newly picked day", async () => {
+    const two = { ...WORKSPACE, plan: { ...WORKSPACE.plan, days: [
+      ...WORKSPACE.plan.days,
+      { date: "2026-06-02", dayIndex: 1, kind: "explore", stopName: "Sintra", activities: [
+        { placeId: "pena", name: "Pena Palace", category: "landmark", startTime: "10:00", endTime: "12:00",
+          location: { lat: 38.78, lng: -9.39 } }] },
+    ] } };
+    api.getTripWorkspace.mockResolvedValue(two);
+    prepare.mockResolvedValue({ blob: new Blob(["small"]), width: 2000, height: 1500, previewUrl: "blob:p",
+      takenAt: null, gps: null });
+    await renderPhotos();
+    fireEvent.change(await openAddPhotos(), { target: { files: [file()] } });
+    const dialog = screen.getByRole("dialog", { name: "Add photos" });
+    const day = await within(dialog).findByRole("combobox", { name: /^Day/ });
+    const place = within(dialog).getByRole("combobox", { name: /^Place/ });
+    const options = () => within(place).getAllByRole("option").map((o) => o.textContent);
+    expect(options()).toEqual(["No place", "Belém Tower", "Pena Palace", "Lisbon", "Somewhere else…"]); // no day: all
+
+    await userEvent.selectOptions(day, "2");
+    expect(options()).toEqual(["No place", "Pena Palace", "Lisbon", "Somewhere else…"]); // day 2's, and the destination
+    await userEvent.selectOptions(place, "pena");
+    await userEvent.selectOptions(day, "1");
+    expect(place).toHaveValue(""); // Pena Palace isn't on day 1
+    expect(options()).toEqual(["No place", "Belém Tower", "Lisbon", "Somewhere else…"]);
+  });
+
+  it("shows everyone's new photos and entries without a reload, when the page is back on screen", async () => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
+    let visibility = "visible";
+    await renderPhotos();
+    expect(screen.getAllByRole("button", { name: /^Open photo/ })).toHaveLength(2);
+    api.getTripAlbum.mockResolvedValue({ photos: [photo("a1"), photo("a2", { day: null, location: null }),
+      photo("ana-new", { location: { name: "Sintra" } })], remaining: 9 });
+    api.getTripJournal.mockResolvedValue({ entries: [
+      { id: "n", text: "From Ana", day: 1, location: null, createdBy: "uid-2", createdByUsername: "ana", createdAt: "" }] });
+
+    visibility = "hidden";
+    const calls = api.getTripAlbum.mock.calls.length;
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    expect(api.getTripAlbum.mock.calls.length).toBe(calls); // not while it's hidden
+
+    visibility = "visible";
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    expect(await screen.findByRole("button", { name: "Open photo at Sintra" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Journal (1)" })).toBeInTheDocument();
+  });
+
+  it("lists a journal entry's places by its day, in the day's order, and clears one not on a new day", async () => {
+    const plan = { ...WORKSPACE.plan, days: [
+      { date: "2026-06-01", dayIndex: 0, kind: "explore", stopName: "Lisbon", activities: [
+        { placeId: "zz", name: "Zoo", category: "zoo", startTime: "09:00", endTime: "10:00", location: { lat: 38.74, lng: -9.17 } },
+        { placeId: "belem", name: "Belém Tower", category: "landmark", startTime: "11:00", endTime: "12:00", location: { lat: 38.69, lng: -9.21 } },
+      ] },
+      { date: "2026-06-02", dayIndex: 1, kind: "explore", stopName: "Sintra", activities: [
+        { placeId: "pena", name: "Pena Palace", category: "landmark", startTime: "10:00", endTime: "12:00", location: { lat: 38.78, lng: -9.39 } },
+      ] },
+    ] };
+    api.getTripWorkspace.mockResolvedValue({ ...WORKSPACE, plan });
+    await renderPhotos();
+    await userEvent.click(screen.getByRole("button", { name: "Add to the album" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: /Write a journal entry/ }));
+    const dialog = screen.getByRole("dialog", { name: "Write a journal entry" });
+    const place = within(dialog).getByRole("combobox", { name: "Place" });
+    await userEvent.selectOptions(within(dialog).getByRole("combobox", { name: "Day" }), "1");
+    expect(within(place).getAllByRole("option").map((o) => o.textContent))
+      .toEqual(["No place", "Zoo", "Belém Tower", "Lisbon", "Somewhere else…"]); // day 1's, in its order
+    await userEvent.selectOptions(place, "belem");
+    await userEvent.selectOptions(within(dialog).getByRole("combobox", { name: "Day" }), "2");
+    expect(place).toHaveValue("");
+  });
+
+  it("orders a day's entries by its activities, the ones about no activity last", async () => {
+    const plan = { ...WORKSPACE.plan, days: [{ date: "2026-06-01", dayIndex: 0, kind: "explore", stopName: "Lisbon", activities: [
+      { placeId: "zz", name: "Zoo", category: "zoo", startTime: "09:00", endTime: "10:00", location: { lat: 38.74, lng: -9.17 } },
+      { placeId: "belem", name: "Belém Tower", category: "landmark", startTime: "11:00", endTime: "12:00", location: { lat: 38.69, lng: -9.21 } },
+    ] }] };
+    api.getTripWorkspace.mockResolvedValue({ ...WORKSPACE, plan });
+    const at = (name: string | null, id: string, createdAt: string) => ({ id, text: id, day: 1,
+      location: name ? { name } : null, createdBy: "uid-2", createdByUsername: "ana", createdAt });
+    api.getTripJournal.mockResolvedValue({ entries: [
+      at(null, "the day", "2026-06-01T08:00:00Z"), at("Belém Tower", "tower", "2026-06-01T09:00:00Z"),
+      at("Zoo", "zoo", "2026-06-01T10:00:00Z"), at("Our hostel", "hostel", "2026-06-01T07:00:00Z"),
+    ] });
+    await renderJournal();
+    const day1 = await screen.findByRole("region", { name: /^Day 1/ });
+    expect(within(day1).getAllByRole("button", { name: /^Open journal entry/ }).map((b) => b.textContent?.split("@")[0]))
+      .toEqual(["zoo", "tower", "hostel", "the day"]); // its activities in order, then the rest, oldest first
+  });
+
+  it("writes about an activity from its card on the map, its day and place already picked", async () => {
+    render(<TripAlbumPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Write about Belém Tower" }));
+    const dialog = screen.getByRole("dialog", { name: "Write a journal entry" });
+    expect(within(dialog).getByRole("combobox", { name: "Day" })).toHaveValue("1");
+    expect(within(dialog).getByRole("combobox", { name: "Place" })).toHaveValue("belem");
+  });
+
+  describe("how far into the trip it is", () => {
+    afterEach(() => vi.useRealTimers());
+    const on = (iso: string) => vi.useFakeTimers({ toFake: ["Date"], now: new Date(iso) });
+
+    it("shows the day it is of all of them, as a bar", async () => {
+      on("2026-06-02T12:00:00");
+      render(<TripAlbumPage />);
+      const bar = await screen.findByRole("progressbar", { name: "How far into the trip" });
+      expect(bar).toHaveAttribute("aria-valuetext", "Day 2 of 3");
+      expect(screen.getByText("1 to go")).toBeInTheDocument();
+    });
+
+    it("before it starts, how long until it does; after it, done", async () => {
+      on("2026-05-29T12:00:00");
+      const { unmount } = render(<TripAlbumPage />);
+      expect(await screen.findByRole("progressbar")).toHaveAttribute("aria-valuetext", "Starts in 3 days");
+      unmount();
+      on("2026-06-10T12:00:00");
+      render(<TripAlbumPage />);
+      expect(await screen.findByRole("progressbar")).toHaveAttribute("aria-valuetext", "Trip complete");
+    });
+  });
+
+  describe("ending the trip for good", () => {
+    const owned = { ...WORKSPACE, trip: { ...WORKSPACE.trip,
+      tripMembers: { "uid-1": { userId: "uid-1", username: "traveler", role: "owner" } } } };
+
+    it("the owner ends it, once they've confirmed, and goes on to its review", async () => {
+      api.getTripWorkspace.mockResolvedValue(owned);
+      api.endTrip.mockResolvedValue({ ...owned.trip, endedAt: "2026-06-04T10:00:00Z" });
+      render(<TripAlbumPage />);
+      await userEvent.click(await screen.findByRole("button", { name: "End trip" }));
+      const dialog = screen.getByRole("dialog", { name: "End this trip?" });
+      expect(dialog).toHaveTextContent("can't be changed");
+      await userEvent.click(within(dialog).getByRole("button", { name: "Keep it going" }));
+      expect(api.endTrip).not.toHaveBeenCalled();
+
+      await userEvent.click(screen.getByRole("button", { name: "End trip" }));
+      await userEvent.click(within(screen.getByRole("dialog", { name: "End this trip?" })).getByRole("button", { name: "End trip" }));
+      await waitFor(() => expect(api.endTrip).toHaveBeenCalledWith("trip-1"));
+      expect(router.push).toHaveBeenCalledWith("/trip-review?id=trip-1");
+    });
+
+    it("says why when it couldn't be ended", async () => {
+      api.getTripWorkspace.mockResolvedValue(owned);
+      api.endTrip.mockRejectedValue(new Error("offline"));
+      render(<TripAlbumPage />);
+      await userEvent.click(await screen.findByRole("button", { name: "End trip" }));
+      await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "End trip" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("couldn't end the trip");
+      expect(router.push).not.toHaveBeenCalledWith("/trip-review?id=trip-1");
+    });
+
+    it("isn't offered to anyone but the owner", async () => {
+      render(<TripAlbumPage />);
+      await screen.findByRole("heading", { level: 1 });
+      expect(screen.queryByRole("button", { name: "End trip" })).toBeNull();
+    });
+
+    it("an ended trip is kept as it was: nothing to add, remove, or take back to planning", async () => {
+      api.getTripWorkspace.mockResolvedValue({ ...owned, trip: { ...owned.trip, endedAt: "2026-06-04T10:00:00Z" } });
+      render(<TripAlbumPage />);
+      expect(await screen.findByText(/This trip has ended/)).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "Review the trip" })).toHaveAttribute("href", "/trip-review?id=trip-1");
+      expect(screen.getByTestId("companion")).toHaveAttribute("data-readonly", "yes"); // no photo or entry from a card
+      expect(screen.queryByRole("button", { name: "Add to the album" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Back to planning" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "End trip" })).toBeNull();
+      expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuetext", "Trip ended");
+      await userEvent.click(screen.getByRole("tab", { name: /^Photos/ }));
+      await userEvent.click(screen.getByRole("button", { name: "Open photo at Belém Tower" }));
+      expect(screen.queryByRole("button", { name: "Remove photo" })).toBeNull();
+    });
+  });
+});
+

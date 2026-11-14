@@ -18,8 +18,9 @@ from app.schemas.trips import TripOut
 from app.schemas.users import UserOut
 from app.services import personal_plans as service
 from recommendation_system.config import RecommenderConfig, get_recommender_config
+from app.services.trip_ended import refuse_ended_trip_edits
 
-router = APIRouter(prefix="/trips", tags=["personal-plans"])
+router = APIRouter(prefix="/trips", tags=["personal-plans"], dependencies=[Depends(refuse_ended_trip_edits)])  # an ended trip takes no edits
 
 _ERRORS = {
     401: {"model": ErrorResponse},

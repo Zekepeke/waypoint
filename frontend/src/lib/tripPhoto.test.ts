@@ -2,6 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MAX_SIDE, TARGET_BYTES, TripPhotoError, fitWithin, prepareTripPhoto } from "@/lib/tripPhoto";
 
+// heic2any turns an iPhone's HEIC into a JPEG (libheif, in the browser); a stand-in here.
+const heic2any = vi.hoisted(() => vi.fn());
+vi.mock("heic2any", () => ({ default: heic2any }));
+const HEIC = [0, 0, 0, 24, ...[..."ftypheic"].map((c) => c.charCodeAt(0))];
+
 const JPEG = [0xff, 0xd8, 0xff, 0xe0];
 const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
@@ -65,8 +70,8 @@ describe("prepareTripPhoto", () => {
   });
 
   it.each([
-    ["a GIF", file([0x47, 0x49, 0x46, 0x38, 0x39, 0x61], "photo.jpg"), /Only JPEG, PNG or WebP/],
-    ["an SVG named .png", file([...new TextEncoder().encode("<svg xmlns=")], "photo.png"), /Only JPEG, PNG or WebP/],
+    ["a GIF", file([0x47, 0x49, 0x46, 0x38, 0x39, 0x61], "photo.jpg"), /Only JPEG, PNG, WebP or HEIC/],
+    ["an SVG named .png", file([...new TextEncoder().encode("<svg xmlns=")], "photo.png"), /Only JPEG, PNG, WebP or HEIC/],
     ["an empty file", new File([], "photo.jpg"), /empty/],
   ])("refuses %s", async (_, picked, message) => {
     await expect(prepareTripPhoto(picked)).rejects.toThrow(message);
@@ -89,6 +94,20 @@ describe("prepareTripPhoto", () => {
   it("refuses a tiny picture", async () => {
     fakeImage(200, 150, [10_000]);
     await expect(prepareTripPhoto(file(JPEG))).rejects.toThrow(/too small/);
+  });
+
+  it("turns a HEIC photo into a JPEG first, then shrinks and compresses it like any other", async () => {
+    const { drawn } = fakeImage(4032, 3024, [200_000]);
+    heic2any.mockResolvedValue(new Blob([new Uint8Array([...JPEG, ...new Array(64).fill(0)])], { type: "image/jpeg" }));
+    const photo = await prepareTripPhoto(file(HEIC, "IMG_0001.HEIC"));
+    expect(heic2any).toHaveBeenCalledWith(expect.objectContaining({ toType: "image/jpeg" }));
+    expect(photo.blob.type).toBe("image/jpeg");
+    expect(Math.max(drawn[0].width, drawn[0].height)).toBe(MAX_SIDE);
+  });
+
+  it("says so when a HEIC photo can't be read", async () => {
+    heic2any.mockRejectedValue(new Error("not a heic"));
+    await expect(prepareTripPhoto(file(HEIC, "broken.heic"))).rejects.toThrow(/HEIC/);
   });
 });
 

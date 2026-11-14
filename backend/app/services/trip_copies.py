@@ -42,6 +42,8 @@ _SEARCH_COLLECTIONS = ("pool", "generation")  # what a copy that's planned again
 # What the copy doesn't take from the original: who's on it, how it's shared, and what was chosen for its dates.
 _LEFT_BEHIND = (
     "flightRoute", "hotelOptions", "stayHotels", "sideTripFlights", "shareLink", "detailsHidden",
+    # A copy is planned anew: never finished or ended because the original was.
+    "finishedAt", "finishedBy", "endedAt", "endedBy",
 )
 _BATCH = 400
 

@@ -42,7 +42,10 @@ STARTER_COUNT = 6
 STARTER_REASON = "Picked by the Waypoint team to get you started"
 CURATED_USERNAME = "waypoint_originals"
 
-Section = Literal["curated", "community", "all"]
+# "collection": what Browse Trips' collections are made of: every curated trip, and travelers' trips rated
+# COLLECTION_MIN_RATING or higher.
+Section = Literal["curated", "community", "all", "collection"]
+COLLECTION_MIN_RATING = 4.6
 Region = Literal["north-america", "latin-america", "europe", "asia", "africa-middle-east", "oceania"]
 Budget = Literal["budget", "moderate", "premium"]
 
@@ -122,6 +125,12 @@ def is_curated(trip: BrowseTripOut) -> bool:
     return (trip.owner_username or "").lower() == CURATED_USERNAME
 
 
+def in_collections(trip: BrowseTripOut) -> bool:
+    """Whether a trip can be in Browse Trips' collections: a curated one always; a traveler's once it's rated
+    COLLECTION_MIN_RATING or higher."""
+    return is_curated(trip) or (trip.rating_average or 0) >= COLLECTION_MIN_RATING
+
+
 def _matches_search(trip: BrowseTripOut, q: str) -> bool:
     words = q.lower().split()
     if not words:
@@ -137,6 +146,8 @@ def matches(trip: BrowseTripOut, section: Section, filters: Filters) -> bool:
     if section == "curated" and not is_curated(trip):
         return False
     if section == "community" and is_curated(trip):
+        return False
+    if section == "collection" and not in_collections(trip):
         return False
     if not _matches_search(trip, filters.q):
         return False
@@ -216,8 +227,8 @@ class Taste:
     pace: Optional[str]
     trip_types: dict[str, float]
     own_trip_ids: set[str]
-    # What their own trips spend a day (the middle one), from their plans' costs, else their budgets: None with
-    # neither (then cost plays no part).
+    # What their own trips cost a day, all in (the middle one), from their plans' totals, else their budgets: None
+    # with neither (then cost plays no part).
     daily_cost: Optional[float] = None
 
     def has_any(self) -> bool:
@@ -247,15 +258,21 @@ def taste_of(caller: UserOut, own_trips: list[TripOut]) -> Taste:
                  {t.id for t in own_trips}, usual_daily_cost(own_trips))
 
 
+def _per_day(total: Optional[float], days: int) -> Optional[float]:
+    return float(total) / max(1, days) if total is not None and total > 0 else None
+
+
 def _trip_daily_cost(trip: TripOut) -> Optional[float]:
-    """What a trip spends a day: its plan's cost (dailyCostUsd), else its budget over its days (a plan made before
-    costs were kept, or none yet: the budget is what they meant to spend)."""
-    if trip.daily_cost_usd is not None and trip.daily_cost_usd > 0:
-        return trip.daily_cost_usd
-    budget = trip.preferences.budget
-    if budget is not None and budget > 0:
-        return float(budget) / ((trip.end_date - trip.start_date).days + 1)
-    return None
+    """What a trip costs one traveler a day, all in: its plan's total (costUsd: visits, meals, getting around,
+    flights and places to stay) over its days, else its budget over them (a plan made before costs were kept, or
+    none yet: the budget is what they meant to spend, all in too)."""
+    days = (trip.end_date - trip.start_date).days + 1
+    return _per_day(trip.cost_usd, days) or _per_day(trip.preferences.budget, days)
+
+
+def listed_daily_cost(trip: BrowseTripOut) -> Optional[float]:
+    """What a listed trip costs one traveler a day, all in: its card's price over its days."""
+    return _per_day(trip.cost_usd, trip_days(trip))
 
 
 def usual_daily_cost(own_trips: list[TripOut]) -> Optional[float]:
@@ -321,8 +338,13 @@ def suggest(trips: list[BrowseTripOut], taste: Taste) -> list[tuple[BrowseTripOu
     """The listed trips worth this traveler's look, best first, with why. Leaves out their own trips, trips to places
     they excluded or built around a style they excluded, and trips that share no style they like. A style counts
     PROFILE_STYLE_WEIGHT from the profile, plus TRIP_STYLE_WEIGHT for each of their trips using it (capped). On top:
-    the same pace, the kind of trip they plan most, and spending a day about what their own trips do (COST_BONUS,
-    less the further from it)."""
+    the same pace, the kind of trip they plan most (destination or road trip), and spending a day about what their
+    own trips do, all in (COST_BONUS, less the further from it): flights and places to stay are part of what a trip
+    costs, so they count there.
+
+    Never counted: hotel and flight choices (kinds of places to stay, airlines, whether either is suggested), in the
+    profile or on a trip. Copying a trip, a traveler picks their own flights and hotels, so those choices say
+    nothing about whether a trip suits them."""
     ranked: list[tuple[float, float, BrowseTripOut, str]] = []
     for trip in trips:
         if trip.id in taste.own_trip_ids or _goes_somewhere_excluded(trip, taste.excluded_places):
@@ -336,7 +358,7 @@ def suggest(trips: list[BrowseTripOut], taste: Taste) -> list[tuple[BrowseTripOu
         score += PACE_BONUS if same_pace else 0
         share = taste.trip_types.get(trip.trip_type, 0.0)
         score += share * TRIP_TYPE_BONUS
-        closeness = cost_closeness(trip.daily_cost_usd, taste.daily_cost)
+        closeness = cost_closeness(listed_daily_cost(trip), taste.daily_cost)
         score += closeness * COST_BONUS
         if score <= 0:
             continue
@@ -493,18 +515,36 @@ def clear_listing() -> None:
 
 
 # --- Collections: Browse Trips' trips grouped by theme ---
-# The same themes as the page's (frontend/src/lib/browseCollections.ts), by id: each a set of filters over every listed
-# trip, curated and travelers' alike, the highest rated first.
+# The same themes as the page's (frontend/src/lib/browseCollections.ts), by id: each a set of filters over the
+# collection section (every curated trip, and travelers' rated COLLECTION_MIN_RATING or higher), the highest rated
+# first. A collection no trip fits yet is simply left out of the tab until one does.
 
 COLLECTIONS: dict[str, Filters] = {
     "weekend": Filters(max_days=3),
     "week": Filters(min_days=5, max_days=9),
+    "long": Filters(min_days=10),
     "road": Filters(trip_type="road_trip"),
+    "scenic": Filters(trip_type="road_trip", styles=["roadside", "nature"]),
+    "city": Filters(trip_type="destination", styles=["cities"]),
     "food": Filters(styles=["food"]),
-    "outdoors": Filters(styles=["nature", "beaches", "adventure", "parks"]),
+    "outdoors": Filters(styles=["nature", "parks"]),
+    "beaches": Filters(styles=["beaches"]),
+    "adventure": Filters(styles=["adventure"]),
     "culture": Filters(styles=["museums", "sightseeing"]),
+    "history": Filters(styles=["history", "landmarks"]),
+    "art": Filters(styles=["art"]),
+    "nightlife": Filters(styles=["nightlife", "entertainment"]),
+    "family": Filters(styles=["family"]),
+    "relax": Filters(styles=["relaxation"]),
+    "shopping": Filters(styles=["shopping"]),
     "budget": Filters(budget="budget"),
+    "premium": Filters(budget="premium"),
+    "north-america": Filters(region="north-america"),
     "europe": Filters(region="europe"),
+    "asia": Filters(region="asia"),
+    "latin-america": Filters(region="latin-america"),
+    "africa-middle-east": Filters(region="africa-middle-east"),
+    "oceania": Filters(region="oceania"),
 }
 
 
@@ -521,7 +561,7 @@ def collections(db: FirestoreClient, q: str = "", per_row: int = PAGE_SIZE) -> l
     rows: list[CollectionRow] = []
     for collection_id, base in COLLECTIONS.items():
         filters = Filters(**{**base.__dict__, "q": q})
-        page = sorted_page(db, "all", filters, "rating_desc", None, per_row)
+        page = sorted_page(db, "collection", filters, "rating_desc", None, per_row)
         if page.items:
             rows.append(CollectionRow(collection_id, page.items, page.next_cursor is not None))
     return rows
