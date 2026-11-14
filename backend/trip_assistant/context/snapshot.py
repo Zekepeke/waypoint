@@ -25,8 +25,9 @@ from recommendation_system.schemas.budget import BudgetSummary
 from recommendation_system.schemas.itinerary import StopOut
 from recommendation_system.storage import repository as plan_repo
 
-# Where the planner puts every stop when its place search fails (service._build_fallback_result): a plan made
-# there is placeholder text, not real places, and must not be presented as the trip's itinerary.
+# Where the planner used to put every stop when its place search failed (a placeholder plan, removed in Nov 2026:
+# a failed generation now saves nothing). Plans saved before then are placeholder text, not real places, and must
+# not be presented as the trip's itinerary.
 FALLBACK_LOCATION = (39.8283, -98.5795)
 
 # "ready": a real itinerary. "not_generated": no plan yet. "placeholder": the planner's no-data fallback.

@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { API_CONNECTION_MESSAGE, ApiError, getTrip } from "@/lib/api";
+import {
+  API_CONNECTION_MESSAGE,
+  ApiError,
+  generateTripPlan,
+  getTrip,
+  isPlanGenerationFailed,
+  PLAN_GENERATION_FAILED_MESSAGE,
+  rememberTripVersion,
+} from "@/lib/api";
 
 vi.mock("@/lib/firebase", () => ({ auth: { currentUser: null } }));
 
@@ -28,6 +36,16 @@ describe("connection errors", () => {
       fetchMock.mockImplementationOnce(() => respond({ error: { code, message: "We couldn't reach the places service." } }, 503));
       await expect(getTrip("t1")).rejects.toMatchObject({ message: API_CONNECTION_MESSAGE });
     }
+  });
+
+  it("keeps a failed generation's own message: the plan couldn't be made, not the server couldn't be reached", async () => {
+    fetchMock.mockImplementationOnce(() =>
+      respond({ error: { code: "plan_generation_failed", message: PLAN_GENERATION_FAILED_MESSAGE } }, 502),
+    );
+    rememberTripVersion("t1", 3); // as loading the trip does, before anything edits it
+    const err = await generateTripPlan("t1").catch((e: unknown) => e);
+    expect(isPlanGenerationFailed(err)).toBe(true);
+    expect(err).toMatchObject({ status: 502, message: "We couldn't generate your plan. Try again." });
   });
 
   it("keeps other errors as the backend wrote them", async () => {

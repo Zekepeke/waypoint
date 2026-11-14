@@ -73,6 +73,11 @@ class TripTooShort(DomainError): ...
 class PlacesUnavailable(DomainError): ...
 
 
+class PlanGenerationFailed(DomainError):
+    """Generation failed on our side (the place search, a data source or the planner), not anything the traveler
+    can change: nothing is saved, so the plan the trip had stays as it was."""
+
+
 class RecommendationsNotGenerated(DomainError): ...
 
 
@@ -243,6 +248,7 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     LocationNotAnArea: (422, "LOCATION_NOT_AN_AREA", "Each stop must be a city, region or park picked from the location search.", "stops"),
     TripTooShort: (422, "TRIP_TOO_SHORT", "This trip is too short to cover the driving between its stops. Add days or remove a stop.", None),
     PlacesUnavailable: (503, "PLACES_UNAVAILABLE", "We couldn't reach the places service. Please try again.", None),
+    PlanGenerationFailed: (502, "plan_generation_failed", "We couldn't generate your plan. Try again.", None),
     MustVisitNotFound: (422, "MUST_VISIT_NOT_FOUND", "We couldn't find one of your must-visit places.", "mustVisit"),
     MustVisitOutsideTrip: (422, "MUST_VISIT_OUTSIDE_TRIP", "One of your must-visit places isn't on this trip.", "mustVisit"),
     MustVisitIsArea: (422, "MUST_VISIT_IS_AREA", "Must-visit places are specific places like sights or restaurants. Add towns and cities as stops instead.", "mustVisit"),

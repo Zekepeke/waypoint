@@ -5,7 +5,9 @@ import { useRouter, useSearchParams } from "next/navigation";
 import {
   ApiError,
   TRIP_CONFLICT_MESSAGE,
+  isPlanGenerationFailed,
   isTripConflict,
+  PLAN_GENERATION_FAILED_MESSAGE,
   onTripConflict,
   generateAndGetPlan,
   getTripRoute,
@@ -1182,6 +1184,10 @@ function TripPlanningContent({
       setCurrentSaveStatus("Saved locally");
       if (isTripConflict(err)) {
         // the trip-conflict effect shows the toast and the latest trip, with its own dates
+      } else if (isPlanGenerationFailed(err)) {
+        // The dates were saved but the plan wasn't replanned: show the plan as it's stored, not the local guess.
+        showEditError(PLAN_GENERATION_FAILED_MESSAGE);
+        await refreshWorkspaceRef.current?.({ force: true });
       } else if (err instanceof ApiError && err.status === 422) {
         showEditError(err.message);
       } else {
@@ -1314,6 +1320,7 @@ function TripPlanningContent({
           }
         } catch (genErr) {
           console.warn("Could not generate on-demand recommendations:", genErr);
+          if (isMounted && isPlanGenerationFailed(genErr)) showEditError(PLAN_GENERATION_FAILED_MESSAGE);
         }
       }
       if (!isMounted) return;

@@ -59,7 +59,6 @@ from recommendation_system.config import RecommenderConfig, get_recommender_conf
 from recommendation_system.places import PlacesClient
 from recommendation_system.places.photos import PlacePhotoFinder
 from recommendation_system.schemas import (
-    Day,
     GenerateRequest,
     GenerateResponse,
     RecommendationList,
@@ -83,6 +82,7 @@ router = APIRouter(prefix="/trips", tags=["recommendations"])
         403: {"model": ErrorResponse},
         404: {"model": ErrorResponse},
         422: {"model": ErrorResponse},
+        502: {"model": ErrorResponse},
         503: {"model": ErrorResponse},
     },
 )
@@ -109,6 +109,8 @@ async def generate(
     reused and only scoring + scheduling re-run. Photos for the plan's cards are found and stored with it.
     With includePlan=true the response also carries `plan`, exactly what GET /plan would return next.
     It answers before the plan is saved; reads and edits of the plan wait for the save.
+    When generation fails on our side (the place search or the planner), it's 502 plan_generation_failed and nothing
+    is saved: the trip keeps the plan and version it had.
     """
     trip_id = trip.id
     if await service.wait_for_pending_save(trip_id):  # an earlier generation is still saving: its bump comes first

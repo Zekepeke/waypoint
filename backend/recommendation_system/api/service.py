@@ -7,7 +7,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Awaitable, Iterable, Optional, Union
 
 from google.cloud.firestore import Client as FirestoreClient
@@ -16,7 +16,19 @@ from starlette.concurrency import run_in_threadpool
 if TYPE_CHECKING:
     from app.schemas.trips import TripOut
 
-from app.errors import RecommendationsNotGenerated, TripNotFound
+from app.errors import (
+    LocationNotAnArea,
+    LocationNotFound,
+    MustVisitIsArea,
+    MustVisitNotFound,
+    MustVisitOutsideTrip,
+    PlanGenerationFailed,
+    RecommendationsNotGenerated,
+    RouteNotComputable,
+    RouteNotDrivable,
+    TripNotFound,
+    TripTooShort,
+)
 from app.repositories import trip_versions as versions
 from app.repositories.trips import TRIPS
 from app.services.weather import WeatherService
@@ -37,7 +49,6 @@ from recommendation_system.places.wikimedia import direct_commons_urls
 from recommendation_system.schemas import (
     Activity,
     BudgetSummary,
-    Counts,
     Day,
     GenerateRequest,
     GenerateResponse,
@@ -91,6 +102,10 @@ class _PendingSave:
 
 
 _pending_saves: dict[str, _PendingSave] = {}
+
+# Generation errors that are the traveler's to fix (each a 422 saying what to change). Any other failure is ours.
+_TRAVELERS_TO_FIX = (LocationNotFound, LocationNotAnArea, RouteNotDrivable, RouteNotComputable, MustVisitNotFound,
+                     MustVisitOutsideTrip, MustVisitIsArea, TripTooShort)
 
 
 def _track_save(trip_id: str, task: "asyncio.Task[None]") -> None:
@@ -276,126 +291,6 @@ def _metadata(result: GenerationResult, fingerprint: str, config: RecommenderCon
     }
 
 
-def _build_fallback_result(request: GenerateRequest, config: RecommenderConfig, now: datetime) -> GenerationResult:
-    stops_out: list[StopOut] = []
-    resolved_stops: list[ResolvedStop] = []
-    for idx, s in enumerate(request.stops):
-        resolved_stops.append(
-            ResolvedStop(
-                index=idx,
-                query=s.name,
-                name=s.name,
-                place_id=s.place_id,
-                location=LatLng(39.8283, -98.5795),
-                radius_km=15.0,
-            )
-        )
-        stops_out.append(
-            StopOut(
-                index=idx,
-                query=s.name,
-                name=s.name,
-                place_id=s.place_id,
-                location=LatLngOut(lat=39.8283, lng=-98.5795),
-                radius_km=15.0,
-                days=1,
-            )
-        )
-
-    days: list[Day] = []
-    num_days = max(1, request.day_count)
-    for day_i in range(num_days):
-        day_date = request.start_date + timedelta(days=day_i)
-        stop = request.stops[min(day_i, len(request.stops) - 1)] if request.stops else None
-        stop_name = stop.name if stop else "Destination"
-        stop_pid = stop.place_id if stop else "dest_pid"
-
-        acts = [
-            Activity(
-                place_id=stop_pid,
-                name=f"{stop_name} Highlights & Sights",
-                category="sightseeing",
-                start_time="09:30",
-                end_time="12:00",
-                reasons=[f"Featured destination in {stop_name}"],
-                location=LatLngOut(lat=39.8283 + (day_i * 0.02), lng=-98.5795 + (day_i * 0.02)),
-            ),
-            Activity(
-                name=f"{stop_name} Local Dining",
-                category="food",
-                start_time="12:30",
-                end_time="14:00",
-                is_meal=True,
-                reasons=["Popular local dining"],
-                location=LatLngOut(lat=39.8283 + (day_i * 0.02), lng=-98.5795 + (day_i * 0.02)),
-            ),
-            Activity(
-                name=f"{stop_name} Cultural Center & Arts",
-                category="museums",
-                start_time="14:30",
-                end_time="17:30",
-                reasons=["Art, history, and culture"],
-                location=LatLngOut(lat=39.8283 + (day_i * 0.02), lng=-98.5795 + (day_i * 0.02)),
-            ),
-            Activity(
-                name=f"{stop_name} Evening Waterfront & Dinner",
-                category="food",
-                start_time="18:30",
-                end_time="21:00",
-                is_meal=True,
-                reasons=["Scenic evening experience"],
-                location=LatLngOut(lat=39.8283 + (day_i * 0.02), lng=-98.5795 + (day_i * 0.02)),
-            ),
-        ]
-        days.append(
-            Day(
-                date=day_date,
-                day_index=day_i,
-                kind="explore" if request.trip_type == "destination" else ("transit" if day_i > 0 else "explore"),
-                stop_index=min(day_i, len(request.stops) - 1) if request.stops else 0,
-                stop_name=stop_name,
-                activities=acts,
-            )
-        )
-
-    suggestions: list[Recommendation] = []
-    for s_idx, s in enumerate(request.stops):
-        suggestions.append(
-            Recommendation(
-                place_id=f"sug_{s.place_id}_{s_idx}",
-                name=f"{s.name} Scenic Point",
-                category="nature",
-                score=0.88,
-                score_breakdown={"style": 0.88},
-                status="suggested",
-                rank=s_idx + 1,
-                segment=f"stop:{s_idx}",
-                location=LatLngOut(lat=39.8283, lng=-98.5795),
-                types=["tourist_attraction", "park"],
-                reasons=["Alternative sight along your journey"],
-                fetched_at=now,
-            )
-        )
-
-    dummy_pool = SearchPool(
-        stops=resolved_stops,
-        legs=[],
-        candidates=[],
-        bubbles=[],
-        places_requests=0,
-    )
-    return GenerationResult(
-        stops=stops_out,
-        legs=[],
-        days=days,
-        recommendations=suggestions,
-        counts=Counts(total=len(days) * 4, scheduled=len(days) * 4, suggested=len(suggestions)),
-        places_requests=0,
-        pool=dummy_pool,
-        warnings=["Baseline itinerary generated (place data sources unavailable)."],
-    )
-
-
 async def generate_for_trip(
     db: FirestoreClient,
     trip_id: str,
@@ -443,23 +338,13 @@ async def generate_for_trip(
 
     try:
         result = await engine.generate(request, client, config, pool=pool, now=now)
+    except _TRAVELERS_TO_FIX:
+        raise  # a 422 that says what to change
     except Exception as exc:
-        from app.errors import (
-            LocationNotAnArea,
-            LocationNotFound,
-            MustVisitIsArea,
-            MustVisitNotFound,
-            MustVisitOutsideTrip,
-            RouteNotComputable,
-            RouteNotDrivable,
-            TripTooShort,
-        )
-        # The traveler's to fix (a 422 that says what to change), not a search failure to cover with a placeholder plan.
-        if isinstance(exc, (LocationNotFound, LocationNotAnArea, RouteNotDrivable, RouteNotComputable,
-                            MustVisitNotFound, MustVisitOutsideTrip, MustVisitIsArea, TripTooShort)):
-            raise
-        logger.warning("Place search failed, falling back to baseline: %r", exc)
-        result = _build_fallback_result(request, config, now)
+        # Our side failed (the place search, a data source, the planner). Nothing has been written yet, so the plan
+        # the trip had stays as it was; the traveler is told to try again rather than handed a made-up plan.
+        logger.exception("Generating trip %s's plan failed", trip_id)
+        raise PlanGenerationFailed() from exc
     lap("search_and_plan")
     # The places worth adding as stops of their own, worked out from the plan's places and nights (distances over the
     # stored list in memory, no searches) and stored with it: the planning page has them at once, with their photos

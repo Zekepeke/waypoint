@@ -5,7 +5,7 @@ import { useState } from "react";
 
 import { LocationPicker, type VerifiedPlace } from "@/components/LocationPicker";
 import { Button, Modal } from "@/components/ui";
-import { ApiError, copyTrip, generateTripPlan, type TripResponse } from "@/lib/api";
+import { ApiError, copyTrip, generateTripPlan, isPlanGenerationFailed, type TripResponse } from "@/lib/api";
 import { isHiddenDate } from "@/lib/hiddenDates";
 
 export interface CopyTripDialogProps {
@@ -105,7 +105,13 @@ export default function CopyTripDialog({ open, trip, onClose }: CopyTripDialogPr
       });
       if (!planCopied) {
         setStage("planning");
-        await generateTripPlan(copy.id);
+        try {
+          await generateTripPlan(copy.id);
+        } catch (genErr) {
+          // The copy exists either way: open it (its planner tries the plan again and says if it can't) rather than
+          // staying here, where trying again would make a second copy.
+          if (!isPlanGenerationFailed(genErr)) throw genErr;
+        }
       }
       router.push(`/trip-planning?id=${encodeURIComponent(copy.id)}`);
     } catch (err) {

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import CopyTripDialog from "@/components/CopyTripDialog";
-import type { TripResponse } from "@/lib/api";
+import { ApiError, PLAN_GENERATION_FAILED_CODE, type TripResponse } from "@/lib/api";
 
 const push = vi.fn();
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
@@ -85,6 +85,18 @@ describe("CopyTripDialog", () => {
     await act(async () => fireEvent.click(copyButton()));
     expect(generateTripPlan).toHaveBeenCalledWith("copy-2");
     expect(push).toHaveBeenCalledWith("/trip-planning?id=copy-2");
+  });
+
+  it("opens the copy when its plan can't be made, so trying again doesn't make a second copy", async () => {
+    copyTrip.mockResolvedValue({ trip: { id: "copy-6" }, planCopied: false });
+    generateTripPlan.mockRejectedValue(
+      new ApiError(502, PLAN_GENERATION_FAILED_CODE, "We couldn't generate your plan. Try again."),
+    );
+    render(<CopyTripDialog open trip={LISBON} onClose={() => {}} />);
+    fireEvent.change(end(), { target: { value: "2026-05-22" } });
+    await act(async () => fireEvent.click(copyButton()));
+    expect(copyTrip).toHaveBeenCalledTimes(1);
+    expect(push).toHaveBeenCalledWith("/trip-planning?id=copy-6");
   });
 
   it("has no flight option for a road trip, and copies it without flights", async () => {

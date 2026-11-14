@@ -142,6 +142,17 @@ export function isTripConflict(err: unknown): err is ApiError {
   return err instanceof ApiError && err.status === 409 && err.code === TRIP_CONFLICT_CODE;
 }
 
+export const PLAN_GENERATION_FAILED_CODE = "plan_generation_failed";
+export const PLAN_GENERATION_FAILED_MESSAGE = "We couldn't generate your plan. Try again.";
+
+/**
+ * True for the 502 the backend sends when generating a plan failed on its side. Nothing was saved: the trip still has
+ * the plan (and version) it had before.
+ */
+export function isPlanGenerationFailed(err: unknown): err is ApiError {
+  return err instanceof ApiError && err.status === 502 && err.code === PLAN_GENERATION_FAILED_CODE;
+}
+
 type TripConflictListener = (tripId: string) => void;
 const conflictListeners = new Set<TripConflictListener>();
 
