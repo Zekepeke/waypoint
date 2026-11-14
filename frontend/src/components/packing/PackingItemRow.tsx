@@ -2,12 +2,15 @@
 
 import type { DropdownOption } from "@/components/Dropdown";
 import { UNASSIGNED } from "@/components/packing/PackingItemForm";
-import { EVERYONE, isPacked, type PackingItem } from "@/lib/packing";
+import { EVERYONE, isPacked, type PackingItem, type PackingMember } from "@/lib/packing";
+import { memberColor, memberInitial } from "@/lib/memberDisplay";
 
 interface PackingItemRowProps {
   item: PackingItem;
   myUid: string | null;
   assigneeOptions: DropdownOption[];
+  /** The trip's members, to show who has packed their copy of an item for everyone. */
+  members: readonly PackingMember[];
   onToggle: (packed: boolean) => void;
   onAssign: (assignee: string | null) => void;
   onEdit: () => void;
@@ -15,7 +18,35 @@ interface PackingItemRowProps {
 }
 
 /** One item: check it off, see why it was suggested, change who brings it, edit or remove it. */
-export default function PackingItemRow({ item, myUid, assigneeOptions, onToggle, onAssign, onEdit, onRemove }: PackingItemRowProps) {
+function PackedBy({ item, members }: { item: PackingItem; members: readonly PackingMember[] }) {
+  const packers = members.filter((m) => m.uid in item.packedBy);
+  if (members.length < 2) return null;
+  const names = packers.map((m) => m.username ?? "Trip member");
+  return (
+    <span
+      className="flex items-center gap-1"
+      title={packers.length ? `Packed by ${names.join(", ")}` : "Nobody has packed theirs yet"}
+    >
+      <span className="sr-only">{packers.length ? `Packed by ${names.join(", ")}.` : "Nobody has packed theirs yet."}</span>
+      <span className="font-mono text-[11px] text-muted" aria-hidden="true">
+        {packers.length}/{members.length}
+      </span>
+      <span className="flex -space-x-1.5" aria-hidden="true">
+        {packers.slice(0, 4).map((m) => (
+          <span
+            key={m.uid}
+            className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-panel text-[10px] font-bold text-white"
+            style={{ background: memberColor(m.uid) }}
+          >
+            {memberInitial(m.username ?? "?")}
+          </span>
+        ))}
+      </span>
+    </span>
+  );
+}
+
+export default function PackingItemRow({ item, myUid, assigneeOptions, members, onToggle, onAssign, onEdit, onRemove }: PackingItemRowProps) {
   const packed = isPacked(item, myUid);
   const checkboxId = `packing-${item.id}`;
   const forEveryone = item.assignee === EVERYONE;
@@ -38,6 +69,7 @@ export default function PackingItemRow({ item, myUid, assigneeOptions, onToggle,
         {forEveryone && <span className="sr-only">Everyone brings their own; this is your copy.</span>}
       </label>
       <div className="flex items-center gap-1.5 ml-auto">
+        {forEveryone && <PackedBy item={item} members={members} />}
         <select
           aria-label={`Who's bringing ${item.name}`}
           value={item.assignee ?? UNASSIGNED}

@@ -164,11 +164,19 @@ function PackingPageContent() {
             </p>
           </div>
         </div>
-        {hasItems && (
-          <Button variant="secondary" size="sm" onClick={generate} loading={packing.generating}>
-            Refresh suggestions
-          </Button>
-        )}
+        <div className="flex items-center gap-3">
+          {packing.live && members.length > 1 && (
+            <span className="flex items-center gap-1.5 text-[11px] font-semibold text-muted" title="Changes from the rest of the group show up here as they happen">
+              <span className="h-2 w-2 rounded-full bg-amber animate-pulse" aria-hidden="true" />
+              Live
+            </span>
+          )}
+          {hasItems && (
+            <Button variant="secondary" size="sm" onClick={generate} loading={packing.generating}>
+              Refresh suggestions
+            </Button>
+          )}
+        </div>
       </header>
 
       <main className="flex-1 max-w-4xl w-full mx-auto p-4 sm:p-6 md:p-8 flex flex-col gap-5">
@@ -228,6 +236,7 @@ function PackingPageContent() {
                 section={section}
                 myUid={myUid}
                 assigneeOptions={assigneeOptions}
+                members={members}
                 onToggle={(item, packed) => void packing.setPacked(item.id, packed)}
                 onAssign={(item, assignee) => void packing.update(item.id, { assignee })}
                 onEdit={setEditing}

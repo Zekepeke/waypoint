@@ -60,6 +60,7 @@ class PackingDoc:
     dismissed: set[str] = field(default_factory=set)
     generated_at: Optional[datetime] = None
     generated_for_version: Optional[int] = None
+    updated_at: Optional[datetime] = None  # the last change: lets a page tell a stale snapshot from a newer list
 
 
 @dataclass
@@ -121,6 +122,7 @@ def parse(data: Optional[dict[str, Any]]) -> PackingDoc:
         dismissed={k for k, v in dismissed.items() if v is True} if isinstance(dismissed, dict) else set(),
         generated_at=data.get("generatedAt") if isinstance(data.get("generatedAt"), datetime) else None,
         generated_for_version=version if isinstance(version, int) else None,
+        updated_at=data.get("updatedAt") if isinstance(data.get("updatedAt"), datetime) else None,
     )
 
 
@@ -178,6 +180,7 @@ def _mutate_in_transaction(
     doc = parse(ref.get(transaction=transaction).to_dict())
     now = datetime.now(timezone.utc)
     result = change(doc, trip, now)  # changes `doc` in place; may raise to write nothing
+    doc.updated_at = now
     transaction.set(ref, serialize(doc, uid, now))
     return doc, trip, result
 

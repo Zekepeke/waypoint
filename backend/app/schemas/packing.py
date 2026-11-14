@@ -48,6 +48,8 @@ class PackingListOut(_CamelModel):
     generated_at: Optional[datetime] = None  # None until suggestions were first generated
     generated_for_version: Optional[int] = None  # the trip's version they were generated from
     trip_version: int = 0
+    # When the list last changed. Members' pages also get it from Firestore, and drop snapshots older than this.
+    updated_at: Optional[datetime] = None
     # The trip changed since the suggestions were made: regenerating may add some.
     stale: bool = False
     generation: Optional[PackingGeneration] = None  # set only on the response to a generate call

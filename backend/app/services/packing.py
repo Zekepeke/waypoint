@@ -82,6 +82,7 @@ def list_out(
         generated_at=doc.generated_at,
         generated_for_version=doc.generated_for_version,
         trip_version=trip_version,
+        updated_at=doc.updated_at,
         stale=doc.generated_for_version is not None and trip_version > doc.generated_for_version,
         generation=generation,
     )

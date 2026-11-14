@@ -38,6 +38,8 @@ export interface PackingList {
   generatedAt: string | null;
   generatedForVersion: number | null;
   tripVersion: number;
+  /** When the list last changed (ISO): a Firestore snapshot older than this is out of date. */
+  updatedAt?: string | null;
   /** The trip changed since the suggestions were made: generating again may add some. */
   stale: boolean;
   /** Only on the answer to a generate call. */
@@ -79,6 +81,87 @@ export function removePackingItem(tripId: string, itemId: string): Promise<Packi
 
 export function setPackingItemPacked(tripId: string, itemId: string, packed: boolean): Promise<PackingList> {
   return apiRequest<PackingList>(`${itemPath(tripId, itemId)}/packed`, { method: "PUT", body: JSON.stringify({ packed }) });
+}
+
+// ---- the live doc ------------------------------------------------------------------------------------------------
+
+/** A Firestore Timestamp, or anything else with toDate(). */
+interface TimestampLike {
+  toDate: () => Date;
+}
+
+function isoOf(value: unknown): string | null {
+  if (typeof value === "string") return value;
+  if (value && typeof value === "object" && typeof (value as TimestampLike).toDate === "function") {
+    return (value as TimestampLike).toDate().toISOString();
+  }
+  return null;
+}
+
+function millisOf(iso: string | null | undefined): number {
+  const ms = iso ? Date.parse(iso) : NaN;
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+/** Whether `next` is at least as new as `current` (by when each list last changed). */
+export function isNotOlder(next: PackingList, current: PackingList | null): boolean {
+  return !current || millisOf(next.updatedAt) >= millisOf(current.updatedAt);
+}
+
+const CATEGORY_ORDER = new Map<string, number>(PACKING_CATEGORIES.map((c, i) => [c, i]));
+
+/** trips/{id}/live/packing as the API would answer with it (backend/app/repositories/packing.py has the layout):
+ * items sorted the same way, by category, then suggestion order, then when they were added. The trip's version
+ * isn't in the doc: `tripVersion` is the last one the API sent. Anything malformed is skipped, never thrown. */
+export function parsePackingSnapshot(data: Record<string, unknown> | undefined, tripVersion: number): PackingList {
+  const rawItems = data?.items && typeof data.items === "object" ? (data.items as Record<string, unknown>) : {};
+  const sortable: { item: PackingItem; sort: number; createdAt: number }[] = [];
+  for (const [id, raw] of Object.entries(rawItems)) {
+    if (!raw || typeof raw !== "object") continue;
+    const r = raw as Record<string, unknown>;
+    if (typeof r.name !== "string") continue;
+    const category = (CATEGORY_ORDER.has(r.category as string) ? r.category : "Misc") as PackingCategory;
+    const packedBy: Record<string, string> = {};
+    if (r.packedBy && typeof r.packedBy === "object") {
+      for (const [uid, at] of Object.entries(r.packedBy as Record<string, unknown>)) {
+        const iso = isoOf(at);
+        if (iso) packedBy[uid] = iso;
+      }
+    }
+    sortable.push({
+      item: {
+        id,
+        name: r.name,
+        category,
+        quantity: typeof r.quantity === "number" && r.quantity > 0 ? r.quantity : 1,
+        source: r.source === "suggested" ? "suggested" : "custom",
+        ruleKey: typeof r.ruleKey === "string" ? r.ruleKey : null,
+        reason: typeof r.reason === "string" ? r.reason : null,
+        assignee: typeof r.assignee === "string" ? r.assignee : null,
+        packedBy,
+        createdBy: typeof r.createdBy === "string" ? r.createdBy : null,
+        updatedAt: isoOf(r.updatedAt),
+      },
+      sort: typeof r.sort === "number" ? r.sort : 0,
+      createdAt: millisOf(isoOf(r.createdAt)),
+    });
+  }
+  sortable.sort(
+    (a, b) =>
+      (CATEGORY_ORDER.get(a.item.category) ?? 99) - (CATEGORY_ORDER.get(b.item.category) ?? 99) ||
+      a.sort - b.sort ||
+      a.createdAt - b.createdAt ||
+      (a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0),
+  );
+  const generatedForVersion = typeof data?.generatedForVersion === "number" ? data.generatedForVersion : null;
+  return {
+    items: sortable.map((s) => s.item),
+    generatedAt: isoOf(data?.generatedAt),
+    generatedForVersion,
+    tripVersion,
+    updatedAt: isoOf(data?.updatedAt),
+    stale: generatedForVersion !== null && tripVersion > generatedForVersion,
+  };
 }
 
 // ---- pure helpers ------------------------------------------------------------------------------------------------

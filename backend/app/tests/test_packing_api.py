@@ -187,6 +187,7 @@ def test_generating_fills_the_list_grouped_by_category(packing) -> None:
     assert {"s_toothbrush", "s_walking_shoes", "s_phone_charger"} <= names
     assert listing["generation"]["added"] == len(listing["items"])
     assert listing["generatedForVersion"] == listing["tripVersion"] and listing["stale"] is False
+    assert listing["updatedAt"] is not None
     # it's stored: the owner sees the same list
     assert [i["id"] for i in packing.get(packing.c.owner)["items"]] == [i["id"] for i in listing["items"]]
 
@@ -199,8 +200,11 @@ def test_custom_items_and_removals_persist(packing) -> None:
     custom = next(i for i in added.json()["items"] if i["source"] == "custom")
     assert (custom["name"], custom["quantity"], custom["assignee"]) == ("Board games", 2, packing.c.editor)
 
+    before = added.json()["updatedAt"]
     assert packing.as_(packing.c.owner).delete(f"{packing.url}/items/s_toothbrush").status_code == 200
     listing = packing.get(packing.c.owner)
+    # every change moves it, removals included
+    assert datetime.fromisoformat(listing["updatedAt"]) > datetime.fromisoformat(before)
     ids = {i["id"] for i in listing["items"]}
     assert custom["id"] in ids and "s_toothbrush" not in ids
     assert packing.as_(packing.c.owner).delete(f"{packing.url}/items/s_toothbrush").status_code == 404
