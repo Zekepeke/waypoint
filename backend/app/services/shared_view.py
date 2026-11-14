@@ -122,9 +122,19 @@ def _shift(value: Any, delta: timedelta) -> Any:
     return value
 
 
+def _without_pinned(value: Any) -> Any:
+    """Pinned items (an event's tickets, and their stops in the plan) are the members' own: left out for a visitor."""
+    if isinstance(value, list):
+        return [_without_pinned(item) for item in value
+                if not (isinstance(item, dict) and item.get("source") == "pinned")]
+    if isinstance(value, dict):
+        return {key: [] if key == "pinnedItems" else _without_pinned(item) for key, item in value.items()}
+    return value
+
+
 def for_visitor(value: M, trip: TripOut) -> M:
     """The response as a visitor sees it (see the module docstring)."""
     scrubbed = _scrub(value)
     delta = trip.start_date - ANCHOR
-    shifted = _shift(scrubbed.model_dump(mode="json", by_alias=True), delta)
+    shifted = _shift(_without_pinned(scrubbed.model_dump(mode="json", by_alias=True)), delta)
     return type(value).model_validate(shifted)

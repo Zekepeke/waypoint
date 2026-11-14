@@ -48,6 +48,7 @@ from app.schemas.trips import (
     check_dates,
 )
 from app.schemas.users import UserOut
+from app.services import pinned_items as pinned_service
 from app.services.hotels import stay_search
 from app.services.places import PlacesService
 from app.services.weather import WeatherService
@@ -141,6 +142,7 @@ async def generate(
         photo_finder=photo_finder,
         defer_save=service.DEFER_SAVES,
         include_plan=include_plan,
+        pinned=pinned_service.placeable(trip.pinned_items),
     )
     response.headers["Server-Timing"] = ", ".join(f"{k};dur={v * 1000:.0f}" for k, v in timings.items())
     # The hotels for every night, looked for as soon as the plan is saved rather than when the page asks.

@@ -1,0 +1,151 @@
+"""Pinned items (Story 10): adding and removing them, each in one transaction with the trip's version check and bump,
+so other members' pages pick the change up (live/state, useLiveTrip).
+
+Adding one saves it on trip.pinnedItems and puts its stop in that day's plan at its time (scheduling/pinned.py); the
+places it made way for go back to the suggestions. Nothing is searched or planned again. Removing one takes out the
+item and its stop and changes nothing else. Neither is saved when the item can't be added as asked (a 422 that says
+why: outside_trip_dates, invalid_time, pinned_overlap, must_visit_overlap)."""
+
+from __future__ import annotations
+
+import re
+import uuid
+from datetime import date, datetime, timezone
+from typing import Any, Iterable, Optional
+
+from google.cloud.firestore import Client as FirestoreClient
+
+from app.errors import PinnedInvalidTime, PinnedItemNotFound, PinnedOutsideTripDates, PinnedOverlap
+from app.repositories import trip_versions as versions
+from app.schemas.pinned_items import DisplacedStop, PinnedItem, PinnedItemAdded, PinnedItemCreate, PinnedItemRemoved
+from recommendation_system.config import RecommenderConfig
+from recommendation_system.domain import LatLng
+from recommendation_system.scheduling.pinned import FixedBlock, Placement, minutes, overlaps, place_pinned
+from recommendation_system.schemas import Day
+from recommendation_system.storage import repository as plan_repo
+
+_CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+def block_of(item: PinnedItem) -> FixedBlock:
+    return FixedBlock(
+        pinned_id=item.id, title=item.title, day=item.date, start=minutes(item.start_time),
+        end=minutes(item.end_time), location=LatLng(item.venue.lat, item.venue.lng), venue_name=item.venue.name,
+        venue_place_id=item.venue.place_id, url=item.source_ref.url if item.source_ref else None)
+
+
+def placeable(items: Iterable[PinnedItem]) -> list[FixedBlock]:
+    """The items a plan has a stop for: those inside the trip's dates."""
+    return [block_of(i) for i in items if not i.flagged]
+
+
+def stored_items(data: dict[str, Any]) -> list[PinnedItem]:
+    return [PinnedItem.model_validate(i) for i in data.get("pinnedItems") or []]
+
+
+def _dump(items: Iterable[PinnedItem]) -> list[dict[str, Any]]:
+    return [i.model_dump(by_alias=True, mode="json") for i in items]
+
+
+def flagged_for_dates(data: dict[str, Any], start: date, end: date) -> Optional[list[dict[str, Any]]]:
+    """The trip's pinned items with `flagged` set for new dates (outside them: flagged; inside: not), or None when
+    none changes. Items are never dropped here: the traveler decides what to do with one outside the trip."""
+    items = stored_items(data)
+    updated = [i.model_copy(update={"flagged": not start <= i.date <= end}) for i in items]
+    if all(a.flagged == b.flagged for a, b in zip(items, updated)):
+        return None
+    return _dump(updated)
+
+
+def _check_times(body: PinnedItemCreate) -> tuple[str, str]:
+    start, end = body.start_time, body.end_time
+    if not start or not end or not _CLOCK.match(start) or not _CLOCK.match(end):
+        raise PinnedInvalidTime("Give a start and an end time (HH:MM).")
+    if end <= start:
+        raise PinnedInvalidTime(f"{body.title} ends at {end}, before it starts at {start}.")
+    return start, end
+
+
+def _trip_dates(data: dict[str, Any]) -> tuple[date, date]:
+    return date.fromisoformat(str(data["startDate"])[:10]), date.fromisoformat(str(data["endDate"])[:10])
+
+
+def _displaced_out(placement: Placement) -> list[DisplacedStop]:
+    return [DisplacedStop(place_id=d.activity.place_id, name=d.activity.name, start_time=d.activity.start_time,
+                          end_time=d.activity.end_time, reason=d.reason,
+                          new_start_time=d.moved_to[0] if d.moved_to else None,
+                          new_end_time=d.moved_to[1] if d.moved_to else None)
+            for d in placement.displaced]
+
+
+def _day_ref(db: FirestoreClient, trip_id: str, day: date) -> Any:
+    return db.collection(plan_repo.TRIPS).document(trip_id).collection(plan_repo.DAYS).document(day.isoformat())
+
+
+def add_pinned_item(
+    db: FirestoreClient, trip_id: str, body: PinnedItemCreate, *, caller_uid: str, expected_version: int,
+    config: RecommenderConfig, now: Optional[datetime] = None,
+) -> PinnedItemAdded:
+    start, end = _check_times(body)
+    item = PinnedItem(
+        id=uuid.uuid4().hex, title=body.title, date=body.date, start_time=start, end_time=end, timezone=body.timezone,
+        venue=body.venue, kind=body.kind, source_ref=body.source_ref, added_by=caller_uid,
+        added_at=now or datetime.now(timezone.utc))
+    out: dict[str, Any] = {}
+
+    def apply(transaction, trip_ref, data):  # type: ignore[no-untyped-def]
+        out.clear()  # a contended transaction runs again
+        first, last = _trip_dates(data)
+        if not first <= item.date <= last:
+            raise PinnedOutsideTripDates(f"{item.date.isoformat()} isn't one of this trip's days "
+                                         f"({first.isoformat()} to {last.isoformat()}).")
+        items = stored_items(data)
+        for other in items:
+            if other.date == item.date and overlaps(minutes(other.start_time), minutes(other.end_time),
+                                                    minutes(start), minutes(end)):
+                raise PinnedOverlap(f"This overlaps {other.title} ({other.start_time}-{other.end_time}). "
+                                    "Remove it first.")
+        # Every read before any write: the day, then the places that make way for the item.
+        snap = _day_ref(db, trip_id, item.date).get(transaction=transaction)
+        if snap.exists:
+            placement = place_pinned(Day.model_validate(snap.to_dict()), block_of(item), config)  # MustVisitOverlap
+            ids = {d.activity.place_id for d in placement.displaced
+                   if d.activity.place_id and d.reason != "meal_moved"}
+            recs = []
+            if ids:
+                pool = plan_repo.read_pool(db, trip_id, transaction, ids)
+                recs = [r.model_copy(update={"status": "suggested", "scheduled_date": None})
+                        for r in pool.places() if r.place_id in ids and r.status == "scheduled"]
+            plan_repo.queue_plan_edits(db, transaction, trip_id, [placement.day], recs)
+            out.update(day=placement.day, displaced=_displaced_out(placement), warnings=placement.warnings)
+        return {"pinnedItems": _dump([*items, item])}
+
+    version = versions.mutate_trip(db, trip_id, expected_version, caller_uid, apply)
+    return PinnedItemAdded(item=item, version=version, **out)
+
+
+def remove_pinned_item(
+    db: FirestoreClient, trip_id: str, item_id: str, *, caller_uid: str, expected_version: int,
+) -> PinnedItemRemoved:
+    """Take the item and its stop out. The rest of the plan stays exactly as it is (what made way for the item stays
+    in the suggestions)."""
+    out: dict[str, Any] = {}
+
+    def apply(transaction, trip_ref, data):  # type: ignore[no-untyped-def]
+        out.clear()
+        items = stored_items(data)
+        item = next((i for i in items if i.id == item_id), None)
+        if item is None:
+            raise PinnedItemNotFound()
+        snap = _day_ref(db, trip_id, item.date).get(transaction=transaction)
+        if snap.exists:
+            day = Day.model_validate(snap.to_dict())
+            kept = [a for a in day.activities if a.pinned_id != item_id]
+            if len(kept) != len(day.activities):
+                day = day.model_copy(update={"activities": kept})
+                plan_repo.queue_plan_edits(db, transaction, trip_id, [day], [])
+            out["day"] = day
+        return {"pinnedItems": _dump(i for i in items if i.id != item_id)}
+
+    version = versions.mutate_trip(db, trip_id, expected_version, caller_uid, apply)
+    return PinnedItemRemoved(version=version, **out)

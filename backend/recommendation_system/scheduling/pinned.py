@@ -1,0 +1,194 @@
+"""Putting a pinned item (an event at a fixed time, app/schemas/pinned_items.py) into a planned day, without planning
+the day again: the item's stop goes in at its time and only what it collides with moves.
+
+- A stop at the same venue (same place id, or the same name within SAME_VENUE_KM) leaves the day: the traveler is
+  there for the event already.
+- A stop the item overlaps goes back to the suggestions. A must-visit isn't moved: adding the item is refused
+  (MustVisitOverlap), or, when the plan is being made again with the item already on the trip, it makes way with a
+  warning (the item was there first).
+- A meal the item overlaps moves to a free slot in its meal window, else it's dropped.
+- On a travel day (driving, transit or the way home) the stop goes in all the same, with a warning: the drive is
+  the traveler's to fit around it.
+
+Nothing else in the day moves; travel times are worked out again for the new order.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Literal, Optional
+
+from app.errors import MustVisitOverlap
+from recommendation_system import geo
+from recommendation_system.config import MealWindow, RecommenderConfig
+from recommendation_system.domain import LatLng
+from recommendation_system.scheduling.timing import clock, travel_minutes
+from recommendation_system.schemas import Activity, Day, LatLngOut
+
+SAME_VENUE_KM = 0.15
+END_OF_DAY = 24 * 60 - 1  # a stop can't run past midnight (the next day is its own plan)
+
+
+@dataclass(frozen=True)
+class FixedBlock:
+    """A pinned item as the planner sees it: when it is and where."""
+
+    pinned_id: str
+    title: str
+    day: date
+    start: int  # minutes after midnight
+    end: int
+    location: LatLng
+    venue_name: str
+    venue_place_id: Optional[str] = None
+    url: Optional[str] = None
+
+
+DisplacedReason = Literal["suggested", "meal_moved", "meal_dropped"]
+
+
+@dataclass(frozen=True)
+class Displaced:
+    activity: Activity
+    reason: DisplacedReason
+    moved_to: Optional[tuple[str, str]] = None  # a moved meal's new start and end
+
+
+@dataclass
+class Placement:
+    day: Day
+    displaced: list[Displaced] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+
+def minutes(hhmm: str) -> int:
+    hours, mins = hhmm.split(":")
+    return int(hours) * 60 + int(mins)
+
+
+def overlaps(a_start: int, a_end: int, b_start: int, b_end: int) -> bool:
+    return a_start < b_end and b_start < a_end
+
+
+def pinned_activity(block: FixedBlock) -> Activity:
+    return Activity(
+        source="pinned",
+        pinned_id=block.pinned_id,
+        place_id=None,
+        name=block.title,
+        category="event",
+        start_time=clock(block.start),
+        end_time=clock(min(block.end, END_OF_DAY)),
+        location=LatLngOut(lat=block.location.lat, lng=block.location.lng),
+        address=block.venue_name,
+        website=block.url,
+        reasons=[f"At {block.venue_name}"],
+        photo_checked=True,  # an event's title isn't a place to look a photo up for
+    )
+
+
+def _normalized(name: str) -> str:
+    return " ".join(name.lower().split())
+
+
+def is_same_venue(activity: Activity, block: FixedBlock) -> bool:
+    if activity.source == "pinned":
+        return False
+    if block.venue_place_id and activity.place_id == block.venue_place_id:
+        return True
+    return (activity.location is not None and _normalized(activity.name) == _normalized(block.venue_name)
+            and geo.haversine_km(LatLng(activity.location.lat, activity.location.lng), block.location)
+            <= SAME_VENUE_KM)
+
+
+def _meal_window(meal: Activity, config: RecommenderConfig) -> MealWindow:
+    """The meal's window: the one its start falls in, else the nearest."""
+    start = minutes(meal.start_time)
+    windows = [w for _, w in config.meals.windows()]
+    inside = [w for w in windows if w.earliest <= start <= w.latest]
+    return inside[0] if inside else min(windows, key=lambda w: min(abs(start - w.earliest), abs(start - w.latest)))
+
+
+def _free_meal_slot(meal: Activity, busy: list[tuple[int, int]], config: RecommenderConfig) -> Optional[tuple[int, int]]:
+    """A start within the meal's window, as close to its old one as possible, that overlaps nothing else."""
+    window = _meal_window(meal, config)
+    old = minutes(meal.start_time)
+    length = minutes(meal.end_time) - old
+    step = max(1, config.travel.round_to_min)
+    starts = sorted(range(window.earliest, window.latest + 1, step), key=lambda t: abs(t - old))
+    for t in starts:
+        if t + length <= END_OF_DAY and not any(overlaps(t, t + length, b0, b1) for b0, b1 in busy):
+            return t, t + length
+    return None
+
+
+def with_travel(activities: list[Activity], config: RecommenderConfig) -> list[Activity]:
+    """The visits in time order, each with the travel time from the one before it."""
+    ordered = sorted(activities, key=lambda a: minutes(a.start_time))
+    out: list[Activity] = []
+    for a in ordered:
+        prev = out[-1] if out else None
+        travel = 0
+        if prev is not None and prev.location is not None and a.location is not None:
+            travel = travel_minutes(LatLng(prev.location.lat, prev.location.lng),
+                                    LatLng(a.location.lat, a.location.lng), config)
+        out.append(a if a.travel_minutes_from_previous == travel else a.model_copy(update={
+            "travel_minutes_from_previous": travel}))
+    return out
+
+
+def place_pinned(day: Day, block: FixedBlock, config: RecommenderConfig, *,
+                 must_visit: Literal["refuse", "make_way"] = "refuse") -> Placement:
+    """`day` with the block's stop in it, and what made way for it (see the module docstring). Other pinned stops in
+    the day are left as they are: pinned items never overlap one another (checked when they're added)."""
+    end = min(block.end, END_OF_DAY)
+    kept: list[Activity] = []
+    displaced: list[Displaced] = []
+    warnings: list[str] = []
+    meals: list[Activity] = []
+    for a in day.activities:
+        if a.source == "pinned":
+            kept.append(a)
+            continue
+        if is_same_venue(a, block):
+            displaced.append(Displaced(a, "suggested"))
+            continue
+        if not overlaps(minutes(a.start_time), minutes(a.end_time), block.start, end):
+            kept.append(a)
+            continue
+        if a.must_visit:
+            if must_visit == "refuse":
+                raise MustVisitOverlap(f"This overlaps your must-visit {a.name}. Move or remove it first.")
+            warnings.append(f"{a.name}, one of your must-visits, made way for {block.title} on "
+                            f"{day.date.strftime('%b')} {day.date.day}. Add it back on another day.")
+        if a.is_meal:
+            meals.append(a)
+        else:
+            displaced.append(Displaced(a, "suggested"))
+
+    busy = [(minutes(a.start_time), minutes(a.end_time)) for a in kept] + [(block.start, end)]
+    for meal in meals:
+        slot = _free_meal_slot(meal, busy, config)
+        if slot is None:
+            displaced.append(Displaced(meal, "meal_dropped"))
+            continue
+        moved = meal.model_copy(update={"start_time": clock(slot[0]), "end_time": clock(slot[1]), "weather": None})
+        kept.append(moved)
+        busy.append(slot)
+        displaced.append(Displaced(meal, "meal_moved", (moved.start_time, moved.end_time)))
+
+    if day.kind != "explore":
+        warnings.append(f"{block.title} at {clock(block.start)} is on a travel day: leave time for the drive around it.")
+
+    activities = with_travel([*kept, pinned_activity(block)], config)
+    kept_pillar = any(a.place_id == day.pillar_place_id for a in activities if a.place_id)
+    return Placement(
+        day=day.model_copy(update={
+            "activities": activities,
+            "pillar_place_id": day.pillar_place_id if kept_pillar else None,
+            "pillar_name": day.pillar_name if kept_pillar else None,
+        }),
+        displaced=displaced,
+        warnings=warnings,
+    )

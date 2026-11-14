@@ -42,6 +42,7 @@ _SEARCH_COLLECTIONS = ("pool", "generation")  # what a copy that's planned again
 # What the copy doesn't take from the original: who's on it, how it's shared, and what was chosen for its dates.
 _LEFT_BEHIND = (
     "flightRoute", "hotelOptions", "stayHotels", "sideTripFlights", "shareLink", "detailsHidden",
+    "pinnedItems",  # an event's tickets are the original travelers', not the copy's (their stops are left out too)
 )
 _BATCH = 400
 
@@ -203,6 +204,7 @@ def copy_trip(
             for doc in source_ref.collection(name).stream():
                 moved = shared_view.shift_dates(doc.to_dict() or {}, delta)
                 if name == "days":
+                    moved["activities"] = [a for a in moved.get("activities") or [] if a.get("source") != "pinned"]
                     copied_days.append(moved)
                 elif plan_copied and name == "generation" and doc.id == "latest":
                     moved = _with_travel(moved, copied_days, departure=departure, departure_name=starting_city,

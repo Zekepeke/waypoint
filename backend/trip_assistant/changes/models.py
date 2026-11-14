@@ -97,7 +97,7 @@ class TripFieldChanges(CamelModel):
         """The trip document's fields those routes write (besides updatedAt), which Undo puts back."""
         paths: list[str] = []
         if self.start_date is not None:
-            paths += ["startDate", "endDate"]
+            paths += ["startDate", "endDate", "pinnedItems"]  # /dates flags the pinned items outside the new dates
         if self.budget is not None:
             paths.append("preferences.budget")
         if self.pace is not None:

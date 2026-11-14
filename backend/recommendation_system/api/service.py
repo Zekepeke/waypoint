@@ -8,7 +8,7 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Awaitable, Iterable, Optional, Union
+from typing import TYPE_CHECKING, Any, Awaitable, Iterable, Optional, Sequence, Union
 
 from google.cloud.firestore import Client as FirestoreClient
 from starlette.concurrency import run_in_threadpool
@@ -61,6 +61,7 @@ from recommendation_system.schemas import (
     TripPlanResponse,
 )
 from recommendation_system.scheduling.edits import apply_plan_edits
+from recommendation_system.scheduling.pinned import FixedBlock, place_pinned
 from recommendation_system.schemas.conversion import candidate_from_recommendation
 from recommendation_system.schemas.plan_edit import PlanEditRequest
 from recommendation_system.search import search_fingerprint, searched_activity_types
@@ -305,6 +306,7 @@ async def generate_for_trip(
     photo_finder: Optional[PlacePhotoFinder] = None,
     defer_save: bool = False,
     include_plan: bool = False,
+    pinned: Sequence[FixedBlock] = (),
 ) -> GenerateResponse:
     """Generate the trip's plan and save it.
 
@@ -312,7 +314,8 @@ async def generate_for_trip(
     ENRICH_BUDGET_S has passed): the rest of those and the save carry on afterwards, and wait_for_pending_save
     waits for them. Otherwise it returns once everything is saved. include_plan adds `plan`: exactly what GET /plan
     returns for it, so the client needn't read it back. `timings`, if given, gets each phase's seconds (sent as
-    Server-Timing)."""
+    Server-Timing). `pinned`: the trip's pinned items inside its dates, each put into its day at its time after
+    planning (_with_pinned)."""
     now = now or datetime.now(timezone.utc)
     timings = timings if timings is not None else {}
     clock = time.perf_counter()
@@ -345,6 +348,7 @@ async def generate_for_trip(
         # the trip had stays as it was; the traveler is told to try again rather than handed a made-up plan.
         logger.exception("Generating trip %s's plan failed", trip_id)
         raise PlanGenerationFailed() from exc
+    _with_pinned(result, pinned, config)
     lap("search_and_plan")
     # The places worth adding as stops of their own, worked out from the plan's places and nights (distances over the
     # stored list in memory, no searches) and stored with it: the planning page has them at once, with their photos
@@ -459,6 +463,27 @@ async def generate_for_trip(
         response = _generate_response(trip_id, now, config, reused, result, metadata, include_plan, True)
     logger.info("Generated trip %s: %s", trip_id, ", ".join(f"{k} {v:.2f}s" for k, v in timings.items()))
     return response
+
+
+def _with_pinned(result: GenerationResult, pinned: Sequence[FixedBlock], config: RecommenderConfig) -> None:
+    """Put each pinned item into its day of the new plan at its time (scheduling/pinned.py), as adding it did: the
+    places it overlaps go back to the suggestions. A must-visit it overlaps makes way, with a warning: the item was on
+    the trip first. Items whose day the plan doesn't have are left for the traveler (they're flagged)."""
+    if not pinned:
+        return
+    days = {d.date: i for i, d in enumerate(result.days)}
+    by_id = {r.place_id: r for r in result.recommendations}
+    for block in sorted(pinned, key=lambda b: (b.day, b.start)):
+        i = days.get(block.day)
+        if i is None:
+            continue
+        placement = place_pinned(result.days[i], block, config, must_visit="make_way")
+        result.days[i] = placement.day
+        result.warnings.extend(placement.warnings)
+        for d in placement.displaced:
+            rec = by_id.get(d.activity.place_id or "")
+            if rec is not None and d.reason != "meal_moved":
+                rec.status, rec.scheduled_date = "suggested", None
 
 
 def _store_in_background(trip_id: str, store: Any, *args: Any) -> None:

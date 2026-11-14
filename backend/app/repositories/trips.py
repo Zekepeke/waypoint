@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Callable, Optional
 
 from google.cloud import firestore
@@ -411,10 +411,19 @@ def set_fields(
 def set_dates(
     db: FirestoreClient, trip_id: str, start_date: Any, end_date: Any, expected_version: Optional[int], updated_by: str
 ) -> Optional[TripOut]:
-    """Change the trip's start and end dates (startDate, endDate)."""
+    """Change the trip's start and end dates (startDate, endDate). Pinned items now outside them are flagged, and
+    those back inside unflagged, in the same write; none is ever removed (the traveler decides)."""
+    from app.services.pinned_items import flagged_for_dates
+
     start_iso = start_date.isoformat() if hasattr(start_date, "isoformat") else str(start_date)
     end_iso = end_date.isoformat() if hasattr(end_date, "isoformat") else str(end_date)
-    return _edit(db, trip_id, expected_version, updated_by, {"startDate": start_iso, "endDate": end_iso})
+
+    def apply(transaction, trip_ref, data):  # type: ignore[no-untyped-def]
+        flagged = flagged_for_dates(data, date.fromisoformat(start_iso[:10]), date.fromisoformat(end_iso[:10]))
+        return {"startDate": start_iso, "endDate": end_iso, **({"pinnedItems": flagged} if flagged is not None else {})}
+
+    versions.mutate_trip(db, trip_id, expected_version, updated_by, apply)
+    return get_trip(db, trip_id)
 
 
 def delete_trip(db: FirestoreClient, trip_id: str) -> None:

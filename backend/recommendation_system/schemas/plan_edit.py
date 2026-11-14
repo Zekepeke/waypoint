@@ -19,6 +19,9 @@ class PlannedVisitIn(CamelModel):
     everything shown about the place is rebuilt on the server from the trip's own scored places."""
 
     place_id: Optional[PlaceId] = None  # None: a placeholder the planner made (e.g. "Lunch on the road")
+    # A pinned stop (an event at a fixed time), named by its item. Sent back as it was: it can't be moved or retimed.
+    # Clients that leave it out are matched to it by name.
+    pinned_id: Optional[PlaceId] = None
     name: ShortText
     is_meal: bool = False
     start_time: ClockTime

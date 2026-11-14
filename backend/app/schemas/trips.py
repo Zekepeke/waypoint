@@ -11,6 +11,7 @@ from app.schemas.hotels import HotelSearchResponse, StayHotels
 from app.services import must_visit_rules as rules
 from recommendation_system.config import get_recommender_config
 from recommendation_system.schemas.request import check_off_path
+from app.schemas.pinned_items import PinnedItem
 
 TripType = Literal["destination", "road_trip"]
 Pace = Literal["relaxed", "moderate", "packed"]
@@ -645,6 +646,8 @@ class TripOut(_CamelModel):
     must_visit: list[MustVisitPlace] = Field(default_factory=list)
     excluded_locations: list[PlaceItem] = Field(default_factory=list)
     excluded_styles: list[str] = Field(default_factory=list)
+    # Things at a fixed time on a trip day (Story 10, app/schemas/pinned_items.py). Never searched for.
+    pinned_items: list[PinnedItem] = Field(default_factory=list)
 
     preferences: TripPreferencesOut
     trip_members: dict[str, TripMember] = Field(default_factory=dict)
