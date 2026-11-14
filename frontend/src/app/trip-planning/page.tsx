@@ -859,7 +859,12 @@ function TripPlanningContent({
   }
 
 
-  const savedMustVisit = loadedTrip?.mustVisit ?? [];
+  // While an earlier version is previewed, its must-visit list is the one shown (read-only), like its itinerary.
+  const savedMustVisit = versionPreview ? versionPreview.mustVisit : loadedTrip?.mustVisit ?? [];
+  const shownTrip = React.useMemo(
+    () => (versionPreview && loadedTrip ? { ...loadedTrip, mustVisit: versionPreview.mustVisit } : loadedTrip),
+    [loadedTrip, versionPreview]
+  );
   const myRole = firebaseUser ? loadedTrip?.tripMembers?.[firebaseUser.uid]?.role : undefined;
   const mustVisitResults = useMustVisitResults(tripId);
   type MustVisitStop = { name: string; placeId?: string | null; mustVisit?: boolean };
@@ -4773,11 +4778,11 @@ function TripPlanningContent({
                       {tripId ? (
                         <MustVisitSection
                           tripId={tripId}
-                          trip={loadedTrip}
+                          trip={shownTrip}
                           currentUserId={firebaseUser?.uid}
                           isOwner={myRole === "owner"}
                           context={mustVisitContext}
-                          canEdit={canEditMustVisit}
+                          canEdit={canEditMustVisit && !versionPreview}
                           results={mustVisitResults}
                           initialQuery={mustVisitQuery ?? undefined}
                           onTripChange={setLoadedTrip}

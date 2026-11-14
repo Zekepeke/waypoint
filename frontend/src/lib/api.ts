@@ -945,6 +945,8 @@ export type TripVersionPreview = {
   version: TripVersion;
   days: AssistantDayDiff[];
   fields: AssistantFieldDiff[];
+  /** The version's must-visit list, as the trip stores it. */
+  mustVisit: MustVisitPlace[];
 };
 
 /** Every version of the trip, newest first (the first is the trip now). Owners and editors only. */

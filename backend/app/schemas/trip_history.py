@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Optional
+from typing import Any, Optional
 
 from pydantic import Field
 
@@ -36,6 +36,7 @@ class TripVersionPreviewOut(_CamelModel):
     version: TripVersionOut
     days: list[DayDiff] = Field(default_factory=list)
     fields: list[FieldDiff] = Field(default_factory=list)
+    must_visit: list[dict[str, Any]] = Field(default_factory=list)  # the version's must-visit list, as the trip stores it
 
 
 class TripVersionRestoreOut(_CamelModel):

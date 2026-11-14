@@ -181,3 +181,15 @@ def test_an_edit_that_changes_nothing_a_version_holds_doesnt_add_one(trip):
     trip.as_(trip.owner).put(f"/trips/{trip.trip_id}/name?expectedVersion={trip.version}", json={"name": "Again"})
     versions = trip.versions(trip.owner)
     assert len(versions) == count + 1 and versions[1]["by"] == trip.editor
+
+
+def test_the_preview_shows_the_versions_own_must_visit_list(trip):
+    pantheon = {"id": "mv1", "placeId": "wd_Q99309", "name": "Pantheon", "addedBy": trip.owner,
+                "addedAt": datetime.now(timezone.utc)}
+    trips_repo.add_must_visit(trip.db, trip.trip_id, pantheon, trip.owner, 15)
+    without = trip.versions(trip.owner)[1]  # the version before the must-visit was added
+
+    preview = trip.preview(trip.owner, without["version"]).json()
+    assert preview["mustVisit"] == []
+    assert [f["field"] for f in preview["fields"]] == ["mustVisit"]
+    assert [m.name for m in trips_repo.get_trip(trip.db, trip.trip_id).must_visit] == ["Pantheon"]  # unchanged
