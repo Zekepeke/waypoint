@@ -42,6 +42,9 @@ let version: number;
 let nameResponse: () => Response;
 let mustVisits: unknown[];
 let suggestions: unknown[];
+let hasPlan: boolean;
+let planDays: string[]; // the saved plan's days; the trip runs 2026-11-02 to 2026-11-03
+let generateResponse: () => Response;
 
 function member(r: string, username: string) {
   return { userId: "x", username, role: r, joinedAt: "2026-10-01T00:00:00Z", sharingLocation: false };
@@ -61,10 +64,12 @@ function workspace() {
     placeId: "osm_N1", name: "Sagrada Família", category: "sights", startTime: "10:00", endTime: "11:30",
     location: { lat: 41.4, lng: 2.17 },
   };
-  const plan = {
-    tripId: "trip-1", status: "complete", version, legs: [], stops: [], suggestions,
-    days: [{ date: "2026-11-02", dayNumber: 1, activities: [activity] }],
-  };
+  const plan = hasPlan
+    ? {
+        tripId: "trip-1", status: "complete", version, legs: [], stops: [], suggestions,
+        days: planDays.map((date, i) => ({ date, dayNumber: i + 1, activities: i === 0 ? [activity] : [] })),
+      }
+    : { tripId: "trip-1", status: "not_generated", version, legs: [], stops: [], suggestions: [], days: [] };
   return { trip, plan, route: null };
 }
 const json = (body: unknown, status = 200) =>
@@ -79,6 +84,9 @@ beforeEach(() => {
   live = null;
   mustVisits = [];
   suggestions = [];
+  hasPlan = true;
+  planDays = ["2026-11-02", "2026-11-03"];
+  generateResponse = () => json({ error: { code: "plan_generation_failed", message: "We couldn't generate your plan. Try again." } }, 502);
   role = "editor";
   version = 4;
   nameResponse = () => json({ ...workspace().trip, name: "Renamed", version: version + 1 });
@@ -92,6 +100,7 @@ beforeEach(() => {
       const changes = JSON.parse(init.body as string);
       return Promise.resolve(json({ ...workspace().trip, preferences: { budget: 1000, ...changes }, version: version + 1 }));
     }
+    if (path === "/trips/trip-1/generate" && init?.method === "POST") return Promise.resolve(generateResponse());
     if (path.startsWith("/trips/trip-1/plan") && init?.method === "PUT") return Promise.resolve(json({ ...workspace().plan, version: version + 1 }));
     return Promise.resolve(json({ error: { code: "not_found", message: "nothing here" } }, 404));
   });
@@ -325,5 +334,54 @@ describe("someone who can only look at the trip", () => {
     expect(screen.getByRole("button", { name: "Open additional activities" })).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: /10:00/ }).length).toBeGreaterThan(0);
     expect(screen.getByRole("button", { name: "Remove Sagrada Família" })).toBeInTheDocument();
+  });
+});
+
+describe("a plan that can't be generated", () => {
+  const generateCalls = () => fetchMock.mock.calls.filter(([url]) => new URL(url as string).pathname === "/trips/trip-1/generate");
+
+  it("says so on a trip with no plan yet, and Try again makes the plan", async () => {
+    hasPlan = false;
+    await openTrip("editor");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("We couldn't generate your plan. Try again.");
+    expect(generateCalls()).toHaveLength(1);
+
+    generateResponse = () => {
+      hasPlan = true;
+      version += 1;
+      return json({ tripId: "trip-1", warnings: [], plan: workspace().plan });
+    };
+    await userEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+
+    await waitFor(() => expect(screen.queryByText("We couldn't generate your plan. Try again.")).toBeNull());
+    expect(generateCalls()).toHaveLength(2);
+    expect((await screen.findAllByText("Sagrada Família")).length).toBeGreaterThan(0);
+  });
+
+  it("keeps offering Try again while it still fails", async () => {
+    hasPlan = false;
+    await openTrip("editor");
+    const alert = await screen.findByRole("alert");
+    await userEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(generateCalls()).toHaveLength(2));
+    expect(await screen.findByRole("button", { name: "Try again" })).toBeEnabled();
+  });
+
+  it("offers Try again when the saved plan's days don't match the trip's dates, and replans", async () => {
+    planDays = ["2026-10-30", "2026-10-31"]; // the dates moved but the replan that should have followed didn't happen
+    await openTrip("editor");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Your plan doesn't match your trip dates. Try again to update it.");
+
+    generateResponse = () => {
+      planDays = ["2026-11-02", "2026-11-03"];
+      version += 1;
+      return json({ tripId: "trip-1", warnings: [], plan: workspace().plan });
+    };
+    await userEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+
+    await waitFor(() => expect(screen.queryByText(/doesn't match your trip dates/)).toBeNull());
+    expect(generateCalls()).toHaveLength(1);
   });
 });

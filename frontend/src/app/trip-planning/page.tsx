@@ -108,6 +108,9 @@ import { candidatesFromLocations, firstPinNumber, withPersonalStops } from "@/li
 import { groupAddRefusal, shownStopCount, usePersonalPlans } from "@/lib/usePersonalPlans";
 
 import SuggestionVoteButtons from "@/components/planning/SuggestionVoteButtons";
+import PlanRetryAlert from "@/components/planning/PlanRetryAlert";
+
+const PLAN_DATES_MISMATCH_MESSAGE = "Your plan doesn't match your trip dates. Try again to update it.";
 import PlaceFacts from "@/components/PlaceFacts";
 import BudgetTracker, { CostBadge, liveTripBudget } from "@/components/itinerary/BudgetTracker";
 import { fareOf, type SideTripsCost, type StayCost } from "@/lib/tripCosts";
@@ -1016,12 +1019,15 @@ function TripPlanningContent({
       setPlanDays(adapted.days);
       followUpWhileEnriching(plan, { days: adapted.days, locations: adapted.locations });
       setEditedByHand(false);
+      setPlanFailed(false);
       setSelectedId(null);
       setShowDetails(false);
       flash(done, 4000);
       setCurrentSaveStatus("Saved to cloud");
     } catch (err) {
-      if (!isTripConflict(err)) {
+      if (isPlanGenerationFailed(err)) {
+        showPlanGenerationFailed(); // what the trip leaves out was saved; only the new plan wasn't made
+      } else if (!isTripConflict(err)) {
         setExcludedError(
           err instanceof ApiError ? err.message : "Couldn't update what this trip leaves out. Please try again."
         );
@@ -1105,11 +1111,13 @@ function TripPlanningContent({
       setPlanDays(adapted.days);
       followUpWhileEnriching(plan, { days: adapted.days, locations: adapted.locations });
       setEditedByHand(false);
+      setPlanFailed(false);
       setCurrentSaveStatus("Saved to cloud");
       flash(plan.budget?.message ?? "Itinerary replanned for your new budget.", 4500);
     } catch (err) {
       setCurrentSaveStatus("Not saved");
       if (isTripConflict(err)) return; // the trip-conflict effect shows the toast and the latest trip
+      if (isPlanGenerationFailed(err)) showPlanGenerationFailed();
       throw err instanceof ApiError ? new Error(err.message) : err;
     }
   }
@@ -1178,6 +1186,7 @@ function TripPlanningContent({
           : undefined
       );
       setEditedByHand(false);
+      setPlanFailed(false);
       setCurrentSaveStatus("Saved to cloud");
       flash("Updated trip dates and replanned your itinerary.", 4000);
     } catch (err) {
@@ -1186,7 +1195,7 @@ function TripPlanningContent({
         // the trip-conflict effect shows the toast and the latest trip, with its own dates
       } else if (isPlanGenerationFailed(err)) {
         // The dates were saved but the plan wasn't replanned: show the plan as it's stored, not the local guess.
-        showEditError(PLAN_GENERATION_FAILED_MESSAGE);
+        showPlanGenerationFailed();
         await refreshWorkspaceRef.current?.({ force: true });
       } else if (err instanceof ApiError && err.status === 422) {
         showEditError(err.message);
@@ -1320,7 +1329,7 @@ function TripPlanningContent({
           }
         } catch (genErr) {
           console.warn("Could not generate on-demand recommendations:", genErr);
-          if (isMounted && isPlanGenerationFailed(genErr)) showEditError(PLAN_GENERATION_FAILED_MESSAGE);
+          if (isMounted && isPlanGenerationFailed(genErr)) showPlanGenerationFailed();
         }
       }
       if (!isMounted) return;
@@ -2153,6 +2162,57 @@ function TripPlanningContent({
   const [timeEditorError, setTimeEditorError] = useState<string | null>(null);
   const editErrorTimer = useRef<number | null>(null);
   const editWarningTimer = useRef<number | null>(null);
+
+  // Generating the plan failed on the backend (502 plan_generation_failed): nothing was saved, so the plan shown is the
+  // one the trip still has. Stays up, with Try again, until a plan is made or the traveler dismisses it.
+  const [planFailed, setPlanFailed] = useState(false);
+  const [retryingPlan, setRetryingPlan] = useState(false);
+
+  // The saved plan's days don't cover the trip's dates (its first day, last day or number of days differ): the dates
+  // changed and the replan that should have followed didn't happen. Only people who can replan are told; a dates
+  // change still in flight already shows its own new days.
+  const [mismatchDismissed, setMismatchDismissed] = useState(false);
+  const planDates = planDaysState.map((d) => d.planDate).filter((d): d is string => Boolean(d));
+  const tripDayCount =
+    loadedTrip?.startDate && loadedTrip?.endDate ? getTripDayCount(loadedTrip.startDate, loadedTrip.endDate) : null;
+  const planDatesMismatch =
+    canEditMustVisit &&
+    !communityView &&
+    !pageLoading &&
+    !isUpdatingDates &&
+    tripDayCount !== null &&
+    planDates.length > 0 &&
+    (planDates[0] !== loadedTrip?.startDate ||
+      planDates[planDates.length - 1] !== loadedTrip?.endDate ||
+      planDates.length !== tripDayCount);
+
+  function showPlanGenerationFailed() {
+    setEditError(null);
+    setPlanFailed(true);
+  }
+
+  async function retryPlanGeneration() {
+    if (!tripId || retryingPlan) return;
+    setRetryingPlan(true);
+    setCurrentSaveStatus("Replanning…");
+    try {
+      await flushPlanSave();
+      const token = (await firebaseUser?.getIdToken()) ?? undefined;
+      await generateAndGetPlan(tripId, token);
+      await refreshWorkspaceRef.current?.({ force: true }); // shows the new plan as the backend stored it
+      setPlanFailed(false);
+      setEditedByHand(false);
+      setCurrentSaveStatus("Saved to cloud");
+      flash("Your plan is ready.", 4000);
+    } catch (err) {
+      setCurrentSaveStatus("Not saved");
+      if (isPlanGenerationFailed(err)) return; // still failing: the alert stays, with Try again
+      setPlanFailed(false);
+      if (!isTripConflict(err)) showEditError(err instanceof ApiError ? err.message : PLAN_GENERATION_FAILED_MESSAGE);
+    } finally {
+      setRetryingPlan(false);
+    }
+  }
 
   function showEditError(message: string, ms = 6500) {
     setNotice("");
@@ -3405,6 +3465,20 @@ function TripPlanningContent({
                 </svg>
                 Back to all {locations.length} stops
               </button>
+            </div>
+          )}
+
+          {!accessDenied && !loadFailed && (planFailed || (planDatesMismatch && !mismatchDismissed)) && (
+            <div className="mx-5 mt-3">
+              <PlanRetryAlert
+                message={planFailed ? PLAN_GENERATION_FAILED_MESSAGE : PLAN_DATES_MISMATCH_MESSAGE}
+                onRetry={() => void retryPlanGeneration()}
+                retrying={retryingPlan}
+                onDismiss={() => {
+                  setPlanFailed(false);
+                  setMismatchDismissed(true);
+                }}
+              />
             </div>
           )}
 
