@@ -44,9 +44,21 @@ def test_the_sample_response_normalizes_to_six_events_by_start_time():
     assert symphony.venue.name == "Symphony Hall" and symphony.venue.place_id == "KovZpSample01"
     assert (symphony.venue.lat, symphony.venue.lng) == (41.87916, -87.62498)  # sent as strings
     assert symphony.timezone == "America/Chicago" and symphony.time_tba is False
-    assert symphony.image.startswith("https://thumb.wikimedia.org/") and "fallback" not in symphony.image
     assert symphony.price_range.model_dump() == {"min": 35.0, "max": 120.0, "currency": "USD"}
-    assert events[1].image is None  # no pictures at all
+    assert all(e.image is None for e in events)  # the sample has no pictures: cards show their placeholder
+
+
+def test_the_image_is_a_real_wide_picture_of_a_sensible_size():
+    body = sample()
+    body["_embedded"]["events"][0]["images"] = [
+        {"ratio": "16_9", "url": "https://img.test/fallback.jpg", "width": 640, "height": 360, "fallback": True},
+        {"ratio": "16_9", "url": "https://img.test/huge.jpg", "width": 2048, "height": 1152, "fallback": False},
+        {"ratio": "16_9", "url": "https://img.test/wide.jpg", "width": 1024, "height": 576, "fallback": False},
+        {"ratio": "3_2", "url": "https://img.test/square.jpg", "width": 640, "height": 427, "fallback": False},
+    ]
+    first = body["_embedded"]["events"][0]["name"]
+    events = {e.name: e for e in ticketmaster.normalize(body, date(2026, 12, 15))}
+    assert events[first].image == "https://img.test/wide.jpg"
 
 
 def test_an_event_without_a_start_time_is_time_tba_and_one_without_prices_has_no_price_range():
