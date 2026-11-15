@@ -364,7 +364,7 @@ export default function BudgetTracker({
               aria-label="Share of budget planned"
             >
               <div
-                className={`h-full rounded-full ${over ? "bg-red-500" : share > 0.9 ? "bg-amber" : "bg-teal-500"}`}
+                className={`h-full rounded-full ${over ? "bg-red-500" : share > 0.9 ? "bg-amber" : "bg-amber"}`}
                 style={{ width: `${Math.max(2, share * 100)}%` }}
               />
             </div>
@@ -372,7 +372,7 @@ export default function BudgetTracker({
               className={`mt-1.5 inline-block text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
                 over
                   ? "text-red-700 bg-red-500/10 border-red-500/20"
-                  : "text-emerald-700 bg-emerald-500/10 border-emerald-500/20"
+                  : "text-(--color-success) bg-(--color-success-subtle) border-(--color-success)/20"
               }`}
             >
               {over ? `${formatUsd(-(left ?? 0))} over budget` : `${formatUsd(left ?? 0)} left`}
@@ -460,7 +460,7 @@ export default function BudgetTracker({
             <button
               type="button"
               onClick={() => setDraft(String(Math.round(live.budgetUsd ?? summary.cheapestPlanUsd ?? live.totalUsd)))}
-              className="shrink-0 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-black bg-teal-500/10 hover:bg-teal-500/20 border border-teal-500/30 dark:bg-teal-900/30 dark:border-teal-700 transition-all cursor-pointer shadow-xs"
+              className="shrink-0 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-black bg-amber/10 hover:bg-amber/20 border border-amber/30 dark:bg-amber/15 dark:border-amber/40 transition-all cursor-pointer shadow-xs"
             >
               {live.budgetUsd != null ? "Change budget" : "Set a budget"}
             </button>
@@ -483,7 +483,7 @@ export default function BudgetTracker({
                       value={draft}
                       onChange={(e) => setDraft(e.target.value)}
                       aria-label="New budget in US dollars"
-                      className="w-full rounded-md border border-border bg-panel pl-5 pr-2 py-1 text-xs text-ink focus:outline-none focus:border-teal-500"
+                      className="w-full rounded-md border border-border bg-panel pl-5 pr-2 py-1 text-xs text-ink focus:outline-none focus:border-amber"
                       disabled={saving}
                       autoFocus
                     />
@@ -491,7 +491,7 @@ export default function BudgetTracker({
                   <button
                     type="submit"
                     disabled={saving}
-                    className="rounded-lg bg-teal-600 hover:bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white border-0 shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+                    className="rounded-lg bg-amber hover:bg-(--color-accent-hover) px-3 py-1.5 text-xs font-semibold text-white border-0 shadow-xs transition-colors cursor-pointer disabled:opacity-60"
                   >
                     {saving ? "Replanning…" : "Save & replan"}
                   </button>

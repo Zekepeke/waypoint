@@ -1,5 +1,6 @@
 "use client";
 
+import Icon from "@/components/Icon";
 import React, { useEffect, useState } from "react";
 import type { FlightRouteResponse, FlightRouteResult, FlightSegment } from "@/lib/api";
 import { getFlightRoutePreview, getTripFlightRoute, selectTripFlightOption } from "@/lib/api";
@@ -385,7 +386,7 @@ export default function FlightDetailsWidget({
 
           <div className="flex items-center gap-1.5 shrink-0">
             {liveFlight.stops === 0 ? (
-              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 border border-emerald-500/20">
+              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-(--color-success-subtle) text-(--color-success) border border-(--color-success)/20">
                 Nonstop
               </span>
             ) : (
@@ -417,7 +418,7 @@ export default function FlightDetailsWidget({
           <div className="mt-2.5 p-2 rounded-lg bg-amber-500/10 border border-amber-500/20 text-xs flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <div className="w-5 h-5 rounded bg-amber-500/20 text-amber-700 flex items-center justify-center shrink-0 text-xs">
-                🚗
+                <Icon name="car" size={12} />
               </div>
               <div className="min-w-0">
                 <span className="font-semibold text-ink text-[11px] block truncate">
@@ -448,7 +449,7 @@ export default function FlightDetailsWidget({
                   onClick={() => handleSelectOption(idx, opt)}
                   className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors shrink-0 cursor-pointer border flex items-center gap-1 ${
                     selectedOptionIdx === idx
-                      ? "bg-teal-600 text-white border-teal-600 shadow-xs"
+                      ? "bg-amber text-white border-amber shadow-xs"
                       : "bg-surface/80 hover:bg-border/60 text-muted hover:text-ink border-border/80"
                   }`}
                 >
@@ -459,12 +460,12 @@ export default function FlightDetailsWidget({
                   )}
                   <span>{opt.airline}</span>
                   {opt.priceFormatted && (
-                    <span className={selectedOptionIdx === idx ? "text-teal-100 font-bold" : "text-ink font-semibold"}>
+                    <span className={selectedOptionIdx === idx ? "text-white/80 font-bold" : "text-ink font-semibold"}>
                       · {opt.priceFormatted}
                     </span>
                   )}
                   {opt.stops === 0 && (
-                    <span className={`text-[9px] px-1 rounded ${selectedOptionIdx === idx ? "bg-teal-700/50 text-white" : "bg-emerald-500/10 text-emerald-700"}`}>
+                    <span className={`text-[9px] px-1 rounded ${selectedOptionIdx === idx ? "bg-amber/50 text-white" : "bg-(--color-success-subtle) text-(--color-success)"}`}>
                       Direct
                     </span>
                   )}
@@ -502,11 +503,11 @@ export default function FlightDetailsWidget({
             </span>
             <div className="w-full flex items-center">
               <div className="h-0.5 w-full bg-border relative flex items-center justify-center">
-                <div className="w-1.5 h-1.5 rounded-full bg-teal-500 absolute -left-0.5" />
-                <svg className="w-3.5 h-3.5 text-teal-600 transform rotate-90" viewBox="0 0 24 24" fill="currentColor">
+                <div className="w-1.5 h-1.5 rounded-full bg-amber absolute -left-0.5" />
+                <svg className="w-3.5 h-3.5 text-amber transform rotate-90" viewBox="0 0 24 24" fill="currentColor">
                   <path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z" />
                 </svg>
-                <div className="w-1.5 h-1.5 rounded-full bg-teal-500 absolute -right-0.5" />
+                <div className="w-1.5 h-1.5 rounded-full bg-amber absolute -right-0.5" />
               </div>
             </div>
             {liveFlight.stops > 0 && liveFlight.segments.length > 1 && (
@@ -538,8 +539,8 @@ export default function FlightDetailsWidget({
 
         {/* Nearby Airport Location Banner (if nearby search was used) */}
         {nearbyNotice && (
-          <div className="mt-2 text-[10px] text-teal-700 bg-teal-500/10 px-2.5 py-1 rounded-md border border-teal-500/20 flex items-center gap-1.5">
-            <svg className="w-3 h-3 text-teal-600 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <div className="mt-2 text-[10px] text-amber bg-amber/10 px-2.5 py-1 rounded-md border border-amber/20 flex items-center gap-1.5">
+            <svg className="w-3 h-3 text-amber shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <circle cx="12" cy="12" r="10" />
               <path d="M12 16v-4M12 8h.01" />
             </svg>
@@ -596,7 +597,7 @@ export default function FlightDetailsWidget({
                 e.stopPropagation();
                 setShowOptionsModal((prev) => !prev);
               }}
-              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-teal-700 bg-teal-500/10 hover:bg-teal-500/20 border border-teal-500/30 transition-all cursor-pointer inline-flex items-center gap-1.5 shadow-xs"
+              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-amber bg-amber/10 hover:bg-amber/20 border border-amber/30 transition-all cursor-pointer inline-flex items-center gap-1.5 shadow-xs"
               title="View flight options and swap"
               aria-label="View other flight options and swap"
             >
@@ -609,7 +610,7 @@ export default function FlightDetailsWidget({
               href={bookingUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-teal-600 hover:bg-teal-700 text-white shadow-xs transition-colors shrink-0 cursor-pointer no-underline"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber hover:bg-(--color-accent-hover) text-white shadow-xs transition-colors shrink-0 cursor-pointer no-underline"
             >
               <span>Book this flight</span>
               <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -626,7 +627,7 @@ export default function FlightDetailsWidget({
             <div className="flex items-center justify-between pb-2 border-b border-border/50">
               <div className="min-w-0 pr-1">
                 <div className="flex items-center gap-1.5">
-                  <svg className="w-3.5 h-3.5 text-teal-600 shrink-0" viewBox="0 0 24 24" fill="currentColor">
+                  <svg className="w-3.5 h-3.5 text-amber shrink-0" viewBox="0 0 24 24" fill="currentColor">
                     <path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z" />
                   </svg>
                   <h4 className="text-xs font-bold text-ink truncate">
@@ -676,8 +677,8 @@ export default function FlightDetailsWidget({
                       key={opt.id || `${opt.airline}-${opt.flightNumber || idx}-${idx}`}
                       className={`p-2.5 rounded-xl border transition-all ${
                         isSelected
-                          ? "border-teal-500 bg-teal-500/5 shadow-sm ring-1 ring-teal-500/30"
-                          : "border-border bg-surface hover:border-teal-500/40 hover:bg-surface/80"
+                          ? "border-amber bg-amber/5 shadow-sm ring-1 ring-amber/30"
+                          : "border-border bg-surface hover:border-amber/40 hover:bg-surface/80"
                       }`}
                     >
                       {/* Top Row: Airline, Badges, Price */}
@@ -685,7 +686,7 @@ export default function FlightDetailsWidget({
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span className="font-bold text-xs text-ink truncate">{opt.airline}</span>
                           {opt.flightNumber && (
-                            <span className="px-1.5 py-0.2 rounded bg-teal-500/10 text-teal-700 text-[10px] font-mono font-bold">
+                            <span className="px-1.5 py-0.2 rounded bg-amber/10 text-amber text-[10px] font-mono font-bold">
                               {opt.flightNumber}
                             </span>
                           )}
@@ -698,7 +699,7 @@ export default function FlightDetailsWidget({
                           {priceDiff != null && priceDiff !== 0 && (
                             <span
                               className={`block text-[9px] font-semibold ${
-                                priceDiff < 0 ? "text-emerald-600" : "text-amber"
+                                priceDiff < 0 ? "text-(--color-success)" : "text-amber"
                               }`}
                             >
                               {priceDiff < 0 ? `-$${Math.round(Math.abs(priceDiff))} cheaper` : `+$${Math.round(priceDiff)}`}
@@ -724,7 +725,7 @@ export default function FlightDetailsWidget({
                           )}
                           {(opt.nearbyOriginUsed || (originCity && !opt.originAirport.name?.toLowerCase().includes(originCity.toLowerCase().split(",")[0].trim()))) && (
                             <span className="inline-block mt-0.5 text-[9px] text-amber-700 bg-amber-500/10 px-1 py-0.2 rounded font-medium">
-                              🚗 Nearby departure
+                              <Icon name="car" size={13} className="mr-1" />Nearby departure
                             </span>
                           )}
                         </div>
@@ -736,15 +737,15 @@ export default function FlightDetailsWidget({
                           </span>
                           <div className="w-full flex items-center my-0.5">
                             <div className="h-0.5 w-full bg-border relative flex items-center justify-center">
-                              <div className="w-1.5 h-1.5 rounded-full bg-teal-500 absolute -left-0.5" />
-                              <svg className="w-2.5 h-2.5 text-teal-600 transform rotate-90" viewBox="0 0 24 24" fill="currentColor">
+                              <div className="w-1.5 h-1.5 rounded-full bg-amber absolute -left-0.5" />
+                              <svg className="w-2.5 h-2.5 text-amber transform rotate-90" viewBox="0 0 24 24" fill="currentColor">
                                 <path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z" />
                               </svg>
-                              <div className="w-1.5 h-1.5 rounded-full bg-teal-500 absolute -right-0.5" />
+                              <div className="w-1.5 h-1.5 rounded-full bg-amber absolute -right-0.5" />
                             </div>
                           </div>
                           {opt.stops === 0 ? (
-                            <span className="text-[9px] font-semibold text-emerald-700 bg-emerald-500/10 px-1.5 py-0.2 rounded">
+                            <span className="text-[9px] font-semibold text-(--color-success) bg-(--color-success-subtle) px-1.5 py-0.2 rounded">
                               Nonstop
                             </span>
                           ) : (
@@ -769,7 +770,7 @@ export default function FlightDetailsWidget({
                           )}
                           {(opt.nearbyDestinationUsed || (destinationCity && !opt.destinationAirport.name?.toLowerCase().includes(destinationCity.toLowerCase().split(",")[0].trim()))) && (
                             <span className="inline-block mt-0.5 text-[9px] text-amber-700 bg-amber-500/10 px-1 py-0.2 rounded font-medium">
-                              📍 Nearby arrival
+                              <Icon name="map-pin" size={13} className="mr-1" />Nearby arrival
                             </span>
                           )}
                         </div>
@@ -799,7 +800,7 @@ export default function FlightDetailsWidget({
                           </a>
 
                           {isSelected ? (
-                            <span className="px-2.5 py-0.5 rounded-lg bg-teal-600 text-white font-semibold text-[10px] inline-flex items-center gap-1">
+                            <span className="px-2.5 py-0.5 rounded-lg bg-amber text-white font-semibold text-[10px] inline-flex items-center gap-1">
                               <svg className="w-3 h-3" viewBox="0 0 20 20" fill="currentColor">
                                 <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
                               </svg>
@@ -812,7 +813,7 @@ export default function FlightDetailsWidget({
                                 handleSelectOption(idx, opt);
                                 setShowOptionsModal(false);
                               }}
-                              className="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-semibold text-[10px] transition-colors cursor-pointer shadow-xs"
+                              className="px-2.5 py-1 rounded-lg bg-amber hover:bg-(--color-accent-hover) text-white font-semibold text-[10px] transition-colors cursor-pointer shadow-xs"
                             >
                               <span className="inline-flex items-center gap-1">
                                 <span>⇄</span>
@@ -875,7 +876,7 @@ export default function FlightDetailsWidget({
               e.stopPropagation();
               setShowOptionsModal(true);
             }}
-            className="px-2.5 py-1 rounded-md text-xs font-semibold text-teal-700 bg-teal-500/10 hover:bg-teal-500/20 border border-teal-500/30 transition-all cursor-pointer inline-flex items-center gap-1.5 shrink-0 shadow-xs"
+            className="px-2.5 py-1 rounded-md text-xs font-semibold text-amber bg-amber/10 hover:bg-amber/20 border border-amber/30 transition-all cursor-pointer inline-flex items-center gap-1.5 shrink-0 shadow-xs"
             title="View flight options and swap"
             aria-label="View other flight options and swap"
           >
@@ -896,7 +897,7 @@ export default function FlightDetailsWidget({
             href={googleFlightsUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 font-semibold text-teal-700 hover:text-teal-800 transition-colors cursor-pointer shrink-0"
+            className="inline-flex items-center gap-1 font-semibold text-amber hover:text-(--color-accent-hover) transition-colors cursor-pointer shrink-0"
           >
             <span>Search Google Flights ↗</span>
           </a>

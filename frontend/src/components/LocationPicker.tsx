@@ -1,5 +1,6 @@
 "use client";
 
+import Icon from "@/components/Icon";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
   fetchLocationAutocomplete,
@@ -565,12 +566,12 @@ export function LocationPicker({
 
       {error || resolveError ? (
         <p className="text-xs text-(color:--color-error) mt-1.5 flex items-center gap-1 font-medium">
-          <span>⚠️</span>
+          <Icon name="triangle-alert" size={14} />
           <span>{error || resolveError}</span>
         </p>
       ) : !value && hasSearched && !isLoading && !searchFailed && suggestions.length === 0 && query.trim().length >= 2 ? (
         <p className="text-xs text-(color:--color-error) mt-1.5 flex items-center gap-1 font-medium">
-          <span>⚠️</span>
+          <Icon name="triangle-alert" size={14} />
           <span>
             Invalid location &ldquo;{query.trim()}&rdquo;. Please enter a valid city or destination and select from the search results.
           </span>
@@ -683,7 +684,7 @@ export function LocationMultiPicker({
               className="inline-flex items-center gap-2 pl-3 pr-2 py-1 rounded-full text-xs font-medium bg-(color:--color-surface) text-(color:--color-accent) border border-(color:--color-accent)/30 shadow-2xs"
             >
               <span className="truncate max-w-[200px]" title={place.description}>
-                📍 {place.name}
+                <Icon name="map-pin" size={13} className="mr-1" />{place.name}
               </span>
               <button
                 type="button"

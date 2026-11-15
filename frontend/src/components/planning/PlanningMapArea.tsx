@@ -163,15 +163,15 @@ function FlightSummary({
                           </span>
                           <div className="w-full flex items-center">
                             <div className="h-0.5 w-full bg-border relative flex items-center justify-center">
-                              <div className="w-1.5 h-1.5 rounded-full bg-teal-500 absolute -left-0.5" />
-                              <svg className="w-3.5 h-3.5 text-teal-600 transform rotate-90" viewBox="0 0 24 24" fill="currentColor">
+                              <div className="w-1.5 h-1.5 rounded-full bg-amber absolute -left-0.5" />
+                              <svg className="w-3.5 h-3.5 text-amber transform rotate-90" viewBox="0 0 24 24" fill="currentColor">
                                 <path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z" />
                               </svg>
-                              <div className="w-1.5 h-1.5 rounded-full bg-teal-500 absolute -right-0.5" />
+                              <div className="w-1.5 h-1.5 rounded-full bg-amber absolute -right-0.5" />
                             </div>
                           </div>
                           {flight.stops === 0 ? (
-                            <span className="text-[9px] font-semibold text-emerald-700 bg-emerald-500/10 px-1.5 py-0.2 rounded mt-1 border border-emerald-500/20">
+                            <span className="text-[9px] font-semibold text-(--color-success) bg-(--color-success-subtle) px-1.5 py-0.2 rounded mt-1 border border-(--color-success)/20">
                               Nonstop
                             </span>
                           ) : (
@@ -210,7 +210,7 @@ function FlightSummary({
                           <button
                             type="button"
                             onClick={onSwap}
-                            className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-black bg-teal-500/10 hover:bg-teal-500/20 border border-teal-500/30 dark:bg-teal-900/30 dark:border-teal-700 transition-all cursor-pointer inline-flex items-center gap-1 shadow-xs"
+                            className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-black bg-amber/10 hover:bg-amber/20 border border-amber/30 dark:bg-amber/15 dark:border-amber/40 transition-all cursor-pointer inline-flex items-center gap-1 shadow-xs"
                             title="Show available flights to swap"
                           >
                             <svg className="w-3.5 h-3.5 text-black" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -224,7 +224,7 @@ function FlightSummary({
                             href={bookingUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-teal-600 hover:bg-teal-700 text-white shadow-xs transition-colors cursor-pointer no-underline"
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber hover:bg-(--color-accent-hover) text-white shadow-xs transition-colors cursor-pointer no-underline"
                           >
                             <span>Book</span>
                             <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -498,8 +498,8 @@ export default function PlanningMapArea({
             onClick={toggleFlight}
             className={`flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold shadow-md backdrop-blur-md transition-all cursor-pointer ${
               flightOpen
-                ? "border-teal-500 bg-teal-600 text-white shadow-teal-600/25 ring-2 ring-teal-500/20"
-                : "border-border/80 bg-panel/95 text-ink hover:border-teal-500/70 hover:bg-panel"
+                ? "border-amber bg-amber text-white shadow-amber/25 ring-2 ring-amber/20"
+                : "border-border/80 bg-panel/95 text-ink hover:border-amber/70 hover:bg-panel"
             }`}
             aria-label={flightOpen ? "Close flight details" : "Open flight details"}
             title="View flight details on map"
@@ -525,7 +525,7 @@ export default function PlanningMapArea({
 
           {/* Opened Flight Card */}
           {flightOpen && (
-            <div className="w-[90vw] sm:w-[420px] max-w-[calc(100vw-2rem)] bg-panel/95 backdrop-blur-md border border-teal-500/30 rounded-2xl shadow-xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            <div className="w-[90vw] sm:w-[420px] max-w-[calc(100vw-2rem)] bg-panel/95 backdrop-blur-md border border-amber/30 rounded-2xl shadow-xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
               {/* Header */}
               <div className="p-3 border-b border-border/60 bg-surface/50 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
@@ -533,7 +533,7 @@ export default function PlanningMapArea({
                     <button
                       type="button"
                       onClick={() => setIsSwappingFlight(false)}
-                      className="inline-flex items-center gap-1 px-2 py-1 -ml-1 rounded-md text-xs font-semibold text-black hover:bg-teal-500/10 transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2 py-1 -ml-1 rounded-md text-xs font-semibold text-black hover:bg-amber/10 transition-colors cursor-pointer"
                       title="Back to selected flight"
                     >
                       <svg className="w-3.5 h-3.5 text-black" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
@@ -542,7 +542,7 @@ export default function PlanningMapArea({
                       <span className="text-black font-semibold">Back</span>
                     </button>
                   ) : (
-                    <div className="w-6 h-6 rounded-md bg-teal-500/10 flex items-center justify-center shrink-0 border border-teal-500/20">
+                    <div className="w-6 h-6 rounded-md bg-amber/10 flex items-center justify-center shrink-0 border border-amber/20">
                       <svg className="w-3.5 h-3.5 text-black" viewBox="0 0 24 24" fill="currentColor">
                         <path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z" />
                       </svg>
@@ -552,7 +552,7 @@ export default function PlanningMapArea({
                     {isSwappingFlight ? "Select Flight" : (activeFlight?.airline || "Flight Details")}
                   </span>
                   {!isSwappingFlight && activeFlight?.flightNumber && (
-                    <span className="px-1.5 py-0.5 rounded bg-teal-500/10 text-black border border-teal-500/20 text-[10px] font-bold font-mono">
+                    <span className="px-1.5 py-0.5 rounded bg-amber/10 text-black border border-amber/20 text-[10px] font-bold font-mono">
                       {activeFlight.flightNumber}
                     </span>
                   )}
@@ -610,7 +610,7 @@ export default function PlanningMapArea({
                             <div className="flex items-center gap-2">
                               <span className="font-bold text-ink truncate">{opt.airline}</span>
                               {opt.flightNumber && (
-                                <span className="px-1.5 py-0.5 rounded bg-teal-500/10 text-black border border-teal-500/20 text-[10px] font-mono font-bold">
+                                <span className="px-1.5 py-0.5 rounded bg-amber/10 text-black border border-amber/20 text-[10px] font-mono font-bold">
                                   {opt.flightNumber}
                                 </span>
                               )}
@@ -620,7 +620,7 @@ export default function PlanningMapArea({
                                 </span>
                               )}
                               {opt.preferred && (
-                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 border border-emerald-500/20 font-bold text-[10px]">
+                                <span className="px-1.5 py-0.5 rounded bg-(--color-success-subtle) text-(--color-success) border border-(--color-success)/20 font-bold text-[10px]">
                                   Preferred airline
                                 </span>
                               )}
@@ -681,7 +681,7 @@ export default function PlanningMapArea({
                       <button
                         type="button"
                         onClick={() => setIsSwappingFlight(true)}
-                        className="mt-2 px-3 py-1 text-xs font-semibold text-black bg-teal-500/10 hover:bg-teal-500/20 rounded-lg border border-teal-500/30 cursor-pointer inline-flex items-center gap-1"
+                        className="mt-2 px-3 py-1 text-xs font-semibold text-black bg-amber/10 hover:bg-amber/20 rounded-lg border border-amber/30 cursor-pointer inline-flex items-center gap-1"
                       >
                         <span className="text-black">Search flight options</span>
                       </button>

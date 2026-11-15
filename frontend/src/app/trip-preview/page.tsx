@@ -1,5 +1,6 @@
 "use client";
 
+import Icon from "@/components/Icon";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useState } from "react";
@@ -192,7 +193,7 @@ function StopRow({ activity, index }: { activity: PlanActivity; index: number })
       <li className="tp-stop tp-stop--meal">
         <span className="tp-stop-time">{clock(activity.startTime)}</span>
         <p className="wp-body-sm">
-          <span aria-hidden="true">🍽 </span>
+          <Icon name="utensils" size={14} className="mr-1" />
           {activity.name}
           {activity.estimatedCostUsd ? <span className="tp-muted"> · about {formatUsd(activity.estimatedCostUsd)}</span> : null}
         </p>

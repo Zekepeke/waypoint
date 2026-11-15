@@ -1,5 +1,6 @@
 "use client";
 
+import Icon from "@/components/Icon";
 import React, { useState, useEffect, useLayoutEffect, useRef, Suspense, type DragEvent, type ReactNode } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -45,7 +46,7 @@ import {
   type TripResponse,
   type TripType,
 } from "@/lib/api";
-import { buildFlightLegs, placeFlightLegs } from "@/lib/flightLegs";
+import { attachAirports, buildFlightLegs, placeFlightLegs } from "@/lib/flightLegs";
 import { buildTripLogistics } from "@/lib/calendarLogistics";
 import { LogisticsTimeline } from "@/components/calendar/TripLogistics";
 import { auth } from "@/lib/firebase";
@@ -685,6 +686,9 @@ function TripPlanningContent({
       return next;
     });
   };
+
+  // Stable, so the budget dropdown's click-outside listener isn't re-added on every render.
+  const closeBudget = React.useCallback(() => setIsBudgetOpen(false), []);
 
   const toggleAssistantModal = () => {
     setAssistantOpen((prev) => {
@@ -1500,6 +1504,14 @@ function TripPlanningContent({
       router.push(tripId ? `/calendar?id=${encodeURIComponent(tripId)}` : "/calendar");
     });
 
+  // The group packing list (Sprint 3, Story 4): its own page, like the calendar. Members only.
+  const handleViewPacking = tripId
+    ? () => {
+        void flushPlanSave();
+        router.push(routes.tripPacking(tripId));
+      }
+    : undefined;
+
   // Owners and editors can rearrange the plan (and a preview without a saved trip is the viewer's own).
   const canEditPlan = (!tripId || canEditMustVisit) && previewChange === null;
   // Someone who can only look at the trip (a visitor, a shared link): nothing they do is saved, so no save status.
@@ -1727,10 +1739,17 @@ function TripPlanningContent({
     }
     return new Map([...sums].map(([stop, v]) => [stop, { lat: v.lat / v.n, lng: v.lng / v.n }]));
   }, [rawPlanDays, locations]);
+  // Each flight's legs reach the map at the airports it really uses: the home flight shown (the one picked, else the
+  // trip's), and each side trip's flight (the traveler's pick for that leg, else the one found).
+  const homeFlightForMap = selectedFlight ?? loadedTrip?.flightRoute?.flight ?? null;
+  const sideTripsForMap = React.useMemo(
+    () => sideTripFlights?.legs.map((leg) => ({ ...leg, flight: sideLegPicks[leg.index] ?? leg.flight ?? null })) ?? null,
+    [sideTripFlights, sideLegPicks],
+  );
   const flightLegs = React.useMemo(
     () =>
       isDestinationTrip
-        ? buildFlightLegs({
+        ? attachAirports(buildFlightLegs({
             coordsByName: Object.fromEntries([
               [loadedTrip?.primaryDestination || loadedTrip?.stops?.[0]?.name || "", stopCenters.get(0)],
               ...extraDestinationNames.map((name, i) => [name, stopCenters.get(i + 1)] as const),
@@ -1740,10 +1759,10 @@ function TripPlanningContent({
             extras: extraDestinationNames,
             homeFlightExists: loadedTrip?.flightRoute?.hasFlight !== false,
             extrasFlown: sideTripFlights?.mode !== "road",
-          })
+          }), { homeFlight: homeFlightForMap, sideTrips: sideTripsForMap })
         : [],
     [isDestinationTrip, loadedTrip?.startingCity, loadedTrip?.primaryDestination, loadedTrip?.stops, rawPlanDays, extraDestinationNames, stopCenters,
-      loadedTrip?.flightRoute?.hasFlight, sideTripFlights?.mode],
+      loadedTrip?.flightRoute?.hasFlight, sideTripFlights?.mode, homeFlightForMap, sideTripsForMap],
   );
   // Each flight where it happens among the days (the day bar), in the same order as the map's.
   const placedFlightLegs = React.useMemo(
@@ -3313,9 +3332,8 @@ function TripPlanningContent({
         onShare={handleShare}
         onCopy={canCopy ? handleCopy : undefined}
         onMembers={myRole ? () => setIsMembersOpen(true) : undefined}
+        onPacking={myRole ? handleViewPacking : undefined}
         onFinish={tripId && canEditMustVisit && !loadedTrip?.finishedAt ? () => setIsFinishOpen(true) : undefined}
-        onMustVisits={myRole ? () => openMustVisits() : undefined}
-        mustVisitCount={savedMustVisit.length}
         role={myRole === "owner" || myRole === "editor" ? myRole : null}
         viewers={viewers}
         regenerateHref={tripId && canEditMustVisit ? `/trips/create?edit=${encodeURIComponent(tripId)}` : null}
@@ -3347,6 +3365,73 @@ function TripPlanningContent({
         budgetSummary={planBudget}
         totalUsd={liveBudgetTotal}
         onOpenBudget={toggleBudgetModal}
+        budgetOpen={isBudgetOpen}
+        onCloseBudget={closeBudget}
+        budgetPanel={
+          planBudget ? (
+            <>
+              {/* Header, as the flight card's */}
+              <div className="p-3 border-b border-border/60 bg-surface/50 flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-6 h-6 rounded-md bg-amber/10 flex items-center justify-center shrink-0 border border-amber/20">
+                    <svg className="w-3.5 h-3.5 text-black" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M21 12V7H5a2 2 0 0 1 0-4h14v4" />
+                      <path d="M3 5v14a2 2 0 0 0 2 2h16v-5" />
+                      <path d="M18 12a2 2 0 0 0 0 4h4v-4Z" />
+                    </svg>
+                  </div>
+                  <h3 className="font-bold text-xs text-black truncate">Trip budget</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsBudgetOpen(false)}
+                  className="p-1.5 rounded-lg text-muted hover:text-black hover:bg-surface border border-border/60 transition-colors cursor-pointer"
+                  aria-label="Close budget breakdown"
+                >
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M4 4l8 8M12 4l-8 8" />
+                  </svg>
+                </button>
+              </div>
+              <div className="p-3 overflow-y-auto min-h-0">
+              <BudgetTracker
+                summary={planBudget}
+                visits={locations}
+                onChangeBudget={canEditMustVisit ? handleBudgetChange : undefined}
+                hasEdits={editedByHand}
+                tripId={tripId}
+                flight={selectedFlight ?? loadedTrip?.flightRoute?.flight}
+                flightResponse={loadedTrip?.flightRoute}
+                originCity={loadedTrip?.startingCity}
+                destinationCity={loadedTrip?.primaryDestination}
+                startDate={tripStartDate}
+                endDate={tripEndDate}
+                preferredAirline={loadedTrip?.preferences?.preferredAirline ?? profile?.preferences?.preferredAirline}
+                onFlightSelect={(flight: FlightRouteResult) => setSelectedFlight(flight)}
+                stays={budgetStays}
+                sideTrips={trackerSideTrips}
+                hotel={budgetHotel}
+                hotelResponse={
+                  isRoadTripHotels
+                    ? activeDayFilter !== null
+                      ? stayForDayNumber(activeDayFilter)?.hotels
+                      : undefined
+                    : loadedTrip?.hotelOptions
+                }
+                onHotelSelect={(hotel: HotelOption) => {
+                  if (activeDayFilter != null) {
+                    handleHotelSelectForDay(activeDayFilter, hotel);
+                  } else if (dayGroups[0]) {
+                    handleHotelSelectForDay(dayGroups[0].dayNumber, hotel);
+                  } else {
+                    setSelectedHotel(hotel);
+                  }
+                }}
+              />
+              </div>
+            </>
+          ) : null
+        }
       />
 
       {/* Main Workspace */}
@@ -3852,7 +3937,7 @@ function TripPlanningContent({
                                       {/* Pills Row: Weather & Category / Tags + Bottom-right Edit Controls */}
                                       <div className="flex items-center justify-between gap-1.5 flex-wrap w-full">
                                         <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-                                          {/* Weather Pill matching ☀️ 19° */}
+                                          {/* Weather pill: its icon and temperature */}
                                           {!communityView && (
                                             <ActivityWeatherTile
                                               weather={location.weather}
@@ -4346,23 +4431,27 @@ function TripPlanningContent({
             ) : null}
           </div>
 
-          {/* Nothing to show a visitor here: no save status, and (no dates) no calendar. */}
+          {/* Nothing to show a visitor here: (no dates) no calendar. */}
           {!(viewOnly && loadedTrip?.detailsHidden) && (
-          <div className="hidden lg:flex shrink-0 border-t border-border p-4 items-center justify-between gap-3 bg-panel">
-            {viewOnly ? <div /> : (
-              <div>
-                <p className="text-xs font-semibold">Route Updated</p>
-                <p className="text-xs text-muted mt-0.5">{currentSaveStatus}</p>
-              </div>
-            )}
+          <div className="hidden lg:flex shrink-0 border-t border-border p-4 items-center justify-end gap-3 bg-panel">
             {/* A shared trip has no dates to put on a calendar (only its members see them). */}
             {!loadedTrip?.detailsHidden && (
-              <button
-                onClick={handleViewCalendar}
-                className="rounded-lg bg-ink text-white px-4 py-2 text-xs font-semibold border-0 cursor-pointer hover:bg-amber transition-colors"
-              >
-                View Calendar
-              </button>
+              <div className="flex items-center gap-2">
+                {myRole && handleViewPacking && (
+                  <button
+                    onClick={handleViewPacking}
+                    className="rounded-lg border border-ink bg-transparent text-ink px-4 py-2 text-xs font-semibold cursor-pointer hover:border-amber hover:text-amber transition-colors"
+                  >
+                    Packing List
+                  </button>
+                )}
+                <button
+                  onClick={handleViewCalendar}
+                  className="rounded-lg bg-ink text-white px-4 py-2 text-xs font-semibold border-0 cursor-pointer hover:bg-amber transition-colors"
+                >
+                  View Calendar
+                </button>
+              </div>
             )}
           </div>
           )}
@@ -4441,71 +4530,6 @@ function TripPlanningContent({
             }
           }}
         >
-          {/* Top Center of Map: Budget Breakdown Pop-Up */}
-          {isBudgetOpen && planBudget && (
-            <div className="absolute top-16 sm:top-20 left-1/2 -translate-x-1/2 z-30 w-[90vw] sm:w-[420px] max-w-[calc(100vw-2rem)] max-h-[78vh] flex flex-col bg-panel/95 backdrop-blur-md border border-teal-500/30 rounded-2xl shadow-xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
-              {/* Header, as the flight card's */}
-              <div className="p-3 border-b border-border/60 bg-surface/50 flex items-center justify-between gap-2 shrink-0">
-                <div className="flex items-center gap-2 min-w-0">
-                  <div className="w-6 h-6 rounded-md bg-teal-500/10 flex items-center justify-center shrink-0 border border-teal-500/20">
-                    <svg className="w-3.5 h-3.5 text-black" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M21 12V7H5a2 2 0 0 1 0-4h14v4" />
-                      <path d="M3 5v14a2 2 0 0 0 2 2h16v-5" />
-                      <path d="M18 12a2 2 0 0 0 0 4h4v-4Z" />
-                    </svg>
-                  </div>
-                  <h3 className="font-bold text-xs text-black truncate">Trip budget</h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsBudgetOpen(false)}
-                  className="p-1.5 rounded-lg text-muted hover:text-black hover:bg-surface border border-border/60 transition-colors cursor-pointer"
-                  aria-label="Close budget breakdown"
-                >
-                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M4 4l8 8M12 4l-8 8" />
-                  </svg>
-                </button>
-              </div>
-              <div className="p-3 overflow-y-auto min-h-0">
-              <BudgetTracker
-                summary={planBudget}
-                visits={locations}
-                onChangeBudget={canEditMustVisit ? handleBudgetChange : undefined}
-                hasEdits={editedByHand}
-                tripId={tripId}
-                flight={selectedFlight ?? loadedTrip?.flightRoute?.flight}
-                flightResponse={loadedTrip?.flightRoute}
-                originCity={loadedTrip?.startingCity}
-                destinationCity={loadedTrip?.primaryDestination}
-                startDate={tripStartDate}
-                endDate={tripEndDate}
-                preferredAirline={loadedTrip?.preferences?.preferredAirline ?? profile?.preferences?.preferredAirline}
-                onFlightSelect={(flight: FlightRouteResult) => setSelectedFlight(flight)}
-                stays={budgetStays}
-                sideTrips={trackerSideTrips}
-                hotel={budgetHotel}
-                hotelResponse={
-                  isRoadTripHotels
-                    ? activeDayFilter !== null
-                      ? stayForDayNumber(activeDayFilter)?.hotels
-                      : undefined
-                    : loadedTrip?.hotelOptions
-                }
-                onHotelSelect={(hotel: HotelOption) => {
-                  if (activeDayFilter != null) {
-                    handleHotelSelectForDay(activeDayFilter, hotel);
-                  } else if (dayGroups[0]) {
-                    handleHotelSelectForDay(dayGroups[0].dayNumber, hotel);
-                  } else {
-                    setSelectedHotel(hotel);
-                  }
-                }}
-              />
-              </div>
-            </div>
-          )}
-
           {/* Top right of the map: the trip assistant (Story 8) and Additional Activities as pills side by side.
               Opening one shows its card under the pills and collapses the other. Someone who can only look at the
               trip gets no Additional Activities (it's for planning: places to add, must-visits, exclusions, styles). */}
@@ -4749,7 +4773,7 @@ function TripPlanningContent({
                           profile.preferences.excludedLocations.length > 0 &&
                           excludedLocations.length > 0 && (
                             <p className="text-[10px] text-[#8a5b12] font-medium mt-1">
-                              ✨ Auto-filled from your profile preferences
+                              <Icon name="sparkles" size={13} className="mr-1" />Auto-filled from your profile preferences
                             </p>
                         )}
                       </div>

@@ -171,24 +171,15 @@ describe("finding the must-visits", () => {
     placeId, name, id: `id-${placeId}`, addedBy: "uid-1", addedByUsername: "traveler",
   });
 
-  it("a member gets a Must-visits (N) button in the header that opens the Must-visit tab", async () => {
+  it("a member finds them on Additional Activities' Must-Visit tab (the header has no button for them)", async () => {
     mustVisits = [entry("a", "Colosseum"), entry("b", "Pantheon")];
     await openTrip("editor");
-    await userEvent.click(await screen.findByRole("button", { name: "Must-visits (2)" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Open additional activities" }));
+    expect(screen.queryByRole("button", { name: /^Must-visits/ })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Must-Visit/ }));
     expect(await screen.findByRole("heading", { name: "Must-visit places" })).toBeInTheDocument();
     expect(screen.getByText("Colosseum")).toBeInTheDocument();
     expect(screen.getByText("Pantheon")).toBeInTheDocument();
-  });
-
-  it("opens the tab even when the Additional Activities panel is already open on another tab", async () => {
-    await openTrip("owner");
-    await userEvent.click(await screen.findByRole("button", { name: "Open additional activities" }));
-    expect(screen.queryByRole("heading", { name: "Must-visit places" })).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Must-visits (0)" }));
-    expect(await screen.findByRole("heading", { name: "Must-visit places" })).toBeInTheDocument();
-    // Clicking again keeps it open rather than closing it.
-    await userEvent.click(screen.getByRole("button", { name: "Must-visits (0)" }));
-    expect(screen.getByRole("heading", { name: "Must-visit places" })).toBeInTheDocument();
   });
 
   it("'Add a place' with no matching suggestion offers Add as a must-visit, which searches for the typed text", async () => {

@@ -228,6 +228,27 @@ class TripPhotoUnreadable(DomainError): ...
 class TripPhotoNotFound(DomainError): ...
 
 
+class PackingItemNotFound(DomainError): ...
+
+
+class PackingListFull(DomainError): ...
+
+
+class InvalidAssignee(DomainError): ...
+
+
+class NoItinerary(DomainError): ...
+
+
+class PackingSectionNotFound(DomainError): ...
+
+
+class PackingSectionExists(DomainError): ...
+
+
+class PackingSectionsFull(DomainError): ...
+
+
 class AlbumPhotoNotFound(DomainError): ...
 
 
@@ -319,6 +340,14 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     TripPhotoUnsupported: (415, "PHOTO_UNSUPPORTED", "Only JPEG, PNG or WebP photos can be used.", "photo"),
     TripPhotoUnreadable: (422, "PHOTO_UNREADABLE", "We couldn't read that photo. Try another one.", "photo"),
     TripPhotoNotFound: (404, "PHOTO_NOT_FOUND", "This trip has no photo of its own.", None),
+    # The group packing list (app/services/packing.py).
+    PackingItemNotFound: (404, "PACKING_ITEM_NOT_FOUND", "That item isn't on this packing list anymore.", None),
+    PackingListFull: (422, "PACKING_LIST_FULL", "This packing list is full. Remove some items to add more.", None),
+    InvalidAssignee: (422, "INVALID_ASSIGNEE", "Items can go to everyone, someone on this trip or one of the list's sections.", "assignee"),
+    PackingSectionNotFound: (404, "PACKING_SECTION_NOT_FOUND", "That section isn't on this packing list anymore.", None),
+    PackingSectionExists: (409, "PACKING_SECTION_EXISTS", "There's already a section with that name.", "name"),
+    PackingSectionsFull: (422, "PACKING_SECTIONS_FULL", "This packing list has as many sections as it can hold. Delete one to make another.", None),
+    NoItinerary: (409, "NO_ITINERARY", "This trip has no itinerary yet. Generate one first, then suggest a packing list from it.", None),
     AlbumPhotoNotFound: (404, "ALBUM_PHOTO_NOT_FOUND", "That photo isn't in the trip's album any more.", None),
     JournalEntryNotFound: (404, "JOURNAL_ENTRY_NOT_FOUND", "That journal entry isn't there any more.", None),
     JournalEntryNotYours: (403, "JOURNAL_ENTRY_NOT_YOURS",

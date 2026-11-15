@@ -21,7 +21,7 @@ import {
   type HotelOption,
   type SideTripFlights,
 } from "@/lib/api";
-import { getRoadTripClusters, type ClusteredStop } from "@/lib/mapClustering";
+import { getRoadTripClusters, mergeClustersOnScreen, type ClusteredStop } from "@/lib/mapClustering";
 import { SELF_COLOR, formatAgo, isStale, memberColor } from "@/lib/memberDisplay";
 import LocationsPanel from "@/components/LocationsPanel";
 import type { FlightLegView } from "@/lib/flightLegs";
@@ -119,7 +119,8 @@ const MAP_STYLE_URL = process.env.NEXT_PUBLIC_MAPBOX_STYLE_URL || "mapbox://styl
 // Mapbox Standard draws added layers into "slots"; routes go in the middle one, under the place labels.
 const ROUTE_SLOT = MAP_STYLE_URL.includes("/standard") ? "middle" : undefined;
 
-import { lookupKnownAirportOrCityCoords, geocodeViaBackend } from "@/lib/cityCoords";
+import { lookupKnownAirportOrCityCoords, geocodeViaBackend, nearestKnownAirport } from "@/lib/cityCoords";
+import { iconSvg, type IconName } from "@/lib/icons";
 
 /** Points along the great circle from a to b, so a flight path curves the way a real one does. */
 function greatCirclePoints(a: LatLng, b: LatLng, steps = 64): LatLng[] {
@@ -163,10 +164,23 @@ type PinStyle = {
   scale: number;
   zIndex: number;
   label: string;
+  /** A line icon in the pin's head instead of the label (an airport's plane). */
+  icon?: IconName;
   labelColor: string;
   fontSize: string;
   title: string;
 };
+
+/** A pin's head: its icon (white, sized to the pin), or its label as text. */
+function fillPinHead(span: HTMLSpanElement, style: PinStyle, size: number): void {
+  if (style.icon) {
+    span.style.display = "flex";
+    span.style.justifyContent = "center";
+    span.innerHTML = iconSvg(style.icon, { size: Math.round(size * 0.42), color: style.labelColor, strokeWidth: 2.25 });
+  } else {
+    span.textContent = style.label;
+  }
+}
 
 /** A teardrop pin with a label inside its head, anchored at its tip. The outer element is Mapbox's to
  * position (absolutely, via transform), so it must not set `position` itself; the label is placed inside
@@ -174,7 +188,7 @@ type PinStyle = {
 function createPinElement(style: PinStyle): HTMLDivElement {
   const size = 24 * style.scale;
   const el = document.createElement("div");
-  el.title = style.title;
+  el.setAttribute("aria-label", style.title); // named for screen readers; no hover tooltip
   el.style.width = `${size}px`;
   el.style.height = `${size}px`;
   el.style.cursor = "pointer";
@@ -189,13 +203,13 @@ function createPinElement(style: PinStyle): HTMLDivElement {
                    font-weight:700;font-size:${style.fontSize};line-height:1;pointer-events:none;font-family:inherit"></span>
     </div>`;
   const span = el.querySelector("span");
-  if (span) span.textContent = style.label;
+  if (span) fillPinHead(span, style, size);
   return el;
 }
 
 function updatePinElement(el: HTMLDivElement, style: PinStyle): void {
   const size = 24 * style.scale;
-  el.title = style.title;
+  el.setAttribute("aria-label", style.title); // named for screen readers; no hover tooltip
   el.style.width = `${size}px`;
   el.style.height = `${size}px`;
   el.style.zIndex = String(style.zIndex);
@@ -216,7 +230,7 @@ function updatePinElement(el: HTMLDivElement, style: PinStyle): void {
     span.style.top = `${size * 0.18}px`;
     span.style.color = style.labelColor;
     span.style.fontSize = style.fontSize;
-    span.textContent = style.label;
+    fillPinHead(span, style, size);
   }
 }
 
@@ -224,7 +238,7 @@ function updatePinElement(el: HTMLDivElement, style: PinStyle): void {
 function createPreviewPinElement(opts: { title: string }): HTMLDivElement {
   const size = 36;
   const el = document.createElement("div");
-  el.title = opts.title;
+  el.setAttribute("aria-label", opts.title);
   el.style.width = `${size}px`;
   el.style.height = `${size}px`;
   el.style.cursor = "pointer";
@@ -238,8 +252,8 @@ function createPreviewPinElement(opts: { title: string }): HTMLDivElement {
       <svg width="${size}" height="${size}" viewBox="-1 -1 26 26" style="display:block;overflow:visible;filter:drop-shadow(0 4px 6px rgba(0,0,0,0.35))">
         <path d="${PIN_PATH}" fill="#f59e0b" fill-opacity="1" stroke="#ffffff" stroke-width="2.2" />
       </svg>
-      <span style="position:absolute;left:0;right:0;top:${size * 0.18}px;text-align:center;color:#ffffff;
-                   font-weight:800;font-size:14px;line-height:1;pointer-events:none;font-family:inherit">✦</span>
+      <span style="position:absolute;left:0;right:0;top:${size * 0.17}px;display:flex;justify-content:center;
+                   pointer-events:none">${iconSvg("sparkles", { size: 15, color: "#ffffff", strokeWidth: 2.25 })}</span>
       
       <!-- Floating name label above pin -->
       <div style="position:absolute;bottom:${size + 4}px;left:50%;transform:translateX(-50%);background:#0f172a;color:#ffffff;
@@ -257,7 +271,7 @@ function createPreviewPinElement(opts: { title: string }): HTMLDivElement {
 function createHotelPinElement(opts: { name: string; price?: string | null }): HTMLDivElement {
   const size = 36;
   const el = document.createElement("div");
-  el.title = opts.name;
+  el.setAttribute("aria-label", opts.name);
   el.style.width = `${size}px`;
   el.style.height = `${size}px`;
   el.style.cursor = "pointer";
@@ -268,8 +282,8 @@ function createHotelPinElement(opts: { name: string; price?: string | null }): H
       <svg width="${size}" height="${size}" viewBox="-1 -1 26 26" style="display:block;overflow:visible;filter:drop-shadow(0 4px 6px rgba(0,0,0,0.35))">
         <path d="${PIN_PATH}" fill="#4f46e5" fill-opacity="1" stroke="#ffffff" stroke-width="2.2" />
       </svg>
-      <span style="position:absolute;left:0;right:0;top:${size * 0.16}px;text-align:center;color:#ffffff;
-                   font-size:13px;line-height:1;pointer-events:none;font-family:inherit">🏨</span>
+      <span style="position:absolute;left:0;right:0;top:${size * 0.15}px;display:flex;justify-content:center;
+                   pointer-events:none">${iconSvg("hotel", { size: 15, color: "#ffffff", strokeWidth: 2.25 })}</span>
     </div>`;
   return el;
 }
@@ -278,12 +292,14 @@ function createHotelPinElement(opts: { name: string; price?: string | null }): H
 function createCircleBadgeElement(opts: {
   countText: string;
   isSelected: boolean;
-  title: string;
+  /** Read out by screen readers. No hover tooltip: a list of every place in the group was too much to show. */
+  label: string;
 }): HTMLDivElement {
   const size = opts.isSelected ? 44 : 38;
   const fill = opts.isSelected ? "#d97706" : "#f59e0b";
   const el = document.createElement("div");
-  el.title = opts.title;
+  el.setAttribute("role", "button");
+  el.setAttribute("aria-label", opts.label);
   el.style.width = `${size}px`;
   el.style.height = `${size}px`;
   el.style.cursor = "pointer";
@@ -294,6 +310,105 @@ function createCircleBadgeElement(opts: {
                 color:#ffffff;font-weight:700;font-size:13px;line-height:1;font-family:inherit;user-select:none"></div>`;
   const inner = el.firstElementChild as HTMLDivElement | null;
   if (inner) inner.textContent = opts.countText;
+  return el;
+}
+
+// ---- Pins and bubbles moving: groups merging as the map zooms out, and splitting as it zooms in -----------------
+
+/** How long a pin or bubble takes to glide to its new place, and to grow in or fade out. */
+const MARKER_MOTION_MS = 380;
+const MARKER_EASE = "cubic-bezier(0.22, 1, 0.36, 1)"; // ease-out: quick to start, settles gently
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+}
+
+const glides = new WeakMap<mapboxgl.Marker, { frame: number; to: [number, number] }>();
+
+/** Move a marker smoothly to `to`, from where it is now (or `from`). Replaces any glide it was already on. */
+function glideMarker(marker: mapboxgl.Marker, to: [number, number], from?: [number, number], onDone?: () => void): void {
+  const running = glides.get(marker);
+  if (running) cancelAnimationFrame(running.frame);
+  const start = from ?? (marker.getLngLat().toArray() as [number, number]);
+  if (prefersReducedMotion() || (start[0] === to[0] && start[1] === to[1])) {
+    glides.delete(marker);
+    marker.setLngLat(to);
+    onDone?.();
+    return;
+  }
+  marker.setLngLat(start);
+  const began = performance.now();
+  const step = (now: number) => {
+    const t = Math.min(1, (now - began) / MARKER_MOTION_MS);
+    const k = 1 - (1 - t) ** 3;
+    marker.setLngLat([start[0] + (to[0] - start[0]) * k, start[1] + (to[1] - start[1]) * k]);
+    if (t < 1) {
+      glides.set(marker, { frame: requestAnimationFrame(step), to });
+    } else {
+      glides.delete(marker);
+      onDone?.();
+    }
+  };
+  glides.set(marker, { frame: requestAnimationFrame(step), to });
+}
+
+/** Where a marker is headed: its glide's end, or where it is. */
+function markerTarget(marker: mapboxgl.Marker): [number, number] {
+  return glides.get(marker)?.to ?? (marker.getLngLat().toArray() as [number, number]);
+}
+
+/** Grow a new pin or bubble in (its inner element: Mapbox positions the outer one with a transform of its own). */
+function growIn(el: HTMLElement, origin: "center" | "bottom"): void {
+  const inner = el.firstElementChild as HTMLElement | null;
+  if (!inner || prefersReducedMotion()) return;
+  inner.style.transformOrigin = origin === "bottom" ? "50% 100%" : "50% 50%";
+  inner.style.transition = "none";
+  inner.style.opacity = "0";
+  inner.style.transform = "scale(0.5)";
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      inner.style.transition = `opacity ${MARKER_MOTION_MS * 0.7}ms ease-out, transform ${MARKER_MOTION_MS}ms ${MARKER_EASE}`;
+      inner.style.opacity = "1";
+      inner.style.transform = "scale(1)";
+    })
+  );
+}
+
+/** Shrink and fade a pin or bubble out; it can't be clicked meanwhile. */
+function shrinkOut(el: HTMLElement): void {
+  el.style.pointerEvents = "none";
+  const inner = el.firstElementChild as HTMLElement | null;
+  if (!inner || prefersReducedMotion()) return;
+  inner.style.transition = `opacity ${MARKER_MOTION_MS * 0.8}ms ease-in, transform ${MARKER_MOTION_MS}ms ${MARKER_EASE}`;
+  inner.style.opacity = "0";
+  inner.style.transform = "scale(0.5)";
+}
+
+/** The middle of the points known for these stops, or null when none is. */
+function averagePosition(stopIds: readonly string[], positions: Map<string, [number, number]>): [number, number] | null {
+  let lng = 0;
+  let lat = 0;
+  let n = 0;
+  for (const id of stopIds) {
+    const pos = positions.get(id);
+    if (pos) {
+      lng += pos[0];
+      lat += pos[1];
+      n += 1;
+    }
+  }
+  return n > 0 ? [lng / n, lat / n] : null;
+}
+
+/** A small marker for where a trip starts (home), beside the airport it flies from. */
+function createStartElement(title: string, grayed: boolean): HTMLDivElement {
+  const el = document.createElement("div");
+  el.setAttribute("aria-label", title);
+  el.style.width = "16px";
+  el.style.height = "16px";
+  el.style.zIndex = "117";
+  el.innerHTML = `<div style="width:100%;height:100%;border-radius:9999px;background:${grayed ? "#94a3b8" : "#1f2937"};
+    border:3px solid #ffffff;box-shadow:0 1px 4px rgba(0,0,0,0.3)"></div>`;
   return el;
 }
 
@@ -590,6 +705,16 @@ const ROUTE_PAINT_DAY_DOTTED: LineLayerSpecification["paint"] = {
   "line-width": 5.5,
   "line-dasharray": [0.1, 2.5],
 };
+/** The dashed line on the ground from where a trip starts to the airport it flies from. */
+const GROUND_PAINT: LineLayerSpecification["paint"] = {
+  "line-color": "#475569",
+  "line-opacity": 0.8,
+  "line-width": 2,
+  "line-dasharray": [1.5, 1.5],
+};
+/** A trip's start this far from its airport gets a marker of its own, joined to the airport (nearer, the pin is enough). */
+const START_APART_KM = 15;
+
 const FLIGHT_PAINT: LineLayerSpecification["paint"] = {
   "line-color": "#0284c7", // Sky Blue
   "line-opacity": 1,
@@ -610,6 +735,11 @@ const FRAME_SETTLE_MS = 150;
 const PIN_REVEAL_MS = 800;
 
 const DEFAULT_CENTER = { lat: 39.8283, lng: -98.5795 }; // Geographic center of USA
+
+/** The zoom grouped pins are merged at: to the half step, so the groups are worked out again only that often. */
+function roundClusterZoom(zoom: number): number {
+  return Math.round(zoom * 2) / 2;
+}
 // Road-trip pins combine into clusters only when zoomed far out (< 7.5); destination city clusters only below zoom 10.
 const OVERVIEW_ZOOM_THRESHOLD = 7.5;
 const DESTINATION_OVERVIEW_ZOOM_THRESHOLD = 10;
@@ -709,10 +839,20 @@ export default function TripMap({
     return (saved?.zoom ?? 5) < overviewThreshold;
   });
 
+  // The zoom, in half steps: groups that would overlap on screen at it are merged (below), so it only needs to change
+  // as often as that can.
+  const [clusterZoom, setClusterZoom] = useState<number>(() => roundClusterZoom(getMapViewport(tripId)?.zoom ?? 5));
+
   // Calculate connected-component pin clusters dynamically scaled by road trip span
-  const { isRoadTrip, clusters } = React.useMemo(() => {
+  const { isRoadTrip, clusters: baseClusters } = React.useMemo(() => {
     return getRoadTripClusters(locations, tripType, routeDistance);
   }, [locations, tripType, routeDistance]);
+  // Zoomed out, groups a few miles apart sit on top of each other: merge those that would overlap at this zoom, so a
+  // continent or world view shows a few bubbles rather than a pile of them. Up close the groups stay as they are.
+  const clusters = React.useMemo(
+    () => (isOverview ? mergeClustersOnScreen(baseClusters, clusterZoom) : baseClusters),
+    [baseClusters, isOverview, clusterZoom]
+  );
 
   // While a road trip's route loads the map is covered, and its pins (markers sit above that cover) and grouped pins
   // stay hidden until the cover has gone (its fade: PIN_REVEAL_MS), so nothing shows before the route it belongs to.
@@ -755,7 +895,10 @@ export default function TripMap({
   const fitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fitFrameRef = useRef<number | null>(null);
   const pendingFitOptionsRef = useRef<{ extraRoutePoints?: LatLng[]; onlyIfUntouched?: boolean; animate?: boolean } | null>(null);
-  const markerMapRef = useRef<Map<string, { marker: mapboxgl.Marker; el: HTMLDivElement }>>(new Map());
+  const markerMapRef = useRef<Map<string, { marker: mapboxgl.Marker; el: HTMLDivElement; stopIds: string[] }>>(new Map());
+  // Where each stop was last shown (its pin, or the bubble it was in): a new bubble grows from where its stops were,
+  // and a bubble or pin going away glides to where its stops went, so groups merge and split instead of popping.
+  const stopPositionsRef = useRef<Map<string, [number, number]>>(new Map());
   useEffect(() => {
     locationsRef.current = locations;
     selectedRef.current = selectedLocation;
@@ -1006,7 +1149,12 @@ export default function TripMap({
         tripType === "destination" ? DESTINATION_OVERVIEW_ZOOM_THRESHOLD : OVERVIEW_ZOOM_THRESHOLD;
       const nextOverview = map.getZoom() < thresh;
       setIsOverview((prev) => (prev === nextOverview ? prev : nextOverview));
+      // Half a zoom step of slack either way, so pinching back and forth around one level doesn't flicker the
+      // groups between merged and split.
+      const zoom = map.getZoom();
+      setClusterZoom((prev) => (Math.abs(zoom - prev) < 0.5 ? prev : roundClusterZoom(zoom)));
     };
+    map.on("load", updateOverviewState);
     map.on("zoom", updateOverviewState);
     map.on("zoomend", updateOverviewState);
     // Scroll, pinch, drag, double-click or the +/- buttons: from now on the traveler decides the view.
@@ -1130,6 +1278,23 @@ export default function TripMap({
     const hasDiffs = Boolean(diffs && Object.keys(diffs).length > 0);
     const circleFeatures: Feature<Polygon>[] = [];
     const activeMarkerKeys = new Set<string>();
+    const previousPositions = stopPositionsRef.current;
+    const nextPositions = new Map<string, [number, number]>();
+
+    /** Show a new pin or bubble: it grows in, gliding from where its stops were shown before (if anywhere else). */
+    const addMarker = (
+      key: string,
+      el: HTMLDivElement,
+      at: [number, number],
+      anchor: "center" | "bottom",
+      stopIds: string[]
+    ) => {
+      const marker = new mapboxgl.Marker({ element: el, anchor }).setLngLat(at).addTo(map);
+      markerMapRef.current.set(key, { marker, el, stopIds });
+      growIn(el, anchor);
+      const from = averagePosition(stopIds, previousPositions);
+      if (from) glideMarker(marker, at, from);
+    };
 
     const renderIndividualStops = (stops: ClusteredStop[]) => {
       stops.forEach((stopItem) => {
@@ -1220,21 +1385,21 @@ export default function TripMap({
 
         const stopKey = `stop-${loc.id}`;
         activeMarkerKeys.add(stopKey);
+        const at: [number, number] = [pos.lng, pos.lat];
+        nextPositions.set(loc.id, at);
 
         const existing = markerMapRef.current.get(stopKey);
         if (existing) {
           updatePinElement(existing.el, pinStyle);
-          existing.marker.setLngLat([pos.lng, pos.lat]);
+          const target = markerTarget(existing.marker);
+          if (target[0] !== at[0] || target[1] !== at[1]) existing.marker.setLngLat(at);
         } else {
           const el = createPinElement(pinStyle);
           el.addEventListener("click", (event) => {
             event.stopPropagation();
             onSelectLocation?.(loc);
           });
-          const marker = new mapboxgl.Marker({ element: el, anchor: "bottom" })
-            .setLngLat([pos.lng, pos.lat])
-            .addTo(map);
-          markerMapRef.current.set(stopKey, { marker, el });
+          addMarker(stopKey, el, at, "bottom", [loc.id]);
         }
       });
     };
@@ -1250,7 +1415,8 @@ export default function TripMap({
       // or individual pins without location circles when zoomed in
       if (isDestination && cluster.isCluster) {
         if (isOverview) {
-          circleFeatures.push(
+          // A group merged only because it overlaps on screen can span cities: no circle around its midpoint.
+          if (!cluster.id.startsWith("merged-")) circleFeatures.push(
             createCirclePolygon(cluster.centroid, cluster.radiusMeters || 600, {
               fillColor: "#f59e0b",
               fillOpacity: 0.2,
@@ -1262,13 +1428,12 @@ export default function TripMap({
 
           const clusterKey = `cluster-dest-${cluster.centroid.lng.toFixed(4)},${cluster.centroid.lat.toFixed(4)}`;
           activeMarkerKeys.add(clusterKey);
+          cluster.stops.forEach((st) => nextPositions.set(st.loc.id, [cluster.centroid.lng, cluster.centroid.lat]));
           if (!markerMapRef.current.has(clusterKey)) {
             const el = createCircleBadgeElement({
               countText: String(cluster.stops.length),
               isSelected: false,
-              title: `${cluster.stops.length} locations in this area: ${cluster.stops
-                .map((s) => s.loc.name)
-                .join(" · ")} (Click or zoom in to view individual stops)`,
+              label: `${cluster.stops.length} locations here. Click to zoom in.`,
             });
             el.addEventListener("click", (event) => {
               event.stopPropagation();
@@ -1278,10 +1443,8 @@ export default function TripMap({
               onSelectLocation?.(cluster.stops[0].loc);
             });
 
-            const marker = new mapboxgl.Marker({ element: el, anchor: "center" })
-              .setLngLat([cluster.centroid.lng, cluster.centroid.lat])
-              .addTo(map);
-            markerMapRef.current.set(clusterKey, { marker, el });
+            addMarker(clusterKey, el, [cluster.centroid.lng, cluster.centroid.lat], "center",
+              cluster.stops.map((s) => s.loc.id));
           }
         } else {
           renderIndividualStops(cluster.stops);
@@ -1294,13 +1457,12 @@ export default function TripMap({
 
         const clusterKey = `cluster-road-${cluster.centroid.lng.toFixed(4)},${cluster.centroid.lat.toFixed(4)}`;
         activeMarkerKeys.add(clusterKey);
+        cluster.stops.forEach((st) => nextPositions.set(st.loc.id, [cluster.centroid.lng, cluster.centroid.lat]));
         if (!markerMapRef.current.has(clusterKey)) {
           const el = createCircleBadgeElement({
             countText: String(cluster.stops.length),
             isSelected: isAnyInClusterSelected,
-            title: `${cluster.stops.length} locations in this area: ${cluster.stops
-              .map((s) => s.loc.name)
-              .join(" · ")} (Click or zoom in to view individual stops)`,
+            label: `${cluster.stops.length} locations here. Click to zoom in.`,
           });
           el.addEventListener("click", (event) => {
             event.stopPropagation();
@@ -1310,10 +1472,8 @@ export default function TripMap({
             onSelectLocation?.(cluster.stops[0].loc);
           });
 
-          const marker = new mapboxgl.Marker({ element: el, anchor: "center" })
-            .setLngLat([cluster.centroid.lng, cluster.centroid.lat])
-            .addTo(map);
-          markerMapRef.current.set(clusterKey, { marker, el });
+          addMarker(clusterKey, el, [cluster.centroid.lng, cluster.centroid.lat], "center",
+            cluster.stops.map((s) => s.loc.id));
         }
       } else {
         // 3. Individual pins (single stop or unclustered when zoomed in)
@@ -1321,17 +1481,29 @@ export default function TripMap({
       }
     });
 
-    // Remove markers that are no longer active
+    // Remove markers that are no longer active: each glides to where its stops are shown now (the bubble they merged
+    // into, or the pins they split into) while it fades out, then goes.
     markerMapRef.current.forEach((val, key) => {
       if (!activeMarkerKeys.has(key)) {
-        try {
-          val.marker.remove();
-        } catch {
-          // ignore
-        }
         markerMapRef.current.delete(key);
+        const remove = () => {
+          try {
+            val.marker.remove();
+          } catch {
+            // the map may be gone
+          }
+        };
+        if (prefersReducedMotion()) {
+          remove();
+          return;
+        }
+        shrinkOut(val.el);
+        const to = averagePosition(val.stopIds, nextPositions);
+        if (to) glideMarker(val.marker, to);
+        window.setTimeout(remove, MARKER_MOTION_MS);
       }
     });
+    stopPositionsRef.current = nextPositions;
     markersRef.current = Array.from(markerMapRef.current.values()).map((v) => v.marker);
 
     setDensityCircles(map, hasPreview ? [] : circleFeatures);
@@ -1993,10 +2165,15 @@ export default function TripMap({
 
     let isCancelled = false;
     const picked = activeFlightLeg != null ? legs[activeFlightLeg] : null;
-    const names = [...new Set(legs.flatMap((leg) => [leg.from, leg.to]))];
+    // A flight and its return are one route: picking either one highlights both, and everything else is grayed.
+    const onPickedRoute = (leg: FlightLegView) =>
+      picked != null &&
+      ((picked.from === leg.from && picked.to === leg.to) || (picked.from === leg.to && picked.to === leg.from));
 
-    // The cities already known (the trip's own, the built-in list, the places looked up before) are drawn at once, as
-    // the map opens; any others are looked up and added when found.
+    // Cities are needed only where a flight's airport isn't known (the airport nearest the city stands in), and for
+    // where the trip starts (shown beside the airport it flies from). The cities already known (the trip's own, the
+    // built-in list, the places looked up before) are drawn at once, as the map opens; any others are looked up and
+    // added when found.
     const fromPlan = new Map<string, LatLng>();
     for (const leg of legs) {
       if (leg.fromCoords) fromPlan.set(leg.from, leg.fromCoords);
@@ -2009,42 +2186,93 @@ export default function TripMap({
       if (destinationCityName && name === destinationCityName && destinationCoords) return destinationCoords;
       return lookupKnownAirportOrCityCoords(name);
     };
-    const points = new Map<string, LatLng | null>(names.map((name) => [name, known(name)]));
+    const outLeg = legs.find((leg) => leg.kind === "out") ?? null;
+    const needed = new Set<string>();
+    for (const leg of legs) {
+      if (!leg.fromAirport) needed.add(leg.from);
+      if (!leg.toAirport) needed.add(leg.to);
+    }
+    if (outLeg) needed.add(outLeg.from);
+    const cities = new Map<string, LatLng | null>([...needed].map((name) => [name, known(name)]));
+
+    type FlightEnd = { key: string; at: LatLng; title: string; isAirport: boolean };
+    /** Where a flight leaves from or lands: its airport, else the known airport nearest its city, else the city. */
+    const endOf = (leg: FlightLegView, side: "from" | "to"): FlightEnd | null => {
+      const airport = side === "from" ? leg.fromAirport : leg.toAirport;
+      const name = side === "from" ? leg.from : leg.to;
+      if (airport) {
+        return { key: airport.iata || `${airport.lat},${airport.lng}`, at: { lat: airport.lat, lng: airport.lng },
+          title: airport.iata ? `${airport.iata} · ${airport.name}` : airport.name, isAirport: true };
+      }
+      const cityAt = cities.get(name);
+      if (!cityAt) return null;
+      const near = nearestKnownAirport(cityAt);
+      if (near) {
+        return { key: near.code, at: { lat: near.lat, lng: near.lng },
+          title: `${near.code} · the airport nearest ${name.split(",")[0]}`, isAirport: true };
+      }
+      return { key: `city:${name}`, at: cityAt, title: name.split(",")[0], isAirport: false };
+    };
+
+    /** The trip's starting place and the airport it flies from, when they're far enough apart to show both. */
+    const startAndAirport = (): { start: LatLng; airport: FlightEnd; name: string } | null => {
+      if (!outLeg) return null;
+      const start = cities.get(outLeg.from);
+      const airport = endOf(outLeg, "from");
+      if (!start || !airport || !airport.isAirport) return null;
+      return haversineKm(start, airport.at) > START_APART_KM ? { start, airport, name: outLeg.from.split(",")[0] } : null;
+    };
 
     const draw = () => {
       clear();
+      // One pin per airport the flights use (grayed when the picked flight doesn't touch it).
+      const pins = new Map<string, FlightEnd & { onPicked: boolean }>();
       legs.forEach((leg, i) => {
-        const from = points.get(leg.from);
-        const to = points.get(leg.to);
+        const from = endOf(leg, "from");
+        const to = endOf(leg, "to");
         if (!from || !to) return;
         const id = `flight-leg-${i}`;
         flightLineIdsRef.current.push(id);
-        // A flight and its return are one route: picking either one highlights both, and everything else is grayed.
-        const grayed = picked != null && !(picked.from === leg.from && picked.to === leg.to) &&
-          !(picked.from === leg.to && picked.to === leg.from);
+        const grayed = picked != null && !onPickedRoute(leg);
         setLine(
           map,
           id,
-          greatCirclePoints(from, to, 48),
+          greatCirclePoints(from.at, to.at, 48),
           grayed ? { ...FLIGHT_PAINT, "line-color": "#94a3b8", "line-opacity": 0.35 } : FLIGHT_PAINT,
         );
+        for (const end of [from, to]) {
+          const seen = pins.get(end.key);
+          pins.set(end.key, { ...end, onPicked: Boolean(seen?.onPicked) || onPickedRoute(leg) });
+        }
       });
       // The picked route is drawn above the rest.
       if (picked) {
         legs.forEach((leg, i) => {
-          const sameRoute = (picked.from === leg.from && picked.to === leg.to) || (picked.from === leg.to && picked.to === leg.from);
           try {
-            if (sameRoute && map.getLayer(`flight-leg-${i}`)) map.moveLayer(`flight-leg-${i}`);
+            if (onPickedRoute(leg) && map.getLayer(`flight-leg-${i}`)) map.moveLayer(`flight-leg-${i}`);
           } catch {
             // style still changing
           }
         });
       }
 
-      // One pin per city the flights join (grayed when the picked flight doesn't touch it).
-      for (const [name, pt] of points) {
-        if (!pt) continue;
-        const grayed = picked != null && picked.from !== name && picked.to !== name;
+      // Where the trip starts, joined to the airport it flies from by a short dashed line on the ground.
+      const startLeg = startAndAirport();
+      if (startLeg) {
+        const grayed = picked != null && picked.kind !== "out" && picked.kind !== "back";
+        flightLineIdsRef.current.push("flight-ground-start");
+        setLine(map, "flight-ground-start", [startLeg.start, startLeg.airport.at], {
+          ...GROUND_PAINT,
+          ...(grayed ? { "line-opacity": 0.35 } : {}),
+        });
+        const el = createStartElement(`${startLeg.name}: where the trip starts (it flies from ${startLeg.airport.key})`, grayed);
+        flightMarkersRef.current.push(
+          new mapboxgl.Marker({ element: el, anchor: "center" }).setLngLat([startLeg.start.lng, startLeg.start.lat]).addTo(map),
+        );
+      }
+
+      for (const pin of pins.values()) {
+        const grayed = picked != null && !pin.onPicked;
         const el = createPinElement({
           fill: grayed ? "#94a3b8" : "#0284c7",
           fillOpacity: grayed ? 0.65 : 1,
@@ -2052,49 +2280,55 @@ export default function TripMap({
           strokeWidth: 2,
           scale: 1.2,
           zIndex: 118,
-          label: "✈️",
+          label: "",
+          icon: "plane",
           labelColor: "#ffffff",
           fontSize: "12px",
-          title: name.split(",")[0],
+          title: pin.title,
         });
         flightMarkersRef.current.push(
-          new mapboxgl.Marker({ element: el, anchor: "bottom" }).setLngLat([pt.lng, pt.lat]).addTo(map),
+          new mapboxgl.Marker({ element: el, anchor: "bottom" }).setLngLat([pin.at.lng, pin.at.lat]).addTo(map),
         );
       }
     };
 
     // The picked flight fills the view.
     const frame = () => {
-      const from = picked ? points.get(picked.from) : null;
-      const to = picked ? points.get(picked.to) : null;
+      const from = picked ? endOf(picked, "from") : null;
+      const to = picked ? endOf(picked, "to") : null;
       if (!from || !to) return;
       const bounds = new mapboxgl.LngLatBounds();
-      for (const p of greatCirclePoints(from, to, 12)) bounds.extend([p.lng, p.lat]);
+      for (const p of greatCirclePoints(from.at, to.at, 12)) bounds.extend([p.lng, p.lat]);
       map.fitBounds(bounds, { padding: FIT_PADDING, maxZoom: 8, duration: GLIDE_MS });
     };
 
-    // With no flight picked, the all-days view shows the whole trip: its pins and every city the flights join.
+    // With no flight picked, the all-days view shows the whole trip: its pins, every airport and where it starts.
     const frameWholeTrip = () => {
       if (picked) return;
-      const cities = [...points.values()].filter((pt): pt is LatLng => Boolean(pt));
-      if (cities.length > 0) fitMapToRouteAndPins({ extraRoutePoints: cities, onlyIfUntouched: true, animate: false });
+      const points: LatLng[] = [];
+      for (const leg of legs) {
+        for (const end of [endOf(leg, "from"), endOf(leg, "to")]) if (end) points.push(end.at);
+      }
+      const startLeg = startAndAirport();
+      if (startLeg) points.push(startLeg.start);
+      if (points.length > 0) fitMapToRouteAndPins({ extraRoutePoints: points, onlyIfUntouched: true, animate: false });
     };
 
     draw();
     frame();
     frameWholeTrip();
 
-    const missing = names.filter((name) => !points.get(name));
+    const missing = [...cities.keys()].filter((name) => !cities.get(name));
     if (missing.length > 0) {
       (async () => {
         await Promise.all(
           missing.map(async (name) => {
             try {
-              points.set(name, (await geocodeViaBackend(name)) ?? null);
+              cities.set(name, (await geocodeViaBackend(name)) ?? null);
             } catch {
-              points.set(name, null);
+              cities.set(name, null);
             }
-            if (!points.get(name)) console.warn(`Flight arc skipped: couldn't locate ${name}`);
+            if (!cities.get(name)) console.warn(`Flight arc skipped: couldn't locate ${name}`);
           }),
         );
         if (isCancelled) return;
@@ -2334,10 +2568,13 @@ export default function TripMap({
       {/* Route Badge, Flight Badge & Cache Status, with the shared-locations panel under them */}
       {!loading && !error && (
         <div
-          className={`absolute top-3 ${selectedFlight || tripType === "destination" ? "" : "left-3"} z-10 flex flex-col items-start gap-2 pointer-events-none`}
+          className={`absolute top-4 ${selectedFlight || tripType === "destination" ? "" : "left-4"} z-10 flex flex-col items-start gap-2 pointer-events-none`}
           // Beside the flight button (its width is set by the planning page, 1rem in from the edge), 0.5rem apart.
           style={selectedFlight || tripType === "destination" ? { left: "calc(var(--flight-widget-w, 8rem) + 1.5rem)" } : undefined}
         >
+          {/* Only when there's a badge to show: an empty row would still take the column's gap and push the
+              Locations panel below the other pills along the top of the map. */}
+          {(previewLocation || routeInfo) && (
           <div className="flex items-center gap-2 flex-wrap pointer-events-none [&>*]:pointer-events-auto">
             {previewLocation && (
               <div className="bg-panel/95 backdrop-blur border border-amber/70 px-3 py-1.5 rounded-full shadow-md text-xs font-semibold text-ink flex items-center gap-2 animate-in fade-in zoom-in-95 duration-150">
@@ -2366,6 +2603,7 @@ export default function TripMap({
               </div>
             )}
           </div>
+          )}
           <div className="pointer-events-auto">
             <LocationsPanel self={selfPosition ?? null} members={memberLocations ?? []} onFocus={focusOnPerson} />
           </div>

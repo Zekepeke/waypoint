@@ -1,5 +1,6 @@
 "use client";
 
+import Icon from "@/components/Icon";
 import React, { Suspense, useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { routes } from "@/lib/routes";
@@ -1289,7 +1290,7 @@ function CalendarPageContent() {
         ) : calendarDays.length === 0 ? (
           <div className="bg-panel rounded-2xl border border-dashed border-border p-12 text-center max-w-lg mx-auto my-8">
             <div className="w-14 h-14 rounded-full bg-surface-muted flex items-center justify-center text-2xl mx-auto mb-4">
-              📅
+              <Icon name="calendar" size={26} />
             </div>
             <h2 className="font-display text-lg font-bold text-ink">
               {trip ? "No schedule generated yet" : "Error: Trip Cannot Load"}
@@ -1332,7 +1333,7 @@ function CalendarPageContent() {
                 role="alert"
                 className="bg-rose-500/10 border border-rose-500/30 text-rose-700 rounded-lg p-3 text-xs flex items-center justify-between gap-3"
               >
-                <span>⚠️ Schedule Error: {editError}</span>
+                <span><Icon name="triangle-alert" size={14} className="mr-1" />Schedule Error: {editError}</span>
                 <button
                   onClick={() => setEditError(null)}
                   className="text-rose-700 hover:opacity-80 bg-transparent border-0 cursor-pointer shrink-0"
@@ -1347,7 +1348,7 @@ function CalendarPageContent() {
                 role="status"
                 className="bg-amber/15 border border-amber/40 text-ink rounded-lg p-3 text-xs flex items-center justify-between gap-3"
               >
-                <span>⚠️ {editWarning}</span>
+                <span><Icon name="triangle-alert" size={14} className="mr-1" />{editWarning}</span>
                 <button
                   onClick={() => setEditWarning(null)}
                   className="text-muted hover:text-ink bg-transparent border-0 cursor-pointer shrink-0"
@@ -1456,11 +1457,11 @@ function CalendarPageContent() {
                           </span>
                         </div>
                         <p className="text-xs text-muted mt-1 flex flex-wrap items-center gap-3">
-                          <span>📍 {activeDay.totalActivities} Planned Stops</span>
+                          <span><Icon name="map-pin" size={13} className="mr-1" />{activeDay.totalActivities} Planned Stops</span>
                           <span>•</span>
-                          <span>🍽️ {activeDay.totalMeals} Meal Breaks</span>
+                          <span><Icon name="utensils" size={13} className="mr-1" />{activeDay.totalMeals} Meal Breaks</span>
                           <span>•</span>
-                          <span>🚗 {formatDuration(activeDay.totalTransitMinutes)} Travel Time</span>
+                          <span><Icon name="car" size={13} className="mr-1" />{formatDuration(activeDay.totalTransitMinutes)} Travel Time</span>
                         </p>
                       </div>
                     </div>
@@ -1514,7 +1515,7 @@ function CalendarPageContent() {
                                 className="relative flex items-center gap-3 pl-8 sm:pl-10 my-2"
                               >
                                 <div className="absolute left-[3px] sm:left-[7px] w-5 h-5 rounded-full bg-surface-muted border border-border text-muted flex items-center justify-center text-[10px] shadow-xs">
-                                  {item.mode === "walk" ? "🚶" : "🚗"}
+                                  <Icon name={item.mode === "walk" ? "footprints" : "car"} size={12} />
                                 </div>
 
                                 <div className="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-lg border border-dashed border-border bg-surface-muted/50 text-muted hover:border-amber/60 hover:text-ink transition-colors text-xs">
@@ -1541,7 +1542,7 @@ function CalendarPageContent() {
                                 className="relative pl-8 sm:pl-10 group cursor-pointer"
                               >
                                 <div className="absolute left-[2px] sm:left-[6px] top-4 w-5 h-5 rounded-full bg-amber text-white flex items-center justify-center text-[10px] shadow-xs font-bold ring-4 ring-panel">
-                                  🍽️
+                                  <Icon name="utensils" size={11} />
                                 </div>
 
                                 <div className="rounded-xl border border-amber/30 bg-amber/5 hover:bg-amber/10 hover:border-amber/60 p-4 transition-all shadow-xs group-hover:shadow-md">
@@ -1576,7 +1577,7 @@ function CalendarPageContent() {
                                         title="Edit time or date"
                                         className="text-xs font-mono font-medium text-muted hover:text-ink bg-panel px-2.5 py-1 rounded-md border border-border/60 hover:border-amber cursor-pointer transition-colors"
                                       >
-                                        🕒 {formatTime(item.startTime)} – {formatTime(item.endTime)}
+                                        <Icon name="clock" size={13} className="mr-1" />{formatTime(item.startTime)} – {formatTime(item.endTime)}
                                       </button>
                                       <button
                                         type="button"
@@ -1653,7 +1654,7 @@ function CalendarPageContent() {
                                       )}
                                       {item.formattedAddress && (
                                         <p className="text-[11px] text-muted/80 mt-1 flex items-center gap-1 truncate">
-                                          <span>📍</span> {item.formattedAddress}
+                                          <Icon name="map-pin" size={14} /> {item.formattedAddress}
                                         </p>
                                       )}
                                     </div>
@@ -1706,7 +1707,7 @@ function CalendarPageContent() {
                                       title="Edit time or date"
                                       className="text-xs font-mono font-medium text-muted hover:text-ink bg-surface-muted px-2.5 py-1 rounded-md border border-border/60 hover:border-amber cursor-pointer transition-colors"
                                     >
-                                      🕒 {formatTime(item.startTime)} – {formatTime(item.endTime)}
+                                      <Icon name="clock" size={13} className="mr-1" />{formatTime(item.startTime)} – {formatTime(item.endTime)}
                                     </button>
                                     <button
                                       type="button"
@@ -1790,7 +1791,7 @@ function CalendarPageContent() {
                                     )}
                                     {item.formattedAddress && (
                                       <p className="text-[11px] text-muted/80 mt-1 flex items-center gap-1 truncate">
-                                        <span>📍</span> {item.formattedAddress}
+                                        <Icon name="map-pin" size={14} /> {item.formattedAddress}
                                       </p>
                                     )}
                                   </div>
@@ -1998,7 +1999,7 @@ function CalendarPageContent() {
                             className="flex items-center justify-center py-1"
                           >
                             <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-dashed border-border bg-surface-muted/40 text-[11px] text-muted">
-                              <span>{item.mode === "walk" ? "🚶" : "🚗"}</span>
+                              <span><Icon name={item.mode === "walk" ? "footprints" : "car"} size={12} /></span>
                               <span>{formatDuration(item.durationMinutes)} {item.mode === "walk" ? "walk" : "drive"}</span>
                             </div>
                           </div>
@@ -2015,7 +2016,7 @@ function CalendarPageContent() {
                           >
                             <div className="flex items-center justify-between text-[11px]">
                               <span className="font-bold text-amber flex items-center gap-1">
-                                <span>🍽️</span> {item.mealType}
+                                <Icon name="utensils" size={14} /> {item.mealType}
                               </span>
                               <span className="font-mono text-muted text-[10px]">
                                 {formatTime(item.startTime)} – {formatTime(item.endTime)}
@@ -2163,7 +2164,7 @@ function CalendarPageContent() {
               <div className="bg-panel rounded-xl border border-border p-4 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-4">
                 <div className="flex items-center gap-3">
                   <span className="w-10 h-10 rounded-xl bg-amber/10 border border-amber/20 text-amber flex items-center justify-center text-lg font-bold">
-                    🗓️
+                    <Icon name="calendar-days" size={20} />
                   </span>
                   <div>
                     <h2 className="font-display text-lg font-bold text-ink">
@@ -2275,7 +2276,7 @@ function CalendarPageContent() {
                         {cell.tripDay ? (
                           <div className="space-y-1 flex-1 overflow-y-auto">
                             <div className="text-[10px] font-semibold text-muted truncate">
-                              📍 {cell.tripDay.stopName}
+                              <Icon name="map-pin" size={13} className="mr-1" />{cell.tripDay.stopName}
                             </div>
                             <LogisticsChips
                               items={logisticsOn(cell.tripDay.dateStr).filter((it) => it.kind !== "night")}
@@ -2299,7 +2300,7 @@ function CalendarPageContent() {
                                   }`}
                                   title={`${item.name} (${formatTime(item.startTime)})`}
                                 >
-                                  {item.type === "meal" ? "🍽️ " : ""}
+                                  {item.type === "meal" ? <Icon name="utensils" size={11} className="mr-1" /> : null}
                                   {item.name}
                                 </div>
                               ))}
@@ -2448,7 +2449,7 @@ function CalendarPageContent() {
                 {/* Transit travel info if available */}
                 {selectedItem.travelMinutesFromPrevious !== undefined && (
                   <div className="flex items-center gap-2 text-xs text-muted bg-amber/5 border border-amber/20 px-3 py-2 rounded-lg">
-                    <span>{selectedItem.travelMode === "walk" ? "🚶" : "🚗"}</span>
+                    <span><Icon name={selectedItem.travelMode === "walk" ? "footprints" : "car"} size={12} /></span>
                     <span>
                       Estimated {formatDuration(selectedItem.travelMinutesFromPrevious)}{" "}
                       {selectedItem.travelMode === "walk" ? "walk" : "drive"} from previous stop
@@ -2517,7 +2518,7 @@ function CalendarPageContent() {
                 {selectedItem.formattedAddress && (
                   <div className="pt-2 border-t border-border">
                     <p className="text-xs text-muted flex items-center gap-1.5">
-                      <span>📍</span>
+                      <Icon name="map-pin" size={14} />
                       <span>{selectedItem.formattedAddress}</span>
                     </p>
                     <a

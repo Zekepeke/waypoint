@@ -1,3 +1,4 @@
+import { iconPaths } from "@/lib/icons";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { PlanActivity, PlanDay } from "@/lib/api";
@@ -233,7 +234,8 @@ describe("buildTripPdfHtml", () => {
     expect(html).toContain("<strong>10 mins walk</strong>"); // no location for the café: 10 minutes is a walk
     expect(html).toContain("<strong>25 mins drive</strong>"); // ~2.5 km apart
     expect(html).toContain("between Sagrada Família and Park Güell");
-    expect(html).toContain("🕒 9:00 AM – 11:00 AM");
+    expect(html).toContain("</svg> 9:00 AM – 11:00 AM"); // the clock is a line icon, not an emoji
+    expect(html).not.toMatch(/[\u{1F300}-\u{1FAFF}]/u); // no emoji anywhere in the export
   });
 
   it("shows the day's weather in the traveler's unit, or says it isn't available", () => {
@@ -242,7 +244,7 @@ describe("buildTripPdfHtml", () => {
     expect(html).toContain("<span>/ 20°C</span>");
     expect(html).toContain('<span class="rain">20% rain</span>');
     expect(html).toContain("Sunrise 6:20 AM");
-    expect(html).toContain("⛅");
+    expect(html).toContain(iconPaths("cloud-sun")); // partly cloudy, as a line icon
     expect(html).toContain("Weather not available yet"); // day 2 has none
   });
 

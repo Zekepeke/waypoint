@@ -17,21 +17,9 @@ function renderHeader(props: Partial<React.ComponentProps<typeof PlanningHeader>
   );
 }
 
-describe("PlanningHeader must-visits button", () => {
-  it("shows the count and opens the must-visits when clicked", async () => {
-    const onMustVisits = vi.fn();
-    renderHeader({ onMustVisits, mustVisitCount: 3 });
-    await userEvent.click(screen.getByRole("button", { name: "Must-visits (3)" }));
-    expect(onMustVisits).toHaveBeenCalledTimes(1);
-  });
-
-  it("shows 0 for a trip with none", () => {
-    renderHeader({ onMustVisits: vi.fn() });
-    expect(screen.getByRole("button", { name: "Must-visits (0)" })).toBeInTheDocument();
-  });
-
-  it("is not there for someone who isn't on the trip", () => {
-    renderHeader({ mustVisitCount: 3 });
+describe("PlanningHeader must-visits", () => {
+  it("has no must-visits button: they're on Additional Activities' Must-Visit tab", () => {
+    renderHeader();
     expect(screen.queryByRole("button", { name: /^Must-visits/ })).not.toBeInTheDocument();
   });
 });
@@ -46,5 +34,35 @@ describe("PlanningHeader traveler count", () => {
     renderHeader({ startDate: "2026-06-01", endDate: "2026-06-05", hideTravelers: true });
     expect(screen.queryByText(/travelers?/)).not.toBeInTheDocument();
     expect(screen.getByText(/Jun 1/)).toBeInTheDocument();
+  });
+});
+
+describe("PlanningHeader budget dropdown", () => {
+  const summary = { budgetUsd: 5000, status: "within", totalUsd: 2165 } as React.ComponentProps<typeof PlanningHeader>["budgetSummary"];
+
+  it("shows the breakdown below the budget button when open", () => {
+    renderHeader({ budgetSummary: summary, budgetOpen: true, budgetPanel: <p>Breakdown</p>, onCloseBudget: vi.fn() });
+    const button = screen.getByRole("button", { name: "Hide budget breakdown" });
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    const panel = screen.getByRole("dialog", { name: "Trip budget" });
+    expect(panel).toHaveTextContent("Breakdown");
+    expect(button.parentElement).toContainElement(panel); // anchored to the button, not floating on the map
+  });
+
+  it("is closed until opened", () => {
+    renderHeader({ budgetSummary: summary, budgetOpen: false, budgetPanel: <p>Breakdown</p> });
+    expect(screen.getByRole("button", { name: "View budget breakdown" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("dialog", { name: "Trip budget" })).not.toBeInTheDocument();
+  });
+
+  it("closes on Escape or a click outside it, but not on a click inside it", async () => {
+    const onCloseBudget = vi.fn();
+    renderHeader({ budgetSummary: summary, budgetOpen: true, budgetPanel: <button>Inside</button>, onCloseBudget });
+    await userEvent.click(screen.getByRole("button", { name: "Inside" }));
+    expect(onCloseBudget).not.toHaveBeenCalled();
+    await userEvent.keyboard("{Escape}");
+    expect(onCloseBudget).toHaveBeenCalledTimes(1);
+    await userEvent.click(document.body);
+    expect(onCloseBudget).toHaveBeenCalledTimes(2);
   });
 });
