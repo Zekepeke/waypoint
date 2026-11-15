@@ -4,18 +4,19 @@ plan comes from the recommender with its fake places client (Collab, in test_col
 from __future__ import annotations
 
 import asyncio
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any, Optional
 
 import pytest
 
 from app.repositories import trips as trips_repo
+from app.repositories.member_records import write_member_added
 from app.services import shared_view, trip_copies
 from app.services.pinned_items import placeable
 from app.tests.test_collab_editing import Collab
 from recommendation_system.api import service as plan_service
 from recommendation_system.config import get_recommender_config
-from recommendation_system.scheduling.pinned import minutes
+from recommendation_system.scheduling.pinned import minutes, overlaps
 from recommendation_system.storage import repository as plan_repo
 from recommendation_system.tests.fakes.places import FakePlacesClient
 from recommendation_system.tests.helpers import make_request
@@ -149,10 +150,64 @@ def test_a_stale_version_is_a_409_and_nothing_is_saved(collab):
     assert res.status_code == 409 and res.json()["error"]["code"] == "trip_conflict"
     assert everything(collab) == before
 
+    item = collab.as_(collab.editor).post(url(collab), json=event(day, "20:00", "22:00")).json()["item"]
+    before = everything(collab)
+    res = collab.as_(collab.editor).delete(url(collab, item["id"], version=collab.version - 1))
+    assert res.status_code == 409 and res.json()["error"]["code"] == "trip_conflict"
+    assert everything(collab) == before
 
-def test_only_owners_and_editors_can_pin(collab):
+
+def add_viewer(c: Collab) -> str:
+    """A member with the read-only viewer role (the backend has it; the app invites people as editors)."""
+    viewer = f"viewer-{c.trip_id[-8:]}"
+    c.db.collection("users").document(viewer).set({
+        "username": f"v_{c.trip_id[-10:]}".replace("-", "_"), "email": f"{viewer}@example.com",
+        "authProvider": "password", "photoUrl": None, "createdAt": datetime(2026, 1, 1, tzinfo=timezone.utc)})
+    now = datetime.now(timezone.utc)
+    batch = c.db.batch()
+    write_member_added(batch, c.db.collection("trips").document(c.trip_id), viewer,
+                       {"userId": viewer, "username": "vi", "role": "viewer", "joinedAt": now,
+                        "sharingLocation": False, "lastLatitude": None, "lastLongitude": None}, now)
+    batch.commit()
+    return viewer
+
+
+def test_only_owners_and_editors_can_pin_and_remove(collab):
     day = collab.days()[0]["date"]
-    assert collab.as_(collab.stranger).post(url(collab), json=event(day, "20:00", "22:00")).status_code == 403
+    viewer = add_viewer(collab)
+    for uid in (collab.owner, collab.editor):
+        added = collab.as_(uid).post(url(collab), json=event(day, "21:00", "22:30", f"Show by {uid}"))
+        assert added.status_code == 201, added.text
+        item_id = added.json()["item"]["id"]
+
+        before = everything(collab)
+        for outsider in (viewer, collab.stranger):
+            res = collab.as_(outsider).delete(url(collab, item_id))
+            assert res.status_code == 403 and res.json()["error"]["code"] == "not_a_member", res.text
+            res = collab.as_(outsider).post(url(collab), json=event(day, "08:00", "08:30", "Breakfast show"))
+            assert res.status_code == 403 and res.json()["error"]["code"] == "not_a_member", res.text
+        assert everything(collab) == before
+
+        assert collab.as_(uid).delete(url(collab, item_id)).status_code == 200
+    assert trip_doc(collab)["pinnedItems"] == []
+
+
+def test_two_items_at_one_venue_at_different_times_are_both_kept_and_the_venue_leaves_the_day(collab):
+    day = collab.days()[0]["date"]
+    sight = plain_stop(collab, day)
+    venue = {"name": sight["name"], "lat": sight["location"]["lat"], "lng": sight["location"]["lng"]}
+    assert minutes(sight["endTime"]) <= minutes("19:00")  # it leaves for being the venue, not for overlapping
+    shows = []
+    for title, start, end in (("Early show", "19:00", "20:30"), ("Late show", "21:00", "22:30")):
+        res = collab.as_(collab.editor).post(url(collab), json={**event(day, start, end, title), "venue": venue})
+        assert res.status_code == 201, res.text
+        shows.append(res.json()["item"]["id"])
+
+    stored = day_doc(collab, day)["activities"]
+    assert [(a["pinnedId"], a["startTime"], a["endTime"]) for a in stored if a["source"] == "pinned"] == [
+        (shows[0], "19:00", "20:30"), (shows[1], "21:00", "22:30")]
+    assert sight["placeId"] not in [a["placeId"] for a in stored]  # already there for the shows
+    assert not [a for a in stored if a["source"] != "pinned" and a["name"] == sight["name"]]
 
 
 def test_removing_an_item_takes_out_it_and_its_stop_and_nothing_else(collab):
@@ -291,8 +346,11 @@ def test_the_generate_route_puts_the_trips_pinned_items_back_in_the_new_plan(col
     from app.main import app
     from recommendation_system.api.dependencies import get_places_client
 
-    day = collab.days()[0]["date"]
-    item = collab.as_(collab.editor).post(url(collab), json=event(day, "21:00", "22:30")).json()["item"]
+    days = [d["date"] for d in collab.days()]
+    # One in the evening and one in the middle of the day, where the planner would otherwise put sights and lunch.
+    items = [collab.as_(collab.editor).post(url(collab), json=event(day, start, end, title)).json()["item"]
+             for day, start, end, title in ((days[0], "21:00", "22:30", "Concert"),
+                                            (days[1], "12:00", "14:00", "Matinee"))]
 
     async def fake_places() -> Any:
         yield FakePlacesClient(get_recommender_config())
@@ -301,8 +359,15 @@ def test_the_generate_route_puts_the_trips_pinned_items_back_in_the_new_plan(col
     body = make_request(refreshSearch=True).model_dump(by_alias=True, mode="json", exclude={"must_visit"})
     res = collab.as_(collab.editor).post(f"/trips/{collab.trip_id}/generate?expectedVersion={collab.version}", json=body)
     assert res.status_code == 200, res.text
-    assert [(d.date.isoformat(), a.pinned_id) for d in plan_repo.load_days(collab.db, collab.trip_id)
-            for a in d.activities if a.source == "pinned"] == [(day, item["id"])]
+    plan = plan_repo.load_days(collab.db, collab.trip_id)
+    assert [(d.date.isoformat(), a.pinned_id, a.start_time, a.end_time) for d in plan for a in d.activities
+            if a.source == "pinned"] == [(i["date"], i["id"], i["startTime"], i["endTime"]) for i in items]
+    for d in plan:  # no stop or meal overlaps a pinned one
+        for pin in (a for a in d.activities if a.source == "pinned"):
+            for a in d.activities:
+                if a.source != "pinned" and a.start_time and a.end_time:
+                    assert not overlaps(minutes(a.start_time), minutes(a.end_time),
+                                        minutes(pin.start_time), minutes(pin.end_time)), (d.date, a.name, pin.name)
 
 
 def test_on_a_driving_day_a_venue_far_from_the_drive_is_refused_and_one_on_the_route_is_accepted(collab):
