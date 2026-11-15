@@ -112,7 +112,10 @@ def _time_in_order(
             placed.append(sc)
         else:
             deferred.append(sc)
-    unplaced = [sc for sc in deferred if day_clock.try_visit(sc, ctx.sleep, None) is None]
+    if day in ctx.fixed_blocks:
+        unplaced = day_clock.retry_around_blocks(deferred, ctx.sleep)
+    else:
+        unplaced = [sc for sc in deferred if day_clock.try_visit(sc, ctx.sleep, None) is None]
     placed += [sc for sc in deferred if sc not in unplaced]
     day_clock.finish_meals()
     return day_clock.activities, placed, unplaced

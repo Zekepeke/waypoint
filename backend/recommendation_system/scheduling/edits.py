@@ -78,8 +78,11 @@ def closed_reason(base: Activity, day_date: date, start_time: str, end_time: str
 
 
 def activity_from_recommendation(rec: Recommendation, config: RecommenderConfig) -> Activity:
-    """A scored place as a visit in the plan (times are set by the caller)."""
+    """A scored place as a visit a traveler added to the plan (times are set by the caller). Every caller is one of the
+    traveler's own adds (an edit, a swap, a personal plan, the assistant), so the visit's source is "user"; the planner
+    makes its visits in timing.py."""
     return Activity(
+        source="user",
         place_id=rec.place_id,
         name=rec.name,
         category=rec.category,
@@ -129,7 +132,8 @@ def apply_plan_edits(
 ) -> tuple[list[Day], list[Recommendation]]:
     """(the edited days, the recommendations whose status or scheduled date changed). Raises PlanEditInvalid
     when the edit doesn't fit the stored plan: a day it doesn't have, a place that isn't one of the trip's, the
-    same place twice, visits out of time order, or (with `check_hours`) a visit scheduled when the place is closed.
+    same place twice, visits out of time order, a pinned stop moved, retimed or left out (only removing its pinned
+    item takes it out: services/pinned_items.py), or (with `check_hours`) a visit scheduled when the place is closed.
     The assistant's changes pass check_hours=False: the traveler asked for them, so a closed place is a warning on
     the change's card (trip_assistant/changes/verify.py), not a refusal."""
     stored = {d.date: d for d in days}
@@ -137,15 +141,31 @@ def apply_plan_edits(
         raise PlanEditInvalid("This trip's plan changed since the page loaded. Reload the page to see it.")
 
     planned = {a.place_id: (d.date, a) for d in days for a in d.activities if a.place_id}
-    placeholders = {a.name: a for d in days for a in d.activities if not a.place_id}
+    placeholders = {a.name: a for d in days for a in d.activities if not a.place_id and a.source != "pinned"}
+    pinned = {a.pinned_id: (d.date, a) for d in days for a in d.activities if a.source == "pinned" and a.pinned_id}
     scored = {r.place_id: r for r in recs}
 
     placed: dict[str, date] = {}
+    pinned_kept: set[str] = set()
     edited: list[Day] = []
     for day_edit in edit.days:
         day = stored[day_edit.date]
         visits: list[Activity] = []
         for visit in day_edit.activities:
+            pinned_id = visit.pinned_id  # every client names a pinned stop by its item (pinnedId)
+            if pinned_id is not None:
+                if pinned_id not in pinned or pinned_id in pinned_kept:
+                    raise PlanEditInvalid(f"{visit.name} isn't part of this plan.")
+                on, stop = pinned[pinned_id]
+                if on != day.date or (stop.start_time, stop.end_time) != (visit.start_time, visit.end_time):
+                    raise PlanEditInvalid(f"That would move the pinned item {stop.name}. Remove it first.")
+                if visits and stop.start_time < visits[-1].start_time:
+                    raise PlanEditInvalid(f"{stop.name} starts before the visit ahead of it. Visits must be in time order.")
+                pinned_kept.add(pinned_id)
+                here, there = _point(visits[-1].location) if visits else None, _point(stop.location)
+                visits.append(stop.model_copy(update={
+                    "travel_minutes_from_previous": travel_minutes(here, there, config) if here and there else 0}))
+                continue
             if visit.place_id is not None:
                 if visit.place_id in placed:
                     raise PlanEditInvalid(f"{visit.name} is in the plan twice. Remove one of them.")
@@ -182,6 +202,11 @@ def apply_plan_edits(
             "pillar_place_id": day.pillar_place_id if kept_pillar else None,
             "pillar_name": day.pillar_name if kept_pillar else None,
         }))
+
+    left_out = [stop for pid, (_, stop) in pinned.items() if pid not in pinned_kept]
+    if left_out:
+        raise PlanEditInvalid(f"That would remove the pinned item {left_out[0].name}. Remove it from the trip's pinned "
+                              "items instead.")
 
     changed: list[Recommendation] = []
     for rec in recs:

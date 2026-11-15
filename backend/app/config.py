@@ -67,6 +67,11 @@ class Settings(BaseSettings):
     chat_messages_per_minute: int = 6
     # Files shared in the assistant chat: each image or PDF is one call to the extract model.
     chat_uploads_per_minute: int = 6
+    # Events near a trip day (Story 10): Ticketmaster Discovery. Without a key the events list is empty ("not
+    # available"), unless events_fixture serves backend/fixtures/ticketmaster_sample.json instead (development only:
+    # refused when VERCEL_ENV is production).
+    ticketmaster_api_key: str = ""
+    events_fixture: bool = False
 
     model_config = SettingsConfigDict(
         env_file=ENV_FILE,

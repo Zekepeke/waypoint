@@ -73,6 +73,35 @@ class TripTooShort(DomainError): ...
 class PlacesUnavailable(DomainError): ...
 
 
+# ---- pinned items (Story 10) ----
+
+
+class PinnedOutsideTripDates(DomainError): ...
+
+
+class PinnedOverlap(DomainError): ...
+
+
+class AlreadyPinned(DomainError): ...
+
+
+class PinnedInvalidTime(DomainError): ...
+
+
+class MustVisitOverlap(DomainError): ...
+
+
+class PinnedItemNotFound(DomainError): ...
+
+
+class VenueUnreachable(DomainError): ...
+
+
+class PlanGenerationFailed(DomainError):
+    """Generation failed on our side (the place search, a data source or the planner), not anything the traveler
+    can change: nothing is saved, so the plan the trip had stays as it was."""
+
+
 class RecommendationsNotGenerated(DomainError): ...
 
 
@@ -297,6 +326,14 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     LocationNotAnArea: (422, "LOCATION_NOT_AN_AREA", "Each stop must be a city, region or park picked from the location search.", "stops"),
     TripTooShort: (422, "TRIP_TOO_SHORT", "This trip is too short to cover the driving between its stops. Add days or remove a stop.", None),
     PlacesUnavailable: (503, "PLACES_UNAVAILABLE", "We couldn't reach the places service. Please try again.", None),
+    PlanGenerationFailed: (502, "plan_generation_failed", "We couldn't generate your plan. Try again.", None),
+    PinnedOutsideTripDates: (422, "outside_trip_dates", "That day isn't one of this trip's days.", "date"),
+    PinnedOverlap: (422, "pinned_overlap", "This overlaps another pinned item. Remove it first.", None),
+    AlreadyPinned: (400, "already_pinned", "This event is already in your plan.", None),
+    PinnedInvalidTime: (422, "invalid_time", "Give a start and an end time, with the end after the start.", None),
+    MustVisitOverlap: (422, "must_visit_overlap", "This overlaps one of your must-visits. Move or remove it first.", None),
+    PinnedItemNotFound: (404, "pinned_item_not_found", "That pinned item isn't on this trip.", None),
+    VenueUnreachable: (422, "venue_unreachable", "You'll be too far from that venue that day.", None),
     MustVisitNotFound: (422, "MUST_VISIT_NOT_FOUND", "We couldn't find one of your must-visit places.", "mustVisit"),
     MustVisitOutsideTrip: (422, "MUST_VISIT_OUTSIDE_TRIP", "One of your must-visit places isn't on this trip.", "mustVisit"),
     MustVisitIsArea: (422, "MUST_VISIT_IS_AREA", "Must-visit places are specific places like sights or restaurants. Add towns and cities as stops instead.", "mustVisit"),

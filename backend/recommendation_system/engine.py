@@ -6,7 +6,7 @@ import asyncio
 import functools
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 from recommendation_system import budget, search
 from recommendation_system.config import RecommenderConfig
@@ -14,6 +14,7 @@ from recommendation_system.domain import Candidate, Place, ResolvedStop, ScoredC
 from recommendation_system.places import PlacesClient
 from recommendation_system.places.opening_hours import parse_opening_hours
 from recommendation_system.scheduling import PlanContext, plan_road_trip, plan_stay
+from recommendation_system.scheduling.pinned import FixedBlock, blocks_by_day, is_venue, skipped_meal_warnings
 from recommendation_system.scheduling.hub_trip import departure_day, plan_hub_trip
 from recommendation_system.schemas import (
     BudgetSummary,
@@ -111,9 +112,11 @@ async def generate(
     config: RecommenderConfig,
     pool: Optional[SearchPool] = None,
     now: Optional[datetime] = None,
+    pinned: Sequence[FixedBlock] = (),
 ) -> GenerationResult:
     """Full pipeline. Pass `pool` to re-plan from a stored search (no Places calls). The departure city, which
-    only prices the flight, is looked up alongside the search."""
+    only prices the flight, is looked up alongside the search. `pinned`: the trip's pinned items in its dates, which
+    stay days plan around (day_clock.py); they never change the search."""
     departure = budget.resolve_departure(request, client, config)
     excluded_places = list(request.excluded_places) + list(request.preferences.excluded_places)
     # Looked up alongside the search, which waits for them only when it picks a place by itself (a round trip's
@@ -124,12 +127,13 @@ async def generate(
         pool, resolved, areas = await asyncio.gather(search.build_pool(request, client, config, avoid), departure, excluded)
     else:
         resolved, areas = await asyncio.gather(departure, excluded)
-    return plan(request, pool, config, now, resolved, areas)
+    return plan(request, pool, config, now, resolved, areas, pinned)
 
 
 def plan(
     request: GenerateRequest, pool: SearchPool, config: RecommenderConfig, now: Optional[datetime] = None,
     departure: Optional[ResolvedStop] = None, excluded_areas: Optional[list[search.ExcludedArea]] = None,
+    pinned: Sequence[FixedBlock] = (),
 ) -> GenerationResult:
     """Plan the trip, then fit it to the budget: while it costs more than preferences.budgetUsd, plan again
     with expensive places scoring lower, a step stronger each time (budget.fit_strengths). Each pass is pure
@@ -148,12 +152,12 @@ def plan(
         result.budget = budget.with_estimates(result.budget, estimated_transport, per_night, result.days)
         return result
 
-    result = _plan_once(request, pool, config, now, transport, transit, 0.0, excluded_areas or [])
+    result = _plan_once(request, pool, config, now, transport, transit, 0.0, excluded_areas or [], pinned)
     if limit is None or result.budget is None or result.budget.total_usd <= limit:
         return finished(result)
     cheapest = result.budget.total_usd
     for strength in config.budget.fit_strengths:
-        attempt = _plan_once(request, pool, config, now, transport, transit, strength, excluded_areas or [])
+        attempt = _plan_once(request, pool, config, now, transport, transit, strength, excluded_areas or [], pinned)
         if attempt.budget is None:
             continue
         if attempt.budget.total_usd <= limit:
@@ -224,8 +228,10 @@ def _is_candidate_style_excluded(
 def _plan_once(
     request: GenerateRequest, pool: SearchPool, config: RecommenderConfig, now: datetime,
     transport: TransportCost, transit: float, strength: float, excluded_areas: list[search.ExcludedArea],
+    pinned: Sequence[FixedBlock] = (),
 ) -> GenerationResult:
     ctx = PlanContext.for_request(request, config)
+    ctx.fixed_blocks = blocks_by_day(pinned)
     warnings = list(pool.warnings)
 
     excluded_ids: set[str] = set()
@@ -271,6 +277,10 @@ def _plan_once(
                                   or c.place.name.strip().lower() in left_out_names))
         # A road trip's starting city is where the traveler already is: only breakfast is planned there.
         and (c.must_visit or c.category in meal_categories or not (road_trip and c.segment == "start"))
+        # A pinned item's venue is never also a visit or a meal, on any day: its pinned stop is the visit (a
+        # must-visit is the traveler's own choice and stays).
+        and (c.must_visit or not (pinned and any(is_venue(c.place.id, c.place.name, c.place.location, b)
+                                                for b in pinned)))
         and (
             not (excluded_ids or excluded_names)
             or not _is_candidate_excluded(
@@ -338,6 +348,9 @@ def _plan_once(
     warnings += [f"Couldn't fit {r.name} into your plan: {r.reason_text}" for r in must_visit_results
                  if r.status == "unscheduled" and r.reason in ("not_found", "is_area", "outside_trip")]
     warnings += _crowded_must_visit_days(days, request, ctx)
+    # Meals a stay day had no time for around its pinned items (travel days get theirs put in after planning).
+    warnings += [w for d in days if d.kind == "explore" and d.date in ctx.fixed_blocks
+                 for w in skipped_meal_warnings(d, ctx.fixed_blocks[d.date], config)]
     if strength > 0:
         budget.note_free_places(scored, costs, config)
     _price_days(days, scored, pool, config)

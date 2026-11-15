@@ -6,6 +6,9 @@
  * before it, and anything after it that would now overlap is pushed later. Nothing is ever pulled earlier, so
  * a gap the traveler leaves (free time, a long lunch) stays theirs. Days end at 23:59; a visit pushed past that
  * is squeezed in at the end and the edit reports it (`overran`) so the page can say so.
+ *
+ * Pinned stops (an event at a fixed time) never move: no edit retimes, moves, swaps or removes one (removing its
+ * pinned item does, on the server), and a visit that would overlap one is pushed past it instead.
  */
 
 import type { SwapSuggestion, TripLocation } from "@/app/trip-planning/page";
@@ -83,15 +86,35 @@ export function visitsOn(locations: TripLocation[], dayNumber: number): TripLoca
   return locations.filter((loc) => (loc.dayNumber ?? 1) === dayNumber);
 }
 
-/** Push each visit later where it would overlap the one before it; never pull one earlier. */
+/** A pinned stop: an event at a fixed time, which keeps its day and times. */
+export function isPinned(loc: Pick<TripLocation, "source" | "pinnedId">): boolean {
+  return loc.source === "pinned" || Boolean(loc.pinnedId);
+}
+
+/**
+ * Push each visit later where it would overlap the one before it; never pull one earlier. Pinned stops stay exactly
+ * where they are, and a visit that would overlap one goes after it; the day comes back in time order.
+ */
 function settle(visits: TripLocation[]): { visits: TripLocation[]; overran: boolean } {
   let overran = false;
   let prevStart = -1;
   let prevEnd: number | null = null;
+  const fixed = visits
+    .filter(isPinned)
+    .map((loc) => [toMinutes(loc.startTime) ?? 0, toMinutes(loc.endTime) ?? 0] as const);
   const settled = visits.map((loc) => {
+    if (isPinned(loc)) {
+      const end = toMinutes(loc.endTime);
+      if (end != null) prevEnd = Math.max(prevEnd ?? end, end);
+      return loc;
+    }
     const duration = visitMinutes(loc);
     let start = toMinutes(loc.startTime) ?? (prevEnd != null ? prevEnd + GAP_MIN : DEFAULT_START_MIN);
     if (prevEnd != null && start < prevEnd) start = prevEnd + GAP_MIN;
+    for (let clash = fixed.find(([s, e]) => start < e && start + duration > s); clash;
+      clash = fixed.find(([s, e]) => start < e && start + duration > s)) {
+      start = clash[1] + GAP_MIN;
+    }
     let end = start + duration;
     if (end > DAY_END_MIN) {
       overran = true;
@@ -102,7 +125,12 @@ function settle(visits: TripLocation[]): { visits: TripLocation[]; overran: bool
     prevEnd = end;
     return withTimes(loc, start, end);
   });
-  return { visits: settled, overran };
+  if (fixed.length === 0) return { visits: settled, overran };
+  const ordered = settled
+    .map((loc, i) => ({ loc, i, start: toMinutes(loc.startTime) ?? Number.MAX_SAFE_INTEGER }))
+    .sort((a, b) => a.start - b.start || a.i - b.i)
+    .map(({ loc }) => loc);
+  return { visits: ordered, overran };
 }
 
 /** The whole itinerary again, day by day, with `dayNumber`'s visits replaced. */
@@ -128,7 +156,7 @@ export function insertVisit(
 ): EditResult {
   const all = planDays(days, locations);
   const day = all.find((d) => d.dayNumber === dayNumber);
-  if (!day) return { locations, overran: false };
+  if (!day || isPinned(visit)) return { locations, overran: false };
   const without = locations.filter((loc) => loc.id !== visit.id);
   const visits = visitsOn(without, dayNumber);
   const at = Math.max(0, Math.min(index, visits.length));
@@ -146,14 +174,15 @@ export function insertVisit(
   return { locations: rebuild(without, all, dayNumber, settled.visits), overran: settled.overran };
 }
 
+/** Take a visit out of the itinerary. A pinned stop stays: it goes when its pinned item is removed. */
 export function removeVisit(locations: TripLocation[], id: string): TripLocation[] {
-  return locations.filter((loc) => loc.id !== id);
+  return locations.filter((loc) => loc.id !== id || isPinned(loc));
 }
 
 /** Swap one visit for another place in the same time slot. */
 export function replaceVisit(locations: TripLocation[], id: string, replacement: TripLocation): TripLocation[] {
   return locations.map((loc) => {
-    if (loc.id !== id) return loc;
+    if (loc.id !== id || isPinned(loc)) return loc;
     const start = toMinutes(loc.startTime);
     const end = toMinutes(loc.endTime);
     const placed: TripLocation = {
@@ -185,7 +214,7 @@ export function retimeVisit(
   const target = locations.find((loc) => loc.id === id);
   const start = toMinutes(startTime);
   const end = toMinutes(endTime);
-  if (!target || start == null || end == null || end <= start) return { locations, overran: false };
+  if (!target || isPinned(target) || start == null || end == null || end <= start) return { locations, overran: false };
   const allDays = planDays(days, locations);
   const fromDayNumber = target.dayNumber ?? 1;
   const toDayNumber = targetDayNumber ?? fromDayNumber;
@@ -378,7 +407,8 @@ export function toPlanEdit(locations: TripLocation[], days: PlanDaySummary[]): P
     activities: visitsOn(locations, day.dayNumber)
       .filter((loc) => toMinutes(loc.startTime) != null && toMinutes(loc.endTime) != null)
       .map((loc) => ({
-        placeId: loc.placeId || loc.place_id || null,
+        placeId: isPinned(loc) ? null : loc.placeId || loc.place_id || null,
+        pinnedId: loc.pinnedId ?? null,
         name: loc.name,
         isMeal: Boolean(loc.isMeal),
         startTime: toClock(toMinutes(loc.startTime)!),

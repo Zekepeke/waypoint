@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import Field
 
@@ -57,6 +57,11 @@ class TransitWeather(CamelModel):
     waypoints: list[WaypointWeather] = Field(default_factory=list)
 
 
+# Who put a visit in the plan: the planner, a traveler (hand-added, a swap, the assistant, from the trip's own places)
+# or a pinned item with a fixed time (an event). Set on the server only (edits.py), never taken from the client.
+ActivitySource = Literal["planner", "user", "pinned"]
+
+
 class Activity(CamelModel):
     place_id: Optional[str] = None  # None for a placeholder (e.g. "Lunch on the road")
     name: str
@@ -73,6 +78,9 @@ class Activity(CamelModel):
     rating: Optional[float] = None
     user_rating_count: int = 0
     must_visit: bool = False  # on the traveler's must-visit list: always kept in the plan
+    # Visits stored before this field existed read as "planner" (the hand-added ones among them can't be told apart).
+    source: ActivitySource = "planner"
+    pinned_id: Optional[str] = None  # a pinned stop's item (trip.pinnedItems[].id); it has no place_id
     # What it costs one traveler (an estimate, budget/pricing.py) and why: "Free entry (OpenStreetMap)",
     # "Typical museum ticket in Spain". None on plans made before costs were estimated.
     estimated_cost_usd: Optional[float] = None

@@ -9,7 +9,6 @@ import pytest
 
 from app.repositories import personal_plans as repo
 from app.services import account_deletion
-from app.tests.conftest import make_user
 from app.tests.test_collab_editing import Collab
 
 
@@ -83,6 +82,20 @@ def test_create_update_and_delete_leave_the_group_trip_untouched(collab):
     assert after == before  # days, the whole trip doc (excludedLocations, mustVisit, version...) and live/state
     assert "mustVisit" not in before[1] or after[1]["mustVisit"] == before[1]["mustVisit"]
     assert collab.version == collab.live_version
+
+
+def test_a_place_added_to_my_plan_is_mine_and_the_copied_visits_keep_the_planners(collab):
+    day = first_day(collab)
+    assert collab.as_(collab.editor).post(url(collab, day)).status_code == 201
+    mine = my_plan(collab, collab.editor, day)
+    assert {a["source"] for a in mine["activities"]} == {"planner"}  # a copy of the group day
+    edit = [{k: a[k] for k in ("placeId", "name", "isMeal", "startTime", "endTime")} for a in mine["activities"]]
+    added = collab.suggestion()
+    res = collab.as_(collab.editor).put(url(collab, day), json={"activities": [*edit, added]})
+    assert res.status_code == 200, res.text
+    sources = {a["placeId"] or a["name"]: a["source"] for a in res.json()["activities"]}
+    assert sources.pop(added["placeId"]) == "user"
+    assert set(sources.values()) == {"planner"}
 
 
 def test_member_b_cant_read_or_change_member_as_plan(collab):

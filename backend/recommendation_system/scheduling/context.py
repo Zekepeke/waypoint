@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional
+from datetime import date
+from typing import TYPE_CHECKING, Optional
 
 from recommendation_system.config import MealWindow, RecommenderConfig
 from recommendation_system.schemas import GenerateRequest
+
+if TYPE_CHECKING:
+    from recommendation_system.scheduling.pinned import FixedBlock
 
 
 @dataclass
@@ -23,6 +27,9 @@ class PlanContext:
     food_excluded: bool = False
     food_preferred: bool = False
     user_stop_count: Optional[int] = None  # road trips: the first this-many stops are the traveler's, the rest ours
+    # The trip's pinned items (events at a fixed time) by day, in time order: a day's clock plans around them
+    # (day_clock.py). Empty for a trip without any, which plans exactly as before they existed.
+    fixed_blocks: dict[date, list["FixedBlock"]] = field(default_factory=dict)
 
     @classmethod
     def for_request(cls, request: GenerateRequest, config: RecommenderConfig) -> "PlanContext":

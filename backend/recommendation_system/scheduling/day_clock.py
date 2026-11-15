@@ -1,4 +1,15 @@
-"""Walks one day forward place by place, slotting breakfast, lunch and dinner in as their windows come up."""
+"""Walks one day forward place by place, slotting breakfast, lunch and dinner in as their windows come up.
+
+A day with pinned items (events at a fixed time, PlanContext.fixed_blocks) is walked around them: nothing is planned
+over one, and nothing so close before it that there's no time to get to its venue. When the next thing doesn't fit
+before an item, the clock goes to the venue for it and carries on from there when it ends. A meal that can't go
+before it in its window moves after it if that's still within the window, else earlier: as late as still makes the
+item with PRE_EVENT_ARRIVAL_MIN to spare, and no earlier than EARLY_MEAL_MIN before the window opens (dinner
+17:45-19:00 before a 19:30 show 10 minutes away), skipped
+only when even that doesn't fit. While such a meal is still to come, the time it needs is kept free, and the clock
+only moves past the item once nothing else fits before it (retry_around_blocks, shortest visits first). Nothing is
+planned after an evening item (one that ends after the last meal could start). No pinned venue is planned as a visit
+or a meal (engine.py leaves them out of the trip). A day without any is walked exactly as before."""
 
 from __future__ import annotations
 
@@ -9,6 +20,14 @@ from recommendation_system import geo
 from recommendation_system.config import MealWindow
 from recommendation_system.domain import LatLng, ScoredCandidate
 from recommendation_system.scheduling.context import PlanContext
+from recommendation_system.scheduling.pinned import (
+    EARLY_MEAL_MIN,
+    END_OF_DAY,
+    PRE_EVENT_ARRIVAL_MIN,
+    FixedBlock,
+    is_venue,
+    pinned_activity,
+)
 from recommendation_system.scheduling.timing import (
     earliest_open,
     sunday_weekday,
@@ -19,6 +38,8 @@ from recommendation_system.scheduling.timing import (
     visit_minutes,
 )
 from recommendation_system.schemas import Activity
+
+
 
 
 class DayClock:
@@ -35,6 +56,48 @@ class DayClock:
         self.pending = list(ctx.meal_windows())
         self.activities: list[Activity] = []
         self.has_stop = False
+        self.blocks: list[FixedBlock] = list(ctx.fixed_blocks.get(day, ()))  # still ahead today, in time order
+        self.venues: tuple[FixedBlock, ...] = tuple(self.blocks)
+
+    # -- pinned items --
+
+    def _at_venue(self, sc: ScoredCandidate) -> bool:
+        """Whether sc is one of today's pinned venues (planned as the pinned stop, never as a visit or meal too)."""
+        return any(is_venue(sc.place.id, sc.place.name, sc.place.location, b) for b in self.venues)
+
+    def _leaves_time_for_next_block(self, end: int, there: Optional[LatLng]) -> bool:
+        if not self.blocks:
+            return True
+        block = self.blocks[0]
+        travel = travel_minutes(there, block.location, self.ctx.config) if there is not None else 0
+        return end + travel <= block.start
+
+    def _attend_next_block(self) -> None:
+        """Go to the next pinned item's venue for it: its stop, at its time; the clock carries on when it ends."""
+        block = self.blocks.pop(0)
+        travel = travel_minutes(self.location, block.location, self.ctx.config) if self.location is not None else 0
+        self.activities.append(pinned_activity(block).model_copy(update={"travel_minutes_from_previous": travel}))
+        self.t = max(self.t, min(block.end, END_OF_DAY))
+        self.location = block.location
+        self.has_stop = True
+
+    def _fits_after_a_block(self, sc: ScoredCandidate, duration: int, latest_end: int, max_wait: Optional[int]) -> bool:
+        """Whether sc could be visited after one of the pinned items still ahead (before the one after it)."""
+        cfg = self.ctx.config
+        t = self.t
+        for i, block in enumerate(self.blocks):
+            if self._is_evening(block):
+                return False
+            t = max(t, min(block.end, END_OF_DAY))
+            nxt = self.blocks[i + 1] if i + 1 < len(self.blocks) else None
+            arrive = round_up(t + cfg.day.buffer_min + travel_minutes(block.location, sc.place.location, cfg),
+                              cfg.travel.round_to_min)
+            limit = latest_end if nxt is None else min(
+                latest_end, nxt.start - travel_minutes(sc.place.location, nxt.location, cfg))
+            start = earliest_open(sc, self.day, arrive, duration, limit, cfg.schedule.open_check_step_min)
+            if start is not None and (max_wait is None or start - arrive <= max_wait):
+                return True
+        return False
 
     def _arrival(self, sc: ScoredCandidate, window: MealWindow) -> int:
         """When the meal there would start: after getting there from here, and no earlier than the window."""
@@ -54,7 +117,7 @@ class DayClock:
         if self.meal_pool is not None:
             for sc in self.pinned_meals:
                 if (sc.category in window.categories and sc.place.id not in self.ctx.used_meals
-                        and self._open_for_meal(sc, window, wday)):
+                        and self._open_for_meal(sc, window, wday) and not (self.venues and self._at_venue(sc))):
                     return sc
         if not self.meal_pool:
             return None
@@ -64,6 +127,7 @@ class DayClock:
             if sc.category in window.categories and sc.place.id not in self.ctx.used_meals
             and sc.place.primary_type not in avoid and not avoid.intersection(sc.place.types)
             and self._open_for_meal(sc, window, wday)
+            and not (self.venues and self._at_venue(sc))
         ]
         if not options or self.location is None:
             return options[0] if options else None
@@ -86,11 +150,15 @@ class DayClock:
             near = [sc for sc in options if geo.haversine_km(here, sc.place.location) <= self.ctx.config.schedule.meal_search_km]
             return near[0] if near else min(options, key=lambda sc: geo.haversine_km(here, sc.place.location))
 
-    def eat(self, label: str, window: MealWindow) -> None:
+    def eat(self, label: str, window: MealWindow, early: bool = False) -> None:
+        """`early`: the window was already moved earlier for a pinned item (no further fallback but skipping)."""
         step = self.ctx.config.travel.round_to_min
         start = round_up(max(self.t, window.earliest), step)
         spot = self._pick_spot(window)
         if spot is None:
+            if self.blocks and not self._leaves_time_for_next_block(start + window.duration_min, self.location):
+                self._eat_around_next_block(label, window, early)
+                return
             self.activities.append(placeholder_meal(label, start, start + window.duration_min))
             self.t = start + window.duration_min
             return
@@ -98,12 +166,108 @@ class DayClock:
         if self.location is not None:
             travel = travel_minutes(self.location, spot.place.location, self.ctx.config)
             start = round_up(max(self.t + travel, window.earliest), step)
+        if self.blocks and not self._leaves_time_for_next_block(start + window.duration_min, spot.place.location):
+            self._eat_around_next_block(label, window, early)
+            return
+        self._have_meal(spot, start, window.duration_min, travel)
+
+    def _have_meal(self, spot: ScoredCandidate, start: int, duration: int, travel: int) -> None:
         self.ctx.used_meals.add(spot.place.id)
         spot.status = "scheduled"
         spot.scheduled_date = self.day.isoformat()
-        self.activities.append(to_activity(spot, start, start + window.duration_min, travel, is_meal=True))
+        self.activities.append(to_activity(spot, start, start + duration, travel, is_meal=True))
         self.location = spot.place.location
-        self.t = start + window.duration_min
+        self.t = start + duration
+
+    def _eat_around_next_block(self, label: str, window: MealWindow, early: bool) -> None:
+        """The meal doesn't fit before the next pinned item in its window: after the item if that's still in the
+        window (picked near the venue then), else early before it, else it's skipped."""
+        if min(self.blocks[0].end, END_OF_DAY) <= window.latest:
+            self._attend_next_block()
+            self.eat(label, window, early)
+        elif not early:
+            self._eat_early(label, window)
+
+    def _eat_early(self, label: str, window: MealWindow) -> None:
+        """The meal before the next pinned item, before its window opens: as late as still gets the traveler to the
+        venue PRE_EVENT_ARRIVAL_MIN before it starts (dinner 17:45-19:00 before a 19:30 show 10 minutes away), and no
+        earlier than EARLY_MEAL_MIN before the window. When that leaves less to spare, it's at the earliest; skipped
+        only when it doesn't make the item at all."""
+        cfg = self.ctx.config
+        step = cfg.travel.round_to_min
+        block = self.blocks[0]
+        lo = max(0, window.earliest - EARLY_MEAL_MIN)
+
+        def latest_start(there: Optional[LatLng]) -> int:
+            to_venue = travel_minutes(there, block.location, cfg) if there is not None else 0
+            return (block.start - PRE_EVENT_ARRIVAL_MIN - to_venue - window.duration_min) // step * step
+
+        # Picked for (and checked open at) about when it will be eaten, which getting there may still push later.
+        spot = self._pick_spot(window.model_copy(update={"earliest": max(lo, latest_start(self.location))}))
+        there = spot.place.location if spot is not None else self.location
+        travel = travel_minutes(self.location, there, cfg) if spot is not None and self.location is not None else 0
+        arrive = round_up(self.t + travel, step)
+        start = max(arrive, lo, latest_start(there))
+        if spot is not None and not spot.place.is_open_for(sunday_weekday(self.day), start, start + window.duration_min):
+            start = self._arrival(spot, window.model_copy(update={"earliest": max(lo, latest_start(self.location))}))
+        if not self._leaves_time_for_next_block(start + window.duration_min, there):
+            return  # no time for it before the item: skipped (a warning says so)
+        if spot is None:
+            self.activities.append(placeholder_meal(label, start, start + window.duration_min))
+            self.t = start + window.duration_min
+            return
+        self._have_meal(spot, start, window.duration_min, travel)
+
+    def _is_evening(self, block: FixedBlock) -> bool:
+        """An item that ends after the day's last meal could start: nothing else is planned after it (a park at 22:00
+        after a show isn't a visit); what didn't fit before it goes to another day."""
+        return min(block.end, END_OF_DAY) > max(w.latest for _, w in self.ctx.meal_windows())
+
+    def retry_around_blocks(self, deferred: list[ScoredCandidate], latest_end: int) -> list[ScoredCandidate]:
+        """What didn't fit on the first pass of a day with pinned items, tried again shortest first (so a quick visit
+        takes the time before an item instead of a long one being pushed past it); each time nothing more fits
+        before the next item, the clock goes past it (go_past_next_block) and what's left is tried after it. Returns
+        what still doesn't fit."""
+        cfg = self.ctx.config
+        remaining = sorted(deferred, key=lambda sc: visit_minutes(sc, cfg))
+        while True:
+            remaining = [sc for sc in remaining if self.try_visit(sc, latest_end, None) is None]
+            if not remaining or not self.go_past_next_block():
+                return remaining
+
+    def go_past_next_block(self) -> bool:
+        """Nothing more fits before the next pinned item: have the meals that have to go before it, then go to it, so
+        what's left can be tried after it. False when there's no item ahead, or it's an evening one."""
+        if not self.blocks or self._is_evening(self.blocks[0]):
+            return False
+        block = self.blocks[0]
+        while self.pending:
+            label, window = self.pending[0]
+            if window.earliest - EARLY_MEAL_MIN >= block.start or min(block.end, END_OF_DAY) <= window.latest:
+                break  # it can still be had after the item
+            self.pending.pop(0)
+            if self.t <= window.latest:
+                self.eat(label, window)
+        self._attend_next_block()
+        return True
+
+    def _meal_room_before_next_block(self, there: LatLng) -> Optional[int]:
+        """The latest a visit at `there` may end so the next meal still fits early before the next pinned item, or
+        None when no meal needs the room: one that can't go after the item nor in its window before it, but fits from
+        up to EARLY_MEAL_MIN earlier. Without it, a visit that starts before the meal is due could take the time it
+        needs, and the PRE_EVENT_ARRIVAL_MIN after it. The meal spot isn't picked yet, so getting to it and from it to
+        the venue is taken as twice the way from the visit to the venue."""
+        if not self.blocks or not self.pending:
+            return None
+        block = self.blocks[0]
+        _, window = self.pending[0]
+        must_go_before = min(block.end, END_OF_DAY) > window.latest
+        no_room_in_window = window.earliest + window.duration_min > block.start
+        fits_early = window.earliest - EARLY_MEAL_MIN + window.duration_min <= block.start
+        if must_go_before and no_room_in_window and fits_early:
+            return (block.start - PRE_EVENT_ARRIVAL_MIN - window.duration_min
+                    - 2 * travel_minutes(there, block.location, self.ctx.config))
+        return None
 
     def start_day(self, near: Optional[LatLng]) -> None:
         """Breakfast first, picked near where the day's activities are."""
@@ -126,24 +290,44 @@ class DayClock:
             break
 
     def finish_meals(self) -> None:
+        """The day's last meals, then the pinned items still ahead (the day always has every one of its own)."""
         for label, window in self.pending:
             if self.t <= window.latest:
                 self.eat(label, window)
         self.pending = []
+        while self.blocks:
+            self._attend_next_block()
 
     def try_visit(self, sc: ScoredCandidate, latest_end: int, max_wait: Optional[int]) -> Optional[int]:
-        """Place sc if it fits; returns its start minute, or None (only a meal that came due is kept)."""
+        """Place sc if it fits; returns its start minute, or None (only a meal that came due is kept, and a pinned
+        item the clock went to so sc could fit after it). With pinned items ahead, sc goes before the next one if it
+        ends in time to get to its venue, else after it (or a later one) when it fits there."""
         cfg = self.ctx.config
         duration = visit_minutes(sc, cfg)
-        buffer = cfg.day.buffer_min if self.has_stop else 0
-        travel = travel_minutes(self.location, sc.place.location, cfg) if self.location else 0
-        self.meals_due(self.t + buffer + travel + duration)
-        if self.location is not None:
-            travel = travel_minutes(self.location, sc.place.location, cfg)  # a meal may have moved us
-        arrive = round_up(self.t + buffer + travel, cfg.travel.round_to_min)
-        start = earliest_open(sc, self.day, arrive, duration, latest_end, cfg.schedule.open_check_step_min)
-        if start is None or (max_wait is not None and start - arrive > max_wait):
-            return None
+        if self.venues and self._at_venue(sc):
+            return None  # the pinned item's own venue: its stop is the visit
+        while True:
+            buffer = cfg.day.buffer_min if self.has_stop else 0
+            travel = travel_minutes(self.location, sc.place.location, cfg) if self.location else 0
+            self.meals_due(self.t + buffer + travel + duration)
+            if self.location is not None:
+                travel = travel_minutes(self.location, sc.place.location, cfg)  # a meal may have moved us
+            arrive = round_up(self.t + buffer + travel, cfg.travel.round_to_min)
+            block = self.blocks[0] if self.blocks else None
+            limit = latest_end if block is None else min(
+                latest_end, block.start - travel_minutes(sc.place.location, block.location, cfg))
+            meal_room = self._meal_room_before_next_block(sc.place.location)
+            if meal_room is not None:
+                limit = min(limit, meal_room)
+            start = earliest_open(sc, self.day, arrive, duration, limit, cfg.schedule.open_check_step_min)
+            if start is not None and (max_wait is None or start - arrive <= max_wait):
+                break
+            # A meal still to be had before the item keeps the clock before it: something else may fit there yet
+            # (go_past_next_block moves on once nothing does).
+            if block is None or meal_room is not None or not self._fits_after_a_block(
+                    sc, duration, latest_end, max_wait):
+                return None
+            self._attend_next_block()
         self.activities.append(to_activity(sc, start, start + duration, travel))
         self.t = start + duration
         self.location = sc.place.location

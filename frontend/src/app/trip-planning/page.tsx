@@ -6,7 +6,9 @@ import { useRouter, useSearchParams } from "next/navigation";
 import {
   ApiError,
   TRIP_CONFLICT_MESSAGE,
+  isPlanGenerationFailed,
   isTripConflict,
+  PLAN_GENERATION_FAILED_MESSAGE,
   onTripConflict,
   generateAndGetPlan,
   getTripRoute,
@@ -15,6 +17,10 @@ import {
   prefetchPlacePhotos,
   setPhotoTrip,
   savePlanDays,
+  addPinnedItem,
+  removePinnedItem,
+  type PinnedItemAdded,
+  type PinnedItemCreate,
   shareTripLocation,
   stopSharingTripLocation,
   updateTripBudget,
@@ -91,6 +97,7 @@ import {
   suggestionsForSlot,
   toMinutes,
   toPlanEdit,
+  isPinned,
   validateActivityDateInTrip,
   validateModifiedLocations,
   visitFromSuggestion,
@@ -113,6 +120,12 @@ import { candidatesFromLocations, firstPinNumber, withPersonalStops } from "@/li
 import { groupAddRefusal, shownStopCount, usePersonalPlans } from "@/lib/usePersonalPlans";
 
 import SuggestionVoteButtons from "@/components/planning/SuggestionVoteButtons";
+import PlanRetryAlert from "@/components/planning/PlanRetryAlert";
+import FlaggedPinnedItems from "@/components/planning/FlaggedPinnedItems";
+import NearbyEventsDialog from "@/components/events/NearbyEventsDialog";
+import { summarizeAdded } from "@/lib/pinnedEvents";
+
+const PLAN_DATES_MISMATCH_MESSAGE = "Your plan doesn't match your trip dates. Try again to update it.";
 import PlaceFacts from "@/components/PlaceFacts";
 import BudgetTracker, { CostBadge, liveTripBudget } from "@/components/itinerary/BudgetTracker";
 import { fareOf, type SideTripsCost, type StayCost } from "@/lib/tripCosts";
@@ -1056,12 +1069,15 @@ function TripPlanningContent({
       setPlanDays(adapted.days);
       followUpWhileEnriching(plan, { days: adapted.days, locations: adapted.locations });
       setEditedByHand(false);
+      setPlanFailed(false);
       setSelectedId(null);
       setShowDetails(false);
       flash(done, 4000);
       setCurrentSaveStatus("Saved to cloud");
     } catch (err) {
-      if (!isTripConflict(err)) {
+      if (isPlanGenerationFailed(err)) {
+        showPlanGenerationFailed(); // what the trip leaves out was saved; only the new plan wasn't made
+      } else if (!isTripConflict(err)) {
         setExcludedError(
           err instanceof ApiError ? err.message : "Couldn't update what this trip leaves out. Please try again."
         );
@@ -1074,6 +1090,11 @@ function TripPlanningContent({
 
   async function excludeFromTrip(target: TripLocation | SwapSuggestion) {
     if (refuseViewOnlyEdit()) return;
+    if ("pinnedId" in target && target.pinnedId) {
+      // A pinned event isn't a place to leave out: removing it removes its pinned item (and only that).
+      await removePinned(target.pinnedId, target.name);
+      return;
+    }
     if (isPlanned(locations, target)) {
       const loc = target as TripLocation;
       const why = guard(loc, `${loc.name} is a must-visit place. Remove it from your must-visit places to take it out.`);
@@ -1145,11 +1166,13 @@ function TripPlanningContent({
       setPlanDays(adapted.days);
       followUpWhileEnriching(plan, { days: adapted.days, locations: adapted.locations });
       setEditedByHand(false);
+      setPlanFailed(false);
       setCurrentSaveStatus("Saved to cloud");
       flash(plan.budget?.message ?? "Itinerary replanned for your new budget.", 4500);
     } catch (err) {
       setCurrentSaveStatus("Not saved");
       if (isTripConflict(err)) return; // the trip-conflict effect shows the toast and the latest trip
+      if (isPlanGenerationFailed(err)) showPlanGenerationFailed();
       throw err instanceof ApiError ? new Error(err.message) : err;
     }
   }
@@ -1218,12 +1241,17 @@ function TripPlanningContent({
           : undefined
       );
       setEditedByHand(false);
+      setPlanFailed(false);
       setCurrentSaveStatus("Saved to cloud");
       flash("Updated trip dates and replanned your itinerary.", 4000);
     } catch (err) {
       setCurrentSaveStatus("Saved locally");
       if (isTripConflict(err)) {
         // the trip-conflict effect shows the toast and the latest trip, with its own dates
+      } else if (isPlanGenerationFailed(err)) {
+        // The dates were saved but the plan wasn't replanned: show the plan as it's stored, not the local guess.
+        showPlanGenerationFailed();
+        await refreshWorkspaceRef.current?.({ force: true });
       } else if (err instanceof ApiError && err.status === 422) {
         showEditError(err.message);
       } else {
@@ -1356,6 +1384,7 @@ function TripPlanningContent({
           }
         } catch (genErr) {
           console.warn("Could not generate on-demand recommendations:", genErr);
+          if (isMounted && isPlanGenerationFailed(genErr)) showPlanGenerationFailed();
         }
       }
       if (!isMounted) return;
@@ -2254,6 +2283,99 @@ function TripPlanningContent({
   const editErrorTimer = useRef<number | null>(null);
   const editWarningTimer = useRef<number | null>(null);
 
+  // Generating the plan failed on the backend (502 plan_generation_failed): nothing was saved, so the plan shown is the
+  // one the trip still has. Stays up, with Try again, until a plan is made or the traveler dismisses it.
+  const [planFailed, setPlanFailed] = useState(false);
+  const [retryingPlan, setRetryingPlan] = useState(false);
+
+  // The saved plan's days don't cover the trip's dates (its first day, last day or number of days differ): the dates
+  // changed and the replan that should have followed didn't happen. Only people who can replan are told; a dates
+  // change still in flight already shows its own new days.
+  const [mismatchDismissed, setMismatchDismissed] = useState(false);
+  const planDates = planDaysState.map((d) => d.planDate).filter((d): d is string => Boolean(d));
+  const tripDayCount =
+    loadedTrip?.startDate && loadedTrip?.endDate ? getTripDayCount(loadedTrip.startDate, loadedTrip.endDate) : null;
+  const planDatesMismatch =
+    canEditMustVisit &&
+    !communityView &&
+    !pageLoading &&
+    !isUpdatingDates &&
+    tripDayCount !== null &&
+    planDates.length > 0 &&
+    (planDates[0] !== loadedTrip?.startDate ||
+      planDates[planDates.length - 1] !== loadedTrip?.endDate ||
+      planDates.length !== tripDayCount);
+
+  function showPlanGenerationFailed() {
+    setEditError(null);
+    setPlanFailed(true);
+  }
+
+  async function retryPlanGeneration() {
+    if (!tripId || retryingPlan) return;
+    setRetryingPlan(true);
+    setCurrentSaveStatus("Replanning…");
+    try {
+      await flushPlanSave();
+      const token = (await firebaseUser?.getIdToken()) ?? undefined;
+      await generateAndGetPlan(tripId, token);
+      await refreshWorkspaceRef.current?.({ force: true }); // shows the new plan as the backend stored it
+      setPlanFailed(false);
+      setEditedByHand(false);
+      setCurrentSaveStatus("Saved to cloud");
+      flash("Your plan is ready.", 4000);
+    } catch (err) {
+      setCurrentSaveStatus("Not saved");
+      if (isPlanGenerationFailed(err)) return; // still failing: the alert stays, with Try again
+      setPlanFailed(false);
+      if (!isTripConflict(err)) showEditError(err instanceof ApiError ? err.message : PLAN_GENERATION_FAILED_MESSAGE);
+    } finally {
+      setRetryingPlan(false);
+    }
+  }
+
+  // Events near a day, and pinning one to the plan (Story 10). The day whose events dialog is open, if any.
+  const [eventsDay, setEventsDay] = useState<{ date: string; label: string } | null>(null);
+  // The Ticketmaster events already pinned: the dialog shows them as added rather than offering them again.
+  const pinnedEventIds = React.useMemo(
+    () =>
+      new Set(
+        (loadedTrip?.pinnedItems ?? [])
+          .filter((item) => item.sourceRef?.provider === "ticketmaster")
+          .map((item) => item.sourceRef!.id),
+      ),
+    [loadedTrip?.pinnedItems],
+  );
+
+  /** Pin an event: pending edits save first (each moves the version), then the new plan is shown with what moved. */
+  async function addPinned(item: PinnedItemCreate): Promise<PinnedItemAdded> {
+    if (!tripId) throw new Error("This trip isn't saved yet.");
+    await flushPlanSave();
+    const token = (await firebaseUser?.getIdToken()) ?? undefined;
+    const added = await addPinnedItem(tripId, item, token);
+    setEventsDay(null);
+    await refreshWorkspaceRef.current?.({ force: true });
+    const changes = summarizeAdded(added);
+    flash([`Added ${added.item.title} to the plan.`, ...changes].join(" "), changes.length > 0 ? 9000 : 4000);
+    return added;
+  }
+
+  /** Remove a pinned item and its stop (nothing else in the plan changes). */
+  async function removePinned(itemId: string, title: string) {
+    if (!tripId) return;
+    try {
+      await flushPlanSave();
+      const token = (await firebaseUser?.getIdToken()) ?? undefined;
+      await removePinnedItem(tripId, itemId, token);
+      await refreshWorkspaceRef.current?.({ force: true });
+      flash(`Removed ${title}.`, 4000);
+    } catch (err) {
+      if (!isTripConflict(err)) {
+        showEditError(err instanceof ApiError ? err.message : "Couldn't remove it. Please try again.");
+      }
+    }
+  }
+
   function showEditError(message: string, ms = 6500) {
     setNotice("");
     setEditWarning(null);
@@ -2673,6 +2795,7 @@ function TripPlanningContent({
   const handleEditLocation =
     onEditLocation ??
     ((location: TripLocation) => {
+      if (isPinned(location)) return; // a pinned event keeps its time
       setTimeEditorError(null);
       setEditingFocusField("time");
       setEditingTimeId(location.id);
@@ -3612,6 +3735,43 @@ function TripPlanningContent({
             </div>
           )}
 
+          {!accessDenied && !loadFailed && !communityView && (loadedTrip?.pinnedItems ?? []).some((i) => i.flagged) && (
+            <div className="mx-5 mt-3">
+              <FlaggedPinnedItems
+                items={loadedTrip?.pinnedItems ?? []}
+                canEdit={canEditMustVisit}
+                onRemove={(item) => removePinned(item.id, item.title)}
+              />
+            </div>
+          )}
+
+          {tripId && eventsDay && (
+            <NearbyEventsDialog
+              key={eventsDay.date}
+              open
+              onClose={() => setEventsDay(null)}
+              tripId={tripId}
+              date={eventsDay.date}
+              dayLabel={eventsDay.label}
+              pinnedEventIds={pinnedEventIds}
+              onAdd={addPinned}
+            />
+          )}
+
+          {!accessDenied && !loadFailed && (planFailed || (planDatesMismatch && !mismatchDismissed)) && (
+            <div className="mx-5 mt-3">
+              <PlanRetryAlert
+                message={planFailed ? PLAN_GENERATION_FAILED_MESSAGE : PLAN_DATES_MISMATCH_MESSAGE}
+                onRetry={() => void retryPlanGeneration()}
+                retrying={retryingPlan}
+                onDismiss={() => {
+                  setPlanFailed(false);
+                  setMismatchDismissed(true);
+                }}
+              />
+            </div>
+          )}
+
           {editError && (
             <div
               className="mx-5 mt-3 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2.5 text-xs text-red-700 font-medium flex items-start justify-between gap-2 shadow-2xs"
@@ -3867,9 +4027,28 @@ function TripPlanningContent({
                               </div>
                             </div>
 
-                            <span className="rounded-full bg-surface px-2.5 py-1 text-[11px] font-semibold text-muted shrink-0 border border-border/50">
-                              {stopCount(dayGroup)} {stopCount(dayGroup) === 1 ? "stop" : "stops"}
-                            </span>
+                            <div className="flex items-center gap-2 shrink-0">
+                              {canEditMustVisit && !communityView && dayGroup.planDate && (
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  aria-label={`Events near ${dayGroup.dayTitle}`}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    setEventsDay({
+                                      date: dayGroup.planDate!,
+                                      label: [dayGroup.dayTitle, dayGroup.dayDate].filter(Boolean).join(" · "),
+                                    });
+                                  }}
+                                  onKeyDown={(event) => event.stopPropagation()}
+                                >
+                                  Events
+                                </Button>
+                              )}
+                              <span className="rounded-full bg-surface px-2.5 py-1 text-[11px] font-semibold text-muted shrink-0 border border-border/50">
+                                {stopCount(dayGroup)} {stopCount(dayGroup) === 1 ? "stop" : "stops"}
+                              </span>
+                            </div>
                           </div>
 
                           {/* Weather of the day sitting below the day numbering title */}
@@ -3932,6 +4111,7 @@ function TripPlanningContent({
                               formatTimeWindow(location.startTime, location.endTime) ||
                               (location.status && location.status.includes(":") ? location.status : null);
                             const isDragged = dragging?.kind === "visit" && dragging.id === location.id;
+                            const pinned = isPinned(location);
                             const isSelected = selectedLocation?.id === location.id || selectedId === location.id;
                             const displayCategory =
                               location.category ||
@@ -3945,7 +4125,8 @@ function TripPlanningContent({
                                 <article
                                   id={`plan-visit-${location.id}`}
                                   onClick={() => selectLocation(location)}
-                                  draggable={canEditPlan && editingTimeId !== location.id}
+                                  draggable={canEditPlan && editingTimeId !== location.id && !pinned}
+                                  data-pinned={pinned || undefined}
                                   onDragStart={(event) => {
                                     event.dataTransfer.setData("text/plain", location.id);
                                     event.dataTransfer.effectAllowed = "move";
@@ -4047,8 +4228,9 @@ function TripPlanningContent({
                                             setEditingTimeId(null);
                                           }}
                                         />
-                                      ) : displayTimeWindow && !canEditPlan ? (
-                                        // Nothing to change for someone looking at the trip: the time as it is.
+                                      ) : displayTimeWindow && (!canEditPlan || pinned) ? (
+                                        // Nothing to change for someone looking at the trip, or for a pinned event (its
+                                        // time is fixed): the time as it is.
                                         <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-[#E2EBDC] text-[#2D4A22] border border-[#D0DFC6] w-fit">
                                           <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
                                             <circle cx="8" cy="8" r="7" />
@@ -4102,6 +4284,12 @@ function TripPlanningContent({
                                           {/* What it costs, for someone looking at the trip (planners see it in the budget) */}
                                           {viewOnly && location.estimatedCostUsd != null && <CostBadge visit={location} />}
 
+                                          {pinned && (
+                                            <span className="wp-tag" title="An event at a fixed time: it keeps its day and time">
+                                              Pinned
+                                            </span>
+                                          )}
+
                                           {/* Must-visit badge: the planners' list, not something a viewer acts on */}
                                           {!viewOnly && isGuarded(location) && (
                                             <span className="wp-tag" title="On the trip's must-visit list">
@@ -4110,8 +4298,28 @@ function TripPlanningContent({
                                           )}
                                         </div>
 
+                                        {/* A pinned event is only removed (with its pinned item), never retimed or moved */}
+                                        {canEditPlan && pinned && location.pinnedId && (
+                                          <div
+                                            className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-1 shrink-0 ml-auto"
+                                            onClick={(event) => event.stopPropagation()}
+                                          >
+                                            <button
+                                              type="button"
+                                              onClick={() => void removePinned(location.pinnedId!, location.name)}
+                                              className="text-muted hover:text-red-600 bg-surface/90 border border-border/70 p-1.5 cursor-pointer rounded-md hover:bg-surface transition-colors shadow-2xs"
+                                              aria-label={`Remove pinned event ${location.name}`}
+                                              title="Remove this pinned event"
+                                            >
+                                              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
+                                                <path d="M4 4l8 8M12 4l-8 8" />
+                                              </svg>
+                                            </button>
+                                          </div>
+                                        )}
+
                                         {/* Bottom-right Corner Edit & Remove Buttons */}
-                                        {canEditPlan && (
+                                        {canEditPlan && !pinned && (
                                           <div
                                             className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1 shrink-0 ml-auto"
                                             onClick={(event) => event.stopPropagation()}
@@ -4215,7 +4423,7 @@ function TripPlanningContent({
                         )}
                         <button
                           onClick={() => handleEditLocation(selectedLocation)}
-                          hidden={!canEditPlan}
+                          hidden={!canEditPlan || isPinned(selectedLocation)}
                           className="text-muted hover:text-ink bg-transparent border-0 p-0 cursor-pointer shrink-0"
                           aria-label={`Change the date or time of ${selectedLocation.name}`}
                           title="Change the date or time"
@@ -4256,7 +4464,7 @@ function TripPlanningContent({
                                 return iso ? ` · ${formatIsoDateDisplay(iso).replace(/,\s*\d{4}$/, "")}` : "";
                               })()}
                             </p>
-                            {canEditPlan && editingTimeId !== selectedLocation.id && (
+                            {canEditPlan && !isPinned(selectedLocation) && editingTimeId !== selectedLocation.id && (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -4304,7 +4512,7 @@ function TripPlanningContent({
                                   formatTimeWindow(selectedLocation.startTime, selectedLocation.endTime)}
                               </span>
                             </p>
-                            {canEditPlan && editingTimeId !== selectedLocation.id && (
+                            {canEditPlan && !isPinned(selectedLocation) && editingTimeId !== selectedLocation.id && (
                               <button
                                 type="button"
                                 onClick={() => {

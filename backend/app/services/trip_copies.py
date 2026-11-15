@@ -43,6 +43,7 @@ _SEARCH_COLLECTIONS = ("pool", "generation")  # what a copy that's planned again
 # its last edit (the copy's version history starts with the copy; the original's history isn't copied).
 _LEFT_BEHIND = (
     "flightRoute", "hotelOptions", "stayHotels", "sideTripFlights", "shareLink", "detailsHidden", "lastEdit",
+    "pinnedItems",  # an event's tickets are the original travelers', not the copy's (their stops are left out too)
     # A copy is planned anew: never finished or ended because the original was.
     "finishedAt", "finishedBy", "endedAt", "endedBy",
 )
@@ -206,6 +207,7 @@ def copy_trip(
             for doc in source_ref.collection(name).stream():
                 moved = shared_view.shift_dates(doc.to_dict() or {}, delta)
                 if name == "days":
+                    moved["activities"] = [a for a in moved.get("activities") or [] if a.get("source") != "pinned"]
                     copied_days.append(moved)
                 elif plan_copied and name == "generation" and doc.id == "latest":
                     moved = _with_travel(moved, copied_days, departure=departure, departure_name=starting_city,

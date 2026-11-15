@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI
@@ -8,7 +9,7 @@ from google.cloud.firestore import Client as FirestoreClient
 from app.config import get_settings
 from app.errors import register_error_handlers
 from app.firebase import get_db, init_app
-from app.routers import invites, packing, personal_plans, places, trip_history, trips, usernames, users
+from app.routers import events, invites, packing, personal_plans, pinned_items, places, trip_history, trips, usernames, users
 from recommendation_system.api import locations
 from recommendation_system.api import router as recommendations
 from recommendation_system.api import service as recommendation_service
@@ -22,6 +23,10 @@ from trip_assistant.api.dependencies import close_llm_client
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_app()
+    if get_settings().events_fixture:
+        logging.getLogger(__name__).warning(
+            "EVENTS_FIXTURE is on: events come from backend/fixtures/ticketmaster_sample.json when there's no "
+            "TICKETMASTER_API_KEY. Development only; never set it in production.")
     yield
     await recommendation_service.flush_pending_saves()  # plans generated but not yet saved
     await close_shared_http()
@@ -47,6 +52,8 @@ app.include_router(usernames.router)
 app.include_router(trips.router)
 app.include_router(trip_history.router)
 app.include_router(personal_plans.router)
+app.include_router(pinned_items.router)
+app.include_router(events.router)
 app.include_router(packing.router)
 app.include_router(invites.router)
 app.include_router(places.router)
