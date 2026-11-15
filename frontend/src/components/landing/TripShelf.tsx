@@ -420,10 +420,14 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
             ))}
           </div>
           <div className="lp-shelf-arrows">
-            <button type="button" className="lp-shelf-arrow" aria-label="Previous trips" disabled={edges.start} onClick={() => step(-1)}>
+            {/* aria-disabled, not disabled: Firefox restores a button's disabled state from before a reload onto the
+                server's HTML, which then doesn't match the page's first render (a hydration mismatch). */}
+            <button type="button" className="lp-shelf-arrow" aria-label="Previous trips" aria-disabled={edges.start}
+              onClick={() => !edges.start && step(-1)}>
               {ARROW("M19 12H5M11 6l-6 6 6 6")}
             </button>
-            <button type="button" className="lp-shelf-arrow" aria-label="More trips" disabled={edges.end} onClick={() => step(1)}>
+            <button type="button" className="lp-shelf-arrow" aria-label="More trips" aria-disabled={edges.end}
+              onClick={() => !edges.end && step(1)}>
               {ARROW("M5 12h14M13 6l6 6-6 6")}
             </button>
           </div>

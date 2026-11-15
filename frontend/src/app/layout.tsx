@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Bricolage_Grotesque, Figtree, Space_Mono } from "next/font/google";
 import "./globals.css";
 import { AuthProvider } from "@/context/AuthContext";
+import { AUTH_HINT_SCRIPT } from "@/lib/authHintScript";
 import PreconnectHosts from "@/components/PreconnectHosts";
 import SiteHeader from "@/components/SiteHeader";
 
@@ -43,8 +44,9 @@ export default function RootLayout({
       suppressHydrationWarning
     >
       <head>
-        {/* Applies the landing page's saved day/night choice before first paint, so night never flashes light. */}
-        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+        {/* Applies the landing page's saved day/night choice before first paint, so night never flashes light, and
+            marks a returning signed-in visitor (lib/authHint) so the nav's signed-in buttons show at first paint. */}
+        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT + AUTH_HINT_SCRIPT }} />
       </head>
       {/* Browser extensions (Grammarly and the like) add attributes to <body> before React hydrates. */}
       <body className="min-h-full flex flex-col" suppressHydrationWarning>

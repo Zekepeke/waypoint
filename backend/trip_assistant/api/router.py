@@ -78,6 +78,7 @@ from trip_assistant.api.schemas import (
     visible_messages,
 )
 from trip_assistant.attachments.models import Attachment
+from app.services.trip_ended import refuse_ended_trip_edits
 from trip_assistant.attachments.render import shared_file
 from trip_assistant.attachments.repository import AttachmentStore
 from trip_assistant.changes.repository import ChangeStore
@@ -105,7 +106,7 @@ logger = logging.getLogger(__name__)
 # Offered only in a conversation with a shared file in the replayed history or with the question.
 FILE_TOOLS = frozenset({"read_shared_file"})
 
-router = APIRouter(prefix="/trips", tags=["assistant"])
+router = APIRouter(prefix="/trips", tags=["assistant"], dependencies=[Depends(refuse_ended_trip_edits)])  # an ended trip takes no edits
 
 _ERRORS: dict[int | str, dict[str, Any]] = {
     401: {"model": ErrorResponse},

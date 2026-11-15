@@ -26,6 +26,7 @@ from recommendation_system.places.parsing import (
     rect_filter,
     text,
 )
+from recommendation_system.places.pacing import Breaker, Pacer
 from recommendation_system.places.photon import parse_osm_place_id
 
 logger = logging.getLogger(__name__)
@@ -41,6 +42,26 @@ def _plain(text: str) -> str:
     """Lowercase without accents: "Sagrada Família" and "Sagrada Familia" are the same name."""
     return "".join(c for c in unicodedata.normalize("NFKD", text.lower()) if not unicodedata.combining(c)).strip()
 UNSUPPORTED_CATEGORY = re.compile(r'Category \\?"([\w.\-]+)\\?" is not supported')
+
+
+# Shared by every Geoapify client in the process: its plan's limit is per key, not per request (search.geoapify_*).
+_pacer: Optional[Pacer] = None
+_breaker = Breaker("Geoapify")
+
+
+def _pace(config: RecommenderConfig) -> Pacer:
+    global _pacer
+    rate = config.search.geoapify_requests_per_second
+    if _pacer is None or _pacer.per_second != rate:
+        _pacer = Pacer(rate)
+    return _pacer
+
+
+def reset_geoapify_state() -> None:
+    """Tests: no pacing carried over, and the breaker closed."""
+    if _pacer is not None:
+        _pacer.reset()
+    _breaker.reset()
 
 
 class UnsupportedCategory(PlacesUnavailable):
@@ -64,14 +85,22 @@ class GeoapifyClient:
         if not self._key:
             logger.error("GEOAPIF_API_KEY is not set")
             raise PlacesUnavailable()
+        if _breaker.is_open():  # it isn't connecting: don't wait out another timeout for nothing
+            raise PlacesUnavailable()
+        await _pace(self._config).wait()  # under the free plan's requests a second
         async with self._limit:
             self.request_count += 1
             try:
                 res = await self._http.get(f"{BASE_URL}{path}", params={**params, "apiKey": self._key},
                                            **({"timeout": timeout_s} if timeout_s else {}))
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                _breaker.failed()
+                logger.warning("Geoapify request failed: %r", exc)
+                raise PlacesUnavailable() from exc
             except httpx.HTTPError as exc:
                 logger.warning("Geoapify request failed: %r", exc)
                 raise PlacesUnavailable() from exc
+        _breaker.succeeded()
         if missing_ok and res.status_code in (400, 404):
             return None
         if res.status_code == 400 and (bad := UNSUPPORTED_CATEGORY.search(res.text)):

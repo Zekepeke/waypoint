@@ -29,11 +29,11 @@ const SWAP_ICON = (
   </svg>
 );
 
-/** The flight card's buttons: Swap (light teal, black text) and Book (solid teal). */
+/** The flight card's buttons: Swap (light pine, black text) and Book (solid pine). */
 export const SWAP_BUTTON =
-  "px-2.5 py-1.5 rounded-lg text-xs font-semibold text-black bg-teal-500/10 hover:bg-teal-500/20 border border-teal-500/30 dark:bg-teal-900/30 dark:border-teal-700 transition-all cursor-pointer inline-flex items-center gap-1 shadow-xs";
+  "px-2.5 py-1.5 rounded-lg text-xs font-semibold text-black bg-amber/10 hover:bg-amber/20 border border-amber/30 dark:bg-amber/15 dark:border-amber/40 transition-all cursor-pointer inline-flex items-center gap-1 shadow-xs";
 const BOOK_BUTTON =
-  "inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-teal-600 hover:bg-teal-700 text-white shadow-xs transition-colors cursor-pointer no-underline";
+  "inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber hover:bg-(--color-accent-hover) text-white shadow-xs transition-colors cursor-pointer no-underline";
 
 function usd(n: number): string {
   return `$${Math.round(n).toLocaleString("en-US")}`;
@@ -88,8 +88,8 @@ export function HotelTrigger({
       title={open ? "Hide hotel details" : "Show hotel details and swap"}
       className={`w-full flex items-start gap-2 rounded-xl border px-3 py-2 text-xs transition-all cursor-pointer text-left ${
         open
-          ? "border-teal-500 bg-teal-600 text-white shadow-md shadow-teal-600/25 ring-2 ring-teal-500/20"
-          : "border-border/80 bg-panel/95 text-ink hover:border-teal-500/70 hover:bg-panel"
+          ? "border-amber bg-amber text-white shadow-md shadow-amber/25 ring-2 ring-amber/20"
+          : "border-border/80 bg-panel/95 text-ink hover:border-amber/70 hover:bg-panel"
       }`}
     >
       <span className="shrink-0 mt-0.5">{HOTEL_ICON}</span>
@@ -155,7 +155,7 @@ export default function HotelCard({
   return (
     <div
       onClick={(e) => e.stopPropagation()}
-      className="bg-panel/95 border border-teal-500/30 rounded-2xl shadow-sm overflow-hidden text-xs"
+      className="bg-panel/95 border border-amber/30 rounded-2xl shadow-sm overflow-hidden text-xs"
     >
       {/* Header, as the flight card's */}
       <div className="p-3 border-b border-border/60 bg-surface/50 flex items-center justify-between gap-2">
@@ -164,7 +164,7 @@ export default function HotelCard({
             <button
               type="button"
               onClick={() => setSwapping(false)}
-              className="inline-flex items-center gap-1 px-2 py-1 -ml-1 rounded-md text-xs font-semibold text-black hover:bg-teal-500/10 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 px-2 py-1 -ml-1 rounded-md text-xs font-semibold text-black hover:bg-amber/10 transition-colors cursor-pointer"
               title="Back to the chosen stay"
             >
               <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
@@ -173,7 +173,7 @@ export default function HotelCard({
               <span>Back</span>
             </button>
           ) : (
-            <div className="w-6 h-6 rounded-md bg-teal-500/10 text-black flex items-center justify-center shrink-0 border border-teal-500/20">
+            <div className="w-6 h-6 rounded-md bg-amber/10 text-black flex items-center justify-center shrink-0 border border-amber/20">
               {HOTEL_ICON}
             </div>
           )}
@@ -181,7 +181,7 @@ export default function HotelCard({
             {swapping ? `Select Hotel${place ? ` · ${place.split(",")[0]}` : ""}` : hotel.name}
           </span>
           {!swapping && (
-            <span className="shrink-0 px-1.5 py-0.5 rounded bg-teal-500/10 text-black border border-teal-500/20 text-[10px] font-bold font-mono uppercase">
+            <span className="shrink-0 px-1.5 py-0.5 rounded bg-amber/10 text-black border border-amber/20 text-[10px] font-bold font-mono uppercase">
               {hotel.tier}
             </span>
           )}
@@ -211,7 +211,7 @@ export default function HotelCard({
                 aria-pressed={tier === t}
                 className={`px-2 py-0.5 rounded-lg text-[10px] capitalize border cursor-pointer transition-colors ${
                   tier === t
-                    ? "bg-teal-600 text-white border-teal-600 font-semibold"
+                    ? "bg-amber text-white border-amber font-semibold"
                     : "bg-surface border-border text-muted hover:text-ink"
                 }`}
               >
@@ -226,7 +226,7 @@ export default function HotelCard({
                 <li
                   key={opt.id}
                   className={`rounded-xl border p-2 flex items-center gap-2.5 ${
-                    chosen ? "border-teal-500/50 bg-teal-500/5" : "border-border bg-panel hover:border-teal-500/40"
+                    chosen ? "border-amber/50 bg-amber/5" : "border-border bg-panel hover:border-amber/40"
                   }`}
                 >
                   <img
@@ -245,7 +245,7 @@ export default function HotelCard({
                   </div>
                   <span className="shrink-0 text-xs font-extrabold text-ink font-mono">{usd(opt.pricePerNightUsd)}</span>
                   {chosen ? (
-                    <span className="shrink-0 text-[9px] font-semibold text-emerald-700 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20">
+                    <span className="shrink-0 text-[9px] font-semibold text-(--color-success) bg-(--color-success-subtle) px-1.5 py-0.5 rounded border border-(--color-success)/20">
                       Chosen
                     </span>
                   ) : (
@@ -282,7 +282,7 @@ export default function HotelCard({
               )}
               <div className="flex items-center gap-1.5 flex-wrap">
                 {hotel.reviewScore != null && (
-                  <span className="text-[9px] font-semibold text-emerald-700 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20">
+                  <span className="text-[9px] font-semibold text-(--color-success) bg-(--color-success-subtle) px-1.5 py-0.5 rounded border border-(--color-success)/20">
                     {hotel.reviewScore.toFixed(1)} {reviewWord(hotel.reviewScore)}
                     {hotel.reviewCount ? ` (${hotel.reviewCount})` : ""}
                   </span>
@@ -315,8 +315,8 @@ export default function HotelCard({
                   {nights} night{nights === 1 ? "" : "s"}
                 </span>
                 <div className="h-0.5 w-full bg-border relative">
-                  <div className="w-1.5 h-1.5 rounded-full bg-teal-500 absolute -left-0.5 -top-0.5" />
-                  <div className="w-1.5 h-1.5 rounded-full bg-teal-500 absolute -right-0.5 -top-0.5" />
+                  <div className="w-1.5 h-1.5 rounded-full bg-amber absolute -left-0.5 -top-0.5" />
+                  <div className="w-1.5 h-1.5 rounded-full bg-amber absolute -right-0.5 -top-0.5" />
                 </div>
               </div>
               <div className="min-w-0 text-right">

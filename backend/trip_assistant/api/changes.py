@@ -23,6 +23,7 @@ from fastapi.concurrency import run_in_threadpool
 from app.config import Settings, get_settings
 from app.dependencies import require_profile
 from app.errors import ChangeAlreadyDecided, ChangeNotFound
+from app.services.trip_ended import refuse_ended_trip_edits
 from app.schemas.trips import TripOut
 from app.schemas.users import UserOut
 from recommendation_system.api import service as plan_service
@@ -42,7 +43,7 @@ from trip_assistant.changes.service import (
     undo_decision,
 )
 
-router = APIRouter(prefix="/trips", tags=["assistant"])
+router = APIRouter(prefix="/trips", tags=["assistant"], dependencies=[Depends(refuse_ended_trip_edits)])  # an ended trip takes no edits
 
 _DECISION_ERRORS = {**_ERRORS, 409: _ERRORS[404]}
 

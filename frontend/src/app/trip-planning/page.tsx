@@ -1,5 +1,6 @@
 "use client";
 
+import Icon from "@/components/Icon";
 import React, { useState, useEffect, useLayoutEffect, useRef, Suspense, type DragEvent, type ReactNode } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -25,6 +26,7 @@ import {
   updateTripBudget,
   updateTripDates,
   updateTripName,
+  setTripFinished,
   updateTripExcludedLocations,
   updateTripPreferences,
   selectTripFlightOption,
@@ -49,13 +51,18 @@ import {
   type TripRouteResult,
   type TripResponse,
   type TripType,
+  getTripVersionPreview,
+  restoreTripVersion,
+  type TripVersion,
+  type TripVersionPreview,
 } from "@/lib/api";
-import { buildFlightLegs, placeFlightLegs } from "@/lib/flightLegs";
+import { attachAirports, buildFlightLegs, placeFlightLegs } from "@/lib/flightLegs";
 import { buildTripLogistics } from "@/lib/calendarLogistics";
 import { LogisticsTimeline } from "@/components/calendar/TripLogistics";
 import { auth } from "@/lib/firebase";
 import { Button, Modal, Toast } from "@/components/ui";
 import TripMembersPanel from "@/components/planning/TripMembersPanel";
+import VersionHistoryPanel, { formatVersionTime } from "@/components/planning/VersionHistoryPanel";
 import {
   forgetSharedTripWorkspace,
   readSharedTripWorkspace,
@@ -278,6 +285,13 @@ const PREVIEW_TAG: Record<AssistantVisitChange, { label: string; className: stri
   moved: { label: "Moved here in this change", className: "text-(--color-warning)" },
   retimed: { label: "New time in this change", className: "text-(--color-warning)" },
   removed: { label: "Removed in this change", className: "text-muted line-through" },
+};
+// Previewing an earlier version: each stop is marked by how that version differs from the trip now.
+const VERSION_TAG: Record<AssistantVisitChange, { label: string; className: string }> = {
+  added: { label: "Removed since this version", className: "text-(--color-success)" },
+  moved: { label: "On another day now", className: "text-(--color-warning)" },
+  retimed: { label: "At another time now", className: "text-(--color-warning)" },
+  removed: { label: "Added since this version", className: "text-muted line-through" },
 };
 
 /** The trip is gone, or the signed-in user isn't on it (and it isn't public): show "no access", not the raw error. */
@@ -663,6 +677,10 @@ function TripPlanningContent({
 
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [isMembersOpen, setIsMembersOpen] = useState(false);
+  const [isVersionHistoryOpen, setIsVersionHistoryOpen] = useState(false);
+  // An earlier version shown on the planner in place of the trip (nothing changes until Restore).
+  const [versionPreview, setVersionPreview] = useState<TripVersionPreview | null>(null);
+  const [restoringVersion, setRestoringVersion] = useState(false);
   const [accessDenied, setAccessDenied] = useState(false);
   const [accessKind, setAccessKind] = useState<"missing" | "private">("private");
   // Bumped by "Try again" on a trip that failed to load: the loading effect runs again.
@@ -697,6 +715,9 @@ function TripPlanningContent({
       return next;
     });
   };
+
+  // Stable, so the budget dropdown's click-outside listener isn't re-added on every render.
+  const closeBudget = React.useCallback(() => setIsBudgetOpen(false), []);
 
   const toggleAssistantModal = () => {
     setAssistantOpen((prev) => {
@@ -785,6 +806,7 @@ function TripPlanningContent({
   }, [loadedTrip, profile]);
 
   async function handleToggleTripStyle(styleValue: string) {
+    if (refuseViewOnlyEdit()) return;
     const nextStyles = tripStyles.includes(styleValue)
       ? tripStyles.filter((s) => s !== styleValue)
       : [...tripStyles, styleValue];
@@ -805,6 +827,7 @@ function TripPlanningContent({
   }
 
   async function handleToggleTripExcludedStyle(styleValue: string) {
+    if (refuseViewOnlyEdit()) return;
     const nextExcluded = tripExcludedStyles.includes(styleValue)
       ? tripExcludedStyles.filter((s) => s !== styleValue)
       : [...tripExcludedStyles, styleValue];
@@ -825,6 +848,7 @@ function TripPlanningContent({
   }
 
   async function handleCycleTripStyle(styleValue: string) {
+    if (refuseViewOnlyEdit()) return;
     let nextStyles: string[];
     let nextExcluded: string[];
     if (tripStyles.includes(styleValue)) {
@@ -856,7 +880,18 @@ function TripPlanningContent({
   }
 
 
-  const savedMustVisit = loadedTrip?.mustVisit ?? [];
+  // While an earlier version is previewed, its settings are the ones shown (read-only), like its itinerary: the
+  // must-visits, excluded places and styles below all read the version's.
+  const shownTrip = React.useMemo<TripResponse | null>(
+    () => (versionPreview && loadedTrip ? { ...loadedTrip, ...versionPreview.trip } : loadedTrip),
+    [loadedTrip, versionPreview]
+  );
+  const savedMustVisit = shownTrip?.mustVisit ?? [];
+  const shownExcludedLocations = versionPreview
+    ? ((shownTrip?.preferences?.excludedLocations ?? shownTrip?.excludedLocations ?? []) as VerifiedPlace[])
+    : excludedLocations;
+  const shownTripStyles = versionPreview ? shownTrip?.preferences?.styles ?? [] : tripStyles;
+  const shownExcludedStyles = versionPreview ? shownTrip?.preferences?.excludedStyles ?? [] : tripExcludedStyles;
   const myRole = firebaseUser ? loadedTrip?.tripMembers?.[firebaseUser.uid]?.role : undefined;
   const mustVisitResults = useMustVisitResults(tripId);
   type MustVisitStop = { name: string; placeId?: string | null; mustVisit?: boolean };
@@ -877,6 +912,10 @@ function TripPlanningContent({
    * here would only last until the page reloads. Every edit that updates the page before saving checks this first.
    */
   function refuseViewOnlyEdit(): boolean {
+    if (versionPreview) {
+      showEditError("You're previewing an earlier version. Go back to the current trip to change it.");
+      return true;
+    }
     if (!tripId || canEditMustVisit) return false;
     showEditError("You can view this trip, but only its owner and editors can change it.");
     return true;
@@ -978,6 +1017,9 @@ function TripPlanningContent({
     setExcludedActivitiesFor(loadedTrip);
     setExcludedActivities((loadedTrip.preferences?.excludedActivities ?? []) as VerifiedPlace[]);
   }
+  const shownExcludedActivities = versionPreview
+    ? ((shownTrip?.preferences?.excludedActivities ?? []) as VerifiedPlace[])
+    : excludedActivities;
 
   /** Save the list of activities taken out. Nothing is planned again: the place is out of the itinerary and the
    * suggestions now, and every later replan leaves it out (the backend reads the list on each generation). */
@@ -1470,6 +1512,23 @@ function TripPlanningContent({
 
   // Copy to My Trips: signed out, sign in first and come back here with the dialog open (?copy=1).
   const [isCopyOpen, setIsCopyOpen] = useState(false);
+  // Finishing the planning: the trip then opens as itself and its shared photo album (/trip-album).
+  const [isFinishOpen, setIsFinishOpen] = useState(false);
+  const [finishing, setFinishing] = useState(false);
+  const [finishError, setFinishError] = useState<string | null>(null);
+  const finishPlanning = async () => {
+    if (!tripId) return;
+    setFinishing(true);
+    setFinishError(null);
+    try {
+      await flushPlanSave(); // what's being saved goes in first
+      await setTripFinished(tripId, true);
+      router.push(`/trip-album?id=${encodeURIComponent(tripId)}`);
+    } catch (err) {
+      setFinishError(err instanceof ApiError ? err.message : "We couldn't finish the plan. Try again.");
+      setFinishing(false);
+    }
+  };
   const copyAfterSignIn = searchParams.get("copy") === "1";
   const communityViaParam = searchParams.get("via") === "browse" ? "&via=browse" : "";
   // Only for trips the viewer isn't on (a premade or community trip, a shared link): not their own or ones they're
@@ -1511,8 +1570,16 @@ function TripPlanningContent({
       router.push(tripId ? `/calendar?id=${encodeURIComponent(tripId)}` : "/calendar");
     });
 
+  // The group packing list (Sprint 3, Story 4): its own page, like the calendar. Members only.
+  const handleViewPacking = tripId
+    ? () => {
+        void flushPlanSave();
+        router.push(routes.tripPacking(tripId));
+      }
+    : undefined;
+
   // Owners and editors can rearrange the plan (and a preview without a saved trip is the viewer's own).
-  const canEditPlan = (!tripId || canEditMustVisit) && previewChange === null;
+  const canEditPlan = (!tripId || canEditMustVisit) && previewChange === null && versionPreview === null;
   // Someone who can only look at the trip (a visitor, a shared link): nothing they do is saved, so no save status.
   const viewOnly = Boolean(tripId) && !canEditMustVisit;
   // A community or premade trip opened from Browse Trips or the homepage (their links add ?via=browse), by someone
@@ -1524,10 +1591,43 @@ function TripPlanningContent({
   useEffect(() => {
     if (communityView && tripId) router.replace(routes.tripPreview(tripId));
   }, [communityView, tripId, router]);
-  const preview = React.useMemo(
-    () => (previewChange ? previewLocations(locations, previewChange) : null),
-    [locations, previewChange]
+  // A trip whose planning is finished opens, for its people, as the trip and its photo album (its owner can take it
+  // back to planning from there). Anyone else looking at a shared trip still sees it here.
+  const finishedForMe = Boolean(loadedTrip?.finishedAt && myRole);
+  useEffect(() => {
+    if (finishedForMe && tripId) router.replace(`/trip-album?id=${encodeURIComponent(tripId)}`);
+  }, [finishedForMe, tripId, router]);
+  const previewSource = React.useMemo(
+    () => previewChange ?? (versionPreview ? { preview: { days: versionPreview.days } } : null),
+    [previewChange, versionPreview]
   );
+  const preview = React.useMemo(
+    () => (previewSource ? previewLocations(locations, previewSource) : null),
+    [locations, previewSource]
+  );
+  const previewTags = previewChange ? PREVIEW_TAG : VERSION_TAG;
+
+  // A version being previewed is compared with the trip again when the trip changes (another member's edit, or a
+  // restore here that hit a conflict); a version that's gone, or is now the trip itself, ends the preview.
+  const previewedVersion = versionPreview?.version.version ?? null;
+  const previewComparedAt = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    const shownVersion = loadedTrip?.version;
+    if (!tripId || previewedVersion === null || previewComparedAt.current === shownVersion) return;
+    let cancelled = false;
+    getTripVersionPreview(tripId, previewedVersion)
+      .then((shown) => {
+        if (cancelled) return;
+        previewComparedAt.current = shownVersion;
+        setVersionPreview(shown);
+      })
+      .catch(() => {
+        if (!cancelled) setVersionPreview(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tripId, previewedVersion, loadedTrip?.version]);
   // What the itinerary and map show: the trip's stops, or the previewed change's.
   const shownLocations = preview?.locations ?? locations;
   const editDays = React.useMemo(() => planDays(planDaysState, locations), [planDaysState, locations]);
@@ -1732,10 +1832,17 @@ function TripPlanningContent({
     }
     return new Map([...sums].map(([stop, v]) => [stop, { lat: v.lat / v.n, lng: v.lng / v.n }]));
   }, [rawPlanDays, locations]);
+  // Each flight's legs reach the map at the airports it really uses: the home flight shown (the one picked, else the
+  // trip's), and each side trip's flight (the traveler's pick for that leg, else the one found).
+  const homeFlightForMap = selectedFlight ?? loadedTrip?.flightRoute?.flight ?? null;
+  const sideTripsForMap = React.useMemo(
+    () => sideTripFlights?.legs.map((leg) => ({ ...leg, flight: sideLegPicks[leg.index] ?? leg.flight ?? null })) ?? null,
+    [sideTripFlights, sideLegPicks],
+  );
   const flightLegs = React.useMemo(
     () =>
       isDestinationTrip
-        ? buildFlightLegs({
+        ? attachAirports(buildFlightLegs({
             coordsByName: Object.fromEntries([
               [loadedTrip?.primaryDestination || loadedTrip?.stops?.[0]?.name || "", stopCenters.get(0)],
               ...extraDestinationNames.map((name, i) => [name, stopCenters.get(i + 1)] as const),
@@ -1745,10 +1852,10 @@ function TripPlanningContent({
             extras: extraDestinationNames,
             homeFlightExists: loadedTrip?.flightRoute?.hasFlight !== false,
             extrasFlown: sideTripFlights?.mode !== "road",
-          })
+          }), { homeFlight: homeFlightForMap, sideTrips: sideTripsForMap })
         : [],
     [isDestinationTrip, loadedTrip?.startingCity, loadedTrip?.primaryDestination, loadedTrip?.stops, rawPlanDays, extraDestinationNames, stopCenters,
-      loadedTrip?.flightRoute?.hasFlight, sideTripFlights?.mode],
+      loadedTrip?.flightRoute?.hasFlight, sideTripFlights?.mode, homeFlightForMap, sideTripsForMap],
   );
   // Each flight where it happens among the days (the day bar), in the same order as the map's.
   const placedFlightLegs = React.useMemo(
@@ -2389,6 +2496,42 @@ function TripPlanningContent({
     setTimeEditorError(null);
     setNotice(message);
     window.setTimeout(() => setNotice(""), ms);
+  }
+
+  /** Show an earlier version on the planner in place of the trip, its differences marked. Changes nothing. */
+  async function handlePreviewVersion(version: TripVersion) {
+    if (!tripId) return;
+    try {
+      const shown = await getTripVersionPreview(tripId, version.version);
+      previewComparedAt.current = loadedTrip?.version;
+      setPreviewChange(null);
+      setVersionPreview(shown);
+      setIsVersionHistoryOpen(false);
+      scrollSidebarToTop();
+    } catch (err) {
+      showEditError(err instanceof ApiError ? err.message : "Couldn't open that version. Please try again.");
+    }
+  }
+
+  /** Change the trip to the previewed version. It's a new version, so restoring the one it replaced undoes it. */
+  async function handleRestoreVersion() {
+    if (!tripId || !versionPreview || restoringVersion) return;
+    const when = formatVersionTime(versionPreview.version.at);
+    setRestoringVersion(true);
+    try {
+      await flushPlanSave(); // an edit still saving moves the trip's version first
+      await restoreTripVersion(tripId, versionPreview.version.version);
+      setVersionPreview(null);
+      await refreshWorkspaceRef.current?.({ force: true });
+      flash(`Restored the version from ${when || "earlier"}. To undo it, restore the one before it.`, 6000);
+    } catch (err) {
+      // A trip changed meanwhile shows the conflict toast and loads it; the preview below is compared again.
+      if (!isTripConflict(err)) {
+        showEditError(err instanceof ApiError ? err.message : "Couldn't restore that version. Please try again.");
+      }
+    } finally {
+      setRestoringVersion(false);
+    }
   }
 
   /** Save one version of the plan, one save at a time so they land in order. */
@@ -3412,8 +3555,9 @@ function TripPlanningContent({
         onShare={handleShare}
         onCopy={canCopy ? handleCopy : undefined}
         onMembers={myRole ? () => setIsMembersOpen(true) : undefined}
-        onMustVisits={myRole ? () => openMustVisits() : undefined}
-        mustVisitCount={savedMustVisit.length}
+        onPacking={myRole ? handleViewPacking : undefined}
+        onFinish={tripId && canEditMustVisit && !loadedTrip?.finishedAt ? () => setIsFinishOpen(true) : undefined}
+        onVersionHistory={canEditMustVisit ? () => setIsVersionHistoryOpen(true) : undefined}
         role={myRole === "owner" || myRole === "editor" ? myRole : null}
         viewers={viewers}
         regenerateHref={tripId && canEditMustVisit ? `/trips/create?edit=${encodeURIComponent(tripId)}` : null}
@@ -3445,6 +3589,73 @@ function TripPlanningContent({
         budgetSummary={planBudget}
         totalUsd={liveBudgetTotal}
         onOpenBudget={toggleBudgetModal}
+        budgetOpen={isBudgetOpen}
+        onCloseBudget={closeBudget}
+        budgetPanel={
+          planBudget ? (
+            <>
+              {/* Header, as the flight card's */}
+              <div className="p-3 border-b border-border/60 bg-surface/50 flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-6 h-6 rounded-md bg-amber/10 flex items-center justify-center shrink-0 border border-amber/20">
+                    <svg className="w-3.5 h-3.5 text-black" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M21 12V7H5a2 2 0 0 1 0-4h14v4" />
+                      <path d="M3 5v14a2 2 0 0 0 2 2h16v-5" />
+                      <path d="M18 12a2 2 0 0 0 0 4h4v-4Z" />
+                    </svg>
+                  </div>
+                  <h3 className="font-bold text-xs text-black truncate">Trip budget</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsBudgetOpen(false)}
+                  className="p-1.5 rounded-lg text-muted hover:text-black hover:bg-surface border border-border/60 transition-colors cursor-pointer"
+                  aria-label="Close budget breakdown"
+                >
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M4 4l8 8M12 4l-8 8" />
+                  </svg>
+                </button>
+              </div>
+              <div className="p-3 overflow-y-auto min-h-0">
+              <BudgetTracker
+                summary={planBudget}
+                visits={locations}
+                onChangeBudget={canEditMustVisit ? handleBudgetChange : undefined}
+                hasEdits={editedByHand}
+                tripId={tripId}
+                flight={selectedFlight ?? loadedTrip?.flightRoute?.flight}
+                flightResponse={loadedTrip?.flightRoute}
+                originCity={loadedTrip?.startingCity}
+                destinationCity={loadedTrip?.primaryDestination}
+                startDate={tripStartDate}
+                endDate={tripEndDate}
+                preferredAirline={loadedTrip?.preferences?.preferredAirline ?? profile?.preferences?.preferredAirline}
+                onFlightSelect={(flight: FlightRouteResult) => setSelectedFlight(flight)}
+                stays={budgetStays}
+                sideTrips={trackerSideTrips}
+                hotel={budgetHotel}
+                hotelResponse={
+                  isRoadTripHotels
+                    ? activeDayFilter !== null
+                      ? stayForDayNumber(activeDayFilter)?.hotels
+                      : undefined
+                    : loadedTrip?.hotelOptions
+                }
+                onHotelSelect={(hotel: HotelOption) => {
+                  if (activeDayFilter != null) {
+                    handleHotelSelectForDay(activeDayFilter, hotel);
+                  } else if (dayGroups[0]) {
+                    handleHotelSelectForDay(dayGroups[0].dayNumber, hotel);
+                  } else {
+                    setSelectedHotel(hotel);
+                  }
+                }}
+              />
+              </div>
+            </>
+          ) : null
+        }
       />
 
       {/* Main Workspace */}
@@ -3707,6 +3918,48 @@ function TripPlanningContent({
                   </div>
                 )}
 
+                {versionPreview && !previewChange && (
+                  <div className="sticky top-0 z-20 rounded-xl border border-ink bg-panel p-3 shadow-md" role="status">
+                    <span className="wp-eyebrow">
+                      Previewing the version from {formatVersionTime(versionPreview.version.at) || "earlier"}
+                    </span>
+                    <p className="mt-1 text-sm leading-snug text-ink">
+                      {versionPreview.version.byName ? `@${versionPreview.version.byName}` : "Someone"}:{" "}
+                      {versionPreview.version.summary.join("; ") || "Edited the trip"}
+                    </p>
+                    {versionPreview.fields.length > 0 && (
+                      <ul className="mt-1.5 space-y-0.5 text-sm leading-snug text-ink">
+                        {versionPreview.fields.map((field) => (
+                          <li key={field.field}>
+                            {field.label}: {field.after} <span className="wp-meta">(now {field.before})</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <p className="wp-meta mt-1.5">
+                      The trip hasn&apos;t changed. Stops{" "}
+                      <span className="text-(--color-success) font-semibold">removed since</span>,{" "}
+                      <span className="text-(--color-warning) font-semibold">moved since</span> and{" "}
+                      <span className="font-semibold line-through">added since</span> are marked.
+                      {versionPreview.days.length === 0 && versionPreview.fields.length === 0 && " This version's itinerary is the same as now."}
+                    </p>
+                    {versionPreview.version.partial && (
+                      <p className="wp-meta mt-1">Restoring it keeps the trip&apos;s current flights and hotels.</p>
+                    )}
+                    <div className="mt-2.5 flex flex-wrap gap-2">
+                      <Button size="sm" loading={restoringVersion} onClick={() => void handleRestoreVersion()}>
+                        Restore
+                      </Button>
+                      <Button size="sm" variant="secondary" onClick={() => setIsVersionHistoryOpen(true)}>
+                        Version history
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => setVersionPreview(null)}>
+                        Back to current
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
                 {visibleDayGroups.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-border p-8 text-center bg-surface/30 my-4">
                     <p className="text-sm font-semibold text-ink">
@@ -3907,8 +4160,8 @@ function TripPlanningContent({
                                   }`}
                                 >
                                   {preview?.diffs[location.id] && (
-                                    <p className={`-mt-1 text-[11px] font-semibold ${PREVIEW_TAG[preview.diffs[location.id]].className}`}>
-                                      {PREVIEW_TAG[preview.diffs[location.id]].label}
+                                    <p className={`-mt-1 text-[11px] font-semibold ${previewTags[preview.diffs[location.id]].className}`}>
+                                      {previewTags[preview.diffs[location.id]].label}
                                     </p>
                                   )}
                                   {placing && nearRank(location.id) >= 0 && (
@@ -4009,7 +4262,7 @@ function TripPlanningContent({
                                       {/* Pills Row: Weather & Category / Tags + Bottom-right Edit Controls */}
                                       <div className="flex items-center justify-between gap-1.5 flex-wrap w-full">
                                         <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-                                          {/* Weather Pill matching ☀️ 19° */}
+                                          {/* Weather pill: its icon and temperature */}
                                           {!communityView && (
                                             <ActivityWeatherTile
                                               weather={location.weather}
@@ -4529,23 +4782,27 @@ function TripPlanningContent({
             ) : null}
           </div>
 
-          {/* Nothing to show a visitor here: no save status, and (no dates) no calendar. */}
+          {/* Nothing to show a visitor here: (no dates) no calendar. */}
           {!(viewOnly && loadedTrip?.detailsHidden) && (
-          <div className="hidden lg:flex shrink-0 border-t border-border p-4 items-center justify-between gap-3 bg-panel">
-            {viewOnly ? <div /> : (
-              <div>
-                <p className="text-xs font-semibold">Route Updated</p>
-                <p className="text-xs text-muted mt-0.5">{currentSaveStatus}</p>
-              </div>
-            )}
+          <div className="hidden lg:flex shrink-0 border-t border-border p-4 items-center justify-end gap-3 bg-panel">
             {/* A shared trip has no dates to put on a calendar (only its members see them). */}
             {!loadedTrip?.detailsHidden && (
-              <button
-                onClick={handleViewCalendar}
-                className="rounded-lg bg-ink text-white px-4 py-2 text-xs font-semibold border-0 cursor-pointer hover:bg-amber transition-colors"
-              >
-                View Calendar
-              </button>
+              <div className="flex items-center gap-2">
+                {myRole && handleViewPacking && (
+                  <button
+                    onClick={handleViewPacking}
+                    className="rounded-lg border border-ink bg-transparent text-ink px-4 py-2 text-xs font-semibold cursor-pointer hover:border-amber hover:text-amber transition-colors"
+                  >
+                    Packing List
+                  </button>
+                )}
+                <button
+                  onClick={handleViewCalendar}
+                  className="rounded-lg bg-ink text-white px-4 py-2 text-xs font-semibold border-0 cursor-pointer hover:bg-amber transition-colors"
+                >
+                  View Calendar
+                </button>
+              </div>
             )}
           </div>
           )}
@@ -4624,71 +4881,6 @@ function TripPlanningContent({
             }
           }}
         >
-          {/* Top Center of Map: Budget Breakdown Pop-Up */}
-          {isBudgetOpen && planBudget && (
-            <div className="absolute top-16 sm:top-20 left-1/2 -translate-x-1/2 z-30 w-[90vw] sm:w-[420px] max-w-[calc(100vw-2rem)] max-h-[78vh] flex flex-col bg-panel/95 backdrop-blur-md border border-teal-500/30 rounded-2xl shadow-xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
-              {/* Header, as the flight card's */}
-              <div className="p-3 border-b border-border/60 bg-surface/50 flex items-center justify-between gap-2 shrink-0">
-                <div className="flex items-center gap-2 min-w-0">
-                  <div className="w-6 h-6 rounded-md bg-teal-500/10 flex items-center justify-center shrink-0 border border-teal-500/20">
-                    <svg className="w-3.5 h-3.5 text-black" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M21 12V7H5a2 2 0 0 1 0-4h14v4" />
-                      <path d="M3 5v14a2 2 0 0 0 2 2h16v-5" />
-                      <path d="M18 12a2 2 0 0 0 0 4h4v-4Z" />
-                    </svg>
-                  </div>
-                  <h3 className="font-bold text-xs text-black truncate">Trip budget</h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsBudgetOpen(false)}
-                  className="p-1.5 rounded-lg text-muted hover:text-black hover:bg-surface border border-border/60 transition-colors cursor-pointer"
-                  aria-label="Close budget breakdown"
-                >
-                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M4 4l8 8M12 4l-8 8" />
-                  </svg>
-                </button>
-              </div>
-              <div className="p-3 overflow-y-auto min-h-0">
-              <BudgetTracker
-                summary={planBudget}
-                visits={locations}
-                onChangeBudget={canEditMustVisit ? handleBudgetChange : undefined}
-                hasEdits={editedByHand}
-                tripId={tripId}
-                flight={selectedFlight ?? loadedTrip?.flightRoute?.flight}
-                flightResponse={loadedTrip?.flightRoute}
-                originCity={loadedTrip?.startingCity}
-                destinationCity={loadedTrip?.primaryDestination}
-                startDate={tripStartDate}
-                endDate={tripEndDate}
-                preferredAirline={loadedTrip?.preferences?.preferredAirline ?? profile?.preferences?.preferredAirline}
-                onFlightSelect={(flight: FlightRouteResult) => setSelectedFlight(flight)}
-                stays={budgetStays}
-                sideTrips={trackerSideTrips}
-                hotel={budgetHotel}
-                hotelResponse={
-                  isRoadTripHotels
-                    ? activeDayFilter !== null
-                      ? stayForDayNumber(activeDayFilter)?.hotels
-                      : undefined
-                    : loadedTrip?.hotelOptions
-                }
-                onHotelSelect={(hotel: HotelOption) => {
-                  if (activeDayFilter != null) {
-                    handleHotelSelectForDay(activeDayFilter, hotel);
-                  } else if (dayGroups[0]) {
-                    handleHotelSelectForDay(dayGroups[0].dayNumber, hotel);
-                  } else {
-                    setSelectedHotel(hotel);
-                  }
-                }}
-              />
-              </div>
-            </div>
-          )}
-
           {/* Top right of the map: the trip assistant (Story 8) and Additional Activities as pills side by side.
               Opening one shows its card under the pills and collapses the other. Someone who can only look at the
               trip gets no Additional Activities (it's for planning: places to add, must-visits, exclusions, styles). */}
@@ -4866,11 +5058,11 @@ function TripPlanningContent({
                         }`}
                       >
                         <span>Exclude</span>
-                        {excludedLocations.length + excludedActivities.length > 0 && (
+                        {shownExcludedLocations.length + shownExcludedActivities.length > 0 && (
                           <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${
                             additionalMenuTab === "exclude" ? "bg-white/20 text-white" : "bg-border text-muted"
                           }`}>
-                            {excludedLocations.length + excludedActivities.length}
+                            {shownExcludedLocations.length + shownExcludedActivities.length}
                           </span>
                         )}
                       </button>
@@ -4888,11 +5080,11 @@ function TripPlanningContent({
                         }`}
                       >
                         <span>Styles</span>
-                        {(tripStyles.length > 0 || tripExcludedStyles.length > 0) && (
+                        {(shownTripStyles.length > 0 || shownExcludedStyles.length > 0) && (
                           <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${
                             additionalMenuTab === "styles" ? "bg-white/20 text-white" : "bg-border text-muted"
                           }`}>
-                            {tripStyles.length + tripExcludedStyles.length}
+                            {shownTripStyles.length + shownExcludedStyles.length}
                           </span>
                         )}
                       </button>
@@ -4904,11 +5096,11 @@ function TripPlanningContent({
                       {tripId ? (
                         <MustVisitSection
                           tripId={tripId}
-                          trip={loadedTrip}
+                          trip={shownTrip}
                           currentUserId={firebaseUser?.uid}
                           isOwner={myRole === "owner"}
                           context={mustVisitContext}
-                          canEdit={canEditMustVisit}
+                          canEdit={canEditMustVisit && !versionPreview}
                           results={mustVisitResults}
                           initialQuery={mustVisitQuery ?? undefined}
                           onTripChange={setLoadedTrip}
@@ -4927,22 +5119,23 @@ function TripPlanningContent({
                           <span>Locations to Not Suggest</span>
                         </h4>
                         <p className="text-xs text-muted mt-0.5">Cities, regions or places to avoid on this trip: nothing in or right around them is suggested.</p>
-                        {(!loadedTrip?.preferences?.excludedLocations || loadedTrip.preferences.excludedLocations.length === 0) &&
+                        {!versionPreview &&
+                          (!loadedTrip?.preferences?.excludedLocations || loadedTrip.preferences.excludedLocations.length === 0) &&
                           profile?.preferences?.excludedLocations &&
                           profile.preferences.excludedLocations.length > 0 &&
                           excludedLocations.length > 0 && (
                             <p className="text-[10px] text-[#8a5b12] font-medium mt-1">
-                              ✨ Auto-filled from your profile preferences
+                              <Icon name="sparkles" size={13} className="mr-1" />Auto-filled from your profile preferences
                             </p>
                         )}
                       </div>
                       <LocationMultiPicker
                         label="Add location to not suggest"
                         placeholder="Search places or cities to avoid..."
-                        places={excludedLocations}
+                        places={shownExcludedLocations}
                         onAddPlace={handleAddExcludedLocation}
                         onRemovePlace={handleRemoveExcludedLocation}
-                        disabled={!canEditMustVisit || excludedSaving}
+                        disabled={!canEditMustVisit || excludedSaving || versionPreview !== null}
                         hideAddButton={true}
                       />
                       <div className="pt-3 border-t border-border/70">
@@ -4951,13 +5144,13 @@ function TripPlanningContent({
                           Single places you excluded from the plan or suggestions. Only the place itself is left out, and
                           excluding one doesn&apos;t replan the trip: the next replan leaves it out too.
                         </p>
-                        {excludedActivities.length === 0 ? (
+                        {shownExcludedActivities.length === 0 ? (
                           <p className="text-[11px] text-muted mt-2">
                             None yet. Use Exclude on an activity or suggestion to take it out.
                           </p>
                         ) : (
                           <ul className="mt-2 flex flex-wrap gap-1.5">
-                            {excludedActivities.map((place) => (
+                            {shownExcludedActivities.map((place) => (
                               <li
                                 key={place.placeId}
                                 className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-medium text-rose-700"
@@ -4965,7 +5158,7 @@ function TripPlanningContent({
                                 <span className="truncate max-w-48">{place.name}</span>
                                 <button
                                   type="button"
-                                  disabled={!canEditMustVisit || excludedSaving}
+                                  disabled={!canEditMustVisit || excludedSaving || versionPreview !== null}
                                   onClick={() =>
                                     void handleExcludedActivitiesChange(
                                       excludedActivities.filter((p) => p.placeId !== place.placeId),
@@ -4989,6 +5182,9 @@ function TripPlanningContent({
                       {!canEditMustVisit && (
                         <p className="text-[11px] text-muted mt-2">Only the trip&apos;s owner and editors can change these.</p>
                       )}
+                      {canEditMustVisit && versionPreview && (
+                        <p className="text-[11px] text-muted mt-2">These are the earlier version&apos;s. Go back to the current trip to change them.</p>
+                      )}
                       {excludedError && <p className="text-xs text-red-600 mt-2">{excludedError}</p>}
                     </div>
                   ) : additionalMenuTab === "places" ? (
@@ -5006,7 +5202,7 @@ function TripPlanningContent({
                         <h4 className="font-display text-sm font-bold text-ink flex items-center justify-between">
                           <span>Trip Style Preferences</span>
                           <span className="text-[11px] font-normal text-muted">
-                            {tripStyles.length} included • {tripExcludedStyles.length} excluded
+                            {shownTripStyles.length} included • {shownExcludedStyles.length} excluded
                           </span>
                         </h4>
                         <p className="text-xs text-muted mt-0.5">
@@ -5016,8 +5212,8 @@ function TripPlanningContent({
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         {AVAILABLE_STYLES.map((opt) => {
-                          const isSelected = tripStyles.includes(opt.value);
-                          const isExcluded = tripExcludedStyles.includes(opt.value);
+                          const isSelected = shownTripStyles.includes(opt.value);
+                          const isExcluded = shownExcludedStyles.includes(opt.value);
                           return (
                             <div
                               key={opt.value}
@@ -5038,7 +5234,7 @@ function TripPlanningContent({
                                 <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
                                   <button
                                     type="button"
-                                    disabled={!canEditMustVisit || stylesSaving}
+                                    disabled={!canEditMustVisit || stylesSaving || versionPreview !== null}
                                     onClick={() => void handleToggleTripStyle(opt.value)}
                                     aria-label={`Include ${opt.label}`}
                                     title={isSelected ? `Remove ${opt.label} from included` : `Include ${opt.label}`}
@@ -5054,7 +5250,7 @@ function TripPlanningContent({
                                   </button>
                                   <button
                                     type="button"
-                                    disabled={!canEditMustVisit || stylesSaving}
+                                    disabled={!canEditMustVisit || stylesSaving || versionPreview !== null}
                                     onClick={() => void handleToggleTripExcludedStyle(opt.value)}
                                     aria-label={`Exclude ${opt.label}`}
                                     title={isExcluded ? `Remove ${opt.label} from excluded` : `Exclude ${opt.label}`}
@@ -5514,7 +5710,10 @@ function TripPlanningContent({
                       beforeApply={flushPlanSave}
                       onTripChanged={(change) => void handleAssistantChange(change)}
                       previewingId={previewChange?.id ?? null}
-                      onPreviewChange={setPreviewChange}
+                      onPreviewChange={(change) => {
+                        if (change) setVersionPreview(null);
+                        setPreviewChange(change);
+                      }}
                       expanded={assistantExpanded}
                       onToggleExpanded={toggleAssistantExpanded}
                     />
@@ -5601,6 +5800,24 @@ function TripPlanningContent({
       </main>
 
 
+      {isFinishOpen && (
+        <Modal
+          open
+          onClose={() => !finishing && setIsFinishOpen(false)}
+          busy={finishing}
+          title="Finish the trip plan?"
+          description="Lock the location editing of this trip. Can be reversed anytime."
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setIsFinishOpen(false)} disabled={finishing}>Keep planning</Button>
+              <Button onClick={() => void finishPlanning()} loading={finishing}>Finish trip plan</Button>
+            </>
+          }
+        >
+          {finishError && <p className="wp-helper wp-helper--error" role="alert">{finishError}</p>}
+        </Modal>
+      )}
+
       {loadedTrip && showCopyDialog && (
         <CopyTripDialog open trip={loadedTrip} onClose={closeCopy} />
       )}
@@ -5663,6 +5880,15 @@ function TripPlanningContent({
             if (tripId) forgetSharedTripWorkspace(tripId);
             handleBack();
           }}
+        />
+      </Modal>
+
+      <Modal open={isVersionHistoryOpen} onClose={() => setIsVersionHistoryOpen(false)} title="Version history" size="wide">
+        <VersionHistoryPanel
+          tripId={tripId || ""}
+          tripVersion={loadedTrip?.version}
+          previewingVersion={versionPreview?.version.version ?? null}
+          onPreview={(version) => void handlePreviewVersion(version)}
         />
       </Modal>
     </div>

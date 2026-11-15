@@ -179,6 +179,15 @@ class TripConflict(DomainError):
 class ExpectedVersionRequired(DomainError): ...
 
 
+# ---- version history ----
+
+
+class VersionNotFound(DomainError): ...
+
+
+class VersionIsCurrent(DomainError): ...
+
+
 class QueryTooShort(DomainError): ...
 
 
@@ -257,6 +266,51 @@ class TripPhotoUnreadable(DomainError): ...
 class TripPhotoNotFound(DomainError): ...
 
 
+class PackingItemNotFound(DomainError): ...
+
+
+class PackingListFull(DomainError): ...
+
+
+class InvalidAssignee(DomainError): ...
+
+
+class NoItinerary(DomainError): ...
+
+
+class PackingSectionNotFound(DomainError): ...
+
+
+class PackingSectionExists(DomainError): ...
+
+
+class PackingSectionsFull(DomainError): ...
+
+
+class AlbumPhotoNotFound(DomainError): ...
+
+
+class AlbumFull(DomainError): ...
+
+
+class AlbumPhotoNotYours(DomainError): ...
+
+
+class AlbumLocationInvalid(DomainError): ...
+
+
+class TripNotFinished(DomainError): ...
+
+
+class TripEnded(DomainError): ...
+
+
+class JournalEntryNotFound(DomainError): ...
+
+
+class JournalEntryNotYours(DomainError): ...
+
+
 # (HTTP status, code, message, field)
 _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     MissingToken: (401, "MISSING_TOKEN", "Authentication is required.", None),
@@ -299,6 +353,8 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     NotAMember: (403, "not_a_member", "You are not a member of this trip.", None),
     OwnerOnly: (403, "owner_only", "Only the trip's owner can do that.", None),
     TripConflict: (409, "trip_conflict", "This trip was just updated by someone else.", None),
+    VersionNotFound: (404, "version_not_found", "That version of the trip wasn't found.", None),
+    VersionIsCurrent: (400, "version_is_current", "That's the trip as it is now, so there's nothing to restore.", None),
     ExpectedVersionRequired: (400, "expected_version_required", "Send the trip version you are editing as expectedVersion.", "expectedVersion"),
     QueryTooShort: (400, "query_too_short", "Type at least 2 characters to search.", "q"),
     CannotInviteSelf: (400, "cannot_invite_self", "You can't invite yourself.", "uid"),
@@ -332,6 +388,24 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     TripPhotoUnsupported: (415, "PHOTO_UNSUPPORTED", "Only JPEG, PNG or WebP photos can be used.", "photo"),
     TripPhotoUnreadable: (422, "PHOTO_UNREADABLE", "We couldn't read that photo. Try another one.", "photo"),
     TripPhotoNotFound: (404, "PHOTO_NOT_FOUND", "This trip has no photo of its own.", None),
+    # The group packing list (app/services/packing.py).
+    PackingItemNotFound: (404, "PACKING_ITEM_NOT_FOUND", "That item isn't on this packing list anymore.", None),
+    PackingListFull: (422, "PACKING_LIST_FULL", "This packing list is full. Remove some items to add more.", None),
+    InvalidAssignee: (422, "INVALID_ASSIGNEE", "Items can go to everyone, someone on this trip or one of the list's sections.", "assignee"),
+    PackingSectionNotFound: (404, "PACKING_SECTION_NOT_FOUND", "That section isn't on this packing list anymore.", None),
+    PackingSectionExists: (409, "PACKING_SECTION_EXISTS", "There's already a section with that name.", "name"),
+    PackingSectionsFull: (422, "PACKING_SECTIONS_FULL", "This packing list has as many sections as it can hold. Delete one to make another.", None),
+    NoItinerary: (409, "NO_ITINERARY", "This trip has no itinerary yet. Generate one first, then suggest a packing list from it.", None),
+    AlbumPhotoNotFound: (404, "ALBUM_PHOTO_NOT_FOUND", "That photo isn't in the trip's album any more.", None),
+    JournalEntryNotFound: (404, "JOURNAL_ENTRY_NOT_FOUND", "That journal entry isn't there any more.", None),
+    JournalEntryNotYours: (403, "JOURNAL_ENTRY_NOT_YOURS",
+                           "Only whoever wrote an entry, or the trip's owner, can remove it.", None),
+    TripNotFinished: (409, "TRIP_NOT_FINISHED", "The photo album opens once the trip's planning is finished.", None),
+    TripEnded: (409, "TRIP_ENDED", "This trip has ended, so it can't be changed any more.", None),
+    AlbumLocationInvalid: (422, "ALBUM_LOCATION_INVALID", "That location couldn't be read. Pick it again.", "location"),
+    AlbumFull: (409, "ALBUM_FULL", "This trip's album is full. Remove a few photos to add more.", None),
+    AlbumPhotoNotYours: (403, "ALBUM_PHOTO_NOT_YOURS", "Only whoever added a photo, or the trip's owner, can remove it.",
+                         None),
 }
 
 # Transient Firestore failures are our fault, not the caller's.

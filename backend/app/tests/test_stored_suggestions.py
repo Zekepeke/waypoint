@@ -268,3 +268,23 @@ def test_a_stored_list_shows_each_trips_card_as_it_is_now_with_its_price(world):
     assert {t.cost_usd for t, _ in page.items} == {1000.0 + i for i in range(10)}
     assert {t.name for t, _ in page.items} == {"Renamed"}
     assert all(r == "Because you like food" for _, r in page.items)  # the reasons stay as stored
+
+
+def test_hotel_or_airline_changes_to_the_profile_dont_rebuild_it(monkeypatch, marked):
+    from unittest.mock import MagicMock
+
+    from app.schemas.users import UserUpdate
+    from app.services import users as users_service
+
+    monkeypatch.setattr(users_service.users_repo, "update_user", lambda *a, **k: MagicMock())
+    me = _me(styles=["food"], pacing="relaxed").model_copy(update={"username": "me_name"})
+    monkeypatch.setattr(users_service.users_repo, "get_user", lambda _db, _uid: me)  # the profile as it was
+    caller = MagicMock(uid="me")
+    users_service.update_profile(MagicMock(), caller, UserUpdate(preferences=UserPreferences(
+        styles=["food"], pacing="relaxed", preferred_airlines=["TAP"], accommodations=["hostel"],
+        excluded_airlines=["Spirit"], suggest_hotels=False)))
+    assert marked == []  # nothing it's ranked from changed
+    users_service.update_profile(MagicMock(), caller, UserUpdate(username="me_name"))
+    assert marked == []  # the same username
+    users_service.update_profile(MagicMock(), caller, UserUpdate(preferences=UserPreferences(styles=["museums"])))
+    assert marked == [{"me"}]

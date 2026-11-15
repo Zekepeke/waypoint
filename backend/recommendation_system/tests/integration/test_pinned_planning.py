@@ -9,6 +9,8 @@ import asyncio
 from datetime import date, datetime, timezone
 from typing import Optional
 
+import pytest
+
 from recommendation_system import engine
 from recommendation_system.api import service
 from recommendation_system.domain import LatLng
@@ -177,6 +179,21 @@ def test_a_packed_afternoon_leaves_room_for_the_early_dinner(config):
     assert_clear_of_pins(day)
     dinner = _dinners(day, config)
     assert len(dinner) == 1 and dinner[0].end_time <= "19:00"
+
+
+@pytest.mark.parametrize("pace", ["relaxed", "moderate", "packed"])
+@pytest.mark.parametrize("start", ["18:45", "19:00", "19:15", "19:30"])
+def test_visits_never_take_the_time_an_early_dinner_needs(config, pace, start):
+    # Whatever the visits before it (which places a day gets changes with scoring), an evening item that leaves room
+    # for dinner only before it, and only early, always gets that dinner: no visit runs into the time it needs.
+    # (From 18:45: the earliest early dinner, 17:00-18:15, leaves time to get to the venue.)
+    request = make_request(preferences={"styles": ["museums", "food", "sightseeing"], "pace": pace})
+    result = plan(config, request, block(DAY2, start, "22:00", title="Show"))
+    day = the_day(result, DAY2)
+    assert_clear_of_pins(day)
+    dinner = _dinners(day, config)
+    assert len(dinner) == 1 and dinner[0].end_time <= start, [(a.name, a.start_time, a.end_time)
+                                                             for a in day.activities]
 
 
 def test_dinner_is_skipped_only_when_even_the_early_slot_doesnt_fit(config):

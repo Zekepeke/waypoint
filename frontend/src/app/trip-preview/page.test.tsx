@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -15,10 +15,14 @@ import TripPreviewPage from "./page";
 vi.hoisted(() => {
   process.env.NEXT_PUBLIC_MAPBOX_TOKEN = "pk.test";
 });
-type MapProps = { locations: { id: string; name: string }[]; onSelectLocation: (l: unknown) => void; selectedDay: number | null };
+type MapProps = {
+  locations: { id: string; name: string }[]; onSelectLocation: (l: unknown) => void; selectedDay: number | null;
+  routePoints?: unknown[] | null; routePending?: boolean;
+};
 vi.mock("next/dynamic", () => ({
   default: () => (props: MapProps) => (
-    <div data-testid="trip-map" data-day={props.selectedDay ?? "all"}>
+    <div data-testid="trip-map" data-day={props.selectedDay ?? "all"} data-route={props.routePoints?.length ?? 0}
+      data-pending={props.routePending ? "yes" : "no"}>
       {props.locations.map((l) => (
         <button key={l.id} type="button" onClick={() => props.onSelectLocation(l)}>Pin {l.name}</button>
       ))}
@@ -33,10 +37,11 @@ vi.mock("@/components/CopyTripDialog", () => ({
 }));
 
 // The preview is one request (GET /trips/{id}/preview): the trip, its plan, ratings and whether it's the caller's.
-const api = vi.hoisted(() => ({ getTripPreview: vi.fn() }));
+const api = vi.hoisted(() => ({ getTripPreview: vi.fn(), getTripRoute: vi.fn() }));
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   getTripPreview: api.getTripPreview,
+  getTripRoute: api.getTripRoute,
 }));
 
 const visit = (name: string, extra: Record<string, unknown> = {}) => ({
@@ -78,6 +83,7 @@ function workspace(mine = false) {
 
 beforeEach(() => {
   api.getTripPreview.mockReset();
+  api.getTripRoute.mockReset();
   router.push.mockReset();
   setPathname("/trip-preview", "id=trip-1");
   signedIn();
@@ -187,6 +193,14 @@ describe("the trip preview", () => {
 
     await userEvent.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "Map of Lisbon in Three Days" })).toBeNull();
+
+    // A pop-up over the page: clicking outside it (the dimmed page) closes it too, a click on the map doesn't.
+    await userEvent.click(screen.getByRole("button", { name: "View the full map" }));
+    const popup = screen.getByRole("dialog", { name: "Map of Lisbon in Three Days" });
+    await userEvent.click(within(popup).getByTestId("trip-map"));
+    expect(screen.getByRole("dialog", { name: "Map of Lisbon in Three Days" })).toBeInTheDocument();
+    await userEvent.click(popup.parentElement as HTMLElement);
+    expect(screen.queryByRole("dialog", { name: "Map of Lisbon in Three Days" })).toBeNull();
   });
 
   it("opens every day at once, and closes them again", async () => {
@@ -212,6 +226,31 @@ describe("the trip preview", () => {
     expect(screen.getByRole("img", { name: "A day on the road" })).toBeInTheDocument();
     expect(screen.getByRole("img", { name: "A day flying" })).toBeInTheDocument();
     expect(container).toBeTruthy();
+  });
+
+  it("draws a road trip's whole route on all days, asking for it when the preview hasn't one", async () => {
+    const w = workspace();
+    w.trip.tripType = "road_trip";
+    api.getTripPreview.mockResolvedValue({ ...w, route: null });
+    let answer: (r: unknown) => void = () => {};
+    api.getTripRoute.mockReturnValue(new Promise((r) => (answer = r)));
+    render(<TripPreviewPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "View the full map" }));
+    const map = screen.getByTestId("trip-map");
+    expect(map).toHaveAttribute("data-pending", "yes"); // waits for it: never a dotted guess through every pin
+    await act(async () => answer({ tripId: "trip-1", points: [{ lat: 1, lng: 2 }, { lat: 3, lng: 4 }],
+      distanceText: "10 km", durationText: "12 min", distanceMeters: 1, durationSeconds: 1, stops: [] }));
+    expect(map).toHaveAttribute("data-pending", "no");
+    expect(map).toHaveAttribute("data-route", "2");
+    expect(api.getTripRoute).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the preview's own route when it has one, and a destination trip asks for none", async () => {
+    api.getTripPreview.mockResolvedValue(workspace());
+    render(<TripPreviewPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "View the full map" }));
+    expect(screen.getByTestId("trip-map")).toHaveAttribute("data-pending", "no");
+    expect(api.getTripRoute).not.toHaveBeenCalled();
   });
 });
 

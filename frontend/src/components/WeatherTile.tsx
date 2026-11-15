@@ -1,5 +1,6 @@
 "use client";
 
+import Icon from "@/components/Icon";
 import React from "react";
 import type {
   PlanActivityWeather,
@@ -473,7 +474,7 @@ export function DayWeatherTile({
                   <>
                     <span>·</span>
                     <span>
-                      ☀ {sunrise} – {sunset}
+                      <Icon name="sunrise" size={13} className="mr-1" />{sunrise} – {sunset}
                     </span>
                   </>
                 )}

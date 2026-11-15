@@ -142,9 +142,10 @@ export default function SuggestedTripCard({ trip, reason, top = false }: {
       className="absolute inset-0 h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
     />
   );
-  // The photo's bottom right, along its very foot (the name above leaves it room); its top right is the rating.
+  // In the caption: above the name on the cards (a line kept for it either way, so the name sits at the same height
+  // whether the photo has a credit or not), above the price on the top pick.
   const credit = trip.imageCredit && (
-    <PhotoCredit credit={trip.imageCredit} url={trip.imageCreditUrl} insideLink side="end" />
+    <PhotoCredit credit={trip.imageCredit} url={trip.imageCreditUrl} insideLink inline />
   );
   const { firebaseUser } = useAuth();
   const [rating, setRating] = useState({ average: trip.ratingAverage ?? null, count: trip.ratingCount ?? 0 });
@@ -207,18 +208,20 @@ export default function SuggestedTripCard({ trip, reason, top = false }: {
             <span className="wp-badge">{kind}</span>
           </div>
           {ratingTag}
-          {/* The price, large and bold, in the photo's bottom right corner (above the photo's credit). */}
-          {topPrice && (
-            <p
-              className={`absolute right-5 z-[1] text-right leading-none sm:right-8 ${credit ? "bottom-9 sm:bottom-10" : "bottom-5 sm:bottom-8"}`}
-              style={{ color: "#fff" }}
-              aria-label={`About ${topPrice} per traveler`}
-            >
-              <span className="block font-display text-4xl font-bold sm:text-5xl">{topPrice}</span>
-              <span className="mt-1 block text-xs font-semibold opacity-90">per traveler</span>
-            </p>
+          {/* The photo's bottom right corner: its credit, right above the price, large and bold. */}
+          {(topPrice || credit) && (
+            <div className="absolute bottom-5 right-5 z-[1] flex max-w-[45%] flex-col items-end gap-2 sm:bottom-8 sm:right-8"
+              style={{ color: "#fff" }}>
+              {credit}
+              {topPrice && (
+                <p className="text-right leading-none" aria-label={`About ${topPrice} per traveler`}>
+                  <span className="block font-display text-4xl font-bold sm:text-5xl">{topPrice}</span>
+                  <span className="mt-1 block text-xs font-semibold opacity-90">per traveler</span>
+                </p>
+              )}
+            </div>
           )}
-          <div className={`absolute inset-x-0 bottom-0 space-y-3 p-5 sm:p-8 ${credit ? "pb-9 sm:pb-10" : ""} ${topPrice ? "pr-36 sm:pr-56" : ""}`} style={{ color: "#fff" }}>
+          <div className={`absolute inset-x-0 bottom-0 space-y-3 p-5 sm:p-8 ${topPrice || credit ? "pr-36 sm:pr-56" : ""}`} style={{ color: "#fff" }}>
             {reason && <Reason>{reason}</Reason>}
             <h3 className="font-display text-3xl font-semibold leading-tight line-clamp-2 sm:text-4xl" title={trip.name}>
               {trip.name}
@@ -229,7 +232,6 @@ export default function SuggestedTripCard({ trip, reason, top = false }: {
             )}
             <span className="wp-button wp-button--primary wp-button--sm">View itinerary →</span>
           </div>
-          {credit}
         </div>
       </Card>
       {ratingPopover}
@@ -252,7 +254,9 @@ export default function SuggestedTripCard({ trip, reason, top = false }: {
           <span className="wp-badge">{kind}</span>
         </div>
         {ratingTag}
-        <div className={`absolute inset-x-0 bottom-0 p-4 ${credit ? "pb-8" : ""}`} style={{ color: "#fff" }}>
+        <div className="absolute inset-x-0 bottom-0 p-4" style={{ color: "#fff" }}>
+          {/* The photo's credit's line, kept whether there's a credit or not: the name never moves. */}
+          <div className="wp-card-credit-line mb-1">{credit}</div>
           {/* The name sits right on top of the place: both read as one caption on the photo. */}
           <h3 className="font-display text-2xl font-semibold leading-tight line-clamp-2" title={trip.name}>
             {trip.name}
@@ -260,7 +264,6 @@ export default function SuggestedTripCard({ trip, reason, top = false }: {
           <PlaceAndPrice className="mt-0.5 text-sm opacity-90" place={place} title={trip.destinationSummary}
             costUsd={trip.costUsd} />
         </div>
-        {credit}
       </div>
       {/* The trip's details right under its name, then its description; why it's suggested (when it is) sits at the
           bottom, set apart, just above View itinerary. */}

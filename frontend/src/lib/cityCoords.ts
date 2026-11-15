@@ -88,6 +88,32 @@ export function lookupKnownAirportOrCityCoords(query?: string | null): LatLng | 
   return null;
 }
 
+/** How far from a city its nearest known airport can be and still count as the one it flies from. */
+const NEAREST_AIRPORT_MAX_KM = 150;
+
+function kmBetween(a: LatLng, b: LatLng): number {
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.sqrt(h));
+}
+
+/** The known airport closest to a point (within 150 km), with its code; null when none is that near. */
+export function nearestKnownAirport(point: LatLng): (LatLng & { code: string }) | null {
+  let best: (LatLng & { code: string }) | null = null;
+  let bestKm = NEAREST_AIRPORT_MAX_KM;
+  for (const [key, val] of Object.entries(KNOWN_AIRPORT_OR_CITY_COORDS)) {
+    if (key.length !== 3 || !val.code) continue; // airport entries are keyed by their code ("ord")
+    const km = kmBetween(point, val);
+    if (km <= bestKm) {
+      bestKm = km;
+      best = { lat: val.lat, lng: val.lng, code: val.code };
+    }
+  }
+  return best;
+}
+
 /** Resolves the airport location (runways/terminals) for a given city or airport query */
 export function lookupAirportCoords(query?: string | null): LatLng | null {
   if (!query) return null;

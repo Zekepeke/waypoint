@@ -29,6 +29,7 @@ from google.cloud.firestore import Client as FirestoreClient
 from google.cloud.firestore_v1.base_query import FieldFilter
 
 from app.errors import ChangeNotFound, TripNotFound
+from app.repositories import trip_history as history
 from app.repositories import trip_versions as versions
 from app.repositories.trips import TRIPS
 from app.schemas.trips import TripOut
@@ -192,6 +193,9 @@ class FirestoreChangeStore:
                                   before_trip=before_trip_snap.to_dict() if before_trip_snap.exists else None,
                                   has_before_pool=bool(kept_pool))
             outcome = decide(change, state)
+            # The version this replaces, for the trip's history, read before any write like the pool below.
+            previous = (history.read(tx, trip_ref, state.trip_doc)
+                        if state is not None and changes_trip(outcome) else None)
             # The pool as it is now, read before any write (a transaction's reads come first).
             pool_now = (list(trip_ref.collection(POOL).stream(transaction=tx))
                         if outcome.save_pool or outcome.restore_pool else [])
@@ -226,10 +230,16 @@ class FirestoreChangeStore:
                 # The plan or the trip's fields changed: that is an edit like any other (Story 12), so bump the
                 # version and live/state in this same transaction. (Marking a change "applying", discarding one
                 # and the like write only the change, and don't.)
-                assert state is not None
-                versions.queue_bump(tx, trip_ref, state.trip_doc, acting_user(outcome.change), {
-                    path: firestore.DELETE_FIELD if value is DELETE else value
-                    for path, value in outcome.trip_updates.items()})
+                assert state is not None and previous is not None
+                previous.queue(tx)
+                by = acting_user(outcome.change)
+                label = {"undone": "Undid an assistant change", "applied": "Applied an assistant change"}.get(
+                    outcome.change.status, "Put the trip back after an assistant change failed")
+                edit = history.edit_fields(versions.stored_version(state.trip_doc) + 1, by, datetime.now(timezone.utc),
+                                           label)
+                versions.queue_bump(tx, trip_ref, state.trip_doc, by, {
+                    **{path: firestore.DELETE_FIELD if value is DELETE else value
+                       for path, value in outcome.trip_updates.items()}, **edit})
             tx.set(change_ref, _change_doc(outcome.change))
             return outcome.change
 

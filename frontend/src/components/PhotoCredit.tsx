@@ -12,11 +12,15 @@ export interface PhotoCreditProps {
   insideLink?: boolean;
   /** Top of the photo instead of the bottom (when the card lays its own text over the bottom). */
   top?: boolean;
+  /** In the card's own text, where it's put (not pinned to a corner of the photo). */
+  inline?: boolean;
 }
 
 /** A photo's credit on a trip card, linking to the photo's page in a new tab without opening the trip. */
-export default function PhotoCredit({ credit, url, side = "end", insideLink = false, top = false }: PhotoCreditProps) {
-  const className = `wp-card-chip wp-card-chip--${side} wp-card-credit`;
+export default function PhotoCredit({
+  credit, url, side = "end", insideLink = false, top = false, inline = false,
+}: PhotoCreditProps) {
+  const className = inline ? "wp-card-chip wp-card-credit wp-card-credit--inline" : `wp-card-chip wp-card-chip--${side} wp-card-credit`;
   const style = top ? { top: "var(--space-3)", bottom: "auto" } : undefined;
   if (!url) return <span className={className} style={style}>{credit}</span>;
   if (!insideLink) {

@@ -1,5 +1,6 @@
 "use client";
 
+import Icon from "@/components/Icon";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
@@ -448,7 +449,7 @@ function CreateTripForm() {
   const searchParams = useSearchParams();
 
   // Authentication state
-  const { firebaseUser: currentUser, profile, loading: authLoading } = useAuth();
+  const { firebaseUser: currentUser, profile, loading: authLoading, profileConfirmed } = useAuth();
 
   const paramRegion = searchParams.get("region") || "";
   const paramDestination = searchParams.get("destination") || "";
@@ -848,9 +849,9 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
     }
   }
 
-  // Auto-fill preferences from user profile when profile is loaded
+  // Auto-fill preferences from user profile when profile is loaded (the backend's copy, not this browser's saved one)
   useEffect(() => {
-    if (!profile || !profile.preferences || autoFilledProfileRef.current) return;
+    if (!profile || !profileConfirmed || !profile.preferences || autoFilledProfileRef.current) return;
     autoFilledProfileRef.current = true;
 
     const userPrefs = profile.preferences;
@@ -943,7 +944,7 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
       setSuggestHotels(userPrefs.suggestHotels);
       setSuggestHotelsAutoFilled(true);
     }
-  }, [profile, paramStyle]);
+  }, [profile, profileConfirmed, paramStyle]);
 
   // Step 2: Accommodation
   const [selectedAccommodations, setSelectedAccommodations] = useState<string[]>(
@@ -1951,7 +1952,7 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
           {/* General Form Error */}
           {fieldErrors.general && (
             <div className="mb-6 p-3.5 bg-(color:--color-error-subtle) border border-(color:--color-error) text-(color:--color-error) text-xs sm:text-sm rounded-xl flex items-center gap-2 animate-in fade-in">
-              <span>⚠️</span>
+              <Icon name="triangle-alert" size={14} />
               <span className="font-medium">{fieldErrors.general}</span>
             </div>
           )}
@@ -2077,7 +2078,7 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                       />
                       {isLocationExcluded(startingCity, excludedLocations) && (
                         <p className="text-xs text-(color:--color-warning) bg-(color:--color-warning-subtle) border border-(color:--color-sun) rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
-                          <span>⚠️</span>
+                          <Icon name="triangle-alert" size={14} />
                           <span>Note: You have this location on your do not suggest list.</span>
                         </p>
                       )}
@@ -2102,7 +2103,7 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                       />
                       {isLocationExcluded(primaryDestination, excludedLocations) && (
                         <p className="text-xs text-(color:--color-warning) bg-(color:--color-warning-subtle) border border-(color:--color-sun) rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
-                          <span>⚠️</span>
+                          <Icon name="triangle-alert" size={14} />
                           <span>Note: You have this location on your do not suggest list.</span>
                         </p>
                       )}
@@ -2115,7 +2116,7 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                     <div className="flex items-center justify-between p-3.5 rounded-xl border border-(color:--color-border) bg-(color:--color-background)/50">
                       <div>
                         <div className="text-xs sm:text-sm font-medium text-(color:--color-text-primary) flex items-center gap-1.5">
-                          <span>✈️</span>
+                          <Icon name="plane" size={14} />
                           <span>Travel (Flight) Suggestions</span>
                         </div>
                         <div className="text-[11px] text-(color:--color-text-secondary) mt-0.5 leading-snug">
@@ -2146,7 +2147,7 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                     </div>
                     {suggestTransportAutoFilled && (
                       <p className="text-[11px] text-(color:--color-accent) flex items-center gap-1 font-medium">
-                        <span>✨</span>
+                        <Icon name="sparkles" size={14} />
                         <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">trip preferences</Link></span>
                       </p>
                     )}
@@ -2180,7 +2181,7 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                       </p>
                     ) : airlineAutoFilled ? (
                       <p className="text-[11px] text-(color:--color-accent) mt-1.5 flex items-center gap-1 font-medium">
-                        <span>✨</span>
+                        <Icon name="sparkles" size={14} />
                         <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">trip preferences</Link></span>
                       </p>
                     ) : null}
@@ -2207,7 +2208,7 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                   />
                   {additionalStops.some((s) => isLocationExcluded(s, excludedLocations)) && (
                     <p className="text-xs text-(color:--color-warning) bg-(color:--color-warning-subtle) border border-(color:--color-sun) rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
-                      <span>⚠️</span>
+                      <Icon name="triangle-alert" size={14} />
                       <span>
                         Note: You have{" "}
                         {additionalStops
@@ -2274,7 +2275,7 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                       />
                       {isLocationExcluded(startingCity, excludedLocations) && (
                         <p className="text-xs text-(color:--color-warning) bg-(color:--color-warning-subtle) border border-(color:--color-sun) rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
-                          <span>⚠️</span>
+                          <Icon name="triangle-alert" size={14} />
                           <span>Note: You have this location on your do not suggest list.</span>
                         </p>
                       )}
@@ -2330,7 +2331,7 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                       />
                       {isLocationExcluded(endingCity, excludedLocations) && (
                         <p className="text-xs text-(color:--color-warning) bg-(color:--color-warning-subtle) border border-(color:--color-sun) rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
-                          <span>⚠️</span>
+                          <Icon name="triangle-alert" size={14} />
                           <span>Note: You have this location on your do not suggest list.</span>
                         </p>
                       )}
@@ -2415,7 +2416,7 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                   />
                   {stopsAlongWay.some((s) => isLocationExcluded(s, excludedLocations)) && (
                     <p className="text-xs text-(color:--color-warning) bg-(color:--color-warning-subtle) border border-(color:--color-sun) rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
-                      <span>⚠️</span>
+                      <Icon name="triangle-alert" size={14} />
                       <span>
                         Note: You have{" "}
                         {stopsAlongWay
@@ -2566,7 +2567,7 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                 />
                 {excludedLocationsAutoFilled && (
                   <p className="text-[11px] text-(color:--color-accent) flex items-center gap-1 font-medium">
-                    <span>✨</span>
+                    <Icon name="sparkles" size={14} />
                     <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">trip preferences</Link></span>
                   </p>
                 )}
@@ -2671,7 +2672,7 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                 </div>
                 {fieldErrors.budget ? (
                   <p className="text-xs text-(color:--color-error) mt-1.5 flex items-center gap-1 font-medium">
-                    <span>⚠️</span>
+                    <Icon name="triangle-alert" size={14} />
                     <span>{fieldErrors.budget}</span>
                   </p>
                 ) : (
@@ -2732,7 +2733,7 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                 </div>
                 {pacingAutoFilled && (
                   <p className="text-[11px] text-(color:--color-accent) mt-2 flex items-center gap-1 font-medium">
-                    <span>✨</span>
+                    <Icon name="sparkles" size={14} />
                     <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">trip preferences</Link></span>
                   </p>
                 )}
@@ -2757,7 +2758,7 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                 <div className="flex items-center justify-between p-3.5 rounded-xl border border-(color:--color-border) bg-(color:--color-background)/50">
                   <div>
                     <div className="text-xs sm:text-sm font-medium text-(color:--color-text-primary) flex items-center gap-1.5">
-                      <span>🏨</span>
+                      <Icon name="hotel" size={14} />
                       <span>Hotel & Accommodation Suggestions</span>
                     </div>
                     <div className="text-[11px] text-(color:--color-text-secondary) mt-0.5 leading-snug">
@@ -2788,7 +2789,7 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                 </div>
                 {suggestHotelsAutoFilled && (
                   <p className="text-[11px] text-(color:--color-accent) flex items-center gap-1 font-medium">
-                    <span>✨</span>
+                    <Icon name="sparkles" size={14} />
                     <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">trip preferences</Link></span>
                   </p>
                 )}
@@ -2801,7 +2802,7 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                   <div className="space-y-2">
                     {accommodationsAutoFilled && (
                       <p className="text-[11px] text-(color:--color-accent) flex items-center gap-1 font-medium">
-                        <span>✨</span>
+                        <Icon name="sparkles" size={14} />
                         <span>Pre-selected based on your <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">accommodation preferences</Link></span>
                       </p>
                     )}
@@ -2917,7 +2918,7 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
 
                 {(tripStyleAutoFilled || excludedStylesAutoFilled) && (
                   <p className="text-[11px] text-(color:--color-accent) flex items-center gap-1 font-medium">
-                    <span>✨</span>
+                    <Icon name="sparkles" size={14} />
                     <span>
                       Auto-filled from your{" "}
                       <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">

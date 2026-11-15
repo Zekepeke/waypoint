@@ -20,7 +20,13 @@ const profile: User = {
   authProvider: "password",
 };
 
-const base = { firebaseUser: null as FirebaseUser | null, profile: null as User | null, loading: false, needsProfile: false };
+const base = {
+  firebaseUser: null as FirebaseUser | null,
+  profile: null as User | null,
+  loading: false,
+  needsProfile: false,
+  profileConfirmed: true,
+};
 
 let state = { ...base };
 

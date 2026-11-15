@@ -1,5 +1,6 @@
 "use client";
 
+import Icon from "@/components/Icon";
 import React, { useState, useEffect } from "react";
 
 export interface TripDateRangeValidation {
@@ -359,7 +360,7 @@ export default function TripDateRangePicker({
           role="alert"
           className="mt-1 rounded-md border border-red-400/50 bg-red-50 px-2.5 py-1 text-[11px] font-medium text-red-700 shadow-sm flex items-center justify-between gap-2 z-30"
         >
-          <span>⚠️ {error}</span>
+          <span><Icon name="triangle-alert" size={14} className="mr-1" />{error}</span>
           <button
             type="button"
             onClick={() => {

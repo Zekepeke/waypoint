@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
-import { ApiError, deleteTrip, listTrips, updateTripName, type TripResponse } from "@/lib/api";
+import { ApiError, currentTripVersion, deleteTrip, updateTripName, type TripResponse } from "@/lib/api";
 import EditableTripTitle from "@/components/EditableTripTitle";
 import InviteInbox from "@/components/InviteInbox";
 import PhotoCredit from "@/components/PhotoCredit";
@@ -11,6 +11,7 @@ import TripPhotoDialog from "@/components/TripPhotoDialog";
 import { getDefaultTripPhoto } from "@/lib/defaultTripPhotos";
 import { lookupKnownAirportOrCityCoords } from "@/lib/cityCoords";
 import { getNormalizedCoords } from "@/lib/mapCache";
+import { loadTripList, readCachedTripList, writeCachedTripList } from "@/lib/myTripsCache";
 import {
   forgetSharedTripWorkspace,
   prefetchTripWorkspace,
@@ -45,6 +46,13 @@ interface SavedTrip {
   imageUrl?: string | null;
   imageCredit?: string | null;
   imageCreditUrl?: string | null;
+  /** Its planning is finished: it opens as the trip itself, with its photo album (/trip-album), not the planner. */
+  finished?: boolean;
+}
+
+/** Where a trip opens: the planner while it's planned, the trip and its photo album once that's finished. */
+function tripHref(trip: { id: string; finished?: boolean }): string {
+  return `${trip.finished ? "/trip-album" : "/trip-planning"}?id=${encodeURIComponent(trip.id)}`;
 }
 
 function calculateDays(startDate?: string, endDate?: string): number {
@@ -59,7 +67,9 @@ function calculateDays(startDate?: string, endDate?: string): number {
 export default function TripsPage() {
   const { firebaseUser, loading: authLoading } = useAuth();
   const initialLocal = useRef<SavedTrip[]>([]);
-  const [trips, setTrips] = useState<SavedTrip[]>([]);
+  // The list as this user last saw it, drawn at once and refreshed below (the page only mounts in the browser, once
+  // RequireAuth has a signed-in user, so localStorage is there).
+  const [trips, setTrips] = useState<SavedTrip[]>(() => readCachedTripList<SavedTrip>(firebaseUser?.uid) ?? []);
   const [loading, setLoading] = useState<boolean>(true);
   const [subFilter, setSubFilter] = useState<"all" | "created" | "shared">("all");
   const [renamingTripId, setRenamingTripId] = useState<string | null>(null);
@@ -127,8 +137,8 @@ export default function TripsPage() {
     }
   }
 
-  function openTrip(tripId: string) {
-    router.push(`/trip-planning?id=${encodeURIComponent(tripId)}`);
+  function openTrip(trip: { id: string; finished?: boolean }) {
+    router.push(tripHref(trip));
   }
 
   /** Rename a trip from its card: shown at once, saved to the trip, put back (with the reason) if that fails. */
@@ -138,6 +148,9 @@ export default function TripsPage() {
       setTrips((current) => current.map((t) => (t.id === tripId ? { ...t, name: value } : t)));
     setName(name);
     try {
+      // A card drawn from the saved list can be renamed before the fresh list (which carries each trip's version,
+      // sent with the edit) is in: wait for it.
+      if (currentTripVersion(tripId) === undefined) await listRefresh.current;
       const updated = await updateTripName(tripId, name);
       setName(updated.name || name);
       renameSharedTripWorkspace(tripId, updated.name || name);
@@ -181,6 +194,8 @@ export default function TripsPage() {
   const userId = firebaseUser?.uid;
   // Bumped when an invite is accepted, so the trip it opens up is fetched right away.
   const [reloadKey, setReloadKey] = useState(0);
+  // The list fetch in flight (it never rejects), for an edit that needs what it brings back.
+  const listRefresh = useRef<Promise<void>>(Promise.resolve());
 
   // Fetch from Firestore via backend API once auth has settled, and again when the user changes
   useEffect(() => {
@@ -209,7 +224,7 @@ export default function TripsPage() {
       }
 
       try {
-        const remoteTrips = await listTrips();
+        const remoteTrips = await loadTripList();
         if (cancelled) return;
 
         // Authorization check: ensure caller is owner, member, or shared user
@@ -265,6 +280,7 @@ export default function TripsPage() {
             imageUrl: finalImageUrl,
             imageCredit: finalImageCredit,
             imageCreditUrl: finalImageCreditUrl,
+            finished: Boolean(rt.finishedAt),
           };
         });
 
@@ -313,11 +329,16 @@ export default function TripsPage() {
       }
     }
 
-    void fetchTrips();
+    listRefresh.current = fetchTrips();
     return () => {
       cancelled = true;
     };
   }, [authLoading, userId, reloadKey]);
+
+  // Keep the saved copy in step with what's shown (after the backend answered, and after a rename, photo or delete).
+  useEffect(() => {
+    if (!loading && userId) writeCachedTripList(userId, trips);
+  }, [loading, userId, trips]);
 
   if (authLoading) {
     return (
@@ -423,11 +444,11 @@ export default function TripsPage() {
                 role="link"
                 tabIndex={0}
                 aria-label={`Open ${trip.name}`}
-                onClick={() => openTrip(trip.id)}
+                onClick={() => openTrip(trip)}
                 onKeyDown={(e) => {
                   if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
                     e.preventDefault();
-                    openTrip(trip.id);
+                    openTrip(trip);
                   }
                 }}
                 onMouseEnter={() => handleMouseEnterTrip(trip.id)}
@@ -445,6 +466,7 @@ export default function TripsPage() {
                   {trip.imageCredit && <PhotoCredit credit={trip.imageCredit} url={trip.imageCreditUrl} />}
                   <div className="wp-card-badges">
                     <span className="wp-badge">{tag}</span>
+                    {trip.finished && <span className="wp-badge">Finished</span>}
                     {!isOwner && <span className="wp-badge">Can Edit</span>}
                   </div>
                 </Card.Image>
@@ -521,7 +543,7 @@ export default function TripsPage() {
 
                   <div className="pt-3 flex items-center gap-2">
                     <Button
-                      href={`/trip-planning?id=${encodeURIComponent(trip.id)}`}
+                      href={tripHref(trip)}
                       variant="secondary"
                       size="sm"
                       className="flex-1"
@@ -529,9 +551,9 @@ export default function TripsPage() {
                       onMouseLeave={() => handleMouseLeaveTrip(trip.id)}
                       onFocus={() => void prefetchTripWorkspace(trip.id)}
                       onTouchStart={() => void prefetchTripWorkspace(trip.id)}
-                      onClick={(e) => e.stopPropagation()}
+                      onClick={(e: React.MouseEvent) => e.stopPropagation()}
                     >
-                      View itinerary
+                      {trip.finished ? "Open trip" : "View itinerary"}
                     </Button>
                     {/* Only owners get the delete button */}
                     {isOwner && (

@@ -717,6 +717,7 @@ def browse_out(trip: TripOut) -> BrowseTripOut:
         rating_count=trip.rating_count,
         budget_band=budget_band(trip.preferences.budget, trip.start_date, trip.end_date),
         daily_cost_usd=trip.daily_cost_usd,
+        cost_usd=trip.cost_usd,
         updated_at=trip.updated_at,
     )
 
@@ -950,6 +951,10 @@ def _keep_route(db: FirestoreClient, trip_id: str, stops_key: str, route: TripRo
             trips_repo.save_route(db, trip_id, stops_key, data, size)
         except Exception as exc:
             logger.warning("Couldn't store trip %s's route: %r", trip_id, exc)
+            return
+        from app.services import browse_index
+
+        browse_index.trip_changed(db, trip_id)  # its preview gets the route line (in the background)
 
     asyncio.get_running_loop().run_in_executor(None, store)
 

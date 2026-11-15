@@ -189,6 +189,23 @@ class DayClock:
         return (must_go_before and no_room_in_window and self.t >= window.earliest - EARLY_MEAL_MIN
                 and upcoming_end > block.start - window.duration_min)
 
+    def _meal_room_before_next_block(self, there: LatLng) -> Optional[int]:
+        """The latest a visit at `there` may end so the next meal still fits early before the next pinned item, or
+        None when no meal needs the room: one that can't go after the item nor in its window before it, but fits from
+        up to EARLY_MEAL_MIN earlier. Without it, a visit that starts before the meal is due could take the time it
+        needs. The meal spot isn't picked yet, so getting to it and from it to the venue is taken as twice the way
+        from the visit to the venue."""
+        if not self.blocks or not self.pending:
+            return None
+        block = self.blocks[0]
+        _, window = self.pending[0]
+        must_go_before = min(block.end, END_OF_DAY) > window.latest
+        no_room_in_window = window.earliest + window.duration_min > block.start
+        fits_early = window.earliest - EARLY_MEAL_MIN + window.duration_min <= block.start
+        if must_go_before and no_room_in_window and fits_early:
+            return block.start - window.duration_min - 2 * travel_minutes(there, block.location, self.ctx.config)
+        return None
+
     def start_day(self, near: Optional[LatLng]) -> None:
         """Breakfast first, picked near where the day's activities are."""
         self.location = near
@@ -237,11 +254,18 @@ class DayClock:
             block = self.blocks[0] if self.blocks else None
             limit = latest_end if block is None else min(
                 latest_end, block.start - travel_minutes(sc.place.location, block.location, cfg))
+            meal_room = self._meal_room_before_next_block(sc.place.location)
+            if meal_room is not None:
+                limit = min(limit, meal_room)
             start = earliest_open(sc, self.day, arrive, duration, limit, cfg.schedule.open_check_step_min)
             if start is not None and (max_wait is None or start - arrive <= max_wait):
                 break
             if block is None or not self._fits_after_a_block(sc, duration, latest_end, max_wait):
                 return None
+            if meal_room is not None:  # the meal goes before the item, so before going on to it
+                label, window = self.pending.pop(0)
+                self.eat(label, window)
+                continue
             self._attend_next_block()
         self.activities.append(to_activity(sc, start, start + duration, travel))
         self.t = start + duration

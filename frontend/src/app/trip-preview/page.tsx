@@ -1,5 +1,6 @@
 "use client";
 
+import Icon from "@/components/Icon";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useState } from "react";
@@ -121,7 +122,7 @@ function DayPicture({ day }: { day: PlanDay }) {
   const main = best.find((a) => a.imageUrl);
   const icon = (path: string, label: string, filled = false) => (
     <span className="tp-day-thumb tp-day-thumb--icon" role="img" aria-label={label}>
-      <svg width="26" height="26" viewBox="0 0 24 24" fill={filled ? "currentColor" : "none"} stroke={filled ? "none" : "currentColor"}
+      <svg className="tp-day-icon" viewBox="0 0 24 24" fill={filled ? "currentColor" : "none"} stroke={filled ? "none" : "currentColor"}
         strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d={path} />
       </svg>
@@ -173,8 +174,8 @@ function Stars({ value }: { value: number }) {
 function PreviewSkeleton() {
   return (
     <main aria-busy="true" aria-label="Loading the trip">
-      <div className="wp-skeleton h-[52vh] min-h-[20rem] w-full rounded-none" />
-      <div className="wp-container py-10 grid gap-6 lg:grid-cols-[1fr_22rem]">
+      <div className="wp-container pt-6 pb-10 grid gap-6 lg:grid-cols-[1fr_22rem]">
+        <div className="wp-skeleton h-[48vh] min-h-[20rem] w-full lg:col-span-2" style={{ borderRadius: "var(--radius-md)" }} />
         <div className="space-y-4">
           <div className="wp-skeleton h-6 w-1/2" />
           <div className="wp-skeleton h-4 w-3/4" />
@@ -192,7 +193,7 @@ function StopRow({ activity, index }: { activity: PlanActivity; index: number })
       <li className="tp-stop tp-stop--meal">
         <span className="tp-stop-time">{clock(activity.startTime)}</span>
         <p className="wp-body-sm">
-          <span aria-hidden="true">🍽 </span>
+          <Icon name="utensils" size={14} className="mr-1" />
           {activity.name}
           {activity.estimatedCostUsd ? <span className="tp-muted"> · about {formatUsd(activity.estimatedCostUsd)}</span> : null}
         </p>
@@ -336,13 +337,15 @@ function TripPreviewContent() {
 
   return (
     <main className="tp-page">
-      {/* The hero: the trip's photo, edge to edge, with what it is over it */}
-      <section className="tp-hero" aria-labelledby="tp-title">
+      <div className="wp-container tp-body">
+        {/* The hero: the trip's photo, framed like the panels below, across the same width as both columns (a row of
+            this grid), with what it is over it */}
+      <section className="tp-hero tp-hero--row" aria-labelledby="tp-title">
         {/* A trip's own photo can come from any host, so a plain img rather than next/image. */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={cover} alt="" className="tp-hero-img" />
         <span className="tp-hero-shade" aria-hidden="true" />
-        <div className="wp-container tp-hero-inner">
+        <div className="tp-hero-inner">
           <Link href={routes.browseTrips} className="tp-back">← Browse trips</Link>
           <div className="tp-hero-text">
             <div className="flex flex-wrap gap-2">
@@ -378,8 +381,6 @@ function TripPreviewContent() {
           <PhotoCredit credit={trip.imageCredit} url={trip.imageCreditUrl ?? undefined} />
         )}
       </section>
-
-      <div className="wp-container tp-body">
         <div className="tp-main">
           {(trip.description || styles.length > 0) && (
             <section className="tp-intro" aria-label="About this trip">
