@@ -66,3 +66,17 @@ describe("PlanningHeader budget dropdown", () => {
     expect(onCloseBudget).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("PlanningHeader version history button", () => {
+  it("opens the version history when clicked", async () => {
+    const onVersionHistory = vi.fn();
+    renderHeader({ onVersionHistory });
+    await userEvent.click(screen.getByRole("button", { name: "Version history" }));
+    expect(onVersionHistory).toHaveBeenCalledTimes(1);
+  });
+
+  it("is not there for viewers and visitors, who can't restore a version", () => {
+    renderHeader();
+    expect(screen.queryByRole("button", { name: "Version history" })).not.toBeInTheDocument();
+  });
+});

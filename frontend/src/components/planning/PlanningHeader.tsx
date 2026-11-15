@@ -41,6 +41,8 @@ export interface PlanningHeaderProps {
   onPacking?: () => void;
   /** Finish the trip's planning (owners and editors): it opens as the trip and its photo album from then on. */
   onFinish?: () => void;
+  /** Opens the trip's version history. Omitted for anyone who can't restore a version (only owners and editors can). */
+  onVersionHistory?: () => void;
   /** The signed-in user's role on this trip, shown as a badge by the title. */
   role?: "owner" | "editor" | null;
   /** Other members with the trip open right now. */
@@ -118,6 +120,7 @@ export default function PlanningHeader({
   onMembers,
   onPacking,
   onFinish,
+  onVersionHistory,
   role = null,
   viewers = [],
   onSettings,
@@ -315,6 +318,16 @@ export default function PlanningHeader({
               className="rounded-full border border-stone-800 bg-stone-900 px-4 py-1.5 text-xs sm:text-sm font-semibold text-white hover:bg-amber hover:border-amber transition-colors cursor-pointer shadow-2xs"
             >
               Finish trip plan
+            </button>
+          )}
+
+          {onVersionHistory && (
+            <button
+              type="button"
+              onClick={onVersionHistory}
+              className="rounded-full border border-stone-800 bg-transparent px-4 py-1.5 text-xs sm:text-sm font-semibold text-stone-900 hover:border-amber hover:text-amber transition-colors cursor-pointer shadow-2xs"
+            >
+              Version history
             </button>
           )}
 

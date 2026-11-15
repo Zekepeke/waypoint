@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from app.schemas.trips import TripOut
 
 from app.errors import RecommendationsNotGenerated, TripNotFound
+from app.repositories import trip_history as history
 from app.repositories import trip_versions as versions
 from app.repositories.trips import TRIPS
 from app.services.weather import WeatherService
@@ -515,6 +516,10 @@ async def generate_for_trip(
         saved = {**metadata, "suggestedPlaces": [dict(p) for p in suggested] if suggested is not None else None}
 
         def save_and_bump() -> None:
+            try:  # the version this plan replaces, kept in the trip's history before it's overwritten
+                history.save_current(db, trip_id)
+            except Exception:
+                logger.exception("Couldn't keep trip %s's version before saving its new plan", trip_id)
             repo.save_generation(db, trip_id, request=request, recommendations=recs, days=days,
                                  metadata=saved, generated_at=now)
             # Only now is the plan complete for anyone reading it, so this is when other members' pages are told.
@@ -529,7 +534,7 @@ async def generate_for_trip(
                     "dailyCostUsd": daily_cost_usd(days, result.transit_per_day),
                     # What it comes to for one traveler, flights and places to stay included: matched by it.
                     "costUsd": total_cost_usd(result.budget),
-                })
+                }, label="Planned the itinerary")
             except TripNotFound:  # deleted while it was being planned: nobody is left to tell
                 logger.info("Trip %s was deleted while its plan was being made", trip_id)
             except Exception:
