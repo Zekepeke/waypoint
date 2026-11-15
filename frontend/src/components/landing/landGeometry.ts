@@ -334,52 +334,6 @@ export function ridgeRise(frame: LandFrame, pxPerUnit: number, vh: number): numb
   return (VIEW_H - top) * pxPerUnit;
 }
 
-const VERTICAL_COST = 8;
-const BACKWARD_COST = 6;
-
-export interface Box {
-  l: number;
-  t: number;
-  r: number;
-  b: number;
-}
-
-/**
- * Where a disc of radius `r` centered at (x, y) should sit to stay clear of the boxes (each grown by `pad`): where it
- * is if it already is, otherwise the nearest spot beside, above or below one of them that is clear of all of them and
- * inside `bounds`. The sun uses it to slide past the shelf's heading instead of crossing it.
- */
-export function clearOf(x: number, y: number, r: number, boxes: Box[], pad: number, bounds: Box): [number, number] {
-  const grown = boxes.map((b) => ({ l: b.l - pad, t: b.t - pad, r: b.r + pad, b: b.b + pad }));
-  const hits = (cx: number, cy: number) =>
-    grown.some((b) => {
-      const dx = Math.max(b.l - cx, 0, cx - b.r);
-      const dy = Math.max(b.t - cy, 0, cy - b.b);
-      return dx * dx + dy * dy < r * r;
-    });
-  if (!hits(x, y)) return [x, y];
-  const inside = (cx: number, cy: number) => cx - r >= bounds.l && cx + r <= bounds.r && cy - r >= bounds.t && cy + r <= bounds.b;
-  // Every spot lined up with a box's edge, in either direction (so the disc can move along one axis, or both).
-  const xs = [x, ...grown.flatMap((b) => [b.r + r, b.l - r])];
-  const ys = [y, ...grown.flatMap((b) => [b.b + r, b.t - r])];
-  let best: [number, number] | null = null;
-  let bestDist = Infinity;
-  for (const cx of xs) {
-    for (const cy of ys) {
-      if (!inside(cx, cy) || hits(cx, cy)) continue;
-      // Sideways is preferred to up or down: a sun that stays in the open sky reads better than one that sinks behind
-      // the cards, so a vertical move counts several times as much. The sun travels left to right, so it slides
-      // ahead of a heading rather than back behind it.
-      const d = (cx < x ? BACKWARD_COST : 1) * Math.abs(cx - x) + VERTICAL_COST * Math.abs(cy - y);
-      if (d < bestDist) {
-        best = [cx, cy];
-        bestDist = d;
-      }
-    }
-  }
-  return best ?? [x, y];
-}
-
 /** How far the hero's highest peak rises above the far ridge's average, in viewBox units at stretch `amp`. */
 export function peakRise(amp: number): number {
   return (mean(PEAKS.far) - Math.min(...PEAKS.far)) * amp;

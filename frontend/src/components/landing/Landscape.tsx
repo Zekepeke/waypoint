@@ -21,8 +21,6 @@ import {
   rgbString,
   ridgeRise,
   skyArc,
-  clearOf,
-  type Box,
   type ColorToken,
   type FrameName,
   type LandFrame,
@@ -62,19 +60,9 @@ const ORB_GAP = 10;
 /** The top of the travelling body's arc, as a share of the viewport height. */
 const NOON = 0.14;
 /** How quickly the bodies catch up with the scroll each frame (0 to 1); lower is floatier. */
-const GLIDE = 0.12;
+const GLIDE = 0.1;
 /** How long the sky takes to cross-fade when the theme flips, in ms. */
 const THEME_FADE = 800;
-/** How quickly the sun eases out of the way of the shelf's heading and back (0 to 1 a frame), and the room it keeps. */
-const SLIDE = 0.16;
-const SLIDE_PAD = 14;
-/**
- * What the sun keeps clear of while the trip shelf is on screen: the words that head it, then (if there is room for
- * that) the cards and the route under them, so it travels in the open sky beside the heading rather than hidden
- * behind the row.
- */
-const SHELF_TEXT = [".lp-shelf .wp-eyebrow", ".lp-shelf .lp-title", ".lp-shelf-controls"];
-const SHELF_ROW = [".lp-shelf-track", ".lp-shelf-progress"];
 
 interface Layout {
   stations: Station[];
@@ -171,10 +159,8 @@ export default function Landscape() {
     let themeFrom = theme;
     let themeTo = theme;
     let themeStart = 0;
-    // Where the bodies are drawn, easing toward where the scroll says they should be.
-    let travel: { x: number; y: number; s: number } | null = null;
-    // How far the sun has slid from its arc to stay clear of the shelf's heading (eased, so it glides in and out).
-    const slide = { x: 0, y: 0 };
+    // How far along its arc the travelling body is drawn, easing toward where the scroll says it should be.
+    let travelS: number | null = null;
 
     // Content above the ridges has to clear their real height, not their average: publish the tallest crest the trips
     // scene's land reaches, so the shelf can leave exactly that much room (TripShelf's padding reads it).
@@ -272,49 +258,31 @@ export default function Landscape() {
       const sunRest = finaleSunRef.current ? restOf(finaleSunRef.current) : moonRest;
       const handoffX = lerp(moonRest.x, sunRest.x, theme);
 
-      // The travelling body follows one arc for the whole page: up out of the ridges on the left, over the
-      // top mid-page, and down behind them at the handoff point. It glides toward its place rather than jumping.
+      // The travelling body follows one fixed arc for the whole page: up from below the bottom-left of the screen, over
+      // the top mid-page, and down past the bottom edge where the closing body rests. The arc is measured against the
+      // viewport, not the hills (which reshape scene by scene), and nothing on the page moves it: it passes behind the
+      // content (the sky sits under everything) rather than steering around it. Only its progress along the arc is
+      // eased, and both coordinates come from that one value, so it never wanders off the curve.
       const finalY = stations[stations.length - 1].y;
       const sTarget = Math.max(0, Math.min(1, y / Math.max(1, finalY)));
       const travelSun = travelSunRef.current;
       const travelMoon = travelMoonRef.current;
       if (travelSun && travelMoon) {
         const r = travelSun.offsetWidth / 2;
-        const arcAt = (s: number) => {
-          const { p, h, below } = skyArc(s);
-          const x = lerp(0.07 * vw, handoffX, p);
-          const horizon = ridgeAt(x);
-          return { x, y: horizon + (vh * NOON + r - horizon) * h + below * r, s };
-        };
-        const target = arcAt(sTarget);
-        if (!travel) travel = target;
+        if (travelS === null) travelS = sTarget;
         else {
-          const s = travel.s + (sTarget - travel.s) * GLIDE;
-          const next = arcAt(s);
-          travel = { x: next.x, y: travel.y + (next.y - travel.y) * GLIDE * 2, s };
-          if (Math.abs(sTarget - travel.s) > 0.0005 || Math.abs(target.y - travel.y) > 0.5) schedule();
+          travelS += (sTarget - travelS) * GLIDE;
+          if (Math.abs(sTarget - travelS) > 0.0002) schedule();
+          else travelS = sTarget;
         }
-        const { h } = skyArc(travel.s);
-        // Slide clear of the shelf: beside its heading in the open sky when there is room, else (on a phone, where the
-        // heading spans the screen) just settle under the heading, on the edge of the cards.
-        const boxesOf = (queries: string[]) =>
-          queries.flatMap((q) => {
-            const el = document.querySelector(q);
-            if (!el) return [];
-            const b = el.getBoundingClientRect();
-            return [{ l: b.left, t: b.top, r: b.right, b: b.bottom } satisfies Box];
-          });
-        const navBottom = document.querySelector(".wp-navbar")?.getBoundingClientRect().bottom ?? 0;
-        const room: Box = { l: 0, t: navBottom, r: vw, b: vh };
-        const text = boxesOf(SHELF_TEXT);
-        let [cx, cy] = clearOf(travel.x, travel.y, r, [...text, ...boxesOf(SHELF_ROW)], SLIDE_PAD, room);
-        if (cx === travel.x && cy === travel.y) [cx, cy] = clearOf(travel.x, travel.y, r, text, SLIDE_PAD, room);
-        slide.x += (cx - travel.x - slide.x) * SLIDE;
-        slide.y += (cy - travel.y - slide.y) * SLIDE;
-        if (Math.abs(cx - travel.x - slide.x) > 0.5 || Math.abs(cy - travel.y - slide.y) > 0.5) schedule();
-        const transform = `translate(${(travel.x + slide.x - r).toFixed(1)}px, ${(travel.y + slide.y - r).toFixed(1)}px)`;
-        // Past the handoff it is behind the ridge; hide it so it cannot show through a lowered land.
-        const up = travel.s < HANDOFF ? 1 : 0;
+        const { p, h, below } = skyArc(travelS);
+        const horizon = vh + r; // just below the bottom of the screen: it rises into view and sets out of it
+        const x = lerp(0.07 * vw, handoffX, p);
+        const top = vh * NOON + r;
+        const ty = horizon + (top - horizon) * h + below * r;
+        const transform = `translate(${(x - r).toFixed(1)}px, ${(ty - r).toFixed(1)}px)`;
+        // Past the handoff it has set; the closing body takes over.
+        const up = travelS < HANDOFF ? 1 : 0;
         travelSun.style.transform = transform;
         travelMoon.style.transform = transform;
         travelSun.style.opacity = String(up * (1 - theme));
@@ -324,7 +292,7 @@ export default function Landscape() {
       }
 
       // The closing body rises straight up out of the ridge from the point where the other one set.
-      const s = travel?.s ?? sTarget;
+      const s = travelS ?? sTarget;
       const rise = finaleRise(s);
       for (const [el, weight] of finales) {
         if (!el) continue;
