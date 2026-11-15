@@ -210,6 +210,18 @@ def test_two_items_at_one_venue_at_different_times_are_both_kept_and_the_venue_l
     assert not [a for a in stored if a["source"] != "pinned" and a["name"] == sight["name"]]
 
 
+def test_pinning_takes_the_venue_out_of_the_trips_other_days_too(collab):
+    first, second = collab.days()[0]["date"], collab.days()[1]["date"]
+    sight = plain_stop(collab, second)
+    venue = {"name": sight["name"], "lat": sight["location"]["lat"], "lng": sight["location"]["lng"]}
+    res = collab.as_(collab.editor).post(url(collab), json={**event(first, "21:00", "22:30"), "venue": venue})
+    assert res.status_code == 201, res.text
+    assert any(d["placeId"] == sight["placeId"] and d["reason"] == "suggested" for d in res.json()["displaced"])
+    assert sight["placeId"] not in [a["placeId"] for a in day_doc(collab, second)["activities"]]
+    statuses = {r.place_id: r.status for r in plan_repo.load_recommendations(collab.db, collab.trip_id)}
+    assert statuses[sight["placeId"]] == "suggested"
+
+
 def test_removing_an_item_takes_out_it_and_its_stop_and_nothing_else(collab):
     day = collab.days()[0]["date"]
     added = collab.as_(collab.editor).post(url(collab), json=event(day, "21:00", "22:30")).json()

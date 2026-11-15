@@ -257,6 +257,10 @@ def place_pinned(day: Day, block: FixedBlock, config: RecommenderConfig, *,
 
 # A meal may start this much before its window when a pinned item takes the window (day_clock.EARLY_MEAL_MIN).
 EARLY_MEAL_MIN = 90
+# A meal had early before a pinned item ends this long before the traveler has to leave for it, so they're at the
+# venue ahead of the start (doors, security, finding seats), not at curtain. Kept when the meal can fit with it; the
+# meal isn't skipped for it.
+PRE_EVENT_ARRIVAL_MIN = 20
 
 
 def _skipped_meal(label: str, block: FixedBlock) -> str:

@@ -14,7 +14,7 @@ import pytest
 from recommendation_system import engine
 from recommendation_system.api import service
 from recommendation_system.domain import LatLng
-from recommendation_system.scheduling.pinned import FixedBlock, minutes
+from recommendation_system.scheduling.pinned import EARLY_MEAL_MIN, PRE_EVENT_ARRIVAL_MIN, FixedBlock, minutes
 from recommendation_system.schemas import Day
 from recommendation_system.tests.fakes.places import FakePlacesClient, poi_id
 from recommendation_system.tests.helpers import make_request, road_trip_request
@@ -125,6 +125,19 @@ def test_the_pinned_venue_isnt_also_a_visit_that_day(config):
     assert visit.place_id not in [a.place_id for a in the_day(by_id, DAY1).activities]
 
 
+def test_the_pinned_venue_isnt_a_visit_on_any_day_of_the_trip(config):
+    before = plan(config)
+    visit = next(a for a in the_day(before, DAY2).activities if a.place_id and not a.is_meal)
+    venue = LatLng(visit.location.lat, visit.location.lng)
+    # The concert hall the plan would see on day 2 hosts a concert on day 1: the concert is the visit.
+    result = plan(config, None, block(DAY1, "21:00", "22:30", venue=visit.name, at=venue))
+    assert visit.place_id not in [a.place_id for d in result.days for a in d.activities]
+    by_id = plan(config, None, block(DAY1, "21:00", "22:30", venue="Some hall", place_id=visit.place_id,
+                                     at=LatLng(0, 0)))
+    assert visit.place_id not in [a.place_id for d in by_id.days for a in d.activities]
+    assert len(the_day(result, DAY2).activities) >= len(the_day(before, DAY2).activities) - 1  # its time is used
+
+
 def test_no_blocks_or_blocks_outside_the_trip_plan_exactly_as_without(config):
     plain = plan(config)
     outside = plan(config, None, block(date(2027, 1, 1), "10:00", "12:00"))
@@ -194,6 +207,40 @@ def test_visits_never_take_the_time_an_early_dinner_needs(config, pace, start):
     dinner = _dinners(day, config)
     assert len(dinner) == 1 and dinner[0].end_time <= start, [(a.name, a.start_time, a.end_time)
                                                              for a in day.activities]
+
+
+@pytest.mark.parametrize("pace", ["relaxed", "moderate", "packed"])
+@pytest.mark.parametrize("start", ["18:45", "19:00", "19:30"])
+def test_an_early_dinner_is_as_late_as_still_makes_the_event(config, pace, start):
+    # Not at 17:00 whatever the event's time: it ends with the way to the venue and PRE_EVENT_ARRIVAL_MIN to spare
+    # (to the 5 minutes times are rounded to). Only when that would mean starting before 17:00, or before the
+    # traveler can get there, is it at that earliest start instead, with less to spare.
+    request = make_request(preferences={"styles": ["museums", "food", "sightseeing"], "pace": pace})
+    day = the_day(plan(config, request, block(DAY2, start, "22:00", title="Show")), DAY2)
+    acts = day.activities
+    i = next(i for i, a in enumerate(acts) if a.source == "pinned")
+    before, dinner, show = acts[i - 2], acts[i - 1], acts[i]
+    assert dinner.is_meal, [(a.name, a.start_time) for a in acts]
+    step = config.travel.round_to_min
+    spare = minutes(show.start_time) - (minutes(dinner.end_time) + show.travel_minutes_from_previous)
+    lo = config.meals.dinner.earliest - EARLY_MEAL_MIN
+    arrive = -(-(minutes(before.end_time) + dinner.travel_minutes_from_previous) // step) * step
+    seen = (dinner.start_time, dinner.end_time, show.travel_minutes_from_previous, spare)
+    if minutes(dinner.start_time) > max(lo, arrive):
+        assert PRE_EVENT_ARRIVAL_MIN <= spare < PRE_EVENT_ARRIVAL_MIN + step, seen
+    else:
+        assert minutes(dinner.start_time) == max(lo, arrive) and 0 <= spare, seen
+    if start == "19:30":  # late enough that there's always room for the full arrival buffer
+        assert spare >= PRE_EVENT_ARRIVAL_MIN, seen
+
+
+@pytest.mark.parametrize("pace", ["relaxed", "moderate", "packed"])
+def test_nothing_is_planned_after_an_evening_event(config, pace):
+    # What didn't fit before a show that ends after the last dinner start goes to another day (or the
+    # suggestions), not to a park at 22:00.
+    request = make_request(preferences={"styles": ["museums", "food", "sightseeing", "parks"], "pace": pace})
+    day = the_day(plan(config, request, block(DAY1, "19:00", "21:30", title="Opera")), DAY1)
+    assert day.activities[-1].source == "pinned", [(a.name, a.start_time) for a in day.activities]
 
 
 def test_dinner_is_skipped_only_when_even_the_early_slot_doesnt_fit(config):

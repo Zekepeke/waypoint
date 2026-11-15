@@ -2,7 +2,7 @@
 so other members' pages pick the change up (live/state, useLiveTrip).
 
 Adding one saves it on trip.pinnedItems and puts its stop in that day's plan at its time (scheduling/pinned.py); the
-places it made way for go back to the suggestions. Nothing is searched or planned again. Removing one takes out the
+places it made way for go back to the suggestions, and so does its venue wherever else the trip has it as a stop. Nothing is searched or planned again. Removing one takes out the
 item and its stop and changes nothing else. Neither is saved when the item can't be added as asked (a 422 that says
 why: outside_trip_dates, invalid_time, pinned_overlap, must_visit_overlap; a 400 already_pinned for an event
 that's already pinned)."""
@@ -30,8 +30,10 @@ from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import LatLng
 from recommendation_system.scheduling.pinned import (
     REACH_KM,
+    Displaced,
     FixedBlock,
     Placement,
+    is_same_venue,
     km_from_plan,
     minutes,
     overlaps,
@@ -104,6 +106,27 @@ def _day_ref(db: FirestoreClient, trip_id: str, day: date) -> Any:
     return db.collection(plan_repo.TRIPS).document(trip_id).collection(plan_repo.DAYS).document(day.isoformat())
 
 
+def _other_days(db: FirestoreClient, trip_id: str, transaction: Any, first: date, last: date,
+                skip: date) -> list[Day]:
+    """The plan's days other than `skip`, read in the transaction."""
+    refs = [_day_ref(db, trip_id, first + timedelta(days=n)) for n in range((last - first).days + 1)
+            if first + timedelta(days=n) != skip]
+    return [Day.model_validate(s.to_dict()) for s in db.get_all(refs, transaction=transaction) if s.exists]
+
+
+def _without_venue(days: list[Day], block: FixedBlock) -> tuple[list[Day], list[Displaced]]:
+    """The other days that have the item's venue as a stop, without it (back to the suggestions), and those stops.
+    The pinned stop is the visit; a must-visit there is the traveler's own choice and stays."""
+    changed: list[Day] = []
+    gone: list[Displaced] = []
+    for day in days:
+        drop = [a for a in day.activities if is_same_venue(a, block) and not a.must_visit]
+        if drop:
+            changed.append(day.model_copy(update={"activities": [a for a in day.activities if a not in drop]}))
+            gone += [Displaced(a, "suggested") for a in drop]
+    return changed, gone
+
+
 def add_pinned_item(
     db: FirestoreClient, trip_id: str, body: PinnedItemCreate, *, caller_uid: str, expected_version: int,
     config: RecommenderConfig, now: Optional[datetime] = None,
@@ -129,9 +152,10 @@ def add_pinned_item(
                                                     minutes(start), minutes(end)):
                 raise PinnedOverlap(f"This overlaps {other.title} ({other.start_time}-{other.end_time}). "
                                     "Remove it first.")
-        # Every read before any write: the day, then the places that make way for the item.
+        # Every read before any write: the day, the trip's other days, then the places that make way for the item.
         snap = _day_ref(db, trip_id, item.date).get(transaction=transaction)
         if snap.exists:
+            others = _other_days(db, trip_id, transaction, first, last, item.date)
             day, block, away = Day.model_validate(snap.to_dict()), block_of(item), None
             if day.kind != "explore":  # a travel day: the venue has to be near where the drive is at that time
                 around = [_day_ref(db, trip_id, item.date + timedelta(days=n)).get(transaction=transaction)
@@ -141,6 +165,8 @@ def add_pinned_item(
                 if away is not None and away > REACH_KM:
                     raise VenueUnreachable(f"You'll be about {round(away)} km away from {item.venue.name} that day.")
             placement = place_pinned(day, block, config, away_km=away)  # MustVisitOverlap
+            venue_days, venue_stops = _without_venue(others, block)
+            placement = Placement(placement.day, placement.displaced + venue_stops, placement.warnings)
             ids = {d.activity.place_id for d in placement.displaced
                    if d.activity.place_id and d.reason != "meal_moved"}
             recs = []
@@ -148,7 +174,7 @@ def add_pinned_item(
                 pool = plan_repo.read_pool(db, trip_id, transaction, ids)
                 recs = [r.model_copy(update={"status": "suggested", "scheduled_date": None})
                         for r in pool.places() if r.place_id in ids and r.status == "scheduled"]
-            plan_repo.queue_plan_edits(db, transaction, trip_id, [placement.day], recs)
+            plan_repo.queue_plan_edits(db, transaction, trip_id, [placement.day, *venue_days], recs)
             out.update(day=placement.day, displaced=_displaced_out(placement), warnings=placement.warnings)
         return {"pinnedItems": _dump([*items, item])}
 

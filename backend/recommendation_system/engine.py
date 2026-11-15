@@ -14,7 +14,7 @@ from recommendation_system.domain import Candidate, Place, ResolvedStop, ScoredC
 from recommendation_system.places import PlacesClient
 from recommendation_system.places.opening_hours import parse_opening_hours
 from recommendation_system.scheduling import PlanContext, plan_road_trip, plan_stay
-from recommendation_system.scheduling.pinned import FixedBlock, blocks_by_day, skipped_meal_warnings
+from recommendation_system.scheduling.pinned import FixedBlock, blocks_by_day, is_venue, skipped_meal_warnings
 from recommendation_system.scheduling.hub_trip import departure_day, plan_hub_trip
 from recommendation_system.schemas import (
     BudgetSummary,
@@ -277,6 +277,10 @@ def _plan_once(
                                   or c.place.name.strip().lower() in left_out_names))
         # A road trip's starting city is where the traveler already is: only breakfast is planned there.
         and (c.must_visit or c.category in meal_categories or not (road_trip and c.segment == "start"))
+        # A pinned item's venue is never also a visit or a meal, on any day: its pinned stop is the visit (a
+        # must-visit is the traveler's own choice and stays).
+        and (c.must_visit or not (pinned and any(is_venue(c.place.id, c.place.name, c.place.location, b)
+                                                for b in pinned)))
         and (
             not (excluded_ids or excluded_names)
             or not _is_candidate_excluded(
