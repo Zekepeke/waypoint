@@ -67,12 +67,38 @@ describe("SiteHeader", () => {
     expect(account).toHaveFocus();
   });
 
-  it("renders no auth-dependent controls while auth is loading", () => {
+  it("while auth is loading, renders both sets of buttons, each marked for the data-auth CSS to pick", () => {
     authLoading();
-    setPathname("/");
+    setPathname("/trips");
     render(<SiteHeader />);
+    // The app links are there from the first frame, shown only to a browser marked signed in (<html data-auth="in">).
+    const myTrips = within(primaryNav()).getByRole("link", { name: "My Trips" });
+    expect(myTrips.closest(".wp-auth-in")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Menu" })).toHaveClass("wp-auth-in");
+    // Log in / Sign up are there too, shown only when the browser isn't marked.
+    expect(screen.getByRole("link", { name: "Log in" }).closest(".wp-auth-out")).not.toBeNull();
+    expect(screen.getByRole("link", { name: "Sign up" }).closest(".wp-auth-out")).not.toBeNull();
+  });
+
+  it("while auth is loading, the account chip shows this browser's saved profile", () => {
+    localStorage.setItem(
+      "waypoint-auth",
+      JSON.stringify({ uid: "uid-1", profile: { userId: "uid-1", username: "saved-name", email: "s@example.com",
+        profilePictureUrl: null, authProvider: "password" } }),
+    );
+    authLoading();
+    setPathname("/trips");
+    render(<SiteHeader />);
+    expect(screen.getByRole("button", { name: "Account: saved-name" }).closest(".wp-auth-in")).not.toBeNull();
+    localStorage.clear();
+  });
+
+  it("once auth has answered, renders only the true set, unmarked", () => {
+    signedIn();
+    setPathname("/trips");
+    render(<SiteHeader />);
+    expect(document.querySelector(".wp-auth-in, .wp-auth-out")).toBeNull();
     expect(screen.queryByRole("link", { name: "Log in" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "My Trips" })).not.toBeInTheDocument();
   });
 
   it("hides the app links until the profile exists", () => {

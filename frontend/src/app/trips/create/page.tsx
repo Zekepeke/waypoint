@@ -449,7 +449,7 @@ function CreateTripForm() {
   const searchParams = useSearchParams();
 
   // Authentication state
-  const { firebaseUser: currentUser, profile, loading: authLoading } = useAuth();
+  const { firebaseUser: currentUser, profile, loading: authLoading, profileConfirmed } = useAuth();
 
   const paramRegion = searchParams.get("region") || "";
   const paramDestination = searchParams.get("destination") || "";
@@ -849,9 +849,9 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
     }
   }
 
-  // Auto-fill preferences from user profile when profile is loaded
+  // Auto-fill preferences from user profile when profile is loaded (the backend's copy, not this browser's saved one)
   useEffect(() => {
-    if (!profile || !profile.preferences || autoFilledProfileRef.current) return;
+    if (!profile || !profileConfirmed || !profile.preferences || autoFilledProfileRef.current) return;
     autoFilledProfileRef.current = true;
 
     const userPrefs = profile.preferences;
@@ -944,7 +944,7 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
       setSuggestHotels(userPrefs.suggestHotels);
       setSuggestHotelsAutoFilled(true);
     }
-  }, [profile, paramStyle]);
+  }, [profile, profileConfirmed, paramStyle]);
 
   // Step 2: Accommodation
   const [selectedAccommodations, setSelectedAccommodations] = useState<string[]>(

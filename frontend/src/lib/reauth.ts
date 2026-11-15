@@ -1,5 +1,6 @@
 import { FirebaseError } from "firebase/app";
 import {
+  browserPopupRedirectResolver,
   EmailAuthProvider,
   GoogleAuthProvider,
   reauthenticateWithCredential,
@@ -31,7 +32,8 @@ export function reauthMethods(user: FirebaseUser): ReauthMethod[] {
  */
 export async function reauthenticate(user: FirebaseUser, method: ReauthMethod, password?: string): Promise<void> {
   if (method === "google") {
-    await reauthenticateWithPopup(user, new GoogleAuthProvider());
+    // The resolver is passed here, not set on auth at startup (see createAuth in lib/firebase).
+    await reauthenticateWithPopup(user, new GoogleAuthProvider(), browserPopupRedirectResolver);
   } else {
     if (!user.email || !password) throw new FirebaseError("auth/invalid-credential", "Password required.");
     await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, password));

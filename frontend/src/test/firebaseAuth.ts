@@ -42,3 +42,4 @@ export const signInWithPopup = vi.fn(async () => ({ user: firebaseUser() }));
 export const sendPasswordResetEmail = vi.fn(async () => {});
 export const signOut = vi.fn(async () => {});
 export class GoogleAuthProvider {}
+export const browserPopupRedirectResolver = {};

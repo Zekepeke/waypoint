@@ -70,8 +70,14 @@ def send_invite(
 
 
 def pending_for_user(db: FirestoreClient, uid: str) -> list[InviteOut]:
-    """The user's pending invites, newest first. Sorted here so no composite index is needed."""
-    query = db.collection(INVITES).where(filter=FieldFilter("toUid", "==", uid))
+    """The user's pending invites, newest first. Only pending ones are read (answered invites stay as history and
+    would otherwise be read on every page load, for the nav's badge); two equality filters need no composite index.
+    Sorted here so none is needed for the order either. The status check stays as a guard."""
+    query = (
+        db.collection(INVITES)
+        .where(filter=FieldFilter("toUid", "==", uid))
+        .where(filter=FieldFilter("status", "==", "pending"))
+    )
     invites = [_to_out(s.id, s.to_dict() or {}) for s in query.stream()]
     return sorted((i for i in invites if i.status == "pending"), key=lambda i: i.created_at, reverse=True)
 
