@@ -1,14 +1,16 @@
 "use client";
 
 import React from "react";
+import Icon from "@/components/Icon";
 import type { CalendarLogisticsItem, LogisticsKind } from "@/lib/calendarLogistics";
+import type { IconName } from "@/lib/icons";
 
-const ICON: Record<LogisticsKind, string> = {
-  flight: "✈️",
-  drive: "🚗",
-  checkin: "🏨",
-  night: "🛏️",
-  checkout: "🧳",
+const ICON: Record<LogisticsKind, IconName> = {
+  flight: "plane",
+  drive: "car",
+  checkin: "hotel",
+  night: "bed",
+  checkout: "luggage",
 };
 
 const LABEL: Record<LogisticsKind, string> = {
@@ -32,7 +34,7 @@ function timeRange(item: CalendarLogisticsItem): string {
 }
 
 function tone(kind: LogisticsKind): string {
-  if (kind === "flight") return "border-teal-500/30 bg-teal-500/5";
+  if (kind === "flight") return "border-amber/30 bg-amber/5";
   if (kind === "drive") return "border-sky-500/30 bg-sky-500/5";
   return "border-violet-500/30 bg-violet-500/5";
 }
@@ -47,7 +49,7 @@ export function LogisticsTimeline({ items }: { items: CalendarLogisticsItem[] })
         return (
           <div key={item.id} className="relative pl-8 sm:pl-10" data-logistics={item.kind}>
             <div className="absolute left-[2px] sm:left-[6px] top-3 w-5 h-5 rounded-full bg-panel border border-border flex items-center justify-center text-[10px] shadow-xs ring-4 ring-panel">
-              {ICON[item.kind]}
+              <Icon name={ICON[item.kind]} size={11} className="text-ink" />
             </div>
             <div className={`rounded-xl border p-3 ${tone(item.kind)}`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -102,7 +104,7 @@ export function LogisticsChips({
               compact ? "px-1.5 py-0.5 text-[10px] truncate" : "px-2.5 py-1.5 text-[11px]"
             } text-ink`}
           >
-            <span aria-hidden="true">{ICON[item.kind]} </span>
+            <Icon name={ICON[item.kind]} size={11} className="mr-1" />
             {!compact && time && <span className="font-semibold tabular-nums">{time} </span>}
             <span className={compact ? "" : "font-medium"}>{item.title}</span>
             {!compact && item.durationText && <span className="text-muted"> · {item.durationText}</span>}

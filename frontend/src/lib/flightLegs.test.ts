@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { buildFlightLegs, placeFlightLegs } from "./flightLegs";
+import type { AirportLocation, FlightRouteResult, SideTripLeg } from "@/lib/api";
+import { nearestKnownAirport } from "@/lib/cityCoords";
+import { airportPoint, attachAirports, buildFlightLegs, placeFlightLegs } from "./flightLegs";
 
 const pairs = (legs: ReturnType<typeof buildFlightLegs>) => legs.map((l) => `${l.from.split(",")[0]}>${l.to.split(",")[0]}`);
 
@@ -32,5 +34,51 @@ describe("placeFlightLegs", () => {
     const legs = buildFlightLegs({ origin: "A", hub: "B", extras: ["C", "D"] });
     expect(placeFlightLegs(legs, [0, 1, 2, 0]).map((l) => l.beforeDayIndex)).toEqual([0, 1, 2, 3, 4]);
     expect(placeFlightLegs(legs, [0, 0]).map((l) => l.beforeDayIndex)).toEqual([0, 2, 2, 2, 2]);
+  });
+});
+
+const airport = (iata: string, latitude: number, longitude: number): AirportLocation => ({
+  iata, name: `${iata} Airport`, latitude, longitude,
+});
+const flight = (from: AirportLocation, to: AirportLocation): FlightRouteResult =>
+  ({ originAirport: from, destinationAirport: to, airline: "Test Air", flightNumber: "TA 1", durationText: "1h", stops: 0,
+    segments: [], waypoints: [], isLive: true }) as FlightRouteResult;
+const IND = airport("IND", 39.7173, -86.2944);
+const BCN = airport("BCN", 41.2974, 2.0833);
+const MAD = airport("MAD", 40.4839, -3.568);
+const ends = (legs: ReturnType<typeof attachAirports>) =>
+  legs.map((l) => `${l.fromAirport?.iata ?? "?"}>${l.toAirport?.iata ?? "?"}`);
+
+describe("attachAirports", () => {
+  const legs = buildFlightLegs({ origin: "West Lafayette, IN", hub: "Barcelona, Spain", extras: ["Madrid"] });
+
+  it("puts the home flight's airports on the way out and, reversed, on the way back", () => {
+    const withAirports = attachAirports(legs, { homeFlight: flight(IND, BCN) });
+    expect(ends(withAirports)).toEqual(["IND>BCN", "?>?", "?>?", "BCN>IND"]);
+    expect(withAirports[0].fromAirport).toEqual({ iata: "IND", name: "IND Airport", lat: 39.7173, lng: -86.2944 });
+  });
+
+  it("matches side-trip flights to the legs between destinations, a round trip's way back reversed", () => {
+    const side: SideTripLeg[] = [{ index: 0, kind: "round_trip", origin: "Barcelona", destination: "Madrid, Spain",
+      departDate: "2026-07-03", hasFlight: true, flight: flight(BCN, MAD) }];
+    expect(ends(attachAirports(legs, { homeFlight: flight(IND, BCN), sideTrips: side }))).toEqual([
+      "IND>BCN", "BCN>MAD", "MAD>BCN", "BCN>IND"]);
+  });
+
+  it("leaves a leg without a flight with no airports, for the map's nearest-airport fallback", () => {
+    expect(ends(attachAirports(legs, { homeFlight: null, sideTrips: [] }))).toEqual(["?>?", "?>?", "?>?", "?>?"]);
+  });
+
+  it("ignores an airport with no real position", () => {
+    expect(airportPoint(airport("XXX", 0, 0))).toBeNull();
+    expect(airportPoint(null)).toBeNull();
+  });
+});
+
+describe("nearestKnownAirport", () => {
+  it("finds the airport serving a city, and nothing when none is within reach", () => {
+    expect(nearestKnownAirport({ lat: 41.3879, lng: 2.1699 })?.code).toBe("BCN"); // central Barcelona
+    expect(nearestKnownAirport({ lat: 41.8781, lng: -87.6298 })?.code).toBe("ORD"); // downtown Chicago
+    expect(nearestKnownAirport({ lat: 0, lng: -150 })).toBeNull(); // the middle of the Pacific
   });
 });

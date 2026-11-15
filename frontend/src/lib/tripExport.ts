@@ -6,6 +6,7 @@ import type { BudgetSummary, PlanActivity, PlanDay, PlanDayWeather, TripResponse
 import type { TripExportFormat } from "@/components/planning/TripExportOptions";
 import { formatPrecip, formatTemp, resolveActivityWeather } from "@/components/WeatherTile";
 import { formatPlanDate, formatTimeRange } from "./tripAdapter";
+import { iconSvg, weatherIconName } from "./icons";
 
 export interface TripExportData {
   tripId: string;
@@ -257,15 +258,9 @@ function travelMode(prev: PlanActivity, curr: PlanActivity, minutes: number): "w
   return minutes <= 15 ? "walk" : "drive";
 }
 
-function weatherEmoji(condition?: string | null): string {
-  const norm = (condition || "").toLowerCase();
-  if (/thunder|storm|lightning/.test(norm)) return "⛈️";
-  if (/snow|sleet|ice|flurr/.test(norm)) return "❄️";
-  if (/rain|shower|drizzle|precip/.test(norm)) return "🌧️";
-  if (/fog|mist|haze/.test(norm)) return "🌫️";
-  if (/partly|partial|mostly sunny/.test(norm)) return "⛅";
-  if (/cloud|overcast/.test(norm)) return "☁️";
-  return "☀️";
+/** The weather's line icon (lib/icons.ts), in the text color around it. */
+function weatherIcon(condition: string | null | undefined, size: number): string {
+  return iconSvg(weatherIconName(condition), { size });
 }
 
 /** "2026-06-15T07:12" (Open-Meteo, local to the place) -> "7:12 AM". */
@@ -287,7 +282,7 @@ function dayWeatherHtml(weather: PlanDayWeather | null | undefined, unit: "F" | 
   return `
     <div class="day-weather">
       <div class="wx-main">
-        <span class="wx-icon">${weatherEmoji(weather.condition)}</span>
+        <span class="wx-icon">${weatherIcon(weather.condition, 26)}</span>
         <div>
           <div class="wx-temps">
             <strong>${formatTemp(weather.maxTemperature, unit)}</strong>
@@ -308,7 +303,7 @@ function dayWeatherHtml(weather: PlanDayWeather | null | undefined, unit: "F" | 
 function activityWeatherPill(activity: PlanActivity, day: PlanDay, unit: "F" | "C"): string {
   const weather = resolveActivityWeather(activity.weather, day.weather, activity.startTime, activity.endTime);
   if (!weather || (weather.temperature == null && !weather.condition)) return "";
-  const parts = [`${weatherEmoji(weather.condition)} ${formatTemp(weather.temperature, unit)}`];
+  const parts = [`${weatherIcon(weather.condition, 12)} ${formatTemp(weather.temperature, unit)}`];
   if (weather.condition) parts.push(escapeHtml(weather.condition));
   const rain =
     weather.precipitationLikelihood != null && weather.precipitationLikelihood > 0
@@ -458,7 +453,7 @@ export function buildTripPdfHtml(data: TripExportData): string {
 
       const entries = activities
         .map((activity, index) => {
-          const time = `🕒 ${escapeHtml(formatTimeRange(activity.startTime, activity.endTime))}`;
+          const time = `${iconSvg("clock", { size: 12 })} ${escapeHtml(formatTimeRange(activity.startTime, activity.endTime))}`;
           const weather = activityWeatherPill(activity, day, unit);
           const minutes = activity.travelMinutesFromPrevious ?? 0;
           let transit = "";
@@ -467,7 +462,7 @@ export function buildTripPdfHtml(data: TripExportData): string {
             const mode = travelMode(prev, activity, minutes);
             transit = `
               <div class="transit">
-                <span class="dot dot-transit">${mode === "walk" ? "🚶" : "🚗"}</span>
+                <span class="dot dot-transit">${iconSvg(mode === "walk" ? "footprints" : "car", { size: 11 })}</span>
                 <span class="transit-pill">
                   <strong>${formatDuration(minutes)} ${mode}</strong>
                   <span>between ${escapeHtml(prev.name)} and ${escapeHtml(activity.name)}</span>
@@ -481,7 +476,7 @@ export function buildTripPdfHtml(data: TripExportData): string {
             const length = start !== null && end !== null && end > start ? ` • ${formatDuration(end - start)}` : "";
             return `${transit}
               <div class="entry">
-                <span class="dot dot-meal">🍽️</span>
+                <span class="dot dot-meal">${iconSvg("utensils", { size: 11 })}</span>
                 <div class="card card-meal">
                   <div class="card-head">
                     <div class="head-left">
@@ -534,8 +529,9 @@ export function buildTripPdfHtml(data: TripExportData): string {
                   <span class="date-pill">${escapeHtml(formatPlanDate(day.date) ?? day.date)}</span>
                 </div>
                 <p class="day-stats">
-                  📍 ${activities.length - meals} Planned Stops &nbsp;•&nbsp; 🍽️ ${meals} Meal Breaks
-                  &nbsp;•&nbsp; 🚗 ${formatDuration(travel)} Travel Time
+                  ${iconSvg("map-pin", { size: 13 })} ${activities.length - meals} Planned Stops &nbsp;•&nbsp;
+                  ${iconSvg("utensils", { size: 13 })} ${meals} Meal Breaks
+                  &nbsp;•&nbsp; ${iconSvg("car", { size: 13 })} ${formatDuration(travel)} Travel Time
                 </p>
               </div>
             </div>

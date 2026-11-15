@@ -1,5 +1,6 @@
 "use client";
 
+import Icon from "@/components/Icon";
 import React from "react";
 import EditableTripTitle from "@/components/EditableTripTitle";
 import Link from "next/link";
@@ -8,7 +9,6 @@ import ViewingNow, { type Viewer } from "./ViewingNow";
 import type { LocationSharingStatus } from "@/lib/useLocationSharing";
 import type { DayNavItem } from "./DayNavigationRow";
 import type { TripMember, BudgetSummary } from "@/lib/api";
-import { Button } from "@/components/ui";
 import { hiddenDayLabel } from "@/lib/hiddenDates";
 
 export interface PlanningHeaderProps {
@@ -36,13 +36,9 @@ export interface PlanningHeaderProps {
   onCopy?: () => void;
   /** Opens the members panel. Omitted for anyone who isn't a member of the trip. */
   onMembers?: () => void;
-  /** Opens the trip's must-visit places. Omitted for anyone who isn't a member of the trip. */
-  onMustVisits?: () => void;
   /** Opens the trip's packing list. Omitted for anyone who isn't a member. Shown below lg, where the sidebar's own
    * Packing List button (beside View Calendar) is hidden. */
   onPacking?: () => void;
-  /** How many must-visit places the trip has, shown on the button. */
-  mustVisitCount?: number;
   /** The signed-in user's role on this trip, shown as a badge by the title. */
   role?: "owner" | "editor" | null;
   /** Other members with the trip open right now. */
@@ -68,6 +64,12 @@ export interface PlanningHeaderProps {
    * own total when not given. */
   totalUsd?: number | null;
   onOpenBudget?: () => void;
+  /** Whether the budget breakdown is open: it drops down from the budget button, like the site's other menus. */
+  budgetOpen?: boolean;
+  /** The breakdown shown in that dropdown (the planning page builds it: it holds the trip's flights and hotels). */
+  budgetPanel?: React.ReactNode;
+  /** Close the breakdown: a click outside it, or Escape. */
+  onCloseBudget?: () => void;
   /** Leave out how many travelers are on it (and the cost per person): a community trip opened from Browse Trips. */
   hideTravelers?: boolean;
 }
@@ -112,9 +114,7 @@ export default function PlanningHeader({
   onShare,
   onCopy,
   onMembers,
-  onMustVisits,
   onPacking,
-  mustVisitCount = 0,
   role = null,
   viewers = [],
   onSettings,
@@ -130,6 +130,9 @@ export default function PlanningHeader({
   budgetSummary,
   totalUsd,
   onOpenBudget,
+  budgetOpen = false,
+  budgetPanel,
+  onCloseBudget,
   hideTravelers = false,
 }: PlanningHeaderProps) {
   const tripTypeLabel = tripType === "destination" ? "Destination Trip" : "Road Trip";
@@ -155,8 +158,27 @@ export default function PlanningHeader({
         { id: "4", initials: "RS", name: "Ryan" },
       ];
 
+  const budgetRef = React.useRef<HTMLDivElement>(null);
+  const showBudgetPanel = budgetOpen && Boolean(budgetPanel);
+  React.useEffect(() => {
+    if (!showBudgetPanel || !onCloseBudget) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (budgetRef.current && !budgetRef.current.contains(event.target as Node)) onCloseBudget();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onCloseBudget();
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [showBudgetPanel, onCloseBudget]);
+
   return (
-    <header className="shrink-0 border-b border-border bg-panel flex flex-col z-20">
+    // relative z-40: the budget dropdown hangs below the header, over the map and its pills.
+    <header className="relative shrink-0 border-b border-border bg-panel flex flex-col z-40">
       {/* Row 1: Trip Title, Subtitle, Date Picker, Member Avatars, Share Button */}
       <div className="min-h-16 py-2 px-3 sm:px-6 lg:px-8 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         {/* Left: Title and Subtitle */}
@@ -180,45 +202,34 @@ export default function PlanningHeader({
           </p>
         </div>
 
-        {/* Center: Save Status & Simplified Budget Pill */}
+        {/* Center: a failed save (saving is automatic, so nothing shows while it works) & Simplified Budget Pill */}
         <div className="flex items-center gap-2 shrink-0">
-          {saveStatus && (
-            saveStatus === "Saved to cloud" ? (
-              <div
-                className="hidden sm:flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-surface/80 text-emerald-800 dark:bg-stone-900 dark:text-emerald-300 border border-emerald-500/40 shadow-xs backdrop-blur-md transition-all animate-in fade-in shrink-0"
-                title="All changes saved to cloud"
-              >
-                <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-xs shrink-0" />
-                <span className="whitespace-nowrap">Saved to cloud</span>
-              </div>
-            ) : saveStatus === "Saving…" || saveStatus === "Replanning…" ? (
-              <div
-                className="flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-surface/80 text-amber-800 dark:bg-stone-900 dark:text-amber-300 border border-amber/40 shadow-xs backdrop-blur-md transition-all shrink-0"
-                title="Saving changes to cloud…"
-              >
-                <div className="w-3 h-3 rounded-full border-2 border-amber border-t-transparent animate-spin shrink-0" />
-                <span className="whitespace-nowrap">{saveStatus === "Replanning…" ? "Replanning…" : "Saving to cloud…"}</span>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => onFlushSave?.()}
-                className="flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-surface/80 text-ink hover:text-amber dark:bg-stone-900 dark:text-stone-100 border border-border/80 hover:border-amber/60 shadow-xs backdrop-blur-md transition-all cursor-pointer shrink-0"
-                title="Click to save changes now"
-              >
-                <span className="w-2 h-2 rounded-full bg-amber animate-pulse shrink-0" />
-                <span className="whitespace-nowrap">{saveStatus === "Not saved" ? "Not saved · Retry" : "Save to cloud"}</span>
-              </button>
-            )
+          {saveStatus === "Not saved" && (
+            <button
+              type="button"
+              onClick={() => onFlushSave?.()}
+              className="flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-surface/80 text-ink hover:text-amber dark:bg-stone-900 dark:text-stone-100 border border-border/80 hover:border-amber/60 shadow-xs backdrop-blur-md transition-all cursor-pointer shrink-0"
+              title="Your last change wasn't saved. Click to try again."
+            >
+              <span className="w-2 h-2 rounded-full bg-amber animate-pulse shrink-0" />
+              <span className="whitespace-nowrap">Not saved · Retry</span>
+            </button>
           )}
 
           {budgetSummary && (
+            <div ref={budgetRef} className="relative hidden md:block shrink-0">
             <button
               type="button"
               onClick={onOpenBudget}
-              className="hidden md:flex items-center gap-2 px-4 py-1.5 rounded-full border border-border/80 bg-surface/80 hover:bg-surface hover:border-amber/50 transition-all cursor-pointer shadow-xs group shrink-0"
-              title="Click to view full trip budget breakdown"
-              aria-label="View budget breakdown"
+              aria-expanded={showBudgetPanel}
+              aria-haspopup="dialog"
+              className={`flex items-center gap-2 px-4 py-1.5 rounded-full border transition-all cursor-pointer shadow-xs group ${
+                showBudgetPanel
+                  ? "border-amber bg-surface"
+                  : "border-border/80 bg-surface/80 hover:bg-surface hover:border-amber/50"
+              }`}
+              title={showBudgetPanel ? "Hide the budget breakdown" : "Click to view full trip budget breakdown"}
+              aria-label={showBudgetPanel ? "Hide budget breakdown" : "View budget breakdown"}
             >
               <svg className="w-3.5 h-3.5 shrink-0 text-amber" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M21 12V7H5a2 2 0 0 1 0-4h14v4" />
@@ -245,9 +256,12 @@ export default function PlanningHeader({
                 </span>
               )}
               <svg
-                className="w-3.5 h-3.5 text-muted group-hover:text-amber transition-colors ml-0.5"
+                className={`w-3.5 h-3.5 transition-all ml-0.5 ${
+                  showBudgetPanel ? "rotate-180 text-amber" : "text-muted group-hover:text-amber"
+                }`}
                 viewBox="0 0 20 20"
                 fill="currentColor"
+                aria-hidden="true"
               >
                 <path
                   fillRule="evenodd"
@@ -256,6 +270,16 @@ export default function PlanningHeader({
                 />
               </svg>
             </button>
+            {showBudgetPanel && (
+              <div
+                role="dialog"
+                aria-label="Trip budget"
+                className="absolute top-full left-1/2 -translate-x-1/2 mt-2 z-50 w-[420px] max-w-[calc(100vw-2rem)] max-h-[min(78vh,calc(100vh-9rem))] flex flex-col bg-panel border border-border rounded-2xl shadow-xl overflow-hidden wp-dropdown-in"
+              >
+                {budgetPanel}
+              </div>
+            )}
+            </div>
           )}
         </div>
 
@@ -279,12 +303,6 @@ export default function PlanningHeader({
             >
               <span>Regenerate</span>
             </Link>
-          )}
-
-          {onMustVisits && (
-            <Button variant="secondary" size="sm" onClick={onMustVisits}>
-              Must-visits ({mustVisitCount})
-            </Button>
           )}
 
           {onMembers && (
@@ -364,7 +382,7 @@ export default function PlanningHeader({
                       : "text-stone-400 font-medium hover:text-stone-700 border-transparent"
                   }`}
                 >
-                  <span aria-hidden="true">✈️</span>
+                  <Icon name="plane" size={14} />
                   {leg.label}
                 </button>
               );

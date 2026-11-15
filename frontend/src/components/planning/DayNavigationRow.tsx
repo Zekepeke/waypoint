@@ -1,5 +1,6 @@
 "use client";
 
+import Icon from "@/components/Icon";
 import React, { useRef, useEffect } from "react";
 
 export interface DayNavItem {
@@ -140,7 +141,7 @@ export default function DayNavigationRow({
                     isActive ? "text-white/90" : "text-amber"
                   }`}
                 >
-                  <span className="text-[8px]">🛏️</span>
+                  <Icon name="bed" size={9} />
                   <span className="truncate">{item.hotelName}</span>
                 </span>
               )}

@@ -1,5 +1,15 @@
+import type { AirportLocation, FlightRouteResult, SideTripLeg } from "@/lib/api";
+
 /** One flight of a destination trip, from city to city (the legs in the day bar and on the map). */
 export type FlightPoint = { lat: number; lng: number };
+
+/** An airport a flight leaves from or lands at: where its pin goes on the map. */
+export interface AirportPoint {
+  iata: string;
+  name: string;
+  lat: number;
+  lng: number;
+}
 
 export interface FlightLegView {
   id: string;
@@ -10,6 +20,9 @@ export interface FlightLegView {
   /** Where the two cities are, when the trip's own plan says (the map looks them up by name otherwise). */
   fromCoords?: FlightPoint | null;
   toCoords?: FlightPoint | null;
+  /** The airports the flight actually leaves from and lands at (from the trip's chosen flights), when known. */
+  fromAirport?: AirportPoint | null;
+  toAirport?: AirportPoint | null;
   /** Home to the main destination, between destinations, or the main destination back home. */
   kind: "out" | "between" | "back";
   /** Where the flight sits in the day bar: just before the day at this index (the number of days: after the last). */
@@ -75,5 +88,46 @@ export function placeFlightLegs(
     if (leg.kind === "out") return { ...leg, beforeDayIndex: 0 };
     if (leg.kind === "back") return { ...leg, beforeDayIndex: dayStops.length };
     return { ...leg, beforeDayIndex: changes[between++] ?? dayStops.length };
+  });
+}
+
+/** An airport from a flight result, or null when it has no usable position (some providers send 0, 0). */
+export function airportPoint(airport?: AirportLocation | null): AirportPoint | null {
+  if (!airport) return null;
+  const { latitude: lat, longitude: lng } = airport;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) return null;
+  return { iata: airport.iata, name: airport.name, lat, lng };
+}
+
+const sameCity = (a?: string | null, b?: string | null): boolean =>
+  Boolean(a && b) && city(a!).toLowerCase() === city(b!).toLowerCase();
+
+/**
+ * Gives each flight the airports it really uses, from the trip's chosen flights:
+ * - out: the home flight's departure and arrival airports; back: the same two, the other way (the fare is a round trip);
+ * - between destinations: the side-trip flight between those two cities (a round trip's way back reverses it).
+ * A leg with no flight for it keeps no airports, and the map falls back to the airport nearest its city.
+ */
+export function attachAirports(
+  legs: FlightLegView[],
+  opts: { homeFlight?: FlightRouteResult | null; sideTrips?: SideTripLeg[] | null },
+): FlightLegView[] {
+  const home = opts.homeFlight;
+  const homeFrom = airportPoint(home?.originAirport);
+  const homeTo = airportPoint(home?.destinationAirport);
+  return legs.map((leg) => {
+    if (leg.kind === "out") return { ...leg, fromAirport: homeFrom, toAirport: homeTo };
+    if (leg.kind === "back") return { ...leg, fromAirport: homeTo, toAirport: homeFrom };
+    for (const side of opts.sideTrips ?? []) {
+      const flight = side.flight;
+      if (!flight) continue;
+      if (sameCity(side.origin, leg.from) && sameCity(side.destination, leg.to)) {
+        return { ...leg, fromAirport: airportPoint(flight.originAirport), toAirport: airportPoint(flight.destinationAirport) };
+      }
+      if (sameCity(side.origin, leg.to) && sameCity(side.destination, leg.from)) {
+        return { ...leg, fromAirport: airportPoint(flight.destinationAirport), toAirport: airportPoint(flight.originAirport) };
+      }
+    }
+    return leg;
   });
 }

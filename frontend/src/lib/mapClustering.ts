@@ -72,6 +72,12 @@ export function getCombiningRadiusMiles(spanMiles: number): number {
   return Math.max(5, Math.min(14, spanMiles * 0.02));
 }
 
+/** A cluster's density circle: its farthest stop from the centroid, with some room, between 450 m and 3.5 km. */
+function clusterRadiusMeters(centroid: { lat: number; lng: number }, stops: ClusteredStop[]): number {
+  const maxDistMiles = Math.max(...stops.map((s) => haversineMiles(centroid, s.coords)));
+  return Math.max(450, Math.min(3500, Math.round(maxDistMiles * 1609.34 * 1.3)));
+}
+
 /**
  * Group road trip stops into connected components based on the scaled radius.
  *
@@ -122,14 +128,7 @@ export function clusterRoadTripPins(
       lng: sumLng / component.length,
     };
 
-    const maxDistMiles = Math.max(
-      ...component.map((s) => haversineMiles(centroid, s.coords))
-    );
-    // Convert to meters with a minimum buffer of 450m
-    const radiusMeters = Math.max(
-      450,
-      Math.min(3500, Math.round(maxDistMiles * 1609.34 * 1.3))
-    );
+    const radiusMeters = clusterRadiusMeters(centroid, component);
 
     const firstIdx = component[0].originalIndex;
     const lastIdx = component[component.length - 1].originalIndex;
@@ -248,3 +247,97 @@ export function getTripClusters(
 }
 
 export const getRoadTripClusters = getTripClusters;
+
+/** Mapbox GL draws 512px tiles: at zoom z the world is 512·2^z pixels wide. */
+const TILE_PX = 512;
+
+/** Where a point lands on the (unwrapped) Web Mercator world at this zoom, in pixels. */
+function toScreen(c: { lat: number; lng: number }, zoom: number): { x: number; y: number } {
+  const scale = TILE_PX * 2 ** zoom;
+  const lat = Math.max(-85.05, Math.min(85.05, c.lat));
+  const sin = Math.sin((lat * Math.PI) / 180);
+  return {
+    x: ((c.lng + 180) / 360) * scale,
+    y: (0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * scale,
+  };
+}
+
+/**
+ * How close (in pixels) two groups' centers can be before they merge: about a count badge's width (38px) plus a gap
+ * when zoomed in, and more the farther out the map is, so a world or continent view settles into a few bubbles instead
+ * of a pile of them.
+ */
+export function screenMergeDistancePx(zoom: number): number {
+  return zoom >= 8 ? 48 : 48 + (8 - zoom) * 8;
+}
+
+/**
+ * Merge groups that would sit on top of each other on screen at this zoom. `getTripClusters` groups stops by a fixed
+ * distance in miles, which is right up close but leaves overlapping bubbles (5, 13, 40...) once the map is zoomed out
+ * far enough that their areas are only pixels apart. This merges the closest pair while they're nearer than
+ * `screenMergeDistancePx(zoom)`, so the groups stay compact (a road trip's stops don't chain end to end into one), and
+ * returns the same array when nothing merges.
+ */
+export function mergeClustersOnScreen(
+  clusters: PinCluster[],
+  zoom: number,
+  minSeparationPx: number = screenMergeDistancePx(zoom)
+): PinCluster[] {
+  if (clusters.length < 2) return clusters;
+
+  type Group = { members: PinCluster[]; x: number; y: number; weight: number };
+  const groups: Group[] = clusters.map((cluster) => {
+    const { x, y } = toScreen(cluster.centroid, zoom);
+    return { members: [cluster], x, y, weight: cluster.stops.length };
+  });
+
+  const limit = minSeparationPx * minSeparationPx;
+  let merged = false;
+  for (;;) {
+    let best = -1;
+    let bestOther = -1;
+    let bestDist = limit;
+    for (let i = 0; i < groups.length; i++) {
+      for (let j = i + 1; j < groups.length; j++) {
+        const dx = groups[i].x - groups[j].x;
+        const dy = groups[i].y - groups[j].y;
+        const dist = dx * dx + dy * dy;
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = i;
+          bestOther = j;
+        }
+      }
+    }
+    if (best < 0) break;
+    const a = groups[best];
+    const b = groups[bestOther];
+    const weight = a.weight + b.weight;
+    groups[best] = {
+      members: [...a.members, ...b.members],
+      x: (a.x * a.weight + b.x * b.weight) / weight,
+      y: (a.y * a.weight + b.y * b.weight) / weight,
+      weight,
+    };
+    groups.splice(bestOther, 1);
+    merged = true;
+  }
+  if (!merged) return clusters;
+
+  return groups.map((group) => {
+    if (group.members.length === 1) return group.members[0];
+    const stops = group.members.flatMap((m) => m.stops).sort((a, b) => a.originalIndex - b.originalIndex);
+    const centroid = {
+      lat: stops.reduce((acc, s) => acc + s.coords.lat, 0) / stops.length,
+      lng: stops.reduce((acc, s) => acc + s.coords.lng, 0) / stops.length,
+    };
+    return {
+      id: `merged-${stops[0].originalIndex}-${stops[stops.length - 1].originalIndex}-${stops.length}`,
+      isCluster: true,
+      stops,
+      centroid,
+      radiusMiles: Math.max(...group.members.map((m) => m.radiusMiles)),
+      radiusMeters: clusterRadiusMeters(centroid, stops),
+    };
+  });
+}

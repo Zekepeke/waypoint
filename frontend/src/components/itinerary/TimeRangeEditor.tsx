@@ -1,5 +1,6 @@
 "use client";
 
+import Icon from "@/components/Icon";
 import React, { useRef, useState } from "react";
 import type { PlanDaySummary } from "@/lib/tripAdapter";
 import {
@@ -264,7 +265,7 @@ export default function TimeRangeEditor({
           role="alert"
           className="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] font-medium text-amber-900 leading-snug flex items-start gap-1.5"
         >
-          <span className="shrink-0">⚠️</span>
+          <Icon name="triangle-alert" size={14} className="shrink-0" />
           <span>{activeDateError}</span>
         </div>
       )}

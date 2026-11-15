@@ -44,3 +44,29 @@ body {
   color: #64748b !important;
   border-radius: 0 1rem 0 8px !important;
 }
+
+/* The map's zoom buttons line up with the pills along the top of the map (top-4: 1rem down), not Mapbox's 10px. */
+.mapboxgl-ctrl-top-right .mapboxgl-ctrl {
+  margin-top: 1rem;
+}
+
+/* A menu or panel dropping down from its button: it eases in from just above. */
+@keyframes wp-dropdown-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.wp-dropdown-in {
+  transform-origin: top center;
+  animation: wp-dropdown-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .wp-dropdown-in {
+    animation: none;
+  }
+}

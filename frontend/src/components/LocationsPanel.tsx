@@ -35,12 +35,12 @@ export default function LocationsPanel({ self, members, onFocus }: LocationsPane
   if (count === 0) return null;
 
   return (
-    <div className="w-60 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-panel/95 backdrop-blur shadow-md overflow-hidden">
+    <div className="w-60 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-panel/95 backdrop-blur-md shadow-md overflow-hidden">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left cursor-pointer bg-transparent border-0"
+        className="w-full flex items-center justify-between gap-2 px-3.5 py-2 text-left cursor-pointer bg-transparent border-0"
       >
         <span className="flex items-center gap-1.5 text-xs font-semibold text-ink">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"

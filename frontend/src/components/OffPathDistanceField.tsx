@@ -1,5 +1,6 @@
 "use client";
 
+import Icon from "@/components/Icon";
 import { OFF_PATH_LIMITS } from "@/lib/tripAdapter";
 
 type TripType = "destination" | "road_trip";
@@ -93,7 +94,7 @@ export default function OffPathDistanceField({ tripType, value, onChange, error,
       </div>
       {error && (
         <p className="text-xs text-(color:--color-error) mt-1 flex items-center gap-1 font-medium">
-          <span>⚠️</span>
+          <Icon name="triangle-alert" size={14} />
           <span>{error}</span>
         </p>
       )}
