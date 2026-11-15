@@ -112,6 +112,9 @@ ROUTES = [
     ("patch", "/trips/t1/packing/items/s_umbrella", {"quantity": 2}),
     ("delete", "/trips/t1/packing/items/s_umbrella", None),
     ("put", "/trips/t1/packing/items/s_umbrella/packed", {"packed": True}),
+    ("post", "/trips/t1/packing/sections", {"name": "Camera gear"}),
+    ("post", "/trips/t1/packing/items/remove", {"itemIds": ["s_umbrella"]}),
+    ("delete", "/trips/t1/packing/sections/everyone", None),
 ]
 
 
@@ -139,6 +142,18 @@ def test_signing_in_is_required(method, path, body) -> None:
 def test_bad_items_are_422(stubbed, monkeypatch, body) -> None:
     monkeypatch.setattr(trips_repo, "get_trip", lambda db, trip_id: _trip("uid-me"))
     assert stubbed.post("/trips/t1/packing/items", json=body).status_code == 422
+
+
+@pytest.mark.parametrize("body", [{"itemIds": []}, {"itemIds": ["bad id!"]}, {}])
+def test_bad_bulk_removals_are_422(stubbed, monkeypatch, body) -> None:
+    monkeypatch.setattr(trips_repo, "get_trip", lambda db, trip_id: _trip("uid-me"))
+    assert stubbed.post("/trips/t1/packing/items/remove", json=body).status_code == 422
+
+
+@pytest.mark.parametrize("body", [{"name": "  "}, {"name": "x" * 41}, {}])
+def test_bad_sections_are_422(stubbed, monkeypatch, body) -> None:
+    monkeypatch.setattr(trips_repo, "get_trip", lambda db, trip_id: _trip("uid-me"))
+    assert stubbed.post("/trips/t1/packing/sections", json=body).status_code == 422
 
 
 # ---- end to end, on the emulator ---------------------------------------------------------------------------------
@@ -293,3 +308,68 @@ def test_generating_without_an_itinerary_is_409(packing) -> None:
         snap.reference.delete()
     res = packing.as_(packing.c.owner).post(f"{packing.url}/generate")
     assert res.status_code == 409 and res.json()["error"]["code"] == "NO_ITINERARY"
+
+
+def test_members_make_sections_put_items_in_them_and_delete_them(packing) -> None:
+    owner, editor = packing.c.owner, packing.c.editor
+    packing.generate(owner)
+    made = packing.as_(editor).post(f"{packing.url}/sections", json={"name": "  Camera   gear "})
+    assert made.status_code == 201, made.text
+    section = made.json()["sections"][0]
+    assert (section["name"], section["createdBy"]) == ("Camera gear", editor)
+    assert section["id"].startswith("g_")
+
+    # names are unique (ignoring case), and can't be one the page already uses
+    for name in ("camera GEAR", "Everyone", "not assigned"):
+        taken = packing.as_(owner).post(f"{packing.url}/sections", json={"name": name})
+        assert taken.status_code == 409 and taken.json()["error"]["code"] == "PACKING_SECTION_EXISTS"
+
+    # items go in it by its id, added there or moved there
+    client = packing.as_(owner)
+    added = client.post(f"{packing.url}/items", json={"name": "Tripod", "assignee": section["id"]})
+    tripod = next(i for i in added.json()["items"] if i["name"] == "Tripod")
+    assert tripod["assignee"] == section["id"]
+    moved = client.patch(f"{packing.url}/items/s_phone_charger", json={"assignee": section["id"]})
+    assert packing.item(moved.json(), "s_phone_charger")["assignee"] == section["id"]
+    bad = client.patch(f"{packing.url}/items/s_phone_charger", json={"assignee": "g_nope"})
+    assert bad.status_code == 422 and bad.json()["error"]["code"] == "INVALID_ASSIGNEE"
+
+    # deleting it takes its items with it, and a removed suggestion stays removed
+    gone = client.delete(f"{packing.url}/sections/{section['id']}")
+    assert gone.status_code == 200, gone.text
+    listing = gone.json()
+    assert listing["sections"] == []
+    ids = {i["id"] for i in listing["items"]}
+    assert tripod["id"] not in ids and "s_phone_charger" not in ids
+    assert "s_phone_charger" not in {i["id"] for i in packing.generate(owner)["items"]}
+    assert client.delete(f"{packing.url}/sections/{section['id']}").status_code == 404
+
+
+def test_deleting_everyone_or_not_assigned_clears_just_those_items(packing) -> None:
+    owner = packing.c.owner
+    listing = packing.generate(owner)
+    everyone = {i["id"] for i in listing["items"] if i["assignee"] == "everyone"}
+    unassigned = {i["id"] for i in listing["items"] if i["assignee"] is None}
+    assert everyone and unassigned
+    client = packing.as_(owner)
+
+    after = client.delete(f"{packing.url}/sections/unassigned").json()
+    assert {i["id"] for i in after["items"]} == everyone
+    after = client.delete(f"{packing.url}/sections/everyone").json()
+    assert after["items"] == []
+    # a member's own section isn't one you can delete
+    assert client.delete(f"{packing.url}/sections/{owner}").status_code == 404
+
+
+def test_removing_a_whole_category_of_a_section_at_once(packing) -> None:
+    owner = packing.c.owner
+    listing = packing.generate(owner)
+    clothing = [i["id"] for i in listing["items"] if i["category"] == "Clothing" and i["assignee"] == "everyone"]
+    assert clothing
+    res = packing.as_(owner).post(f"{packing.url}/items/remove", json={"itemIds": [*clothing, "s_already_gone"]})
+    assert res.status_code == 200, res.text
+    left = res.json()["items"]
+    assert not any(i["id"] in clothing for i in left)
+    assert any(i["category"] != "Clothing" for i in left)
+    # removed suggestions stay removed
+    assert not set(clothing) & {i["id"] for i in packing.generate(owner)["items"]}

@@ -33,7 +33,7 @@ function item(id: string, fields: Partial<PackingItem> = {}): PackingItem {
 }
 
 function apiList(updatedAt: string, items: PackingItem[]): PackingList {
-  return { items, generatedAt: updatedAt, generatedForVersion: 3, tripVersion: 3, updatedAt, stale: false };
+  return { items, sections: [], generatedAt: updatedAt, generatedForVersion: 3, tripVersion: 3, updatedAt, stale: false };
 }
 
 /** The live doc, as the backend writes it. */
@@ -75,7 +75,24 @@ describe("parsePackingSnapshot", () => {
   });
 
   it("reads a missing doc as an empty list", () => {
-    expect(parsePackingSnapshot(undefined, 1)).toMatchObject({ items: [], generatedAt: null, stale: false });
+    expect(parsePackingSnapshot(undefined, 1)).toMatchObject({ items: [], sections: [], generatedAt: null, stale: false });
+  });
+
+  it("reads the group's own sections in the order they were made", () => {
+    const list = parsePackingSnapshot(
+      {
+        sections: {
+          g_car: { name: "Car stuff", sort: 1, createdBy: "ana" },
+          g_camera: { name: "Camera gear", sort: 0 },
+          g_broken: { sort: 2 }, // no name: skipped
+        },
+      },
+      1,
+    );
+    expect(list.sections).toEqual([
+      { id: "g_camera", name: "Camera gear", createdBy: null },
+      { id: "g_car", name: "Car stuff", createdBy: "ana" },
+    ]);
   });
 
   it("compares lists by when they last changed", () => {

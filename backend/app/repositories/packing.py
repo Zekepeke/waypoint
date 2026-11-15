@@ -2,6 +2,8 @@
 
   items: {itemId: {name, category, quantity, source ("suggested" | "custom"), ruleKey, reason, sort,
                    assignee ("everyone" | uid | None), packedBy {uid: time}, touched, createdBy, createdAt, updatedAt}}
+  sections: {sectionId: {name, sort, createdBy, createdAt}}   members' own sections ("Camera gear"), next to Everyone,
+                   each member and Not assigned; an item is in one when its assignee is the section's id ("g_...")
   dismissed: {ruleKey: true}   suggestions a member removed: regenerating doesn't add them back
   generatedAt, generatedForVersion, updatedAt, updatedBy
 
@@ -55,8 +57,20 @@ class PackingItem:
 
 
 @dataclass
+class PackingSection:
+    """A section a member made for things that go together ("Camera gear", "Car stuff")."""
+
+    id: str
+    name: str
+    created_at: datetime
+    sort: int = 0  # the order they were made in
+    created_by: Optional[str] = None
+
+
+@dataclass
 class PackingDoc:
     items: dict[str, PackingItem] = field(default_factory=dict)
+    sections: dict[str, PackingSection] = field(default_factory=dict)
     dismissed: set[str] = field(default_factory=set)
     generated_at: Optional[datetime] = None
     generated_for_version: Optional[int] = None
@@ -111,14 +125,33 @@ def _parse_item(item_id: str, raw: Any) -> Optional[PackingItem]:
     )
 
 
+def _parse_section(section_id: str, raw: Any) -> Optional[PackingSection]:
+    if not isinstance(raw, dict) or not isinstance(raw.get("name"), str):
+        return None
+    sort = raw.get("sort")
+    return PackingSection(
+        id=section_id,
+        name=raw["name"],
+        created_at=_time(raw.get("createdAt"), datetime.now(timezone.utc)),
+        sort=sort if isinstance(sort, int) else 0,
+        created_by=_str(raw.get("createdBy")),
+    )
+
+
 def parse(data: Optional[dict[str, Any]]) -> PackingDoc:
     data = data or {}
     items = data.get("items")
+    sections = data.get("sections")
     dismissed = data.get("dismissed")
     version = data.get("generatedForVersion")
     parsed = {item_id: _parse_item(item_id, raw) for item_id, raw in items.items()} if isinstance(items, dict) else {}
+    parsed_sections = (
+        {section_id: _parse_section(section_id, raw) for section_id, raw in sections.items()}
+        if isinstance(sections, dict) else {}
+    )
     return PackingDoc(
         items={item_id: item for item_id, item in parsed.items() if item is not None},
+        sections={section_id: section for section_id, section in parsed_sections.items() if section is not None},
         dismissed={k for k, v in dismissed.items() if v is True} if isinstance(dismissed, dict) else set(),
         generated_at=data.get("generatedAt") if isinstance(data.get("generatedAt"), datetime) else None,
         generated_for_version=version if isinstance(version, int) else None,
@@ -147,6 +180,11 @@ def _serialize_item(item: PackingItem) -> dict[str, Any]:
 def serialize(doc: PackingDoc, updated_by: str, now: datetime) -> dict[str, Any]:
     return {
         "items": {item_id: _serialize_item(item) for item_id, item in doc.items.items()},
+        "sections": {
+            section.id: {"name": section.name, "sort": section.sort, "createdBy": section.created_by,
+                         "createdAt": section.created_at}
+            for section in doc.sections.values()
+        },
         "dismissed": {key: True for key in sorted(doc.dismissed)},
         "generatedAt": doc.generated_at,
         "generatedForVersion": doc.generated_for_version,

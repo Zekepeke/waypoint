@@ -6,11 +6,15 @@ import { ApiError } from "@/lib/api";
 import { getFirestoreDb } from "@/lib/firebase";
 import {
   addPackingItem,
+  addPackingSection,
+  EVERYONE,
   generatePackingList,
   getPackingList,
   isNotOlder,
   parsePackingSnapshot,
   removePackingItem,
+  removePackingItems,
+  removePackingSection,
   setPackingItemPacked,
   updatePackingItem,
   withPacked,
@@ -18,6 +22,7 @@ import {
   type PackingItem,
   type PackingItemInput,
   type PackingList,
+  UNASSIGNED_SECTION,
 } from "@/lib/packing";
 
 // The trip's packing list for the /packing page, kept live. It loads through the API and also listens to
@@ -45,10 +50,21 @@ export interface PackingListState {
   update: (itemId: string, changes: Partial<PackingItemInput>) => Promise<boolean>;
   remove: (itemId: string) => Promise<boolean>;
   setPacked: (itemId: string, packed: boolean) => Promise<boolean>;
+  /** Remove several items in one change (a whole category of a section). */
+  removeMany: (itemIds: string[]) => Promise<boolean>;
+  /** Make a section of the group's own. */
+  addSection: (name: string) => Promise<boolean>;
+  /** Delete a section and everything in it: "everyone", "unassigned", or one of the group's own (its id). */
+  removeSection: (sectionKey: string) => Promise<boolean>;
   actionError: string | null;
   /** The API's error code for actionError, when there is one (NO_ITINERARY, INVALID_ASSIGNEE...). */
   actionErrorCode: string | null;
   clearActionError: () => void;
+}
+
+/** An optimistic change to just the items. */
+function onItems(change: (items: PackingItem[]) => PackingItem[]): (list: PackingList) => PackingList {
+  return (list) => ({ ...list, items: change(list.items) });
 }
 
 function messageOf(err: unknown, fallback: string): string {
@@ -130,10 +146,10 @@ export function usePackingList(tripId: string | null, myUid: string | null, enab
   }, [tripId, enabled, accept]);
 
   const run = useCallback(
-    async (optimistic: ((items: PackingItem[]) => PackingItem[]) | null, call: () => Promise<PackingList>, failure: string) => {
+    async (optimistic: ((list: PackingList) => PackingList) | null, call: () => Promise<PackingList>, failure: string) => {
       if (!tripId) return null;
       inFlight.current += 1;
-      if (optimistic) setList((current) => (current ? { ...current, items: optimistic(current.items) } : current));
+      if (optimistic) setList((current) => (current ? optimistic(current) : current));
       try {
         const saved = await call();
         if (isNotOlder(saved, confirmed.current)) confirmed.current = saved;
@@ -171,7 +187,7 @@ export function usePackingList(tripId: string | null, myUid: string | null, enab
     async (itemId: string, changes: Partial<PackingItemInput>) =>
       tripId !== null &&
       (await run(
-        (items) => items.map((i) => (i.id === itemId ? { ...i, ...changes } : i)),
+        onItems((items) => items.map((i) => (i.id === itemId ? { ...i, ...changes } : i))),
         () => updatePackingItem(tripId, itemId, changes),
         "Couldn't save that change.",
       )) !== null,
@@ -182,7 +198,7 @@ export function usePackingList(tripId: string | null, myUid: string | null, enab
     async (itemId: string) =>
       tripId !== null &&
       (await run(
-        (items) => items.filter((i) => i.id !== itemId),
+        onItems((items) => items.filter((i) => i.id !== itemId)),
         () => removePackingItem(tripId, itemId),
         "Couldn't remove that item.",
       )) !== null,
@@ -194,13 +210,53 @@ export function usePackingList(tripId: string | null, myUid: string | null, enab
       if (tripId === null || myUid === null) return false;
       const at = new Date().toISOString();
       const saved = await run(
-        (items) => items.map((i) => (i.id === itemId ? withPacked(i, myUid, packed, at) : i)),
+        onItems((items) => items.map((i) => (i.id === itemId ? withPacked(i, myUid, packed, at) : i))),
         () => setPackingItemPacked(tripId, itemId, packed),
         "Couldn't update that item.",
       );
       return saved !== null;
     },
     [run, tripId, myUid],
+  );
+
+  const removeMany = useCallback(
+    async (itemIds: string[]) => {
+      if (tripId === null || itemIds.length === 0) return false;
+      const gone = new Set(itemIds);
+      const saved = await run(
+        onItems((items) => items.filter((i) => !gone.has(i.id))),
+        () => removePackingItems(tripId, itemIds),
+        "Couldn't remove those items.",
+      );
+      return saved !== null;
+    },
+    [run, tripId],
+  );
+
+  const addSection = useCallback(
+    async (name: string) =>
+      tripId !== null &&
+      (await run(null, () => addPackingSection(tripId, name), "Couldn't make that section.")) !== null,
+    [run, tripId],
+  );
+
+  const removeSection = useCallback(
+    async (sectionKey: string) => {
+      if (tripId === null) return false;
+      const inSection = (item: PackingItem) =>
+        sectionKey === UNASSIGNED_SECTION ? item.assignee === null : item.assignee === sectionKey;
+      const saved = await run(
+        (current) => ({
+          ...current,
+          items: current.items.filter((i) => !inSection(i)),
+          sections: current.sections.filter((section) => section.id !== sectionKey),
+        }),
+        () => removePackingSection(tripId, sectionKey),
+        sectionKey === EVERYONE ? "Couldn't clear the Everyone section." : "Couldn't delete that section.",
+      );
+      return saved !== null;
+    },
+    [run, tripId],
   );
 
   return {
@@ -215,6 +271,9 @@ export function usePackingList(tripId: string | null, myUid: string | null, enab
     update,
     remove,
     setPacked,
+    removeMany,
+    addSection,
+    removeSection,
     actionError,
     actionErrorCode,
     clearActionError: () => {

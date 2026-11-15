@@ -19,7 +19,7 @@ export interface PackingItem {
   ruleKey?: string | null;
   /** Why it was suggested ("Rain likely on Day 2 (60% chance)"). */
   reason?: string | null;
-  /** "everyone", a member's uid, or null (nobody yet). */
+  /** "everyone", a member's uid, one of the list's own sections (its id, "g_..."), or null (nobody yet). */
   assignee: string | null;
   /** Who checked it off, and when (ISO). On an "everyone" item each member checks their own copy. */
   packedBy: Record<string, string>;
@@ -33,8 +33,21 @@ export interface PackingGeneration {
   removed: number;
 }
 
+/** A section the group made for things that go together ("Camera gear"), next to Everyone, each member and Not
+ * assigned. Items are in it when their assignee is its id. */
+export interface PackingSectionInfo {
+  id: string;
+  name: string;
+  createdBy?: string | null;
+}
+
+/** The Not assigned section, as a section key (removing it removes what nobody has taken). */
+export const UNASSIGNED_SECTION = "unassigned";
+
 export interface PackingList {
   items: PackingItem[];
+  /** The group's own sections, in the order they were made. */
+  sections: PackingSectionInfo[];
   generatedAt: string | null;
   generatedForVersion: number | null;
   tripVersion: number;
@@ -77,6 +90,21 @@ export function updatePackingItem(tripId: string, itemId: string, changes: Parti
 
 export function removePackingItem(tripId: string, itemId: string): Promise<PackingList> {
   return apiRequest<PackingList>(itemPath(tripId, itemId), { method: "DELETE" });
+}
+
+/** Take several items off at once (a whole category of a section). Ids already gone are skipped. */
+export function removePackingItems(tripId: string, itemIds: string[]): Promise<PackingList> {
+  return apiRequest<PackingList>(`${base(tripId)}/items/remove`, { method: "POST", body: JSON.stringify({ itemIds }) });
+}
+
+/** A section of the group's own, empty to start. 409 PACKING_SECTION_EXISTS for a name already taken. */
+export function addPackingSection(tripId: string, name: string): Promise<PackingList> {
+  return apiRequest<PackingList>(`${base(tripId)}/sections`, { method: "POST", body: JSON.stringify({ name }) });
+}
+
+/** Delete a section and everything in it: "everyone", "unassigned", or one of the group's own sections (its id). */
+export function removePackingSection(tripId: string, sectionKey: string): Promise<PackingList> {
+  return apiRequest<PackingList>(`${base(tripId)}/sections/${encodeURIComponent(sectionKey)}`, { method: "DELETE" });
 }
 
 export function setPackingItemPacked(tripId: string, itemId: string, packed: boolean): Promise<PackingList> {
@@ -153,9 +181,23 @@ export function parsePackingSnapshot(data: Record<string, unknown> | undefined, 
       a.createdAt - b.createdAt ||
       (a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0),
   );
+  const rawSections = data?.sections && typeof data.sections === "object" ? (data.sections as Record<string, unknown>) : {};
+  const sections: { section: PackingSectionInfo; sort: number; createdAt: number }[] = [];
+  for (const [id, raw] of Object.entries(rawSections)) {
+    if (!raw || typeof raw !== "object") continue;
+    const r = raw as Record<string, unknown>;
+    if (typeof r.name !== "string") continue;
+    sections.push({
+      section: { id, name: r.name, createdBy: typeof r.createdBy === "string" ? r.createdBy : null },
+      sort: typeof r.sort === "number" ? r.sort : 0,
+      createdAt: millisOf(isoOf(r.createdAt)),
+    });
+  }
+  sections.sort((a, b) => a.sort - b.sort || a.createdAt - b.createdAt || (a.section.id < b.section.id ? -1 : 1));
   const generatedForVersion = typeof data?.generatedForVersion === "number" ? data.generatedForVersion : null;
   return {
     items: sortable.map((s) => s.item),
+    sections: sections.map((s) => s.section),
     generatedAt: isoOf(data?.generatedAt),
     generatedForVersion,
     tripVersion,
@@ -166,12 +208,20 @@ export function parsePackingSnapshot(data: Record<string, unknown> | undefined, 
 
 // ---- pure helpers ------------------------------------------------------------------------------------------------
 
-/** Items as current members see them: an assignee who left the trip reads as nobody, and their check-offs don't
- * count. (The API already does this; Firestore snapshots don't.) */
-export function forMembers(items: readonly PackingItem[], memberIds: readonly string[]): PackingItem[] {
+/** Items as current members see them: an assignee who left the trip (or a section that was deleted) reads as
+ * nobody, and check-offs of people who left don't count. (The API already does this; Firestore snapshots don't.) */
+export function forMembers(
+  items: readonly PackingItem[],
+  memberIds: readonly string[],
+  sectionIds: readonly string[] = [],
+): PackingItem[] {
   const members = new Set(memberIds);
+  const sections = new Set(sectionIds);
   return items.map((item) => {
-    const assignee = item.assignee === EVERYONE || (item.assignee && members.has(item.assignee)) ? item.assignee : null;
+    const assignee =
+      item.assignee === EVERYONE || (item.assignee && (members.has(item.assignee) || sections.has(item.assignee)))
+        ? item.assignee
+        : null;
     const packedBy = Object.fromEntries(Object.entries(item.packedBy).filter(([uid]) => members.has(uid)));
     return assignee === item.assignee && Object.keys(packedBy).length === Object.keys(item.packedBy).length
       ? item
@@ -235,11 +285,15 @@ export interface CategoryGroup {
 }
 
 export interface AssigneeSection {
-  /** "everyone", a member's uid, or "unassigned". */
+  /** "everyone", a member's uid, one of the group's own sections' ids, or "unassigned". */
   key: string;
   label: string;
   /** The member it's for, when it's one member's section. */
   member: PackingMember | null;
+  /** The group's own section it is, when it's one. */
+  custom: PackingSectionInfo | null;
+  /** Whether it can be deleted with everything in it: all but members' sections (people aren't deleted). */
+  deletable: boolean;
   isMe: boolean;
   groups: CategoryGroup[];
   count: number;
@@ -252,17 +306,26 @@ export function byCategory(items: readonly PackingItem[]): CategoryGroup[] {
 }
 
 /** The list divided up by who's bringing what: Everyone, then you, then the other members (each shown even with
- * nothing yet, so the group can see who's free), then what nobody has taken. Everyone and Unassigned only when they
- * hold something. */
+ * nothing yet, so the group can see who's free), then the group's own sections (shown empty too, since someone just
+ * made them), then what nobody has taken. Everyone and Unassigned only when they hold something. */
 export function groupByAssignee(
   items: readonly PackingItem[],
   members: readonly PackingMember[],
   myUid: string | null,
+  customSections: readonly PackingSectionInfo[] = [],
 ): AssigneeSection[] {
-  const section = (key: string, label: string, member: PackingMember | null, mine: PackingItem[]): AssigneeSection => ({
-    key, label, member, isMe: member !== null && member.uid === myUid, groups: byCategory(mine), count: mine.length,
+  const section = (
+    key: string,
+    label: string,
+    member: PackingMember | null,
+    mine: PackingItem[],
+    custom: PackingSectionInfo | null = null,
+  ): AssigneeSection => ({
+    key, label, member, custom, deletable: member === null, isMe: member !== null && member.uid === myUid,
+    groups: byCategory(mine), count: mine.length,
   });
   const memberIds = new Set(members.map((m) => m.uid));
+  const customIds = new Set(customSections.map((c) => c.id));
   const ordered = [...members].sort((a, b) => Number(b.uid === myUid) - Number(a.uid === myUid));
 
   const sections: AssigneeSection[] = [];
@@ -272,7 +335,12 @@ export function groupByAssignee(
     const label = member.uid === myUid ? "You" : member.username ?? "Trip member";
     sections.push(section(member.uid, label, member, items.filter((i) => i.assignee === member.uid)));
   }
-  const unassigned = items.filter((i) => i.assignee === null || (i.assignee !== EVERYONE && !memberIds.has(i.assignee)));
-  if (unassigned.length > 0) sections.push(section("unassigned", "Not assigned yet", null, unassigned));
+  for (const custom of customSections) {
+    sections.push(section(custom.id, custom.name, null, items.filter((i) => i.assignee === custom.id), custom));
+  }
+  const unassigned = items.filter(
+    (i) => i.assignee === null || (i.assignee !== EVERYONE && !memberIds.has(i.assignee) && !customIds.has(i.assignee)),
+  );
+  if (unassigned.length > 0) sections.push(section(UNASSIGNED_SECTION, "Not assigned yet", null, unassigned));
   return sections;
 }

@@ -240,6 +240,15 @@ class InvalidAssignee(DomainError): ...
 class NoItinerary(DomainError): ...
 
 
+class PackingSectionNotFound(DomainError): ...
+
+
+class PackingSectionExists(DomainError): ...
+
+
+class PackingSectionsFull(DomainError): ...
+
+
 # (HTTP status, code, message, field)
 _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     MissingToken: (401, "MISSING_TOKEN", "Authentication is required.", None),
@@ -310,7 +319,10 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     # The group packing list (app/services/packing.py).
     PackingItemNotFound: (404, "PACKING_ITEM_NOT_FOUND", "That item isn't on this packing list anymore.", None),
     PackingListFull: (422, "PACKING_LIST_FULL", "This packing list is full. Remove some items to add more.", None),
-    InvalidAssignee: (422, "INVALID_ASSIGNEE", "Items can be assigned to everyone or to someone on this trip.", "assignee"),
+    InvalidAssignee: (422, "INVALID_ASSIGNEE", "Items can go to everyone, someone on this trip or one of the list's sections.", "assignee"),
+    PackingSectionNotFound: (404, "PACKING_SECTION_NOT_FOUND", "That section isn't on this packing list anymore.", None),
+    PackingSectionExists: (409, "PACKING_SECTION_EXISTS", "There's already a section with that name.", "name"),
+    PackingSectionsFull: (422, "PACKING_SECTIONS_FULL", "This packing list has as many sections as it can hold. Delete one to make another.", None),
     NoItinerary: (409, "NO_ITINERARY", "This trip has no itinerary yet. Generate one first, then suggest a packing list from it.", None),
 }
 

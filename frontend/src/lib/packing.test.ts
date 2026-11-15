@@ -113,6 +113,32 @@ describe("groupByAssignee", () => {
     const sections = groupByAssignee([item("stove", { assignee: "gone" })], members, "me");
     expect(sections.at(-1)?.key).toBe("unassigned");
   });
+  it("adds the group's own sections after the members, even empty, and lets every non-person section be deleted", () => {
+    const camera = { id: "g_camera", name: "Camera gear" };
+    const car = { id: "g_car", name: "Car stuff" };
+    const items = [item("tripod", { assignee: "g_camera" }), item("socks", { assignee: EVERYONE }), item("snacks")];
+    const sections = groupByAssignee(items, members, "me", [camera, car]);
+    expect(sections.map((s) => [s.key, s.label, s.count, s.deletable])).toEqual([
+      [EVERYONE, "Everyone", 1, true],
+      ["me", "You", 0, false],
+      ["ana", "ana", 0, false],
+      ["bo", "Trip member", 0, false],
+      ["g_camera", "Camera gear", 1, true],
+      ["g_car", "Car stuff", 0, true],
+      ["unassigned", "Not assigned yet", 1, true],
+    ]);
+    expect(sections[4].custom).toEqual(camera);
+  });
+
+  it("puts items in a deleted section under Unassigned", () => {
+    const [kept, orphaned] = forMembers(
+      [item("tripod", { assignee: "g_camera" }), item("cooler", { assignee: "g_gone" })],
+      memberIds,
+      ["g_camera"],
+    );
+    expect(kept.assignee).toBe("g_camera");
+    expect(orphaned.assignee).toBeNull();
+  });
 });
 
 describe("byCategory", () => {

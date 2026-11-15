@@ -2,7 +2,8 @@
 
 Suggestions come from app/services/packing_rules.py (rules over the plan's weather, places, length and travel, no
 LLM). Members add their own items, remove any, say who brings what ("everyone", one member, or nobody yet) and
-check items off. Generating again after the itinerary changed merges the new suggestions in (`merge_suggestions`):
+check items off. Besides Everyone, each member and Not assigned, members can make sections of their own ("Camera
+gear") and put items in them, and delete a section with what's in it. Generating again after the itinerary changed merges the new suggestions in (`merge_suggestions`):
 it adds what's new and refreshes or drops suggestions nobody has touched, and never changes anything a member added,
 edited, assigned or checked off, or brings back a suggestion someone removed.
 
@@ -21,18 +22,32 @@ from typing import Optional
 
 from google.cloud.firestore import Client as FirestoreClient
 
-from app.errors import InvalidAssignee, NoItinerary, PackingItemNotFound, PackingListFull
+from app.errors import (
+    InvalidAssignee,
+    NoItinerary,
+    PackingItemNotFound,
+    PackingListFull,
+    PackingSectionExists,
+    PackingSectionNotFound,
+    PackingSectionsFull,
+)
 from app.repositories import packing as repo
-from app.repositories.packing import PackingDoc, PackingItem, TripState
+from app.repositories.packing import PackingDoc, PackingItem, PackingSection, TripState
 from app.schemas.packing import (
     EVERYONE,
     MAX_ITEMS,
+    MAX_SECTIONS,
+    SECTION_PREFIX,
+    UNASSIGNED,
     PackedUpdate,
     PackingGeneration,
     PackingItemCreate,
     PackingItemOut,
+    PackingItemsRemove,
     PackingItemUpdate,
     PackingListOut,
+    PackingSectionCreate,
+    PackingSectionOut,
 )
 from app.schemas.trips import TripOut
 from app.services.packing_rules import CATEGORIES, RULES, Suggestion, build_context, suggest
@@ -52,8 +67,17 @@ _CATEGORY_ORDER: dict[str, int] = {category: i for i, category in enumerate(CATE
 # ---- reading out -------------------------------------------------------------------------------------------------
 
 
-def _item_out(item: PackingItem, member_ids: set[str]) -> PackingItemOut:
-    assignee = item.assignee if item.assignee == EVERYONE or item.assignee in member_ids else None
+# Names the page already uses for its own sections; a member's section can't take one.
+_RESERVED_NAMES = frozenset({"everyone", "you", "me", "not assigned", "not assigned yet", "unassigned"})
+
+
+def _is_valid_assignee(assignee: Optional[str], member_ids: set[str], doc: PackingDoc) -> bool:
+    return assignee is None or assignee == EVERYONE or assignee in member_ids or assignee in doc.sections
+
+
+def _item_out(item: PackingItem, member_ids: set[str], doc: PackingDoc) -> PackingItemOut:
+    # Someone who left, or a section that was deleted, reads as nobody yet.
+    assignee = item.assignee if _is_valid_assignee(item.assignee, member_ids, doc) else None
     return PackingItemOut(
         id=item.id,
         name=item.name,
@@ -73,12 +97,20 @@ def _sort_key(item: PackingItem) -> tuple[int, int, datetime, str]:
     return (_CATEGORY_ORDER.get(item.category, len(CATEGORIES)), item.sort, item.created_at, item.id)
 
 
+def _sections_in_order(doc: PackingDoc) -> list[PackingSection]:
+    return sorted(doc.sections.values(), key=lambda section: (section.sort, section.created_at, section.id))
+
+
 def list_out(
     doc: PackingDoc, member_ids: Iterable[str], trip_version: int, generation: Optional[PackingGeneration] = None,
 ) -> PackingListOut:
     members = set(member_ids)
     return PackingListOut(
-        items=[_item_out(item, members) for item in sorted(doc.items.values(), key=_sort_key)],
+        items=[_item_out(item, members, doc) for item in sorted(doc.items.values(), key=_sort_key)],
+        sections=[
+            PackingSectionOut(id=section.id, name=section.name, created_by=section.created_by)
+            for section in _sections_in_order(doc)
+        ],
         generated_at=doc.generated_at,
         generated_for_version=doc.generated_for_version,
         trip_version=trip_version,
@@ -179,8 +211,8 @@ async def generate(
 # ---- members' changes --------------------------------------------------------------------------------------------
 
 
-def _check_assignee(assignee: Optional[str], state: TripState) -> Optional[str]:
-    if assignee is None or assignee == EVERYONE or assignee in state.member_ids:
+def _check_assignee(assignee: Optional[str], state: TripState, doc: PackingDoc) -> Optional[str]:
+    if _is_valid_assignee(assignee, state.member_ids, doc):
         return assignee
     raise InvalidAssignee()
 
@@ -204,7 +236,7 @@ def add_item(db: FirestoreClient, trip_id: str, uid: str, payload: PackingItemCr
         item_id = f"c_{uuid.uuid4().hex[:12]}"
         doc.items[item_id] = PackingItem(
             id=item_id, name=payload.name, category=payload.category, quantity=payload.quantity, source="custom",
-            created_at=now, updated_at=now, sort=CUSTOM_SORT, assignee=_check_assignee(payload.assignee, state),
+            created_at=now, updated_at=now, sort=CUSTOM_SORT, assignee=_check_assignee(payload.assignee, state, doc),
             touched=True, created_by=uid,
         )
 
@@ -235,19 +267,80 @@ def update_item(
         if payload.quantity is not None:
             item.quantity = payload.quantity
         if "assignee" in sent:
-            _reassign(item, _check_assignee(payload.assignee, state))
+            _reassign(item, _check_assignee(payload.assignee, state, doc))
         item.touched = True
         item.updated_at = now
 
     return _mutate_and_list(db, trip_id, uid, change)
 
 
+def _drop(doc: PackingDoc, item: PackingItem) -> None:
+    if item.source == "suggested" and item.rule_key:
+        doc.dismissed.add(item.rule_key)  # so generating again doesn't bring it back
+    del doc.items[item.id]
+
+
 def remove_item(db: FirestoreClient, trip_id: str, uid: str, item_id: str) -> PackingListOut:
     def change(doc: PackingDoc, state: TripState, now: datetime) -> None:
-        item = _item(doc, item_id)
-        if item.source == "suggested" and item.rule_key:
-            doc.dismissed.add(item.rule_key)  # so generating again doesn't bring it back
-        del doc.items[item_id]
+        _drop(doc, _item(doc, item_id))
+
+    return _mutate_and_list(db, trip_id, uid, change)
+
+
+def remove_items(db: FirestoreClient, trip_id: str, uid: str, payload: PackingItemsRemove) -> PackingListOut:
+    """Remove several items in one change (deleting a category from a section). Ones already gone are skipped, since
+    another member may have just removed one; removed suggestions aren't suggested again."""
+
+    def change(doc: PackingDoc, state: TripState, now: datetime) -> None:
+        for item_id in payload.item_ids:
+            item = doc.items.get(item_id)
+            if item is not None:
+                _drop(doc, item)
+
+    return _mutate_and_list(db, trip_id, uid, change)
+
+
+# ---- sections ----------------------------------------------------------------------------------------------------
+
+
+def add_section(db: FirestoreClient, trip_id: str, uid: str, payload: PackingSectionCreate) -> PackingListOut:
+    """A section of the members' own, empty to start; items go in it by taking its id as their assignee."""
+
+    def change(doc: PackingDoc, state: TripState, now: datetime) -> None:
+        name = payload.name.casefold()
+        if name in _RESERVED_NAMES or any(s.name.casefold() == name for s in doc.sections.values()):
+            raise PackingSectionExists()
+        if len(doc.sections) >= MAX_SECTIONS:
+            raise PackingSectionsFull()
+        section_id = f"{SECTION_PREFIX}{uuid.uuid4().hex[:12]}"
+        sort = max((s.sort for s in doc.sections.values()), default=-1) + 1
+        doc.sections[section_id] = PackingSection(
+            id=section_id, name=payload.name, created_at=now, sort=sort, created_by=uid,
+        )
+
+    return _mutate_and_list(db, trip_id, uid, change)
+
+
+def remove_section(db: FirestoreClient, trip_id: str, uid: str, section_key: str) -> PackingListOut:
+    """Delete a section and everything in it: Everyone ("everyone"), Not assigned ("unassigned"), or one of the
+    members' own (its id). A member's section isn't one: people aren't deleted from the list, their items are moved
+    or removed one at a time. Removed suggestions aren't suggested again."""
+
+    def change(doc: PackingDoc, state: TripState, now: datetime) -> None:
+        if section_key == EVERYONE:
+            def in_section(item: PackingItem) -> bool:
+                return item.assignee == EVERYONE
+        elif section_key == UNASSIGNED:
+            def in_section(item: PackingItem) -> bool:
+                return item.assignee is None or not _is_valid_assignee(item.assignee, state.member_ids, doc)
+        elif section_key in doc.sections:
+            def in_section(item: PackingItem) -> bool:
+                return item.assignee == section_key
+        else:
+            raise PackingSectionNotFound()
+        for item in [i for i in doc.items.values() if in_section(i)]:
+            _drop(doc, item)
+        doc.sections.pop(section_key, None)
 
     return _mutate_and_list(db, trip_id, uid, change)
 

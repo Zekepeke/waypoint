@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic.alias_generators import to_camel
 
 from app.services.packing_rules import PackingCategory
 
-# Who brings an item: "everyone" (each member packs their own), one member's uid, or None (not decided yet).
+# Which section an item is in: "everyone" (each member packs their own), one member's uid (they bring it), one of the
+# members' own sections (its id, "g_..."), or None (nobody yet).
 EVERYONE = "everyone"
+UNASSIGNED = "unassigned"  # the Not assigned section, as a section key (DELETE .../sections/unassigned)
+SECTION_PREFIX = "g_"
 MAX_ITEMS = 200  # a list this long is plenty, and keeps its one Firestore doc small
+MAX_SECTIONS = 20
 
 
 class _CamelModel(BaseModel):
@@ -27,7 +31,7 @@ class PackingItemOut(_CamelModel):
     source: Literal["suggested", "custom"]
     rule_key: Optional[str] = None
     reason: Optional[str] = None  # why it was suggested ("Rain likely on Day 2 (60% chance)")
-    assignee: Optional[str] = None  # "everyone", a current member's uid, or None
+    assignee: Optional[str] = None  # "everyone", a current member's uid, a section's id, or None
     # Who checked it off, and when. On an "everyone" item each member checks their own; any other item is packed
     # once anyone checks it. Current members only.
     packed_by: dict[str, datetime] = Field(default_factory=dict)
@@ -43,8 +47,15 @@ class PackingGeneration(_CamelModel):
     removed: int = 0
 
 
+class PackingSectionOut(_CamelModel):
+    id: str
+    name: str
+    created_by: Optional[str] = None
+
+
 class PackingListOut(_CamelModel):
     items: list[PackingItemOut] = Field(default_factory=list)  # by category, then the order they were suggested or added
+    sections: list[PackingSectionOut] = Field(default_factory=list)  # members' own sections, in the order made
     generated_at: Optional[datetime] = None  # None until suggestions were first generated
     generated_for_version: Optional[int] = None  # the trip's version they were generated from
     trip_version: int = 0
@@ -87,3 +98,21 @@ class PackingItemUpdate(_CamelModel):
 
 class PackedUpdate(_CamelModel):
     packed: bool
+
+
+class PackingItemsRemove(_CamelModel):
+    """Several items at once (a whole category of a section). Ids no longer on the list are skipped."""
+
+    item_ids: list[Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]] = Field(min_length=1, max_length=MAX_ITEMS)
+
+
+class PackingSectionCreate(_CamelModel):
+    name: str = Field(min_length=1, max_length=40)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        cleaned = " ".join(value.split())
+        if not cleaned:
+            raise ValueError("Give the section a name.")
+        return cleaned

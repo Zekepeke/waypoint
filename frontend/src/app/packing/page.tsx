@@ -4,6 +4,7 @@ import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 
 import type { DropdownOption } from "@/components/Dropdown";
+import NewPackingSection from "@/components/packing/NewPackingSection";
 import PackingItemForm from "@/components/packing/PackingItemForm";
 import PackingProgress from "@/components/packing/PackingProgress";
 import PackingSection from "@/components/packing/PackingSection";
@@ -16,6 +17,8 @@ import {
   forMembers,
   groupByAssignee,
   packedProgress,
+  type AssigneeSection,
+  type CategoryGroup,
   type PackingItem,
   type PackingMember,
 } from "@/lib/packing";
@@ -47,6 +50,11 @@ function PackingPageContent() {
   const [tripLoading, setTripLoading] = useState(true);
   const [reloadKey, setReloadKey] = useState(0);
   const [editing, setEditing] = useState<PackingItem | null>(null);
+  // A section, or one category of a section, waiting on "are you sure?".
+  const [deleting, setDeleting] = useState<
+    { title: string; count: number; run: () => Promise<boolean>; done: string } | null
+  >(null);
+  const [deletingBusy, setDeletingBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const packing = usePackingList(tripId, myUid, Boolean(tripId && myUid));
@@ -74,8 +82,15 @@ function PackingPageContent() {
   }, [tripId, myUid, reloadKey]);
 
   const memberIds = useMemo(() => members.map((m) => m.uid), [members]);
-  const items = useMemo(() => forMembers(packing.list?.items ?? [], memberIds), [packing.list, memberIds]);
-  const sections = useMemo(() => groupByAssignee(items, members, myUid), [items, members, myUid]);
+  const customSections = useMemo(() => packing.list?.sections ?? [], [packing.list]);
+  const items = useMemo(
+    () => forMembers(packing.list?.items ?? [], memberIds, customSections.map((c) => c.id)),
+    [packing.list, memberIds, customSections],
+  );
+  const sections = useMemo(
+    () => groupByAssignee(items, members, myUid, customSections),
+    [items, members, myUid, customSections],
+  );
   const progress = useMemo(() => packedProgress(items, memberIds, myUid), [items, memberIds, myUid]);
 
   const assigneeOptions: DropdownOption[] = useMemo(
@@ -85,8 +100,13 @@ function PackingPageContent() {
       ...[...members]
         .sort((a, b) => Number(b.uid === myUid) - Number(a.uid === myUid))
         .map((m) => ({ value: m.uid, label: m.uid === myUid ? "Me" : m.username ?? "Trip member" })),
+      ...customSections.map((c) => ({ value: c.id, label: c.name })),
     ],
-    [members, myUid],
+    [members, myUid, customSections],
+  );
+  const takenSectionNames = useMemo(
+    () => ["Everyone", "You", "Me", "Not assigned", "Not assigned yet", ...sections.map((s) => s.label)],
+    [sections],
   );
 
   const backToPlanner = useCallback(() => {
@@ -111,6 +131,43 @@ function PackingPageContent() {
 
   async function removeItem(item: PackingItem) {
     if (await packing.remove(item.id)) setToast(`Removed ${item.name}.`);
+  }
+
+  async function createSection(name: string) {
+    const ok = await packing.addSection(name);
+    if (ok) setToast(`Made the ${name} section. Add to it, or move items into it from the list.`);
+    return ok;
+  }
+
+  const itemCount = (n: number) => `${n} item${n === 1 ? "" : "s"}`;
+
+  function askDeleteSection(section: AssigneeSection) {
+    setDeleting({
+      title: `Delete ${section.label}?`,
+      count: section.count,
+      run: () => packing.removeSection(section.key),
+      done: `Deleted ${section.label}${section.count ? ` and its ${itemCount(section.count)}` : ""}.`,
+    });
+  }
+
+  function askDeleteCategory(section: AssigneeSection, group: CategoryGroup) {
+    const where = section.isMe ? "your list" : section.label;
+    setDeleting({
+      title: `Delete ${group.category} from ${where}?`,
+      count: group.items.length,
+      run: () => packing.removeMany(group.items.map((i) => i.id)),
+      done: `Deleted ${group.category} (${itemCount(group.items.length)}) from ${where}.`,
+    });
+  }
+
+  async function confirmDelete() {
+    if (!deleting) return;
+    const pending = deleting;
+    setDeletingBusy(true);
+    const ok = await pending.run();
+    setDeletingBusy(false);
+    setDeleting(null);
+    if (ok) setToast(pending.done);
   }
 
   if (!tripId) {
@@ -179,7 +236,7 @@ function PackingPageContent() {
         </div>
       </header>
 
-      <main className="flex-1 max-w-4xl w-full mx-auto p-4 sm:p-6 md:p-8 flex flex-col gap-5">
+      <main className="flex-1 max-w-4xl w-full mx-auto p-4 sm:p-6 md:p-8 flex flex-col gap-6">
         {packing.actionError && (
           <div role="alert" className="flex items-start justify-between gap-3 rounded-xl border border-(--color-error) bg-(--color-error-subtle) px-4 py-3 text-sm text-ink">
             <div>
@@ -208,7 +265,7 @@ function PackingPageContent() {
               </div>
             ))}
           </div>
-        ) : !hasItems && neverGenerated ? (
+        ) : !hasItems && neverGenerated && customSections.length === 0 ? (
           <section className="rounded-xl border-2 border-dashed border-border bg-panel p-8 text-center flex flex-col items-center gap-3">
             <h2 className="font-display text-xl font-bold text-ink">Pack for this trip</h2>
             <p className="text-sm text-muted max-w-md">
@@ -241,8 +298,12 @@ function PackingPageContent() {
                 onAssign={(item, assignee) => void packing.update(item.id, { assignee })}
                 onEdit={setEditing}
                 onRemove={(item) => void removeItem(item)}
+                onAdd={packing.add}
+                onDelete={() => askDeleteSection(section)}
+                onDeleteCategory={(group) => askDeleteCategory(section, group)}
               />
             ))}
+            <NewPackingSection takenNames={takenSectionNames} onCreate={createSection} />
           </>
         )}
       </main>
@@ -261,6 +322,32 @@ function PackingPageContent() {
               return ok;
             }}
           />
+        )}
+      </Modal>
+
+      <Modal
+        open={deleting !== null}
+        onClose={() => setDeleting(null)}
+        title={deleting?.title ?? "Delete?"}
+        busy={deletingBusy}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setDeleting(null)} disabled={deletingBusy}>
+              Cancel
+            </Button>
+            <Button variant="danger" onClick={() => void confirmDelete()} loading={deletingBusy}>
+              Delete
+            </Button>
+          </>
+        }
+      >
+        {deleting && (
+          <p className="text-sm text-muted">
+            {deleting.count === 0
+              ? "It's empty, so nothing else goes with it."
+              : `This removes ${deleting.count === 1 ? "its 1 item" : `its ${deleting.count} items`} from the list for everyone on the trip.`}
+            {deleting.count > 0 && " Removed suggestions won't be suggested again."}
+          </p>
         )}
       </Modal>
 

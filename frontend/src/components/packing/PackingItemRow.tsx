@@ -70,18 +70,33 @@ export default function PackingItemRow({ item, myUid, assigneeOptions, members, 
       </label>
       <div className="flex items-center gap-1.5 ml-auto">
         {forEveryone && <PackedBy item={item} members={members} />}
-        <select
-          aria-label={`Who's bringing ${item.name}`}
-          value={item.assignee ?? UNASSIGNED}
-          onChange={(e) => onAssign(e.target.value === UNASSIGNED ? null : e.target.value)}
-          className="max-w-[10rem] rounded-full border border-border bg-panel px-3 py-1 text-xs font-semibold text-ink cursor-pointer hover:border-amber focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber"
-        >
-          {assigneeOptions.map((o) => (
-            <option key={o.value} value={o.value}>
-              {o.label}
-            </option>
-          ))}
-        </select>
+        {/* The browser's own arrow sits against the edge and differs by browser; this one is centered in its own space. */}
+        <div className="relative">
+          <select
+            aria-label={`Who's bringing ${item.name}`}
+            value={item.assignee ?? UNASSIGNED}
+            onChange={(e) => onAssign(e.target.value === UNASSIGNED ? null : e.target.value)}
+            className="appearance-none w-[9.5rem] truncate rounded-full border border-border bg-panel py-1.5 pl-3.5 pr-8 text-xs font-semibold leading-tight text-ink cursor-pointer hover:border-amber focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber transition-colors"
+          >
+            {assigneeOptions.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            aria-hidden="true"
+            className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted"
+          >
+            <path d="M4 6l4 4 4-4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </div>
         <button
           type="button"
           onClick={onEdit}

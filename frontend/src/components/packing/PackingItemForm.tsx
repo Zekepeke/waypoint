@@ -17,6 +17,10 @@ interface PackingItemFormProps {
   onCancel?: () => void;
   /** Lay the fields out in a row (the add bar) rather than stacked (the edit dialog). */
   inline?: boolean;
+  /** Adding to one section: who brings it is that section's, so there's no picker for it. */
+  fixedAssignee?: boolean;
+  /** Put the cursor in the name field at once (a form opened by a click). */
+  autoFocus?: boolean;
 }
 
 const EMPTY: PackingItemInput = { name: "", category: "Misc", quantity: 1, assignee: null };
@@ -29,6 +33,8 @@ export default function PackingItemForm({
   onSubmit,
   onCancel,
   inline = false,
+  fixedAssignee = false,
+  autoFocus = false,
 }: PackingItemFormProps) {
   const [name, setName] = useState(initial.name);
   const [category, setCategory] = useState<PackingCategory>(initial.category);
@@ -64,6 +70,7 @@ export default function PackingItemForm({
         onChange={(e) => setName(e.target.value)}
         placeholder="e.g. Board games"
         maxLength={80}
+        autoFocus={autoFocus}
         error={error}
         wrapperClassName={inline ? "flex-1 min-w-[12rem]" : undefined}
       />
@@ -80,9 +87,11 @@ export default function PackingItemForm({
         onChange={(e) => setQuantity(e.target.value)}
         wrapperClassName={inline ? "w-20" : undefined}
       />
-      <div className={inline ? "w-48" : undefined}>
-        <Dropdown label="Who's bringing it" options={assigneeOptions} value={assignee} onChange={setAssignee} />
-      </div>
+      {!fixedAssignee && (
+        <div className={inline ? "w-48" : undefined}>
+          <Dropdown label="Who's bringing it" options={assigneeOptions} value={assignee} onChange={setAssignee} />
+        </div>
+      )}
       <div className="flex gap-2">
         {onCancel && (
           <Button type="button" variant="secondary" onClick={onCancel} disabled={saving}>
