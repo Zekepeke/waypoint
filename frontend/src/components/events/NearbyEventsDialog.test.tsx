@@ -31,10 +31,10 @@ function listing(events: TripEvent[], available = true): TripEventsResponse {
 
 const onAdd = vi.fn();
 
-function open() {
+function open(pinnedEventIds: ReadonlySet<string> = new Set()) {
   render(
     <NearbyEventsDialog open onClose={() => {}} tripId="trip-1" date="2026-11-03" dayLabel="Day 2 · Barcelona"
-                        onAdd={onAdd} />,
+                        pinnedEventIds={pinnedEventIds} onAdd={onAdd} />,
   );
 }
 
@@ -58,6 +58,16 @@ describe("NearbyEventsDialog", () => {
     expect(opera.getByText("€35–€120")).toBeInTheDocument();
     expect(opera.getByRole("link", { name: "Tickets on Ticketmaster" })).toHaveAttribute("href", OPERA.url);
     expect(within(cards[1]).getByText("Time TBA")).toBeInTheDocument();
+  });
+
+  it("shows an event already pinned on the trip as added, and can't add it again", async () => {
+    getDayEvents.mockResolvedValue(listing([OPERA, FESTIVAL]));
+    open(new Set([OPERA.id]));
+    const [opera, festival] = await screen.findAllByTestId("event-card");
+    expect(within(opera).getByText("Added")).toBeInTheDocument();
+    expect(within(opera).getByRole("button", { name: "Add to plan" })).toBeDisabled();
+    expect(within(festival).queryByText("Added")).not.toBeInTheDocument();
+    expect(within(festival).getByRole("button", { name: "Add to plan" })).toBeEnabled();
   });
 
   it.each([

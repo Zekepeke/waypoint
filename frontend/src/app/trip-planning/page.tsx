@@ -2229,6 +2229,16 @@ function TripPlanningContent({
 
   // Events near a day, and pinning one to the plan (Story 10). The day whose events dialog is open, if any.
   const [eventsDay, setEventsDay] = useState<{ date: string; label: string } | null>(null);
+  // The Ticketmaster events already pinned: the dialog shows them as added rather than offering them again.
+  const pinnedEventIds = React.useMemo(
+    () =>
+      new Set(
+        (loadedTrip?.pinnedItems ?? [])
+          .filter((item) => item.sourceRef?.provider === "ticketmaster")
+          .map((item) => item.sourceRef!.id),
+      ),
+    [loadedTrip?.pinnedItems],
+  );
 
   /** Pin an event: pending edits save first (each moves the version), then the new plan is shown with what moved. */
   async function addPinned(item: PinnedItemCreate): Promise<PinnedItemAdded> {
@@ -3532,6 +3542,7 @@ function TripPlanningContent({
               tripId={tripId}
               date={eventsDay.date}
               dayLabel={eventsDay.label}
+              pinnedEventIds={pinnedEventIds}
               onAdd={addPinned}
             />
           )}

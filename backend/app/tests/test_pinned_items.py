@@ -35,8 +35,9 @@ def url(c: Collab, item_id: Optional[str] = None, version: Optional[int] = None)
 
 
 def event(day: str, start: str, end: Optional[str], title: str = "Concert") -> dict[str, Any]:
-    body: dict[str, Any] = {"title": title, "date": day, "startTime": start, "venue": VENUE,
-                            "sourceRef": {"provider": "ticketmaster", "id": "G5v1", "url": "https://example.com/e/1"}}
+    """A Ticketmaster event; each title is its own event (its own id)."""
+    ref = {"provider": "ticketmaster", "id": f"G5v1-{title}", "url": "https://example.com/e/1"}
+    body: dict[str, Any] = {"title": title, "date": day, "startTime": start, "venue": VENUE, "sourceRef": ref}
     if end is not None:
         body["endTime"] = end
     return body
@@ -114,6 +115,17 @@ def test_an_item_that_overlaps_another_pinned_one_names_it(collab):
     assert everything(collab) == before
     # Two shows at the same venue are fine when they don't overlap.
     assert collab.as_(collab.editor).post(url(collab), json=event(day, "22:00", "23:30", "Late show")).status_code == 201
+
+
+def test_pinning_the_same_event_again_says_it_is_already_in_the_plan(collab):
+    day = collab.days()[0]["date"]
+    assert collab.as_(collab.editor).post(url(collab), json=event(day, "20:00", "22:00", "Opera")).status_code == 201
+    before = everything(collab)
+    for start, end in (("20:00", "22:00"), ("10:00", "11:00")):  # at the same time (it overlaps itself) or not
+        res = collab.as_(collab.editor).post(url(collab), json=event(day, start, end, "Opera"))
+        assert res.status_code == 400, res.text
+        assert res.json()["error"] == {"code": "already_pinned", "message": "This event is already in your plan.", "field": None}
+    assert everything(collab) == before
 
 
 def test_an_item_that_overlaps_a_must_visit_is_refused(collab):

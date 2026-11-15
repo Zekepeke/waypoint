@@ -4,7 +4,8 @@ so other members' pages pick the change up (live/state, useLiveTrip).
 Adding one saves it on trip.pinnedItems and puts its stop in that day's plan at its time (scheduling/pinned.py); the
 places it made way for go back to the suggestions. Nothing is searched or planned again. Removing one takes out the
 item and its stop and changes nothing else. Neither is saved when the item can't be added as asked (a 422 that says
-why: outside_trip_dates, invalid_time, pinned_overlap, must_visit_overlap)."""
+why: outside_trip_dates, invalid_time, pinned_overlap, must_visit_overlap; a 400 already_pinned for an event
+that's already pinned)."""
 
 from __future__ import annotations
 
@@ -15,7 +16,14 @@ from typing import Any, Iterable, Optional
 
 from google.cloud.firestore import Client as FirestoreClient
 
-from app.errors import PinnedInvalidTime, PinnedItemNotFound, PinnedOutsideTripDates, PinnedOverlap, VenueUnreachable
+from app.errors import (
+    AlreadyPinned,
+    PinnedInvalidTime,
+    PinnedItemNotFound,
+    PinnedOutsideTripDates,
+    PinnedOverlap,
+    VenueUnreachable,
+)
 from app.repositories import trip_versions as versions
 from app.schemas.pinned_items import DisplacedStop, PinnedItem, PinnedItemAdded, PinnedItemCreate, PinnedItemRemoved
 from recommendation_system.config import RecommenderConfig
@@ -74,6 +82,12 @@ def _check_times(body: PinnedItemCreate) -> tuple[str, str]:
     return start, end
 
 
+def _same_source(a: PinnedItem, b: PinnedItem) -> bool:
+    """Both come from the same provider's same item (one Ticketmaster event, whatever its times)."""
+    return (a.source_ref is not None and b.source_ref is not None
+            and (a.source_ref.provider, a.source_ref.id) == (b.source_ref.provider, b.source_ref.id))
+
+
 def _trip_dates(data: dict[str, Any]) -> tuple[date, date]:
     return date.fromisoformat(str(data["startDate"])[:10]), date.fromisoformat(str(data["endDate"])[:10])
 
@@ -108,6 +122,8 @@ def add_pinned_item(
             raise PinnedOutsideTripDates(f"{item.date.isoformat()} isn't one of this trip's days "
                                          f"({first.isoformat()} to {last.isoformat()}).")
         items = stored_items(data)
+        if item.source_ref and any(_same_source(other, item) for other in items):
+            raise AlreadyPinned()  # the same event twice, not an overlap with a different one
         for other in items:
             if other.date == item.date and overlaps(minutes(other.start_time), minutes(other.end_time),
                                                     minutes(start), minutes(end)):

@@ -22,6 +22,8 @@ export interface NearbyEventsDialogProps {
   date: string;
   /** How the day is named on the page ("Day 2 · Barcelona"). */
   dayLabel: string;
+  /** Ticketmaster ids of the events already pinned on this trip: their cards say "Added" instead of offering to add. */
+  pinnedEventIds: ReadonlySet<string>;
   /** Pin the event (the page saves pending edits first and shows the new plan after). Errors are shown here. */
   onAdd: (item: PinnedItemCreate) => Promise<PinnedItemAdded>;
 }
@@ -48,7 +50,7 @@ function EventImage({ event }: { event: TripEvent }) {
   return <img src={event.image} alt="" className="h-full w-full object-cover" onError={() => setFailed(true)} />;
 }
 
-function EventCard({ event, onAdd }: { event: TripEvent; onAdd: () => void }) {
+function EventCard({ event, added, onAdd }: { event: TripEvent; added: boolean; onAdd: () => void }) {
   const price = priceLabel(event);
   return (
     <li className="flex gap-3 rounded-(--radius-md) border border-(color:--color-border) p-3" data-testid="event-card">
@@ -66,9 +68,18 @@ function EventCard({ event, onAdd }: { event: TripEvent; onAdd: () => void }) {
           {price && <span>{price}</span>}
         </p>
         <div className="mt-1 flex flex-wrap items-center gap-2">
-          <Button size="sm" onClick={onAdd}>
-            Add to plan
-          </Button>
+          {added ? (
+            <>
+              <span className="wp-tag">Added</span>
+              <Button size="sm" disabled>
+                Add to plan
+              </Button>
+            </>
+          ) : (
+            <Button size="sm" onClick={onAdd}>
+              Add to plan
+            </Button>
+          )}
           {event.url && (
             <Button variant="ghost" size="sm" href={event.url} target="_blank" rel="noopener noreferrer">
               Tickets on Ticketmaster
@@ -176,7 +187,15 @@ function ConfirmAdd({
 }
 
 /** "Events" for a trip day: what's on near where the trip is, from Ticketmaster, and pinning one to the plan. */
-export default function NearbyEventsDialog({ open, onClose, tripId, date, dayLabel, onAdd }: NearbyEventsDialogProps) {
+export default function NearbyEventsDialog({
+  open,
+  onClose,
+  tripId,
+  date,
+  dayLabel,
+  pinnedEventIds,
+  onAdd,
+}: NearbyEventsDialogProps) {
   const [listing, setListing] = useState<Listing>({ state: "loading" });
   const [chosen, setChosen] = useState<TripEvent | null>(null);
 
@@ -212,7 +231,12 @@ export default function NearbyEventsDialog({ open, onClose, tripId, date, dayLab
       ) : (
         <ul className="flex flex-col gap-3">
           {listing.events.map((event) => (
-            <EventCard key={event.id} event={event} onAdd={() => setChosen(event)} />
+            <EventCard
+              key={event.id}
+              event={event}
+              added={pinnedEventIds.has(event.id)}
+              onAdd={() => setChosen(event)}
+            />
           ))}
         </ul>
       )}

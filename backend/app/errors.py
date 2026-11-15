@@ -82,6 +82,9 @@ class PinnedOutsideTripDates(DomainError): ...
 class PinnedOverlap(DomainError): ...
 
 
+class AlreadyPinned(DomainError): ...
+
+
 class PinnedInvalidTime(DomainError): ...
 
 
@@ -272,6 +275,7 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     PlanGenerationFailed: (502, "plan_generation_failed", "We couldn't generate your plan. Try again.", None),
     PinnedOutsideTripDates: (422, "outside_trip_dates", "That day isn't one of this trip's days.", "date"),
     PinnedOverlap: (422, "pinned_overlap", "This overlaps another pinned item. Remove it first.", None),
+    AlreadyPinned: (400, "already_pinned", "This event is already in your plan.", None),
     PinnedInvalidTime: (422, "invalid_time", "Give a start and an end time, with the end after the start.", None),
     MustVisitOverlap: (422, "must_visit_overlap", "This overlaps one of your must-visits. Move or remove it first.", None),
     PinnedItemNotFound: (404, "pinned_item_not_found", "That pinned item isn't on this trip.", None),
