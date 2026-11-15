@@ -249,6 +249,30 @@ class PackingSectionExists(DomainError): ...
 class PackingSectionsFull(DomainError): ...
 
 
+class AlbumPhotoNotFound(DomainError): ...
+
+
+class AlbumFull(DomainError): ...
+
+
+class AlbumPhotoNotYours(DomainError): ...
+
+
+class AlbumLocationInvalid(DomainError): ...
+
+
+class TripNotFinished(DomainError): ...
+
+
+class TripEnded(DomainError): ...
+
+
+class JournalEntryNotFound(DomainError): ...
+
+
+class JournalEntryNotYours(DomainError): ...
+
+
 # (HTTP status, code, message, field)
 _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     MissingToken: (401, "MISSING_TOKEN", "Authentication is required.", None),
@@ -324,6 +348,16 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     PackingSectionExists: (409, "PACKING_SECTION_EXISTS", "There's already a section with that name.", "name"),
     PackingSectionsFull: (422, "PACKING_SECTIONS_FULL", "This packing list has as many sections as it can hold. Delete one to make another.", None),
     NoItinerary: (409, "NO_ITINERARY", "This trip has no itinerary yet. Generate one first, then suggest a packing list from it.", None),
+    AlbumPhotoNotFound: (404, "ALBUM_PHOTO_NOT_FOUND", "That photo isn't in the trip's album any more.", None),
+    JournalEntryNotFound: (404, "JOURNAL_ENTRY_NOT_FOUND", "That journal entry isn't there any more.", None),
+    JournalEntryNotYours: (403, "JOURNAL_ENTRY_NOT_YOURS",
+                           "Only whoever wrote an entry, or the trip's owner, can remove it.", None),
+    TripNotFinished: (409, "TRIP_NOT_FINISHED", "The photo album opens once the trip's planning is finished.", None),
+    TripEnded: (409, "TRIP_ENDED", "This trip has ended, so it can't be changed any more.", None),
+    AlbumLocationInvalid: (422, "ALBUM_LOCATION_INVALID", "That location couldn't be read. Pick it again.", "location"),
+    AlbumFull: (409, "ALBUM_FULL", "This trip's album is full. Remove a few photos to add more.", None),
+    AlbumPhotoNotYours: (403, "ALBUM_PHOTO_NOT_YOURS", "Only whoever added a photo, or the trip's owner, can remove it.",
+                         None),
 }
 
 # Transient Firestore failures are our fault, not the caller's.

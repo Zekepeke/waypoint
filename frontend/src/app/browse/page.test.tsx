@@ -233,10 +233,14 @@ describe("Browse Trips loads a page at a time", () => {
     expect(tag).toHaveTextContent("4.5(12)");
     expect(within(screen.getByRole("link", { name: "Open Unrated Lisbon" })).getByRole("button", { name: "Rate this trip" }))
       .toHaveTextContent("Rate");
-    // The credit is on the photo's bottom right (not pinned to its top).
+    // The credit sits right above the trip's name, in a line kept for it either way, so the name is at the same
+    // height whether its photo has a credit (a found photo) or not (one of the trip's own).
     const credit = within(card).getByText("Jane Doe");
-    expect(credit).toHaveClass("wp-card-chip--end");
-    expect(credit.style.top).toBe("");
+    expect(credit).toHaveClass("wp-card-credit--inline");
+    const line = credit.closest(".wp-card-credit-line") as HTMLElement;
+    expect(line.nextElementSibling).toBe(within(card).getByRole("heading", { name: "Team Lisbon" }));
+    const unrated = screen.getByRole("link", { name: "Open Unrated Lisbon" });
+    expect(unrated.querySelector(".wp-card-credit-line")).toBeEmptyDOMElement(); // no credit: the line's still there
 
     const followed = fireEvent.click(tag); // false: the card's link was not followed
     expect(followed).toBe(false);
@@ -475,7 +479,17 @@ describe("Collections", () => {
       .toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Under $1,000" })).toBeNull(); // empty: left out
     expect(browseCollections).toHaveBeenCalledTimes(1);
-    expect(browseTripsPage.mock.calls.filter(([q]) => q.section === "all")).toHaveLength(0); // no request per row
+    expect(browseTripsPage.mock.calls.filter(([q]) => q.section === "collection")).toHaveLength(0); // no request per row
+  });
+
+  it("shows a newer collection once a trip fits it", async () => {
+    browseCollections.mockResolvedValue({ collections: [
+      { id: "oceania", items: [trip("o", "Sydney & Beyond", "Waypoint_Originals")], more: false },
+    ] });
+    render(<BrowseTripsPage />);
+    await userEvent.click(screen.getByRole("tab", { name: TABS.collections }));
+    expect(await screen.findByRole("region", { name: "Down under & the Pacific" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Beach escapes" })).toBeNull(); // none of its trips yet
   });
 
   it("offers to plan one when no collection has trips", async () => {
@@ -491,6 +505,9 @@ describe("Collections", () => {
     render(<BrowseTripsPage />);
     expect(await screen.findByRole("heading", { level: 2, name: "Road trips" })).toBeInTheDocument();
     expect(await screen.findByRole("link", { name: "Open Route 66" })).toBeInTheDocument();
+    // Curated trips and travelers' rated 4.6 or higher, as its row: the server's "collection" section.
+    expect(browseTripsPage).toHaveBeenCalledWith(expect.objectContaining({
+      section: "collection", tripType: "road_trip", sort: "rating_desc" }));
     await userEvent.click(screen.getByRole("button", { name: "← All collections" }));
     await waitFor(() => expect(router.replace).toHaveBeenLastCalledWith("/browse?tab=collections", { scroll: false }));
   });
@@ -509,11 +526,26 @@ describe("the top pick's price", () => {
     render(<BrowseTripsPage />);
     const top = await screen.findByRole("link", { name: "Open Lisbon Food Crawl" });
     const price = within(top).getByLabelText("About $1,840 per traveler");
-    expect(price).toHaveClass("absolute", "right-5");
+    expect(price.parentElement).toHaveClass("absolute", "right-5"); // the bottom right corner
     expect(within(price).getByText("$1,840")).toHaveClass("font-bold", "text-4xl");
     expect(within(price).getByText("per traveler")).toBeInTheDocument();
     const other = screen.getByRole("link", { name: "Open Madrid Tapas" });
     expect(within(other).getByLabelText("About $920 per traveler")).not.toHaveClass("absolute");
+  });
+
+  it("puts the top pick's photo credit right above its price", async () => {
+    signedIn({ preferences: { styles: ["food"] } });
+    browseSuggested.mockResolvedValue({
+      items: [{ trip: trip("s1", "Lisbon Food Crawl", "maria", { costUsd: 1840, imageCredit: "Jane Doe" }),
+                reason: "Because you like food" }],
+      nextOffset: null, why: null,
+    });
+    render(<BrowseTripsPage />);
+    const top = await screen.findByRole("link", { name: "Open Lisbon Food Crawl" });
+    const corner = within(top).getByLabelText("About $1,840 per traveler").parentElement as HTMLElement;
+    expect(corner).toHaveClass("items-end"); // aligned right
+    expect(corner.firstElementChild).toHaveTextContent("Jane Doe");
+    expect(corner.lastElementChild).toHaveAccessibleName("About $1,840 per traveler");
   });
 });
 

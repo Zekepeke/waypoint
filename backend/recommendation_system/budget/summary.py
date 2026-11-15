@@ -118,3 +118,16 @@ def daily_cost_usd(days: list[Day], transit_per_day: float) -> Optional[float]:
     planned = [d for d in days if d.kind != "departure"] or days
     spent = sum(a.estimated_cost_usd or 0.0 for d in planned for a in d.activities)
     return round(spent / len(planned) + transit_per_day, 2)
+
+
+def total_cost_usd(summary: Optional[BudgetSummary]) -> Optional[float]:
+    """What the trip comes to for one traveler: its visits, meals and getting around, plus getting there and back
+    (the flight's price, or its estimate when travel isn't suggested) and places to stay (estimated when not
+    priced). The total a trip's card and preview show; stored on the trip (costUsd) for matching trips by cost."""
+    if summary is None:
+        return None
+    travel = summary.transport.usd if summary.transport.kind != "none" else (
+        summary.transport_estimate.usd if summary.transport_estimate else 0.0)
+    lodging = 0.0 if summary.lodging_included else (summary.lodging_estimate_usd or 0.0)
+    total = summary.activities_usd + summary.meals_usd + summary.local_transit_usd + lodging + travel
+    return float(round(total)) if total > 0 else None

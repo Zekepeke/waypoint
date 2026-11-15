@@ -158,3 +158,64 @@ def test_headline_sights_are_boosted_and_always_in_play(config):
 ])
 def test_categories(config, primary, types, expected):
     assert config.category_of(primary, types) == expected
+
+
+# --- Places of worship: only the famous ones, and only a few a trip ---
+
+def _church(config, place_id: str, notability: int, **kw: Any) -> Candidate:
+    return candidate(config, place_id, types=("church",), primary_type="church", notability=notability, **kw)
+
+
+def _planned(scored) -> set[str]:
+    return {sc.place.id for sc in scored if sc.status == "suggested"}
+
+
+def test_a_church_known_only_locally_isnt_planned(config):
+    from recommendation_system.scoring import limit_categories
+
+    scored = score_candidates([_church(config, "parish", 12), _church(config, "sagrada", 110)], ["sightseeing"], config)
+    assert {sc.place.id for sc in scored if sc.status == "suggested"} == {"parish", "sagrada"}  # both score well
+    limit_categories(scored, 3, config)
+    assert _planned(scored) == {"sagrada"}
+
+
+def test_a_trip_gets_one_per_few_days_the_most_famous_first(config):
+    from recommendation_system.scoring import limit_categories
+
+    famous = [_church(config, f"c{n}", n) for n in (40, 65, 60, 70, 50)]
+    scored = score_candidates(famous + [candidate(config, "museum")], ["sightseeing", "museums"], config)
+    limit_categories(scored, 3, config)
+    assert _planned(scored) == {"c70", "museum"}  # 3 days: one, the most famous; other categories untouched
+    scored = score_candidates(famous + [candidate(config, "museum")], ["sightseeing", "museums"], config)
+    limit_categories(scored, 7, config)
+    assert _planned(scored) == {"c70", "c65", "c60", "museum"}  # 7 days: three
+
+
+def test_world_famous_ones_are_planned_whatever_the_cap_and_fill_it(config):
+    from recommendation_system.scoring import limit_categories
+
+    # Rome in 3 days: St Peter's and the Pantheon both, but no lesser church on top of them.
+    rome = [_church(config, "st-peters", 110), _church(config, "pantheon", 100), _church(config, "maggiore", 50)]
+    scored = score_candidates(rome, ["sightseeing"], config)
+    limit_categories(scored, 3, config)
+    assert _planned(scored) == {"st-peters", "pantheon"}
+
+
+def test_a_must_visit_church_is_always_planned_and_counts(config):
+    from recommendation_system.scoring import limit_categories
+
+    mine = _church(config, "mine", 2)
+    mine.must_visit = True
+    scored = score_candidates([mine, _church(config, "famous", 60)], ["sightseeing"], config)
+    limit_categories(scored, 2, config)
+    assert _planned(scored) == {"mine"}  # the trip's one is the traveler's own
+
+
+def test_other_categories_are_not_limited(config):
+    from recommendation_system.scoring import limit_categories
+
+    museums = [candidate(config, f"m{i}", notability=5) for i in range(6)]
+    scored = score_candidates(museums, ["museums"], config)
+    before = _planned(scored)
+    limit_categories(scored, 2, config)
+    assert _planned(scored) == before

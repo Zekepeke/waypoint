@@ -45,6 +45,13 @@ interface SavedTrip {
   imageUrl?: string | null;
   imageCredit?: string | null;
   imageCreditUrl?: string | null;
+  /** Its planning is finished: it opens as the trip itself, with its photo album (/trip-album), not the planner. */
+  finished?: boolean;
+}
+
+/** Where a trip opens: the planner while it's planned, the trip and its photo album once that's finished. */
+function tripHref(trip: { id: string; finished?: boolean }): string {
+  return `${trip.finished ? "/trip-album" : "/trip-planning"}?id=${encodeURIComponent(trip.id)}`;
 }
 
 function calculateDays(startDate?: string, endDate?: string): number {
@@ -127,8 +134,8 @@ export default function TripsPage() {
     }
   }
 
-  function openTrip(tripId: string) {
-    router.push(`/trip-planning?id=${encodeURIComponent(tripId)}`);
+  function openTrip(trip: { id: string; finished?: boolean }) {
+    router.push(tripHref(trip));
   }
 
   /** Rename a trip from its card: shown at once, saved to the trip, put back (with the reason) if that fails. */
@@ -265,6 +272,7 @@ export default function TripsPage() {
             imageUrl: finalImageUrl,
             imageCredit: finalImageCredit,
             imageCreditUrl: finalImageCreditUrl,
+            finished: Boolean(rt.finishedAt),
           };
         });
 
@@ -423,11 +431,11 @@ export default function TripsPage() {
                 role="link"
                 tabIndex={0}
                 aria-label={`Open ${trip.name}`}
-                onClick={() => openTrip(trip.id)}
+                onClick={() => openTrip(trip)}
                 onKeyDown={(e) => {
                   if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
                     e.preventDefault();
-                    openTrip(trip.id);
+                    openTrip(trip);
                   }
                 }}
                 onMouseEnter={() => handleMouseEnterTrip(trip.id)}
@@ -445,6 +453,7 @@ export default function TripsPage() {
                   {trip.imageCredit && <PhotoCredit credit={trip.imageCredit} url={trip.imageCreditUrl} />}
                   <div className="wp-card-badges">
                     <span className="wp-badge">{tag}</span>
+                    {trip.finished && <span className="wp-badge">Finished</span>}
                     {!isOwner && <span className="wp-badge">Can Edit</span>}
                   </div>
                 </Card.Image>
@@ -521,7 +530,7 @@ export default function TripsPage() {
 
                   <div className="pt-3 flex items-center gap-2">
                     <Button
-                      href={`/trip-planning?id=${encodeURIComponent(trip.id)}`}
+                      href={tripHref(trip)}
                       variant="secondary"
                       size="sm"
                       className="flex-1"
@@ -529,9 +538,9 @@ export default function TripsPage() {
                       onMouseLeave={() => handleMouseLeaveTrip(trip.id)}
                       onFocus={() => void prefetchTripWorkspace(trip.id)}
                       onTouchStart={() => void prefetchTripWorkspace(trip.id)}
-                      onClick={(e) => e.stopPropagation()}
+                      onClick={(e: React.MouseEvent) => e.stopPropagation()}
                     >
-                      View itinerary
+                      {trip.finished ? "Open trip" : "View itinerary"}
                     </Button>
                     {/* Only owners get the delete button */}
                     {isOwner && (

@@ -20,6 +20,7 @@ import {
   updateTripBudget,
   updateTripDates,
   updateTripName,
+  setTripFinished,
   updateTripExcludedLocations,
   updateTripPreferences,
   selectTripFlightOption,
@@ -1445,6 +1446,23 @@ function TripPlanningContent({
 
   // Copy to My Trips: signed out, sign in first and come back here with the dialog open (?copy=1).
   const [isCopyOpen, setIsCopyOpen] = useState(false);
+  // Finishing the planning: the trip then opens as itself and its shared photo album (/trip-album).
+  const [isFinishOpen, setIsFinishOpen] = useState(false);
+  const [finishing, setFinishing] = useState(false);
+  const [finishError, setFinishError] = useState<string | null>(null);
+  const finishPlanning = async () => {
+    if (!tripId) return;
+    setFinishing(true);
+    setFinishError(null);
+    try {
+      await flushPlanSave(); // what's being saved goes in first
+      await setTripFinished(tripId, true);
+      router.push(`/trip-album?id=${encodeURIComponent(tripId)}`);
+    } catch (err) {
+      setFinishError(err instanceof ApiError ? err.message : "We couldn't finish the plan. Try again.");
+      setFinishing(false);
+    }
+  };
   const copyAfterSignIn = searchParams.get("copy") === "1";
   const communityViaParam = searchParams.get("via") === "browse" ? "&via=browse" : "";
   // Only for trips the viewer isn't on (a premade or community trip, a shared link): not their own or ones they're
@@ -1507,6 +1525,12 @@ function TripPlanningContent({
   useEffect(() => {
     if (communityView && tripId) router.replace(routes.tripPreview(tripId));
   }, [communityView, tripId, router]);
+  // A trip whose planning is finished opens, for its people, as the trip and its photo album (its owner can take it
+  // back to planning from there). Anyone else looking at a shared trip still sees it here.
+  const finishedForMe = Boolean(loadedTrip?.finishedAt && myRole);
+  useEffect(() => {
+    if (finishedForMe && tripId) router.replace(`/trip-album?id=${encodeURIComponent(tripId)}`);
+  }, [finishedForMe, tripId, router]);
   const preview = React.useMemo(
     () => (previewChange ? previewLocations(locations, previewChange) : null),
     [locations, previewChange]
@@ -3309,6 +3333,7 @@ function TripPlanningContent({
         onCopy={canCopy ? handleCopy : undefined}
         onMembers={myRole ? () => setIsMembersOpen(true) : undefined}
         onPacking={myRole ? handleViewPacking : undefined}
+        onFinish={tripId && canEditMustVisit && !loadedTrip?.finishedAt ? () => setIsFinishOpen(true) : undefined}
         role={myRole === "owner" || myRole === "editor" ? myRole : null}
         viewers={viewers}
         regenerateHref={tripId && canEditMustVisit ? `/trips/create?edit=${encodeURIComponent(tripId)}` : null}
@@ -5416,6 +5441,24 @@ function TripPlanningContent({
         </PlanningMapArea>
       </main>
 
+
+      {isFinishOpen && (
+        <Modal
+          open
+          onClose={() => !finishing && setIsFinishOpen(false)}
+          busy={finishing}
+          title="Finish the trip plan?"
+          description="Lock the location editing of this trip. Can be reversed anytime."
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setIsFinishOpen(false)} disabled={finishing}>Keep planning</Button>
+              <Button onClick={() => void finishPlanning()} loading={finishing}>Finish trip plan</Button>
+            </>
+          }
+        >
+          {finishError && <p className="wp-helper wp-helper--error" role="alert">{finishError}</p>}
+        </Modal>
+      )}
 
       {loadedTrip && showCopyDialog && (
         <CopyTripDialog open trip={loadedTrip} onClose={closeCopy} />

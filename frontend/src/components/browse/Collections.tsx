@@ -17,11 +17,15 @@ import { MAX_TRIP_DAYS, NO_FILTERS, type BrowseFilters } from "@/lib/browseFilte
 /** Trips a row shows (and a collection's page loads at a time). */
 const ROW_SIZE = 12;
 
-/** A collection's trips: curated and travelers' shared ones alike ("all"), the highest rated first. */
+/** Rows shown while the tab loads, before it's known which collections have trips. */
+const LOADING_ROWS = 4;
+
+/** A collection's trips: Waypoint's curated ones and travelers' rated 4.6 or higher ("collection"), the highest rated
+ * first. */
 function load(collection: TripCollection, query: string, cursor: string | null) {
   const f: BrowseFilters = collectionFilters(collection);
   return browseTripsPage({
-    section: "all",
+    section: "collection",
     q: query,
     region: f.region === "all" ? null : f.region,
     styles: f.styles,
@@ -185,7 +189,9 @@ export default function Collections({ query, open, onOpen }: {
       </div>
     );
   }
-  const shown = COLLECTIONS.filter((c) => rows === null || (rows[c.id]?.items.length ?? 0) > 0);
+  const shown = rows === null
+    ? COLLECTIONS.slice(0, LOADING_ROWS)
+    : COLLECTIONS.filter((c) => (rows[c.id]?.items.length ?? 0) > 0); // one no trip fits yet waits until one does
   return (
     <div className="space-y-10">
       {shown.map((c) => (

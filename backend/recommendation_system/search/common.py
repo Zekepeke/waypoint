@@ -174,6 +174,47 @@ def nearest_bubble(place: Place, bubbles: list[Bubble]) -> Optional[int]:
     return min(bubbles, key=lambda b: geo.haversine_km(place.location, b.center)).index
 
 
+def stop_bubble_budget(stop_count: int, config: RecommenderConfig, share: float = 1.0) -> int:
+    """Bubbles a stop gets when a trip has `stop_count` stops: its part of `share` of search.max_place_searches
+    (each bubble is a search, so a request and credits), between search.min_bubbles_per_stop and
+    max_bubbles_per_stop. A trip with few stops searches each as fully as before; one with many, more lightly."""
+    s = config.search
+    budget = int(s.max_place_searches * share) // max(1, stop_count)
+    return max(s.min_bubbles_per_stop, min(s.max_bubbles_per_stop, budget))
+
+
+def within_search_budget(areas: list[SearchArea], config: RecommenderConfig) -> list[SearchArea]:
+    """At most search.max_place_searches category searches (landmark searches are Wikipedia's, free, and all kept):
+    the stops' own bubbles first, then what's searched along the route (meals, places to stay), thinned evenly so
+    the whole road stays covered, more widely spaced."""
+    cap = config.search.max_place_searches
+    category = [a for a in areas if not a.landmarks]
+    if len(category) <= cap:
+        return areas
+    stops = [a for a in category if a.segment.startswith("stop")]
+    route = [a for a in category if not a.segment.startswith("stop")]
+    room = max(0, cap - len(stops))
+    if len(stops) > cap:  # more than the budget at the stops alone: every stop's first bubble, then each's second...
+        def turn(area: SearchArea) -> int:
+            number = area.label.rsplit(" ", 1)[-1]
+            return int(number) if number.isdigit() else 0
+        stops, room = sorted(stops, key=turn)[:cap], 0
+    kept_route = [route[round(i * len(route) / room)] for i in range(room)] if room and route else []
+    keep = {id(a) for a in stops + kept_route}
+    dropped = len(category) - len(keep)
+    logger.info("Search budget: %d of %d place searches kept (%d dropped along the route or at stops)",
+                len(keep), len(category), dropped)
+    return [a for a in areas if a.landmarks or id(a) in keep]
+
+
+def paced_deadline(areas: list[SearchArea], deadline_s: float, config: RecommenderConfig) -> float:
+    """Long enough for every category search to be sent at the paced rate and answer: deadline_s, or more for a
+    trip with many (up to search.max_deadline_s)."""
+    s = config.search
+    count = sum(1 for a in areas if not a.landmarks)
+    return min(s.max_deadline_s, max(deadline_s, count / s.geoapify_requests_per_second + 2.0))
+
+
 async def run_searches(client: PlacesClient, areas: list[SearchArea], deadline_s: Optional[float] = None,
                        landmark_grace_s: float = 0.0) -> list[tuple[SearchArea, list[Place]]]:
     """Run every search concurrently; tolerate individual failures, fail only if all of them do.

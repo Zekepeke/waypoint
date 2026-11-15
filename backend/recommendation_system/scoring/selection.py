@@ -33,3 +33,24 @@ def select_top(
         picked.append(best)
         counts[best.category] += 1
     return picked
+
+
+def limit_categories(scored: list[ScoredCandidate], day_count: int, config: RecommenderConfig) -> None:
+    """Few places of the limited categories (scoring.limited_categories: churches, temples, mosques): only the
+    famous ones stay eligible, and at most one per `per_days` days of the trip, the most famous first. The rest are
+    set below the threshold, so they're neither planned nor suggested. A must-visit and a world-famous one
+    (iconic_notability) always stay, and count toward the cap."""
+    import math
+
+    for category, limit in config.scoring.limited_categories.items():
+        allowed = max(1, math.ceil(max(1, day_count) / limit.per_days))
+        places = [sc for sc in scored if sc.category == category and sc.status in ("suggested", "scheduled")]
+        kept = sum(1 for sc in places if sc.candidate.must_visit)
+        for sc in sorted(places, key=lambda sc: (-sc.place.notability, -sc.score, sc.place.id)):
+            if sc.candidate.must_visit:
+                continue
+            iconic = sc.place.notability >= limit.iconic_notability
+            if iconic or (sc.place.notability >= limit.min_notability and kept < allowed):
+                kept += 1
+            else:
+                sc.status = "below_threshold"

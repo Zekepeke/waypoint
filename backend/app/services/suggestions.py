@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 FOR_YOU = "forYou"
 # Bumped when what's stored changes (the reasons' wording, say): a list stored before is built again.
-FORMAT = 5  # 5: stored with the trips' cards (forYou/{uid})
+FORMAT = 7  # 7: matched by what trips cost all in (flights and places to stay included)
 SUGGESTED_COUNT = 10
 MAX_AGE = timedelta(hours=24)
 # Fewer than this still listed (others were unlisted or deleted since): build the list again.

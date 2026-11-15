@@ -199,4 +199,15 @@ describe("TripShelf: a signed-in traveler's suggestions", () => {
     expect(await screen.findByRole("link", { name: /Lisbon Tiles/ })).toBeInTheDocument();
     expect(api.browseSuggested).not.toHaveBeenCalled();
   });
+
+  it("marks an arrow that can't move unavailable without a disabled attribute (Firefox restores those on reload)", async () => {
+    api.listBrowseTrips.mockResolvedValue([]);
+    renderShelf();
+    const previous = screen.getByRole("button", { name: "Previous trips" });
+    expect(previous).toHaveAttribute("aria-disabled", "true"); // at the start of the row
+    expect(previous).not.toHaveAttribute("disabled");
+    await userEvent.click(previous);
+    expect(Element.prototype.scrollBy).not.toHaveBeenCalled(); // does nothing
+  });
 });
+

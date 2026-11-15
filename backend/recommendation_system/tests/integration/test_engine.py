@@ -582,9 +582,11 @@ def test_a_long_road_trip_gives_its_searches_the_longer_deadline(config, monkeyp
 
     monkeypatch.setattr(road_trip_search, "run_searches", recording)
     run(road_trip_request(), FakePlacesClient(config), config)  # Dallas to Yosemite: well over long_trip_km
-    assert deadlines[-1] == config.search.long_trip_deadline_s
+    # At least the long trip's deadline, more when its searches take longer to send at the paced rate; never past
+    # the cap.
+    assert config.search.long_trip_deadline_s <= deadlines[-1] <= config.search.max_deadline_s
 
     short_enough = config.model_copy(update={"search": config.search.model_copy(update={"long_trip_km": 1e9})})
     deadlines.clear()
     run(road_trip_request(), FakePlacesClient(short_enough), short_enough)
-    assert deadlines[-1] == config.search.deadline_s
+    assert config.search.deadline_s <= deadlines[-1] <= config.search.max_deadline_s

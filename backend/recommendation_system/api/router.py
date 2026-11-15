@@ -71,8 +71,9 @@ from recommendation_system.schemas.responses import PlanSaved
 from recommendation_system.schemas.request import check_off_path
 from recommendation_system.search import off_path_km
 from scheduling.trip_input_adapter import convert_detour_to_km, trip_json_to_generate_request
+from app.services.trip_ended import refuse_ended_trip_edits
 
-router = APIRouter(prefix="/trips", tags=["recommendations"])
+router = APIRouter(prefix="/trips", tags=["recommendations"], dependencies=[Depends(refuse_ended_trip_edits)])  # an ended trip takes no edits
 
 
 @router.post(

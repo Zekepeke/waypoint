@@ -885,6 +885,25 @@ export function subscribeMustVisitResults(listener: () => void): () => void {
 
 /** Replace a saved trip's whole must-visit list (each is re-checked by the backend). Regenerate afterwards. Only
  * the trip form's edit mode uses this; the planner adds and removes one place at a time. */
+/** Finish a trip's planning (owners and editors), or take it back to planning (its owner). */
+export async function setTripFinished(tripId: string, finished: boolean, token?: string): Promise<TripResponse> {
+  return request<TripResponse>(
+    `/trips/${encodeURIComponent(tripId)}/finished?${expectedVersion(tripId)}`,
+    { method: "PUT", body: JSON.stringify({ finished }) },
+    token,
+  ).then(trackTrip);
+}
+
+/** End a finished trip for good (its owner only): nothing on it can be changed from then on, by anyone, and it
+ * can't go back to planning. 409 TRIP_ENDED once it has been. */
+export async function endTrip(tripId: string, token?: string): Promise<TripResponse> {
+  return request<TripResponse>(
+    `/trips/${encodeURIComponent(tripId)}/end?${expectedVersion(tripId)}`,
+    { method: "POST" },
+    token,
+  ).then(trackTrip);
+}
+
 export async function updateTripMustVisit(
   tripId: string,
   mustVisit: MustVisitPlace[],
@@ -1022,7 +1041,8 @@ export function rateTrip(tripId: string, stars: number): Promise<TripRating> {
   });
 }
 
-export type BrowseSection = "curated" | "community" | "all";
+/** Which listed trips: curated, travelers', all, or what collections hold (curated, and travelers' rated 4.6+). */
+export type BrowseSection = "curated" | "community" | "all" | "collection";
 
 export interface BrowsePageQuery {
   section: BrowseSection;
@@ -1298,6 +1318,11 @@ export interface TripResponse {
   createdAt: string;
   updatedAt: string;
   shareLink: string | null;
+  /** When its planning was finished (then it opens as the trip and its photo album); null while it's planned. */
+  finishedAt?: string | null;
+  /** When it was ended for good (endTrip): nothing on it can be changed from then on, and it goes on to its review. */
+  endedAt?: string | null;
+  endedBy?: string | null;
   packingList: string[];
   flightRoute?: FlightRouteResponse | null;
   hotelOptions?: HotelSearchResponse | null;
@@ -1826,6 +1851,88 @@ const workspaceRequests = new Map<string, Promise<TripWorkspace>>();
 export interface TripPreview extends TripWorkspace {
   rating: { average: number | null; count: number };
   mine: boolean;
+}
+
+// --- A trip's shared photo album (its members only; backend/app/services/trip_album.py) ---
+
+export interface AlbumLocation {
+  name: string;
+  placeId?: string | null;
+  lat?: number | null;
+  lng?: number | null;
+}
+
+export interface AlbumPhoto {
+  id: string;
+  /** The day of the trip it's from (1 = the first); null when not said. */
+  day: number | null;
+  /** When it was taken, as the camera's clock read it. */
+  takenAt: string | null;
+  location: AlbumLocation | null;
+  caption: string | null;
+  width: number;
+  height: number;
+  uploadedBy: string;
+  uploadedByUsername: string | null;
+  createdAt: string;
+}
+
+/** An entry in a trip's shared journal (beside its photo album). */
+export interface JournalEntry {
+  id: string;
+  text: string;
+  day: number | null;
+  location: AlbumLocation | null;
+  createdBy: string;
+  createdByUsername: string | null;
+  createdAt: string;
+}
+
+export function getTripJournal(tripId: string): Promise<{ entries: JournalEntry[] }> {
+  return request(`/trips/${encodeURIComponent(tripId)}/journal`);
+}
+
+export function addJournalEntry(
+  tripId: string,
+  entry: { text: string; day: number | null; location: AlbumLocation | null },
+): Promise<JournalEntry> {
+  return request(`/trips/${encodeURIComponent(tripId)}/journal`, { method: "POST", body: JSON.stringify(entry) });
+}
+
+export function deleteJournalEntry(tripId: string, entryId: string): Promise<void> {
+  return request(`/trips/${encodeURIComponent(tripId)}/journal/${encodeURIComponent(entryId)}`, { method: "DELETE" });
+}
+
+export function getTripAlbum(tripId: string): Promise<{ photos: AlbumPhoto[]; remaining: number }> {
+  return request(`/trips/${encodeURIComponent(tripId)}/album`);
+}
+
+export function addAlbumPhoto(
+  tripId: string,
+  photo: Blob,
+  details: { day: number | null; takenAt: string | null; location: AlbumLocation | null; caption: string },
+): Promise<AlbumPhoto> {
+  const form = new FormData();
+  form.append("photo", photo, "photo.jpg");
+  if (details.day != null) form.append("day", String(details.day));
+  if (details.takenAt) form.append("takenAt", details.takenAt);
+  if (details.location) form.append("location", JSON.stringify(details.location));
+  if (details.caption.trim()) form.append("caption", details.caption.trim());
+  return request(`/trips/${encodeURIComponent(tripId)}/album`, { method: "POST", body: form, timeoutMs: 60_000 });
+}
+
+export function deleteAlbumPhoto(tripId: string, photoId: string): Promise<void> {
+  return request(`/trips/${encodeURIComponent(tripId)}/album/${encodeURIComponent(photoId)}`, { method: "DELETE" });
+}
+
+/** An album photo (or its thumbnail) as a blob: fetched with the member's token (an <img> can't send one). */
+export async function fetchAlbumImage(tripId: string, photoId: string, size: "thumb" | "full"): Promise<Blob> {
+  const res = await fetch(
+    apiUrl(`/trips/${encodeURIComponent(tripId)}/album/${encodeURIComponent(photoId)}/image?size=${size}`),
+    { headers: await authHeaders() },
+  );
+  if (!res.ok) throw await errorFromResponse(res);
+  return res.blob();
 }
 
 export function getTripPreview(tripId: string, signedIn = false): Promise<TripPreview> {

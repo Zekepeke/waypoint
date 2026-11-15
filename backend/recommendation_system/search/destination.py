@@ -20,7 +20,10 @@ from recommendation_system.search.common import (
     must_visit_range_km,
     off_path_km,
     resolve_stop,
+    paced_deadline,
     run_searches,
+    stop_bubble_budget,
+    within_search_budget,
     stop_locator,
 )
 from recommendation_system.search.must_visit import (
@@ -44,9 +47,11 @@ async def destination_pool(request: GenerateRequest, client: PlacesClient, confi
 
     bubbles: list[Bubble] = []
     areas: list[SearchArea] = []
+    per_stop = stop_bubble_budget(len(stops), config)  # many destinations: each searched more lightly
     for i, stop in enumerate(stops):
         stop_bubbles, stop_areas = cover_stop(
-            stop, len(bubbles), styles, config, buffer_km=surroundings, excluded_styles=excluded
+            stop, len(bubbles), styles, config, buffer_km=surroundings, excluded_styles=excluded,
+            max_bubbles=per_stop,
         )
         bubbles += stop_bubbles
         areas += landmark_areas(stop, config) + stop_areas
@@ -58,7 +63,9 @@ async def destination_pool(request: GenerateRequest, client: PlacesClient, confi
     must_visit, outside = split_on_trip(must_visit, area, config)
     skips = skips + outside
     # Landmark searches first: they find the sights (and famous restaurants) a city is known for.
-    results = await run_searches(client, areas, config.search.deadline_s, config.search.landmark_grace_s)
+    areas = within_search_budget(areas, config)
+    results = await run_searches(client, areas, paced_deadline(areas, config.search.deadline_s, config),
+                                 config.search.landmark_grace_s)
 
     # Locators for candidates
     stop_locators = [

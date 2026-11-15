@@ -21,3 +21,11 @@ def _no_background_work(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.services import background
 
     monkeypatch.setattr(background, "MODE", "off")
+
+
+@pytest.fixture(autouse=True)
+def _fresh_place_service_pacing() -> None:
+    """Request pacing and the fail-fast switch are per process: each test starts with neither carried over."""
+    from recommendation_system.places.geoapify import reset_geoapify_state
+
+    reset_geoapify_state()

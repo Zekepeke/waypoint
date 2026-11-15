@@ -39,6 +39,8 @@ export interface PlanningHeaderProps {
   /** Opens the trip's packing list. Omitted for anyone who isn't a member. Shown below lg, where the sidebar's own
    * Packing List button (beside View Calendar) is hidden. */
   onPacking?: () => void;
+  /** Finish the trip's planning (owners and editors): it opens as the trip and its photo album from then on. */
+  onFinish?: () => void;
   /** The signed-in user's role on this trip, shown as a badge by the title. */
   role?: "owner" | "editor" | null;
   /** Other members with the trip open right now. */
@@ -115,6 +117,7 @@ export default function PlanningHeader({
   onCopy,
   onMembers,
   onPacking,
+  onFinish,
   role = null,
   viewers = [],
   onSettings,
@@ -303,6 +306,16 @@ export default function PlanningHeader({
             >
               <span>Regenerate</span>
             </Link>
+          )}
+
+          {onFinish && (
+            <button
+              type="button"
+              onClick={onFinish}
+              className="rounded-full border border-stone-800 bg-stone-900 px-4 py-1.5 text-xs sm:text-sm font-semibold text-white hover:bg-amber hover:border-amber transition-colors cursor-pointer shadow-2xs"
+            >
+              Finish trip plan
+            </button>
           )}
 
           {onMembers && (

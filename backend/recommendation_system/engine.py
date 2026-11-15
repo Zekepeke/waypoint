@@ -29,7 +29,7 @@ from recommendation_system.schemas import (
 )
 from recommendation_system.schemas.conversion import to_recommendation
 from recommendation_system.scheduling.timing import sunday_weekday
-from recommendation_system.scoring import eligible, score_candidates
+from recommendation_system.scoring import eligible, limit_categories, score_candidates
 
 
 def allocate_destination_days(total_days: int, num_stops: int) -> list[int]:
@@ -286,6 +286,7 @@ def _plan_once(
     ]
     _give_usual_hours(candidates, config)
     scored = score_candidates(candidates, search.effective_styles(request, config), config)
+    limit_categories(scored, request.day_count, config)  # only a few churches and temples, the famous ones
     costs = {sc.place.id: budget.place_cost(sc.place, sc.category, config) for sc in scored}
     if strength > 0:
         protected = frozenset(budget.headline_sights(scored, request.day_count, config))

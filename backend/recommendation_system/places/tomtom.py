@@ -32,6 +32,7 @@ import httpx
 
 from recommendation_system.domain.place import LatLng, Place
 from recommendation_system.geo.distance import haversine_km
+from recommendation_system.places.pacing import Breaker, Pacer
 from recommendation_system.places.cache import TTLCache, point_key
 from recommendation_system.places.http import shared_http
 from recommendation_system.places.opening_hours import format_opening_hours
@@ -226,28 +227,14 @@ class _DailyCap:
             self._calls.clear()
 
 
-class _Pacer:
-    """Spaces requests MAX_PER_SECOND apart across the process (asyncio: a slot is reserved without awaiting)."""
-
-    def __init__(self) -> None:
-        self._next = 0.0
-
-    async def wait(self) -> None:
-        now = time.monotonic()
-        slot = max(now, self._next)
-        self._next = slot + 1.0 / MAX_PER_SECOND
-        if slot > now:
-            await asyncio.sleep(slot - now)
-
-    def reset(self) -> None:
-        self._next = 0.0
 
 
 # Every request asks for all of CATEGORY_SETS, so the meal, cafe and bar searches around one spot share it.
 _cache: TTLCache[tuple[LivePlace, ...]] = TTLCache(ttl_s=24 * 3600, max_items=2000)
 _running: dict[tuple[object, ...], "asyncio.Task[Optional[tuple[LivePlace, ...]]]"] = {}
 _daily = _DailyCap()
-_pacer = _Pacer()
+_pacer = Pacer(MAX_PER_SECOND)  # requests spaced MAX_PER_SECOND apart across the process
+_breaker = Breaker("TomTom")
 ALL_CATEGORY_SET = ",".join(dict.fromkeys(i for ids in CATEGORY_SETS.values() for i in ids))
 
 
@@ -263,6 +250,7 @@ def reset_tomtom_state() -> None:
     _running.clear()
     _daily.reset()
     _pacer.reset()
+    _breaker.reset()
 
 
 class TomTomHours:
@@ -310,6 +298,8 @@ class TomTomHours:
 
     async def _fetch(self, key: tuple[object, ...], center: LatLng, radius_m: int) -> Optional[tuple[LivePlace, ...]]:
         for attempt in range(2):
+            if _breaker.is_open():  # not connecting: OSM hours stand, without waiting out a timeout
+                return None
             if not _daily.take(self._per_day):
                 logger.warning("TomTom daily request cap (%d) reached; using OSM hours only", self._per_day)
                 return None
@@ -330,9 +320,14 @@ class TomTomHours:
                     },
                     timeout=TIMEOUT_S,
                 )
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                _breaker.failed()
+                logger.warning("TomTom nearby search failed: %r", exc)
+                return None
             except (httpx.HTTPError, RuntimeError) as exc:  # RuntimeError: its client closed while it waited
                 logger.warning("TomTom nearby search failed: %r", exc)
                 return None
+            _breaker.succeeded()
             if response.status_code == 429 and attempt == 0:
                 await asyncio.sleep(RETRY_AFTER_S)
                 continue

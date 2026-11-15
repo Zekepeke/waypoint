@@ -7,7 +7,30 @@
 
 /** Formats a trip photo can start as, by their first bytes (never the file's name, which a renamed file gets wrong). */
 const ACCEPTED = ["image/jpeg", "image/png", "image/webp"] as const;
-export const ACCEPT_ATTRIBUTE = ACCEPTED.join(",");
+// HEIC/HEIF (what iPhones save) is taken too: turned into a JPEG in the browser first (most browsers can't show it).
+// Listed by extension as well: some systems give HEIC files no type at all.
+export const ACCEPT_ATTRIBUTE = [...ACCEPTED, "image/heic", "image/heif", ".heic", ".heif"].join(",");
+
+/** HEIC/HEIF brands, from an ISO media file's "ftyp" box. */
+const HEIC_BRANDS = new Set(["heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs", "mif1", "msf1", "heif"]);
+
+/** Whether a file is a HEIC/HEIF photo, by its first bytes. */
+export async function isHeic(file: Blob): Promise<boolean> {
+  const head = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  const ascii = (from: number, to: number) => String.fromCharCode(...head.slice(from, to));
+  return ascii(4, 8) === "ftyp" && HEIC_BRANDS.has(ascii(8, 12));
+}
+
+/** A HEIC photo as a JPEG the browser can draw (heic2any, loaded only when one is picked). */
+async function fromHeic(file: Blob): Promise<Blob> {
+  try {
+    const { default: heic2any } = await import("heic2any");
+    const converted = await heic2any({ blob: file, toType: "image/jpeg", quality: 0.92 });
+    return Array.isArray(converted) ? converted[0] : converted; // a burst or live photo: its first picture
+  } catch {
+    throw new TripPhotoError("We couldn't read that HEIC photo. Try exporting it as a JPEG.");
+  }
+}
 
 /** The largest file we'll try to read: a phone photo is a few MB, anything far past it isn't worth decoding. */
 export const MAX_SOURCE_BYTES = 20 * 1024 * 1024;
@@ -64,20 +87,32 @@ export function fitWithin(width: number, height: number, maxSide = MAX_SIDE): { 
   return { width: Math.round(width * scale), height: Math.round(height * scale) };
 }
 
-export async function prepareTripPhoto(file: File): Promise<PreparedPhoto> {
+/** Limits other than a cover photo's (a shared album's photos are kept larger). */
+export interface PhotoLimits {
+  maxSide?: number;
+  targetBytes?: number;
+  minSide?: number;
+}
+
+export async function prepareTripPhoto(file: File, limits: PhotoLimits = {}): Promise<PreparedPhoto> {
+  const maxSide = limits.maxSide ?? MAX_SIDE;
+  const targetBytes = limits.targetBytes ?? TARGET_BYTES;
+  const minSide = limits.minSide ?? MIN_SIDE;
   if (file.size === 0) throw new TripPhotoError("That file is empty.");
   if (file.size > MAX_SOURCE_BYTES) {
     throw new TripPhotoError("That photo is over 20 MB. Choose a smaller one.");
   }
-  const kind = await sniff(file);
-  if (!kind) throw new TripPhotoError("Only JPEG, PNG or WebP photos can be used.");
+  const heic = await isHeic(file);
+  const source: Blob = heic ? await fromHeic(file) : file;
+  const kind = await sniff(source);
+  if (!kind) throw new TripPhotoError("Only JPEG, PNG, WebP or HEIC photos can be used.");
 
-  const bitmap = await decode(file);
+  const bitmap = await decode(source);
   try {
-    if (Math.min(bitmap.width, bitmap.height) < MIN_SIDE) {
-      throw new TripPhotoError(`That photo is too small. Choose one at least ${MIN_SIDE} pixels on each side.`);
+    if (Math.min(bitmap.width, bitmap.height) < minSide) {
+      throw new TripPhotoError(`That photo is too small. Choose one at least ${minSide} pixels on each side.`);
     }
-    let size = fitWithin(bitmap.width, bitmap.height);
+    let size = fitWithin(bitmap.width, bitmap.height, maxSide);
     const canvas = document.createElement("canvas");
     const context = canvas.getContext("2d");
     if (!context) throw new TripPhotoError("This browser can't resize photos. Try another browser.");
@@ -93,12 +128,12 @@ export async function prepareTripPhoto(file: File): Promise<PreparedPhoto> {
       for (const quality of QUALITIES) {
         const blob = await encode(canvas, type, quality);
         if (!blob) throw new TripPhotoError("We couldn't compress that photo. Try another one.");
-        if (blob.size <= TARGET_BYTES) {
+        if (blob.size <= targetBytes) {
           return { blob, width: size.width, height: size.height, previewUrl: URL.createObjectURL(blob) };
         }
       }
       size = { width: Math.round(size.width * SHRINK), height: Math.round(size.height * SHRINK) };
-      if (Math.min(size.width, size.height) < MIN_SIDE) break;
+      if (Math.min(size.width, size.height) < minSide) break;
     }
     throw new TripPhotoError("That photo is too detailed to compress small enough. Try a different one.");
   } finally {

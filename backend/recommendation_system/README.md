@@ -57,6 +57,13 @@ fresh generations a day; re-plans from a stored search and cached searches are f
 requests/day allow a few hundred fresh generations (shared with the trip assistant). Open-Meteo's free
 plan is non-commercial only, and Photon's public server asks for fair use; a production deployment would
 need a paid Geoapify plan, an Open-Meteo API key, and its own Photon instance (or Geoapify autocomplete only).
+A generation makes at most `search.max_place_searches` Geoapify category searches: a trip with many stops
+searches each more lightly (`stop_bubble_budget`), and a long road trip's meal and lodging searches are thinned
+evenly along the route (`within_search_budget`); Wikipedia landmark searches are free and all kept. Geoapify
+requests are spaced under the free plan's 5 a second (`places/pacing.py`), so the search deadline grows with how
+many there are (`paced_deadline`, up to `search.max_deadline_s`). A service that fails to connect several times in
+a row (Geoapify, TomTom) is skipped for 30 s rather than waited on, search after search. Place searches are cached
+a week in memory.
 Endpoints that spend quota are signed-in only and rate-limited per user (`app/rate_limit.py`,
 `PLACES_REQUESTS_PER_MINUTE`, `GENERATIONS_PER_HOUR`). The limiter and the search cache are in memory, per
 process: move them to a shared store before running more than one backend instance.
@@ -248,7 +255,7 @@ creation form in edit mode for it), then the client generates again:
 | `geo/` | Distances, the bubble grid, polylines (decode / sample / project), clustering. |
 | `places/` | `PlacesClient` interface and the open-data implementation: Geoapify (OSM), Wikipedia/Wikidata, Mapbox, TomTom (opening hours), and the OSM opening-hours parser and writer. |
 | `search/` | `destination.py` (bubble grid over the city) and `road_trip.py` (a corridor along the whole route + bubbles at stopping spots). |
-| `scoring/` | `components.py` (each 0-1 signal), `scorer.py` (combine + status + rank), `reasons.py`, `selection.py` (top N with variety). |
+| `scoring/` | `components.py` (each 0-1 signal), `scorer.py` (combine + status + rank), `reasons.py`, `selection.py` (top N with variety; `limit_categories`: only famous places of worship, about one per 3 days, world-famous ones always). |
 | `budget/` | `pricing.py` (each place's cost), `transport.py` (flight or fuel), `fit.py` (steering toward cheaper places), `summary.py` (the total against the budget). |
 | `scheduling/` | `stay.py` (days at a place), `regions.py` (one section per day, built around its pillar), `road_trip.py` (road-trip day split and driving days), `day_clock.py` (timeline + meals). |
 | `schemas/` | API bodies and Firestore shapes (camelCase). |
@@ -260,6 +267,7 @@ creation form in edit mode for it), then the client generates again:
 
 - **Tune behavior:** edit `config/defaults.yaml` and bump `version`.
 - **Add a trip style:** add it under `styles:` in `defaults.yaml`. No code change needed.
+- **Plan fewer (or more) of a category:** `scoring.limited_categories` in `defaults.yaml` (Wikipedia editions it needs, one per how many days, and the fame that skips the cap). Places of worship are limited this way.
 - **Add a scoring signal:** add a function to `scoring/components.py`, give it a weight in `defaults.yaml`, and include it in `scoring/scorer.py`.
 
 ## Running (from `backend/`)
