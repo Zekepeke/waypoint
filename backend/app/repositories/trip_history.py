@@ -100,6 +100,13 @@ def _fitted(content: dict[str, Any]) -> tuple[bytes, bool]:
     return pack({**content, "trip": trip}), True
 
 
+def settings_of(content: dict[str, Any]) -> dict[str, Any]:
+    """A version's trip settings for showing it: every field a version holds (None where it had none, as a restore
+    would delete it), without the flight and hotel searches."""
+    trip = content.get("trip") or {}
+    return {key: trip.get(key) for key in TRIP_FIELDS if key not in HEAVY_FIELDS}
+
+
 def parse_days(content: dict[str, Any]) -> list[Day]:
     days: list[Day] = []
     for raw in content.get("days") or []:

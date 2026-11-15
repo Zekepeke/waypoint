@@ -12,6 +12,7 @@ from app import dependencies
 from app.main import app
 from app.repositories import trips as trips_repo
 from app.repositories.member_records import write_member_added
+from app.schemas.trips import PlaceItem
 from app.tests.test_collab_editing import Collab, place_ids
 
 
@@ -183,13 +184,17 @@ def test_an_edit_that_changes_nothing_a_version_holds_doesnt_add_one(trip):
     assert len(versions) == count + 1 and versions[1]["by"] == trip.editor
 
 
-def test_the_preview_shows_the_versions_own_must_visit_list(trip):
+def test_the_preview_shows_the_versions_own_settings(trip):
     pantheon = {"id": "mv1", "placeId": "wd_Q99309", "name": "Pantheon", "addedBy": trip.owner,
                 "addedAt": datetime.now(timezone.utc)}
     trips_repo.add_must_visit(trip.db, trip.trip_id, pantheon, trip.owner, 15)
     without = trip.versions(trip.owner)[1]  # the version before the must-visit was added
 
+    trips_repo.set_excluded_locations(trip.db, trip.trip_id, [PlaceItem(placeId="osm_R1", name="Gràcia")],
+                                      trip.version, trip.owner)
     preview = trip.preview(trip.owner, without["version"]).json()
-    assert preview["mustVisit"] == []
-    assert [f["field"] for f in preview["fields"]] == ["mustVisit"]
+    assert preview["trip"]["mustVisit"] == [] and preview["trip"]["name"] == "Barcelona"
+    assert preview["trip"]["excludedLocations"] == [] and preview["trip"]["preferences"]["excludedLocations"] == []
+    assert "hotelOptions" not in preview["trip"]
+    assert [f["field"] for f in preview["fields"]] == ["mustVisit", "excludedLocations"]
     assert [m.name for m in trips_repo.get_trip(trip.db, trip.trip_id).must_visit] == ["Pantheon"]  # unchanged

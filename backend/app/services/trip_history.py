@@ -57,7 +57,7 @@ def preview_version(db: FirestoreClient, trip_id: str, version: int) -> TripVers
         version=TripVersionOut.model_validate(record),
         days=history.compare_days(history.parse_days(content), history.parse_days(then)),
         fields=history.field_diffs(content.get("trip") or {}, then.get("trip") or {}),
-        must_visit=list((then.get("trip") or {}).get("mustVisit") or []),
+        trip=history.settings_of(then),
     )
 
 

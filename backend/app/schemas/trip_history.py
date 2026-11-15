@@ -36,7 +36,9 @@ class TripVersionPreviewOut(_CamelModel):
     version: TripVersionOut
     days: list[DayDiff] = Field(default_factory=list)
     fields: list[FieldDiff] = Field(default_factory=list)
-    must_visit: list[dict[str, Any]] = Field(default_factory=list)  # the version's must-visit list, as the trip stores it
+    # The version's trip settings as the trip doc stores them (must-visits, excluded places, styles, dates...): every
+    # field a version holds, null where it had none, except the flight and hotel searches.
+    trip: dict[str, Any] = Field(default_factory=dict)
 
 
 class TripVersionRestoreOut(_CamelModel):
