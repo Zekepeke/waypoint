@@ -14,7 +14,7 @@ from recommendation_system.domain import Candidate, Place, ResolvedStop, ScoredC
 from recommendation_system.places import PlacesClient
 from recommendation_system.places.opening_hours import parse_opening_hours
 from recommendation_system.scheduling import PlanContext, plan_road_trip, plan_stay
-from recommendation_system.scheduling.pinned import FixedBlock, blocks_by_day
+from recommendation_system.scheduling.pinned import FixedBlock, blocks_by_day, skipped_meal_warnings
 from recommendation_system.scheduling.hub_trip import departure_day, plan_hub_trip
 from recommendation_system.schemas import (
     BudgetSummary,
@@ -343,6 +343,9 @@ def _plan_once(
     warnings += [f"Couldn't fit {r.name} into your plan: {r.reason_text}" for r in must_visit_results
                  if r.status == "unscheduled" and r.reason in ("not_found", "is_area", "outside_trip")]
     warnings += _crowded_must_visit_days(days, request, ctx)
+    # Meals a stay day had no time for around its pinned items (travel days get theirs put in after planning).
+    warnings += [w for d in days if d.kind == "explore" and d.date in ctx.fixed_blocks
+                 for w in skipped_meal_warnings(d, ctx.fixed_blocks[d.date], config)]
     if strength > 0:
         budget.note_free_places(scored, costs, config)
     _price_days(days, scored, pool, config)

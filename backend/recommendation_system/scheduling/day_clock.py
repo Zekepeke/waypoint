@@ -16,7 +16,7 @@ from recommendation_system import geo
 from recommendation_system.config import MealWindow
 from recommendation_system.domain import LatLng, ScoredCandidate
 from recommendation_system.scheduling.context import PlanContext
-from recommendation_system.scheduling.pinned import END_OF_DAY, FixedBlock, is_venue, pinned_activity
+from recommendation_system.scheduling.pinned import EARLY_MEAL_MIN, END_OF_DAY, FixedBlock, is_venue, pinned_activity
 from recommendation_system.scheduling.timing import (
     earliest_open,
     sunday_weekday,
@@ -29,8 +29,6 @@ from recommendation_system.scheduling.timing import (
 from recommendation_system.schemas import Activity
 
 
-# How much earlier than its window a meal may start when a pinned item leaves no room for it in the window.
-EARLY_MEAL_MIN = 90
 
 
 class DayClock:

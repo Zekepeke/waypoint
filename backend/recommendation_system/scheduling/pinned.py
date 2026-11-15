@@ -205,3 +205,32 @@ def place_pinned(day: Day, block: FixedBlock, config: RecommenderConfig, *,
         displaced=displaced,
         warnings=warnings,
     )
+
+
+# A meal may start this much before its window when a pinned item takes the window (day_clock.EARLY_MEAL_MIN).
+EARLY_MEAL_MIN = 90
+
+
+def _skipped_meal(label: str, block: FixedBlock) -> str:
+    return f"No time for {label.lower()} before {block.title} ({clock(block.start)})."
+
+
+def skipped_meal_warnings(day: Day, blocks: list[FixedBlock], config: RecommenderConfig) -> list[str]:
+    """For a day the planner walked around pinned items: each meal it has none of where a pinned item takes the time
+    the meal could have had (its window, or up to EARLY_MEAL_MIN before it)."""
+    warnings = []
+    for label, window in config.meals.windows():
+        lo, hi = window.earliest - EARLY_MEAL_MIN, window.latest + window.duration_min
+        if any(a.is_meal and lo <= minutes(a.start_time) <= window.latest for a in day.activities):
+            continue
+        block = next((b for b in blocks if overlaps(b.start, b.end, lo, hi)), None)
+        if block is not None:
+            warnings.append(_skipped_meal(label, block))
+    return warnings
+
+
+def dropped_meal_warnings(placement: Placement, block: FixedBlock, config: RecommenderConfig) -> list[str]:
+    """The meals place_pinned dropped for the block (no free slot in their window), as warnings."""
+    labels = {id(w): label for label, w in config.meals.windows()}
+    return [_skipped_meal(labels.get(id(_meal_window(d.activity, config)), "a meal"), block)
+            for d in placement.displaced if d.reason == "meal_dropped"]

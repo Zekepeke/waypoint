@@ -183,3 +183,12 @@ def test_dinner_is_skipped_only_when_even_the_early_slot_doesnt_fit(config):
     day = the_day(result, DAY2)
     assert_clear_of_pins(day)
     assert _dinners(day, config) == []
+
+
+def test_a_meal_skipped_for_a_pinned_item_is_a_warning_and_a_moved_one_isnt(config):
+    skipped = plan(config, None, block(DAY2, "17:30", "22:00", title="Long show"))
+    assert _dinners(the_day(skipped, DAY2), config) == []
+    assert "No time for dinner before Long show (17:30)." in skipped.warnings
+    moved = plan(config, None, block(DAY2, "19:30", "22:00", title="Opera"))
+    assert _dinners(the_day(moved, DAY2), config)  # eaten early instead
+    assert not any(w.startswith("No time for") for w in moved.warnings)
