@@ -91,6 +91,9 @@ class MustVisitOverlap(DomainError): ...
 class PinnedItemNotFound(DomainError): ...
 
 
+class VenueUnreachable(DomainError): ...
+
+
 class PlanGenerationFailed(DomainError):
     """Generation failed on our side (the place search, a data source or the planner), not anything the traveler
     can change: nothing is saved, so the plan the trip had stays as it was."""
@@ -272,6 +275,7 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     PinnedInvalidTime: (422, "invalid_time", "Give a start and an end time, with the end after the start.", None),
     MustVisitOverlap: (422, "must_visit_overlap", "This overlaps one of your must-visits. Move or remove it first.", None),
     PinnedItemNotFound: (404, "pinned_item_not_found", "That pinned item isn't on this trip.", None),
+    VenueUnreachable: (422, "venue_unreachable", "You'll be too far from that venue that day.", None),
     MustVisitNotFound: (422, "MUST_VISIT_NOT_FOUND", "We couldn't find one of your must-visit places.", "mustVisit"),
     MustVisitOutsideTrip: (422, "MUST_VISIT_OUTSIDE_TRIP", "One of your must-visit places isn't on this trip.", "mustVisit"),
     MustVisitIsArea: (422, "MUST_VISIT_IS_AREA", "Must-visit places are specific places like sights or restaurants. Add towns and cities as stops instead.", "mustVisit"),

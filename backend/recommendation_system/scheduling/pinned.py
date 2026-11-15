@@ -27,6 +27,8 @@ from recommendation_system.scheduling.timing import clock, travel_minutes
 from recommendation_system.schemas import Activity, Day, LatLngOut
 
 SAME_VENUE_KM = 0.15
+# On a travel day, a venue farther than this from where the traveler is around the item's time can't be fitted.
+REACH_KM = 50.0
 END_OF_DAY = 24 * 60 - 1  # a stop can't run past midnight (the next day is its own plan)
 
 
@@ -151,10 +153,52 @@ def with_travel(activities: list[Activity], config: RecommenderConfig) -> list[A
     return out
 
 
+def _point(a: Activity) -> Optional[LatLng]:
+    return LatLng(a.location.lat, a.location.lng) if a.location is not None else None
+
+
+def _last_point(day: Optional[Day]) -> Optional[LatLng]:
+    if day is None:
+        return None
+    if day.overnight_location is not None:
+        return LatLng(day.overnight_location.lat, day.overnight_location.lng)
+    located = [p for p in (_point(a) for a in day.activities) if p is not None]
+    return located[-1] if located else None
+
+
+def _first_point(day: Optional[Day]) -> Optional[LatLng]:
+    located = [p for p in (_point(a) for a in day.activities) if p is not None] if day is not None else []
+    return located[0] if located else None
+
+
+def km_from_plan(day: Day, block: FixedBlock, before: Optional[Day] = None,
+                 after: Optional[Day] = None) -> Optional[float]:
+    """How far (straight line) the block's venue is from where the traveler is around its time: the stop just
+    before it (else where the day starts: the night before), or the stop just after it (else where the day ends:
+    its overnight, else the next day's first stop), whichever is nearer. None when the plan says nowhere."""
+    others = [a for a in day.activities if a.source != "pinned" and _point(a) is not None]
+    earlier = [a for a in others if minutes(a.end_time) <= block.start]
+    later = [a for a in others if minutes(a.start_time) >= block.end]
+    here = _point(earlier[-1]) if earlier else _last_point(before)
+    if later:
+        there = _point(later[0])
+    elif day.overnight_location is not None:
+        there = LatLng(day.overnight_location.lat, day.overnight_location.lng)
+    else:
+        there = _first_point(after)
+    distances = [geo.haversine_km(p, block.location) for p in (here, there) if p is not None]
+    return min(distances) if distances else None
+
+
+def unreachable_text(block: FixedBlock, km: float) -> str:
+    return f"{block.venue_name} is about {round(km)} km from where you'll be that day."
+
+
 def place_pinned(day: Day, block: FixedBlock, config: RecommenderConfig, *,
-                 must_visit: Literal["refuse", "make_way"] = "refuse") -> Placement:
+                 must_visit: Literal["refuse", "make_way"] = "refuse", away_km: Optional[float] = None) -> Placement:
     """`day` with the block's stop in it, and what made way for it (see the module docstring). Other pinned stops in
-    the day are left as they are: pinned items never overlap one another (checked when they're added)."""
+    the day are left as they are: pinned items never overlap one another (checked when they're added). `away_km`: on
+    a travel day, how far the venue is from where the traveler will be (km_from_plan), for its warning."""
     end = min(block.end, END_OF_DAY)
     kept: list[Activity] = []
     displaced: list[Displaced] = []
@@ -191,7 +235,11 @@ def place_pinned(day: Day, block: FixedBlock, config: RecommenderConfig, *,
         busy.append(slot)
         displaced.append(Displaced(meal, "meal_moved", (moved.start_time, moved.end_time)))
 
-    if day.kind != "explore":
+    if away_km is not None and away_km > REACH_KM:
+        warnings.append(unreachable_text(block, away_km))
+    elif day.kind == "departure":
+        warnings.append(f"{block.title} at {clock(block.start)} is on the day you leave: leave after it.")
+    elif day.kind != "explore":
         warnings.append(f"{block.title} at {clock(block.start)} is on a travel day: leave time for the drive around it.")
 
     activities = with_travel([*kept, pinned_activity(block)], config)

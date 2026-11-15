@@ -130,7 +130,7 @@ def test_no_blocks_or_blocks_outside_the_trip_plan_exactly_as_without(config):
     assert plain.warnings == outside.warnings
 
 
-def test_on_a_travel_day_the_stop_is_put_in_after_planning(config):
+def test_on_a_travel_day_the_stop_is_put_in_after_planning_even_far_from_the_drive(config):
     request = road_trip_request()
     driving = next(d for d in plan(config, request).days if d.kind == "transit")
     pin = block(driving.date, "20:00", "21:00", at=LatLng(35.0, -106.6))
@@ -139,7 +139,9 @@ def test_on_a_travel_day_the_stop_is_put_in_after_planning(config):
     service._with_pinned(result, [pin], config)
     day = the_day(result, driving.date)
     assert pinned_stops(day) == [("pin1", "20:00", "21:00")]
-    assert any("travel day" in w for w in result.warnings)
+    # A venue far from that day's drive: replanning keeps the stop (never refuses) and says how far it is.
+    far = [w for w in result.warnings if w.startswith("Palau is about ") and w.endswith(" km from where you'll be that day.")]
+    assert len(far) == 1 and not any("leave time for the drive" in w for w in result.warnings)
 
 
 def test_a_stay_day_isnt_placed_twice_after_planning(config):

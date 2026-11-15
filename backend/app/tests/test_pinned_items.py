@@ -282,3 +282,35 @@ def test_the_generate_route_puts_the_trips_pinned_items_back_in_the_new_plan(col
     assert res.status_code == 200, res.text
     assert [(d.date.isoformat(), a.pinned_id) for d in plan_repo.load_days(collab.db, collab.trip_id)
             for a in d.activities if a.source == "pinned"] == [(day, item["id"])]
+
+
+def test_on_a_driving_day_a_venue_far_from_the_drive_is_refused_and_one_on_the_route_is_accepted(collab):
+    from recommendation_system.tests.helpers import road_trip_request
+
+    # The trip becomes a Dallas -> Grand Canyon -> Yosemite road trip, planned for its dates.
+    trips_repo.set_dates(collab.db, collab.trip_id, date(2026, 11, 2), date(2026, 11, 11), collab.version, collab.owner)
+    config = get_recommender_config()
+    asyncio.run(plan_service.generate_for_trip(collab.db, collab.trip_id, road_trip_request(),
+                                               FakePlacesClient(config), config, updated_by=collab.owner))
+    days = plan_repo.load_days(collab.db, collab.trip_id)
+    drive = [d for d in days if d.kind == "transit" and any(a.place_id and not a.is_meal for a in d.activities)][-1]
+    stop = [a for a in drive.activities if a.place_id and not a.is_meal][-1]
+    later = f"{minutes(stop.end_time) // 60 + 1:02d}:00"
+    until = f"{minutes(stop.end_time) // 60 + 2:02d}:00"
+
+    dallas = {"name": "AT&T Performing Arts Center", "lat": 32.7904, "lng": -96.7988}
+    before = everything(collab)
+    res = collab.as_(collab.editor).post(url(collab), json={**event(drive.date.isoformat(), later, until),
+                                                            "venue": dallas})
+    assert res.status_code == 422, res.text
+    error = res.json()["error"]
+    assert error["code"] == "venue_unreachable"
+    assert error["message"].startswith("You'll be about ") and error["message"].endswith(
+        " km away from AT&T Performing Arts Center that day.")
+    assert everything(collab) == before
+
+    on_route = {"name": "Roadside hall", "lat": stop.location.lat + 0.01, "lng": stop.location.lng}
+    res = collab.as_(collab.editor).post(url(collab), json={**event(drive.date.isoformat(), later, until),
+                                                            "venue": on_route})
+    assert res.status_code == 201, res.text
+    assert res.json()["warnings"] == [f"Concert at {later} is on a travel day: leave time for the drive around it."]

@@ -61,7 +61,7 @@ from recommendation_system.schemas import (
     TripPlanResponse,
 )
 from recommendation_system.scheduling.edits import apply_plan_edits
-from recommendation_system.scheduling.pinned import FixedBlock, dropped_meal_warnings, place_pinned
+from recommendation_system.scheduling.pinned import FixedBlock, dropped_meal_warnings, km_from_plan, place_pinned
 from recommendation_system.schemas.conversion import candidate_from_recommendation
 from recommendation_system.schemas.plan_edit import PlanEditRequest
 from recommendation_system.search import search_fingerprint, searched_activity_types
@@ -478,7 +478,10 @@ def _with_pinned(result: GenerationResult, pinned: Sequence[FixedBlock], config:
         i = days.get(block.day)
         if i is None or any(a.pinned_id == block.pinned_id for a in result.days[i].activities):
             continue
-        placement = place_pinned(result.days[i], block, config, must_visit="make_way")
+        before = result.days[i - 1] if i > 0 else None
+        after = result.days[i + 1] if i + 1 < len(result.days) else None
+        away = km_from_plan(result.days[i], block, before, after)
+        placement = place_pinned(result.days[i], block, config, must_visit="make_way", away_km=away)
         result.days[i] = placement.day
         result.warnings.extend(placement.warnings + dropped_meal_warnings(placement, block, config))
         for d in placement.displaced:

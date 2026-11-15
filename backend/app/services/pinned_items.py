@@ -10,17 +10,25 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
 
 from google.cloud.firestore import Client as FirestoreClient
 
-from app.errors import PinnedInvalidTime, PinnedItemNotFound, PinnedOutsideTripDates, PinnedOverlap
+from app.errors import PinnedInvalidTime, PinnedItemNotFound, PinnedOutsideTripDates, PinnedOverlap, VenueUnreachable
 from app.repositories import trip_versions as versions
 from app.schemas.pinned_items import DisplacedStop, PinnedItem, PinnedItemAdded, PinnedItemCreate, PinnedItemRemoved
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import LatLng
-from recommendation_system.scheduling.pinned import FixedBlock, Placement, minutes, overlaps, place_pinned
+from recommendation_system.scheduling.pinned import (
+    REACH_KM,
+    FixedBlock,
+    Placement,
+    km_from_plan,
+    minutes,
+    overlaps,
+    place_pinned,
+)
 from recommendation_system.schemas import Day
 from recommendation_system.storage import repository as plan_repo
 
@@ -108,7 +116,15 @@ def add_pinned_item(
         # Every read before any write: the day, then the places that make way for the item.
         snap = _day_ref(db, trip_id, item.date).get(transaction=transaction)
         if snap.exists:
-            placement = place_pinned(Day.model_validate(snap.to_dict()), block_of(item), config)  # MustVisitOverlap
+            day, block, away = Day.model_validate(snap.to_dict()), block_of(item), None
+            if day.kind != "explore":  # a travel day: the venue has to be near where the drive is at that time
+                around = [_day_ref(db, trip_id, item.date + timedelta(days=n)).get(transaction=transaction)
+                          for n in (-1, 1)]
+                before, after = (Day.model_validate(s.to_dict()) if s.exists else None for s in around)
+                away = km_from_plan(day, block, before, after)
+                if away is not None and away > REACH_KM:
+                    raise VenueUnreachable(f"You'll be about {round(away)} km away from {item.venue.name} that day.")
+            placement = place_pinned(day, block, config, away_km=away)  # MustVisitOverlap
             ids = {d.activity.place_id for d in placement.displaced
                    if d.activity.place_id and d.reason != "meal_moved"}
             recs = []

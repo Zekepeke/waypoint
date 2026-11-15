@@ -10,7 +10,7 @@ import pytest
 
 from app.errors import MustVisitOverlap
 from recommendation_system.domain import LatLng
-from recommendation_system.scheduling.pinned import FixedBlock, minutes, place_pinned
+from recommendation_system.scheduling.pinned import REACH_KM, FixedBlock, km_from_plan, minutes, place_pinned
 from recommendation_system.schemas import Activity, Day, GenerateRequest, LatLngOut
 from recommendation_system.search import search_fingerprint
 from scheduling.trip_input_adapter import trip_json_to_generate_request
@@ -120,3 +120,40 @@ def test_pinned_items_stay_out_of_the_search_fingerprint(config):
         "addedBy": "u1", "addedAt": "2026-11-01T00:00:00Z", "flagged": False}]}
     assert search_fingerprint(trip_json_to_generate_request(pinned), config) == \
         search_fingerprint(trip_json_to_generate_request(trip), config)
+
+
+def _at(name: str, start: str, end: str, lat: float, lng: float, meal: bool = False) -> Activity:
+    return visit(name, start, end, meal=meal, at=(lat, lng))
+
+
+# The Denver -> Moab driving day of a real plan (the reviewer's run), and the Moab day after it.
+DRIVE = Day(date=date(2026, 12, 14), day_index=0, kind="transit", stop_index=1, stop_name="Denver → Moab", activities=[
+    _at("Fire", "07:30", "08:15", 39.735492, -104.987674, meal=True),
+    _at("Glenwood Canyon", "11:05", "11:50", 39.575, -107.223),
+    _at("Rib City Grill", "12:35", "13:35", 39.5220791, -107.7745035, meal=True),
+    _at("Colorado National Monument", "15:20", "16:20", 39.0425, -108.68611111)])
+MOAB = Day(date=date(2026, 12, 15), day_index=1, kind="explore", stop_index=1, stop_name="Moab", activities=[
+    _at("Moab Diner", "07:30", "08:15", 38.5704958, -109.5504162, meal=True)])
+
+
+def test_a_travel_day_venue_is_measured_from_where_the_drive_is_at_that_time():
+    show = FixedBlock(pinned_id="p", title="Show", day=DRIVE.date, start=minutes("19:30"), end=minutes("22:00"),
+                      location=LatLng(39.7453, -104.9997), venue_name="Denver Center for the Performing Arts")
+    # Evening: past Colorado National Monument with Moab next, though the day began in Denver.
+    assert km_from_plan(DRIVE, show, after=MOAB) > 300  # ~326 km in a straight line
+    # Grand Junction, just past the Monument, at 17:00: on the route.
+    on_route = FixedBlock(pinned_id="q", title="Gig", day=DRIVE.date, start=minutes("17:00"), end=minutes("18:00"),
+                          location=LatLng(39.0639, -108.5506), venue_name="Mesa Theater")
+    assert km_from_plan(DRIVE, on_route, after=MOAB) < REACH_KM
+
+
+def test_travel_day_warnings_say_how_far_or_what_to_do_by_the_kind_of_day(config):
+    far = FixedBlock(pinned_id="p", title="Show", day=DRIVE.date, start=minutes("19:30"), end=minutes("22:00"),
+                     location=LatLng(39.7453, -104.9997), venue_name="Denver Center for the Performing Arts")
+    replanned = place_pinned(DRIVE, far, config, away_km=km_from_plan(DRIVE, far, after=MOAB))
+    assert replanned.warnings == [f"Denver Center for the Performing Arts is about "
+                                  f"{round(km_from_plan(DRIVE, far, after=MOAB))} km from where you'll be that day."]
+    near = place_pinned(DRIVE, far, config, away_km=10.0)
+    assert near.warnings == ["Show at 19:30 is on a travel day: leave time for the drive around it."]
+    leaving = place_pinned(day(kind="departure"), block("12:00", "13:45", title="Matinee"), config, away_km=2.0)
+    assert leaving.warnings == ["Matinee at 12:00 is on the day you leave: leave after it."]
