@@ -1,5 +1,13 @@
 import { getApp, getApps, initializeApp } from "firebase/app";
-import { connectAuthEmulator, getAuth } from "firebase/auth";
+import {
+  browserLocalPersistence,
+  browserSessionPersistence,
+  connectAuthEmulator,
+  getAuth,
+  indexedDBLocalPersistence,
+  initializeAuth,
+  type Auth,
+} from "firebase/auth";
 import type { Firestore } from "firebase/firestore";
 
 const app = getApps().length
@@ -13,7 +21,26 @@ const app = getApps().length
       appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID,
     });
 
-export const auth = getAuth(app);
+/**
+ * getAuth() with the same persistence, minus its popup/redirect resolver. With a resolver attached, Safari and mobile
+ * browsers load Firebase's sign-in iframe from the auth domain on every page load and wait for it before reporting
+ * the signed-in user, which holds up everything that waits on auth (the nav, every signed-in page). Waypoint signs
+ * in with popups only, so the two popup calls pass browserPopupRedirectResolver themselves (AuthContext, reauth).
+ */
+function createAuth(): Auth {
+  // On the server there is nothing to persist to; getAuth picks the in-memory default there.
+  if (typeof window === "undefined") return getAuth(app);
+  try {
+    return initializeAuth(app, {
+      persistence: [indexedDBLocalPersistence, browserLocalPersistence, browserSessionPersistence],
+    });
+  } catch {
+    // Already initialized (a hot reload re-ran this module): reuse that instance.
+    return getAuth(app);
+  }
+}
+
+export const auth = createAuth();
 
 // Local dev against the Firebase Auth emulator, e.g. NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099.
 const emulatorHost = process.env.NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_HOST;

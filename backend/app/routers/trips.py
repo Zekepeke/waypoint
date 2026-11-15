@@ -1580,18 +1580,33 @@ async def get_trip_workspace(
                     and not shared_view.hides_details(trip, caller))
     hotels_task = asyncio.ensure_future(first_hotels()) if wants_hotels else None
 
-    plan = await recommender_service.get_plan_for_trip(
-        db, trip_id, weather_service=weather_service, wikipedia_service=wikipedia_service)
+    async def road_route() -> Optional[TripRouteResult]:
+        try:
+            return await trips_service.get_trip_route(db, caller, trip_id, places_service, trip=trip)
+        except Exception as exc:  # the page draws the plan without the route line, as when GET /route fails
+            logger.warning("No route for trip %s's workspace: %r", trip_id, exc)
+            return None
+
+    # A road trip's route reads only the trip and what's stored with it (usually the saved route itself), not the
+    # plan read below, so it's looked up alongside the plan instead of after it.
+    route_task = asyncio.ensure_future(road_route()) if trip.trip_type != "destination" else None
+    try:
+        plan = await recommender_service.get_plan_for_trip(
+            db, trip_id, weather_service=weather_service, wikipedia_service=wikipedia_service)
+    except BaseException:
+        if route_task is not None:
+            route_task.cancel()
+        raise
     plan = plan.model_copy(update={
         "version": trip.version,
         # activities taken out since the plan was made aren't suggested again
         "suggestions": recommender_service.without_left_out(plan.suggestions, trip.preferences.excluded_activities)})
     route: Optional[TripRouteResult] = None
-    if trip.trip_type != "destination" and len(plan.stops or trip.stops) >= 2:
-        try:
-            route = await trips_service.get_trip_route(db, caller, trip_id, places_service, trip=trip)
-        except Exception as exc:  # the page draws the plan without the route line, as when GET /route fails
-            logger.warning("No route for trip %s's workspace: %r", trip_id, exc)
+    if route_task is not None:
+        if len(plan.stops or trip.stops) >= 2:
+            route = await route_task
+        else:  # fewer than two stops: nothing to draw, as before
+            route_task.cancel()
 
     if hotels_task is not None:
         hotel_resp = await hotels_task

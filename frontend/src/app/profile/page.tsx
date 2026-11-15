@@ -1335,7 +1335,7 @@ function ProfileEditor({
 
 function ProfileContent() {
   const router = useRouter();
-  const { firebaseUser, profile, loading, refreshProfile, sendPasswordReset } = useAuth();
+  const { firebaseUser, profile, loading, profileConfirmed, refreshProfile, sendPasswordReset } = useAuth();
 
   // Auth guard: redirect unauthenticated users to login
   useEffect(() => {
@@ -1344,7 +1344,8 @@ function ProfileContent() {
     }
   }, [loading, firebaseUser, router]);
 
-  if (loading || !firebaseUser || !profile) {
+  // The editor copies the profile into its fields once, so it waits for the backend's copy (see profileConfirmed).
+  if (loading || !firebaseUser || !profile || !profileConfirmed) {
     return (
       <div className="min-h-screen bg-(color:--color-background) flex items-center justify-center">
         <div className="flex flex-col items-center gap-3 text-(color:--color-text-secondary)">

@@ -8,6 +8,7 @@ import AccountMenu from "@/components/auth/AccountMenu";
 import Logo from "@/components/Logo";
 import { useAuth } from "@/context/AuthContext";
 import { clearInvites, refreshInvites, useInvites } from "@/lib/invites";
+import { prefetchTripList } from "@/lib/myTripsCache";
 import { routes } from "@/lib/routes";
 
 interface NavItem {
@@ -66,10 +67,21 @@ export default function SiteHeader() {
   }, [menuOpen]);
 
   const onLanding = LANDING_PATHS.includes(pathname);
-  // Auth-dependent parts stay out of the DOM until Firebase has answered, so the wrong buttons never flash.
   const signedIn = !loading && Boolean(firebaseUser);
   const signedOut = !loading && !firebaseUser;
   const showAppLinks = signedIn && !needsProfile;
+  // Before Firebase has answered, both sets of buttons are in the page and <html data-auth> (set before first paint
+  // from this browser's last sign-in, lib/authHint) shows the right one, so the bar is complete from the first frame
+  // instead of filling in once auth and the profile load. Once Firebase answers, only the true set renders.
+  const unknown = loading && !firebaseUser;
+  // Firebase reported a user whose profile is still loading (a first sign-in on this browser): only the account
+  // chip is certain, since the app links depend on whether they have a profile yet.
+  const profilePending = loading && Boolean(firebaseUser);
+  const inOnly = unknown ? " wp-auth-in" : "";
+  const outOnly = unknown ? " wp-auth-out" : "";
+  const renderAppLinks = showAppLinks || unknown;
+  const renderSignedOut = signedOut || unknown;
+  const renderAccount = signedIn || unknown || profilePending;
   const toggleMenu = () => setMenuPath(menuOpen ? null : pathname);
 
   // Pending invites for the My Trips badge: asked once per signed-in user, and again when one is answered (no polling).
@@ -80,8 +92,18 @@ export default function SiteHeader() {
   }, [uid, loading]);
   const pendingCount = invites.length;
 
+  // Pointing at My Trips starts loading the trip list, so it's on its way before the click lands.
+  const warmTrips = showAppLinks && pathname !== routes.myTrips ? prefetchTripList : undefined;
   const renderLink = (item: NavItem) => (
-    <Link key={item.href} className="wp-nav-link" href={item.href} aria-current={item.isActive(pathname) ? "page" : undefined}>
+    <Link
+      key={item.href}
+      className="wp-nav-link"
+      href={item.href}
+      aria-current={item.isActive(pathname) ? "page" : undefined}
+      {...(item.href === routes.myTrips && warmTrips
+        ? { onMouseEnter: warmTrips, onFocus: warmTrips, onTouchStart: warmTrips }
+        : {})}
+    >
       {item.label}
       {item.href === routes.myTrips && pendingCount > 0 && (
         <span
@@ -100,36 +122,36 @@ export default function SiteHeader() {
       <div className="w-full px-3 sm:px-6 lg:px-8 wp-navbar-inner">
         <Logo />
 
-        {showAppLinks && (
-          <nav className="wp-nav-links" aria-label="Primary">
+        {renderAppLinks && (
+          <nav className={`wp-nav-links${inOnly}`} aria-label="Primary">
             {APP_LINKS.map(renderLink)}
           </nav>
         )}
-        {signedOut && onLanding && (
-          <nav className="wp-nav-links" aria-label="Primary">
+        {renderSignedOut && onLanding && (
+          <nav className={`wp-nav-links${outOnly}`} aria-label="Primary">
             {LANDING_LINKS.map((item) => (
               <a key={item.href} className="wp-nav-link" href={item.href}>{item.label}</a>
             ))}
           </nav>
         )}
 
-        {signedOut && (
-          <div className="wp-nav-actions">
+        {renderSignedOut && (
+          <div className={`wp-nav-actions${outOnly}`}>
             <Link className="wp-button wp-button--ghost" href={routes.login} scroll={false}>Log in</Link>
             <Link className="wp-button wp-button--primary" href={routes.createAccount} scroll={false}>Sign up</Link>
           </div>
         )}
 
-        {signedIn && (
-          <div className={showAppLinks ? "wp-nav-actions wp-nav-actions--desktop" : "wp-nav-actions"}>
+        {renderAccount && (
+          <div className={`${renderAppLinks ? "wp-nav-actions wp-nav-actions--desktop" : "wp-nav-actions"}${inOnly}`}>
             <AccountMenu />
           </div>
         )}
-        {showAppLinks && (
+        {renderAppLinks && (
           <button
             ref={buttonRef}
             type="button"
-            className="wp-icon-button wp-nav-menu-button"
+            className={`wp-icon-button wp-nav-menu-button${inOnly}`}
             aria-label="Menu"
             aria-expanded={menuOpen}
             aria-controls={menuId}
@@ -142,8 +164,8 @@ export default function SiteHeader() {
         )}
       </div>
 
-      {showAppLinks && (
-        <div id={menuId} className="wp-nav-menu" hidden={!menuOpen}>
+      {renderAppLinks && (
+        <div id={menuId} className={`wp-nav-menu${inOnly}`} hidden={!menuOpen}>
           <nav aria-label="Mobile" style={{ display: "flex", flexDirection: "column" }}>
             {APP_LINKS.map(renderLink)}
           </nav>

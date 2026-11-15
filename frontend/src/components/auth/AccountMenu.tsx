@@ -7,6 +7,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import GoogleLogo from "@/components/auth/GoogleLogo";
 import { useAuth } from "@/context/AuthContext";
 import { authProviderLabel } from "@/lib/api";
+import { useCachedProfile } from "@/lib/authHint";
 import { routes } from "@/lib/routes";
 
 /** The profile page's tabs, which hold everything that used to sit under Settings. */
@@ -42,11 +43,16 @@ function Avatar({ name, src }: { name: string; src: string | null }) {
   );
 }
 
-/** Who is signed in, with their profile link and Log out. Renders nothing while auth is loading or when signed out. */
+/**
+ * Who is signed in, with their profile link and Log out. Renders nothing when signed out. While auth is loading it
+ * shows this browser's last signed-in profile (lib/authHint), or a placeholder chip before that is read, so the nav
+ * never waits on the network to draw it (SiteHeader decides whether it's visible).
+ */
 export default function AccountMenu({ variant = "dropdown" }: AccountMenuProps) {
   const router = useRouter();
   const pathname = usePathname();
-  const { firebaseUser, profile, loading, logout } = useAuth();
+  const { firebaseUser, profile: liveProfile, loading, logout } = useAuth();
+  const cachedProfile = useCachedProfile();
   const [loggingOut, setLoggingOut] = useState(false);
   // Remember which path the menu was opened on, so navigating closes it without an effect.
   const [openPath, setOpenPath] = useState<string | null>(null);
@@ -73,7 +79,9 @@ export default function AccountMenu({ variant = "dropdown" }: AccountMenuProps) 
     };
   }, [open]);
 
-  if (loading || !firebaseUser) return null;
+  if (!loading && !firebaseUser) return null;
+  // Firebase's own answer wins; until then, the profile saved from the last visit.
+  const profile = liveProfile ?? (loading ? cachedProfile : null);
 
   async function onLogout() {
     setLoggingOut(true);
@@ -85,10 +93,22 @@ export default function AccountMenu({ variant = "dropdown" }: AccountMenuProps) 
     }
   }
 
+  if (!profile && !firebaseUser) {
+    // Nothing known yet (the server render, or a browser with no saved sign-in): hold the chip's place.
+    return variant === "inline" ? null : (
+      <div className="wp-account" aria-hidden="true">
+        <span className="wp-account-trigger">
+          <span className="wp-avatar wp-account-avatar wp-skeleton" />
+          <span className="wp-skeleton wp-account-placeholder-name" />
+        </span>
+      </div>
+    );
+  }
+
   // Until the profile loads (or if the backend is unreachable), fall back to the sign-in name, never a full email.
-  const name = profile?.username ?? firebaseUser.displayName ?? firebaseUser.email?.split("@")[0] ?? "Account";
+  const name = profile?.username ?? firebaseUser?.displayName ?? firebaseUser?.email?.split("@")[0] ?? "Account";
   const onProfile = pathname === routes.profile;
-  const photo = profile?.profilePictureUrl ?? firebaseUser.photoURL ?? null;
+  const photo = profile?.profilePictureUrl ?? firebaseUser?.photoURL ?? null;
   const provider = profile ? authProviderLabel(profile.authProvider) : null;
 
   const identity = (

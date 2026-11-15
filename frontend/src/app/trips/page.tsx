@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
-import { ApiError, deleteTrip, listTrips, updateTripName, type TripResponse } from "@/lib/api";
+import { ApiError, currentTripVersion, deleteTrip, updateTripName, type TripResponse } from "@/lib/api";
 import EditableTripTitle from "@/components/EditableTripTitle";
 import InviteInbox from "@/components/InviteInbox";
 import PhotoCredit from "@/components/PhotoCredit";
@@ -11,6 +11,7 @@ import TripPhotoDialog from "@/components/TripPhotoDialog";
 import { getDefaultTripPhoto } from "@/lib/defaultTripPhotos";
 import { lookupKnownAirportOrCityCoords } from "@/lib/cityCoords";
 import { getNormalizedCoords } from "@/lib/mapCache";
+import { loadTripList, readCachedTripList, writeCachedTripList } from "@/lib/myTripsCache";
 import {
   forgetSharedTripWorkspace,
   prefetchTripWorkspace,
@@ -66,7 +67,9 @@ function calculateDays(startDate?: string, endDate?: string): number {
 export default function TripsPage() {
   const { firebaseUser, loading: authLoading } = useAuth();
   const initialLocal = useRef<SavedTrip[]>([]);
-  const [trips, setTrips] = useState<SavedTrip[]>([]);
+  // The list as this user last saw it, drawn at once and refreshed below (the page only mounts in the browser, once
+  // RequireAuth has a signed-in user, so localStorage is there).
+  const [trips, setTrips] = useState<SavedTrip[]>(() => readCachedTripList<SavedTrip>(firebaseUser?.uid) ?? []);
   const [loading, setLoading] = useState<boolean>(true);
   const [subFilter, setSubFilter] = useState<"all" | "created" | "shared">("all");
   const [renamingTripId, setRenamingTripId] = useState<string | null>(null);
@@ -145,6 +148,9 @@ export default function TripsPage() {
       setTrips((current) => current.map((t) => (t.id === tripId ? { ...t, name: value } : t)));
     setName(name);
     try {
+      // A card drawn from the saved list can be renamed before the fresh list (which carries each trip's version,
+      // sent with the edit) is in: wait for it.
+      if (currentTripVersion(tripId) === undefined) await listRefresh.current;
       const updated = await updateTripName(tripId, name);
       setName(updated.name || name);
       renameSharedTripWorkspace(tripId, updated.name || name);
@@ -188,6 +194,8 @@ export default function TripsPage() {
   const userId = firebaseUser?.uid;
   // Bumped when an invite is accepted, so the trip it opens up is fetched right away.
   const [reloadKey, setReloadKey] = useState(0);
+  // The list fetch in flight (it never rejects), for an edit that needs what it brings back.
+  const listRefresh = useRef<Promise<void>>(Promise.resolve());
 
   // Fetch from Firestore via backend API once auth has settled, and again when the user changes
   useEffect(() => {
@@ -216,7 +224,7 @@ export default function TripsPage() {
       }
 
       try {
-        const remoteTrips = await listTrips();
+        const remoteTrips = await loadTripList();
         if (cancelled) return;
 
         // Authorization check: ensure caller is owner, member, or shared user
@@ -321,11 +329,16 @@ export default function TripsPage() {
       }
     }
 
-    void fetchTrips();
+    listRefresh.current = fetchTrips();
     return () => {
       cancelled = true;
     };
   }, [authLoading, userId, reloadKey]);
+
+  // Keep the saved copy in step with what's shown (after the backend answered, and after a rename, photo or delete).
+  useEffect(() => {
+    if (!loading && userId) writeCachedTripList(userId, trips);
+  }, [loading, userId, trips]);
 
   if (authLoading) {
     return (

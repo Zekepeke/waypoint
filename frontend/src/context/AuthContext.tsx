@@ -6,6 +6,7 @@ import {
   onIdTokenChanged,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
+  browserPopupRedirectResolver,
   signInWithPopup,
   signOut,
   type ActionCodeSettings,
@@ -23,15 +24,26 @@ import {
 } from "react";
 
 import { getMe, type User } from "@/lib/api";
+import { clearCachedProfile, readCachedProfile, saveCachedProfile } from "@/lib/authHint";
+import { clearCachedTripLists } from "@/lib/myTripsCache";
 import { auth } from "@/lib/firebase";
 
 interface AuthState {
   firebaseUser: FirebaseUser | null;
   profile: User | null;
-  /** True until both the Firebase auth state and the profile fetch have settled. */
+  /**
+   * True until both the Firebase auth state and the profile fetch have settled. A returning user whose profile this
+   * browser saved (lib/authHint) settles as soon as Firebase reports them; the profile then refreshes in the background.
+   */
   loading: boolean;
   /** Signed in to Firebase, but no profile doc exists yet. */
   needsProfile: boolean;
+  /**
+   * False while `profile` is this browser's saved copy and the backend hasn't confirmed it yet. Fine for showing
+   * who's signed in; code that copies the profile into a form (the profile editor, Create Trip's auto-fill) waits
+   * for true, so a copy saved before a change made on another device never seeds it.
+   */
+  profileConfirmed: boolean;
 }
 
 /** Outcome of a profile fetch: "error" means the backend could not say either way. */
@@ -57,7 +69,19 @@ interface AuthContextValue extends AuthState {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-const INITIAL_STATE: AuthState = { firebaseUser: null, profile: null, loading: true, needsProfile: false };
+const INITIAL_STATE: AuthState = {
+  firebaseUser: null,
+  profile: null,
+  loading: true,
+  needsProfile: false,
+  profileConfirmed: false,
+};
+const SIGNED_OUT: AuthState = { firebaseUser: null, profile: null, loading: false, needsProfile: false, profileConfirmed: true };
+
+/** Same contents (the saved copy confirmed): keep the object already shown, so nothing re-renders for it. */
+function sameProfile(a: User | null, b: User | null): boolean {
+  return a === b || (a !== null && b !== null && JSON.stringify(a) === JSON.stringify(b));
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<AuthState>(INITIAL_STATE);
@@ -71,14 +95,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       profile = await getMe();
     } catch {
-      // Backend unreachable or erroring: treat as "no profile loaded", not as "needs a profile".
+      // Backend unreachable or erroring: treat as "no profile loaded", not as "needs a profile". A profile already
+      // shown from this browser's copy stays, since the backend couldn't say it changed.
       if (fetchId === latestFetch.current) {
-        setState({ firebaseUser: user, profile: null, loading: false, needsProfile: false });
+        setState((prev) =>
+          prev.profile && prev.firebaseUser?.uid === user.uid
+            ? { ...prev, firebaseUser: user, loading: false }
+            : { firebaseUser: user, profile: null, loading: false, needsProfile: false, profileConfirmed: true },
+        );
       }
       return "error";
     }
     if (fetchId === latestFetch.current) {
-      setState({ firebaseUser: user, profile, loading: false, needsProfile: profile === null });
+      if (profile) saveCachedProfile(user.uid, profile);
+      else clearCachedProfile();
+      setState((prev) => ({
+        firebaseUser: user,
+        profile: prev.firebaseUser?.uid === user.uid && sameProfile(prev.profile, profile) ? prev.profile : profile,
+        loading: false,
+        needsProfile: profile === null,
+        profileConfirmed: true,
+      }));
     }
     return profile === null ? "needsProfile" : "ready";
   }, []);
@@ -88,7 +125,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!user) {
         latestFetch.current++;
         profileUid.current = null;
-        setState({ firebaseUser: null, profile: null, loading: false, needsProfile: false });
+        clearCachedProfile();
+        clearCachedTripLists();
+        setState(SIGNED_OUT);
         return;
       }
       // This also fires on hourly token refreshes: keep the user fresh but don't refetch the profile.
@@ -97,7 +136,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
       profileUid.current = user.uid;
-      setState((prev) => ({ ...prev, firebaseUser: user, loading: true }));
+      // The same user as last time: show their saved profile now, and refresh it without holding the page.
+      const cached = readCachedProfile(user.uid);
+      if (cached) {
+        setState({ firebaseUser: user, profile: cached, loading: false, needsProfile: false, profileConfirmed: false });
+      } else {
+        setState((prev) => ({ ...prev, firebaseUser: user, loading: true, profileConfirmed: false }));
+      }
       void loadProfile(user);
     });
     return unsubscribe;
@@ -116,7 +161,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const loginWithGoogle = useCallback(async () => {
-    const { user } = await signInWithPopup(auth, new GoogleAuthProvider());
+    // The resolver is passed here, not set on auth at startup (see createAuth in lib/firebase).
+    const { user } = await signInWithPopup(auth, new GoogleAuthProvider(), browserPopupRedirectResolver);
     // The token listener also fetches the profile; loadProfile's latest-wins guard keeps the two consistent.
     profileUid.current = user.uid;
     return loadProfile(user);
@@ -141,7 +187,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await signOut(auth);
     latestFetch.current++;
     profileUid.current = null;
-    setState({ firebaseUser: null, profile: null, loading: false, needsProfile: false });
+    clearCachedProfile();
+    clearCachedTripLists();
+    setState(SIGNED_OUT);
   }, []);
 
   const refreshProfile = useCallback(async () => {

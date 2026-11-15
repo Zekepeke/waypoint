@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
@@ -149,20 +150,34 @@ LIST_FIELDS = (
 )
 
 
+# My Trips' four queries are independent network round trips to Firestore; run side by side they take as long as the
+# slowest one instead of all four added up. Shared by every request (the client is thread-safe).
+_MY_TRIPS_POOL = ThreadPoolExecutor(max_workers=16, thread_name_prefix="my-trips")
+
+
+def _run_query(build_query: Callable[[], Any]) -> list[Any] | Exception:
+    """The query's documents, or the exception that stopped it (building it can raise too), for the caller to log."""
+    try:
+        return list(build_query().stream())
+    except Exception as exc:  # reported by list_user_trips, which skips that source
+        return exc
+
+
 def list_user_trips(db: FirestoreClient, user_uid: str) -> list[TripOut]:
     """Every trip the user belongs to: the memberIds query, then the legacy ways a trip recorded its members, for
     trips the backfill hasn't reached. A failing query is logged and skipped, so one broken source doesn't hide the
-    trips the others found. Drop the legacy queries once every trip has memberIds."""
+    trips the others found. Drop the legacy queries once every trip has memberIds.
+
+    The queries run concurrently; their results are merged in the order listed, so a trip found by several keeps the
+    first query's reading, as when they ran one after another."""
     trips: list[TripOut] = []
     seen_ids: set[str] = set()
 
-    def collect(label: str, build_query: Callable[[], Any], legacy_owner: bool = False) -> None:
-        try:
-            snaps = list(build_query().stream())
-        except Exception as exc:
-            logger.warning("My Trips: the %s query failed for uid=%s: %r", label, user_uid, exc)
+    def collect(label: str, result: list[Any] | Exception, legacy_owner: bool = False) -> None:
+        if isinstance(result, Exception):
+            logger.warning("My Trips: the %s query failed for uid=%s: %r", label, user_uid, result)
             return
-        for snap in snaps:
+        for snap in result:
             if snap.id in seen_ids:
                 continue
             try:
@@ -183,20 +198,20 @@ def list_user_trips(db: FirestoreClient, user_uid: str) -> list[TripOut]:
                 logger.warning("My Trips: skipped trip %s (%s query, uid=%s): %r", snap.id, label, user_uid, exc)
 
     trips_col = db.collection(TRIPS)
-    collect("memberIds", lambda: trips_col.where(
-        filter=FieldFilter("memberIds", "array_contains", user_uid)).select(LIST_FIELDS))
-    collect(
-        "tripMembers",
-        lambda: trips_col.where(
+    sources: list[tuple[str, Callable[[], Any], bool]] = [
+        ("memberIds", lambda: trips_col.where(
+            filter=FieldFilter("memberIds", "array_contains", user_uid)).select(LIST_FIELDS), False),
+        ("tripMembers", lambda: trips_col.where(
             filter=FieldFilter(FieldPath("tripMembers", user_uid, "role").to_api_repr(), ">=", "")).select(LIST_FIELDS),
-    )
-    collect("sharedUserIds", lambda: trips_col.where(
-        filter=FieldFilter("sharedUserIds", "array_contains", user_uid)).select(LIST_FIELDS))
-    collect(
-        "memberUids",
-        lambda: trips_col.where(filter=FieldFilter("memberUids", "array_contains", user_uid)).select(LIST_FIELDS),
-        legacy_owner=True,
-    )
+         False),
+        ("sharedUserIds", lambda: trips_col.where(
+            filter=FieldFilter("sharedUserIds", "array_contains", user_uid)).select(LIST_FIELDS), False),
+        ("memberUids", lambda: trips_col.where(
+            filter=FieldFilter("memberUids", "array_contains", user_uid)).select(LIST_FIELDS), True),
+    ]
+    futures = [_MY_TRIPS_POOL.submit(_run_query, build) for _, build, _ in sources]
+    for (label, _, legacy_owner), future in zip(sources, futures):
+        collect(label, future.result(), legacy_owner)
     return trips
 
 
