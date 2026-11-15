@@ -92,8 +92,8 @@ def plan_edit_from(days: Sequence[Day]) -> PlanEditRequest:
     """The days as PUT /plan/days takes them: every day, each visit's place, order and times."""
     return PlanEditRequest(days=[
         DayEditIn(date=day.date, activities=[
-            PlannedVisitIn(place_id=a.place_id, name=a.name, is_meal=a.is_meal, start_time=a.start_time,
-                           end_time=a.end_time)
+            PlannedVisitIn(place_id=a.place_id, pinned_id=a.pinned_id, name=a.name, is_meal=a.is_meal,
+                           start_time=a.start_time, end_time=a.end_time)
             for a in day.activities
         ])
         for day in days

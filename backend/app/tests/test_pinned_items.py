@@ -162,8 +162,11 @@ def test_removing_an_item_takes_out_it_and_its_stop_and_nothing_else(collab):
 
 
 def _edit_body(c: Collab) -> dict[str, Any]:
-    """The plan as today's client sends it back: no pinnedId, the pinned stop named like any other."""
-    return {"days": c.days()}
+    """The plan as the client sends it back: each visit's place (or pinned item), name and times."""
+    return {"days": [{"date": d.date.isoformat(), "activities": [
+        {"placeId": a.place_id, "pinnedId": a.pinned_id, "name": a.name, "isMeal": a.is_meal,
+         "startTime": a.start_time, "endTime": a.end_time} for a in d.activities]}
+        for d in plan_repo.load_days(c.db, c.trip_id)]}
 
 
 def test_a_client_cant_move_drop_or_fake_a_pinned_stop(collab):
@@ -173,8 +176,14 @@ def test_a_client_cant_move_drop_or_fake_a_pinned_stop(collab):
 
     unchanged = _edit_body(collab)
     res = collab.as_(collab.editor).put(plan.format(collab.trip_id, collab.version), json=unchanged)
-    assert res.status_code == 200, res.text  # sent back as it is (matched by name): kept
+    assert res.status_code == 200, res.text  # sent back as it is: kept
     assert any(a["source"] == "pinned" for a in day_doc(collab, day)["activities"])
+
+    unnamed = _edit_body(collab)  # a client that doesn't name it by its item isn't matched by name
+    for a in unnamed["days"][0]["activities"]:
+        a.pop("pinnedId")
+    res = collab.as_(collab.editor).put(plan.format(collab.trip_id, collab.version), json=unnamed)
+    assert res.status_code == 422 and res.json()["error"]["message"] == "Concert isn't part of this plan."
 
     moved = _edit_body(collab)
     stop = next(a for a in moved["days"][0]["activities"] if a["name"] == "Concert")
@@ -314,3 +323,34 @@ def test_on_a_driving_day_a_venue_far_from_the_drive_is_refused_and_one_on_the_r
                                                             "venue": on_route})
     assert res.status_code == 201, res.text
     assert res.json()["warnings"] == [f"Concert at {later} is on a travel day: leave time for the drive around it."]
+
+
+def test_the_assistant_edits_around_a_pinned_stop_and_cant_move_it():
+    import json as _json
+    from unittest.mock import MagicMock
+
+    from recommendation_system.schemas import Activity, LatLngOut
+    from trip_assistant.context.snapshot import build_snapshot
+    from trip_assistant.llm.types import ToolCall
+    from trip_assistant.tests import trip_fixtures as fx
+    from trip_assistant.tools.read import READ_TOOLS
+    from trip_assistant.tools.registry import ToolContext, ToolRegistry
+    from trip_assistant.tools.write import WRITE_TOOLS
+
+    days = fx.days()
+    concert = Activity(source="pinned", pinned_id="pin1", name="Concert", category="event", start_time="20:00",
+                       end_time="22:00", location=LatLngOut(lat=48.87, lng=2.33))
+    days[0] = days[0].model_copy(update={"activities": [*days[0].activities, concert]})
+    registry = ToolRegistry([*READ_TOOLS, *WRITE_TOOLS], allow_writes=True)
+
+    def propose(ops: list[dict[str, Any]]) -> dict[str, Any]:
+        ctx = ToolContext(trip_id="trip-1", trip=fx.trip(), user_id="owner-1", db=MagicMock(),
+                          snapshot=build_snapshot(fx.trip(), days, fx.latest()), today=date(2026, 10, 30),
+                          preloaded_places=fx.recommendations())
+        result = asyncio.run(registry.dispatch(ToolCall("c1", "propose_plan_change", _json.dumps({"ops": ops})), ctx))
+        return _json.loads(result.content)
+
+    assert propose([{"op": "add", "new_place": "Sainte-Chapelle", "day": 2}])["ok"] is True
+    moved = propose([{"op": "move", "stop": "Concert", "day": 2, "start": "20:00"}])
+    assert moved["ok"] is False
+    assert any("pinned item Concert" in p for p in moved.get("problems", [])), moved

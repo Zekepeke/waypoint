@@ -1,0 +1,165 @@
+{
+  "_embedded": {
+    "events": [
+      {
+        "name": "Evening Symphony: Dvořák & Brahms",
+        "type": "event",
+        "id": "Z7r9jZ1A7fxSample1",
+        "test": false,
+        "url": "https://www.ticketmaster.com/event/Z7r9jZ1A7fxSample1",
+        "locale": "en-us",
+        "images": [
+          {"ratio": "16_9", "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/1/14/Great_Amber_Concert_Hall%2C_Liep%C4%81ja_Symphony_Orchestra%2C_Matthias_Manasi.jpg/960px-Great_Amber_Concert_Hall%2C_Liep%C4%81ja_Symphony_Orchestra%2C_Matthias_Manasi.jpg", "width": 960, "height": 576, "fallback": false},
+          {"ratio": "3_2", "url": "https://s1.ticketm.net/dam/c/sample/fallback_3_2.jpg", "width": 640, "height": 427, "fallback": true}
+        ],
+        "sales": {"public": {"startDateTime": "2026-06-01T15:00:00Z", "startTBD": false, "startTBA": false, "endDateTime": "2026-12-31T23:00:00Z"}},
+        "dates": {
+          "start": {"localDate": "2026-12-15", "localTime": "19:30:00", "dateTime": "2026-12-16T01:30:00Z", "dateTBD": false, "dateTBA": false, "timeTBA": false, "noSpecificTime": false},
+          "timezone": "America/Chicago",
+          "status": {"code": "onsale"},
+          "spanMultipleDays": false
+        },
+        "classifications": [
+          {"primary": true, "segment": {"id": "KZFzniwnSyZfZ7v7nJ", "name": "Music"}, "genre": {"id": "KnvZfZ7vAeJ", "name": "Classical"}, "subGenre": {"id": "KZazBEonSMnZfZ7vkdl", "name": "Symphonic"}, "family": false}
+        ],
+        "priceRanges": [{"type": "standard", "currency": "USD", "min": 35.0, "max": 120.0}],
+        "_embedded": {
+          "venues": [
+            {"name": "Symphony Hall", "type": "venue", "id": "KovZpSample01", "url": "https://www.ticketmaster.com/symphony-hall-tickets/venue/1", "locale": "en-us", "timezone": "America/Chicago", "city": {"name": "Chicago"}, "state": {"name": "Illinois", "stateCode": "IL"}, "country": {"name": "United States Of America", "countryCode": "US"}, "address": {"line1": "220 S Michigan Ave"}, "location": {"longitude": "-87.62498", "latitude": "41.87916"}}
+          ]
+        }
+      },
+      {
+        "name": "City FC vs. Harbor United",
+        "type": "event",
+        "id": "Z7r9jZ1A7fxSample2",
+        "test": false,
+        "url": "https://www.ticketmaster.com/event/Z7r9jZ1A7fxSample2",
+        "locale": "en-us",
+        "images": [
+          {"ratio": "16_9", "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/6/6e/Champasak_Stadium_during_at_night_22Jan2026.jpg/960px-Champasak_Stadium_during_at_night_22Jan2026.jpg", "width": 960, "height": 540, "fallback": false}
+        ],
+        "dates": {
+          "start": {"localDate": "2026-12-15", "localTime": "20:00:00", "dateTime": "2026-12-16T02:00:00Z", "dateTBD": false, "dateTBA": false, "timeTBA": false, "noSpecificTime": false},
+          "timezone": "America/Chicago",
+          "status": {"code": "onsale"},
+          "spanMultipleDays": false
+        },
+        "classifications": [
+          {"primary": true, "segment": {"id": "KZFzniwnSyZfZ7v7nE", "name": "Sports"}, "genre": {"id": "KnvZfZ7vAeA", "name": "Soccer"}, "family": false}
+        ],
+        "priceRanges": [{"type": "standard", "currency": "USD", "min": 28.5, "max": 210.0}],
+        "_embedded": {
+          "venues": [
+            {"name": "Lakeside Stadium", "type": "venue", "id": "KovZpSample02", "locale": "en-us", "timezone": "America/Chicago", "city": {"name": "Chicago"}, "location": {"longitude": "-87.61667", "latitude": "41.86231"}}
+          ]
+        }
+      },
+      {
+        "name": "The Glass Menagerie",
+        "type": "event",
+        "id": "Z7r9jZ1A7fxSample3",
+        "test": false,
+        "url": "https://www.ticketmaster.com/event/Z7r9jZ1A7fxSample3",
+        "locale": "en-us",
+        "images": [],
+        "dates": {
+          "start": {"localDate": "2026-12-15", "localTime": "14:00:00", "dateTime": "2026-12-15T20:00:00Z", "dateTBD": false, "dateTBA": false, "timeTBA": false, "noSpecificTime": false},
+          "timezone": "America/Chicago",
+          "status": {"code": "onsale"},
+          "spanMultipleDays": false
+        },
+        "classifications": [
+          {"primary": true, "segment": {"id": "KZFzniwnSyZfZ7v7na", "name": "Arts & Theatre"}, "genre": {"id": "KnvZfZ7v7l1", "name": "Theatre"}, "family": false}
+        ],
+        "priceRanges": [{"type": "standard", "currency": "USD", "min": 45.0, "max": 95.0}],
+        "_embedded": {
+          "venues": [
+            {"name": "Briar Street Playhouse", "type": "venue", "id": "KovZpSample03", "locale": "en-us", "timezone": "America/Chicago", "location": {"longitude": "-87.64958", "latitude": "41.93730"}}
+          ]
+        }
+      },
+      {
+        "name": "Late Night Jazz Session",
+        "type": "event",
+        "id": "Z7r9jZ1A7fxSample4",
+        "test": false,
+        "url": "https://www.ticketmaster.com/event/Z7r9jZ1A7fxSample4",
+        "locale": "en-us",
+        "images": [
+          {"ratio": "4_3", "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/0/01/Tress-Jazz-in-Tygmont-AB.jpg/960px-Tress-Jazz-in-Tygmont-AB.jpg", "width": 960, "height": 720, "fallback": false}
+        ],
+        "dates": {
+          "start": {"localDate": "2026-12-15", "localTime": "21:30:00", "dateTime": "2026-12-16T03:30:00Z", "dateTBD": false, "dateTBA": false, "timeTBA": false, "noSpecificTime": false},
+          "timezone": "America/Chicago",
+          "status": {"code": "onsale"},
+          "spanMultipleDays": false
+        },
+        "classifications": [
+          {"primary": true, "segment": {"id": "KZFzniwnSyZfZ7v7nJ", "name": "Music"}, "genre": {"id": "KnvZfZ7vAvE", "name": "Jazz"}, "family": false}
+        ],
+        "_embedded": {
+          "venues": [
+            {"name": "The Blue Room", "type": "venue", "id": "KovZpSample04", "locale": "en-us", "timezone": "America/Chicago", "location": {"longitude": "-87.63142", "latitude": "41.89071"}}
+          ]
+        }
+      },
+      {
+        "name": "Riverside Food & Music Festival",
+        "type": "event",
+        "id": "Z7r9jZ1A7fxSample5",
+        "test": false,
+        "url": "https://www.ticketmaster.com/event/Z7r9jZ1A7fxSample5",
+        "locale": "en-us",
+        "images": [
+          {"ratio": "3_2", "url": "https://upload.wikimedia.org/wikipedia/commons/a/ad/Leyburn_Food_Festival_crowds_enjoy_the_food_-_geograph.org.uk_-_2389444.jpg", "width": 640, "height": 439, "fallback": false}
+        ],
+        "dates": {
+          "start": {"localDate": "2026-12-15", "dateTBD": false, "dateTBA": false, "timeTBA": true, "noSpecificTime": true},
+          "timezone": "America/Chicago",
+          "status": {"code": "onsale"},
+          "spanMultipleDays": false
+        },
+        "classifications": [
+          {"primary": true, "segment": {"id": "KZFzniwnSyZfZ7v7n1", "name": "Miscellaneous"}, "genre": {"id": "KnvZfZ7vAka", "name": "Fairs & Festivals"}, "family": false}
+        ],
+        "priceRanges": [{"type": "standard", "currency": "USD", "min": 15.0, "max": 15.0}],
+        "_embedded": {
+          "venues": [
+            {"name": "Riverwalk Plaza", "type": "venue", "id": "KovZpSample05", "locale": "en-us", "timezone": "America/Chicago", "location": {"longitude": "-87.62590", "latitude": "41.88772"}}
+          ]
+        }
+      },
+      {
+        "name": "Family Magic Show",
+        "type": "event",
+        "id": "Z7r9jZ1A7fxSample6",
+        "test": false,
+        "url": "https://www.ticketmaster.com/event/Z7r9jZ1A7fxSample6",
+        "locale": "en-us",
+        "images": [
+          {"ratio": "16_9", "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/1/18/MAGIC_MAN_-_Zauberer_%26_Illusionist_Willi_Auerbach.jpg/960px-MAGIC_MAN_-_Zauberer_%26_Illusionist_Willi_Auerbach.jpg", "width": 960, "height": 540, "fallback": false}
+        ],
+        "dates": {
+          "start": {"localDate": "2026-12-15", "localTime": "11:00:00", "dateTime": "2026-12-15T17:00:00Z", "dateTBD": false, "dateTBA": false, "timeTBA": false, "noSpecificTime": false},
+          "timezone": "America/Chicago",
+          "status": {"code": "onsale"},
+          "spanMultipleDays": false
+        },
+        "classifications": [
+          {"primary": true, "segment": {"id": "KZFzniwnSyZfZ7v7na", "name": "Arts & Theatre"}, "genre": {"id": "KnvZfZ7v7lv", "name": "Magic & Illusion"}, "family": true}
+        ],
+        "priceRanges": [{"type": "standard", "currency": "USD", "min": 20.0, "max": 40.0}],
+        "_embedded": {
+          "venues": [
+            {"name": "Lincoln Park Theater", "type": "venue", "id": "KovZpSample06", "locale": "en-us", "timezone": "America/Chicago", "location": {"longitude": "-87.64230", "latitude": "41.92140"}}
+          ]
+        }
+      }
+    ]
+  },
+  "_links": {
+    "self": {"href": "/discovery/v2/events.json?size=50&page=0&sort=date,asc"}
+  },
+  "page": {"size": 50, "totalElements": 6, "totalPages": 1, "number": 0}
+}

@@ -454,7 +454,7 @@ export function adaptPlanToTripLocations(
                   kind: day.kind });
 
       (day.activities ?? []).forEach((act, actIdx) => {
-        const actId = act.placeId || `act-${dayNum}-${actIdx + 1}`;
+        const actId = act.placeId || (act.pinnedId ? `pin-${act.pinnedId}` : `act-${dayNum}-${actIdx + 1}`);
         const timeWindow =
           formatTimeRange(act.startTime, act.endTime) || "Flexible Schedule";
 
@@ -497,6 +497,8 @@ export function adaptPlanToTripLocations(
           weather: act.weather,
           dayWeather: day.weather,
           mustVisit: Boolean(act.mustVisit),
+          source: act.source ?? "planner",
+          pinnedId: act.pinnedId ?? null,
           category: act.category,
           isMeal: Boolean(act.isMeal),
           score: act.score ?? null,

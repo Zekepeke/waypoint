@@ -21,7 +21,7 @@ from recommendation_system.places.opening_hours import parse_opening_hours
 from recommendation_system.scheduling.timing import sunday_weekday, travel_minutes
 from recommendation_system.schemas import Activity, Day, LatLngOut, Recommendation
 from recommendation_system.schemas.conversion import candidate_from_recommendation
-from recommendation_system.schemas.plan_edit import PlanEditRequest, PlannedVisitIn
+from recommendation_system.schemas.plan_edit import PlanEditRequest
 
 
 def _clock_minutes(time_str: str) -> int:
@@ -126,19 +126,6 @@ def _point(location: Optional[LatLngOut]) -> Optional[LatLng]:
     return LatLng(location.lat, location.lng) if location is not None else None
 
 
-def _pinned_stop_for(visit: PlannedVisitIn, on: date, pinned: dict[str, tuple[date, Activity]],
-                     seen: set[str]) -> Optional[str]:
-    """The pinned stop a visit stands for: the one it names, or for a client that doesn't send pinnedId, one with its
-    name (that day's at the same times first). None for any other visit."""
-    if visit.pinned_id is not None:
-        return visit.pinned_id
-    if visit.place_id is not None:
-        return None
-    named = [(pid, d, a) for pid, (d, a) in pinned.items() if a.name == visit.name and pid not in seen]
-    named.sort(key=lambda m: (m[1] != on, (m[2].start_time, m[2].end_time) != (visit.start_time, visit.end_time)))
-    return named[0][0] if named else None
-
-
 def apply_plan_edits(
     days: list[Day], recs: list[Recommendation], edit: PlanEditRequest, config: RecommenderConfig,
     *, check_hours: bool = True,
@@ -165,7 +152,7 @@ def apply_plan_edits(
         day = stored[day_edit.date]
         visits: list[Activity] = []
         for visit in day_edit.activities:
-            pinned_id = _pinned_stop_for(visit, day.date, pinned, pinned_kept)
+            pinned_id = visit.pinned_id  # every client names a pinned stop by its item (pinnedId)
             if pinned_id is not None:
                 if pinned_id not in pinned or pinned_id in pinned_kept:
                     raise PlanEditInvalid(f"{visit.name} isn't part of this plan.")

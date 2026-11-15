@@ -1316,6 +1316,8 @@ export interface TripResponse {
   stayHotels?: StayHotels[];
   /** How a destination trip's extra destinations are reached, as last found (GET .../flights/side-trips). */
   sideTripFlights?: SideTripFlights | null;
+  /** Things at a fixed time on a trip day, like an event's tickets (Story 10). Each has a stop in its day. */
+  pinnedItems?: PinnedItem[];
 }
 export interface PlanHourlyForecastPoint {
   time: string;
@@ -1364,8 +1366,15 @@ export interface PlanTransitWeather {
   waypoints?: PlanWaypointWeather[];
 }
 
+/** Who put a stop in the plan: the planner, a traveler (by hand, a swap, the assistant), or a pinned item. */
+export type StopSource = "planner" | "user" | "pinned";
+
 export interface PlanActivity {
   placeId?: string | null;
+  /** Missing on plans saved before stops had a source: the planner's. */
+  source?: StopSource;
+  /** A pinned stop's item (trip.pinnedItems[].id). It has no placeId and can't be moved or retimed. */
+  pinnedId?: string | null;
   name: string;
   category: string;
   startTime: string;
@@ -1763,6 +1772,8 @@ export async function generateAndGetPlan(
 /** One visit as the traveler arranged it: which place, and when. The server fills in everything else. */
 export interface PlannedVisitEdit {
   placeId?: string | null;
+  /** Names a pinned stop; sent back with the times it has. */
+  pinnedId?: string | null;
   name: string;
   isMeal?: boolean;
   startTime: string; // "HH:MM"
@@ -2282,4 +2293,108 @@ export async function selectTripHotel(
   );
   rememberTripVersion(tripId, hotels.tripVersion);
   return hotels;
+}
+
+// ─── Events and pinned items (Story 10) ──────────────────────────────────────
+
+export type EventKind = "music" | "sports" | "arts" | "film" | "family" | "other";
+
+export interface TripEvent {
+  id: string;
+  name: string;
+  url?: string | null;
+  image?: string | null;
+  venue: { name: string; lat: number; lng: number; placeId?: string | null };
+  localDate: string; // YYYY-MM-DD
+  /** "HH:MM", or null when the time isn't announced yet (timeTBA). */
+  localTime?: string | null;
+  timeTBA: boolean;
+  timezone?: string | null;
+  classification: EventKind;
+  priceRange?: { min?: number | null; max?: number | null; currency?: string | null } | null;
+}
+
+export interface TripEventsResponse {
+  date: string;
+  events: TripEvent[];
+  /** False when events can't be had right now (no key, the provider failed): say so instead of "none found". */
+  available: boolean;
+  reason?: "not_configured" | "provider_error" | "no_location" | null;
+  source: "ticketmaster" | "fixture" | "cache";
+}
+
+export interface PinnedItem {
+  id: string;
+  title: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  timezone?: string | null;
+  venue: { name: string; lat: number; lng: number; placeId?: string | null };
+  kind: "event" | "booking";
+  sourceRef?: { provider: string; id: string; url?: string | null } | null;
+  addedBy: string;
+  addedAt: string;
+  /** Outside the trip's dates since they changed: kept, with no stop, for the traveler to decide. */
+  flagged: boolean;
+}
+
+export interface PinnedItemCreate {
+  title: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  timezone?: string | null;
+  venue: { name: string; lat: number; lng: number; placeId?: string | null };
+  kind?: "event";
+  sourceRef?: { provider: string; id: string; url?: string | null } | null;
+}
+
+/** A stop that made way for a pinned item: back in the suggestions, a meal moved (new times) or dropped. */
+export interface DisplacedStop {
+  placeId?: string | null;
+  name: string;
+  startTime: string;
+  endTime: string;
+  reason: "suggested" | "meal_moved" | "meal_dropped";
+  newStartTime?: string | null;
+  newEndTime?: string | null;
+}
+
+export interface PinnedItemAdded {
+  item: PinnedItem;
+  version: number;
+  day?: PlanDay | null;
+  displaced: DisplacedStop[];
+  warnings: string[];
+}
+
+/** Events near the trip on one of its days. Any member. */
+export function getDayEvents(tripId: string, date: string, token?: string): Promise<TripEventsResponse> {
+  return request<TripEventsResponse>(
+    `/trips/${encodeURIComponent(tripId)}/events?date=${encodeURIComponent(date)}`,
+    {},
+    token,
+  );
+}
+
+/** Pin an item (an event) to a day at its time; its stop goes into that day. Owners and editors. */
+export async function addPinnedItem(tripId: string, item: PinnedItemCreate, token?: string): Promise<PinnedItemAdded> {
+  const added = await request<PinnedItemAdded>(
+    `/trips/${encodeURIComponent(tripId)}/pinned-items?${expectedVersion(tripId)}`,
+    { method: "POST", body: JSON.stringify(item) },
+    token,
+  );
+  rememberTripVersion(tripId, added.version);
+  return added;
+}
+
+/** Remove a pinned item and its stop. Owners and editors. */
+export async function removePinnedItem(tripId: string, itemId: string, token?: string): Promise<void> {
+  const removed = await request<{ version: number }>(
+    `/trips/${encodeURIComponent(tripId)}/pinned-items/${encodeURIComponent(itemId)}?${expectedVersion(tripId)}`,
+    { method: "DELETE" },
+    token,
+  );
+  rememberTripVersion(tripId, removed.version);
 }

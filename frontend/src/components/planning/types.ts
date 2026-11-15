@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { PlanDayWeather, PlanActivityWeather } from "@/lib/api";
+import type { PlanDayWeather, PlanActivityWeather, StopSource } from "@/lib/api";
 
 export type PlaceGeometry = {
   location: {
@@ -96,6 +96,10 @@ export type TripLocation = PlaceInfo & {
   dayWeather?: PlanDayWeather | null;
   /** On the trip's must-visit list: always kept by the planner. */
   mustVisit?: boolean;
+  /** Who put it in the plan (planner, a traveler, or a pinned item). */
+  source?: StopSource;
+  /** A pinned stop (an event at a fixed time): its item. It keeps its day and times; only removing it changes it. */
+  pinnedId?: string | null;
 };
 
 export type DayGroupedLocations = {

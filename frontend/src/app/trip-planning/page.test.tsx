@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { LiveTripOptions } from "@/lib/useLiveTrip";
+import { currentTripVersion } from "@/lib/api";
 import { router, setPathname } from "@/test/navigation";
 
 import TripPlanningPage from "./page";
@@ -37,13 +38,16 @@ vi.mock("@/lib/useLiveTrip", () => ({
 }));
 
 const fetchMock = vi.fn();
-let role: "owner" | "editor" | "visitor"; // visitor: not on the trip (a public one, opened from Browse Trips)
+let role: "owner" | "editor" | "viewer" | "visitor"; // visitor: not on the trip (a public one, opened from Browse Trips)
 let version: number;
 let nameResponse: () => Response;
 let mustVisits: unknown[];
 let suggestions: unknown[];
 let hasPlan: boolean;
 let planDays: string[]; // the saved plan's days; the trip runs 2026-11-02 to 2026-11-03
+let pinnedStop: boolean; // day 1 has the pinned Concert (20:00-22:00) and the trip its pinned item
+let flaggedItem: boolean; // the trip has a pinned item outside its dates (no stop)
+let pinnedResponse: () => Response;
 let generateResponse: () => Response;
 
 function member(r: string, username: string) {
@@ -56,6 +60,10 @@ function workspace() {
     tripMembers: role === "visitor"
       ? { other: member("owner", "friend") }
       : { "uid-1": member(role, "traveler"), other: member(role === "owner" ? "editor" : "owner", "friend") },
+    pinnedItems: [
+      ...(pinnedStop ? [pinnedItem("p1", "2026-11-02", false)] : []),
+      ...(flaggedItem ? [pinnedItem("p9", "2026-12-24", true)] : []),
+    ],
     stops: [{ placeId: "osm_R1", name: "Barcelona", location: { lat: 41.38, lng: 2.17 } }],
     preferences: { budget: 1000 },
     mustVisit: mustVisits,
@@ -67,11 +75,32 @@ function workspace() {
   const plan = hasPlan
     ? {
         tripId: "trip-1", status: "complete", version, legs: [], stops: [], suggestions,
-        days: planDays.map((date, i) => ({ date, dayNumber: i + 1, activities: i === 0 ? [activity] : [] })),
+        days: planDays.map((date, i) => ({
+          date, dayNumber: i + 1, activities: i === 0 ? [activity, ...(pinnedStop ? [CONCERT] : [])] : [],
+        })),
       }
     : { tripId: "trip-1", status: "not_generated", version, legs: [], stops: [], suggestions: [], days: [] };
   return { trip, plan, route: null };
 }
+const CONCERT = {
+  placeId: null, pinnedId: "p1", source: "pinned", name: "Concert", category: "event", startTime: "20:00",
+  endTime: "22:00", location: { lat: 41.39, lng: 2.17 }, address: "Palau de la Música",
+};
+function pinnedItem(id: string, date: string, flagged: boolean) {
+  return {
+    id, title: id === "p1" ? "Concert" : "New Year show", date, startTime: "20:00", endTime: "22:00",
+    venue: { name: "Palau de la Música", lat: 41.39, lng: 2.17 }, kind: "event", addedBy: "uid-1",
+    addedAt: "2026-10-01T00:00:00Z", flagged,
+  };
+}
+const EVENTS = {
+  date: "2026-11-02", available: true, source: "fixture",
+  events: [{
+    id: "ev1", name: "Concert", url: "https://www.ticketmaster.com/event/ev1", image: null,
+    venue: { name: "Palau de la Música", lat: 41.39, lng: 2.17 }, localDate: "2026-11-02", localTime: "20:00",
+    timeTBA: false, classification: "music", priceRange: null,
+  }],
+};
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
@@ -86,6 +115,17 @@ beforeEach(() => {
   suggestions = [];
   hasPlan = true;
   planDays = ["2026-11-02", "2026-11-03"];
+  pinnedStop = false;
+  flaggedItem = false;
+  pinnedResponse = () => {
+    pinnedStop = true;
+    version += 1;
+    return json({
+      item: pinnedItem("p1", "2026-11-02", false), version,
+      displaced: [{ placeId: "osm_N1", name: "Sagrada Família", startTime: "10:00", endTime: "11:30", reason: "suggested" }],
+      warnings: ["No time for dinner before Concert (20:00)."],
+    }, 201);
+  };
   generateResponse = () => json({ error: { code: "plan_generation_failed", message: "We couldn't generate your plan. Try again." } }, 502);
   role = "editor";
   version = 4;
@@ -101,6 +141,13 @@ beforeEach(() => {
       return Promise.resolve(json({ ...workspace().trip, preferences: { budget: 1000, ...changes }, version: version + 1 }));
     }
     if (path === "/trips/trip-1/generate" && init?.method === "POST") return Promise.resolve(generateResponse());
+    if (path === "/trips/trip-1/events") return Promise.resolve(json(EVENTS));
+    if (path === "/trips/trip-1/pinned-items" && init?.method === "POST") return Promise.resolve(pinnedResponse());
+    if (path === "/trips/trip-1/pinned-items/p1" && init?.method === "DELETE") {
+      pinnedStop = false;
+      version += 1;
+      return Promise.resolve(json({ version }));
+    }
     if (path.startsWith("/trips/trip-1/plan") && init?.method === "PUT") return Promise.resolve(json({ ...workspace().plan, version: version + 1 }));
     return Promise.resolve(json({ error: { code: "not_found", message: "nothing here" } }, 404));
   });
@@ -383,5 +430,105 @@ describe("a plan that can't be generated", () => {
 
     await waitFor(() => expect(screen.queryByText(/doesn't match your trip dates/)).toBeNull());
     expect(generateCalls()).toHaveLength(1);
+  });
+});
+
+describe("events and pinned stops", () => {
+  const eventsButton = () => screen.queryByRole("button", { name: /^Events near Day 1/ });
+  const calls = (method: string, path: string) =>
+    fetchMock.mock.calls.filter(([url, init]) => new URL(url as string).pathname === path && init?.method === method);
+
+  it("offers Events on each day to owners and editors only", async () => {
+    await openTrip("editor");
+    expect(eventsButton()).toBeInTheDocument();
+  });
+
+  it("hides Events from a viewer on the trip", async () => {
+    role = "viewer";
+    render(<TripPlanningPage />);
+    await screen.findByRole("heading", { name: "Sagrada Família" });
+    expect(eventsButton()).toBeNull();
+  });
+
+  it("hides Events in a community trip opened from Browse Trips", async () => {
+    role = "visitor";
+    setPathname("/trip-planning", "id=trip-1&via=browse");
+    render(<TripPlanningPage />);
+    await screen.findByRole("button", { name: "Copy to My Trips" });
+    expect(eventsButton()).toBeNull();
+  });
+
+  it("adds an event to the plan and says what changed", async () => {
+    await openTrip("editor");
+    await userEvent.click(eventsButton()!);
+    const dialog = await screen.findByRole("dialog", { name: "Events nearby" });
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Add to plan" }));
+    const known = currentTripVersion("trip-1");
+    await userEvent.click(within(screen.getByTestId("confirm-add")).getByRole("button", { name: "Add to plan" }));
+
+    const [[url, init]] = calls("POST", "/trips/trip-1/pinned-items");
+    expect(new URL(url as string).searchParams.get("expectedVersion")).toBe(String(known));
+    expect(JSON.parse(init!.body as string)).toMatchObject({
+      title: "Concert", date: "2026-11-02", startTime: "20:00", endTime: "22:30",
+      venue: { name: "Palau de la Música" }, sourceRef: { provider: "ticketmaster", id: "ev1" },
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Events nearby" })).toBeNull());
+    expect(await screen.findByText(
+      "Added Concert to the plan. Moved Sagrada Família to suggestions. No time for dinner before Concert (20:00).",
+    )).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Concert" })).toBeInTheDocument();
+  });
+
+  it("shows a refusal inside the dialog and keeps it open", async () => {
+    pinnedResponse = () => json({ error: { code: "venue_unreachable", field: null,
+                                           message: "You'll be about 326 km away from Palau de la Música that day." } }, 422);
+    await openTrip("editor");
+    await userEvent.click(eventsButton()!);
+    const dialog = await screen.findByRole("dialog", { name: "Events nearby" });
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Add to plan" }));
+    await userEvent.click(within(screen.getByTestId("confirm-add")).getByRole("button", { name: "Add to plan" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "You'll be about 326 km away from Palau de la Música that day.");
+    expect(screen.getByRole("dialog", { name: "Events nearby" })).toBeInTheDocument();
+  });
+
+  it("shows a pinned stop as Pinned, with no drag and no time change, and removes it with its item", async () => {
+    pinnedStop = true;
+    await openTrip("editor");
+    const tile = (await screen.findByRole("heading", { name: "Concert" })).closest("article")!;
+    expect(tile).toHaveAttribute("draggable", "false");
+    expect(within(tile).getByText("Pinned")).toBeInTheDocument();
+    expect(within(tile).queryByRole("button", { name: /Change time/ })).toBeNull();
+    expect(within(tile).queryByRole("button", { name: /^\d|PM|AM/ })).toBeNull(); // the time is only text
+    const sagrada = screen.getByRole("heading", { name: "Sagrada Família" }).closest("article")!;
+    expect(sagrada).toHaveAttribute("draggable", "true");
+
+    const known = currentTripVersion("trip-1");
+    await userEvent.click(within(tile).getByRole("button", { name: "Remove pinned event Concert" }));
+    const [[url]] = calls("DELETE", "/trips/trip-1/pinned-items/p1");
+    expect(new URL(url as string).searchParams.get("expectedVersion")).toBe(String(known));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Concert" })).toBeNull());
+  });
+
+  it("another member's add and remove show up without a refresh", async () => {
+    await openTrip("editor");
+    expect(screen.queryByRole("heading", { name: "Concert" })).toBeNull();
+    pinnedStop = true; // someone else pinned it: the version moved and live/state told this page
+    version += 1;
+    await live!.refetch();
+    expect(await screen.findByRole("heading", { name: "Concert" })).toBeInTheDocument();
+    pinnedStop = false;
+    version += 1;
+    await live!.refetch();
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Concert" })).toBeNull());
+  });
+
+  it("lists a pinned event left outside the trip dates, with a way to remove it", async () => {
+    flaggedItem = true;
+    await openTrip("editor");
+    const box = await screen.findByRole("region", { name: "Pinned events outside your trip dates" });
+    expect(within(box).getByText("1 pinned event is outside your trip dates.")).toBeInTheDocument();
+    expect(within(box).getByText("New Year show")).toBeInTheDocument();
+    expect(within(box).getByRole("button", { name: "Remove" })).toBeInTheDocument();
   });
 });
