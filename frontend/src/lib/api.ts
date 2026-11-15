@@ -1,4 +1,5 @@
 import { auth } from "@/lib/firebase";
+import type { AssistantDayDiff, AssistantFieldDiff } from "@/lib/assistant";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
 
@@ -953,6 +954,57 @@ export async function updateTripName(tripId: string, name: string, token?: strin
     { method: "PUT", body: JSON.stringify({ name }) },
     token,
   ).then(trackTrip);
+}
+
+// ---- Version history (restore a trip's earlier versions) ----
+
+/** One version of a trip: the edit that made it, who and when, and what it changed. */
+export type TripVersion = {
+  version: number;
+  by?: string | null;
+  /** Their username when they made it (null for a member whose profile is gone). */
+  byName?: string | null;
+  at?: string | null;
+  summary: string[];
+  /** A restore: the version it put back. */
+  restoredFrom?: number | null;
+  /** Kept without the trip's flight and hotel searches (too big); restoring it keeps the trip's own. */
+  partial?: boolean;
+  /** The trip as it is now. */
+  isCurrent?: boolean;
+};
+
+/** An earlier version as it differs from the trip now: each differing day (matched by day number; `after` is the
+ * version's day, each visit marked by how it differs from the trip now), and the trip settings that differ. */
+export type TripVersionPreview = {
+  version: TripVersion;
+  days: AssistantDayDiff[];
+  fields: AssistantFieldDiff[];
+  /** The version's trip settings (must-visits, excluded places, styles, dates...), null where it had none. */
+  trip: Partial<TripResponse>;
+};
+
+/** Every version of the trip, newest first (the first is the trip now). Owners and editors only. */
+export async function getTripVersions(tripId: string, token?: string): Promise<TripVersion[]> {
+  const res = await request<{ versions: TripVersion[] }>(`/trips/${encodeURIComponent(tripId)}/versions`, {}, token);
+  return res.versions;
+}
+
+/** An earlier version and how it differs from the trip now. Changes nothing. Owners and editors only. */
+export function getTripVersionPreview(tripId: string, version: number, token?: string): Promise<TripVersionPreview> {
+  return request<TripVersionPreview>(`/trips/${encodeURIComponent(tripId)}/versions/${version}`, {}, token);
+}
+
+/** Change the trip back to an earlier version, as a new version (restoring the one it replaced undoes it). Owners
+ * and editors only; a trip changed by someone else since is a trip_conflict. Resolves to the trip's new version. */
+export async function restoreTripVersion(tripId: string, version: number, token?: string): Promise<number> {
+  const res = await request<{ version: number }>(
+    `/trips/${encodeURIComponent(tripId)}/versions/${version}/restore?${expectedVersion(tripId)}`,
+    { method: "POST" },
+    token,
+  );
+  rememberTripVersion(tripId, res.version);
+  return res.version;
 }
 
 /**
