@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { LiveTripOptions } from "@/lib/useLiveTrip";
 import { currentTripVersion } from "@/lib/api";
@@ -531,6 +531,33 @@ describe("events and pinned stops", () => {
     expect(within(box).getByText("1 pinned event is outside your trip dates.")).toBeInTheDocument();
     expect(within(box).getByText("New Year show")).toBeInTheDocument();
     expect(within(box).getByRole("button", { name: "Remove" })).toBeInTheDocument();
+  });
+});
+
+describe("the planner fills the window", () => {
+  afterEach(() => {
+    // matchMedia isn't in jsdom: only the test below gives it one.
+    delete (window as { matchMedia?: unknown }).matchMedia;
+  });
+
+  it("has a back arrow by the trip's title, to My Trips", async () => {
+    await openTrip("owner");
+    await userEvent.click(screen.getByRole("button", { name: "Back to My Trips" }));
+    expect(router.push).toHaveBeenCalledWith("/trips");
+  });
+
+  it("opens with the trip assistant showing, at its usual size, where there's room beside the map", async () => {
+    window.matchMedia = vi.fn((query: string) => ({ matches: query === "(min-width: 768px)", media: query,
+      addEventListener: vi.fn(), removeEventListener: vi.fn(), addListener: vi.fn(), removeListener: vi.fn(),
+      onchange: null, dispatchEvent: vi.fn() })) as unknown as typeof window.matchMedia;
+    await openTrip("owner");
+    expect(await screen.findByRole("button", { name: "Close the trip assistant" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Make the assistant larger" })).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("leaves the assistant closed on a small screen, where it would cover the map", async () => {
+    await openTrip("owner");
+    expect(screen.getByRole("button", { name: "Open the trip assistant" })).toBeInTheDocument();
   });
 });
 

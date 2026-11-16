@@ -12,6 +12,17 @@ vi.mock("next/navigation", () => import("@/test/navigation"));
 const primaryNav = () => screen.getByRole("navigation", { name: "Primary" });
 
 describe("SiteHeader", () => {
+  it("isn't shown over the trip planner, which has its own way back, but is everywhere else", () => {
+    signedIn();
+    setPathname("/trip-planning", "id=trip-1");
+    const { container, unmount } = render(<SiteHeader />);
+    expect(container).toBeEmptyDOMElement();
+    unmount();
+    setPathname("/trip-album", "id=trip-1");
+    render(<SiteHeader />);
+    expect(screen.getByRole("navigation", { name: "Primary" })).toBeInTheDocument();
+  });
+
   it("signed out: shows Log in and Sign up, and no app links", () => {
     signedOut();
     setPathname("/");
@@ -137,7 +148,7 @@ describe("SiteHeader", () => {
     expect(document.querySelectorAll("[aria-current]")).toHaveLength(1);
   });
 
-  it.each(["/weather", "/calendar", "/trip-planning"])("shows the app nav on %s too", (path) => {
+  it.each(["/weather", "/calendar", "/trip-album"])("shows the app nav on %s too", (path) => {
     signedIn();
     setPathname(path);
     render(<SiteHeader />);

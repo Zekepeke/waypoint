@@ -188,7 +188,6 @@ function crumbMask(edges: { left: boolean; right: boolean }): React.CSSPropertie
 
 /** Suggestions whose photos load with the plan; the rest load as their cards are scrolled to. */
 const PREFETCHED_SUGGESTIONS = 24;
-const ASSISTANT_SIZE_KEY = "waypoint_assistant_size";
 // The chat made larger with its button: the full height of the map, 40rem wide. From there (or from its usual size)
 // the traveler can drag its edges to any size the map has room for.
 const ASSISTANT_EXPANDED_WIDTH = 640;
@@ -198,20 +197,10 @@ const ASSISTANT_RESIZE_EASING = "cubic-bezier(0.2, 0, 0, 1)"; // eases out: quic
 /** The chat's size when the traveler changed it (null: its usual size). `height` null: the map's full height. */
 type AssistantSize = { width: number; height: number | null };
 
-function storedAssistantSize(): AssistantSize | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const saved = JSON.parse(localStorage.getItem(ASSISTANT_SIZE_KEY) ?? "null") as Partial<AssistantSize> | null;
-    if (!saved || typeof saved.width !== "number") return null;
-    return { width: saved.width, height: typeof saved.height === "number" ? saved.height : null };
-  } catch {
-    return null;
-  }
-}
-
-function storeAssistantSize(size: AssistantSize | null): void {
-  if (size) localStorage.setItem(ASSISTANT_SIZE_KEY, JSON.stringify(size));
-  else localStorage.removeItem(ASSISTANT_SIZE_KEY);
+/** The chat starts open, at its usual size, where the map has room for it beside the itinerary (md and up); on a
+ * phone it would cover the whole map, so it waits to be opened there. */
+function assistantStartsOpen(): boolean {
+  return typeof window !== "undefined" && window.matchMedia?.("(min-width: 768px)").matches === true;
 }
 
 function addDaysIso(baseIso: string, offsetDays: number): string {
@@ -431,10 +420,10 @@ function TripPlanningContent({
   // when their link is opened, by place id.
   const [linkedPlaces, setLinkedPlaces] = useState<Record<string, SwapSuggestion>>({});
   const openingLinkRef = useRef<string | null>(null); // the link opened last, so a slower fetch can't replace it
-  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [assistantOpen, setAssistantOpen] = useState(assistantStartsOpen);
   // The chat made larger (its button) or dragged to a size of the traveler's own, for reading longer answers and
-  // change cards; remembered between openings.
-  const [assistantSize, setAssistantSize] = useState<AssistantSize | null>(storedAssistantSize);
+  // change cards. Each visit starts at its usual size.
+  const [assistantSize, setAssistantSize] = useState<AssistantSize | null>(null);
   const assistantExpanded = assistantSize !== null;
   const assistantBoxRef = useRef<HTMLDivElement>(null);
   // The chat's size just before its button changed it, so the change can be animated from there (below).
@@ -443,7 +432,6 @@ function TripPlanningContent({
     assistantResizeFrom.current = assistantBoxRef.current?.getBoundingClientRect() ?? null;
     const next = assistantSize ? null : { width: ASSISTANT_EXPANDED_WIDTH, height: null };
     setAssistantSize(next);
-    storeAssistantSize(next);
   };
   // Larger or back to its usual size: the new size comes from the page's layout (a CSS class, the map's height), so
   // it's measured once laid out and the chat animates from its old size to it before anything is painted.
@@ -469,7 +457,7 @@ function TripPlanningContent({
     return { width: boxRect.right - areaRect.left - 16, height: areaRect.bottom - boxRect.top - 16 };
   };
   /** While dragging, the chat's element is resized directly (re-rendering the whole page on every pointer move
-   * would stutter); the size is kept in state, and remembered, once the drag ends. */
+   * would stutter); the size is kept in state once the drag ends. */
   const dragAssistantTo = (size: { width: number; height: number }) => {
     const box = assistantBoxRef.current;
     if (!box) return;
@@ -478,7 +466,6 @@ function TripPlanningContent({
   };
   const endAssistantDrag = (size: { width: number; height: number }) => {
     setAssistantSize(size);
-    storeAssistantSize(size);
   };
   // An assistant change shown on the itinerary and map before it's applied ("Preview on trip"); editing is off
   // meanwhile, so what's previewed is what Apply writes.
@@ -3517,8 +3504,8 @@ function TripPlanningContent({
 
   return (
     <div
-      // Fills the window under the app nav (SiteHeader).
-      className={`relative h-[calc(100dvh-var(--nav-height))] bg-ground font-body text-ink flex flex-col overflow-hidden ${
+      // Fills the whole window: the planner has no site nav over it (SiteHeader), its own header has the way back.
+      className={`relative h-dvh bg-ground font-body text-ink flex flex-col overflow-hidden ${
         isResizingSidebar ? "select-none cursor-col-resize" : ""
       }`}
     >
@@ -5933,7 +5920,7 @@ export default function TripPlanningPage() {
   return (
     <Suspense
       fallback={
-        <div className="h-[calc(100dvh-var(--nav-height))] w-full flex flex-col items-center justify-center bg-ground text-ink">
+        <div className="h-dvh w-full flex flex-col items-center justify-center bg-ground text-ink">
           <div className="w-8 h-8 border-4 border-amber border-t-transparent rounded-full animate-spin mb-4" />
           <p className="text-sm font-semibold text-muted">Loading your itinerary workspace...</p>
         </div>
