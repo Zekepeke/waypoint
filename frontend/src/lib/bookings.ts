@@ -1,0 +1,133 @@
+/** Importing a booking from a confirmation (Sprint 3 Story 8): the review form's rules, shared by the dialog and its
+ * tests. A booking is read into a draft of plain strings the traveler can correct, checked, then saved. */
+
+import type { BookingCreate, BookingType, BookingVenue, FoundBooking } from "@/lib/api";
+import { toMinutes } from "@/lib/itineraryEdits";
+
+export const BOOKING_TYPES: BookingType[] = ["flight", "hotel", "restaurant", "tour"];
+
+/** How each kind of booking names its fields: a flight departs and arrives, a hotel is checked into and out of. */
+export const BOOKING_LABELS: Record<
+  BookingType,
+  { type: string; place: string; startDate: string; start: string; endDate: string; end: string }
+> = {
+  flight: { type: "Flight", place: "Departure airport", startDate: "Departs on", start: "Departs", endDate: "Arrives on", end: "Arrives" },
+  hotel: { type: "Hotel", place: "Hotel", startDate: "Check-in date", start: "Check-in", endDate: "Check-out date", end: "Check-out" },
+  restaurant: { type: "Restaurant", place: "Restaurant", startDate: "Date", start: "Starts", endDate: "Ends on", end: "Ends" },
+  tour: { type: "Tour", place: "Meeting point", startDate: "Date", start: "Starts", endDate: "Ends on", end: "Ends" },
+};
+
+/** Only a flight or a hotel runs into another day; a restaurant or tour ends the day it starts. */
+export function spansDays(type: BookingType | ""): boolean {
+  return type === "flight" || type === "hotel";
+}
+
+/** Confirmation files the dialog takes. The backend checks again from the file's content. */
+export const ACCEPTED_BOOKING_FILES = ".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp";
+export const MAX_BOOKING_FILE_BYTES = 10 * 1024 * 1024;
+export const MAX_PASTED_CHARS = 20_000;
+
+/** Why a file can't be imported, checked before uploading; null when it can be. */
+export function bookingFileProblem(file: { name: string; type: string; size: number }): string | null {
+  const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
+  const pdf = file.type === "application/pdf" || extension === "pdf";
+  const image = ["image/png", "image/jpeg", "image/webp"].includes(file.type) || ["png", "jpg", "jpeg", "webp"].includes(extension);
+  if (!pdf && !image) return "Upload the confirmation as a PDF or a screenshot (PNG, JPEG or WebP).";
+  if (file.size > MAX_BOOKING_FILE_BYTES) return "That file is over 10 MB. Upload a smaller one.";
+  return null;
+}
+
+/** One booking in the review step: every field a string the form edits, plus whether it's being saved at all. */
+export interface BookingDraft {
+  key: string;
+  include: boolean;
+  type: BookingType | "";
+  title: string;
+  date: string;
+  startTime: string;
+  endDate: string;
+  endTime: string;
+  confirmationNumber: string;
+  venue: BookingVenue | null;
+  notes: string;
+}
+
+export type BookingField = "type" | "title" | "date" | "startTime" | "endDate" | "endTime" | "venue";
+export type BookingErrors = Partial<Record<BookingField, string>>;
+
+/** A booking as read, made into a draft. A title the file didn't give is built from the place. */
+export function toDraft(found: FoundBooking, index: number): BookingDraft {
+  const venue = found.venue?.name?.trim() ? found.venue : null;
+  return {
+    key: `booking-${index}`,
+    include: true,
+    type: found.type && BOOKING_TYPES.includes(found.type) ? found.type : "",
+    title: found.title?.trim() || venue?.name || "",
+    date: found.date ?? "",
+    startTime: found.startTime ?? "",
+    endDate: found.endDate && found.endDate !== found.date ? found.endDate : "",
+    endTime: found.endTime ?? "",
+    confirmationNumber: found.confirmationNumber ?? "",
+    venue,
+    notes: found.notes ?? "",
+  };
+}
+
+export function isLocated(venue: BookingVenue | null): venue is BookingVenue & { lat: number; lng: number } {
+  return venue != null && typeof venue.lat === "number" && typeof venue.lng === "number";
+}
+
+/** "Nov 3" for a YYYY-MM-DD, for messages. */
+function shortDate(iso: string): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  if (!y || !m || !d) return iso;
+  return new Date(y, m - 1, d).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
+
+/** What's wrong with a draft, by field; empty when it can be saved. The trip's dates bound when it starts: a booking
+ * on a day the trip doesn't have can't go on the plan (a hotel's check-out may be the morning after the trip). */
+export function validateDraft(draft: BookingDraft, trip: { startDate: string; endDate: string }): BookingErrors {
+  const errors: BookingErrors = {};
+  const labels = draft.type ? BOOKING_LABELS[draft.type] : BOOKING_LABELS.tour;
+  if (!draft.type) errors.type = "Pick what kind of booking this is.";
+  if (!draft.title.trim()) errors.title = "Give it a name.";
+  if (!isLocated(draft.venue)) {
+    errors.venue = draft.venue ? `Pick the matching place for ${draft.venue.name}.` : `Find the ${labels.place.toLowerCase()}.`;
+  }
+
+  if (!draft.date) errors.date = "Pick the date.";
+  else if (draft.date < trip.startDate || draft.date > trip.endDate) {
+    errors.date = `${shortDate(draft.date)} isn't one of this trip's days (${shortDate(trip.startDate)} to ${shortDate(trip.endDate)}).`;
+  }
+
+  const start = toMinutes(draft.startTime);
+  const end = toMinutes(draft.endTime);
+  if (start == null) errors.startTime = `Give the ${labels.start.toLowerCase()} time.`;
+  if (end == null) errors.endTime = `Give the ${labels.end.toLowerCase()} time.`;
+
+  const endsLater = spansDays(draft.type) && draft.endDate !== "" && draft.endDate !== draft.date;
+  if (draft.type === "hotel" && !draft.endDate) errors.endDate = "Pick the check-out date.";
+  if (endsLater && draft.date && draft.endDate < draft.date) {
+    errors.endDate = `${labels.endDate} can't be before ${labels.startDate.toLowerCase()}.`;
+  } else if (!endsLater && start != null && end != null && end <= start) {
+    errors.endTime = `${labels.end} has to be after ${labels.start.toLowerCase()}.`;
+  }
+  return errors;
+}
+
+/** The draft as the save request sends it. Call only once validateDraft finds nothing. */
+export function toCreate(draft: BookingDraft): BookingCreate {
+  if (!draft.type || !isLocated(draft.venue)) throw new Error("This booking isn't complete.");
+  const { name, address, lat, lng, placeId } = draft.venue;
+  return {
+    type: draft.type,
+    title: draft.title.trim(),
+    date: draft.date,
+    startTime: draft.startTime,
+    endDate: spansDays(draft.type) && draft.endDate && draft.endDate !== draft.date ? draft.endDate : null,
+    endTime: draft.endTime,
+    confirmationNumber: draft.confirmationNumber.trim() || null,
+    venue: { name, address: address ?? null, lat, lng, placeId: placeId ?? null },
+    notes: draft.notes.trim() || null,
+  };
+}

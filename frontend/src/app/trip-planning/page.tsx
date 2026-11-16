@@ -19,6 +19,8 @@ import {
   savePlanDays,
   addPinnedItem,
   removePinnedItem,
+  addBooking,
+  type BookingCreate,
   type PinnedItemAdded,
   type PinnedItemCreate,
   shareTripLocation,
@@ -123,6 +125,7 @@ import SuggestionVoteButtons from "@/components/planning/SuggestionVoteButtons";
 import PlanRetryAlert from "@/components/planning/PlanRetryAlert";
 import FlaggedPinnedItems from "@/components/planning/FlaggedPinnedItems";
 import NearbyEventsDialog from "@/components/events/NearbyEventsDialog";
+import ImportBookingDialog from "@/components/bookings/ImportBookingDialog";
 import { summarizeAdded } from "@/lib/pinnedEvents";
 
 const PLAN_DATES_MISMATCH_MESSAGE = "Your plan doesn't match your trip dates. Try again to update it.";
@@ -2360,6 +2363,17 @@ function TripPlanningContent({
     return added;
   }
 
+  // Importing a booking from a confirmation (Sprint 3 Story 8).
+  const [isImportBookingOpen, setIsImportBookingOpen] = useState(false);
+
+  /** Save one checked booking: pending edits save first (each moves the version). The dialog lists what moved. */
+  async function saveBooking(booking: BookingCreate): Promise<PinnedItemAdded> {
+    if (!tripId) throw new Error("This trip isn't saved yet.");
+    await flushPlanSave();
+    const token = (await firebaseUser?.getIdToken()) ?? undefined;
+    return addBooking(tripId, booking, token);
+  }
+
   /** Remove a pinned item and its stop (nothing else in the plan changes). */
   async function removePinned(itemId: string, title: string) {
     if (!tripId) return;
@@ -3558,6 +3572,7 @@ function TripPlanningContent({
         onPacking={myRole ? handleViewPacking : undefined}
         onFinish={tripId && canEditMustVisit && !loadedTrip?.finishedAt ? () => setIsFinishOpen(true) : undefined}
         onVersionHistory={canEditMustVisit ? () => setIsVersionHistoryOpen(true) : undefined}
+        onImportBooking={tripId && canEditPlan ? () => setIsImportBookingOpen(true) : undefined}
         role={myRole === "owner" || myRole === "editor" ? myRole : null}
         viewers={viewers}
         regenerateHref={tripId && canEditMustVisit ? `/trips/create?edit=${encodeURIComponent(tripId)}` : null}
@@ -3743,6 +3758,19 @@ function TripPlanningContent({
                 onRemove={(item) => removePinned(item.id, item.title)}
               />
             </div>
+          )}
+
+          {tripId && isImportBookingOpen && (
+            <ImportBookingDialog
+              open
+              onClose={() => setIsImportBookingOpen(false)}
+              tripId={tripId}
+              tripStart={tripStartDate}
+              tripEnd={tripEndDate}
+              searchContext={mustVisitContext}
+              onSave={saveBooking}
+              onSaved={() => void refreshWorkspaceRef.current?.({ force: true })}
+            />
           )}
 
           {tripId && eventsDay && (

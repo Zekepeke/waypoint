@@ -2557,3 +2557,87 @@ export async function removePinnedItem(tripId: string, itemId: string, token?: s
   );
   rememberTripVersion(tripId, removed.version);
 }
+
+// ---- Imported bookings (Sprint 3 Story 8) ----
+// A confirmation (PDF, screenshot or pasted email) is read into bookings for the traveler to check and correct, then
+// each one saved is pinned at its time like an event (kind "booking"), with the day planned around it.
+
+export type BookingType = "flight" | "hotel" | "restaurant" | "tour";
+
+/** Where a booking is. Coordinates are set once the place is matched to a real one (needed to save it). */
+export interface BookingVenue {
+  name: string;
+  address?: string | null;
+  lat?: number | null;
+  lng?: number | null;
+  placeId?: string | null;
+}
+
+/** A booking as read from a confirmation: only what it showed, anything else left empty for the traveler to fill. */
+export interface FoundBooking {
+  type?: BookingType | null;
+  title: string;
+  /** YYYY-MM-DD: the day it starts (departure, check-in, the reservation). */
+  date?: string | null;
+  startTime?: string | null;
+  /** YYYY-MM-DD, when it ends on another day (an overnight flight's arrival, a hotel's check-out). */
+  endDate?: string | null;
+  endTime?: string | null;
+  confirmationNumber?: string | null;
+  venue?: BookingVenue | null;
+  notes?: string | null;
+}
+
+export interface BookingsRead {
+  bookings: FoundBooking[];
+  /** Why less could be read than expected ("The PDF has no text to read"). */
+  note?: string | null;
+}
+
+export interface BookingCreate {
+  type: BookingType;
+  title: string;
+  date: string;
+  startTime: string;
+  endDate?: string | null;
+  endTime: string;
+  confirmationNumber?: string | null;
+  venue: { name: string; address?: string | null; lat: number; lng: number; placeId?: string | null };
+  notes?: string | null;
+}
+
+// Reading a confirmation is one vision-model call; a scanned PDF or a busy model takes longer than an ordinary request.
+const READ_BOOKING_TIMEOUT_MS = 45_000;
+
+/** Read the bookings in a confirmation file (PDF, PNG, JPEG or WebP). Nothing is saved. Owners and editors. Rejects
+ * with an ApiError for a file of the wrong type (415), over 10 MB (413) or that can't be read (422). */
+export function readBookingFile(tripId: string, file: File, token?: string): Promise<BookingsRead> {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  return request<BookingsRead>(
+    `/trips/${encodeURIComponent(tripId)}/bookings/read`,
+    { method: "POST", body: form, timeoutMs: READ_BOOKING_TIMEOUT_MS },
+    token,
+  );
+}
+
+/** Read the bookings in a confirmation email's pasted text. Nothing is saved. Owners and editors. */
+export function readBookingText(tripId: string, text: string, token?: string): Promise<BookingsRead> {
+  return request<BookingsRead>(
+    `/trips/${encodeURIComponent(tripId)}/bookings/read`,
+    { method: "POST", body: JSON.stringify({ text }), timeoutMs: READ_BOOKING_TIMEOUT_MS },
+    token,
+  );
+}
+
+/** Save a checked booking: it's pinned at its time and the day's other stops move around it (listed in
+ * `displaced`). Owners and editors. */
+export async function addBooking(tripId: string, booking: BookingCreate, token?: string): Promise<PinnedItemAdded> {
+  const added = await request<PinnedItemAdded>(
+    `/trips/${encodeURIComponent(tripId)}/bookings?${expectedVersion(tripId)}`,
+    { method: "POST", body: JSON.stringify(booking) },
+    token,
+  );
+  rememberTripVersion(tripId, added.version);
+  return added;
+}
