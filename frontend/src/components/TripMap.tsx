@@ -355,6 +355,9 @@ function updatePinElement(
   updatePinPhotoCards(el, tripId, photos ?? [], entries ?? [], onHandClick);
 }
 
+/** The highest z-index a marker on the map is given (the preview pin's, below): overlays on the map go above it. */
+const PIN_Z_MAX = 250;
+
 /** A standout preview pin for an additional activity being inspected, with a pulsing radar beacon and title tag. */
 function createPreviewPinElement(opts: { title: string }): HTMLDivElement {
   const size = 36;
@@ -363,7 +366,7 @@ function createPreviewPinElement(opts: { title: string }): HTMLDivElement {
   el.style.width = `${size}px`;
   el.style.height = `${size}px`;
   el.style.cursor = "pointer";
-  el.style.zIndex = "250";
+  el.style.zIndex = String(PIN_Z_MAX);
   el.innerHTML = `
     <div style="position:relative;width:100%;height:100%">
       <!-- Pulsing radar ring centered on pin tip -->
@@ -796,35 +799,17 @@ const ROUTE_PAINT_SOLID: LineLayerSpecification["paint"] = {
   "line-width": 5,
   "line-dasharray": [1, 0],
 };
-const ROUTE_PAINT_DOTTED: LineLayerSpecification["paint"] = {
-  "line-color": "#f59e0b",
-  "line-opacity": 1,
-  "line-width": 5,
-  "line-dasharray": [0.1, 2.5],
-};
 const ROUTE_PAINT_GRAY: LineLayerSpecification["paint"] = {
   "line-color": "#94a3b8", // Grayed-out route for other days
   "line-opacity": 0.6,
   "line-width": 4,
   "line-dasharray": [1, 0],
 };
-const ROUTE_PAINT_GRAY_DOTTED: LineLayerSpecification["paint"] = {
-  "line-color": "#94a3b8",
-  "line-opacity": 0.65,
-  "line-width": 4,
-  "line-dasharray": [0.1, 2.5],
-};
 const ROUTE_PAINT_DAY_HIGHLIGHT: LineLayerSpecification["paint"] = {
   "line-color": "#d97706", // Highlighted route for the selected day
   "line-opacity": 0.95,
   "line-width": 5.5,
   "line-dasharray": [1, 0],
-};
-const ROUTE_PAINT_DAY_DOTTED: LineLayerSpecification["paint"] = {
-  "line-color": "#d97706",
-  "line-opacity": 1,
-  "line-width": 5.5,
-  "line-dasharray": [0.1, 2.5],
 };
 /** The dashed line on the ground from where a trip starts to the airport it flies from. */
 const GROUND_PAINT: LineLayerSpecification["paint"] = {
@@ -2206,21 +2191,12 @@ export default function TripMap({
     const isDayFiltered = selectedDay != null;
     let isCancelled = false;
 
-    // Helper: Render full route line (amber when viewing all days, grayed-out when viewing a specific day or previewing)
-    const renderFullPolyline = (points: LatLng[], isDirectFallback = false) => {
+    // Helper: Render full route line (amber when viewing all days, grayed-out when viewing a specific day or previewing).
+    // Always a solid line, a routed path or straight between the stops when routing failed, so every day looks alike.
+    const renderFullPolyline = (points: LatLng[]) => {
       currentRoutePointsRef.current = points;
       const isPreview = Boolean(previewLocationRef.current);
-      const paint = isPreview
-        ? isDirectFallback
-          ? ROUTE_PAINT_GRAY_DOTTED
-          : ROUTE_PAINT_GRAY
-        : isDayFiltered
-          ? isDirectFallback
-            ? ROUTE_PAINT_GRAY_DOTTED
-            : ROUTE_PAINT_GRAY
-          : isDirectFallback
-            ? ROUTE_PAINT_DOTTED
-            : ROUTE_PAINT_SOLID;
+      const paint = isPreview || isDayFiltered ? ROUTE_PAINT_GRAY : ROUTE_PAINT_SOLID;
       setLine(map, "route", points, paint);
 
       if (!isDayFiltered) {
@@ -2232,22 +2208,11 @@ export default function TripMap({
       }
     };
 
-    // Helper: Render the highlighted route for the selected day
-    const renderDayPolyline = (points: LatLng[], isDirectFallback = false) => {
+    // Helper: Render the highlighted route for the selected day (solid, routed or not)
+    const renderDayPolyline = (points: LatLng[]) => {
       currentDayRoutePointsRef.current = points;
       const isPreview = Boolean(previewLocationRef.current);
-      setLine(
-        map,
-        "route-day",
-        points,
-        isPreview
-          ? isDirectFallback
-            ? ROUTE_PAINT_GRAY_DOTTED
-            : ROUTE_PAINT_GRAY
-          : isDirectFallback
-            ? ROUTE_PAINT_DAY_DOTTED
-            : ROUTE_PAINT_DAY_HIGHLIGHT
-      );
+      setLine(map, "route-day", points, isPreview ? ROUTE_PAINT_GRAY : ROUTE_PAINT_DAY_HIGHLIGHT);
       if (!isPreview) {
         // The day's pins (and hotel) were framed when the day was picked. A route that stays inside that frame needs
         // no second camera move: moving again mid-glide is what had the map blank out while its tiles reloaded.
@@ -2273,7 +2238,7 @@ export default function TripMap({
     // before; a road trip's first day starts at the origin city; a destination trip at the day's own hotel; with no
     // hotel, at the day's first pin), goes through the day's pins in order, and ends at the hotel for the night. It
     // follows real roads: the planner's own stretch of the route is shown at once on a road trip, then replaced by
-    // the routed path, and only a failed lookup falls back to a dotted line between the points.
+    // the routed path, and only a failed lookup falls back to straight lines between the points (solid all the same).
     const toPoint = (h: HotelOption | null | undefined): LatLng | null =>
       h?.location?.latitude && h.location.longitude ? { lat: h.location.latitude, lng: h.location.longitude } : null;
     const buildSequence = (fullPoints: LatLng[] | null, useHotels = true): LatLng[] => {
@@ -2313,7 +2278,7 @@ export default function TripMap({
       ) {
         const driven = sliceRouteByKm(route, dayRouteSpan.fromKm, dayRouteSpan.toKm, dayRouteSpan.totalKm);
         if (driven.length >= 2) {
-          renderDayPolyline(driven, false);
+          renderDayPolyline(driven);
           const miles = (dayRouteSpan.toKm - dayRouteSpan.fromKm) * 0.621371;
           queueMicrotask(() => {
             setIsFromCache(true);
@@ -2341,7 +2306,7 @@ export default function TripMap({
         const stretch = sliceRouteByKm(fullPoints, dayRouteSpan.fromKm, dayRouteSpan.toKm, dayRouteSpan.totalKm);
         const quick = withHotelEnds(stretch, toPoint(dayStartHotel), toPoint(hotel));
         if (quick.length >= 2) {
-          renderDayPolyline(quick, false);
+          renderDayPolyline(quick);
           shownQuick = true;
         }
       }
@@ -2350,7 +2315,7 @@ export default function TripMap({
       const cachedDayRoute = getCachedRoute(dayCacheKey);
       // A kept line is only used if it covers the day: earlier versions kept lines with an end cut off.
       if (cachedDayRoute && cachedDayRoute.points.length > 0 && coversEnds(cachedDayRoute.points, seq)) {
-        renderDayPolyline(cachedDayRoute.points, false);
+        renderDayPolyline(cachedDayRoute.points);
         queueMicrotask(() => {
           setIsFromCache(true);
           setRouteInfo({ distance: cachedDayRoute.totalDistance, duration: cachedDayRoute.totalDuration });
@@ -2384,7 +2349,7 @@ export default function TripMap({
                 totalDistance: dayData.distanceText,
                 totalDuration: dayData.durationText,
               });
-              renderDayPolyline(dayData.points, false);
+              renderDayPolyline(dayData.points);
               setRouteInfo({ distance: dayData.distanceText, duration: dayData.durationText });
               return;
             }
@@ -2393,8 +2358,8 @@ export default function TripMap({
           }
         }
         // Nothing could be routed: a driving day keeps its stretch of the route (drawn above); any other day is
-        // drawn straight through all its points, dotted, rather than cut short.
-        if (!isCancelled && !shownQuick) renderDayPolyline(seq, true);
+        // drawn straight through all its points rather than cut short.
+        if (!isCancelled && !shownQuick) renderDayPolyline(seq);
       })();
     };
 
@@ -2443,7 +2408,7 @@ export default function TripMap({
 
     // Step A: Explicit route points provided via props (e.g. from backend two-tier response)
     if (routePoints && routePoints.length > 0) {
-      renderFullPolyline(routePoints, false);
+      renderFullPolyline(routePoints);
       if (!isDayFiltered) {
         queueMicrotask(() => {
           setIsFromCache(true);
@@ -2463,7 +2428,7 @@ export default function TripMap({
     // Step B: Check Cache First! (Zero network requests)
     const cachedRoute = getCachedRoute(fullCacheKey);
     if (cachedRoute && cachedRoute.points.length > 0) {
-      renderFullPolyline(cachedRoute.points, false);
+      renderFullPolyline(cachedRoute.points);
       if (!isDayFiltered) {
         queueMicrotask(() => {
           setIsFromCache(true);
@@ -2493,7 +2458,7 @@ export default function TripMap({
             totalDistance: data.distanceText,
             totalDuration: data.durationText,
           });
-          renderFullPolyline(data.points, false);
+          renderFullPolyline(data.points);
           if (!isDayFiltered) {
             setRouteInfo({
               distance: data.distanceText,
@@ -2503,17 +2468,17 @@ export default function TripMap({
             applyDayHighlight(data.points);
           }
         } else {
-          // Direct fallback connecting stops if backend returned no points (dotted line)
+          // Direct fallback connecting stops if backend returned no points (straight lines)
           const fallbackPts = validStops.map((s) => s.coords);
-          renderFullPolyline(fallbackPts, true);
+          renderFullPolyline(fallbackPts);
           if (isDayFiltered) applyDayHighlight(fallbackPts);
         }
       })
       .catch(() => {
         if (isCancelled) return;
-        // Direct fallback connecting stops (dotted line)
+        // Direct fallback connecting stops (straight lines)
         const fallbackPts = validStops.map((s) => s.coords);
-        renderFullPolyline(fallbackPts, true);
+        renderFullPolyline(fallbackPts);
         if (isDayFiltered) applyDayHighlight(fallbackPts);
       });
 
@@ -2962,12 +2927,13 @@ export default function TripMap({
         </div>
       )}
 
-      {/* Route Badge, Flight Badge & Cache Status, with the shared-locations panel under them */}
+      {/* Route Badge, Flight Badge & Cache Status, with the shared-locations panel under them. Above every pin (their
+          inline z-indexes reach PIN_Z_MAX, in this same stacking context): a pin never covers the Locations panel. */}
       {!loading && !error && (
         <div
-          className={`absolute top-4 ${selectedFlight || tripType === "destination" ? "" : "left-4"} z-10 flex flex-col items-start gap-2 pointer-events-none`}
+          className={`absolute top-4 ${selectedFlight || tripType === "destination" ? "" : "left-4"} flex flex-col items-start gap-2 pointer-events-none`}
           // Beside the flight button (its width is set by the planning page, 1rem in from the edge), 0.5rem apart.
-          style={selectedFlight || tripType === "destination" ? { left: "calc(var(--flight-widget-w, 8rem) + 1.5rem)" } : undefined}
+          style={{ zIndex: PIN_Z_MAX + 10, ...(selectedFlight || tripType === "destination" ? { left: "calc(var(--flight-widget-w, 8rem) + 1.5rem)" } : {}) }}
         >
           {/* Only when there's a badge to show: an empty row would still take the column's gap and push the
               Locations panel below the other pills along the top of the map. */}

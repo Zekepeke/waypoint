@@ -39,8 +39,8 @@ export interface PlanningHeaderProps {
   /** Opens the trip's packing list. Omitted for anyone who isn't a member. Shown below lg, where the sidebar's own
    * Packing List button (beside View Calendar) is hidden. */
   onPacking?: () => void;
-  /** Finish the trip's planning (owners and editors): it opens as the trip and its photo album from then on. */
-  onFinish?: () => void;
+  /** Start the trip (owners and editors, Story 5): it opens day by day, with its photo album, from then on. */
+  onStart?: () => void;
   /** Opens the trip's version history. Omitted for anyone who can't restore a version (only owners and editors can). */
   onVersionHistory?: () => void;
   /** The signed-in user's role on this trip, shown as a badge by the title. */
@@ -115,11 +115,12 @@ export default function PlanningHeader({
   isUpdatingDates = false,
   onConfirmDates,
   onDateValidationError,
+  onBack,
   onShare,
   onCopy,
   onMembers,
   onPacking,
-  onFinish,
+  onStart,
   onVersionHistory,
   role = null,
   viewers = [],
@@ -187,8 +188,23 @@ export default function PlanningHeader({
     <header className="relative shrink-0 border-b border-border bg-panel flex flex-col z-40">
       {/* Row 1: Trip Title, Subtitle, Date Picker, Member Avatars, Share Button */}
       <div className="min-h-16 py-2 px-3 sm:px-6 lg:px-8 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        {/* Left: Title and Subtitle */}
-        <div className="min-w-[min(100%,14rem)] flex-1 basis-56">
+        {/* Left: back to My Trips (the planner has no site nav over it), then the title and subtitle */}
+        <div className="min-w-[min(100%,14rem)] flex-1 basis-56 flex items-center gap-3">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label="Back to My Trips"
+              title="Back to My Trips"
+              className="shrink-0 flex items-center justify-center w-9 h-9 rounded-full border border-border/80 bg-surface/80 text-muted hover:text-ink hover:border-amber transition-colors cursor-pointer shadow-2xs"
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2"
+                strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M10 3L5 8l5 5" />
+              </svg>
+            </button>
+          )}
+          <div className="min-w-0 flex-1">
           <EditableTripTitle title={tripTitle || "Waypoint"} canEdit={canEditTitle} onRename={onRenameTrip} />
           <p className="text-xs text-muted font-medium mt-0.5 truncate">
             {subtitleLabel}
@@ -206,6 +222,7 @@ export default function PlanningHeader({
               </span>
             )}
           </p>
+          </div>
         </div>
 
         {/* Center: a failed save (saving is automatic, so nothing shows while it works) & Simplified Budget Pill */}
@@ -311,16 +328,6 @@ export default function PlanningHeader({
             </Link>
           )}
 
-          {onFinish && (
-            <button
-              type="button"
-              onClick={onFinish}
-              className="rounded-full border border-stone-800 bg-stone-900 px-4 py-1.5 text-xs sm:text-sm font-semibold text-white hover:bg-amber hover:border-amber transition-colors cursor-pointer shadow-2xs"
-            >
-              Finish trip plan
-            </button>
-          )}
-
           {onVersionHistory && (
             <button
               type="button"
@@ -369,6 +376,17 @@ export default function PlanningHeader({
           >
             Share
           </button>
+
+          {/* Start trip: the next step once the plan's ready, last in the row (the far right) */}
+          {onStart && (
+            <button
+              type="button"
+              onClick={onStart}
+              className="rounded-full border border-stone-800 bg-stone-900 px-4 py-1.5 text-xs sm:text-sm font-semibold text-white hover:bg-amber hover:border-amber transition-colors cursor-pointer shadow-2xs"
+            >
+              Start trip
+            </button>
+          )}
         </div>
       </div>
 

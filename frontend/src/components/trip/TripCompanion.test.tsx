@@ -401,3 +401,163 @@ describe("the day's weather hour by hour, and each activity's", () => {
     expect(screen.getByLabelText("Rain, 70°F, 60% chance of rain")).toBeInTheDocument();
   });
 });
+
+describe("traveling mode: each day a checklist (Story 5)", () => {
+  const STARTED = { ...TRIP, status: "traveling", currentDay: 2, completedDays: {} } as unknown as TripResponse;
+  const state = (extra: Record<string, unknown> = {}) => ({
+    status: "traveling" as const, currentDay: 2, totalDays: 3, version: 3,
+    completedDays: { "1": { at: "2026-06-01T21:00:00Z", by: "uid-2" } },
+    checkoffs: [{ scope: "group" as const, day: 1, activityKey: "p-Belém Tower", name: "Belém Tower",
+                  checkedAt: "2026-06-01T10:15:00", checkedBy: "uid-2", checkedByUsername: "ana" }],
+    ...extra,
+  });
+  const companion = (props: Partial<Parameters<typeof TripCompanion>[0]> = {}) => render(
+    <TripCompanion trip={STARTED} plan={PLAN} now={at("2026-07-01T12:00:00")} travel={state()}
+      onSetDone={vi.fn(async () => {})} onFinishDay={vi.fn(async () => {})} {...props} />,
+  );
+
+  it("opens on the current day, its activities in order with how many are done", () => {
+    companion();
+    expect(screen.getByRole("tab", { name: /^Day 2/ })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: /^Day 2/ })).toHaveTextContent("Current day");
+    expect(screen.getByText("0 of 2 done")).toBeInTheDocument();
+    expect(screen.getAllByRole("checkbox").map((c) => c.getAttribute("aria-label")))
+      .toEqual(["Pena Palace done", "Quinta da Regaleira done"]);
+    expect(screen.getAllByRole("checkbox").every((c) => !(c as HTMLInputElement).disabled)).toBe(true);
+  });
+
+  it("checks off an activity and unchecks it, by its key", async () => {
+    const onSetDone = vi.fn(async () => {});
+    const { rerender } = companion({ onSetDone });
+    await userEvent.click(screen.getByRole("checkbox", { name: "Pena Palace done" }));
+    expect(onSetDone).toHaveBeenCalledWith(2, "p-Pena Palace", "group", true);
+    // The page answers with the new state: it's done, with the time and who, and the count goes up.
+    const checked = state({ checkoffs: [{ scope: "group", day: 2, activityKey: "p-Pena Palace", name: "Pena Palace",
+      checkedAt: "2026-06-02T14:05:00", checkedBy: "uid-1", checkedByUsername: "traveler" }] });
+    rerender(<TripCompanion trip={STARTED} plan={PLAN} now={at("2026-07-01T12:00:00")} travel={checked}
+      onSetDone={onSetDone} onFinishDay={vi.fn(async () => {})} />);
+    expect(screen.getByRole("checkbox", { name: "Pena Palace done" })).toBeChecked();
+    expect(screen.getByText("Done 2:05 PM · by traveler")).toBeInTheDocument();
+    expect(screen.getByText("1 of 2 done")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("checkbox", { name: "Pena Palace done" }));
+    expect(onSetDone).toHaveBeenLastCalledWith(2, "p-Pena Palace", "group", false);
+  });
+
+  it("shows a finished day locked, with what was done, and a later day not open yet", async () => {
+    companion();
+    await userEvent.click(screen.getByRole("tab", { name: /^Day 1/ }));
+    expect(screen.getByRole("tab", { name: /^Day 1/ })).toHaveTextContent("✓");
+    expect(screen.getByText("1 of 2 done")).toBeInTheDocument();
+    expect(screen.getByText("Finished · locked")).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Belém Tower done" })).toBeChecked();
+    expect(screen.getAllByRole("checkbox").every((c) => (c as HTMLInputElement).disabled)).toBe(true);
+    expect(screen.queryByRole("button", { name: /^Finish/ })).toBeNull();
+  });
+
+  it("asks first, saying what's left unchecked, and can be put off", async () => {
+    const onFinishDay = vi.fn(async () => {});
+    companion({ onFinishDay });
+    await userEvent.click(screen.getByRole("button", { name: "Finish Day 2" }));
+    const dialog = screen.getByRole("dialog", { name: "Finish Day 2?" });
+    expect(dialog).toHaveTextContent("2 of the day's 2 activities aren't checked off.");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Not yet" }));
+    expect(onFinishDay).not.toHaveBeenCalled();
+  });
+
+  it("says one activity isn't checked off, not \"aren't\"", async () => {
+    companion({ travel: state({ checkoffs: [{ scope: "group", day: 2, activityKey: "p-Pena Palace", name: "Pena Palace",
+      checkedAt: "2026-06-02T10:00:00", checkedBy: "uid-1", checkedByUsername: "traveler" }] }) });
+    await userEvent.click(screen.getByRole("button", { name: "Finish Day 2" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("1 of the day's 2 activities isn't checked off.");
+  });
+
+  it("finishes the day once it's confirmed", async () => {
+    const onFinishDay = vi.fn(async () => {});
+    companion({ onFinishDay });
+    await userEvent.click(screen.getByRole("button", { name: "Finish Day 2" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Finish day" }));
+    expect(onFinishDay).toHaveBeenCalledWith(2);
+  });
+
+  it("on the last day, finishing it finishes the trip", async () => {
+    companion({ travel: state({ currentDay: 3 }) });
+    expect(screen.getByRole("tab", { name: /^Day 3/ })).toHaveAttribute("aria-selected", "true");
+    await userEvent.click(screen.getByRole("button", { name: "Finish the trip" }));
+    expect(screen.getByRole("dialog", { name: "Finish the trip?" })).toHaveTextContent("completes the trip");
+  });
+
+  it("follows the trip to its next day when it moves on", () => {
+    const { rerender } = companion();
+    rerender(<TripCompanion trip={STARTED} plan={PLAN} now={at("2026-07-01T12:00:00")} travel={state({ currentDay: 3 })}
+      onSetDone={vi.fn(async () => {})} onFinishDay={vi.fn(async () => {})} />);
+    expect(screen.getByRole("tab", { name: /^Day 3/ })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("says why a check-off didn't save", async () => {
+    companion({ onSetDone: vi.fn(async () => { throw new Error("Only the current day's activities can be checked off."); }) });
+    await userEvent.click(screen.getByRole("checkbox", { name: "Pena Palace done" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Only the current day's activities");
+  });
+
+  it("switches to the member's own plan of the day, checked off for them alone", async () => {
+    const onSetDone = vi.fn(async () => {});
+    const mine = { dayId: "2026-06-02", stopName: "Sintra", groupStopName: "Sintra", stopChanged: false,
+      updatedAt: "", activities: [{ placeId: "p-Monserrate", name: "Monserrate Palace", category: "garden",
+        startTime: "10:00", endTime: "12:00", location: { lat: 38.79, lng: -9.42 } }] };
+    companion({ onSetDone, myPlans: [mine] });
+    await userEvent.click(screen.getByRole("button", { name: "My plan" }));
+    expect(screen.getByText("0 of 1 done")).toBeInTheDocument();
+    expect(within(screen.getByTestId("map")).getByRole("button", { name: "Pin Monserrate Palace" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("checkbox", { name: "Monserrate Palace done" }));
+    expect(onSetDone).toHaveBeenCalledWith(2, "p-Monserrate", "mine", true);
+  });
+
+  it("is only a schedule to look at without traveling mode", () => {
+    render(<TripCompanion trip={TRIP} plan={PLAN} now={at("2026-06-02T12:00:00")} />);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Finish/ })).toBeNull();
+  });
+});
+
+describe("reviewing places while traveling (Story 5)", () => {
+  const STARTED = { ...TRIP, status: "traveling", currentDay: 2, completedDays: {} } as unknown as TripResponse;
+  const travel = {
+    status: "traveling" as const, currentDay: 2, totalDays: 3, version: 3, completedDays: {},
+    checkoffs: [{ scope: "group" as const, day: 2, activityKey: "p-Quinta da Regaleira", name: "Quinta da Regaleira",
+                  checkedAt: "2026-06-02T15:00:00", checkedBy: "uid-2", checkedByUsername: "ana" }],
+  };
+  const reviews = {
+    reviews: [{ activityKey: "p-Quinta da Regaleira", placeName: "Quinta da Regaleira", day: 2, uid: "uid-2",
+      username: "ana", stars: 4, text: "The well!", createdAt: "2026-06-02T16:00:00Z", updatedAt: "2026-06-02T16:00:00Z" }],
+    places: { "p-Quinta da Regaleira": { average: 4, count: 1 } },
+  };
+
+  it("asks for stars and a review right after a place is checked off", async () => {
+    const onSaveReview = vi.fn(async () => {});
+    render(<TripCompanion trip={STARTED} plan={PLAN} now={at("2026-07-01T12:00:00")} travel={travel}
+      onSetDone={vi.fn(async () => {})} reviews={reviews} myUid="uid-1" onSaveReview={onSaveReview} />);
+    await userEvent.click(screen.getByRole("checkbox", { name: "Pena Palace done" }));
+    const form = await screen.findByRole("form", { name: "Review Pena Palace" });
+    await userEvent.click(within(form).getByRole("radio", { name: /^5 stars/ }));
+    await userEvent.type(within(form).getByLabelText("Your review of Pena Palace"), "Like a fairy tale");
+    await userEvent.click(within(form).getByRole("button", { name: "Save review" }));
+    expect(onSaveReview).toHaveBeenCalledWith("p-Pena Palace", 5, "Like a fairy tale");
+    await waitFor(() => expect(screen.queryByRole("form", { name: "Review Pena Palace" })).toBeNull());
+  });
+
+  it("shows each place's average with its stop, and lets a checked-off one be reviewed later", async () => {
+    render(<TripCompanion trip={STARTED} plan={PLAN} now={at("2026-07-01T12:00:00")} travel={travel}
+      onSetDone={vi.fn(async () => {})} reviews={reviews} myUid="uid-1" onSaveReview={vi.fn(async () => {})} />);
+    expect(screen.getByRole("button", { name: /4\.0/ })).toHaveTextContent("· 1 review");
+    // Checked off by someone else, not reviewed by this member yet: they can.
+    await userEvent.click(screen.getByRole("button", { name: "Review it" }));
+    expect(screen.getByText("How was Quinta da Regaleira?")).toBeInTheDocument();
+  });
+
+  it("doesn't ask when the check-off is undone", async () => {
+    render(<TripCompanion trip={STARTED} plan={PLAN} now={at("2026-07-01T12:00:00")} travel={travel}
+      onSetDone={vi.fn(async () => {})} reviews={reviews} myUid="uid-1" onSaveReview={vi.fn(async () => {})} />);
+    await userEvent.click(screen.getByRole("checkbox", { name: "Quinta da Regaleira done" }));
+    expect(screen.queryByRole("form")).toBeNull();
+  });
+});

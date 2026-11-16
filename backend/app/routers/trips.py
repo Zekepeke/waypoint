@@ -1124,20 +1124,28 @@ def set_trip_finished(
     caller: UserOut = Depends(require_profile),
     db: FirestoreClient = Depends(get_db),
 ) -> TripOut:
-    """Finish the trip's planning (owners and editors): from then on its people open the trip itself and its shared
-    photo album rather than the planner. Or take it back to planning (the owner only). 409 trip_conflict if the trip
+    """Finish the trip's planning (owners and editors), the same as POST /trips/{tripId}/start: from then on its
+    people open the trip itself, day by day, and its shared photo album rather than the planner. Or take it back to
+    planning (the owner only), which starts its days over. 409 trip_conflict if the trip
     is no longer at expectedVersion. The others on the trip are told, as for any edit."""
     from datetime import timezone
 
     from app.errors import OwnerOnly, TripNotFound
     from app.repositories import trip_versions as versions, trips as trips_repo
 
+    from app.services import travel
+
     if not payload.finished and trip.trip_members[caller.uid].role != "owner":
         raise OwnerOnly("Only the trip's owner can take it back to planning.")
     recommender_service.wait_for_pending_save_sync(trip.id)  # a generation still saving bumps the version first
-    now = datetime.now(timezone.utc)
-    fields = {"finishedAt": now, "finishedBy": caller.uid} if payload.finished else {"finishedAt": None, "finishedBy": None, "wrappedBenchmark": None}
-    versions.mutate_trip(db, trip.id, expected_version, caller.uid, lambda _t, _ref, _data: fields)
+    def apply(_t, _ref, data):  # type: ignore[no-untyped-def]
+        if not payload.finished:
+            return {**travel.planning_fields(), "wrappedBenchmark": None}  # its days start over when it's started again
+        if data.get("finishedAt"):
+            return {}  # already started: its days stay where they are
+        return travel.started_fields(caller.uid, datetime.now(timezone.utc))
+
+    versions.mutate_trip(db, trip.id, expected_version, caller.uid, apply)
     updated = trips_repo.get_trip(db, trip.id)
     if updated is None:
         raise TripNotFound()
