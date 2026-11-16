@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { signedIn } from "@/test/authContext";
 import { router, setPathname } from "@/test/navigation";
@@ -16,14 +16,29 @@ vi.mock("@/context/AuthContext", () => import("@/test/authContext"));
 vi.mock("@/components/trip/TripCompanion", async () => {
   const { useEffect } = await import("react");
   return {
-    default: function Companion({ trip, onDayChange, onWriteAbout, readOnly }: {
+    default: function Companion({ trip, onDayChange, onWriteAbout, readOnly, travel, onSetDone, onFinishDay, reviews,
+      onSaveReview }: {
       trip: { name: string }; onDayChange?: (d: number) => void; onWriteAbout?: (place: unknown) => void;
-      readOnly?: boolean;
+      readOnly?: boolean; travel?: { currentDay: number | null; checkoffs: unknown[] } | null;
+      onSetDone?: (day: number, key: string, scope: string, done: boolean) => Promise<void>;
+      onFinishDay?: (day: number) => Promise<void>;
+      reviews?: { reviews: unknown[] } | null; onSaveReview?: (key: string, stars: number, text: string) => Promise<void>;
     }) {
       useEffect(() => onDayChange?.(2), [onDayChange]);
       return (
-        <div data-testid="companion" data-readonly={readOnly ? "yes" : "no"}>
+        <div data-testid="companion" data-readonly={readOnly ? "yes" : "no"}
+          data-day={travel?.currentDay ?? ""} data-checked={travel?.checkoffs.length ?? 0}
+          data-reviews={reviews?.reviews.length ?? 0}>
+          <button type="button" onClick={() => void onSaveReview?.("belem", 5, "Lovely")}>Review Belém Tower</button>
           Plan of {trip.name}
+          {/* Traveling mode: checking off the day's first activity, and finishing the day */}
+          <button type="button" onClick={() => void onSetDone?.(travel?.currentDay ?? 1, "belem", "group", true)}>
+            Check off Belém Tower
+          </button>
+          <button type="button"
+            onClick={() => onFinishDay?.(travel?.currentDay ?? 1).catch((e: Error) => { (window as { lastError?: string }).lastError = e.message; })}>
+            Finish the day
+          </button>
           {/* An activity's card on the map: "Write about it" */}
           <button type="button" onClick={() => onWriteAbout?.({ id: "x", name: "Belém Tower", placeId: "belem", dayNumber: 1 })}>
             Write about Belém Tower
@@ -42,11 +57,28 @@ const api = vi.hoisted(() => ({
   fetchAlbumImage: vi.fn(),
   setTripFinished: vi.fn(),
   endTrip: vi.fn(),
+  finishTravelDay: vi.fn(),
   getTripJournal: vi.fn(),
   addJournalEntry: vi.fn(),
   deleteJournalEntry: vi.fn(),
 }));
 vi.mock("@/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/api")>()), ...api }));
+
+const travelApi = vi.hoisted(() => ({
+  getTravelState: vi.fn(), setActivityDone: vi.fn(), getPlaceReviews: vi.fn(), savePlaceReview: vi.fn(),
+  deletePlaceReview: vi.fn(),
+}));
+vi.mock("@/lib/travel", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/travel")>()), ...travelApi }));
+vi.mock("@/lib/personalPlans", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/personalPlans")>()),
+  fetchPersonalPlans: vi.fn(async () => []),
+}));
+
+/** The trip's travel state (Story 5): on day 2 of 3, day 1 finished, nothing checked off yet. */
+const travelState = (extra: Record<string, unknown> = {}) => ({
+  status: "traveling", currentDay: 2, totalDays: 3, completedDays: { "1": { at: "2026-06-01T21:00:00Z", by: "uid-2" } },
+  checkoffs: [], version: 4, ...extra,
+});
 
 const prepare = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/albumPhoto", async (importOriginal) => ({
@@ -78,6 +110,9 @@ const photo = (id: string, extra: Record<string, unknown> = {}) => ({
 
 beforeEach(() => {
   Object.values(api).forEach((f) => f.mockReset());
+  Object.values(travelApi).forEach((f) => f.mockReset());
+  travelApi.getTravelState.mockResolvedValue(travelState());
+  travelApi.getPlaceReviews.mockResolvedValue({ reviews: [], places: {} });
   prepare.mockReset();
   signedIn();
   setPathname("/trip-album", "id=trip-1");
@@ -199,7 +234,7 @@ describe("a trip's shared photo album", () => {
   it("opens on the trip's plan (schedule and map), its photos a tab away", async () => {
     render(<TripAlbumPage />);
     expect(await screen.findByTestId("companion")).toHaveTextContent("Plan of Lisbon with friends");
-    expect(screen.getByRole("tab", { name: "Plan" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Today" })).toHaveAttribute("aria-selected", "true");
     expect(screen.queryByLabelText("Choose photos to add")).toBeNull();
     await userEvent.click(screen.getByRole("tab", { name: "Photos (2)" }));
     expect(screen.queryByTestId("companion")).toBeNull();
@@ -209,7 +244,7 @@ describe("a trip's shared photo album", () => {
   it("opens the album only once the trip's plan is finished", async () => {
     api.getTripWorkspace.mockResolvedValue({ ...WORKSPACE, trip: { ...WORKSPACE.trip, finishedAt: null } });
     render(<TripAlbumPage />);
-    expect(await screen.findByText("The photo album opens once the trip's plan is finished.")).toBeInTheDocument();
+    expect(await screen.findByText("The trip and its photo album open once the trip is started.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Go to the planner" })).toHaveAttribute("href", "/trip-planning?id=trip-1");
     expect(screen.queryByLabelText("Choose photos to add")).toBeNull();
   });
@@ -367,7 +402,7 @@ describe("a trip's shared photo album", () => {
       takenAt: null, gps: null }); // nothing in the photo to go on
     render(<TripAlbumPage />);
     await screen.findByTestId("companion");
-    expect(screen.getByRole("tab", { name: "Plan" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Today" })).toHaveAttribute("aria-selected", "true");
 
     // A journal entry: about the day the plan shows.
     await userEvent.click(screen.getByRole("button", { name: "Add to the album" }));
@@ -483,25 +518,83 @@ describe("a trip's shared photo album", () => {
   });
 
   describe("how far into the trip it is", () => {
-    afterEach(() => vi.useRealTimers());
-    const on = (iso: string) => vi.useFakeTimers({ toFake: ["Date"], now: new Date(iso) });
-
-    it("shows the day it is of all of them, as a bar", async () => {
-      on("2026-06-02T12:00:00");
+    it("shows the day the travelers are on and the days finished, as a bar", async () => {
       render(<TripAlbumPage />);
       const bar = await screen.findByRole("progressbar", { name: "How far into the trip" });
       expect(bar).toHaveAttribute("aria-valuetext", "Day 2 of 3");
-      expect(screen.getByText("1 to go")).toBeInTheDocument();
+      expect(bar).toHaveAttribute("aria-valuenow", "1");
+      expect(screen.getByText("1 of 3 days finished · 1 to go")).toBeInTheDocument();
     });
 
-    it("before it starts, how long until it does; after it, done", async () => {
-      on("2026-05-29T12:00:00");
-      const { unmount } = render(<TripAlbumPage />);
-      expect(await screen.findByRole("progressbar")).toHaveAttribute("aria-valuetext", "Starts in 3 days");
-      unmount();
-      on("2026-06-10T12:00:00");
+    it("says when it's complete", async () => {
+      travelApi.getTravelState.mockResolvedValue(travelState({ status: "completed", currentDay: 3 }));
       render(<TripAlbumPage />);
       expect(await screen.findByRole("progressbar")).toHaveAttribute("aria-valuetext", "Trip complete");
+      expect(screen.getByText(/This trip is complete/)).toBeInTheDocument();
+    });
+  });
+
+  describe("traveling mode", () => {
+    it("opens the Today tab on the day the travelers are on", async () => {
+      render(<TripAlbumPage />);
+      expect(await screen.findByRole("tab", { name: "Today" })).toHaveAttribute("aria-selected", "true");
+      await waitFor(() => expect(screen.getByTestId("companion")).toHaveAttribute("data-day", "2"));
+    });
+
+    it("checks off an activity and shows the trip's new state", async () => {
+      const done = { scope: "group", day: 2, activityKey: "belem", name: "Belém Tower", checkedAt: "2026-06-02T10:00:00Z",
+                     checkedBy: "uid-1", checkedByUsername: "traveler" };
+      travelApi.setActivityDone.mockResolvedValue(travelState({ checkoffs: [done] }));
+      render(<TripAlbumPage />);
+      await waitFor(() => expect(screen.getByTestId("companion")).toHaveAttribute("data-day", "2"));
+      await userEvent.click(screen.getByRole("button", { name: "Check off Belém Tower" }));
+      await waitFor(() => expect(screen.getByTestId("companion")).toHaveAttribute("data-checked", "1"));
+      expect(travelApi.setActivityDone).toHaveBeenCalledWith("trip-1", 2, "belem", "group", true);
+    });
+
+    it("finishing the day moves the trip on to the next one", async () => {
+      api.finishTravelDay.mockResolvedValue({ ...WORKSPACE.trip, status: "traveling", currentDay: 3, version: 5,
+        completedDays: { "1": { at: "", by: "uid-2" }, "2": { at: "", by: "uid-1" } } });
+      render(<TripAlbumPage />);
+      await waitFor(() => expect(screen.getByTestId("companion")).toHaveAttribute("data-day", "2"));
+      await userEvent.click(screen.getByRole("button", { name: "Finish the day" }));
+      await waitFor(() => expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuetext", "Day 3 of 3"));
+      expect(api.finishTravelDay).toHaveBeenCalledWith("trip-1", 2);
+      expect(screen.getByTestId("companion")).toHaveAttribute("data-day", "3");
+    });
+
+    it("finishing the last day completes the trip", async () => {
+      travelApi.getTravelState.mockResolvedValue(travelState({ currentDay: 3 }));
+      api.finishTravelDay.mockResolvedValue({ ...WORKSPACE.trip, status: "completed", currentDay: 3,
+        endedAt: "2026-06-03T21:00:00Z", completedDays: { "1": { at: "", by: "" }, "2": { at: "", by: "" }, "3": { at: "", by: "" } } });
+      render(<TripAlbumPage />);
+      await waitFor(() => expect(screen.getByTestId("companion")).toHaveAttribute("data-day", "3"));
+      await userEvent.click(screen.getByRole("button", { name: "Finish the day" }));
+      expect(await screen.findByText(/This trip is complete/)).toBeInTheDocument();
+      expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuetext", "Trip complete");
+      expect(screen.getByTestId("companion")).toHaveAttribute("data-readonly", "yes");
+    });
+
+    it("loads the places' reviews and saves the member's own", async () => {
+      const saved = { activityKey: "belem", placeName: "Belém Tower", day: 2, uid: "uid-1", username: "traveler",
+                      stars: 5, text: "Lovely", createdAt: "", updatedAt: "" };
+      travelApi.savePlaceReview.mockResolvedValue({ reviews: [saved], places: { belem: { average: 5, count: 1 } } });
+      render(<TripAlbumPage />);
+      await waitFor(() => expect(travelApi.getPlaceReviews).toHaveBeenCalledWith("trip-1"));
+      await userEvent.click(await screen.findByRole("button", { name: "Review Belém Tower" }));
+      expect(travelApi.savePlaceReview).toHaveBeenCalledWith("trip-1", "belem", 5, "Lovely");
+      await waitFor(() => expect(screen.getByTestId("companion")).toHaveAttribute("data-reviews", "1"));
+    });
+
+    it("catches up when someone else finished the day first", async () => {
+      const { ApiError } = await import("@/lib/api");
+      api.finishTravelDay.mockRejectedValue(new ApiError(409, "DAY_NOT_CURRENT", "That day isn't the trip's current day."));
+      render(<TripAlbumPage />);
+      await waitFor(() => expect(screen.getByTestId("companion")).toHaveAttribute("data-day", "2"));
+      travelApi.getTravelState.mockResolvedValue(travelState({ currentDay: 3 }));
+      await userEvent.click(screen.getByRole("button", { name: "Finish the day" }));
+      await waitFor(() => expect(screen.getByTestId("companion")).toHaveAttribute("data-day", "3"));
+      expect((window as { lastError?: string }).lastError).toMatch(/already finished that day/);
     });
   });
 
@@ -513,14 +606,14 @@ describe("a trip's shared photo album", () => {
       api.getTripWorkspace.mockResolvedValue(owned);
       api.endTrip.mockResolvedValue({ ...owned.trip, endedAt: "2026-06-04T10:00:00Z" });
       render(<TripAlbumPage />);
-      await userEvent.click(await screen.findByRole("button", { name: "End trip" }));
-      const dialog = screen.getByRole("dialog", { name: "End this trip?" });
+      await userEvent.click(await screen.findByRole("button", { name: "End trip early" }));
+      const dialog = screen.getByRole("dialog", { name: "End this trip early?" });
       expect(dialog).toHaveTextContent("can't be changed");
       await userEvent.click(within(dialog).getByRole("button", { name: "Keep it going" }));
       expect(api.endTrip).not.toHaveBeenCalled();
 
-      await userEvent.click(screen.getByRole("button", { name: "End trip" }));
-      await userEvent.click(within(screen.getByRole("dialog", { name: "End this trip?" })).getByRole("button", { name: "End trip" }));
+      await userEvent.click(screen.getByRole("button", { name: "End trip early" }));
+      await userEvent.click(within(screen.getByRole("dialog", { name: "End this trip early?" })).getByRole("button", { name: "End trip" }));
       await waitFor(() => expect(api.endTrip).toHaveBeenCalledWith("trip-1"));
       expect(router.push).toHaveBeenCalledWith("/trip-review?id=trip-1");
     });
@@ -529,7 +622,7 @@ describe("a trip's shared photo album", () => {
       api.getTripWorkspace.mockResolvedValue(owned);
       api.endTrip.mockRejectedValue(new Error("offline"));
       render(<TripAlbumPage />);
-      await userEvent.click(await screen.findByRole("button", { name: "End trip" }));
+      await userEvent.click(await screen.findByRole("button", { name: "End trip early" }));
       await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "End trip" }));
       expect(await screen.findByRole("alert")).toHaveTextContent("couldn't end the trip");
       expect(router.push).not.toHaveBeenCalledWith("/trip-review?id=trip-1");
@@ -538,19 +631,19 @@ describe("a trip's shared photo album", () => {
     it("isn't offered to anyone but the owner", async () => {
       render(<TripAlbumPage />);
       await screen.findByRole("heading", { level: 1 });
-      expect(screen.queryByRole("button", { name: "End trip" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "End trip early" })).toBeNull();
     });
 
     it("an ended trip is kept as it was: nothing to add, remove, or take back to planning", async () => {
       api.getTripWorkspace.mockResolvedValue({ ...owned, trip: { ...owned.trip, endedAt: "2026-06-04T10:00:00Z" } });
       render(<TripAlbumPage />);
-      expect(await screen.findByText(/This trip has ended/)).toBeInTheDocument();
+      expect(await screen.findByText(/This trip is complete/)).toBeInTheDocument();
       expect(screen.getByRole("link", { name: "Review the trip" })).toHaveAttribute("href", "/trip-review?id=trip-1");
       expect(screen.getByTestId("companion")).toHaveAttribute("data-readonly", "yes"); // no photo or entry from a card
       expect(screen.queryByRole("button", { name: "Add to the album" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Back to planning" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "End trip" })).toBeNull();
-      expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuetext", "Trip ended");
+      expect(screen.queryByRole("button", { name: "End trip early" })).toBeNull();
+      expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuetext", "Trip complete");
       await userEvent.click(screen.getByRole("tab", { name: /^Photos/ }));
       await userEvent.click(screen.getByRole("button", { name: "Open photo at Belém Tower" }));
       expect(screen.queryByRole("button", { name: "Remove photo" })).toBeNull();

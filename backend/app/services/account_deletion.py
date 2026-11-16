@@ -10,6 +10,7 @@ from app.dependencies import AuthenticatedUser
 from app.errors import RequiresRecentLogin
 from app.firebase import auth, init_app
 from app.repositories import invites as invites_repo, personal_plans as personal_plans_repo, trip_membership, trips as trips_repo, users as users_repo
+from app.repositories import travel as travel_repo
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +38,7 @@ def _delete_trips(db: FirestoreClient, uid: str) -> dict[str, int]:
     for trip_id in trip_membership.trip_ids_for_user(db, uid):
         # Before leaving: once they are off the trip a retry no longer finds it, and the plans would be left behind.
         personal_plans_repo.delete_for_user(db, trip_id, uid)
+        travel_repo.delete_for_user(db, trip_id, uid)  # their own check-offs and their place reviews
         outcome, new_owner = trip_membership.leave_trip(db, trip_id, uid)
         if outcome == "sole_member":
             trips_repo.delete_trip(db, trip_id)

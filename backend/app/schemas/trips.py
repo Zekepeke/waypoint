@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Annotated, Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, computed_field, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
 from app.schemas.flights import FlightRouteResponse, SideTripFlights, sync_preferred_airlines
@@ -612,6 +612,16 @@ class SuggestionVotesOut(_CamelModel):
     must_visit_removed: Optional[str] = None  # the name of a group pick this vote left below a majority
 
 
+class DayCompletion(_CamelModel):
+    """A trip day the travelers finished (POST /trips/{tripId}/travel/days/{day}/finish): when, and by whom."""
+
+    at: datetime
+    by: str
+
+
+TripStatus = Literal["planning", "traveling", "completed"]
+
+
 class TripOut(_CamelModel):
     id: str
     name: str
@@ -692,6 +702,11 @@ class TripOut(_CamelModel):
     # can be changed from then on (app/services/trip_ended.py), and it goes on to its review.
     ended_at: Optional[datetime] = None
     ended_by: Optional[str] = None
+    # Traveling mode (Sprint 3, Story 5; app/services/travel.py): the day the travelers are on, from 1 (None while
+    # it's being planned), and the days they've finished, by day number ("1", "2", ...). Finishing the last day
+    # ends the trip.
+    current_day: Optional[int] = None
+    completed_days: dict[str, DayCompletion] = Field(default_factory=dict)
     # Set only on what a visitor (not a member) is sent: its dates are moved and its hotels and flights are generic
     # (app/services/shared_view.py), so the page shows Day 1, Day 2... and "Hotel" / "Flight".
     details_hidden: bool = False
@@ -739,6 +754,21 @@ class TripOut(_CamelModel):
             })
             for m in self.must_visit
         ]
+        return self
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def status(self) -> TripStatus:
+        """Where the trip is: being planned; traveling (started, finishedAt set); or completed (ended)."""
+        if self.ended_at is not None:
+            return "completed"
+        return "traveling" if self.finished_at is not None else "planning"
+
+    @model_validator(mode="after")
+    def _day_one_when_started_before_days(self) -> "TripOut":
+        """A trip started before traveling mode kept its days (only finishedAt set) is on its first day."""
+        if self.finished_at is not None and self.ended_at is None and self.current_day is None:
+            self.current_day = 1
         return self
 
     @model_validator(mode="after")

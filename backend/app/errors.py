@@ -305,6 +305,27 @@ class TripNotFinished(DomainError): ...
 class TripEnded(DomainError): ...
 
 
+class TripAlreadyStarted(DomainError): ...
+
+
+class TripNotTraveling(DomainError): ...
+
+
+class DayNotCurrent(DomainError): ...
+
+
+class DayLocked(DomainError): ...
+
+
+class TripActivityNotFound(DomainError): ...
+
+
+class NotCheckedOff(DomainError): ...
+
+
+class PlaceReviewNotFound(DomainError): ...
+
+
 class JournalEntryNotFound(DomainError): ...
 
 
@@ -402,6 +423,14 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
                            "Only whoever wrote an entry, or the trip's owner, can remove it.", None),
     TripNotFinished: (409, "TRIP_NOT_FINISHED", "The photo album opens once the trip's planning is finished.", None),
     TripEnded: (409, "TRIP_ENDED", "This trip has ended, so it can't be changed any more.", None),
+    TripAlreadyStarted: (409, "TRIP_ALREADY_STARTED", "This trip has already been started.", None),
+    TripNotTraveling: (409, "TRIP_NOT_TRAVELING", "Start the trip first.", None),
+    DayNotCurrent: (409, "DAY_NOT_CURRENT", "That day isn't the trip's current day. Refresh to see where the trip is.",
+                    None),
+    DayLocked: (409, "DAY_LOCKED", "Only the current day's activities can be checked off.", None),
+    TripActivityNotFound: (404, "ACTIVITY_NOT_FOUND", "That activity isn't on that day of the trip.", None),
+    NotCheckedOff: (409, "NOT_CHECKED_OFF", "Check a place off before reviewing it.", None),
+    PlaceReviewNotFound: (404, "PLACE_REVIEW_NOT_FOUND", "You haven't reviewed that place.", None),
     AlbumLocationInvalid: (422, "ALBUM_LOCATION_INVALID", "That location couldn't be read. Pick it again.", "location"),
     AlbumFull: (409, "ALBUM_FULL", "This trip's album is full. Remove a few photos to add more.", None),
     AlbumPhotoNotYours: (403, "ALBUM_PHOTO_NOT_YOURS", "Only whoever added a photo, or the trip's owner, can remove it.",

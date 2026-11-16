@@ -722,6 +722,51 @@ html[data-lp-sky='dark']:not([data-theme='dark']) .wp-navbar--landing .wp-accoun
 /* An activity's weather, under its time */
 .wp-companion-stop-weather { display: flex; align-items: center; gap: 0.25rem; margin-top: 0.3rem; font-weight: var(--font-weight-regular, 400); font-size: 0.72rem; color: var(--color-text-secondary); }
 .wp-companion-stop-rain { color: var(--color-accent); }
+/* Traveling mode (Story 5): each day a checklist, its progress, finished days locked */
+.wp-companion-day[data-state='current']:not([aria-selected='true']) { border-color: var(--color-accent); }
+.wp-companion-day[data-state='finished']:not([aria-selected='true']) { background: var(--color-surface-muted); }
+.wp-companion-day-mark { color: var(--color-success, var(--color-accent)); }
+.wp-companion-day[aria-selected='true'] .wp-companion-day-mark { color: inherit; }
+.wp-companion-plan-switch { margin: var(--space-2) 0; }
+.wp-companion-checklist-bar { display: grid; gap: var(--space-1); margin: var(--space-2) 0 var(--space-3); }
+.wp-companion-progress { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); font-size: 0.8rem; }
+.wp-companion-progress-count { font-weight: var(--font-weight-semibold); }
+.wp-companion-progress-track { position: relative; height: 0.375rem; overflow: hidden; border-radius: var(--radius-full); background: var(--color-surface-muted); }
+.wp-companion-progress-fill { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--color-accent); transition: width 0.3s ease; }
+.wp-companion-lock { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.75rem; color: var(--color-text-secondary); }
+.wp-companion-check { flex: none; width: 1.15rem; height: 1.15rem; accent-color: var(--color-accent); cursor: pointer; }
+.wp-companion-check:disabled { cursor: not-allowed; }
+.wp-companion-stop[data-done] .wp-companion-stop-name { text-decoration: line-through; text-decoration-color: var(--color-text-secondary); }
+.wp-companion-stop[data-done] { background: var(--color-surface-muted); }
+.wp-companion-done { display: block; margin-top: 0.2rem; font-size: 0.72rem; font-weight: var(--font-weight-semibold); color: var(--color-accent); }
+.wp-companion-finish { display: flex; justify-content: flex-end; margin-top: var(--space-4); }
+/* Place reviews (Story 5): asked for after a check-off, and each place's average and reviews */
+.wp-companion-review-row { list-style: none; margin: calc(-1 * var(--space-1)) 0 0 var(--space-6); }
+.wp-companion-review-row:empty { display: none; }
+.wp-review-form { display: grid; gap: var(--space-2); padding: var(--space-3); border: var(--border-line) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
+.wp-review-form-title { font: var(--font-weight-semibold) 0.9rem/1.3 var(--font-display); }
+.wp-review-text { width: 100%; resize: vertical; min-height: 4.5rem; font-size: 0.85rem; }
+.wp-review-form-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
+.wp-stars-input { display: flex; align-items: center; gap: 0.15rem; }
+.wp-star { padding: 0 0.1rem; border: 0; background: none; font-size: 1.35rem; line-height: 1; color: var(--color-border-strong); cursor: pointer; transition: color var(--duration-hover), transform var(--duration-hover); }
+.wp-star[data-on] { color: var(--color-sun, #f5b301); }
+.wp-star:hover { transform: scale(1.1); }
+.wp-star:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: var(--radius-sm); }
+.wp-stars-word { margin-left: var(--space-2); font-size: 0.75rem; color: var(--color-text-secondary); }
+.wp-stars { color: var(--color-sun, #f5b301); letter-spacing: 0.05em; font-size: 0.8rem; }
+.wp-stars-empty { color: var(--color-border-strong); }
+.wp-place-reviews { display: grid; gap: var(--space-2); margin-top: var(--space-1); }
+.wp-place-reviews-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); font-size: 0.78rem; }
+.wp-place-reviews-summary { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0; border: 0; background: none; color: var(--color-text-primary); font: inherit; font-weight: var(--font-weight-semibold); cursor: pointer; }
+.wp-place-reviews-star { color: var(--color-sun, #f5b301); }
+.wp-place-reviews-write, .wp-place-review-actions button { padding: 0; border: 0; background: none; color: var(--color-accent); font: inherit; font-weight: var(--font-weight-semibold); cursor: pointer; }
+.wp-place-reviews-write:hover, .wp-place-review-actions button:hover { text-decoration: underline; }
+.wp-place-reviews-list { display: grid; gap: var(--space-2); }
+.wp-place-review { padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); background: var(--color-surface-muted); }
+.wp-place-review-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-size: 0.75rem; }
+.wp-place-review-who { font-weight: var(--font-weight-semibold); }
+.wp-place-review-text { margin-top: 0.2rem; font-size: 0.82rem; white-space: pre-line; }
+.wp-place-review-actions { display: flex; gap: var(--space-3); margin-top: 0.3rem; font-size: 0.75rem; }
 /* Between two stops: how long it is on foot or by car */
 .wp-companion-leg { display: flex; align-items: center; gap: 0.4rem; margin: -0.15rem 0; padding-left: calc(var(--space-3) + 4.75rem + var(--space-3)); font-size: 0.75rem; color: var(--color-text-secondary); }
 /* The day's flights, drives and hotel nights, before or after its stops */

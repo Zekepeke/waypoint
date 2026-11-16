@@ -18,6 +18,7 @@ import {
   getTripAlbum,
   getTripJournal,
   endTrip,
+  finishTravelDay,
   getTripWorkspace,
   setTripFinished,
   type AlbumLocation,
@@ -35,12 +36,24 @@ import {
   type AlbumPlace,
   type PreparedAlbumPhoto,
 } from "@/lib/albumPhoto";
+import { fetchPersonalPlans, type PersonalPlan } from "@/lib/personalPlans";
 import { shortPlaces } from "@/lib/placeNames";
+import {
+  deletePlaceReview,
+  getPlaceReviews,
+  getTravelState,
+  savePlaceReview,
+  setActivityDone,
+  type CheckoffScope,
+  type PlaceReviews,
+  type TravelState,
+} from "@/lib/travel";
 import { ACCEPT_ATTRIBUTE, TripPhotoError } from "@/lib/tripPhoto";
 
 /**
- * A trip's shared photo album, for the people on it: add photos (checked, compressed, and their day and place
- * filled in from the photo when it says), tag each with the day and place, and see everyone's by day.
+ * A started trip, for the people on it (Story 5): its days one at a time as a checklist (Today), and its shared photo
+ * album and journal. Photos are checked, compressed, and their day and place filled in from the photo when it says;
+ * each is tagged with its day and place, and everyone's are shown by day.
  */
 
 const CUSTOM = "__custom";
@@ -200,25 +213,27 @@ function todayOfTrip(startDate: string, days: number): number | null {
 }
 
 /**
- * How far into the trip today is, as a bar: the days gone and today's, of all of them. Before it starts, how long
- * until it does; after its last day, done.
+ * How far through the trip the travelers are, as a bar (Story 5): the days they've finished, of all of them, and the
+ * day they're on. Completed once its last day is finished (or the owner ended it early).
  */
-function TripProgress({ startDate, days, ended }: { startDate: string; days: number; ended: boolean }) {
-  const start = new Date(`${startDate.slice(0, 10)}T00:00:00`);
-  const now = new Date();
-  const day = Math.floor((new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() - start.getTime()) / 86_400_000) + 1;
-  const done = ended || day > days;
-  const label = ended ? "Trip ended" : day > days ? "Trip complete" : day < 1
-    ? `Starts in ${1 - day} day${1 - day === 1 ? "" : "s"}` : `Day ${day} of ${days}`;
-  const share = done ? 1 : day < 1 ? 0 : day / days;
+function TripProgress({ days, currentDay, finished, completed }: {
+  days: number; currentDay: number; finished: number; completed: boolean;
+}) {
+  const label = completed ? "Trip complete" : `Day ${currentDay} of ${days}`;
+  const left = days - currentDay;
+  const share = completed ? 1 : Math.min(1, finished / days);
   return (
     <div className="wp-trip-progress">
       <div className="wp-trip-progress-label">
         <span>{label}</span>
-        {!done && day >= 1 && <span className="wp-trip-progress-left">{days - day === 0 ? "Last day" : `${days - day} to go`}</span>}
+        {!completed && (
+          <span className="wp-trip-progress-left">
+            {finished} of {days} {days === 1 ? "day" : "days"} finished · {left === 0 ? "Last day" : `${left} to go`}
+          </span>
+        )}
       </div>
       <div className="wp-trip-progress-track" role="progressbar" aria-label="How far into the trip"
-        aria-valuemin={0} aria-valuemax={days} aria-valuenow={Math.round(share * days)} aria-valuetext={label}>
+        aria-valuemin={0} aria-valuemax={days} aria-valuenow={completed ? days : finished} aria-valuetext={label}>
         <span className="wp-trip-progress-fill" style={{ width: `${Math.round(share * 100)}%` }} />
         {Array.from({ length: Math.max(0, days - 1) }, (_, i) => (
           <span key={i} className="wp-trip-progress-tick" style={{ left: `${((i + 1) / days) * 100}%` }} aria-hidden="true" />
@@ -312,19 +327,28 @@ function AlbumContent() {
   const [saving, setSaving] = useState(false);
   const [draftError, setDraftError] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
+  // Traveling mode: the trip's current day and what's checked off, and the member's own plans of its days.
+  const [travel, setTravel] = useState<TravelState | null>(null);
+  const [myPlans, setMyPlans] = useState<PersonalPlan[]>([]);
+  const [reviews, setReviews] = useState<PlaceReviews | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const counter = useRef(0);
 
   useEffect(() => {
     if (!tripId || !uid) return;
     let live = true;
-    Promise.all([getTripWorkspace(tripId), getTripAlbum(tripId), getTripJournal(tripId).catch(() => ({ entries: [] }))])
-      .then(([w, album, notes]) => {
+    Promise.all([getTripWorkspace(tripId), getTripAlbum(tripId), getTripJournal(tripId).catch(() => ({ entries: [] })),
+      getTravelState(tripId).catch(() => null), fetchPersonalPlans(tripId).catch(() => []),
+      getPlaceReviews(tripId).catch(() => null)])
+      .then(([w, album, notes, state, plans, placeReviews]) => {
         if (!live) return;
         setWorkspace(w);
         setPhotos(album.photos);
         setRemaining(album.remaining);
         setJournal(notes.entries);
+        setTravel(state);
+        setMyPlans(plans);
+        setReviews(placeReviews);
       })
       .catch((err: unknown) => {
         if (!live) return;
@@ -346,12 +370,14 @@ function AlbumContent() {
     let live = true;
     const refresh = () => {
       if (document.visibilityState !== "visible") return;
-      Promise.all([getTripAlbum(tripId), getTripJournal(tripId)])
-        .then(([album, notes]) => {
+      Promise.all([getTripAlbum(tripId), getTripJournal(tripId), getTravelState(tripId), getPlaceReviews(tripId)])
+        .then(([album, notes, state, placeReviews]) => {
           if (!live) return;
           setPhotos(album.photos);
           setRemaining(album.remaining);
           setJournal(notes.entries);
+          setTravel(state); // other members' check-offs, and the day they've moved the trip on to
+          setReviews(placeReviews);
         })
         .catch(() => {}); // tried again on the next tick
     };
@@ -387,7 +413,46 @@ function AlbumContent() {
   const isOwner = Boolean(trip && uid && trip.tripMembers?.[uid]?.role === "owner");
   const router = useRouter();
   const [reopening, setReopening] = useState(false);
-  const ended = Boolean(trip?.endedAt);
+  // Completed: its last day finished, or ended early by the owner (here, or by someone else since it was opened).
+  const ended = Boolean(trip?.endedAt) || travel?.status === "completed";
+
+  // Check off one of the current day's activities, or undo it: the answer is the trip's whole travel state.
+  const setDone = useCallback(async (day: number, key: string, scope: CheckoffScope, done: boolean) => {
+    if (!tripId) return;
+    setTravel(await setActivityDone(tripId, day, key, scope, done));
+  }, [tripId]);
+  // Review a place the member checked off (or edit their review), and delete their own.
+  const saveReview = useCallback(async (key: string, stars: number, text: string) => {
+    if (!tripId) return;
+    setReviews(await savePlaceReview(tripId, key, stars, text));
+  }, [tripId]);
+  const deleteReview = useCallback(async (key: string) => {
+    if (!tripId) return;
+    setReviews(await deletePlaceReview(tripId, key));
+  }, [tripId]);
+  // Finish the current day: it's locked and the trip moves on to the next, or is completed after its last. When
+  // someone else got there first (409), catch up with where the trip is, then say so.
+  const finishDay = useCallback(async (day: number) => {
+    if (!tripId) return;
+    try {
+      const updated = await finishTravelDay(tripId, day);
+      setWorkspace((w) => (w ? { ...w, trip: updated } : w));
+      setTravel((t) => (t ? {
+        ...t, status: updated.status ?? t.status, currentDay: updated.currentDay ?? t.currentDay,
+        completedDays: updated.completedDays ?? t.completedDays, version: updated.version ?? t.version,
+      } : t));
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        const [w, state] = await Promise.all([getTripWorkspace(tripId), getTravelState(tripId)]).catch(() => [null, null]);
+        if (w) setWorkspace(w);
+        if (state) setTravel(state);
+        throw new Error(err.code === "DAY_NOT_CURRENT"
+          ? "Someone on the trip already finished that day. Here's where the trip is now."
+          : err.message);
+      }
+      throw err;
+    }
+  }, [tripId]);
   const [confirmingEnd, setConfirmingEnd] = useState(false);
   const [ending, setEnding] = useState(false);
   const [endError, setEndError] = useState<string | null>(null);
@@ -611,35 +676,39 @@ function AlbumContent() {
             <Button variant="secondary" size="sm" onClick={() => void backToPlanning()} loading={reopening}>
               Back to planning
             </Button>
-            <Button variant="danger" size="sm" onClick={() => { setEndError(null); setConfirmingEnd(true); }}>
-              End trip
+            <Button variant="ghost" size="sm" onClick={() => { setEndError(null); setConfirmingEnd(true); }}>
+              End trip early
             </Button>
           </div>
         )}
       </div>
-      {trip.finishedAt && <TripProgress startDate={trip.startDate} days={days} ended={ended} />}
+      {trip.finishedAt && (
+        <TripProgress days={travel?.totalDays ?? days} completed={ended}
+          currentDay={travel?.currentDay ?? trip.currentDay ?? 1}
+          finished={Object.keys(travel?.completedDays ?? trip.completedDays ?? {}).length} />
+      )}
       {ended && (
-        // Ended for good: shown as it was, and nothing on it can be changed.
+        // Completed: shown as it was, and nothing on it can be changed but reviews of its places.
         <div className="wp-trip-ended" role="status">
-          <p className="wp-body-sm">This trip has ended. Its plan, photos and journal are kept as they are and can&apos;t be changed.</p>
+          <p className="wp-body-sm">This trip is complete. Its plan, photos and journal are kept as they are and can&apos;t be changed.</p>
           <Button size="sm" href={`/trip-review?id=${encodeURIComponent(tripId)}`}>Review the trip</Button>
         </div>
       )}
 
       {!trip.finishedAt ? (
-        // Opened directly while the trip is still being planned: the album comes once the plan's finished.
+        // Opened directly while the trip is still being planned: the trip and its album open once it's started.
         <div className="wp-state">
-          <p className="wp-body">The photo album opens once the trip&apos;s plan is finished.</p>
+          <p className="wp-body">The trip and its photo album open once the trip is started.</p>
           <div className="mt-6">
             <Button href={`/trip-planning?id=${encodeURIComponent(tripId)}`}>Go to the planner</Button>
           </div>
         </div>
       ) : (
       <>
-      {/* While on the trip: its schedule and map (Plan); and everyone's photos (Photos) */}
+      {/* While on the trip: the day's checklist, schedule and map (Today); and everyone's photos and journal */}
       <div className="wp-segmented mb-6" role="tablist" aria-label="Trip">
         <button type="button" role="tab" className="wp-segment" aria-selected={view === "plan"} onClick={() => setView("plan")}>
-          Plan
+          {ended ? "Days" : "Today"}
         </button>
         <button type="button" role="tab" className="wp-segment" aria-selected={view === "photos"} onClick={() => setView("photos")}>
           Photos{photos.length > 0 ? ` (${photos.length})` : ""}
@@ -653,6 +722,8 @@ function AlbumContent() {
         workspace && (
           <TripCompanion trip={trip} plan={workspace.plan} route={workspace.route} onDayChange={setPlanDay}
             readOnly={ended}
+            travel={travel} onSetDone={setDone} onFinishDay={finishDay} myPlans={myPlans}
+            reviews={reviews} myUid={uid} onSaveReview={saveReview} onDeleteReview={deleteReview}
             onWriteAbout={writeAbout}
             onPhotoAdded={(added) => {
               setPhotos((list) => [...(list ?? []), added]);
@@ -757,7 +828,7 @@ function AlbumContent() {
           onJournal={() => {
             setMenuOpen(false);
             // About the day being looked at on the Plan tab; on Photos, today's while the trip is on.
-            setDraft((d) => ({ ...d, day: d.day ?? (view === "plan" ? planDay : null) ?? todayOfTrip(trip.startDate, days) }));
+            setDraft((d) => ({ ...d, day: d.day ?? (view === "plan" ? planDay : null) ?? (ended ? null : trip.currentDay) ?? todayOfTrip(trip.startDate, days) }));
             setWriting(true);
           }} />
       )}
@@ -978,8 +1049,8 @@ function AlbumContent() {
       )}
 
       {confirmingEnd && (
-        <Modal open title="End this trip?" busy={ending} onClose={() => setConfirmingEnd(false)}
-          description="This can't be undone."
+        <Modal open title="End this trip early?" busy={ending} onClose={() => setConfirmingEnd(false)}
+          description="This can't be undone. Trips are completed by finishing their last day."
           footer={
             <>
               <Button variant="secondary" onClick={() => setConfirmingEnd(false)} disabled={ending}>Keep it going</Button>
