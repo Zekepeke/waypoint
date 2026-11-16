@@ -11,10 +11,11 @@ import DirectionsMenu from "@/components/trip/DirectionsMenu";
 import MapPlaceCard from "@/components/trip/MapPlaceCard";
 import TravelIcon from "@/components/trip/TravelIcon";
 import WriteAboutButton from "@/components/trip/WriteAboutButton";
-import type { AlbumPhoto, PlanActivityWeather, PlanDayWeather, TripPlanResponse, TripResponse, TripRouteResult } from "@/lib/api";
+import type { AlbumPhoto, JournalEntry, PlanActivityWeather, PlanDayWeather, TripPlanResponse, TripResponse, TripRouteResult } from "@/lib/api";
 import { buildTripLogistics, type CalendarLogisticsItem } from "@/lib/calendarLogistics";
 import { plannedTravelMinutes, travelBetween, travelText } from "@/lib/stopTravel";
 import { adaptPlanToTripLocations } from "@/lib/tripAdapter";
+import { entriesForLocation, photosForLocation } from "@/lib/albumPhoto";
 
 // The planner's map (Mapbox GL), loaded with the page's Plan tab.
 const TripMap = dynamic(() => import("@/components/TripMap"), {
@@ -28,6 +29,14 @@ export interface TripCompanionProps {
   route?: TripRouteResult | null;
   /** The traveler's date and time now (tests pass a fixed one). */
   now?: Date;
+  /** The trip's uploaded album photos to preview on pins and cards. */
+  photos?: AlbumPhoto[];
+  /** Journal entries to show as notebook paper pages on pins and cards. */
+  journal?: JournalEntry[];
+  /** Open a photo full-size. */
+  onOpenPhoto?: (photo: AlbumPhoto) => void;
+  /** Open a journal entry in full notebook spread. */
+  onOpenJournal?: (entry: JournalEntry) => void;
   /** A photo of an activity added to the album from its card (the page's Photos tab shows it). */
   onPhotoAdded?: (photo: AlbumPhoto) => void;
   /** Told the day being looked at (first today's, or the first day): what the page adds photos and entries to. */
@@ -66,7 +75,7 @@ function dayDate(startDate: string, day: number): string {
  * pop-up (the trip preview's).
  */
 export default function TripCompanion({
-  trip, plan, route, now: fixedNow, onPhotoAdded, onDayChange, onWriteAbout, readOnly = false,
+  trip, plan, route, now: fixedNow, photos, journal, onOpenPhoto, onOpenJournal, onPhotoAdded, onDayChange, onWriteAbout, readOnly = false,
 }: TripCompanionProps) {
   const { locations, days } = useMemo(() => adaptPlanToTripLocations(plan, trip), [plan, trip]);
   const [now, setNow] = useState(() => fixedNow ?? new Date());
@@ -242,6 +251,10 @@ export default function TripCompanion({
               onSelectLocation={(l) => setPicked(l.id)}
               selectedDay={day}
               tripId={trip.id}
+              albumPhotos={photos}
+              journalEntries={journal}
+              onOpenPhoto={onOpenPhoto}
+              onOpenJournal={onOpenJournal}
               tripType={trip.tripType}
               routePoints={route?.points ?? null}
               routeDistance={route?.distanceText}
@@ -252,7 +265,14 @@ export default function TripCompanion({
             />
             {/* A picked pin's (or stop's) place, over the map */}
             {selected && (
-              <MapPlaceCard place={selected} onClose={() => setPicked(null)}
+              <MapPlaceCard
+                place={selected}
+                tripId={trip.id}
+                photos={photosForLocation(photos, selected)}
+                journalEntries={entriesForLocation(journal, selected)}
+                onOpenPhoto={onOpenPhoto}
+                onOpenJournal={onOpenJournal}
+                onClose={() => setPicked(null)}
                 actions={<DirectionsMenu place={selected} />}
                 photoAction={readOnly ? undefined : (
                   <>
@@ -294,6 +314,7 @@ export default function TripCompanion({
 
       {expanded && (
         <FullTripMap trip={trip} plan={plan} route={route} initialDay={day} withDirections
+          photos={photos} journal={journal} onOpenPhoto={onOpenPhoto} onOpenJournal={onOpenJournal}
           onPhotoAdded={onPhotoAdded} onClose={() => setExpanded(false)}
           onWriteAbout={onWriteAbout ? (place) => {
             setExpanded(false); // the journal opens over the page, not over the map
