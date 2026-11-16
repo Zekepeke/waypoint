@@ -501,7 +501,7 @@ export default function TripCompanion({
           }>
           <p className="wp-body">
             {stops.length - doneCount > 0
-              ? `${stops.length - doneCount} of the day's ${stops.length} ${stops.length === 1 ? "activity isn't" : "activities aren't"} checked off. `
+              ? `${stops.length - doneCount} of the day's ${stops.length} ${stops.length === 1 ? "activity" : "activities"} ${stops.length - doneCount === 1 ? "isn't" : "aren't"} checked off. `
               : "Everything on the day is checked off. "}
             A finished day is locked for everyone on the trip: its check-offs can&apos;t be changed after.
           </p>

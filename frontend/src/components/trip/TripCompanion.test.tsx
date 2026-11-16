@@ -424,7 +424,7 @@ describe("traveling mode: each day a checklist (Story 5)", () => {
     expect(screen.queryByRole("button", { name: /^Finish/ })).toBeNull();
   });
 
-  it("finishes the day once it's confirmed, saying what's left unchecked", async () => {
+  it("asks first, saying what's left unchecked, and can be put off", async () => {
     const onFinishDay = vi.fn(async () => {});
     companion({ onFinishDay });
     await userEvent.click(screen.getByRole("button", { name: "Finish Day 2" }));
@@ -432,6 +432,18 @@ describe("traveling mode: each day a checklist (Story 5)", () => {
     expect(dialog).toHaveTextContent("2 of the day's 2 activities aren't checked off.");
     await userEvent.click(within(dialog).getByRole("button", { name: "Not yet" }));
     expect(onFinishDay).not.toHaveBeenCalled();
+  });
+
+  it("says one activity isn't checked off, not \"aren't\"", async () => {
+    companion({ travel: state({ checkoffs: [{ scope: "group", day: 2, activityKey: "p-Pena Palace", name: "Pena Palace",
+      checkedAt: "2026-06-02T10:00:00", checkedBy: "uid-1", checkedByUsername: "traveler" }] }) });
+    await userEvent.click(screen.getByRole("button", { name: "Finish Day 2" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("1 of the day's 2 activities isn't checked off.");
+  });
+
+  it("finishes the day once it's confirmed", async () => {
+    const onFinishDay = vi.fn(async () => {});
+    companion({ onFinishDay });
     await userEvent.click(screen.getByRole("button", { name: "Finish Day 2" }));
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Finish day" }));
     expect(onFinishDay).toHaveBeenCalledWith(2);
