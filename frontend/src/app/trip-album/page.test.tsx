@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { signedIn } from "@/test/authContext";
 import { router, setPathname } from "@/test/navigation";
@@ -16,16 +16,20 @@ vi.mock("@/context/AuthContext", () => import("@/test/authContext"));
 vi.mock("@/components/trip/TripCompanion", async () => {
   const { useEffect } = await import("react");
   return {
-    default: function Companion({ trip, onDayChange, onWriteAbout, readOnly, travel, onSetDone, onFinishDay }: {
+    default: function Companion({ trip, onDayChange, onWriteAbout, readOnly, travel, onSetDone, onFinishDay, reviews,
+      onSaveReview }: {
       trip: { name: string }; onDayChange?: (d: number) => void; onWriteAbout?: (place: unknown) => void;
       readOnly?: boolean; travel?: { currentDay: number | null; checkoffs: unknown[] } | null;
       onSetDone?: (day: number, key: string, scope: string, done: boolean) => Promise<void>;
       onFinishDay?: (day: number) => Promise<void>;
+      reviews?: { reviews: unknown[] } | null; onSaveReview?: (key: string, stars: number, text: string) => Promise<void>;
     }) {
       useEffect(() => onDayChange?.(2), [onDayChange]);
       return (
         <div data-testid="companion" data-readonly={readOnly ? "yes" : "no"}
-          data-day={travel?.currentDay ?? ""} data-checked={travel?.checkoffs.length ?? 0}>
+          data-day={travel?.currentDay ?? ""} data-checked={travel?.checkoffs.length ?? 0}
+          data-reviews={reviews?.reviews.length ?? 0}>
+          <button type="button" onClick={() => void onSaveReview?.("belem", 5, "Lovely")}>Review Belém Tower</button>
           Plan of {trip.name}
           {/* Traveling mode: checking off the day's first activity, and finishing the day */}
           <button type="button" onClick={() => void onSetDone?.(travel?.currentDay ?? 1, "belem", "group", true)}>
@@ -60,7 +64,10 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/api")>()), ...api }));
 
-const travelApi = vi.hoisted(() => ({ getTravelState: vi.fn(), setActivityDone: vi.fn() }));
+const travelApi = vi.hoisted(() => ({
+  getTravelState: vi.fn(), setActivityDone: vi.fn(), getPlaceReviews: vi.fn(), savePlaceReview: vi.fn(),
+  deletePlaceReview: vi.fn(),
+}));
 vi.mock("@/lib/travel", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/travel")>()), ...travelApi }));
 vi.mock("@/lib/personalPlans", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/personalPlans")>()),
@@ -105,6 +112,7 @@ beforeEach(() => {
   Object.values(api).forEach((f) => f.mockReset());
   Object.values(travelApi).forEach((f) => f.mockReset());
   travelApi.getTravelState.mockResolvedValue(travelState());
+  travelApi.getPlaceReviews.mockResolvedValue({ reviews: [], places: {} });
   prepare.mockReset();
   signedIn();
   setPathname("/trip-album", "id=trip-1");
@@ -565,6 +573,17 @@ describe("a trip's shared photo album", () => {
       expect(await screen.findByText(/This trip is complete/)).toBeInTheDocument();
       expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuetext", "Trip complete");
       expect(screen.getByTestId("companion")).toHaveAttribute("data-readonly", "yes");
+    });
+
+    it("loads the places' reviews and saves the member's own", async () => {
+      const saved = { activityKey: "belem", placeName: "Belém Tower", day: 2, uid: "uid-1", username: "traveler",
+                      stars: 5, text: "Lovely", createdAt: "", updatedAt: "" };
+      travelApi.savePlaceReview.mockResolvedValue({ reviews: [saved], places: { belem: { average: 5, count: 1 } } });
+      render(<TripAlbumPage />);
+      await waitFor(() => expect(travelApi.getPlaceReviews).toHaveBeenCalledWith("trip-1"));
+      await userEvent.click(await screen.findByRole("button", { name: "Review Belém Tower" }));
+      expect(travelApi.savePlaceReview).toHaveBeenCalledWith("trip-1", "belem", 5, "Lovely");
+      await waitFor(() => expect(screen.getByTestId("companion")).toHaveAttribute("data-reviews", "1"));
     });
 
     it("catches up when someone else finished the day first", async () => {

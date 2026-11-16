@@ -38,7 +38,16 @@ import {
 } from "@/lib/albumPhoto";
 import { fetchPersonalPlans, type PersonalPlan } from "@/lib/personalPlans";
 import { shortPlaces } from "@/lib/placeNames";
-import { getTravelState, setActivityDone, type CheckoffScope, type TravelState } from "@/lib/travel";
+import {
+  deletePlaceReview,
+  getPlaceReviews,
+  getTravelState,
+  savePlaceReview,
+  setActivityDone,
+  type CheckoffScope,
+  type PlaceReviews,
+  type TravelState,
+} from "@/lib/travel";
 import { ACCEPT_ATTRIBUTE, TripPhotoError } from "@/lib/tripPhoto";
 
 /**
@@ -321,6 +330,7 @@ function AlbumContent() {
   // Traveling mode: the trip's current day and what's checked off, and the member's own plans of its days.
   const [travel, setTravel] = useState<TravelState | null>(null);
   const [myPlans, setMyPlans] = useState<PersonalPlan[]>([]);
+  const [reviews, setReviews] = useState<PlaceReviews | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const counter = useRef(0);
 
@@ -328,8 +338,9 @@ function AlbumContent() {
     if (!tripId || !uid) return;
     let live = true;
     Promise.all([getTripWorkspace(tripId), getTripAlbum(tripId), getTripJournal(tripId).catch(() => ({ entries: [] })),
-      getTravelState(tripId).catch(() => null), fetchPersonalPlans(tripId).catch(() => [])])
-      .then(([w, album, notes, state, plans]) => {
+      getTravelState(tripId).catch(() => null), fetchPersonalPlans(tripId).catch(() => []),
+      getPlaceReviews(tripId).catch(() => null)])
+      .then(([w, album, notes, state, plans, placeReviews]) => {
         if (!live) return;
         setWorkspace(w);
         setPhotos(album.photos);
@@ -337,6 +348,7 @@ function AlbumContent() {
         setJournal(notes.entries);
         setTravel(state);
         setMyPlans(plans);
+        setReviews(placeReviews);
       })
       .catch((err: unknown) => {
         if (!live) return;
@@ -358,13 +370,14 @@ function AlbumContent() {
     let live = true;
     const refresh = () => {
       if (document.visibilityState !== "visible") return;
-      Promise.all([getTripAlbum(tripId), getTripJournal(tripId), getTravelState(tripId)])
-        .then(([album, notes, state]) => {
+      Promise.all([getTripAlbum(tripId), getTripJournal(tripId), getTravelState(tripId), getPlaceReviews(tripId)])
+        .then(([album, notes, state, placeReviews]) => {
           if (!live) return;
           setPhotos(album.photos);
           setRemaining(album.remaining);
           setJournal(notes.entries);
           setTravel(state); // other members' check-offs, and the day they've moved the trip on to
+          setReviews(placeReviews);
         })
         .catch(() => {}); // tried again on the next tick
     };
@@ -407,6 +420,15 @@ function AlbumContent() {
   const setDone = useCallback(async (day: number, key: string, scope: CheckoffScope, done: boolean) => {
     if (!tripId) return;
     setTravel(await setActivityDone(tripId, day, key, scope, done));
+  }, [tripId]);
+  // Review a place the member checked off (or edit their review), and delete their own.
+  const saveReview = useCallback(async (key: string, stars: number, text: string) => {
+    if (!tripId) return;
+    setReviews(await savePlaceReview(tripId, key, stars, text));
+  }, [tripId]);
+  const deleteReview = useCallback(async (key: string) => {
+    if (!tripId) return;
+    setReviews(await deletePlaceReview(tripId, key));
   }, [tripId]);
   // Finish the current day: it's locked and the trip moves on to the next, or is completed after its last. When
   // someone else got there first (409), catch up with where the trip is, then say so.
@@ -701,6 +723,7 @@ function AlbumContent() {
           <TripCompanion trip={trip} plan={workspace.plan} route={workspace.route} onDayChange={setPlanDay}
             readOnly={ended}
             travel={travel} onSetDone={setDone} onFinishDay={finishDay} myPlans={myPlans}
+            reviews={reviews} myUid={uid} onSaveReview={saveReview} onDeleteReview={deleteReview}
             onWriteAbout={writeAbout}
             onPhotoAdded={(added) => {
               setPhotos((list) => [...(list ?? []), added]);

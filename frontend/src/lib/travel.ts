@@ -73,3 +73,43 @@ export async function setActivityDone(
   const path = `${base(tripId)}/travel/checkoffs/${day}/${encodeURIComponent(key)}?scope=${scope}`;
   return remember(tripId, await apiRequest<TravelState>(path, { method: done ? "PUT" : "DELETE" }));
 }
+
+// --- Reviews of the places visited ---
+
+export interface PlaceReview {
+  activityKey: string;
+  placeName: string;
+  day: number | null;
+  uid: string;
+  username?: string | null;
+  /** Whole stars, 1 to 5. */
+  stars: number;
+  text: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PlaceReviews {
+  /** Newest first. */
+  reviews: PlaceReview[];
+  /** Each reviewed place's average stars and how many reviews, by activity key. */
+  places: Record<string, { average: number; count: number }>;
+}
+
+export const MAX_REVIEW_CHARS = 2000;
+
+export function getPlaceReviews(tripId: string): Promise<PlaceReviews> {
+  return apiRequest<PlaceReviews>(`${base(tripId)}/reviews`);
+}
+
+/** Write or edit the member's own review of a place they've checked off (409 NOT_CHECKED_OFF before). */
+export function savePlaceReview(tripId: string, key: string, stars: number, text: string): Promise<PlaceReviews> {
+  return apiRequest<PlaceReviews>(`${base(tripId)}/reviews/${encodeURIComponent(key)}`, {
+    method: "PUT", body: JSON.stringify({ stars, text }),
+  });
+}
+
+/** Delete the member's own review of a place. */
+export function deletePlaceReview(tripId: string, key: string): Promise<PlaceReviews> {
+  return apiRequest<PlaceReviews>(`${base(tripId)}/reviews/${encodeURIComponent(key)}`, { method: "DELETE" });
+}

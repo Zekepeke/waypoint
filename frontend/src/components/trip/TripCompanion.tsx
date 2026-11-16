@@ -9,6 +9,8 @@ import FullTripMap from "@/components/preview/FullTripMap";
 import AddActivityPhoto from "@/components/trip/AddActivityPhoto";
 import DirectionsMenu from "@/components/trip/DirectionsMenu";
 import MapPlaceCard from "@/components/trip/MapPlaceCard";
+import PlaceReview from "@/components/trip/PlaceReview";
+import PlaceReviews from "@/components/trip/PlaceReviews";
 import TravelIcon from "@/components/trip/TravelIcon";
 import WriteAboutButton from "@/components/trip/WriteAboutButton";
 import { Button, Modal } from "@/components/ui";
@@ -16,7 +18,9 @@ import type { AlbumPhoto, PlanActivityWeather, PlanDayWeather, TripPlanResponse,
 import { buildTripLogistics, type CalendarLogisticsItem } from "@/lib/calendarLogistics";
 import { plannedTravelMinutes, travelBetween, travelText } from "@/lib/stopTravel";
 import type { PersonalPlan } from "@/lib/personalPlans";
-import { activityKey, personalStops, type Checkoff, type CheckoffScope, type TravelState } from "@/lib/travel";
+import {
+  activityKey, personalStops, type Checkoff, type CheckoffScope, type PlaceReviews as Reviews, type TravelState,
+} from "@/lib/travel";
 import { adaptPlanToTripLocations } from "@/lib/tripAdapter";
 
 // The planner's map (Mapbox GL), loaded with the page's Plan tab.
@@ -49,6 +53,13 @@ export interface TripCompanionProps {
   /** The member's own plans of the trip's days (Story 14): a day with one can be switched to it, and checked off
    * for them alone. */
   myPlans?: PersonalPlan[];
+  /** The trip's place reviews (Story 5): each place's average and its reviews, shown with it. */
+  reviews?: Reviews | null;
+  /** The signed-in member: their own review can be edited or deleted. */
+  myUid?: string | null;
+  /** Write or edit the member's review of a place they've checked off. Asked for right after checking one off. */
+  onSaveReview?: (key: string, stars: number, text: string) => Promise<void>;
+  onDeleteReview?: (key: string) => Promise<void>;
 }
 
 type DayState = "finished" | "current" | "upcoming" | null;
@@ -98,7 +109,7 @@ function dayDate(startDate: string, day: number): string {
  */
 export default function TripCompanion({
   trip, plan, route, now: fixedNow, onPhotoAdded, onDayChange, onWriteAbout, readOnly = false,
-  travel = null, onSetDone, onFinishDay, myPlans = [],
+  travel = null, onSetDone, onFinishDay, myPlans = [], reviews = null, myUid = null, onSaveReview, onDeleteReview,
 }: TripCompanionProps) {
   const { locations, days } = useMemo(() => adaptPlanToTripLocations(plan, trip), [plan, trip]);
   const [now, setNow] = useState(() => fixedNow ?? new Date());
@@ -187,6 +198,9 @@ export default function TripCompanion({
   const doneCount = stops.filter((s) => checks.has(activityKey(s))).length;
   const canCheck = state === "current" && Boolean(onSetDone) && !readOnly;
   const [pending, setPending] = useState<string | null>(null);
+  // The place just checked off, asked about: stars and a review (Skip to leave it).
+  const [reviewing, setReviewing] = useState<string | null>(null);
+  const reviewedByMe = (key: string) => Boolean(reviews?.reviews.some((r) => r.activityKey === key && r.uid === myUid));
   const [travelError, setTravelError] = useState<string | null>(null);
   const [confirmingFinish, setConfirmingFinish] = useState(false);
   const [finishingDay, setFinishingDay] = useState(false);
@@ -199,6 +213,7 @@ export default function TripCompanion({
     setTravelError(null);
     try {
       await onSetDone(day, key, scope, done);
+      setReviewing(done && onSaveReview && !reviewedByMe(key) ? key : null);
     } catch (err) {
       setTravelError(err instanceof Error && err.message ? err.message : "That didn't save. Try again.");
     } finally {
@@ -379,6 +394,19 @@ export default function TripCompanion({
                     </button>
                     <DirectionsMenu place={s} />
                   </li>
+                  {/* Its reviews, and asking for the member's own once it's checked off */}
+                  {(reviews || reviewing === key) && (
+                    <li className="wp-companion-review-row">
+                      {reviewing === key && onSaveReview ? (
+                        <PlaceReview placeName={s.name}
+                          onSave={async (stars, text) => { await onSaveReview(key, stars, text); setReviewing(null); }}
+                          onCancel={() => setReviewing(null)} />
+                      ) : (
+                        <PlaceReviews placeKey={key} placeName={s.name} reviews={reviews} myUid={myUid}
+                          onSave={onSaveReview} onDelete={onDeleteReview} canReview={Boolean(check)} />
+                      )}
+                    </li>
+                  )}
                   </Fragment>
                 );
               })}
@@ -413,7 +441,16 @@ export default function TripCompanion({
             {/* A picked pin's (or stop's) place, over the map */}
             {selected && (
               <MapPlaceCard place={selected} onClose={() => setPicked(null)}
-                actions={<DirectionsMenu place={selected} />}
+                actions={(
+                  <>
+                    <DirectionsMenu place={selected} />
+                    {reviews && (
+                      <PlaceReviews key={selected.id} placeKey={activityKey(selected)} placeName={selected.name}
+                        reviews={reviews} myUid={myUid} onSave={onSaveReview} onDelete={onDeleteReview}
+                        canReview={checks.has(activityKey(selected))} />
+                    )}
+                  </>
+                )}
                 photoAction={readOnly ? undefined : (
                   <>
                     <AddActivityPhoto key={selected.id} tripId={trip.id} place={selected} onAdded={onPhotoAdded} />
