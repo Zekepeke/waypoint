@@ -20,7 +20,10 @@ import {
   type FlightRouteResult,
   type HotelOption,
   type SideTripFlights,
+  type AlbumPhoto,
+  type JournalEntry,
 } from "@/lib/api";
+import { albumImage, photosForLocation, entriesForLocation } from "@/lib/albumPhoto";
 import { getRoadTripClusters, mergeClustersOnScreen, type ClusteredStop } from "@/lib/mapClustering";
 import { SELF_COLOR, formatAgo, isStale, memberColor } from "@/lib/memberDisplay";
 import LocationsPanel from "@/components/LocationsPanel";
@@ -52,6 +55,14 @@ export type TripMapProps = {
   selectedDay?: number | null;
   tripId?: string;
   className?: string;
+  /** Photos uploaded by travelers to preview as cards on location pins. */
+  albumPhotos?: AlbumPhoto[];
+  /** Journal entries to show as notebook paper pages in the card hand. */
+  journalEntries?: JournalEntry[];
+  /** Callback when user clicks on a photo in the expanded cards. */
+  onOpenPhoto?: (photo: AlbumPhoto) => void;
+  /** Callback when user clicks on a journal page in the expanded cards. */
+  onOpenJournal?: (entry: JournalEntry) => void;
   /** A suggested city or park picked from the Locations tab: a pin there, and the map zoomed to its area. */
   focusPlace?: { id: string; name: string; lat: number; lng: number } | null;
   /** A road trip's route is still on its way: no line is drawn (not a guess through the pins), and the map stays
@@ -182,10 +193,109 @@ function fillPinHead(span: HTMLSpanElement, style: PinStyle, size: number): void
   }
 }
 
-/** A teardrop pin with a label inside its head, anchored at its tip. The outer element is Mapbox's to
- * position (absolutely, via transform), so it must not set `position` itself; the label is placed inside
- * a relative wrapper instead. */
-function createPinElement(style: PinStyle): HTMLDivElement {
+/** Builds a hand-of-cards badge displaying preview cards for photos and journal entries at a location. */
+function createCardHandElement(
+  tripId: string | undefined,
+  photos: AlbumPhoto[],
+  entries: JournalEntry[] = [],
+  onHandClick?: () => void,
+): HTMLDivElement {
+  const hand = document.createElement("div");
+  hand.className = "wp-map-card-hand";
+  const totalCount = photos.length + entries.length;
+  hand.setAttribute("data-count", String(Math.min(totalCount, 3)));
+  hand.setAttribute(
+    "title",
+    `${photos.length > 0 ? `${photos.length} photo${photos.length === 1 ? "" : "s"}` : ""}${
+      photos.length > 0 && entries.length > 0 ? " and " : ""
+    }${entries.length > 0 ? `${entries.length} journal note${entries.length === 1 ? "" : "s"}` : ""} here. Click to expand hand.`
+  );
+
+  let displayed = 0;
+  // If there's a journal note, render a lined notebook paper page card
+  if (entries.length > 0) {
+    const journalCard = document.createElement("div");
+    journalCard.className = "wp-map-card wp-map-card--journal";
+    journalCard.innerHTML = `
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="margin:auto">
+        <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1-2.5-2.5Z"></path>
+        <path d="M6 6h10"></path>
+        <path d="M6 10h10"></path>
+      </svg>
+      <span class="wp-map-card-journal-mini-tag">NOTE</span>
+    `;
+    hand.appendChild(journalCard);
+    displayed++;
+  }
+
+  // Add photos up to 3 cards total
+  for (const p of photos) {
+    if (displayed >= 3) break;
+    const card = document.createElement("div");
+    card.className = "wp-map-card";
+    const img = document.createElement("img");
+    img.alt = "";
+    img.loading = "lazy";
+    if (tripId) {
+      albumImage(tripId, p.id, "thumb")
+        .then((url) => {
+          img.src = url;
+        })
+        .catch(() => {});
+    }
+    card.appendChild(img);
+    hand.appendChild(card);
+    displayed++;
+  }
+
+  if (totalCount > 3) {
+    const chip = document.createElement("span");
+    chip.className = "wp-map-card-count";
+    chip.textContent = `+${totalCount - 2}`;
+    hand.appendChild(chip);
+  }
+
+  if (onHandClick) {
+    hand.addEventListener("click", (e) => {
+      e.stopPropagation();
+      onHandClick();
+    });
+  }
+
+  return hand;
+}
+
+function updatePinPhotoCards(
+  el: HTMLDivElement,
+  tripId: string | undefined,
+  photos: AlbumPhoto[],
+  entries: JournalEntry[] = [],
+  onHandClick?: () => void,
+): void {
+  const container = el.querySelector<HTMLDivElement>(":scope > div");
+  if (!container) return;
+  const existingHand = container.querySelector(".wp-map-card-hand");
+  if (photos.length === 0 && entries.length === 0) {
+    existingHand?.remove();
+    return;
+  }
+  const newHand = createCardHandElement(tripId, photos, entries, onHandClick);
+  if (existingHand) {
+    existingHand.replaceWith(newHand);
+  } else {
+    container.insertBefore(newHand, container.firstChild);
+  }
+}
+
+/** A teardrop pin with a label inside its head, anchored at its tip. If uploaded photos or journal entries exist at this stop,
+ * attaches a fanned hand-of-cards preview. */
+function createPinElement(
+  style: PinStyle,
+  tripId?: string,
+  photos?: AlbumPhoto[],
+  entries?: JournalEntry[],
+  onHandClick?: () => void,
+): HTMLDivElement {
   const size = 24 * style.scale;
   const el = document.createElement("div");
   el.setAttribute("aria-label", style.title); // named for screen readers; no hover tooltip
@@ -204,10 +314,20 @@ function createPinElement(style: PinStyle): HTMLDivElement {
     </div>`;
   const span = el.querySelector("span");
   if (span) fillPinHead(span, style, size);
+  if ((photos && photos.length > 0) || (entries && entries.length > 0)) {
+    updatePinPhotoCards(el, tripId, photos ?? [], entries ?? [], onHandClick);
+  }
   return el;
 }
 
-function updatePinElement(el: HTMLDivElement, style: PinStyle): void {
+function updatePinElement(
+  el: HTMLDivElement,
+  style: PinStyle,
+  tripId?: string,
+  photos?: AlbumPhoto[],
+  entries?: JournalEntry[],
+  onHandClick?: () => void,
+): void {
   const size = 24 * style.scale;
   el.setAttribute("aria-label", style.title); // named for screen readers; no hover tooltip
   el.style.width = `${size}px`;
@@ -232,6 +352,7 @@ function updatePinElement(el: HTMLDivElement, style: PinStyle): void {
     span.style.fontSize = style.fontSize;
     fillPinHead(span, style, size);
   }
+  updatePinPhotoCards(el, tripId, photos ?? [], entries ?? [], onHandClick);
 }
 
 /** The highest z-index a marker on the map is given (the preview pin's, below): overlays on the map go above it. */
@@ -758,6 +879,255 @@ function pinBounds(
   return any ? bounds : null;
 }
 
+function ExpandedDeckThumb({ tripId, photo }: { tripId?: string; photo: AlbumPhoto }) {
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    if (!tripId) return;
+    let live = true;
+    albumImage(tripId, photo.id, "thumb")
+      .then((url) => live && setSrc(url))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [tripId, photo.id]);
+
+  if (!src) return <div className="w-full h-[132px] wp-skeleton" />;
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img src={src} alt={photo.caption || photo.location?.name || "Photo"} />
+  );
+}
+
+function ExpandedCardDeck({
+  tripId,
+  deck,
+  onClose,
+  onOpenPhoto,
+  onOpenJournal,
+  onSelectLocation,
+}: {
+  tripId?: string;
+  deck: { loc: TripLocation; photos: AlbumPhoto[]; entries: JournalEntry[] };
+  onClose: () => void;
+  onOpenPhoto?: (photo: AlbumPhoto) => void;
+  onOpenJournal?: (entry: JournalEntry) => void;
+  onSelectLocation?: (loc: TripLocation) => void;
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  type DeckItem =
+    | { kind: "journal"; entry: JournalEntry; id: string }
+    | { kind: "photo"; photo: AlbumPhoto; id: string };
+
+  const items: DeckItem[] = [
+    ...deck.entries.map((e) => ({ kind: "journal" as const, entry: e, id: `j-${e.id}` })),
+    ...deck.photos.map((p) => ({ kind: "photo" as const, photo: p, id: `p-${p.id}` })),
+  ];
+
+  const totalCards = items.length;
+  const getFanStyle = (index: number) => {
+    if (totalCards <= 1) {
+      return {
+        "--card-x": "0px",
+        "--card-y": "0px",
+        "--card-angle": "0deg",
+        "--card-z": 10,
+      } as React.CSSProperties;
+    }
+    const maxSpreadAngle = Math.min(28, (totalCards - 1) * 7);
+    const angleStep = maxSpreadAngle / (totalCards - 1);
+    const startAngle = -maxSpreadAngle / 2;
+    const angle = Math.round((startAngle + index * angleStep) * 10) / 10;
+
+    const maxSpreadX = Math.min(240, (totalCards - 1) * 48);
+    const xStep = maxSpreadX / (totalCards - 1);
+    const startX = -maxSpreadX / 2;
+    const x = Math.round(startX + index * xStep);
+
+    const normPos = (index - (totalCards - 1) / 2) / ((totalCards - 1) / 2 || 1);
+    const y = Math.round(Math.pow(normPos, 2) * 8);
+
+    return {
+      "--card-x": `${x}px`,
+      "--card-y": `${y}px`,
+      "--card-angle": `${angle}deg`,
+      "--card-z": index + 10,
+    } as React.CSSProperties;
+  };
+
+  return (
+    <div
+      className="wp-expanded-deck-backdrop"
+      onClick={(e) => e.target === e.currentTarget && onClose()}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Photos and journal notes at ${deck.loc.name}`}
+    >
+      <div className="wp-expanded-deck-box">
+        <div className="wp-expanded-deck-header">
+          <h3 className="wp-expanded-deck-title">{deck.loc.name}</h3>
+          <p className="wp-expanded-deck-subtitle">
+            {[
+              deck.loc.dayNumber != null ? `Day ${deck.loc.dayNumber}` : null,
+              deck.photos.length > 0 ? `${deck.photos.length} photo${deck.photos.length === 1 ? "" : "s"}` : null,
+              deck.entries.length > 0 ? `${deck.entries.length} journal note${deck.entries.length === 1 ? "" : "s"}` : null,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+            {" · Click any card to inspect"}
+          </p>
+          <button
+            type="button"
+            className="wp-expanded-deck-close"
+            onClick={onClose}
+            aria-label="Close photo hand"
+          >
+            ✕
+          </button>
+        </div>
+
+        <div className="wp-expanded-deck-hand" aria-label="Fanned hand of cards">
+          {items.map((item, idx) => {
+            if (item.kind === "photo") {
+              const p = item.photo;
+              return (
+                <div
+                  key={item.id}
+                  className="wp-expanded-card-slot"
+                  style={getFanStyle(idx)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenPhoto?.(p);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onOpenPhoto?.(p);
+                    }
+                  }}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`Open photo${p.caption ? `: ${p.caption}` : ""}`}
+                >
+                  <div className="wp-expanded-card wp-expanded-card--photo">
+                    <ExpandedDeckThumb tripId={tripId} photo={p} />
+                    <div className="wp-expanded-card-photo-meta">
+                      {p.caption || (p.uploadedByUsername ? `@${p.uploadedByUsername}` : "Photo")}
+                    </div>
+                  </div>
+                </div>
+              );
+            }
+            const e = item.entry;
+            return (
+              <div
+                key={item.id}
+                className="wp-expanded-card-slot"
+                style={getFanStyle(idx)}
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  onOpenJournal?.(e);
+                }}
+                onKeyDown={(ev) => {
+                  if (ev.key === "Enter" || ev.key === " ") {
+                    ev.preventDefault();
+                    onOpenJournal?.(e);
+                  }
+                }}
+                role="button"
+                tabIndex={0}
+                aria-label={`Open journal entry by @${e.createdByUsername || "member"}`}
+              >
+                <div className="wp-expanded-card wp-expanded-card--journal">
+                  <div>
+                    <div className="wp-expanded-card-journal-tag flex items-center gap-1">
+                      <svg
+                        width="10"
+                        height="10"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1-2.5-2.5Z" />
+                        <path d="M6 6h10" />
+                        <path d="M6 10h10" />
+                      </svg>
+                      {e.isShared === false ? "Personal Entry" : "Journal Entry"}
+                    </div>
+                    <p className="wp-expanded-card-journal-text">{e.text}</p>
+                  </div>
+                  {e.createdByUsername && (
+                    <div className="wp-expanded-card-journal-by">— @{e.createdByUsername}</div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="wp-expanded-deck-actions">
+          <button
+            type="button"
+            className="wp-expanded-action-btn wp-expanded-action-btn--primary"
+            onClick={() => {
+              onClose();
+              onSelectLocation?.(deck.loc);
+            }}
+          >
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z" />
+              <circle cx="12" cy="10" r="3" />
+            </svg>
+            View location details & directions →
+          </button>
+          <button
+            type="button"
+            className="wp-expanded-action-btn wp-expanded-action-btn--close"
+            onClick={onClose}
+            aria-label="Close photo hand"
+          >
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M4 4l8 8M12 4l-8 8" />
+            </svg>
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function TripMap({
   locations,
   selectedLocation,
@@ -765,6 +1135,10 @@ export default function TripMap({
   selectedDay,
   tripId = "default-trip",
   className = "w-full h-full",
+  albumPhotos,
+  journalEntries,
+  onOpenPhoto,
+  onOpenJournal,
   focusPlace = null,
   routePending = false,
   routePoints,
@@ -815,6 +1189,12 @@ export default function TripMap({
   }, [activeFlightLeg]);
   const selfMarkerRef = useRef<mapboxgl.Marker | null>(null);
   const memberPinsRef = useRef<Map<string, MemberPin>>(new Map());
+
+  const [expandedDeck, setExpandedDeck] = useState<{
+    loc: TripLocation;
+    photos: AlbumPhoto[];
+    entries: JournalEntry[];
+  } | null>(null);
 
   const overviewThreshold =
     tripType === "destination" ? DESTINATION_OVERVIEW_ZOOM_THRESHOLD : OVERVIEW_ZOOM_THRESHOLD;
@@ -1373,13 +1753,18 @@ export default function TripMap({
         const at: [number, number] = [pos.lng, pos.lat];
         nextPositions.set(loc.id, at);
 
+        const stopPhotos = photosForLocation(albumPhotos, loc);
+        const stopEntries = entriesForLocation(journalEntries, loc);
+        const onHandClick = () => {
+          setExpandedDeck({ loc, photos: stopPhotos, entries: stopEntries });
+        };
         const existing = markerMapRef.current.get(stopKey);
         if (existing) {
-          updatePinElement(existing.el, pinStyle);
+          updatePinElement(existing.el, pinStyle, tripId, stopPhotos, stopEntries, onHandClick);
           const target = markerTarget(existing.marker);
           if (target[0] !== at[0] || target[1] !== at[1]) existing.marker.setLngLat(at);
         } else {
-          const el = createPinElement(pinStyle);
+          const el = createPinElement(pinStyle, tripId, stopPhotos, stopEntries, onHandClick);
           el.addEventListener("click", (event) => {
             event.stopPropagation();
             onSelectLocation?.(loc);
@@ -1492,7 +1877,7 @@ export default function TripMap({
     markersRef.current = Array.from(markerMapRef.current.values()).map((v) => v.marker);
 
     setDensityCircles(map, hasPreview ? [] : circleFeatures);
-  }, [mapInstance, clusters, isRoadTrip, isOverview, selectedLocation, previewLocation, onSelectLocation, tripType, selectedDay, diffs, activeFlightLeg]);
+  }, [mapInstance, clusters, isRoadTrip, isOverview, selectedLocation, previewLocation, onSelectLocation, tripType, selectedDay, diffs, activeFlightLeg, albumPhotos, journalEntries, tripId]);
 
   // 2b. Frame the trip when the map is ready and whenever the stops or selected day change.
   // Deliberately not on zoom or selection changes: re-framing then is what undid the traveler's zooming.
@@ -2447,6 +2832,18 @@ export default function TripMap({
     >
       {/* Map Canvas */}
       <div ref={containerRef} className="w-full h-full" />
+
+      {/* Expanded Hand of Cards Overlay */}
+      {expandedDeck && (
+        <ExpandedCardDeck
+          tripId={tripId}
+          deck={expandedDeck}
+          onClose={() => setExpandedDeck(null)}
+          onOpenPhoto={onOpenPhoto}
+          onOpenJournal={onOpenJournal}
+          onSelectLocation={onSelectLocation}
+        />
+      )}
 
       {/* A road trip's route on its way: the map stays covered rather than drawing a guess and correcting it, and
           uncovers a moment after the route arrives, once the line has been drawn. */}

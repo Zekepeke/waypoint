@@ -27,6 +27,7 @@ import {
   type TripWorkspace,
 } from "@/lib/api";
 import {
+  albumImage,
   albumPlaces,
   dayOfTrip,
   nearestPlace,
@@ -91,18 +92,7 @@ function tripLength(trip: { startDate: string; endDate: string }): number {
   return Number.isFinite(ms) ? Math.max(1, Math.round(ms / 86_400_000) + 1) : 1;
 }
 
-// Thumbnails and photos fetched once per visit (with the member's token), as object URLs.
-const imageCache = new Map<string, Promise<string>>();
-function albumImage(tripId: string, photoId: string, size: "thumb" | "full"): Promise<string> {
-  const key = `${tripId}/${photoId}/${size}`;
-  let found = imageCache.get(key);
-  if (!found) {
-    found = fetchAlbumImage(tripId, photoId, size).then((blob) => URL.createObjectURL(blob));
-    found.catch(() => imageCache.delete(key)); // tried again next time
-    imageCache.set(key, found);
-  }
-  return found;
-}
+
 
 function AlbumImage({ tripId, photo, size, className, alt }: {
   tripId: string; photo: AlbumPhoto; size: "thumb" | "full"; className?: string; alt: string;
@@ -323,7 +313,8 @@ function AlbumContent() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [addingPhotos, setAddingPhotos] = useState(false);
   const [writing, setWriting] = useState(false);
-  const [draft, setDraft] = useState({ text: "", day: null as number | null, place: "", customName: "" });
+  const [draft, setDraft] = useState({ text: "", day: null as number | null, place: "", customName: "", isShared: true });
+  const [visibilityFilter, setVisibilityFilter] = useState<"all" | "shared" | "personal">("all");
   const [saving, setSaving] = useState(false);
   const [draftError, setDraftError] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
@@ -406,7 +397,7 @@ function AlbumContent() {
   // Write about one of the trip's activities (from its card on the map): its day and place already picked.
   const writeAbout = useCallback((activity: TripLocation) => {
     const key = activity.placeId || activity.name;
-    setDraft({ text: "", day: activity.dayNumber ?? null, place: places.some((p) => p.key === key) ? key : "", customName: "" });
+    setDraft({ text: "", day: activity.dayNumber ?? null, place: places.some((p) => p.key === key) ? key : "", customName: "", isShared: true });
     setDraftError(null);
     setWriting(true);
   }, [places]);
@@ -506,13 +497,31 @@ function AlbumContent() {
       try {
         const photo = await prepareAlbumPhoto(file);
         previews.current.add(photo.previewUrl);
-        // The photo's own date, else (added from the Plan tab) the day being looked at there.
+        // Find nearest place from photo GPS metadata across all trip places.
+        const near = nearestPlace(places, photo.gps);
+        // The photo's own date from EXIF, matched against the trip's date range.
         const fromPhoto = dayOfTrip(trip, photo.takenAt);
-        const day = fromPhoto ?? (view === "plan" ? planDay : null);
-        // The place it was taken at, among that day's (the place list follows the day picked).
-        const near = nearestPlace(places.filter((place) => onDay(place, day)), photo.gps);
+
+        // When a location is found in photo metadata, set the date to match the day the user
+        // has that found location in the plan, even if the photo's date is unmatched or not available.
+        let day: number | null = null;
+        let dayFilled = false;
+        if (near && near.day != null) {
+          if (fromPhoto != null && near.days?.includes(fromPhoto)) {
+            day = fromPhoto;
+          } else {
+            day = near.day;
+          }
+          dayFilled = true;
+        } else if (fromPhoto != null) {
+          day = fromPhoto;
+          dayFilled = true;
+        } else if (view === "plan" && planDay != null) {
+          day = planDay;
+        }
+
         update(key, {
-          status: "ready", photo, day, place: near?.key ?? "", filled: { day: fromPhoto != null, place: near != null },
+          status: "ready", photo, day, place: near?.key ?? "", filled: { day: dayFilled, place: near != null },
         });
       } catch (err) {
         update(key, {
@@ -578,10 +587,10 @@ function AlbumContent() {
     setSaving(true);
     setDraftError(null);
     try {
-      const entry = await addJournalEntry(tripId, { text: draft.text.trim(), day: draft.day, location: where });
+      const entry = await addJournalEntry(tripId, { text: draft.text.trim(), day: draft.day, location: where, isShared: draft.isShared });
       setJournal((list) => [...list, entry]);
       setWriting(false);
-      setDraft({ text: "", day: null, place: "", customName: "" });
+      setDraft({ text: "", day: null, place: "", customName: "", isShared: true });
     } catch (err) {
       setDraftError(err instanceof ApiError ? err.message : "That entry couldn't be saved. Try again.");
     } finally {
@@ -642,12 +651,13 @@ function AlbumContent() {
 
   const ready = staged.filter((s) => s.status === "ready").length;
   // The filters first (a day, a place, or both), then the groups.
-  const keep = (l: { day: number | null; location: AlbumLocation | null }) =>
+  const keep = (l: { day: number | null; location: AlbumLocation | null; isShared?: boolean }) =>
     (dayFilter == null || (dayFilter === "none" ? l.day == null : l.day === dayFilter))
-    && (placeFilter == null || (placeFilter === "" ? !placeName(l) : placeName(l) === placeFilter));
+    && (placeFilter == null || (placeFilter === "" ? !placeName(l) : placeName(l) === placeFilter))
+    && (visibilityFilter === "all" || (visibilityFilter === "shared" ? l.isShared !== false : l.isShared === false));
   const shownPhotos = photos.filter(keep);
   const shownEntries = journal.filter(keep);
-  const filtering = dayFilter != null || placeFilter != null;
+  const filtering = dayFilter != null || placeFilter != null || (view === "journal" && visibilityFilter !== "all");
   const placeOptions = [...new Set([...photos, ...journal].map(placeName).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const groups = view === "journal" ? byDay([], shownEntries, days, trip.startDate) : byDay(shownPhotos, [], days, trip.startDate);
   const photoTile = (p: AlbumPhoto) => (
@@ -671,16 +681,23 @@ function AlbumContent() {
             {dateRange(trip.startDate, trip.endDate)} · {shortPlaces(trip.destinationSummary)}
           </p>
         </div>
-        {isOwner && trip.finishedAt && !ended && (
-          <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" size="sm" onClick={() => void backToPlanning()} loading={reopening}>
-              Back to planning
+        <div className="flex flex-wrap items-center gap-2">
+          {trip.finishedAt && (
+            <Button size="sm" variant="secondary" href={`/trip-wrapped?id=${encodeURIComponent(tripId)}`}>
+              ✨ Trip Wrapped
             </Button>
-            <Button variant="ghost" size="sm" onClick={() => { setEndError(null); setConfirmingEnd(true); }}>
-              End trip early
-            </Button>
-          </div>
-        )}
+          )}
+          {isOwner && trip.finishedAt && !ended && (
+            <>
+              <Button variant="secondary" size="sm" onClick={() => void backToPlanning()} loading={reopening}>
+                Back to planning
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => { setEndError(null); setConfirmingEnd(true); }}>
+                End trip early
+              </Button>
+            </>
+          )}
+        </div>
       </div>
       {trip.finishedAt && (
         <TripProgress days={travel?.totalDays ?? days} completed={ended}
@@ -691,7 +708,10 @@ function AlbumContent() {
         // Completed: shown as it was, and nothing on it can be changed but reviews of its places.
         <div className="wp-trip-ended" role="status">
           <p className="wp-body-sm">This trip is complete. Its plan, photos and journal are kept as they are and can&apos;t be changed.</p>
-          <Button size="sm" href={`/trip-review?id=${encodeURIComponent(tripId)}`}>Review the trip</Button>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" href={`/trip-wrapped?id=${encodeURIComponent(tripId)}`}>🎉 View Trip Wrapped</Button>
+            <Button size="sm" variant="secondary" href={`/trip-review?id=${encodeURIComponent(tripId)}`}>Review the trip</Button>
+          </div>
         </div>
       )}
 
@@ -721,6 +741,10 @@ function AlbumContent() {
       {view === "plan" ? (
         workspace && (
           <TripCompanion trip={trip} plan={workspace.plan} route={workspace.route} onDayChange={setPlanDay}
+            photos={photos ?? []}
+            journal={journal}
+            onOpenPhoto={(p) => setOpened(p)}
+            onOpenJournal={(e) => setOpenedEntry(e)}
             readOnly={ended}
             travel={travel} onSetDone={setDone} onFinishDay={finishDay} myPlans={myPlans}
             reviews={reviews} myUid={uid} onSaveReview={saveReview} onDeleteReview={deleteReview}
@@ -762,10 +786,22 @@ function AlbumContent() {
               <option value="">No place given</option>
             </select>
           </label>
+          {view === "journal" && (
+            <label className="grid gap-1">
+              <span className="wp-label">Visibility</span>
+              <select className="wp-control" value={visibilityFilter}
+                onChange={(e) => setVisibilityFilter(e.target.value as "all" | "shared" | "personal")}>
+                <option value="all">All entries</option>
+                <option value="shared">Shared with group</option>
+                <option value="personal">Personal only</option>
+              </select>
+            </label>
+          )}
           {filtering && (
             <Button variant="secondary" size="sm" onClick={() => {
               setDayFilter(null);
               setPlaceFilter(null);
+              setVisibilityFilter("all");
             }}>
               Clear filters
             </Button>
@@ -798,10 +834,23 @@ function AlbumContent() {
                         <button type="button" className="wp-journal-card" onClick={() => setOpenedEntry(e)}
                           aria-label={`Open journal entry${e.location ? ` at ${e.location.name}` : ""}`}>
                           <span className="wp-journal-card-text">{e.text}</span>
-                          <span className="wp-journal-meta">
-                            {[e.createdByUsername ? `@${e.createdByUsername}` : null, e.location?.name,
-                              matched > 0 ? `${matched} ${matched === 1 ? "photo" : "photos"}` : null]
-                              .filter(Boolean).join(" · ")}
+                          <span className="wp-journal-meta flex items-center justify-between gap-2 flex-wrap">
+                            <span>
+                              {[e.createdByUsername ? `@${e.createdByUsername}` : null, e.location?.name,
+                                matched > 0 ? `${matched} ${matched === 1 ? "photo" : "photos"}` : null]
+                                .filter(Boolean).join(" · ")}
+                            </span>
+                            {e.isShared === false ? (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 text-amber-800 dark:text-amber-200 px-2 py-0.5 text-[10px] font-bold tracking-wide uppercase">
+                                <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                  <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+                                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                                </svg>
+                                Personal
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-muted">Shared</span>
+                            )}
                           </span>
                         </button>
                       </li>
@@ -905,7 +954,11 @@ function AlbumContent() {
                         <label className="grid gap-1">
                           <span className="wp-label">Place{s.filled.place && <span className="wp-album-hint"> · from the photo</span>}</span>
                           <PlaceSelect id={`place-${s.key}`} places={places} value={s.place} day={s.day}
-                            onChange={(place) => update(s.key, { place })} />
+                            onChange={(place) => {
+                              const picked = places.find((p) => p.key === place);
+                              const newDay = s.day ?? picked?.day ?? null;
+                              update(s.key, { place, ...(newDay != null ? { day: newDay } : {}) });
+                            }} />
                         </label>
                       </div>
                       {s.place === CUSTOM && (
@@ -980,6 +1033,31 @@ function AlbumContent() {
               <input className="wp-control" placeholder="Where?" maxLength={120} aria-label="Where it was"
                 value={draft.customName} onChange={(e) => setDraft({ ...draft, customName: e.target.value })} />
             )}
+            <fieldset className="grid gap-1.5 border-0 p-0 m-0">
+              <legend className="wp-label mb-1">Visibility</legend>
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="flex items-center gap-2 text-sm cursor-pointer" style={{ color: "var(--color-text)" }}>
+                  <input
+                    type="radio"
+                    name="journal-visibility"
+                    value="shared"
+                    checked={draft.isShared}
+                    onChange={() => setDraft({ ...draft, isShared: true })}
+                  />
+                  <span>Shared with group</span>
+                </label>
+                <label className="flex items-center gap-2 text-sm cursor-pointer" style={{ color: "var(--color-text)" }}>
+                  <input
+                    type="radio"
+                    name="journal-visibility"
+                    value="personal"
+                    checked={!draft.isShared}
+                    onChange={() => setDraft({ ...draft, isShared: false })}
+                  />
+                  <span>Personal only (only you)</span>
+                </label>
+              </div>
+            </fieldset>
             {draftError && <p className="wp-helper wp-helper--error" role="alert">{draftError}</p>}
           </div>
         </Modal>
@@ -991,8 +1069,11 @@ function AlbumContent() {
         return (
           <Modal open size="wide" onClose={() => setOpenedEntry(null)}
             title={e.location?.name ?? (e.day ? `Day ${e.day}` : "Journal entry")}
-            description={[e.day ? dayLabel(trip.startDate, e.day) : null,
-              e.createdByUsername ? `Written by @${e.createdByUsername}` : null].filter(Boolean).join(" · ")}
+            description={[
+              e.day ? dayLabel(trip.startDate, e.day) : null,
+              e.createdByUsername ? `Written by @${e.createdByUsername}` : null,
+              e.isShared === false ? "🔒 Personal (only you)" : "👥 Shared with group",
+            ].filter(Boolean).join(" · ")}
             footer={!ended && (e.createdBy === uid || isOwner) ? (
               <Button variant="danger" onClick={() => {
                 setOpenedEntry(null);

@@ -901,6 +901,7 @@ class JournalEntryIn(_CamelModel):
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
     day: Optional[int] = Field(default=None, ge=1, le=60)
     location: Optional[AlbumLocation] = None
+    is_shared: bool = Field(default=True)
 
 
 class JournalEntryOut(_CamelModel):
@@ -910,6 +911,7 @@ class JournalEntryOut(_CamelModel):
     text: str
     day: Optional[int] = None
     location: Optional[AlbumLocation] = None
+    is_shared: bool = Field(default=True)
     created_by: str
     created_by_username: Optional[str] = None
     created_at: datetime

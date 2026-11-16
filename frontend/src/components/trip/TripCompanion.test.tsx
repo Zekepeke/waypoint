@@ -260,6 +260,36 @@ describe("adding photos of an activity from its card", () => {
     expect(await within(card).findByRole("alert")).toHaveTextContent("Only JPEG, PNG, WebP or HEIC photos can be used.");
     expect(api.addAlbumPhoto).not.toHaveBeenCalled();
   });
+
+  it("displays uploaded photos on the place card and allows opening them", async () => {
+    const onOpen = vi.fn();
+    const photos = [
+      { id: "photo-1", day: 1, location: { name: "Belém Tower", placeId: "p-Belém Tower" }, caption: "Sunny day", uploadedByUsername: "ana" },
+    ] as any;
+    render(<TripCompanion trip={TRIP} plan={PLAN} now={at("2026-05-20T10:00:00")} photos={photos} onOpenPhoto={onOpen} />);
+    const map = screen.getAllByTestId("map")[0];
+    await userEvent.click(within(map).getByRole("button", { name: "Pin Belém Tower" }));
+    const card = within(map.parentElement as HTMLElement).getAllByRole("status")[0];
+    expect(within(card).getByText("Photos here (1)")).toBeInTheDocument();
+    expect(within(card).getByText("@ana")).toBeInTheDocument();
+    await userEvent.click(within(card).getByRole("button", { name: /Open photo: Sunny day/ }));
+    expect(onOpen).toHaveBeenCalledWith(photos[0]);
+  });
+
+  it("displays journal notes on the place card and allows opening them", async () => {
+    const onOpenJournal = vi.fn();
+    const journal = [
+      { id: "note-1", day: 1, location: { name: "Belém Tower", placeId: "p-Belém Tower" }, text: "Beautiful sea breeze", createdByUsername: "ana" },
+    ] as any;
+    render(<TripCompanion trip={TRIP} plan={PLAN} now={at("2026-05-20T10:00:00")} journal={journal} onOpenJournal={onOpenJournal} />);
+    const map = screen.getAllByTestId("map")[0];
+    await userEvent.click(within(map).getByRole("button", { name: "Pin Belém Tower" }));
+    const card = within(map.parentElement as HTMLElement).getAllByRole("status")[0];
+    expect(within(card).getByText("Journal notes (1)")).toBeInTheDocument();
+    expect(within(card).getByText("Beautiful sea breeze")).toBeInTheDocument();
+    await userEvent.click(within(card).getByRole("button", { name: /Open journal note by @ana/ }));
+    expect(onOpenJournal).toHaveBeenCalledWith(journal[0]);
+  });
 });
 
 

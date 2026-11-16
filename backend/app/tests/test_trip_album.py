@@ -52,7 +52,10 @@ class Doc:
         return Snap(self.path, self.store.get(self.path))
 
     def set(self, data: dict[str, Any], merge: bool = False) -> None:
-        self.store[self.path] = dict(data)
+        if merge and self.path in self.store:
+            self.store[self.path].update(data)
+        else:
+            self.store[self.path] = dict(data)
 
     def delete(self) -> None:
         self.store.pop(self.path, None)

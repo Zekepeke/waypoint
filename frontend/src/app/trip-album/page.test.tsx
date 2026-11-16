@@ -184,6 +184,41 @@ describe("a trip's shared photo album", () => {
     expect(screen.getByText("3 photos from everyone on the trip")).toBeInTheDocument();
   });
 
+  it("sets the day to match the planned location when found in photo GPS even if date is missing or unmatched", async () => {
+    // 1st photo: GPS at Belém Tower (planned on Day 1), but no date at all
+    prepare.mockResolvedValueOnce({
+      blob: new Blob(["small"]),
+      width: 2000,
+      height: 1500,
+      previewUrl: "blob:p1",
+      takenAt: null,
+      gps: { lat: 38.692, lng: -9.215 },
+    });
+    // 2nd photo: GPS at Belém Tower, but with an unmatched date (e.g. from 2024, way before trip)
+    prepare.mockResolvedValueOnce({
+      blob: new Blob(["small"]),
+      width: 2000,
+      height: 1500,
+      previewUrl: "blob:p2",
+      takenAt: "2024-01-15T12:00:00",
+      gps: { lat: 38.692, lng: -9.215 },
+    });
+
+    await renderPhotos();
+    const input = await openAddPhotos();
+    fireEvent.change(input, { target: { files: [file("no-date.jpg"), file("unmatched-date.jpg")] } });
+
+    const dialog = await screen.findByRole("dialog", { name: "Add photos" });
+    const daySelects = await within(dialog).findAllByRole("combobox", { name: /^Day/ });
+    expect(daySelects).toHaveLength(2);
+    // Both should match Day 1 because Belém Tower is planned on Day 1
+    expect(daySelects[0]).toHaveValue("1");
+    expect(daySelects[1]).toHaveValue("1");
+    const placeSelects = within(dialog).getAllByRole("combobox", { name: /^Place/ });
+    expect(placeSelects[0]).toHaveValue("belem");
+    expect(placeSelects[1]).toHaveValue("belem");
+  });
+
   it("lets a place be typed when it isn't one of the trip's", async () => {
     prepare.mockResolvedValue({ blob: new Blob(["small"]), width: 2000, height: 1500, previewUrl: "blob:p",
       takenAt: null, gps: null });
@@ -294,7 +329,8 @@ describe("a trip's shared photo album", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Save entry" }));
     await waitFor(() => expect(api.addJournalEntry).toHaveBeenCalledWith("trip-1", {
       text: "Got lost in Alfama. Best mistake.", day: 1,
-      location: { name: "Belém Tower", placeId: "belem", lat: 38.6916, lng: -9.216 } }));
+      location: { name: "Belém Tower", placeId: "belem", lat: 38.6916, lng: -9.216 },
+      isShared: true }));
     expect(screen.queryByRole("dialog", { name: "Write a journal entry" })).toBeNull();
     // On the Journal tab, not among the photos.
     expect(screen.queryByText("Got lost in Alfama. Best mistake.")).toBeNull();
@@ -302,6 +338,57 @@ describe("a trip's shared photo album", () => {
     const day1 = screen.getByRole("region", { name: /^Day 1/ });
     expect(within(day1).getByText("Got lost in Alfama. Best mistake.")).toBeInTheDocument();
     expect(screen.getByText("1 journal entry from everyone on the trip")).toBeInTheDocument();
+  });
+
+  it("writes a personal journal entry when chosen, and displays Personal badge", async () => {
+    api.addJournalEntry.mockResolvedValue({
+      id: "j-personal",
+      text: "Secret personal reflection",
+      day: 1,
+      location: null,
+      isShared: false,
+      createdBy: "uid-1",
+      createdByUsername: "traveler",
+      createdAt: "2026-06-01T21:00:00Z",
+    });
+    await renderPhotos();
+    await userEvent.click(screen.getByRole("button", { name: "Add to the album" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: /Write a journal entry/ }));
+    const dialog = screen.getByRole("dialog", { name: "Write a journal entry" });
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Journal entry" }), "Secret personal reflection");
+    await userEvent.click(within(dialog).getByRole("radio", { name: /Personal only/ }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save entry" }));
+
+    await waitFor(() => expect(api.addJournalEntry).toHaveBeenCalledWith("trip-1", {
+      text: "Secret personal reflection",
+      day: null,
+      location: null,
+      isShared: false,
+    }));
+
+    await userEvent.click(screen.getByRole("tab", { name: "Journal (1)" }));
+    expect(screen.getByText("Personal")).toBeInTheDocument();
+  });
+
+  it("filters journal entries by visibility (all, shared, personal)", async () => {
+    api.getTripJournal.mockResolvedValue({
+      entries: [
+        { id: "s1", text: "Group hike was awesome", day: 1, location: null, isShared: true, createdBy: "uid-2", createdByUsername: "ana", createdAt: "2026-06-01T10:00:00Z" },
+        { id: "p1", text: "Feeling tired today", day: 1, location: null, isShared: false, createdBy: "uid-1", createdByUsername: "traveler", createdAt: "2026-06-01T11:00:00Z" },
+      ],
+    });
+    await renderJournal();
+    expect(screen.getByText("Group hike was awesome")).toBeInTheDocument();
+    expect(screen.getByText("Feeling tired today")).toBeInTheDocument();
+
+    const visibilitySelect = screen.getByRole("combobox", { name: "Visibility" });
+    await userEvent.selectOptions(visibilitySelect, "shared");
+    expect(screen.getByText("Group hike was awesome")).toBeInTheDocument();
+    expect(screen.queryByText("Feeling tired today")).toBeNull();
+
+    await userEvent.selectOptions(visibilitySelect, "personal");
+    expect(screen.queryByText("Group hike was awesome")).toBeNull();
+    expect(screen.getByText("Feeling tired today")).toBeInTheDocument();
   });
 
   it("lets whoever wrote an entry remove it, from its page", async () => {

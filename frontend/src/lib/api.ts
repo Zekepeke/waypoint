@@ -1991,6 +1991,7 @@ export interface JournalEntry {
   text: string;
   day: number | null;
   location: AlbumLocation | null;
+  isShared?: boolean;
   createdBy: string;
   createdByUsername: string | null;
   createdAt: string;
@@ -2002,7 +2003,7 @@ export function getTripJournal(tripId: string): Promise<{ entries: JournalEntry[
 
 export function addJournalEntry(
   tripId: string,
-  entry: { text: string; day: number | null; location: AlbumLocation | null },
+  entry: { text: string; day: number | null; location: AlbumLocation | null; isShared?: boolean },
 ): Promise<JournalEntry> {
   return request(`/trips/${encodeURIComponent(tripId)}/journal`, { method: "POST", body: JSON.stringify(entry) });
 }
@@ -2073,6 +2074,28 @@ export function getTripWorkspace(tripId: string, token?: string): Promise<TripWo
 export function getTripRoute(tripId: string, token?: string): Promise<TripRouteResult> {
   return request<TripRouteResult>(
     `/trips/${encodeURIComponent(tripId)}/route`,
+    { method: "GET" },
+    token,
+  );
+}
+
+export interface BenchmarkPercentile {
+  metric: string;
+  value: number;
+  platformAverage: number;
+  percentile: number;
+  rankMessage: string;
+}
+
+export interface TripWrappedBenchmark {
+  tripId: string;
+  benchmarks: Record<string, BenchmarkPercentile>;
+  superlatives: string[];
+}
+
+export function getTripBenchmark(tripId: string, token?: string): Promise<TripWrappedBenchmark> {
+  return request<TripWrappedBenchmark>(
+    `/trips/${encodeURIComponent(tripId)}/benchmark`,
     { method: "GET" },
     token,
   );
