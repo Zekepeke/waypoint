@@ -1,0 +1,75 @@
+import type { TripLocation } from "@/components/planning/types";
+import { apiRequest, rememberTripVersion, type DayCompletion, type TripStatus } from "@/lib/api";
+import type { PersonalVisit } from "@/lib/personalPlans";
+
+// Traveling mode (Sprint 3, Story 5; backend/app/routers/travel.py): the trip's current day, the activities checked
+// off on it, and reviews of the places visited. Starting the trip and finishing a day change the trip's version, so
+// they're in lib/api.ts beside its other versioned edits (startTrip, finishTravelDay).
+
+/** "group": the trip's shared plan (everyone sees it checked off). "mine": the member's own plan of the day. */
+export type CheckoffScope = "group" | "mine";
+
+export interface Checkoff {
+  scope: CheckoffScope;
+  day: number;
+  /** The activity, keyed as the planner keys its stops: see activityKey. */
+  activityKey: string;
+  name: string;
+  checkedAt: string;
+  checkedBy: string;
+  checkedByUsername?: string | null;
+}
+
+export interface TravelState {
+  status: TripStatus;
+  currentDay: number | null;
+  totalDays: number;
+  completedDays: Record<string, DayCompletion>;
+  checkoffs: Checkoff[];
+  version: number;
+}
+
+const base = (tripId: string) => `/trips/${encodeURIComponent(tripId)}`;
+
+/** An activity's key: the planner's stop id (lib/tripAdapter.ts: "loc-" and its place id, "pin-{id}" or
+ * "act-{day}-{n}") without its "loc-". */
+export function activityKey(stop: Pick<TripLocation, "id">): string {
+  return stop.id.startsWith("loc-") ? stop.id.slice(4) : stop.id;
+}
+
+/** A member's own plan of a day as stops for its checklist and map, keyed as the backend keys them. */
+export function personalStops(visits: PersonalVisit[], day: number, planDate: string): TripLocation[] {
+  return visits.map((v, i) => ({
+    id: `loc-${v.placeId || `act-${day}-${i + 1}`}`,
+    placeId: v.placeId ?? null,
+    name: v.name,
+    category: v.category,
+    isMeal: v.isMeal,
+    startTime: v.startTime,
+    endTime: v.endTime,
+    address: v.address ?? null,
+    latitude: v.location?.lat ?? null,
+    longitude: v.location?.lng ?? null,
+    geometry: v.location ? { location: { lat: v.location.lat, lng: v.location.lng } } : null,
+    imageUrl: v.imageUrl ?? null,
+    dayNumber: day,
+    planDate,
+  }));
+}
+
+function remember(tripId: string, state: TravelState): TravelState {
+  rememberTripVersion(tripId, state.version); // another member finishing a day moves the version on
+  return state;
+}
+
+export async function getTravelState(tripId: string): Promise<TravelState> {
+  return remember(tripId, await apiRequest<TravelState>(`${base(tripId)}/travel`));
+}
+
+/** Check off one of the current day's activities (done: true) or undo it. Answers with the whole state. */
+export async function setActivityDone(
+  tripId: string, day: number, key: string, scope: CheckoffScope, done: boolean,
+): Promise<TravelState> {
+  const path = `${base(tripId)}/travel/checkoffs/${day}/${encodeURIComponent(key)}?scope=${scope}`;
+  return remember(tripId, await apiRequest<TravelState>(path, { method: done ? "PUT" : "DELETE" }));
+}

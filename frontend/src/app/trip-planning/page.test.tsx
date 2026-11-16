@@ -152,6 +152,10 @@ beforeEach(() => {
       return Promise.resolve(json({ version }));
     }
     if (path.startsWith("/trips/trip-1/plan") && init?.method === "PUT") return Promise.resolve(json({ ...workspace().plan, version: version + 1 }));
+    if (path === "/trips/trip-1/start" && init?.method === "POST") {
+      return Promise.resolve(json({ ...workspace().trip, finishedAt: "2026-11-01T00:00:00Z", status: "traveling",
+                                    currentDay: 1, completedDays: {}, version: version + 1 }));
+    }
     if (path === "/trips/trip-1/finished" && init?.method === "PUT") {
       return Promise.resolve(json({ ...workspace().trip, finishedAt: "2026-11-01T00:00:00Z", version: version + 1 }));
     }
@@ -530,31 +534,35 @@ describe("events and pinned stops", () => {
   });
 });
 
-describe("finishing the trip plan", () => {
-  it("is offered to an editor, asks first, then opens the trip and its photo album", async () => {
+describe("starting the trip", () => {
+  it("is offered to an editor at the far right of the header, asks first, then opens the trip on its first day", async () => {
     await openTrip("editor");
-    await userEvent.click(screen.getByRole("button", { name: "Finish trip plan" }));
-    const dialog = await screen.findByRole("dialog", { name: "Finish the trip plan?" });
-    expect(dialog).toHaveTextContent("Lock the location editing of this trip. Can be reversed anytime.");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Finish trip plan" }));
+    const start = screen.getByRole("button", { name: "Start trip" });
+    // After Version history, Members and Share: the last of the header's buttons.
+    const row = start.parentElement as HTMLElement;
+    expect(row.lastElementChild).toBe(start);
+    await userEvent.click(start);
+    const dialog = await screen.findByRole("dialog", { name: "Start the trip?" });
+    expect(dialog).toHaveTextContent("opens on Day 1");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Start trip" }));
     await waitFor(() => expect(router.push).toHaveBeenCalledWith("/trip-album?id=trip-1"));
-    const call = fetchMock.mock.calls.find(([url]) => new URL(url as string).pathname === "/trips/trip-1/finished");
-    expect(JSON.parse((call?.[1] as RequestInit).body as string)).toEqual({ finished: true });
+    const call = fetchMock.mock.calls.find(([url]) => new URL(url as string).pathname === "/trips/trip-1/start");
+    expect((call?.[1] as RequestInit).method).toBe("POST");
   });
 
   it("can be put off", async () => {
     await openTrip("owner");
-    await userEvent.click(screen.getByRole("button", { name: "Finish trip plan" }));
+    await userEvent.click(screen.getByRole("button", { name: "Start trip" }));
     await userEvent.click(await screen.findByRole("button", { name: "Keep planning" }));
-    expect(screen.queryByRole("dialog", { name: "Finish the trip plan?" })).toBeNull();
-    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/finished"))).toBe(false);
+    expect(screen.queryByRole("dialog", { name: "Start the trip?" })).toBeNull();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/start"))).toBe(false);
   });
 
   it("isn't offered to someone who can only look at the trip", async () => {
     role = "visitor";
     render(<TripPlanningPage />);
     await screen.findByRole("button", { name: "Copy to My Trips" });
-    expect(screen.queryByRole("button", { name: "Finish trip plan" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Start trip" })).toBeNull();
   });
 
   it("sends the people on a finished trip to the trip and its album", async () => {

@@ -26,7 +26,7 @@ import {
   updateTripBudget,
   updateTripDates,
   updateTripName,
-  setTripFinished,
+  startTrip,
   updateTripExcludedLocations,
   updateTripPreferences,
   selectTripFlightOption,
@@ -1512,21 +1512,21 @@ function TripPlanningContent({
 
   // Copy to My Trips: signed out, sign in first and come back here with the dialog open (?copy=1).
   const [isCopyOpen, setIsCopyOpen] = useState(false);
-  // Finishing the planning: the trip then opens as itself and its shared photo album (/trip-album).
-  const [isFinishOpen, setIsFinishOpen] = useState(false);
-  const [finishing, setFinishing] = useState(false);
-  const [finishError, setFinishError] = useState<string | null>(null);
-  const finishPlanning = async () => {
+  // Starting the trip (Story 5): it then opens day by day, on Day 1, as itself and its shared photo album (/trip-album).
+  const [isStartOpen, setIsStartOpen] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
+  const startTripNow = async () => {
     if (!tripId) return;
-    setFinishing(true);
-    setFinishError(null);
+    setStarting(true);
+    setStartError(null);
     try {
       await flushPlanSave(); // what's being saved goes in first
-      await setTripFinished(tripId, true);
+      await startTrip(tripId);
       router.push(`/trip-album?id=${encodeURIComponent(tripId)}`);
     } catch (err) {
-      setFinishError(err instanceof ApiError ? err.message : "We couldn't finish the plan. Try again.");
-      setFinishing(false);
+      setStartError(err instanceof ApiError ? err.message : "We couldn't start the trip. Try again.");
+      setStarting(false);
     }
   };
   const copyAfterSignIn = searchParams.get("copy") === "1";
@@ -3556,7 +3556,7 @@ function TripPlanningContent({
         onCopy={canCopy ? handleCopy : undefined}
         onMembers={myRole ? () => setIsMembersOpen(true) : undefined}
         onPacking={myRole ? handleViewPacking : undefined}
-        onFinish={tripId && canEditMustVisit && !loadedTrip?.finishedAt ? () => setIsFinishOpen(true) : undefined}
+        onStart={tripId && canEditMustVisit && !loadedTrip?.finishedAt ? () => setIsStartOpen(true) : undefined}
         onVersionHistory={canEditMustVisit ? () => setIsVersionHistoryOpen(true) : undefined}
         role={myRole === "owner" || myRole === "editor" ? myRole : null}
         viewers={viewers}
@@ -5800,21 +5800,25 @@ function TripPlanningContent({
       </main>
 
 
-      {isFinishOpen && (
+      {isStartOpen && (
         <Modal
           open
-          onClose={() => !finishing && setIsFinishOpen(false)}
-          busy={finishing}
-          title="Finish the trip plan?"
-          description="Lock the location editing of this trip. Can be reversed anytime."
+          onClose={() => !starting && setIsStartOpen(false)}
+          busy={starting}
+          title="Start the trip?"
+          description="The trip opens on Day 1, as a checklist of each day's plans."
           footer={
             <>
-              <Button variant="secondary" onClick={() => setIsFinishOpen(false)} disabled={finishing}>Keep planning</Button>
-              <Button onClick={() => void finishPlanning()} loading={finishing}>Finish trip plan</Button>
+              <Button variant="secondary" onClick={() => setIsStartOpen(false)} disabled={starting}>Keep planning</Button>
+              <Button onClick={() => void startTripNow()} loading={starting}>Start trip</Button>
             </>
           }
         >
-          {finishError && <p className="wp-helper wp-helper--error" role="alert">{finishError}</p>}
+          <p className="wp-body-sm">
+            Everyone on the trip checks off activities as they go and finishes each day, which locks it. Finishing the
+            last day completes the trip. The owner can take it back to planning until then.
+          </p>
+          {startError && <p className="wp-helper wp-helper--error" role="alert">{startError}</p>}
         </Modal>
       )}
 
