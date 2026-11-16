@@ -1,0 +1,91 @@
+"""Imported bookings (Sprint 3 Story 8): a flight, hotel, restaurant or tour confirmation read into bookings for the
+traveler to check and correct (app/services/booking_import.py). Nothing here is saved: reading only proposes."""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+from typing import Annotated, Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic.alias_generators import to_camel
+
+BookingType = Literal["flight", "hotel", "restaurant", "tour"]
+BOOKING_TYPES: tuple[BookingType, ...] = ("flight", "hotel", "restaurant", "tour")
+
+MAX_BOOKINGS = 10
+MAX_PASTED_CHARS = 20_000
+
+_CONFIRMATION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 \-/]{1,38}[A-Za-z0-9]$")
+_IATA = re.compile(r"^[A-Z]{3}$")
+
+
+class _CamelModel(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+
+def _clock(value: Optional[str]) -> Optional[str]:
+    """"HH:MM" (24-hour), or None for anything that isn't a clock time."""
+    if value is None:
+        return None
+    hours, _, minutes = value.strip().partition(":")
+    if not (hours.isdigit() and minutes.isdigit() and int(hours) < 24 and int(minutes) < 60):
+        return None
+    return f"{int(hours):02d}:{int(minutes):02d}"
+
+
+class BookingVenue(_CamelModel):
+    """Where a booking is. Coordinates (and the place's id) are set only when it was matched to a real place."""
+
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    address: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)]] = None
+    lat: Optional[float] = Field(default=None, ge=-90, le=90)
+    lng: Optional[float] = Field(default=None, ge=-180, le=180)
+    place_id: Optional[str] = None
+
+
+class FoundBooking(_CamelModel):
+    """A booking as the confirmation shows it. Anything it doesn't show is left empty, never guessed: the review step
+    asks the traveler for it."""
+
+    type: Optional[BookingType] = None
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    date: Optional[dt.date] = None  # dt.date: a field named `date` hides the type in its own annotation
+    start_time: Optional[str] = None  # "HH:MM", local to the place
+    end_date: Optional[dt.date] = None  # only when it ends on another day (an overnight flight, a hotel's check-out)
+    end_time: Optional[str] = None
+    confirmation_number: Optional[str] = None
+    venue: Optional[BookingVenue] = None
+    notes: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)]] = None
+
+    @field_validator("start_time", "end_time")
+    @classmethod
+    def _times(cls, value: Optional[str]) -> Optional[str]:
+        return _clock(value)
+
+    @field_validator("confirmation_number")
+    @classmethod
+    def _confirmation(cls, value: Optional[str]) -> Optional[str]:
+        """A booking reference as printed ("ABC123", "4821-993"); anything else (a sentence, a URL) is dropped."""
+        if value is None:
+            return None
+        value = " ".join(value.split())
+        return value if _CONFIRMATION.match(value) else None
+
+
+class BookingsRead(_CamelModel):
+    bookings: list[FoundBooking] = Field(default_factory=list)
+    # Why less could be read than expected ("Only the start of this long PDF was read.").
+    note: Optional[str] = None
+
+
+class BookingText(_CamelModel):
+    """Body of POST /trips/{tripId}/bookings/read for a pasted confirmation email."""
+
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_PASTED_CHARS)]
+
+
+def iata(value: object) -> Optional[str]:
+    """An airport's IATA code ("CDG"), or None."""
+    code = str(value or "").strip().upper()
+    return code if _IATA.match(code) else None

@@ -11,9 +11,9 @@ import json
 import logging
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Optional
+from typing import Callable, Optional, TypeVar
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from trip_assistant.attachments.models import ITEM_KINDS, MAX_ITEMS, MAX_TEXT_CHARS, AttachmentItem
 from trip_assistant.llm.client import JSONCompleter
@@ -51,39 +51,79 @@ def _trip_line(destination: str, start: date, end: date) -> str:
     return f"The trip: {destination}, {start.isoformat()} to {end.isoformat()}."
 
 
-def _items(raw: object) -> list[AttachmentItem]:
-    items: list[AttachmentItem] = []
+M = TypeVar("M", bound=BaseModel)
+
+
+def valid_items(raw: object, item_type: type[M], prepare: Callable[[dict[str, object]], dict[str, object]],
+                limit: int) -> list[M]:
+    """The model's list as `item_type`s, at most `limit`. Each entry is cleaned by `prepare` (empty values gone, an
+    unknown kind made known); one without a title is skipped, and a bad field is dropped rather than the item."""
+    items: list[M] = []
     for entry in raw if isinstance(raw, list) else []:
         if not isinstance(entry, dict) or not str(entry.get("title") or "").strip():
             continue
-        cleaned = {key: value for key, value in entry.items() if value not in (None, "")}
-        if cleaned.get("kind") not in ITEM_KINDS:
-            cleaned["kind"] = "other"
+        cleaned = prepare({key: value for key, value in entry.items() if value not in (None, "")})
         try:
-            items.append(AttachmentItem.model_validate(cleaned))
+            items.append(item_type.model_validate(cleaned))
         except ValidationError as exc:
             # A bad field (a date that isn't one): keep the item without the fields that failed.
             bad = {str(err["loc"][0]) for err in exc.errors() if err["loc"]}
             kept = {key: value for key, value in cleaned.items() if key not in bad}
             try:
-                items.append(AttachmentItem.model_validate(kept))
+                items.append(item_type.model_validate(kept))
             except ValidationError:
                 continue
-        if len(items) >= MAX_ITEMS:
+        if len(items) >= limit:
             break
     return items
 
 
-def parse(answer: str) -> Extracted:
+def _known_kind(entry: dict[str, object]) -> dict[str, object]:
+    if entry.get("kind") not in ITEM_KINDS:
+        entry["kind"] = "other"
+    return entry
+
+
+def _items(raw: object) -> list[AttachmentItem]:
+    return valid_items(raw, AttachmentItem, _known_kind, MAX_ITEMS)
+
+
+def load_json(answer: str) -> dict[str, object]:
+    """The model's answer as a JSON object; empty when it isn't one."""
     try:
         data = json.loads(answer)
     except json.JSONDecodeError:
         logger.info("The extract model's answer wasn't JSON")
-        return Extracted()
-    if not isinstance(data, dict):
-        return Extracted()
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def parse(answer: str) -> Extracted:
+    data = load_json(answer)
     text = data.get("text")
     return Extracted(text=text[:MAX_TEXT_CHARS] if isinstance(text, str) else "", items=_items(data.get("items")))
+
+
+async def ask(
+    completer: JSONCompleter,
+    model: str,
+    system: str,
+    *,
+    destination: str,
+    trip_start: date,
+    trip_end: date,
+    text: Optional[str] = None,
+    image_data_url: Optional[str] = None,
+    text_label: str = "The file's text",
+) -> str:
+    """One call to the extract model about `text` or the image, with the trip it's for (so a date without a year
+    lands in the trip's). The raw JSON answer. Raises LLMBusy or LLMUnavailable."""
+    prompt = _trip_line(destination, trip_start, trip_end)
+    if text is not None:
+        prompt += f"\n\n{text_label}:\n" + text[:MAX_INPUT_CHARS]
+    else:
+        prompt += "\n\nThe file is the image."
+    return await completer.complete_json(model=model, system=system, text=prompt, image_data_url=image_data_url)
 
 
 async def extract(
@@ -97,10 +137,5 @@ async def extract(
     image_data_url: Optional[str] = None,
 ) -> Extracted:
     """The items in `text` (a PDF's) or in the image. Raises LLMBusy or LLMUnavailable."""
-    prompt = _trip_line(destination, trip_start, trip_end)
-    if text is not None:
-        prompt += "\n\nThe file's text:\n" + text[:MAX_INPUT_CHARS]
-    else:
-        prompt += "\n\nThe file is the image."
-    answer = await completer.complete_json(model=model, system=_SYSTEM, text=prompt, image_data_url=image_data_url)
-    return parse(answer)
+    return parse(await ask(completer, model, _SYSTEM, destination=destination, trip_start=trip_start,
+                           trip_end=trip_end, text=text, image_data_url=image_data_url))

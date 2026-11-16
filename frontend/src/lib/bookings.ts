@@ -11,7 +11,8 @@ export const BOOKING_LABELS: Record<
   BookingType,
   { type: string; place: string; startDate: string; start: string; endDate: string; end: string }
 > = {
-  flight: { type: "Flight", place: "Departure airport", startDate: "Departs on", start: "Departs", endDate: "Arrives on", end: "Arrives" },
+  // The airport on the trip: where it lands on the trip's first day, else where it leaves from (the backend picks it).
+  flight: { type: "Flight", place: "Airport", startDate: "Departs on", start: "Departs", endDate: "Arrives on", end: "Arrives" },
   hotel: { type: "Hotel", place: "Hotel", startDate: "Check-in date", start: "Check-in", endDate: "Check-out date", end: "Check-out" },
   restaurant: { type: "Restaurant", place: "Restaurant", startDate: "Date", start: "Starts", endDate: "Ends on", end: "Ends" },
   tour: { type: "Tour", place: "Meeting point", startDate: "Date", start: "Starts", endDate: "Ends on", end: "Ends" },

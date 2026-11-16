@@ -256,6 +256,14 @@ over the one whose name matches exactly. It's loaded by id like a must-visit (`g
 "below_threshold", so Undo takes it off the itinerary without making it a suggestion. No re-planning, unlike a
 must-visit. A booking on a date the trip doesn't have can't be made (the problem names the trip's dates).
 
+**Booking import (Sprint 3 Story 8)** reuses this reading outside the chat: `POST /trips/{tripId}/bookings/read`
+(`app/routers/bookings.py`, `app/services/booking_import.py`; owners and editors) checks a PDF or screenshot the same
+way, or takes a pasted email's text, and asks the same extract model through `extract.ask` with its own prompt, whose
+items `extract.valid_items` validates like these. Unlike the chat, it keeps the confirmation number, sorts each booking
+into flight, hotel, restaurant or tour, and matches its place (a flight's airport by IATA code, anything else with the
+must-visit search, the confirmation's street address first). Nothing is stored; the traveler checks it in the Import
+booking dialog before it's saved.
+
 ## Conflicts and alternatives (Story 10)
 
 Every itinerary edit the assistant proposes is checked by `conflicts/check.check_change_set(before, after)`, which
