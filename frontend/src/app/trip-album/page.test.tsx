@@ -725,6 +725,7 @@ describe("a trip's shared photo album", () => {
       api.getTripWorkspace.mockResolvedValue({ ...owned, trip: { ...owned.trip, endedAt: "2026-06-04T10:00:00Z" } });
       render(<TripAlbumPage />);
       expect(await screen.findByText(/This trip is complete/)).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "🎉 Launch Trip Wrapped" })).toHaveAttribute("href", "/trip-wrapped?id=trip-1");
       expect(screen.getByRole("link", { name: "Review the trip" })).toHaveAttribute("href", "/trip-review?id=trip-1");
       expect(screen.getByTestId("companion")).toHaveAttribute("data-readonly", "yes"); // no photo or entry from a card
       expect(screen.queryByRole("button", { name: "Add to the album" })).toBeNull();
@@ -734,6 +735,14 @@ describe("a trip's shared photo album", () => {
       await userEvent.click(screen.getByRole("tab", { name: /^Photos/ }));
       await userEvent.click(screen.getByRole("button", { name: "Open photo at Belém Tower" }));
       expect(screen.queryByRole("button", { name: "Remove photo" })).toBeNull();
+    });
+
+    it("does not show Trip Wrapped button while trip is active and not yet ended", async () => {
+      api.getTripWorkspace.mockResolvedValue(owned);
+      render(<TripAlbumPage />);
+      await screen.findByRole("heading", { level: 1 });
+      expect(screen.queryByText(/Launch Trip Wrapped/i)).toBeNull();
+      expect(screen.queryByText(/✨ Trip Wrapped/i)).toBeNull();
     });
   });
 });

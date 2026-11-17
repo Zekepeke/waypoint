@@ -10,10 +10,13 @@ import {
   getTripAlbum,
   getTripBenchmark,
   getTripWorkspace,
+  listTrips,
   type AlbumPhoto,
+  type TripResponse,
   type TripWorkspace,
   type TripWrappedBenchmark,
 } from "@/lib/api";
+import { getPlaceReviews, getTravelState, type PlaceReviews, type TravelState } from "@/lib/travel";
 
 function WrappedContent() {
   const router = useRouter();
@@ -24,6 +27,9 @@ function WrappedContent() {
   const [workspace, setWorkspace] = useState<TripWorkspace | null>(null);
   const [benchmark, setBenchmark] = useState<TripWrappedBenchmark | null>(null);
   const [photos, setPhotos] = useState<AlbumPhoto[]>([]);
+  const [travel, setTravel] = useState<TravelState | null>(null);
+  const [reviews, setReviews] = useState<PlaceReviews | null>(null);
+  const [userTrips, setUserTrips] = useState<TripResponse[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -43,17 +49,23 @@ function WrappedContent() {
 
         const token = firebaseUser ? await firebaseUser.getIdToken() : undefined;
 
-        // Fetch workspace and benchmark concurrently
-        const [ws, bm, album] = await Promise.all([
+        // Fetch workspace, benchmark, album, travel state, place reviews, and user trips concurrently
+        const [ws, bm, album, trv, revs, myTrips] = await Promise.all([
           getTripWorkspace(tripId!, token),
           getTripBenchmark(tripId!, token),
           getTripAlbum(tripId!).catch(() => ({ photos: [] })),
+          getTravelState(tripId!).catch(() => null),
+          getPlaceReviews(tripId!).catch(() => null),
+          token ? listTrips(token).catch(() => []) : Promise.resolve([]),
         ]);
 
         if (isCancelled) return;
         setWorkspace(ws);
         setBenchmark(bm);
         setPhotos(album.photos || []);
+        setTravel(trv);
+        setReviews(revs);
+        setUserTrips(myTrips || []);
       } catch (err: unknown) {
         if (isCancelled) return;
         const msg = err instanceof Error ? err.message : "Failed to load Trip Wrapped.";
@@ -109,11 +121,51 @@ function WrappedContent() {
     );
   }
 
+  // Trip Wrapped is only accessible once the trip has completed/ended
+  const trip = workspace.trip;
+  const isEnded = Boolean(trip.endedAt) || travel?.status === "completed" || trip.status === "completed";
+
+  if (!isEnded) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-black text-white p-6 select-none font-sans">
+        <div className="max-w-md w-full text-center rounded-3xl border border-white/10 bg-[#0d0217] p-8 shadow-[0_0_50px_rgba(0,0,0,0.8)] backdrop-blur-2xl">
+          <div className="text-5xl mb-4">⏳</div>
+          <div className="inline-flex items-center gap-1.5 rounded-full bg-[#ffe869] text-black px-3.5 py-1 text-xs font-black uppercase tracking-wider mb-4 shadow-[2px_2px_0px_rgba(0,0,0,0.8)]">
+            Trip in Progress
+          </div>
+          <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
+            Trip Wrapped Unlocks Once Completed
+          </h1>
+          <p className="mt-3 text-sm text-white/70 leading-relaxed">
+            Trip Wrapped recaps your full adventure, travel archetype, standout review highlights, and Spotify-style benchmarks once your trip is completed.
+          </p>
+          <div className="mt-6 flex flex-col sm:flex-row justify-center gap-2.5">
+            <Link
+              href={`/trip-album?id=${encodeURIComponent(tripId!)}`}
+              className="rounded-full bg-[#1ed760] px-5 py-3 text-xs sm:text-sm font-black text-black uppercase tracking-wider hover:bg-[#1fdf64] transition-all shadow-[0_0_20px_rgba(30,215,96,0.3)] text-center cursor-pointer"
+            >
+              ← Back to Trip Album
+            </Link>
+            <Link
+              href={`/trip-planning?id=${encodeURIComponent(tripId!)}`}
+              className="rounded-full bg-white/10 px-5 py-3 text-xs sm:text-sm font-bold text-white hover:bg-white/20 transition-all text-center border border-white/15 cursor-pointer"
+            >
+              🗺️ Itinerary Planner
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <TripWrappedStory
       workspace={workspace}
       benchmark={benchmark}
       photos={photos}
+      travel={travel}
+      reviews={reviews}
+      userTrips={userTrips}
       onClose={() => router.push(`/trip-album?id=${encodeURIComponent(tripId!)}`)}
     />
   );

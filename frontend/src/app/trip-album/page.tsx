@@ -303,7 +303,7 @@ function AlbumContent() {
   const [dayFilter, setDayFilter] = useState<number | "none" | null>(null);
   const [placeFilter, setPlaceFilter] = useState<string | null>(null);
   // The trip's schedule and map first (what's used on the trip), its photos a tab away.
-  const [view, setView] = useState<"plan" | "photos" | "journal">("plan");
+  const [view, setView] = useState<"plan" | "photos" | "journal" | "reviews">("plan");
   // A journal entry opened: on its page, with the photos of its day (and place) beside it.
   const [openedEntry, setOpenedEntry] = useState<JournalEntry | null>(null);
   // The day the Plan tab shows (today's while the trip is on, else the first): what's added there is about it.
@@ -318,6 +318,7 @@ function AlbumContent() {
   const [saving, setSaving] = useState(false);
   const [draftError, setDraftError] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
+  const [copied, setCopied] = useState(false);
   // Traveling mode: the trip's current day and what's checked off, and the member's own plans of its days.
   const [travel, setTravel] = useState<TravelState | null>(null);
   const [myPlans, setMyPlans] = useState<PersonalPlan[]>([]);
@@ -405,7 +406,7 @@ function AlbumContent() {
   const router = useRouter();
   const [reopening, setReopening] = useState(false);
   // Completed: its last day finished, or ended early by the owner (here, or by someone else since it was opened).
-  const ended = Boolean(trip?.endedAt) || travel?.status === "completed";
+  const ended = Boolean(trip?.endedAt) || travel?.status === "completed" || trip?.status === "completed";
 
   // Check off one of the current day's activities, or undo it: the answer is the trip's whole travel state.
   const setDone = useCallback(async (day: number, key: string, scope: CheckoffScope, done: boolean) => {
@@ -447,7 +448,28 @@ function AlbumContent() {
   const [confirmingEnd, setConfirmingEnd] = useState(false);
   const [ending, setEnding] = useState(false);
   const [endError, setEndError] = useState<string | null>(null);
-  // The owner ends the trip for good: locked for everyone, then on to its review.
+  const handleShare = async () => {
+    const url = typeof window !== "undefined" ? window.location.href : "";
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: `${trip?.name ?? "Trip"} • Waypoint Album`,
+          text: `Check out our trip photos and memories for ${trip?.name ?? "our trip"} on Waypoint!`,
+          url,
+        });
+        return;
+      } catch {
+        // Fall back to copy
+      }
+    }
+    if (url) {
+      await navigator.clipboard.writeText(url);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 3000);
+    }
+  };
+
+  // The owner ends the trip for good: locked for everyone, then on to its review/album.
   async function finishForGood() {
     if (!tripId) return;
     setEnding(true);
@@ -682,14 +704,17 @@ function AlbumContent() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {trip.finishedAt && (
-            <Button size="sm" variant="secondary" href={`/trip-wrapped?id=${encodeURIComponent(tripId)}`}>
-              ✨ Trip Wrapped
-            </Button>
-          )}
+          <Button size="sm" variant="secondary" href={`/trip-planning?id=${encodeURIComponent(tripId)}`}>
+            🗺️ View Plan
+          </Button>
           {isOwner && trip.finishedAt && !ended && (
             <>
-              <Button variant="secondary" size="sm" onClick={() => void backToPlanning()} loading={reopening}>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => void backToPlanning()}
+                loading={reopening}
+              >
                 Back to planning
               </Button>
               <Button variant="ghost" size="sm" onClick={() => { setEndError(null); setConfirmingEnd(true); }}>
@@ -705,12 +730,82 @@ function AlbumContent() {
           finished={Object.keys(travel?.completedDays ?? trip.completedDays ?? {}).length} />
       )}
       {ended && (
-        // Completed: shown as it was, and nothing on it can be changed but reviews of its places.
-        <div className="wp-trip-ended" role="status">
-          <p className="wp-body-sm">This trip is complete. Its plan, photos and journal are kept as they are and can&apos;t be changed.</p>
-          <div className="flex flex-wrap gap-2">
-            <Button size="sm" href={`/trip-wrapped?id=${encodeURIComponent(tripId)}`}>🎉 View Trip Wrapped</Button>
-            <Button size="sm" variant="secondary" href={`/trip-review?id=${encodeURIComponent(tripId)}`}>Review the trip</Button>
+        <div className="my-6 space-y-4">
+          <div className="wp-trip-ended" role="status">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="font-bold text-base text-[var(--color-text)]">✨ Trip Concluded</span>
+                  <span className="rounded-full bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 px-2.5 py-0.5 text-xs font-bold uppercase">
+                    Preserved
+                  </span>
+                </div>
+                <p className="wp-body-sm mt-1" style={{ color: "var(--color-text-secondary)" }}>
+                  This trip is complete. Its itinerary schedule, map routes, photos, journal notes, and field reviews are preserved forever.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" href={`/trip-wrapped?id=${encodeURIComponent(tripId)}`}>
+                  🎉 Launch Trip Wrapped
+                </Button>
+                <Button size="sm" variant="secondary" href={`/trip-review?id=${encodeURIComponent(tripId)}`}>
+                  Review the trip
+                </Button>
+                <Button size="sm" variant="secondary" onClick={handleShare}>
+                  {copied ? "✓ Copied!" : "📤 Share Trip"}
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          {/* End of Trip Overview Metrics Strip */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xs">
+              <div className="text-xs uppercase font-semibold text-[var(--color-text-secondary)]">
+                Duration
+              </div>
+              <div className="mt-1 text-2xl font-black text-[var(--color-text)]">
+                {days} <span className="text-sm font-normal text-[var(--color-text-secondary)]">Days</span>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xs">
+              <div className="text-xs uppercase font-semibold text-[var(--color-text-secondary)]">
+                Stops Visited
+              </div>
+              <div className="mt-1 text-2xl font-black text-cyan-600 dark:text-cyan-400">
+                {travel?.checkoffs?.length ?? 0}{" "}
+                <span className="text-sm font-normal text-[var(--color-text-secondary)]">Checked Off</span>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xs">
+              <div className="text-xs uppercase font-semibold text-[var(--color-text-secondary)]">
+                Album Memories
+              </div>
+              <div className="mt-1 text-2xl font-black text-purple-600 dark:text-purple-400">
+                {photos.length}{" "}
+                <span className="text-sm font-normal text-[var(--color-text-secondary)]">Photos</span>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xs">
+              <div className="text-xs uppercase font-semibold text-[var(--color-text-secondary)]">
+                Field Reviews
+              </div>
+              <div className="mt-1 text-2xl font-black text-amber-500">
+                {(reviews?.reviews?.length ?? 0) > 0 ? (
+                  <>
+                    ⭐ {(reviews!.reviews.reduce((s, r) => s + r.stars, 0) / reviews!.reviews.length).toFixed(1)}{" "}
+                    <span className="text-xs font-normal text-[var(--color-text-secondary)]">
+                      ({reviews!.reviews.length})
+                    </span>
+                  </>
+                ) : (
+                  <span className="text-lg font-bold text-[var(--color-text-secondary)]">—</span>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )}
@@ -726,9 +821,9 @@ function AlbumContent() {
       ) : (
       <>
       {/* While on the trip: the day's checklist, schedule and map (Today); and everyone's photos and journal */}
-      <div className="wp-segmented mb-6" role="tablist" aria-label="Trip">
+      <div id="trip-album-tabs" className="wp-segmented mb-6" role="tablist" aria-label="Trip">
         <button type="button" role="tab" className="wp-segment" aria-selected={view === "plan"} onClick={() => setView("plan")}>
-          {ended ? "Days" : "Today"}
+          {ended ? "Days & Map" : "Today"}
         </button>
         <button type="button" role="tab" className="wp-segment" aria-selected={view === "photos"} onClick={() => setView("photos")}>
           Photos{photos.length > 0 ? ` (${photos.length})` : ""}
@@ -736,6 +831,11 @@ function AlbumContent() {
         <button type="button" role="tab" className="wp-segment" aria-selected={view === "journal"} onClick={() => setView("journal")}>
           Journal{journal.length > 0 ? ` (${journal.length})` : ""}
         </button>
+        {ended && (
+          <button type="button" role="tab" className="wp-segment" aria-selected={view === "reviews"} onClick={() => setView("reviews")}>
+            Reviews{(reviews?.reviews?.length ?? 0) > 0 ? ` (${reviews!.reviews.length})` : ""}
+          </button>
+        )}
       </div>
 
       {view === "plan" ? (
@@ -754,6 +854,53 @@ function AlbumContent() {
               setRemaining((n) => Math.max(0, n - 1));
             }} />
         )
+      ) : view === "reviews" ? (
+        <section aria-label="Place Reviews" className="mb-10">
+          {(reviews?.reviews?.length ?? 0) === 0 ? (
+            <div className="wp-state">
+              <p className="wp-body">No place reviews were written during this trip.</p>
+            </div>
+          ) : (
+            <div className="grid gap-4 sm:grid-cols-2">
+              {reviews!.reviews.map((rev, idx) => (
+                <div
+                  key={idx}
+                  className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-5 shadow-xs flex flex-col justify-between"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1 text-amber-400 text-sm">
+                        {"★".repeat(rev.stars)}
+                        {"☆".repeat(5 - rev.stars)}
+                        <span className="ml-1 text-xs font-semibold text-[var(--color-text-secondary)]">
+                          {rev.stars}/5
+                        </span>
+                      </div>
+                      {rev.day && (
+                        <span className="text-xs text-[var(--color-text-secondary)]">
+                          Day {rev.day}
+                        </span>
+                      )}
+                    </div>
+
+                    <h3 className="mt-2 text-base font-bold text-[var(--color-text)]">
+                      📍 {rev.placeName}
+                    </h3>
+
+                    <blockquote className="mt-2 text-sm text-[var(--color-text)] italic leading-relaxed">
+                      &ldquo;{rev.text}&rdquo;
+                    </blockquote>
+                  </div>
+
+                  <div className="mt-4 pt-3 border-t border-[var(--color-border)] text-xs text-[var(--color-text-secondary)] flex items-center justify-between">
+                    <span>{rev.username ? `@${rev.username}` : "Explorer"}</span>
+                    <span>{rev.createdAt ? new Date(rev.createdAt).toLocaleDateString() : ""}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
       ) : (
       <>
       <p className="wp-body-sm mb-4" style={{ color: "var(--color-text-secondary)" }}>
@@ -1144,6 +1291,16 @@ function AlbumContent() {
           </p>
           {endError && <p className="wp-body-sm mt-3" role="alert" style={{ color: "var(--color-error)" }}>{endError}</p>}
         </Modal>
+      )}
+
+      {copied && (
+        <div
+          role="status"
+          className="fixed bottom-6 right-6 z-50 flex items-center gap-2 rounded-2xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white shadow-2xl transition-all animate-bounce"
+        >
+          <span>✓</span>
+          <span>Trip link copied to clipboard! Share your journey with friends.</span>
+        </div>
       )}
     </main>
   );
