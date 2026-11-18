@@ -448,10 +448,17 @@ def _read_listing(db: FirestoreClient) -> list[Listed]:
     if entries is None:
         trips = trips_repo.list_browse_trips_after(db, None, SUGGEST_SCAN)
         return [Listed(out, t.preferences.budget) for t, out in zip(trips, _listed(trips))]
+    from app.services.trips import listed_budget_band
+
     listed: list[Listed] = []
     for entry in entries:
         try:
-            listed.append(Listed(BrowseTripOut.model_validate(entry), entry.get("budget")))
+            out = BrowseTripOut.model_validate(entry)
+            # Entries saved before the band followed the card's price: put each in the band its price shows.
+            band = listed_budget_band(out.cost_usd, entry.get("budget"), out.start_date, out.end_date)
+            if band is not None and band != out.budget_band:
+                out = out.model_copy(update={"budget_band": band})
+            listed.append(Listed(out, entry.get("budget")))
         except Exception as exc:  # one card that can't be read doesn't hide the rest
             logger.warning("Skipping a browse index entry: %r", exc)
     listed.sort(key=lambda t: t.out.updated_at, reverse=True)

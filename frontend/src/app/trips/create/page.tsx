@@ -3,7 +3,7 @@
 import Icon from "@/components/Icon";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import {
   ApiError,
@@ -33,13 +33,13 @@ import {
   LocationMultiPicker,
   type VerifiedPlace,
 } from "@/components/LocationPicker";
-import { Button, Input, Textarea } from "@/components/ui";
+import { Button, Input } from "@/components/ui";
 import { MustVisitPicker } from "@/components/MustVisitPicker";
 import { saveSharedTripWorkspace, workspaceFromPlan } from "@/lib/tripPlanCache";
 import TripCreationProgress, { type CreationStage } from "@/components/TripCreationProgress";
 import { OFF_PATH_LIMITS, buildRecommenderStops, clampOffPathKm, convertDetourToKm } from "@/lib/tripAdapter";
 import OffPathDistanceField from "@/components/OffPathDistanceField";
-import IncludeExcludeCard from "@/components/IncludeExcludeCard";
+import IncludeExcludeChip from "@/components/IncludeExcludeChip";
 import { cycleState, stateOf, toggleState, type IncludeExcludeLists } from "@/lib/includeExclude";
 import {
   persistTripDatesToStorage,
@@ -47,6 +47,7 @@ import {
 } from "@/components/planning/TripDateRangePicker";
 import { useAuth } from "@/context/AuthContext";
 import { getRegionBucket } from "@/lib/regionBucket";
+import type { IconName } from "@/lib/icons";
 import { routes } from "@/lib/routes";
 
 interface FieldErrors {
@@ -58,6 +59,7 @@ interface FieldErrors {
   departureDate?: string;
   returnDate?: string;
   budget?: string;
+  dailyDrivingDistance?: string;
   detourKm?: string;
   maxOffPathMiles?: string;
   mustVisit?: string;
@@ -182,10 +184,40 @@ export const AVAILABLE_STYLES: StyleOptionItem[] = [
   },
 ];
 
-const STYLE_OPTIONS = [
-  { label: "Choose vibe", value: "" },
-  ...AVAILABLE_STYLES.map((s) => ({ label: s.label, value: s.value })),
+function styleLabel(value: string): string {
+  return AVAILABLE_STYLES.find((s) => s.value === value)?.label ?? value;
+}
+
+const PACES: { value: Pacing; label: string; hint: string }[] = [
+  { value: "relaxed", label: "Relaxed", hint: "Few stops, lots of downtime" },
+  { value: "moderate", label: "Moderate", hint: "A balance of activity and rest" },
+  { value: "packed", label: "Packed", hint: "Make the most of every day" },
 ];
+
+/** The form's steps, in order. */
+const STEPS = [
+  { number: 1, label: "Trip Basics", title: <>Trip <span className="wp-emphasis">Basics</span></> },
+  { number: 2, label: "Travel & Stay", title: <>Travel &amp; <span className="wp-emphasis">Stay</span></> },
+  { number: 3, label: "Activities", title: <>What to <span className="wp-emphasis">do</span></> },
+  { number: 4, label: "Review", title: <>Review your <span className="wp-emphasis">trip</span></> },
+];
+
+/** The step whose fields fix each problem. */
+const FIELD_STEP: Record<keyof FieldErrors, number> = {
+  name: 1,
+  primaryDestination: 1,
+  startingCity: 1,
+  endingCity: 1,
+  stopsAlongWay: 1,
+  departureDate: 1,
+  returnDate: 1,
+  budget: 1,
+  dailyDrivingDistance: 2,
+  detourKm: 3,
+  maxOffPathMiles: 3,
+  mustVisit: 3,
+  general: 1,
+};
 
 const AIRLINE_OPTIONS = [
   { label: "No Preference / Any Airline", value: "" },
@@ -444,6 +476,62 @@ function computeDefaultTripName(
   return isRoadTrip ? `Road Trip to ${cleanTarget}` : `Trip to ${cleanTarget}`;
 }
 
+/** One group of a step's fields, ruled off from the group above it. */
+function FormSection({ title, aside, children }: { title?: string; aside?: ReactNode; children: ReactNode }) {
+  return (
+    <section className="grid gap-4 border-t border-(color:--color-border) py-7 first:border-t-0 first:pt-0 last:pb-0">
+      {(title || aside) && (
+        <div className="flex min-h-6 flex-wrap items-center justify-between gap-3">
+          {title && <h2 className="wp-label">{title}</h2>}
+          {aside}
+        </div>
+      )}
+      {children}
+    </section>
+  );
+}
+
+/** A labelled on / off switch. */
+function SwitchRow({ id, label, icon, checked, onToggle, disabled = false }: {
+  id: string;
+  label: string;
+  icon?: IconName;
+  checked: boolean;
+  onToggle: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-4">
+      <span id={id} className="flex items-center gap-2 text-sm font-semibold text-(color:--color-text-primary)">
+        {icon && <Icon name={icon} size={16} />}
+        {label}
+      </span>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-labelledby={id}
+        disabled={disabled}
+        onClick={onToggle}
+        className="wp-switch"
+      />
+    </div>
+  );
+}
+
+/** Says which of the chosen places are on the traveler's list of places to avoid. */
+function AvoidNote({ names }: { names: string[] }) {
+  if (names.length === 0) return null;
+  return (
+    <p className="wp-caption mt-1.5 flex items-center gap-1.5 font-medium text-(color:--color-warning)">
+      <Icon name="triangle-alert" size={13} />
+      <span>
+        {names.join(", ")} {names.length === 1 ? "is" : "are"} on your places to avoid
+      </span>
+    </p>
+  );
+}
+
 function CreateTripForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -577,7 +665,9 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
   const [isRoundTrip, setIsRoundTrip] = useState<boolean>(false);
   const [selectedStyles, setSelectedStyles] = useState<string[]>(() => {
     if (paramStyle) {
-      return Array.from(new Set(paramStyles.map(matchStyleOption).filter((s): s is string => Boolean(s))));
+      return Array.from(
+        new Set(paramStyles.map((s) => matchStyleOption(s) ?? computeDefaultStyle(s)).filter((s): s is string => Boolean(s)))
+      );
     }
     const userStyles = profile?.preferences?.styles;
     const userExcluded = profile?.preferences?.excludedStyles ?? [];
@@ -1360,7 +1450,7 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
     if (tripType === "road_trip" && dailyDrivingDistance.trim()) {
       const driveVal = parseFloat(dailyDrivingDistance);
       if (isNaN(driveVal) || driveVal < 50 || driveVal > 1500) {
-        errors.general = "Daily driving distance must be between 50 and 1,500 miles.";
+        errors.dailyDrivingDistance = "Daily driving distance must be between 50 and 1,500 miles.";
       }
     }
 
@@ -1430,7 +1520,7 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
       setCurrentStep((prev) => prev - 1);
       window.scrollTo({ top: 0, behavior: "smooth" });
     } else {
-      router.push("/trips");
+      router.push(isEditing && editTripId ? `/trip-planning?id=${encodeURIComponent(editTripId)}` : "/trips");
     }
   }
 
@@ -1762,20 +1852,8 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
       const nextErrors: FieldErrors = { general: errorMsg };
       if (errorField) {
         (nextErrors as Record<string, string>)[errorField] = errorMsg;
-        if (
-          [
-            "name",
-            "primaryDestination",
-            "startingCity",
-            "endingCity",
-            "departureDate",
-            "returnDate",
-            "budget",
-            "detourKm",
-            "maxOffPathMiles",
-          ].includes(errorField)
-        ) {
-          setCurrentStep(1);
+        if (errorField in FIELD_STEP) {
+          setCurrentStep(FIELD_STEP[errorField as keyof FieldErrors]);
         }
       }
       setFieldErrors(nextErrors);
@@ -1783,307 +1861,415 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
     }
   }
 
-  // Formatting helpers for Review step
   function goToStep(step: number) {
     setCurrentStep(step);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
+  function chooseTripType(next: TripType) {
+    if (isEditing || next === tripType) return;
+    setDetourKm(String(OFF_PATH_LIMITS[next].default));
+    setTripType(next);
+    if (next === "destination") setIsRoundTrip(false);
+    setFieldErrors({});
+  }
+
+  async function toggleRoundTrip() {
+    const next = !isRoundTrip;
+    setIsRoundTrip(next);
+    if (fieldErrors.endingCity) {
+      setFieldErrors((prev) => ({ ...prev, endingCity: undefined, general: undefined }));
+    }
+    if (tripType === "road_trip" && startingCity) {
+      // The destination stays as chosen: turning the toggle on only adds the way home.
+      const effectiveEnd = endingCity || startingCity;
+      const res = await checkRoadTripRoute(startingCity, effectiveEnd, stopsAlongWay, next);
+      if (!res.valid) {
+        setFieldErrors((prev) => ({ ...prev, endingCity: res.error, general: res.error }));
+      } else {
+        setFieldErrors((prev) => ({
+          ...prev,
+          endingCity: undefined,
+          stopsAlongWay: undefined,
+          general: prev.general === routeError ? undefined : prev.general,
+        }));
+      }
+    }
+  }
+
+  /** Checks the route again after the start or end changes, and each stop along the way against it. */
+  async function recheckRoute(start: VerifiedPlace | null, end: VerifiedPlace | null) {
+    if (tripType !== "road_trip" || !start) return;
+    const effectiveEnd = end ?? (isRoundTrip ? start : null);
+    if (effectiveEnd || stopsAlongWay.length > 0) {
+      const res = await checkRoadTripRoute(start, effectiveEnd, stopsAlongWay, isRoundTrip);
+      if (!res.valid) {
+        setFieldErrors((prev) => ({ ...prev, endingCity: res.error, general: res.error }));
+      } else {
+        setFieldErrors((prev) => ({
+          ...prev,
+          endingCity: undefined,
+          stopsAlongWay: undefined,
+          general: prev.general === routeError ? undefined : prev.general,
+        }));
+      }
+    }
+    for (const stop of stopsAlongWay) {
+      const stopCheck = await checkStopAvailability(stop, start, end, isRoundTrip);
+      if (!stopCheck.valid) {
+        const msg = stopCheck.error || "This trip has no available routes between the selected destinations.";
+        setFieldErrors((prev) => ({ ...prev, stopsAlongWay: msg, general: msg }));
+        break;
+      }
+    }
+  }
+
+  function changeDates(nextStart: string, nextEnd: string) {
+    setDepartureDate(nextStart);
+    setReturnDate(nextEnd);
+    const today = getTodayDateString();
+    let startErr: string | undefined;
+    let endErr: string | undefined;
+    if (nextStart && nextStart < today) startErr = "Departure date cannot be in the past.";
+    if (nextEnd) {
+      if (nextEnd < today) {
+        endErr = "Return date cannot be in the past.";
+      } else if (nextStart && nextEnd < nextStart) {
+        endErr = "Return date cannot be earlier than departure date.";
+      } else if (nextStart) {
+        const days = tripDayCount(nextStart, nextEnd);
+        if (days != null && days > 30) endErr = "Trips are limited to at most 30 days.";
+      }
+    }
+    setFieldErrors((prev) => ({ ...prev, departureDate: startErr, returnDate: endErr, general: undefined }));
+  }
+
+  function clearStyles() {
+    userEditedStyle.current = true;
+    userEditedExcludedStyles.current = true;
+    setTripStyleAutoFilled(false);
+    setExcludedStylesAutoFilled(false);
+    setSelectedStyles([]);
+    setExcludedStyles([]);
+    setTripStyle("");
+  }
+
+  const extrasLabel = tripType === "destination" ? "additional stops" : "stops along the way";
+
   // What the review page lists when the trip can't be created yet: each problem, with the step that fixes it.
-  const FIELD_STEPS: Record<keyof FieldErrors, { label: string; step: number }> = {
-    name: { label: "Trip name", step: 1 },
-    startingCity: { label: "Starting city", step: 1 },
-    primaryDestination: { label: "Destination", step: 1 },
-    endingCity: { label: tripType === "road_trip" && isRoundTrip ? "Destination" : "Ending city", step: 1 },
-    stopsAlongWay: { label: "Stops along the way", step: 1 },
-    detourKm: { label: "Off-path distance", step: 1 },
-    maxOffPathMiles: { label: "Off-path distance", step: 1 },
-    departureDate: { label: "Departure date", step: 1 },
-    returnDate: { label: "Return date", step: 1 },
-    budget: { label: "Budget", step: 1 },
-    mustVisit: { label: "Must-visit places", step: 3 },
-    general: { label: "Trip", step: 1 },
+  const FIELD_LABELS: Record<keyof FieldErrors, string> = {
+    name: "Trip name",
+    startingCity: "Starting city",
+    primaryDestination: "Destination",
+    endingCity: tripType === "road_trip" && isRoundTrip ? "Destination" : "Ending city",
+    stopsAlongWay: "Stops along the way",
+    departureDate: "Departure date",
+    returnDate: "Return date",
+    budget: "Budget",
+    dailyDrivingDistance: "Daily driving",
+    detourKm: "Off-path distance",
+    maxOffPathMiles: "Off-path distance",
+    mustVisit: "Must-visit places",
+    general: "Trip",
   };
   const missing = (Object.entries(fieldErrors) as [keyof FieldErrors, string | undefined][]).filter(
     ([key, message]) => message && key !== "general"
   );
 
+  const dayCount = tripDayCount(departureDate, returnDate);
+  const anyAutoFilled =
+    !isEditing &&
+    (tripStyleAutoFilled ||
+      excludedStylesAutoFilled ||
+      pacingAutoFilled ||
+      accommodationsAutoFilled ||
+      airlineAutoFilled ||
+      excludedLocationsAutoFilled ||
+      suggestTransportAutoFilled ||
+      suggestHotelsAutoFilled);
+  const avoided = (places: (VerifiedPlace | null)[]) =>
+    places.filter((p): p is VerifiedPlace => isLocationExcluded(p, excludedLocations)).map((p) => p.name);
+  const styleLists = { included: selectedStyles, excluded: excludedStyles };
+  const allStyles = Array.from(new Set([...selectedStyles, ...(tripStyle ? [tripStyle] : [])]));
+
   function formatDatesDisplay(): string {
+    const fmt = (value: string, withYear: boolean) =>
+      parseLocalDate(value)?.toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+        ...(withYear ? { year: "numeric" } : {}),
+      }) ?? "—";
     if (!departureDate && !returnDate) return "—";
-    if (departureDate && !returnDate) return `${departureDate} → —`;
-    if (!departureDate && returnDate) return `— → ${returnDate}`;
-    return `${departureDate} → ${returnDate}`;
+    const range = `${departureDate ? fmt(departureDate, false) : "—"} – ${returnDate ? fmt(returnDate, true) : "—"}`;
+    return dayCount ? `${range} · ${dayCount} ${dayCount === 1 ? "day" : "days"}` : range;
   }
 
   function formatBudgetDisplay(): string {
     if (!budget.trim()) return "—";
-    const cleaned = budget.replace(/[^0-9.]/g, "");
-    const num = parseFloat(cleaned);
-    if (isNaN(num)) return `$${budget}`;
-    return `$${num.toLocaleString()}`;
+    const num = parseFloat(budget.replace(/[^0-9.]/g, ""));
+    return isNaN(num) ? `$${budget}` : `$${num.toLocaleString()}`;
   }
 
-  const stepsList = [
-    { number: 1, label: "Trip Basics" },
-    { number: 2, label: "Accommodation" },
-    { number: 3, label: "Activities & Styles" },
-    { number: 4, label: "Review" },
+  const avoiding = (items: string[]) =>
+    items.length > 0 ? (
+      <span className="wp-caption block text-(color:--color-error)">Avoiding {items.join(", ")}</span>
+    ) : null;
+
+  const routeChosen =
+    Boolean(startingCity) && (tripType === "destination" ? Boolean(primaryDestination) : Boolean(endingCity) || isRoundTrip);
+  const routeNames =
+    tripType === "destination"
+      ? [startingCity?.name, primaryDestination?.name]
+      : [
+          startingCity?.name,
+          ...stopsAlongWay.map((s) => s.name),
+          endingCity?.name ?? (isRoundTrip ? "Chosen for you" : undefined),
+          ...(isRoundTrip && startingCity ? [startingCity.name] : []),
+        ];
+  const offPathKm = clampOffPathKm(tripType, detourKm) ?? OFF_PATH_LIMITS[tripType].default;
+
+  const reviewRows: { label: string; step: number; value: ReactNode }[] = [
+    {
+      label: "Route",
+      step: 1,
+      value: (
+        <>
+          {routeChosen ? (
+            routeNames.join(" → ")
+          ) : (
+            <span className="text-(color:--color-text-secondary)">Not chosen yet</span>
+          )}
+          {tripType === "destination" && additionalStops.length > 0 && (
+            <span className="wp-caption block text-(color:--color-text-secondary)">
+              Also {additionalStops.map((s) => s.name).join(", ")}
+            </span>
+          )}
+          {tripType === "road_trip" && isRoundTrip && (
+            <span className="wp-caption block text-(color:--color-text-secondary)">Round trip</span>
+          )}
+        </>
+      ),
+    },
+    { label: "Dates", step: 1, value: formatDatesDisplay() },
+    { label: "Budget", step: 1, value: formatBudgetDisplay() },
+    tripType === "destination"
+      ? {
+          label: "Flights",
+          step: 2,
+          value: !suggestTransport ? (
+            "Not suggested"
+          ) : (
+            <>
+              {preferredAirlines.length > 0 ? preferredAirlines.join(", ") : "Any airline"}
+              {avoiding(excludedAirlines)}
+            </>
+          ),
+        }
+      : { label: "Driving", step: 2, value: `${dailyDrivingDistance || "300"} mi a day` },
+    {
+      label: "Stay",
+      step: 2,
+      value: !suggestHotels ? (
+        "Not suggested"
+      ) : (
+        <>
+          {selectedAccommodations.length > 0 ? selectedAccommodations.join(", ") : "Anywhere"}
+          {avoiding(excludedAccommodations)}
+        </>
+      ),
+    },
+    { label: "Pace", step: 3, value: PACES.find((p) => p.value === pacing)?.label ?? pacing },
+    {
+      label: "Styles",
+      step: 3,
+      value: (
+        <>
+          {allStyles.length > 0 ? allStyles.map(styleLabel).join(", ") : "Anything"}
+          {avoiding(excludedStyles.map(styleLabel))}
+        </>
+      ),
+    },
+    ...(mustVisit.length > 0
+      ? [{ label: "Must-visit", step: 3, value: mustVisit.map((p) => p.name).join(", ") }]
+      : []),
+    {
+      label: "Off-path",
+      step: 3,
+      value:
+        tripType === "road_trip"
+          ? `${offPathKm} km off the route`
+          : offPathKm > 0
+          ? `Up to ${offPathKm} km outside ${primaryDestination?.name ?? "the destination"}`
+          : "Destination only",
+    },
+    ...(excludedLocations.length > 0
+      ? [{ label: "Avoid", step: 3, value: excludedLocations.map((p) => p.name).join(", ") }]
+      : []),
   ];
 
   if (isEditing && !editingTrip) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center gap-4 p-6 text-center">
-        {editLoadError ? (
-          <>
-            <p role="alert" className="text-sm text-(color:--color-error) max-w-sm">{editLoadError}</p>
-            <Button variant="secondary" onClick={() => router.push(editTripId ? `/trip-planning?id=${encodeURIComponent(editTripId)}` : "/trips")}>Back to the trip</Button>
-          </>
-        ) : (
-          <p role="status" aria-live="polite" className="text-sm text-(color:--color-text-secondary)">Loading your trip…</p>
-        )}
-      </div>
+      <main className="wp-container wp-container--narrow wp-section">
+        <div className="wp-state">
+          {editLoadError ? (
+            <>
+              <p role="alert" className="wp-body text-(color:--color-error)">{editLoadError}</p>
+              <div className="mt-6">
+                <Button
+                  variant="secondary"
+                  onClick={() => router.push(editTripId ? `/trip-planning?id=${encodeURIComponent(editTripId)}` : "/trips")}
+                >
+                  Back to the trip
+                </Button>
+              </div>
+            </>
+          ) : (
+            <p role="status" aria-live="polite" className="wp-body text-(color:--color-text-secondary)">
+              Loading your trip…
+            </p>
+          )}
+        </div>
+      </main>
     );
   }
 
   return (
-    <div className="flex-1 text-(color:--color-text-primary) antialiased flex flex-col font-sans selection:bg-(color:--color-accent)/20 selection:text-(color:--color-accent)">
-      {/* Top Header & Stepper */}
-      <header className="w-full bg-(color:--color-background) border-b border-(color:--color-border) sticky top-16 z-30">
-        <div className="wp-container py-4 sm:py-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          {/* Back link & Title */}
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={handleBack}
-              className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-(color:--color-text-secondary) hover:text-(color:--color-text-primary) transition-colors"
-            >
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 19l-7-7m0 0l7-7m-7 7h18" />
-              </svg>
-              <span>Back</span>
-            </button>
-            <span className="text-(color:--color-border)">|</span>
-            <span className="font-display text-lg sm:text-xl text-(color:--color-text-primary) tracking-tight">
-              {isEditing ? "Edit & Regenerate" : "Plan Your Trip"}
+    <main className="wp-create wp-container wp-container--narrow wp-section">
+      {/* The top of the page on a panel of its own, as Browse Trips and My Trips have it: the heading and the steps. */}
+      <div className="wp-browse-top mb-6">
+        <div className="grid gap-2">
+          <span className="wp-eyebrow">
+            {isEditing ? "Edit trip" : "New trip"} · Step {currentStep} of {STEPS.length}
+          </span>
+          <h1 className="wp-h2" aria-live="polite">{STEPS[currentStep - 1].title}</h1>
+        </div>
+
+        {isEditing && (
+          <p className="wp-body-sm mt-4 text-(color:--color-text-secondary)">
+            You&apos;re editing <span className="font-semibold text-(color:--color-text-primary)">{editingTrip?.name}</span>.
+            Its {tripType === "destination" ? "starting city and destination" : "start and end"} stay fixed; change its
+            dates, budget, preferences or {extrasLabel}, then save to regenerate. This replaces edits made to the
+            itinerary by hand.
+          </p>
+        )}
+        {anyAutoFilled && currentStep < 4 && (
+          <p className="wp-caption mt-4 flex items-center gap-1.5 text-(color:--color-text-secondary)">
+            <Icon name="sparkles" size={13} className="text-(color:--color-accent)" />
+            <span>
+              Filled in from your{" "}
+              <Link href={routes.profile} className="font-semibold underline" style={{ color: "var(--color-accent)" }}>
+                trip preferences
+              </Link>
             </span>
-          </div>
+          </p>
+        )}
 
-          {/* Stepper */}
-          <div className="flex items-center justify-center flex-1 w-full max-w-md mx-auto md:mx-0">
-            <div className="flex items-center w-full justify-between relative">
-              {/* Connecting progress lines background */}
-              <div className="absolute top-4 left-6 right-6 h-0.5 bg-(color:--color-surface-muted) -z-0" />
-              <div
-                className="absolute top-4 left-6 h-0.5 bg-(color:--color-accent) transition-all duration-300 -z-0"
-                style={{
-                  width: `${((Math.min(currentStep, 4) - 1) / 3) * 100}%`,
-                  maxWidth: "calc(100% - 3rem)",
-                }}
-              />
+        <div className="wp-segmented mt-6 max-w-full overflow-x-auto" role="tablist" aria-label="Trip form steps">
+          {STEPS.map((step) => (
+            <button
+              key={step.number}
+              type="button"
+              role="tab"
+              id={`create-step-${step.number}`}
+              aria-selected={currentStep === step.number}
+              aria-controls="create-step-panel"
+              className="wp-segment inline-flex items-center gap-2 whitespace-nowrap"
+              onClick={() => goToStep(step.number)}
+            >
+              <span className="tabular-nums opacity-60" aria-hidden="true">{step.number}</span>
+              {/* On a phone only the open step is named, so every step fits without scrolling. */}
+              <span className={currentStep === step.number ? undefined : "sr-only sm:not-sr-only"}>{step.label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
 
-              {stepsList.map((step) => {
-                const isCompleted = currentStep > step.number;
-                const isActive = currentStep === step.number;
-
-                return (
-                  <div
-                    key={step.number}
-                    className="flex flex-col items-center relative z-10 cursor-pointer group"
-                    onClick={() => {
-                      if (step.number !== currentStep) goToStep(step.number);
-                    }}
-                  >
-                    <div
-                      className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-semibold transition-all duration-200 ${isCompleted
-                        ? "bg-(color:--color-accent) text-(color:--color-on-accent) shadow-xs"
-                        : isActive
-                          ? "bg-(color:--color-accent) text-(color:--color-on-accent) ring-4 ring-(color:--color-focus)/15 shadow-xs"
-                          : "bg-(color:--color-surface) border border-(color:--color-border) text-(color:--color-text-secondary) group-hover:border-(color:--color-border-strong)"
-                        }`}
-                    >
-                      {isCompleted ? (
-                        <svg className="w-4 h-4 text-(color:--color-on-accent)" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
-                        </svg>
-                      ) : (
-                        step.number
-                      )}
-                    </div>
-                    <span
-                      className={`mt-1.5 text-[11px] sm:text-xs transition-colors whitespace-nowrap ${isActive
-                        ? "font-semibold text-(color:--color-accent)"
-                        : isCompleted
-                          ? "hidden sm:inline font-medium text-(color:--color-accent)/90"
-                          : "hidden sm:inline text-(color:--color-text-secondary) font-normal"
-                        }`}
-                    >
-                      {step.label}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
+      {!authLoading && !currentUser && (
+        <div className="wp-panel mb-6 flex flex-col justify-between gap-3 p-4 sm:flex-row sm:items-center">
+          <p className="wp-body-sm font-semibold">Sign in to save your trip.</p>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button href={routes.login} size="sm">Log In</Button>
+            <Button href={routes.createAccount} variant="secondary" size="sm">Sign Up</Button>
           </div>
         </div>
-      </header>
+      )}
 
-      {/* Main Content Area */}
-      <main className="wp-container wp-container--narrow flex-1 py-8 sm:py-12 flex flex-col justify-center">
-        <div className="bg-(color:--color-surface) rounded-2xl border border-(color:--color-border) shadow-xs p-6 sm:p-10 transition-all">
-          {/* Unauthenticated Alert Banner */}
-          {!authLoading && !currentUser && (
-            <div className="mb-6 p-4 rounded-xl border border-(color:--color-sun) bg-(color:--color-warning-subtle)/70 text-(color:--color-warning) flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in shadow-xs">
-              <div className="flex items-center gap-2.5">
-                <svg className="w-5 h-5 text-(color:--color-accent) shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                </svg>
-                <div>
-                  <p className="text-sm font-semibold text-(color:--color-text-primary)">Sign in required to save</p>
-                  <p className="text-xs text-(color:--color-text-secondary)">You must be logged in to create and save a trip to your account.</p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <Button href={routes.login} size="sm">Log In</Button>
-                <Button href={routes.createAccount} variant="secondary" size="sm">Sign Up</Button>
-              </div>
-            </div>
-          )}
+      {/* A problem no field shows (signing in, the server): field problems are marked on their fields instead. */}
+      {fieldErrors.general && missing.length === 0 && (
+        <div
+          role="alert"
+          className="wp-body-sm mb-6 flex items-center gap-2 rounded-(--radius-md) border border-(color:--color-error) bg-(color:--color-error-subtle) p-3.5 font-medium text-(color:--color-error)"
+        >
+          <Icon name="triangle-alert" size={14} />
+          <span>{fieldErrors.general}</span>
+        </div>
+      )}
 
-          {/* General Form Error */}
-          {fieldErrors.general && (
-            <div className="mb-6 p-3.5 bg-(color:--color-error-subtle) border border-(color:--color-error) text-(color:--color-error) text-xs sm:text-sm rounded-xl flex items-center gap-2 animate-in fade-in">
-              <Icon name="triangle-alert" size={14} />
-              <span className="font-medium">{fieldErrors.general}</span>
-            </div>
-          )}
-
-          {/* STEP 1: TRIP BASICS */}
-          {currentStep === 1 && (
-            <div className="space-y-7 animate-in fade-in duration-200">
-              <div>
-                <h1 className="font-display text-2xl sm:text-3xl font-normal text-(color:--color-text-primary) tracking-tight">
-                  Trip Basics
-                </h1>
-                <p className="mt-1 text-xs sm:text-sm text-(color:--color-text-secondary)">
-                  Start with the essentials - you can refine everything later.
-                </p>
-              </div>
-
-              {isEditing && (
-                <p className="rounded-xl border border-(color:--color-accent)/40 bg-(color:--color-surface) px-3.5 py-3 text-xs sm:text-sm text-(color:--color-accent) leading-relaxed">
-                  You&apos;re editing <span className="font-semibold">{editingTrip?.name}</span>. Change the dates, budget,
-                  style, pace, off-path distance, must-visit places or the{" "}
-                  {tripType === "destination" ? "additional stops" : "stops along the way"}, then save to regenerate its
-                  itinerary. The trip type, {tripType === "destination" ? "starting city and destination" : "start and end"}{" "}
-                  stay as they are; make a new trip to go somewhere else. Saving replaces any changes you made to the
-                  itinerary by hand.
-                </p>
-              )}
-
-
-              {/* Trip Type */}
-              <div>
-                <label className="wp-label mb-2 block">
-                  Trip Type
-                </label>
-                <div className="grid grid-cols-2 gap-3.5">
+      <div
+        role="tabpanel"
+        id="create-step-panel"
+        aria-labelledby={`create-step-${currentStep}`}
+        className="wp-panel p-6 md:p-8"
+      >
+        {/* STEP 1: where, when and how much */}
+        {currentStep === 1 && (
+          <div>
+            <FormSection>
+              <div className="wp-segmented w-fit max-w-full" role="group" aria-label="Trip type">
+                {(
+                  [
+                    { value: "destination", label: "Destination trip", icon: "map-pin" },
+                    { value: "road_trip", label: "Road trip", icon: "car" },
+                  ] as const
+                ).map((option) => (
                   <button
+                    key={option.value}
                     type="button"
-                    disabled={isEditing && tripType !== "destination"}
-                    onClick={() => {
-                      if (isEditing) return;
-                      if (tripType !== "destination") setDetourKm(String(OFF_PATH_LIMITS.destination.default));
-                      setTripType("destination");
-                      setIsRoundTrip(false);
-                      setFieldErrors({});
-                    }}
-                    aria-pressed={tripType === "destination"}
-                    className="wp-option wp-option--inline"
+                    aria-pressed={tripType === option.value}
+                    disabled={isEditing && tripType !== option.value}
+                    onClick={() => chooseTripType(option.value)}
+                    className="wp-segment inline-flex items-center gap-2 whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-40"
                   >
-                    <svg className="w-4 h-4 text-current" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        strokeWidth={1.8}
-                        d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"
-                      />
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
-                    </svg>
-                    <span>Destination Trip</span>
+                    <Icon name={option.icon} size={15} />
+                    {option.label}
                   </button>
-
-                  <button
-                    type="button"
-                    disabled={isEditing && tripType !== "road_trip"}
-                    onClick={() => {
-                      if (isEditing) return;
-                      if (tripType !== "road_trip") setDetourKm(String(OFF_PATH_LIMITS.road_trip.default));
-                      setTripType("road_trip");
-                      setFieldErrors({});
-                    }}
-                    aria-pressed={tripType === "road_trip"}
-                    className="wp-option wp-option--inline"
-                  >
-                    <svg className="w-4 h-4 text-current" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        strokeWidth={1.8}
-                        d="M8 17a2 2 0 100-4 2 2 0 000 4zm8 0a2 2 0 100-4 2 2 0 000 4zM4 17h1m10 0h1m2 0h2a1 1 0 001-1v-4a1 1 0 00-.293-.707l-3.414-3.414A1 1 0 0014.586 7H5a2 2 0 00-2 2v7a1 1 0 001 1h1"
-                      />
-                    </svg>
-                    <span>Road Trip</span>
-                  </button>
-                </div>
+                ))}
               </div>
+              <Input
+                label={<>Trip name <span className="text-(color:--color-error)">*</span></>}
+                type="text"
+                value={tripName}
+                onChange={(e) => {
+                  setTripName(e.target.value);
+                  if (fieldErrors.name) setFieldErrors((prev) => ({ ...prev, name: undefined, general: undefined }));
+                }}
+                placeholder='e.g. "Summer in Spain"'
+                error={fieldErrors.name}
+              />
+            </FormSection>
 
-              {/* Trip Name */}
-              <div>
-                <Input
-                  label={<>Trip Name <span className="text-(color:--color-error)">*</span></>}
-                  type="text"
-                  value={tripName}
-                  onChange={(e) => {
-                    setTripName(e.target.value);
-                    if (fieldErrors.name) {
-                      setFieldErrors((prev) => ({ ...prev, name: undefined, general: undefined }));
-                    }
-                  }}
-                  placeholder='e.g. "Summer in Spain"'
-                  error={fieldErrors.name}
-                />
-              </div>
-
-              {/* Destination Trip: Departure City, Primary Destination, Airline & Additional Stops */}
-              {tripType === "destination" ? (
-                <div className="space-y-5">
-                  <fieldset disabled={isEditing} className="contents">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <LocationPicker
-                        id="starting-city-dest"
-                        label="Starting City"
-                        required
-                        value={startingCity}
-                        onQueryChange={setStartingCityQuery}
-                        onChange={(place) => {
-                          setStartingCity(place);
-                          if (fieldErrors.startingCity) {
-                            setFieldErrors((prev) => ({ ...prev, startingCity: undefined, general: undefined }));
-                          }
-                        }}
-                        placeholder="e.g. New York, NY"
-                        error={fieldErrors.startingCity}
-                        helperText="Departure city (used for flight route & travel planning)"
-                      />
-                      {isLocationExcluded(startingCity, excludedLocations) && (
-                        <p className="text-xs text-(color:--color-warning) bg-(color:--color-warning-subtle) border border-(color:--color-sun) rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
-                          <Icon name="triangle-alert" size={14} />
-                          <span>Note: You have this location on your do not suggest list.</span>
-                        </p>
-                      )}
-                    </div>
-
+            <FormSection>
+              {/* Where the trip goes is fixed once it's made: editing keeps it. */}
+              <fieldset disabled={isEditing} className="contents">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <LocationPicker
+                      id={tripType === "destination" ? "starting-city-dest" : "starting-city"}
+                      label="Starting City"
+                      required
+                      value={startingCity}
+                      onQueryChange={setStartingCityQuery}
+                      onChange={async (place) => {
+                        setStartingCity(place);
+                        setFieldErrors((prev) => ({ ...prev, startingCity: undefined, general: undefined }));
+                        if (place) await recheckRoute(place, endingCity);
+                      }}
+                      placeholder={tripType === "destination" ? "e.g. New York, NY" : "e.g. Nashville, TN"}
+                      error={fieldErrors.startingCity}
+                    />
+                    <AvoidNote names={avoided([startingCity])} />
+                  </div>
+                  {tripType === "destination" ? (
                     <div>
                       <LocationPicker
                         id="primary-destination"
@@ -2099,188 +2285,10 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                         }}
                         placeholder="e.g. Barcelona, Spain"
                         error={fieldErrors.primaryDestination}
-                        helperText="Primary destination for stay, sights & activities"
                       />
-                      {isLocationExcluded(primaryDestination, excludedLocations) && (
-                        <p className="text-xs text-(color:--color-warning) bg-(color:--color-warning-subtle) border border-(color:--color-sun) rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
-                          <Icon name="triangle-alert" size={14} />
-                          <span>Note: You have this location on your do not suggest list.</span>
-                        </p>
-                      )}
+                      <AvoidNote names={avoided([primaryDestination])} />
                     </div>
-                  </div>
-                  </fieldset>
-
-                  {/* Travel (Flight) Suggestions Toggle */}
-                  <div className="space-y-1.5 pt-6 border-t border-(color:--color-border)">
-                    <div className="flex items-center justify-between p-3.5 rounded-xl border border-(color:--color-border) bg-(color:--color-background)/50">
-                      <div>
-                        <div className="text-xs sm:text-sm font-medium text-(color:--color-text-primary) flex items-center gap-1.5">
-                          <Icon name="plane" size={14} />
-                          <span>Travel (Flight) Suggestions</span>
-                        </div>
-                        <div className="text-[11px] text-(color:--color-text-secondary) mt-0.5 leading-snug">
-                          {suggestTransport
-                            ? "Suggest flight bookings and transit routes for this trip"
-                            : "Flight and travel suggestions disabled (if you already have travel planned)"}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={suggestTransport}
-                        onClick={() => {
-                          userEditedTransport.current = true;
-                          setSuggestTransportAutoFilled(false);
-                          setSuggestTransport(!suggestTransport);
-                        }}
-                        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                          suggestTransport ? "bg-(color:--color-accent)" : "bg-(color:--color-border)"
-                        }`}
-                      >
-                        <span
-                          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-(color:--color-surface) shadow-xs ring-0 transition duration-200 ease-in-out ${
-                            suggestTransport ? "translate-x-5" : "translate-x-0"
-                          }`}
-                        />
-                      </button>
-                    </div>
-                    {suggestTransportAutoFilled && (
-                      <p className="text-[11px] text-(color:--color-accent) flex items-center gap-1 font-medium">
-                        <Icon name="sparkles" size={14} />
-                        <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">trip preferences</Link></span>
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Preferred Airline Selection (Destination trips only) */}
-                  <div className={!suggestTransport ? "opacity-60" : ""}>
-                    <label className="wp-label mb-2 block">
-                      Airlines
-                    </label>
-                    <p className="mb-2 text-[11px] text-(color:--color-text-secondary)">
-                      Click a card to cycle (Include → Exclude → Off), or use ✓ / ✕. Included airlines&apos; flights are
-                      suggested first; excluded ones are never suggested for this trip.
-                    </p>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                      {AIRLINE_OPTIONS.filter((airline) => airline.value).map((airline) => (
-                        <IncludeExcludeCard
-                          key={airline.value}
-                          label={airline.label}
-                          disabled={!suggestTransport}
-                          state={stateOf(airline.value, airlineLists)}
-                          onCycle={() => setAirlineLists(cycleState(airline.value, airlineLists))}
-                          onToggleInclude={() => setAirlineLists(toggleState(airline.value, "include", airlineLists))}
-                          onToggleExclude={() => setAirlineLists(toggleState(airline.value, "exclude", airlineLists))}
-                        />
-                      ))}
-                    </div>
-                    {!suggestTransport ? (
-                      <p className="mt-1 text-[11px] text-(color:--color-warning) font-medium">
-                        Flight suggestions disabled for this trip.
-                      </p>
-                    ) : airlineAutoFilled ? (
-                      <p className="text-[11px] text-(color:--color-accent) mt-1.5 flex items-center gap-1 font-medium">
-                        <Icon name="sparkles" size={14} />
-                        <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">trip preferences</Link></span>
-                      </p>
-                    ) : null}
-                  </div>
-
-                  <OffPathDistanceField
-                    tripType="destination"
-                    value={detourKm}
-                    onChange={onOffPathChange}
-                    error={fieldErrors.detourKm}
-                    placeName={primaryDestination?.name}
-                  />
-
-                  {/* Editable when editing too: places can be removed and added, then the trip is planned again. */}
-                  <fieldset className="contents">
-                  <LocationMultiPicker
-                    label="Additional Stops"
-                    placeholder="Search another stop..."
-                    places={additionalStops}
-                    onAddPlace={(place) => setAdditionalStops((prev) => [...prev, place])}
-                    onRemovePlace={(placeId) =>
-                      setAdditionalStops((prev) => prev.filter((p) => p.placeId !== placeId))
-                    }
-                  />
-                  {additionalStops.some((s) => isLocationExcluded(s, excludedLocations)) && (
-                    <p className="text-xs text-(color:--color-warning) bg-(color:--color-warning-subtle) border border-(color:--color-sun) rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
-                      <Icon name="triangle-alert" size={14} />
-                      <span>
-                        Note: You have{" "}
-                        {additionalStops
-                          .filter((s) => isLocationExcluded(s, excludedLocations))
-                          .map((s) => s.name)
-                          .join(", ")}{" "}
-                        on your do not suggest list.
-                      </span>
-                    </p>
-                  )}
-                  </fieldset>
-                </div>
-              ) : (
-                /* Road Trip: Starting City, Ending City, Stops Along The Way, Detour & Daily Driving */
-                <div className="space-y-5">
-                  <fieldset disabled={isEditing} className="contents">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <LocationPicker
-                        id="starting-city"
-                        label="Starting City"
-                        required
-                        value={startingCity}
-                        onQueryChange={setStartingCityQuery}
-                        onChange={async (place) => {
-                          setStartingCity(place);
-                          setFieldErrors((prev) => ({ ...prev, startingCity: undefined, general: undefined }));
-                          if (place && tripType === "road_trip") {
-                            const effectiveEnd = endingCity ?? (isRoundTrip ? place : null);
-                            if (effectiveEnd || stopsAlongWay.length > 0) {
-                              const res = await checkRoadTripRoute(place, effectiveEnd, stopsAlongWay, isRoundTrip);
-                              if (!res.valid) {
-                                setFieldErrors((prev) => ({
-                                  ...prev,
-                                  endingCity: res.error,
-                                  general: res.error,
-                                }));
-                              } else {
-                                setFieldErrors((prev) => ({
-                                  ...prev,
-                                  endingCity: undefined,
-                                  stopsAlongWay: undefined,
-                                  general: prev.general === routeError ? undefined : prev.general,
-                                }));
-                              }
-                            }
-                            for (const stop of stopsAlongWay) {
-                              const stopCheck = await checkStopAvailability(stop, place, endingCity, isRoundTrip);
-                              if (!stopCheck.valid) {
-                                const msg = stopCheck.error || "This trip has no available routes between the selected destinations.";
-                                setFieldErrors((prev) => ({
-                                  ...prev,
-                                  stopsAlongWay: msg,
-                                  general: msg,
-                                }));
-                                break;
-                              }
-                            }
-                          }
-                        }}
-                        placeholder="e.g. Nashville, TN"
-                        error={fieldErrors.startingCity}
-                        helperText="Starting city for your road trip"
-                      />
-                      {isLocationExcluded(startingCity, excludedLocations) && (
-                        <p className="text-xs text-(color:--color-warning) bg-(color:--color-warning-subtle) border border-(color:--color-sun) rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
-                          <Icon name="triangle-alert" size={14} />
-                          <span>Note: You have this location on your do not suggest list.</span>
-                        </p>
-                      )}
-                    </div>
-
+                  ) : (
                     <div>
                       <LocationPicker
                         id="ending-city"
@@ -2291,1129 +2299,452 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                         onChange={async (place) => {
                           setEndingCity(place);
                           setFieldErrors((prev) => ({ ...prev, endingCity: undefined, general: undefined }));
-                          if (place && startingCity && tripType === "road_trip") {
-                            const res = await checkRoadTripRoute(startingCity, place, stopsAlongWay, isRoundTrip);
-                            if (!res.valid) {
-                              setFieldErrors((prev) => ({
-                                ...prev,
-                                endingCity: res.error,
-                                general: res.error,
-                              }));
-                            } else {
-                              setFieldErrors((prev) => ({
-                                ...prev,
-                                endingCity: undefined,
-                                stopsAlongWay: undefined,
-                                general: prev.general === routeError ? undefined : prev.general,
-                              }));
-                            }
-                            for (const stop of stopsAlongWay) {
-                              const stopCheck = await checkStopAvailability(stop, startingCity, place, isRoundTrip);
-                              if (!stopCheck.valid) {
-                                const msg = stopCheck.error || "This trip has no available routes between the selected destinations.";
-                                setFieldErrors((prev) => ({
-                                  ...prev,
-                                  stopsAlongWay: msg,
-                                  general: msg,
-                                }));
-                                break;
-                              }
-                            }
-                          }
+                          if (place && startingCity) await recheckRoute(startingCity, place);
                         }}
-                        placeholder={isRoundTrip ? "Where the trip turns around, e.g. New Orleans, LA" : "e.g. New Orleans, LA"}
+                        placeholder="e.g. New Orleans, LA"
                         error={fieldErrors.endingCity}
-                        helperText={
-                          isRoundTrip
-                            ? "The far end of your round trip. Leave it empty and we'll choose one; you come back to your starting city."
-                            : "Ending city for your road trip"
-                        }
                       />
-                      {isLocationExcluded(endingCity, excludedLocations) && (
-                        <p className="text-xs text-(color:--color-warning) bg-(color:--color-warning-subtle) border border-(color:--color-sun) rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
-                          <Icon name="triangle-alert" size={14} />
-                          <span>Note: You have this location on your do not suggest list.</span>
-                        </p>
-                      )}
+                      <AvoidNote names={avoided([endingCity])} />
                     </div>
-                  </div>
+                  )}
+                </div>
+              </fieldset>
 
-                  </fieldset>
-                  {/* Editable when editing too (the start, end and round trip stay as they are). */}
-                  <LocationMultiPicker
-                    label="Stops Along the Way"
-                    placeholder="Search waypoint or attraction..."
-                    places={stopsAlongWay}
-                    error={fieldErrors.stopsAlongWay}
-                    candidateError={stopCandidateError}
-                    isLoading={isValidatingRoute}
-                    onCandidateChange={async (place) => {
-                      if (!place || tripType !== "road_trip") {
-                        setStopCandidateError(null);
-                        return;
-                      }
-                      const res = await checkStopAvailability(
-                        place,
-                        startingCity,
-                        endingCity,
-                        isRoundTrip,
-                      );
-                      if (!res.valid) {
-                        setStopCandidateError(res.error || "This trip has no available routes between the selected destinations.");
-                      } else {
-                        setStopCandidateError(null);
-                      }
-                    }}
-                    onAddPlace={async (place) => {
-                      if (tripType === "road_trip") {
-                        const res = await checkStopAvailability(
-                          place,
-                          startingCity,
-                          endingCity,
-                          isRoundTrip,
-                        );
-                        if (!res.valid) {
-                          const msg = res.error || "This trip has no available routes between the selected destinations.";
-                          setStopCandidateError(msg);
-                          setFieldErrors((prev) => ({
-                            ...prev,
-                            stopsAlongWay: msg,
-                            general: msg,
-                          }));
-                          return;
-                        }
-                      }
+              {tripType === "road_trip" && (
+                <SwitchRow
+                  id="round-trip-label"
+                  label="Round trip"
+                  checked={isRoundTrip}
+                  onToggle={() => void toggleRoundTrip()}
+                  disabled={isEditing}
+                />
+              )}
+
+              {/* Editable when editing too: places can be removed and added, then the trip is planned again. */}
+              {tripType === "destination" ? (
+                <LocationMultiPicker
+                  label="Additional Stops"
+                  placeholder="Search another stop..."
+                  places={additionalStops}
+                  onAddPlace={(place) => setAdditionalStops((prev) => [...prev, place])}
+                  onRemovePlace={(placeId) => setAdditionalStops((prev) => prev.filter((p) => p.placeId !== placeId))}
+                />
+              ) : (
+                <LocationMultiPicker
+                  label="Stops Along the Way"
+                  placeholder="Search waypoint or attraction..."
+                  places={stopsAlongWay}
+                  error={fieldErrors.stopsAlongWay}
+                  candidateError={stopCandidateError}
+                  isLoading={isValidatingRoute}
+                  onCandidateChange={async (place) => {
+                    if (!place) {
                       setStopCandidateError(null);
-                      setStopsAlongWay((prev) => [...prev, place]);
+                      return;
+                    }
+                    const res = await checkStopAvailability(place, startingCity, endingCity, isRoundTrip);
+                    setStopCandidateError(
+                      res.valid ? null : res.error || "This trip has no available routes between the selected destinations."
+                    );
+                  }}
+                  onAddPlace={async (place) => {
+                    const res = await checkStopAvailability(place, startingCity, endingCity, isRoundTrip);
+                    if (!res.valid) {
+                      const msg = res.error || "This trip has no available routes between the selected destinations.";
+                      setStopCandidateError(msg);
+                      setFieldErrors((prev) => ({ ...prev, stopsAlongWay: msg, general: msg }));
+                      return;
+                    }
+                    setStopCandidateError(null);
+                    setStopsAlongWay((prev) => [...prev, place]);
+                    setFieldErrors((prev) => ({
+                      ...prev,
+                      stopsAlongWay: undefined,
+                      endingCity: undefined,
+                      general: prev.general === routeError ? undefined : prev.general,
+                    }));
+                  }}
+                  onRemovePlace={async (placeId) => {
+                    const remaining = stopsAlongWay.filter((p) => p.placeId !== placeId);
+                    setStopsAlongWay(remaining);
+                    const effectiveEnd = endingCity ?? (isRoundTrip ? startingCity : null);
+                    const res = await checkRoadTripRoute(startingCity, effectiveEnd, remaining, isRoundTrip);
+                    if (res.valid) {
                       setFieldErrors((prev) => ({
                         ...prev,
                         stopsAlongWay: undefined,
                         endingCity: undefined,
                         general: prev.general === routeError ? undefined : prev.general,
                       }));
-                    }}
-                    onRemovePlace={async (placeId) => {
-                      const remaining = stopsAlongWay.filter((p) => p.placeId !== placeId);
-                      setStopsAlongWay(remaining);
-                      if (tripType === "road_trip") {
-                        const effectiveEnd = endingCity ?? (isRoundTrip ? startingCity : null);
-                        const res = await checkRoadTripRoute(
-                          startingCity,
-                          effectiveEnd,
-                          remaining,
-                          isRoundTrip,
-                        );
-                        if (res.valid) {
-                          setFieldErrors((prev) => ({
-                            ...prev,
-                            stopsAlongWay: undefined,
-                            endingCity: undefined,
-                            general: prev.general === routeError ? undefined : prev.general,
-                          }));
-                        }
-                      }
-                    }}
-                  />
-                  {stopsAlongWay.some((s) => isLocationExcluded(s, excludedLocations)) && (
-                    <p className="text-xs text-(color:--color-warning) bg-(color:--color-warning-subtle) border border-(color:--color-sun) rounded-md px-3 py-1.5 mt-1.5 flex items-center gap-1.5 font-medium">
-                      <Icon name="triangle-alert" size={14} />
-                      <span>
-                        Note: You have{" "}
-                        {stopsAlongWay
-                          .filter((s) => isLocationExcluded(s, excludedLocations))
-                          .map((s) => s.name)
-                          .join(", ")}{" "}
-                        on your do not suggest list.
-                      </span>
-                    </p>
-                  )}
-
-                  <OffPathDistanceField
-                    tripType="road_trip"
-                    value={detourKm}
-                    onChange={onOffPathChange}
-                    error={fieldErrors.detourKm}
-                  />
-
-                  {/* Daily Driving Distance (Miles, Road Trip only) */}
-                  <div className="p-3.5 rounded-xl border border-(color:--color-border) bg-(color:--color-background)/50 space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <div className="text-xs sm:text-sm font-medium text-(color:--color-text-primary)">
-                          Daily Driving Distance
-                        </div>
-                        <div className="text-[11px] text-(color:--color-text-secondary) mt-0.5 leading-snug">
-                          Target driving distance per day between stops
-                        </div>
-                      </div>
-                      <span className="text-xs font-semibold text-(color:--color-accent) bg-(color:--color-surface) px-2.5 py-1 rounded-md border border-(color:--color-border)">
-                        {dailyDrivingDistance ? `${dailyDrivingDistance} miles` : "300 miles"}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-3 pt-1">
-                      <input
-                        type="range"
-                        min="50"
-                        max="800"
-                        step="25"
-                        value={dailyDrivingDistance || "300"}
-                        onChange={(e) => setDailyDrivingDistance(e.target.value)}
-                        className="flex-1 accent-(color:--color-accent) h-1.5 bg-(color:--color-surface-muted) rounded-lg cursor-pointer"
-                      />
-                      <div className="relative w-24 shrink-0">
-                        <input
-                          type="number"
-                          min="50"
-                          max="1500"
-                          value={dailyDrivingDistance}
-                          onChange={(e) => setDailyDrivingDistance(e.target.value)}
-                          placeholder="300"
-                          className="w-full rounded-lg border border-(color:--color-border) bg-(color:--color-surface) px-2.5 py-1 text-center text-xs font-medium text-(color:--color-text-primary) focus:outline-none focus:border-(color:--color-accent) focus:ring-1 focus:ring-(color:--color-focus) [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                        />
-                        <span className="absolute right-2 top-1.5 text-[10px] text-(color:--color-text-secondary) pointer-events-none">mi</span>
-                      </div>
-                    </div>
-                    <div className="flex justify-between text-[10px] text-(color:--color-text-secondary) px-0.5">
-                      <span>100 mi (relaxed)</span>
-                      <span>300 mi (standard)</span>
-                      <span>600+ mi (endurance)</span>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Round Trip Toggle (Road Trip Only) */}
-              {tripType === "road_trip" && (
-                <div className="flex items-center justify-between p-3.5 rounded-xl border border-(color:--color-border) bg-(color:--color-background)/50">
-                  <div>
-                    <div className="text-xs sm:text-sm font-medium text-(color:--color-text-primary)">Round Trip</div>
-                    <div className="text-[11px] text-(color:--color-text-secondary) mt-0.5 leading-snug">
-                      {isRoundTrip
-                        ? "Your destination is the turning point; the trip comes back to your starting city"
-                        : "Come back to your starting city after reaching your destination"}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={isRoundTrip}
-                    disabled={isEditing}
-                    onClick={async () => {
-                      const next = !isRoundTrip;
-                      setIsRoundTrip(next);
-                      if (fieldErrors.endingCity) {
-                        setFieldErrors((prev) => ({ ...prev, endingCity: undefined, general: undefined }));
-                      }
-                      if (tripType === "road_trip" && startingCity) {
-                        // The destination stays as chosen: turning the toggle on only adds the way home.
-                        const effectiveEnd = endingCity || startingCity;
-                        const res = await checkRoadTripRoute(startingCity, effectiveEnd, stopsAlongWay, next);
-                        if (!res.valid) {
-                          setFieldErrors((prev) => ({
-                            ...prev,
-                            endingCity: res.error,
-                            general: res.error,
-                          }));
-                        } else {
-                          setFieldErrors((prev) => ({
-                            ...prev,
-                            endingCity: undefined,
-                            stopsAlongWay: undefined,
-                            general: prev.general === routeError ? undefined : prev.general,
-                          }));
-                        }
-                      }
-                    }}
-                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${isRoundTrip ? "bg-(color:--color-accent)" : "bg-(color:--color-border)"
-                      }`}
-                  >
-                    <span
-                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-(color:--color-surface) shadow-xs ring-0 transition duration-200 ease-in-out ${isRoundTrip ? "translate-x-5" : "translate-x-0"
-                        }`}
-                    />
-                  </button>
-                </div>
-              )}
-
-              {/* Locations to Not Suggest */}
-              <div className="p-4 rounded-xl border border-(color:--color-border) bg-(color:--color-background)/50 space-y-3">
-                <div>
-                  <div className="flex items-center gap-1.5 text-xs sm:text-sm font-medium text-(color:--color-text-primary)">
-                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" className="text-(color:--color-text-secondary) shrink-0">
-                      <path d="M4 4l8 8M12 4l-8 8" />
-                    </svg>
-                    <span>Locations to Not Suggest</span>
-                  </div>
-                  <div className="text-[11px] text-(color:--color-text-secondary) mt-0.5">
-                    Places or cities Waypoint should avoid suggesting as detours or stops for this trip
-                  </div>
-                </div>
-                <LocationMultiPicker
-                  label="Excluded Locations"
-                  placeholder="Search places or cities to avoid suggesting..."
-                  places={excludedLocations}
-                  onAddPlace={(place) => {
-                    userEditedExcludedLocations.current = true;
-                    setExcludedLocationsAutoFilled(false);
-                    if (!excludedLocations.some((p) => p.placeId === place.placeId)) {
-                      setExcludedLocations((prev) => [...prev, place]);
                     }
                   }}
-                  onRemovePlace={(placeId) => {
-                    userEditedExcludedLocations.current = true;
-                    setExcludedLocationsAutoFilled(false);
-                    setExcludedLocations((prev) => prev.filter((p) => p.placeId !== placeId));
+                />
+              )}
+              <AvoidNote names={avoided(tripType === "destination" ? additionalStops : stopsAlongWay)} />
+            </FormSection>
+
+            <FormSection>
+              <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-3">
+                <Input
+                  label={<>Departure <span className="text-(color:--color-error)">*</span></>}
+                  type="date"
+                  min={getTodayDateString()}
+                  value={departureDate}
+                  onChange={(e) => changeDates(e.target.value, returnDate)}
+                  error={fieldErrors.departureDate}
+                />
+                <Input
+                  label={<>Return <span className="text-(color:--color-error)">*</span></>}
+                  type="date"
+                  min={departureDate || getTodayDateString()}
+                  value={returnDate}
+                  onChange={(e) => changeDates(departureDate, e.target.value)}
+                  error={fieldErrors.returnDate}
+                  hint={dayCount ? `${dayCount} ${dayCount === 1 ? "day" : "days"}` : undefined}
+                />
+                <div className="wp-field">
+                  <label htmlFor="trip-budget" className="wp-label">
+                    Budget <span className="text-(color:--color-error)">*</span>
+                  </label>
+                  <div className="relative">
+                    <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3 text-sm font-medium text-(color:--color-text-secondary)">
+                      $
+                    </span>
+                    <input
+                      id="trip-budget"
+                      type="text"
+                      inputMode="decimal"
+                      value={budget}
+                      onChange={(e) => {
+                        setBudget(e.target.value);
+                        if (fieldErrors.budget) setFieldErrors((prev) => ({ ...prev, budget: undefined, general: undefined }));
+                      }}
+                      placeholder="e.g. 4500"
+                      aria-invalid={Boolean(fieldErrors.budget) || undefined}
+                      aria-describedby={fieldErrors.budget ? "trip-budget-helper" : undefined}
+                      className="wp-control"
+                      style={{ paddingLeft: "1.75rem" }}
+                    />
+                  </div>
+                  {fieldErrors.budget && (
+                    <p id="trip-budget-helper" className="wp-helper wp-helper--error" role="alert">
+                      {fieldErrors.budget}
+                    </p>
+                  )}
+                </div>
+              </div>
+            </FormSection>
+          </div>
+        )}
+
+        {/* STEP 2: getting there, and where to stay */}
+        {currentStep === 2 && (
+          <div>
+            {tripType === "destination" ? (
+              <FormSection>
+                <SwitchRow
+                  id="suggest-flights-label"
+                  label="Suggest flights"
+                  icon="plane"
+                  checked={suggestTransport}
+                  onToggle={() => {
+                    userEditedTransport.current = true;
+                    setSuggestTransportAutoFilled(false);
+                    setSuggestTransport(!suggestTransport);
                   }}
                 />
-                {excludedLocationsAutoFilled && (
-                  <p className="text-[11px] text-(color:--color-accent) flex items-center gap-1 font-medium">
-                    <Icon name="sparkles" size={14} />
-                    <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">trip preferences</Link></span>
-                  </p>
-                )}
-              </div>
-
-              {/* Departure & Return Dates */}
-              <div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <Input
-                      label={<>Departure Date <span className="text-(color:--color-error)">*</span></>}
-                      type="date"
-                      value={departureDate}
-                      onChange={(e) => {
-                        const nextStart = e.target.value;
-                        setDepartureDate(nextStart);
-                        const today = getTodayDateString();
-                        let nextStartErr: string | undefined = undefined;
-                        let nextEndErr: string | undefined = undefined;
-                        if (nextStart && nextStart < today) {
-                          nextStartErr = "Departure date cannot be in the past.";
-                        }
-                        if (returnDate) {
-                          if (returnDate < today) {
-                            nextEndErr = "Return date cannot be in the past.";
-                          } else if (nextStart && returnDate < nextStart) {
-                            nextEndErr = "Return date cannot be earlier than departure date.";
-                          } else if (nextStart) {
-                            const days = tripDayCount(nextStart, returnDate);
-                            if (days != null && days > 30) {
-                              nextEndErr = "Trips are limited to at most 30 days.";
-                            }
-                          }
-                        }
-                        setFieldErrors((prev) => ({
-                          ...prev,
-                          departureDate: nextStartErr,
-                          returnDate: nextEndErr,
-                          general: undefined,
-                        }));
-                      }}
-                      error={fieldErrors.departureDate}
-                    />
-                  </div>
-                  <div>
-                    <Input
-                      label={<>Return Date <span className="text-(color:--color-error)">*</span></>}
-                      type="date"
-                      value={returnDate}
-                      onChange={(e) => {
-                        const nextEnd = e.target.value;
-                        setReturnDate(nextEnd);
-                        const today = getTodayDateString();
-                        let nextEndErr: string | undefined = undefined;
-                        if (nextEnd) {
-                          if (nextEnd < today) {
-                            nextEndErr = "Return date cannot be in the past.";
-                          } else if (departureDate && nextEnd < departureDate) {
-                            nextEndErr = "Return date cannot be earlier than departure date.";
-                          } else if (departureDate) {
-                            const days = tripDayCount(departureDate, nextEnd);
-                            if (days != null && days > 30) {
-                              nextEndErr = "Trips are limited to at most 30 days.";
-                            }
-                          }
-                        }
-                        setFieldErrors((prev) => ({
-                          ...prev,
-                          returnDate: nextEndErr,
-                          general: undefined,
-                        }));
-                      }}
-                      error={fieldErrors.returnDate}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Total Budget */}
-              <div>
-                <label className="wp-label mb-2 block">
-                  Total Budget <span className="text-(color:--color-error)">*</span>
-                </label>
-                <div className="relative">
-                  <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center text-(color:--color-text-secondary) text-sm font-medium">
-                    $
-                  </span>
-                  <input
-                    type="text"
-                    value={budget}
-                    onChange={(e) => {
-                      setBudget(e.target.value);
-                      if (fieldErrors.budget) {
-                        setFieldErrors((prev) => ({ ...prev, budget: undefined, general: undefined }));
-                      }
-                    }}
-                    placeholder="e.g. 4500"
-                    aria-invalid={Boolean(fieldErrors.budget) || undefined}
-                  className="wp-control"
-                  style={{ paddingLeft: "2rem" }}
-                  />
-                </div>
-                {fieldErrors.budget ? (
-                  <p className="text-xs text-(color:--color-error) mt-1.5 flex items-center gap-1 font-medium">
-                    <Icon name="triangle-alert" size={14} />
-                    <span>{fieldErrors.budget}</span>
-                  </p>
-                ) : (
-                  <p className="text-[11px] text-(color:--color-text-secondary) mt-1.5 leading-snug">
-                    For one traveler: {tripType === "road_trip" ? "fuel" : "your flight"}, food and activities. We
-                    plan around it, picking cheaper places when needed. Hotels aren&apos;t included yet.
-                  </p>
-                )}
-              </div>
-
-              {/* Trip Pacing */}
-              <div>
-                <label className="wp-label mb-2 block">
-                  Trip Pacing
-                </label>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      userEditedPacing.current = true;
-                      setPacingAutoFilled(false);
-                      setPacing("relaxed");
-                    }}
-                    aria-pressed={pacing === "relaxed"}
-                    className="wp-option wp-option--center"
-                  >
-                    <div className="font-semibold text-sm text-(color:--color-text-primary)">Relaxed</div>
-                    <div className="text-[11px] text-(color:--color-text-secondary) mt-0.5 leading-snug">Few stops, lots of downtime</div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      userEditedPacing.current = true;
-                      setPacingAutoFilled(false);
-                      setPacing("moderate");
-                    }}
-                    aria-pressed={pacing === "moderate"}
-                    className="wp-option wp-option--center"
-                  >
-                    <div className="font-semibold text-sm text-(color:--color-text-primary)">Moderate</div>
-                    <div className="text-[11px] text-(color:--color-text-secondary) mt-0.5 leading-snug">Balanced mix of activity and rest</div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      userEditedPacing.current = true;
-                      setPacingAutoFilled(false);
-                      setPacing("packed");
-                    }}
-                    aria-pressed={pacing === "packed"}
-                    className="wp-option wp-option--center"
-                  >
-                    <div className="font-semibold text-sm text-(color:--color-text-primary)">Packed</div>
-                    <div className="text-[11px] text-(color:--color-text-secondary) mt-0.5 leading-snug">Maximize every day</div>
-                  </button>
-                </div>
-                {pacingAutoFilled && (
-                  <p className="text-[11px] text-(color:--color-accent) mt-2 flex items-center gap-1 font-medium">
-                    <Icon name="sparkles" size={14} />
-                    <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">trip preferences</Link></span>
-                  </p>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* STEP 2: ACCOMMODATION */}
-          {currentStep === 2 && (
-            <div className="space-y-7 animate-in fade-in duration-200">
-              <div>
-                <h1 className="font-display text-2xl sm:text-3xl font-normal text-(color:--color-text-primary) tracking-tight">
-                  Accommodation
-                </h1>
-                <p className="mt-1 text-xs sm:text-sm text-(color:--color-text-secondary)">
-                  Where do you like to stay? Select all that apply.
-                </p>
-              </div>
-
-              {/* Hotel & Accommodation Suggestions Toggle */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between p-3.5 rounded-xl border border-(color:--color-border) bg-(color:--color-background)/50">
-                  <div>
-                    <div className="text-xs sm:text-sm font-medium text-(color:--color-text-primary) flex items-center gap-1.5">
-                      <Icon name="hotel" size={14} />
-                      <span>Hotel & Accommodation Suggestions</span>
-                    </div>
-                    <div className="text-[11px] text-(color:--color-text-secondary) mt-0.5 leading-snug">
-                      {suggestHotels
-                        ? "Suggest hotels and places to stay for this trip"
-                        : "Hotel suggestions disabled (if you already have lodging booked)"}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={suggestHotels}
-                    onClick={() => {
-                      userEditedHotels.current = true;
-                      setSuggestHotelsAutoFilled(false);
-                      setSuggestHotels(!suggestHotels);
-                    }}
-                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                      suggestHotels ? "bg-(color:--color-accent)" : "bg-(color:--color-border)"
-                    }`}
-                  >
-                    <span
-                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-(color:--color-surface) shadow-xs ring-0 transition duration-200 ease-in-out ${
-                        suggestHotels ? "translate-x-5" : "translate-x-0"
-                      }`}
-                    />
-                  </button>
-                </div>
-                {suggestHotelsAutoFilled && (
-                  <p className="text-[11px] text-(color:--color-accent) flex items-center gap-1 font-medium">
-                    <Icon name="sparkles" size={14} />
-                    <span>Auto-filled from your <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">trip preferences</Link></span>
-                  </p>
-                )}
-              </div>
-
-              {/* Accommodation Options (only shown when hotel suggestions are enabled) */}
-              {suggestHotels && (
-                <>
-                  {/* Accommodation Tag Pills */}
-                  <div className="space-y-2">
-                    {accommodationsAutoFilled && (
-                      <p className="text-[11px] text-(color:--color-accent) flex items-center gap-1 font-medium">
-                        <Icon name="sparkles" size={14} />
-                        <span>Pre-selected based on your <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">accommodation preferences</Link></span>
-                      </p>
-                    )}
-                    <p className="text-[11px] text-(color:--color-text-secondary)">
-                      Click a card to cycle (Include → Exclude → Off), or use ✓ / ✕. Excluded kinds are never suggested.
-                    </p>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                      {ACCOMMODATION_OPTIONS.map((option) => (
-                        <IncludeExcludeCard
-                          key={option}
-                          label={option}
-                          state={stateOf(option, accommodationLists)}
-                          onCycle={() => setAccommodationLists(cycleState(option, accommodationLists))}
-                          onToggleInclude={() => setAccommodationLists(toggleState(option, "include", accommodationLists))}
-                          onToggleExclude={() => setAccommodationLists(toggleState(option, "exclude", accommodationLists))}
+                {suggestTransport && (
+                  <div className="grid gap-3">
+                    <h2 className="wp-label">Airlines</h2>
+                    <div className="flex flex-wrap gap-2" role="group" aria-label="Airlines">
+                      {AIRLINE_OPTIONS.filter((airline) => airline.value).map((airline) => (
+                        <IncludeExcludeChip
+                          key={airline.value}
+                          label={airline.label}
+                          state={stateOf(airline.value, airlineLists)}
+                          onCycle={() => setAirlineLists(cycleState(airline.value, airlineLists))}
+                          onToggleInclude={() => setAirlineLists(toggleState(airline.value, "include", airlineLists))}
+                          onToggleExclude={() => setAirlineLists(toggleState(airline.value, "exclude", airlineLists))}
                         />
                       ))}
                     </div>
                   </div>
-
-                  {/* Specific Accommodation Requests */}
-                  <div className="pt-2">
-                    <Textarea
-                      label="Any Specific Accommodation Requests?"
-                      rows={4}
-                      value={accommodationRequests}
-                      onChange={(e) => setAccommodationRequests(e.target.value)}
-                      placeholder="e.g. prefer ocean-facing rooms, need accessible facilities..."
+                )}
+              </FormSection>
+            ) : (
+              <FormSection
+                title="Daily driving"
+                aside={
+                  <div className="relative w-24">
+                    <input
+                      type="number"
+                      min="50"
+                      max="1500"
+                      value={dailyDrivingDistance}
+                      onChange={(e) => {
+                        setDailyDrivingDistance(e.target.value);
+                        if (fieldErrors.dailyDrivingDistance) {
+                          setFieldErrors((prev) => ({ ...prev, dailyDrivingDistance: undefined, general: undefined }));
+                        }
+                      }}
+                      placeholder="300"
+                      aria-label="Daily driving distance in miles (50 to 1,500)"
+                      aria-invalid={Boolean(fieldErrors.dailyDrivingDistance) || undefined}
+                      className="wp-control text-center [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                      style={{ minHeight: "2rem", paddingBlock: "0.25rem", paddingRight: "2rem" }}
                     />
+                    <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-(color:--color-text-secondary)">
+                      mi
+                    </span>
+                  </div>
+                }
+              >
+                <input
+                  type="range"
+                  min="50"
+                  max="800"
+                  step="25"
+                  value={dailyDrivingDistance || "300"}
+                  onChange={(e) => {
+                    setDailyDrivingDistance(e.target.value);
+                    if (fieldErrors.dailyDrivingDistance) {
+                      setFieldErrors((prev) => ({ ...prev, dailyDrivingDistance: undefined, general: undefined }));
+                    }
+                  }}
+                  aria-label="Daily driving distance in miles"
+                  className="h-1.5 w-full cursor-pointer accent-(color:--color-accent)"
+                />
+                {fieldErrors.dailyDrivingDistance && (
+                  <p className="wp-helper wp-helper--error" role="alert">{fieldErrors.dailyDrivingDistance}</p>
+                )}
+              </FormSection>
+            )}
+
+            <FormSection>
+              <SwitchRow
+                id="suggest-hotels-label"
+                label="Suggest places to stay"
+                icon="hotel"
+                checked={suggestHotels}
+                onToggle={() => {
+                  userEditedHotels.current = true;
+                  setSuggestHotelsAutoFilled(false);
+                  setSuggestHotels(!suggestHotels);
+                }}
+              />
+              {suggestHotels && (
+                <>
+                  <div className="flex flex-wrap gap-2" role="group" aria-label="Places to stay">
+                    {ACCOMMODATION_OPTIONS.map((option) => (
+                      <IncludeExcludeChip
+                        key={option}
+                        label={option}
+                        state={stateOf(option, accommodationLists)}
+                        onCycle={() => setAccommodationLists(cycleState(option, accommodationLists))}
+                        onToggleInclude={() => setAccommodationLists(toggleState(option, "include", accommodationLists))}
+                        onToggleExclude={() => setAccommodationLists(toggleState(option, "exclude", accommodationLists))}
+                      />
+                    ))}
                   </div>
                 </>
               )}
-            </div>
-          )}
-
-          {/* STEP 3: ACTIVITIES & STYLES */}
-          {currentStep === 3 && (
-            <div className="space-y-7 animate-in fade-in duration-200">
-              <div>
-                <h1 className="font-display text-2xl sm:text-3xl font-normal text-(color:--color-text-primary) tracking-tight">
-                  Activities & Styles
-                </h1>
-                <p className="mt-1 text-xs sm:text-sm text-(color:--color-text-secondary)">
-                  What do you want to experience? Pick your favorite vibes, activities, and must-see spots - or tell us what to skip.
-                </p>
-              </div>
-
-              {/* Must-Visit Places (story 19) */}
-              <div className="space-y-2">
-                <MustVisitPicker
-                  id="must-visit-search"
-                  context={mustVisitContext}
-                  value={mustVisit}
-                  // Editing a saved trip: a place another member added can't be taken off from here (the save would be
-                  // refused), unless you own the trip.
-                  canRemove={(place) =>
-                    (Boolean(currentUser) && editingTrip?.tripMembers?.[currentUser?.uid ?? ""]?.role === "owner") ||
-                    // A place the group voted for is the owner's to remove (a veto).
-                    (!place.addedByVote && (!place.addedBy || place.addedBy === currentUser?.uid))
-                  }
-                  onChange={(places) => {
-                    setMustVisit(places);
-                    setMustVisitNotice(null);
-                    if (fieldErrors.mustVisit) {
-                      setFieldErrors((prev) => ({ ...prev, mustVisit: undefined, general: undefined }));
-                    }
-                  }}
-                  missingContextText={
-                    tripType === "destination"
-                      ? "Pick your destination in Trip Basics first, then add the places you already know you want to visit."
-                      : "Pick your starting and ending cities in Trip Basics first, then add the places you want to stop at."
-                  }
-                />
-                {mustVisitNotice && (
-                  <p className="text-xs text-(color:--color-warning) bg-(color:--color-warning-subtle) border border-(color:--color-sun) rounded-md px-3 py-2">
-                    {mustVisitNotice}
-                  </p>
-                )}
-                {fieldErrors.mustVisit && (
-                  <p className="text-xs text-(color:--color-error) font-medium">{fieldErrors.mustVisit}</p>
-                )}
-              </div>
-
-              {/* Trip Styles & Vibes (Merged Include & Exclude) */}
-              <div className="space-y-3 pt-2">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <label className="block text-xs sm:text-sm font-semibold text-(color:--color-text-primary)">
-                      Trip Styles & Vibes
-                    </label>
-                    <p className="text-xs text-(color:--color-text-secondary) mt-0.5">
-                      Select styles to include or exclude. Waypoint customizes recommendations around included vibes and avoids excluded styles.
-                    </p>
-                  </div>
-                  {(selectedStyles.length > 0 || excludedStyles.length > 0) && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        userEditedStyle.current = true;
-                        userEditedExcludedStyles.current = true;
-                        setTripStyleAutoFilled(false);
-                        setExcludedStylesAutoFilled(false);
-                        setSelectedStyles([]);
-                        setExcludedStyles([]);
-                        setTripStyle("");
-                      }}
-                    >
-                      Clear All
-                    </Button>
-                  )}
-                </div>
-
-                {(tripStyleAutoFilled || excludedStylesAutoFilled) && (
-                  <p className="text-[11px] text-(color:--color-accent) flex items-center gap-1 font-medium">
-                    <Icon name="sparkles" size={14} />
-                    <span>
-                      Auto-filled from your{" "}
-                      <Link href={routes.profile} className="underline hover:text-(color:--color-accent-hover)">
-                        trip preferences
-                      </Link>
-                    </span>
-                  </p>
-                )}
-
-                {/* Status indicator row */}
-                <div className="flex items-center gap-2.5 text-xs text-(color:--color-text-secondary)">
-                  <span className="flex items-center gap-1 font-medium">
-                    <span className="w-2 h-2 rounded-full bg-(color:--color-accent)" />
-                    <span>{selectedStyles.length} included</span>
-                  </span>
-                  <span>•</span>
-                  <span className="flex items-center gap-1 font-medium">
-                    <span className="w-2 h-2 rounded-full bg-(color:--color-error)" />
-                    <span>{excludedStyles.length} excluded</span>
-                  </span>
-                  <span className="text-[10px] text-(color:--color-text-secondary)/70 ml-auto hidden sm:inline">
-                    Click card to cycle (Include → Exclude → Off), or use ✓ / ✕ buttons
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
-                  {AVAILABLE_STYLES.map((opt) => {
-                    const isSelected = selectedStyles.includes(opt.value);
-                    const isExcluded = excludedStyles.includes(opt.value);
-                    return (
-                      <div
-                        key={opt.value}
-                        onClick={() => cycleSelectedStyle(opt.value)}
-                        aria-pressed={isSelected || isExcluded}
-                        className={`wp-option select-none transition-all cursor-pointer ${
-                          isExcluded
-                            ? "wp-option--exclude border-rose-300 dark:border-rose-900/60 bg-rose-50/20 dark:bg-rose-950/10"
-                            : isSelected
-                            ? "border-(color:--color-accent) ring-1 ring-(color:--color-accent)/30 bg-(color:--color-accent)/5"
-                            : ""
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-1 mb-1.5">
-                          <span className="text-[10px] font-semibold uppercase tracking-wider text-(color:--color-text-secondary)">
-                            {opt.category}
-                          </span>
-                          <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
-                            {/* Include button */}
-                            <button
-                              type="button"
-                              onClick={() => toggleSelectedStyle(opt.value)}
-                              aria-label={`Include ${opt.label}`}
-                              title={isSelected ? `Remove ${opt.label} from included` : `Include ${opt.label}`}
-                              className={`w-5 h-5 rounded flex items-center justify-center transition-colors cursor-pointer text-[10px] font-bold ${
-                                isSelected
-                                  ? "bg-(color:--color-accent) text-(color:--color-on-accent) shadow-xs ring-1 ring-(color:--color-accent)"
-                                  : "border border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-secondary) hover:text-(color:--color-accent) hover:border-(color:--color-accent)/70"
-                              }`}
-                            >
-                              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
-                                <path d="M20 6L9 17l-5-5" />
-                              </svg>
-                            </button>
-
-                            {/* Exclude button */}
-                            <button
-                              type="button"
-                              onClick={() => toggleExcludedStyle(opt.value)}
-                              aria-label={`Exclude ${opt.label}`}
-                              title={isExcluded ? `Remove ${opt.label} from excluded` : `Exclude ${opt.label}`}
-                              className={`w-5 h-5 rounded flex items-center justify-center transition-colors cursor-pointer text-[10px] font-bold ${
-                                isExcluded
-                                  ? "bg-(color:--color-error) text-(color:--color-on-accent) shadow-xs ring-1 ring-(color:--color-error)"
-                                  : "border border-(color:--color-border) bg-(color:--color-surface) text-(color:--color-text-secondary) hover:text-(color:--color-error) hover:border-(color:--color-error)/70"
-                              }`}
-                            >
-                              ✕
-                            </button>
-                          </div>
-                        </div>
-                        <div>
-                          <div
-                            className={`text-xs sm:text-sm font-semibold ${
-                              isExcluded
-                                ? "text-(color:--color-error)"
-                                : isSelected
-                                ? "text-(color:--color-accent)"
-                                : "text-(color:--color-text-primary)"
-                            }`}
-                          >
-                            {opt.label}
-                          </div>
-                          <div className="text-[11px] text-(color:--color-text-secondary) line-clamp-2 mt-0.5 leading-snug">
-                            {opt.description}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Anything Else You'd Like to Include */}
-              <div className="pt-2 border-t border-(color:--color-border)">
-                <Textarea
-                  label="Anything Else You&apos;d Like to Include?"
-                  rows={4}
-                  value={activityRequests}
-                  onChange={(e) => setActivityRequests(e.target.value)}
-                  placeholder="e.g. a day trip to a nearby island, a concert, local markets..."
-                />
-              </div>
-            </div>
-          )}
-
-          {/* STEP 4: REVIEW */}
-          {currentStep === 4 && (
-            <div className="space-y-7 animate-in fade-in duration-200">
-              <div>
-                <h1 className="font-display text-2xl sm:text-3xl font-normal text-(color:--color-text-primary) tracking-tight">
-                  Review your trip
-                </h1>
-                <p className="mt-1 text-xs sm:text-sm text-(color:--color-text-secondary)">
-                  Everything look good? Hit generate to build your itinerary.
-                </p>
-              </div>
-
-              {missing.length > 0 && (
-                <div
-                  role="alert"
-                  aria-label="What the trip still needs"
-                  className="p-3.5 rounded-xl border border-(color:--color-error) bg-(color:--color-error-subtle) text-xs sm:text-sm space-y-2"
-                >
-                  <p className="font-semibold text-(color:--color-error)">
-                    Before your trip can be created:
-                  </p>
-                  <ul className="space-y-1.5">
-                    {missing.map(([key, message]) => (
-                      <li key={key} className="flex items-start justify-between gap-3">
-                        <span className="text-(color:--color-text-primary)">
-                          <span className="font-semibold">{FIELD_STEPS[key].label}:</span> {message}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => goToStep(FIELD_STEPS[key].step)}
-                          className="shrink-0 text-xs font-semibold text-(color:--color-error) underline bg-transparent border-0 p-0 cursor-pointer"
-                        >
-                          Fix in {stepsList[FIELD_STEPS[key].step - 1].label}
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {/* Summary Card with Golden Banner */}
-              <div className="rounded-xl border border-(color:--color-border)/90 overflow-hidden bg-(color:--color-surface) shadow-xs">
-                {/* Golden Ochre Banner */}
-                <div className="bg-(color:--color-accent) px-6 py-5 text-(color:--color-on-accent)">
-                  <div className="text-[10px] font-semibold uppercase tracking-widest text-(color:--color-on-accent)/80">
-                    {tripType === "destination" ? "Destination Trip" : "Road Trip"}
-                  </div>
-                  <div className="font-display text-2xl font-normal mt-0.5 tracking-tight">
-                    {tripName.trim() || "Untitled Trip"}
-                  </div>
-                </div>
-
-                {/* Details Table */}
-                <div className="p-6 divide-y divide-(color:--color-border) text-xs sm:text-sm">
-                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
-                    <span className="text-(color:--color-text-secondary) font-medium">Type</span>
-                    <span className="font-medium text-(color:--color-text-primary)">
-                      {tripType === "destination" ? "Destination Trip" : "Road Trip"}
-                    </span>
-                  </div>
-
-                  {tripType === "destination" ? (
-                    <>
-                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
-                        <span className="text-(color:--color-text-secondary) font-medium">Departure City</span>
-                        <div className="text-(color:--color-text-primary)">
-                          {startingCity ? (
-                            <div>
-                              <span className="font-semibold">{startingCity.name}</span>
-                              <span className="text-xs text-(color:--color-text-secondary) block">
-                                {startingCity.description}
-                              </span>
-                            </div>
-                          ) : (
-                            "—"
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
-                        <span className="text-(color:--color-text-secondary) font-medium">Destination</span>
-                        <div className="text-(color:--color-text-primary)">
-                          {primaryDestination ? (
-                            <div>
-                              <span className="font-semibold">{primaryDestination.name}</span>
-                              <span className="text-xs text-(color:--color-text-secondary) block">
-                                {primaryDestination.description}
-                              </span>
-                            </div>
-                          ) : (
-                            "—"
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
-                        <span className="text-(color:--color-text-secondary) font-medium">Off-Path Distance</span>
-                        <span className="text-(color:--color-text-primary)">
-                          {(clampOffPathKm("destination", detourKm) ?? 0) > 0
-                            ? `Up to ${clampOffPathKm("destination", detourKm)} km outside ${primaryDestination?.name ?? "the destination"}`
-                            : "Destination only"}
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
-                        <span className="text-(color:--color-text-secondary) font-medium">Preferred Airline</span>
-                        <span className="text-(color:--color-text-primary)">
-                          {preferredAirlines.length > 0 ? preferredAirlines.join(", ") : "No Preference"}
-                          {excludedAirlines.length > 0 && (
-                            <span className="block text-xs text-(color:--color-error) mt-0.5">
-                              Avoiding: {excludedAirlines.join(", ")}
-                            </span>
-                          )}
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
-                        <span className="text-(color:--color-text-secondary) font-medium">Additional Stops</span>
-                        <div className="text-(color:--color-text-primary)">
-                          {additionalStops.length > 0 ? (
-                            <div className="flex flex-wrap gap-1.5">
-                              {additionalStops.map((stop) => (
-                                <span
-                                  key={stop.placeId}
-                                  className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs bg-(color:--color-surface-muted) text-(color:--color-text-primary) border border-(color:--color-border)"
-                                >
-                                  {stop.name}
-                                </span>
-                              ))}
-                            </div>
-                          ) : (
-                            "—"
-                          )}
-                        </div>
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
-                        <span className="text-(color:--color-text-secondary) font-medium">Starting City</span>
-                        <div className="text-(color:--color-text-primary)">
-                          {startingCity ? (
-                            <div>
-                              <span className="font-semibold">{startingCity.name}</span>
-                              <span className="text-xs text-(color:--color-text-secondary) block">
-                                {startingCity.description}
-                              </span>
-                            </div>
-                          ) : (
-                            "—"
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
-                        <span className="text-(color:--color-text-secondary) font-medium">Ending City</span>
-                        <div className="text-(color:--color-text-primary)">
-                          {isRoundTrip ? (
-                            <div>
-                              <span className="font-semibold">{endingCity ? endingCity.name : "Chosen for you"}</span>
-                              <span className="text-xs text-(color:--color-accent) font-medium block">
-                                {startingCity
-                                  ? `Round trip: turns around here, then back to ${startingCity.name}`
-                                  : "Round trip back to the starting city"}
-                              </span>
-                            </div>
-                          ) : endingCity ? (
-                            <div>
-                              <span className="font-semibold">{endingCity.name}</span>
-                              <span className="text-xs text-(color:--color-text-secondary) block">
-                                {endingCity.description}
-                              </span>
-                            </div>
-                          ) : (
-                            "—"
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
-                        <span className="text-(color:--color-text-secondary) font-medium">Stops Along the Way</span>
-                        <div className="text-(color:--color-text-primary)">
-                          {stopsAlongWay.length > 0 ? (
-                            <div className="flex flex-wrap gap-1.5">
-                              {stopsAlongWay.map((stop) => (
-                                <span
-                                  key={stop.placeId}
-                                  className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs bg-(color:--color-surface-muted) text-(color:--color-text-primary) border border-(color:--color-border)"
-                                >
-                                  {stop.name}
-                                </span>
-                              ))}
-                            </div>
-                          ) : (
-                            "—"
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
-                        <span className="text-(color:--color-text-secondary) font-medium">Off-Path Distance</span>
-                        <span className="text-(color:--color-text-primary)">
-                          {`${clampOffPathKm("road_trip", detourKm) ?? OFF_PATH_LIMITS.road_trip.default} km off the route`}
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
-                        <span className="text-(color:--color-text-secondary) font-medium">Daily Driving</span>
-                        <span className="text-(color:--color-text-primary)">
-                          {dailyDrivingDistance ? `${dailyDrivingDistance} miles` : "300 miles (default)"}
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
-                        <span className="text-(color:--color-text-secondary) font-medium">Round Trip</span>
-                        <span className="text-(color:--color-text-primary)">{isRoundTrip ? "Yes" : "No"}</span>
-                      </div>
-                    </>
-                  )}
-
-                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
-                    <span className="text-(color:--color-text-secondary) font-medium">Dates</span>
-                    <span className="text-(color:--color-text-primary)">{formatDatesDisplay()}</span>
-                  </div>
-
-                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
-                    <span className="text-(color:--color-text-secondary) font-medium">Trip Styles</span>
-                    <span className="text-(color:--color-text-primary)">
-                      {selectedStyles.length > 0
-                        ? selectedStyles
-                            .map((s) => AVAILABLE_STYLES.find((opt) => opt.value === s)?.label || s)
-                            .join(", ")
-                        : STYLE_OPTIONS.find((opt) => opt.value === tripStyle)?.label || tripStyle || "—"}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
-                    <span className="text-(color:--color-text-secondary) font-medium">Excluded Styles</span>
-                    <span className="text-(color:--color-text-primary)">
-                      {excludedStyles.length > 0
-                        ? excludedStyles
-                            .map((s) => AVAILABLE_STYLES.find((opt) => opt.value === s)?.label || s)
-                            .join(", ")
-                        : "None"}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
-                    <span className="text-(color:--color-text-secondary) font-medium">Excluded Locations</span>
-                    <div className="text-(color:--color-text-primary)">
-                      {excludedLocations.length > 0 ? (
-                        <div className="flex flex-wrap gap-1.5">
-                          {excludedLocations.map((loc) => (
-                            <span
-                              key={loc.placeId}
-                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs bg-(color:--color-error-subtle) text-(color:--color-error) border border-(color:--color-error)"
-                            >
-                              <svg width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.5">
-                                <path d="M4 4l8 8M12 4l-8 8" />
-                              </svg>
-                              <span>{loc.name}</span>
-                            </span>
-                          ))}
-                        </div>
-                      ) : (
-                        "None"
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
-                    <span className="text-(color:--color-text-secondary) font-medium">Budget</span>
-                    <span className="text-(color:--color-text-primary)">{formatBudgetDisplay()}</span>
-                  </div>
-
-                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
-                    <span className="text-(color:--color-text-secondary) font-medium">Pacing</span>
-                    <span className="text-(color:--color-text-primary) capitalize">{pacing || "—"}</span>
-                  </div>
-
-                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
-                    <span className="text-(color:--color-text-secondary) font-medium">Accommodation</span>
-                    <span className="text-(color:--color-text-primary)">
-                      {selectedAccommodations.length > 0 ? selectedAccommodations.join(", ") : "—"}
-                      {excludedAccommodations.length > 0 && (
-                        <span className="block text-xs text-(color:--color-error) mt-0.5">
-                          Avoiding: {excludedAccommodations.join(", ")}
-                        </span>
-                      )}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
-                    <span className="text-(color:--color-text-secondary) font-medium">Hotel Suggestions</span>
-                    <span className="text-(color:--color-text-primary)">{suggestHotels ? "Enabled" : "Disabled"}</span>
-                  </div>
-
-                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
-                    <span className="text-(color:--color-text-secondary) font-medium">Flight Suggestions</span>
-                    <span className="text-(color:--color-text-primary)">{suggestTransport ? "Enabled" : "Disabled"}</span>
-                  </div>
-
-                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
-                    <span className="text-(color:--color-text-secondary) font-medium">Activities</span>
-                    <span className="text-(color:--color-text-primary)">
-                      {selectedActivities.length > 0 ? selectedActivities.join(", ") : "—"}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[170px_1fr] py-3 text-(color:--color-text-primary)">
-                    <span className="text-(color:--color-text-secondary) font-medium">Must-Visit Places</span>
-                    <div className="text-(color:--color-text-primary)">
-                      {mustVisit.length > 0 ? (
-                        <div className="flex flex-wrap gap-1.5">
-                          {mustVisit.map((place) => (
-                            <span
-                              key={place.placeId}
-                              className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs bg-(color:--color-surface) text-(color:--color-accent) border border-(color:--color-accent)/30"
-                              title={place.address ?? undefined}
-                            >
-                              ★ {place.name}
-                            </span>
-                          ))}
-                        </div>
-                      ) : (
-                        "—"
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {creationStage && <TripCreationProgress key={creationStage} stage={creationStage} />}
-            </div>
-          )}
-
-
-          {/* Card Footer Across All Steps */}
-          <div className="mt-10 pt-6 border-t border-(color:--color-border) flex items-center justify-between">
-            {/* Left Action: Home on step 1, Back on step 2-4 */}
-            {currentStep === 1 ? (
-              <Button href={routes.myTrips} variant="secondary" size="sm">
-                <span>←</span>
-                <span>Home</span>
-              </Button>
-            ) : (
-              <Button variant="secondary" size="sm" onClick={handleBack}>
-                <span>←</span>
-                <span>Back</span>
-              </Button>
-            )}
-
-            {/* Center: Pagination Dots */}
-            <div className="flex items-center gap-1.5">
-              {[1, 2, 3, 4].map((dot) => (
-                <span
-                  key={dot}
-                  className={`transition-all duration-300 ${currentStep === dot
-                    ? "w-6 h-1.5 bg-(color:--color-accent) rounded-full"
-                    : "w-1.5 h-1.5 bg-(color:--color-border) rounded-full"
-                    }`}
-                />
-              ))}
-            </div>
-
-            {/* Right Action: Continue on steps 1-3, Open trip plan on step 4 */}
-            {currentStep < 4 ? (
-              <Button onClick={handleNext}>
-                <span>Continue</span>
-                <span>→</span>
-              </Button>
-            ) : (
-              <Button onClick={handleOpenTripPlan} loading={isSubmitting}>
-                {isSubmitting ? "Generating..." : isEditing ? "Save & regenerate" : "Open trip plan"}
-              </Button>
-            )}
+            </FormSection>
           </div>
+        )}
+
+        {/* STEP 3: pace, styles and places */}
+        {currentStep === 3 && (
+          <div>
+            <FormSection title="Pace">
+              <div className="wp-segmented w-fit max-w-full" role="group" aria-label="Pace">
+                {PACES.map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    aria-pressed={pacing === option.value}
+                    title={option.hint}
+                    onClick={() => {
+                      userEditedPacing.current = true;
+                      setPacingAutoFilled(false);
+                      setPacing(option.value);
+                    }}
+                    className="wp-segment whitespace-nowrap"
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            </FormSection>
+
+            <FormSection
+              title="Trip styles"
+              aside={
+                (selectedStyles.length > 0 || excludedStyles.length > 0) && (
+                  <div className="wp-caption flex items-center gap-2 text-(color:--color-text-secondary)">
+                    <span>{selectedStyles.length} included</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{excludedStyles.length} excluded</span>
+                    <button
+                      type="button"
+                      onClick={clearStyles}
+                      className="ml-1 cursor-pointer border-0 bg-transparent p-0 font-semibold underline"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                )
+              }
+            >
+              <div className="flex flex-wrap gap-2" role="group" aria-label="Trip styles">
+                {AVAILABLE_STYLES.map((opt) => (
+                  <IncludeExcludeChip
+                    key={opt.value}
+                    label={opt.label}
+                    hint={opt.description}
+                    state={stateOf(opt.value, styleLists)}
+                    onCycle={() => cycleSelectedStyle(opt.value)}
+                    onToggleInclude={() => toggleSelectedStyle(opt.value)}
+                    onToggleExclude={() => toggleExcludedStyle(opt.value)}
+                  />
+                ))}
+              </div>
+            </FormSection>
+
+            <FormSection>
+              <MustVisitPicker
+                id="must-visit-search"
+                context={mustVisitContext}
+                value={mustVisit}
+                // Editing a saved trip: a place another member added can't be taken off from here (the save would be
+                // refused), unless you own the trip.
+                canRemove={(place) =>
+                  (Boolean(currentUser) && editingTrip?.tripMembers?.[currentUser?.uid ?? ""]?.role === "owner") ||
+                  // A place the group voted for is the owner's to remove (a veto).
+                  (!place.addedByVote && (!place.addedBy || place.addedBy === currentUser?.uid))
+                }
+                onChange={(places) => {
+                  setMustVisit(places);
+                  setMustVisitNotice(null);
+                  if (fieldErrors.mustVisit) {
+                    setFieldErrors((prev) => ({ ...prev, mustVisit: undefined, general: undefined }));
+                  }
+                }}
+                missingContextText={
+                  tripType === "destination"
+                    ? "Choose a destination in Trip Basics first."
+                    : "Choose your starting and ending cities in Trip Basics first."
+                }
+              />
+              {mustVisitNotice && <p className="wp-caption text-(color:--color-warning)">{mustVisitNotice}</p>}
+              {fieldErrors.mustVisit && (
+                <p className="wp-helper wp-helper--error" role="alert">{fieldErrors.mustVisit}</p>
+              )}
+            </FormSection>
+
+            <FormSection>
+              <OffPathDistanceField
+                plain
+                tripType={tripType}
+                value={detourKm}
+                onChange={onOffPathChange}
+                error={fieldErrors.detourKm}
+                placeName={primaryDestination?.name}
+              />
+            </FormSection>
+
+            <FormSection>
+              <LocationMultiPicker
+                label="Places to avoid"
+                placeholder="Search a place to avoid..."
+                places={excludedLocations}
+                onAddPlace={(place) => {
+                  userEditedExcludedLocations.current = true;
+                  setExcludedLocationsAutoFilled(false);
+                  if (!excludedLocations.some((p) => p.placeId === place.placeId)) {
+                    setExcludedLocations((prev) => [...prev, place]);
+                  }
+                }}
+                onRemovePlace={(placeId) => {
+                  userEditedExcludedLocations.current = true;
+                  setExcludedLocationsAutoFilled(false);
+                  setExcludedLocations((prev) => prev.filter((p) => p.placeId !== placeId));
+                }}
+              />
+            </FormSection>
+          </div>
+        )}
+
+        {/* STEP 4: REVIEW */}
+        {currentStep === 4 && (
+          <div className="grid gap-6">
+            {missing.length > 0 && (
+              <div
+                role="alert"
+                aria-label="What the trip still needs"
+                className="wp-body-sm grid gap-2 rounded-(--radius-md) border border-(color:--color-error) bg-(color:--color-error-subtle) p-4"
+              >
+                <p className="font-semibold text-(color:--color-error)">Before your trip can be created:</p>
+                <ul className="grid gap-1.5">
+                  {missing.map(([key, message]) => (
+                    <li key={key} className="flex flex-col items-start gap-1 sm:flex-row sm:justify-between sm:gap-3">
+                      <span className="text-(color:--color-text-primary)">
+                        <span className="font-semibold">{FIELD_LABELS[key]}:</span> {message}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => goToStep(FIELD_STEP[key])}
+                        className="shrink-0 cursor-pointer border-0 bg-transparent p-0 font-semibold text-(color:--color-error) underline"
+                      >
+                        Fix in {STEPS[FIELD_STEP[key] - 1].label}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="grid gap-1">
+              <span className="wp-eyebrow">{tripType === "destination" ? "Destination trip" : "Road trip"}</span>
+              <h2 className="wp-h3">{tripName.trim() || "Untitled trip"}</h2>
+            </div>
+
+            <dl className="divide-y divide-(color:--color-border) border-t border-(color:--color-border)">
+              {reviewRows.map((row) => (
+                <div key={row.label} className="grid grid-cols-[6.5rem_1fr] gap-3 py-3 sm:grid-cols-[9rem_1fr]">
+                  <dt className="wp-label pt-0.5" style={{ color: "var(--color-text-secondary)" }}>{row.label}</dt>
+                  <dd className="wp-body-sm flex min-w-0 items-start justify-between gap-3">
+                    <span className="min-w-0 break-words">{row.value}</span>
+                    <button
+                      type="button"
+                      onClick={() => goToStep(row.step)}
+                      aria-label={`Edit ${row.label.toLowerCase()}`}
+                      className="wp-caption shrink-0 cursor-pointer border-0 bg-transparent p-0 font-semibold text-(color:--color-text-secondary) underline hover:text-(color:--color-text-primary)"
+                    >
+                      Edit
+                    </button>
+                  </dd>
+                </div>
+              ))}
+            </dl>
+
+            {creationStage && <TripCreationProgress key={creationStage} stage={creationStage} />}
+          </div>
+        )}
+
+        <div className="mt-8 flex items-center justify-between gap-3 border-t border-(color:--color-border) pt-6">
+          <Button variant="secondary" onClick={handleBack}>
+            {currentStep === 1 ? "Cancel" : "Back"}
+          </Button>
+          {currentStep < STEPS.length ? (
+            <Button onClick={handleNext}>Continue</Button>
+          ) : (
+            <Button onClick={handleOpenTripPlan} loading={isSubmitting}>
+              {isSubmitting ? "Generating..." : isEditing ? "Save & regenerate" : "Open trip plan"}
+            </Button>
+          )}
         </div>
-      </main>
-    </div>
+      </div>
+    </main>
   );
 }
 

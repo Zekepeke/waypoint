@@ -704,9 +704,6 @@ function AlbumContent() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" variant="secondary" href={`/trip-planning?id=${encodeURIComponent(tripId)}`}>
-            🗺️ View Plan
-          </Button>
           {isOwner && trip.finishedAt && !ended && (
             <>
               <Button
@@ -732,24 +729,16 @@ function AlbumContent() {
       {ended && (
         <div className="my-6 space-y-4">
           <div className="wp-trip-ended" role="status">
-            <div className="flex flex-wrap items-center justify-between gap-4">
+            {/* Full width, so the buttons sit at the box's right edge rather than beside the heading. */}
+            <div className="flex w-full flex-wrap items-center justify-between gap-4">
               <div>
                 <div className="flex items-center gap-2">
                   <span className="font-bold text-base text-[var(--color-text)]">✨ Trip Concluded</span>
-                  <span className="rounded-full bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 px-2.5 py-0.5 text-xs font-bold uppercase">
-                    Preserved
-                  </span>
                 </div>
-                <p className="wp-body-sm mt-1" style={{ color: "var(--color-text-secondary)" }}>
-                  This trip is complete. Its itinerary schedule, map routes, photos, journal notes, and field reviews are preserved forever.
-                </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center justify-end gap-2 ml-auto">
                 <Button size="sm" href={`/trip-wrapped?id=${encodeURIComponent(tripId)}`}>
                   🎉 Launch Trip Wrapped
-                </Button>
-                <Button size="sm" variant="secondary" href={`/trip-review?id=${encodeURIComponent(tripId)}`}>
-                  Review the trip
                 </Button>
                 <Button size="sm" variant="secondary" onClick={handleShare}>
                   {copied ? "✓ Copied!" : "📤 Share Trip"}

@@ -33,7 +33,7 @@ describe("moving through the trip form freely", () => {
 
   it("Continue goes on with nothing filled in, and the step buttons go anywhere", async () => {
     await userEvent.click(screen.getByRole("button", { name: /Continue/ }));
-    expect(heading("Accommodation")).toBeInTheDocument();
+    expect(heading("Travel & Stay")).toBeInTheDocument();
     expect(screen.queryByText(/Trip name is required/)).not.toBeInTheDocument();  // no errors on the way
     step("Review");
     expect(heading("Review your trip")).toBeInTheDocument();

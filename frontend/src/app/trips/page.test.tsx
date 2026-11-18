@@ -76,13 +76,18 @@ describe("TripsPage top heading and navigation", () => {
     expect(screen.getByRole("searchbox", { name: "Search trips" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Plan a trip" })).toBeInTheDocument();
 
-    // Segmented tabs with counts
+    // Segmented tabs with counts in order: All, Created by You, Trips You're Added To, Planned Trips, Finished Trips
     const tablist = screen.getByRole("tablist", { name: "Which trips to show" });
     expect(tablist).toBeInTheDocument();
-    expect(within(tablist).getByRole("tab", { name: "All Journeys (2)" })).toHaveAttribute("aria-selected", "true");
-    expect(within(tablist).getByRole("tab", { name: "Created by You (1)" })).toHaveAttribute("aria-selected", "false");
-    expect(within(tablist).getByRole("tab", { name: "Trips You're Added To (1)" })).toHaveAttribute("aria-selected", "false");
-    expect(within(tablist).getByRole("tab", { name: "Finished Trips (0)" })).toHaveAttribute("aria-selected", "false");
+    const tabs = within(tablist).getAllByRole("tab");
+    expect(tabs.map((t) => t.textContent?.trim())).toEqual([
+      "All Journeys (2)",
+      "In Planning (1)",
+      "Planned (0)",
+      "Finished (0)",
+      "Invited to (1)",
+    ]);
+    expect(tabs[0]).toHaveAttribute("aria-selected", "true");
 
     // Filter controls from browse curated page
     expect(screen.getByRole("group", { name: "Filter your trips" })).toBeInTheDocument();
@@ -100,26 +105,26 @@ describe("TripsPage top heading and navigation", () => {
     render(<TripsPage />);
     await screen.findByText("Tokyo Adventure");
 
-    // Switch to 'Created by You'
-    const createdTab = screen.getByRole("tab", { name: "Created by You (1)" });
-    await userEvent.click(createdTab);
+    // Switch to 'In Planning'
+    const inPlanningTab = screen.getByRole("tab", { name: "In Planning (1)" });
+    await userEvent.click(inPlanningTab);
 
-    expect(createdTab).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByText("Itineraries you own and manage")).toBeInTheDocument();
+    expect(inPlanningTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("Trips currently being planned")).toBeInTheDocument();
     const heading = screen.getByRole("heading", { level: 1 });
-    expect(heading).toHaveTextContent("Created by You");
-    expect(heading.querySelector(".wp-emphasis")).toHaveTextContent("You");
+    expect(heading).toHaveTextContent("In Planning");
+    expect(heading.querySelector(".wp-emphasis")).toHaveTextContent("Planning");
 
     expect(screen.getByText("Tokyo Adventure")).toBeInTheDocument();
     expect(screen.queryByText("Paris Getaway")).not.toBeInTheDocument();
 
-    // Switch to 'Trips You're Added To'
-    const sharedTab = screen.getByRole("tab", { name: "Trips You're Added To (1)" });
-    await userEvent.click(sharedTab);
+    // Switch to 'Invited to'
+    const invitedTab = screen.getByRole("tab", { name: "Invited to (1)" });
+    await userEvent.click(invitedTab);
 
-    expect(sharedTab).toHaveAttribute("aria-selected", "true");
+    expect(invitedTab).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("Trips where you have been invited to collaborate")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Shared with You");
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Invited to");
 
     expect(screen.queryByText("Tokyo Adventure")).not.toBeInTheDocument();
     expect(screen.getByText("Paris Getaway")).toBeInTheDocument();
@@ -201,7 +206,7 @@ describe("TripsPage top heading and navigation", () => {
     loadTripList.mockResolvedValue([
       mockTrip("trip-1", "Tokyo Adventure", "uid-1"),
       mockTrip("trip-2", "Paris Getaway", "friend-uid", { endedAt: "2026-08-16T12:00:00Z" }),
-      mockTrip("trip-3", "Rome Holiday", "uid-1", { finishedAt: "2026-09-01T12:00:00Z" }),
+      mockTrip("trip-3", "Rome Holiday", "uid-1", { finishedAt: "2026-09-01T12:00:00Z", endedAt: "2026-09-05T12:00:00Z" }),
     ]);
 
     render(<TripsPage />);
@@ -209,15 +214,14 @@ describe("TripsPage top heading and navigation", () => {
 
     // Finished tab has 2 finished/ended trips
     const tablist = screen.getByRole("tablist", { name: "Which trips to show" });
-    const finishedTab = within(tablist).getByRole("tab", { name: "Finished Trips (2)" });
+    const finishedTab = within(tablist).getByRole("tab", { name: "Finished (2)" });
     expect(finishedTab).toBeInTheDocument();
 
     // Ended trip has 'Ended' badge and link to /trip-review
-    expect(screen.getByText("Ended")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "View review & recap" })).toHaveAttribute(
-      "href",
-      "/trip-review?id=trip-2"
-    );
+    expect(screen.getAllByText("Ended").length).toBeGreaterThan(0);
+    const reviewHrefs = screen.getAllByRole("link", { name: "View review & recap" }).map((l) => l.getAttribute("href"));
+    expect(reviewHrefs).toContain("/trip-review?id=trip-2");
+    expect(reviewHrefs).toContain("/trip-review?id=trip-3");
 
     // Switch to finished trips tab
     await userEvent.click(finishedTab);
@@ -226,5 +230,53 @@ describe("TripsPage top heading and navigation", () => {
     expect(screen.getByText("Paris Getaway")).toBeInTheDocument();
     expect(screen.getByText("Rome Holiday")).toBeInTheDocument();
     expect(screen.queryByText("Tokyo Adventure")).not.toBeInTheDocument();
+  });
+
+  it("separates planned vs finished trips on All Journeys and locks finished trips from edits", async () => {
+    loadTripList.mockResolvedValue([
+      // Planned trip in planning stage
+      mockTrip("trip-1", "Tokyo Adventure", "uid-1"),
+      // Planned trip in traveling stage (finishedAt set, but NOT endedAt)
+      mockTrip("trip-2", "Kyoto Journey", "uid-1", { finishedAt: "2026-06-01T12:00:00Z" }),
+      // Finished trip (post planning and post completion)
+      mockTrip("trip-3", "Paris Getaway", "uid-1", { finishedAt: "2026-05-01T12:00:00Z", endedAt: "2026-05-10T12:00:00Z" }),
+    ]);
+
+    render(<TripsPage />);
+    await screen.findByText("Tokyo Adventure");
+
+    const tablist = screen.getByRole("tablist", { name: "Which trips to show" });
+    expect(within(tablist).getByRole("tab", { name: "All Journeys (3)" })).toBeInTheDocument();
+    expect(within(tablist).getByRole("tab", { name: "In Planning (1)" })).toBeInTheDocument();
+    expect(within(tablist).getByRole("tab", { name: "Planned (1)" })).toBeInTheDocument();
+    expect(within(tablist).getByRole("tab", { name: "Finished (1)" })).toBeInTheDocument();
+    expect(within(tablist).getByRole("tab", { name: "Invited to (0)" })).toBeInTheDocument();
+
+    // On All Journeys tab, verify groupings are ordered: In Planning, Planned, Finished, Invited to
+    const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent?.trim());
+    expect(headings).toEqual([
+      "In Planning (1)",
+      "Planned (1)",
+      "Finished (1)",
+      "Invited to (0)",
+    ]);
+
+    // Verify editable controls: planned trips have rename and photo buttons
+    expect(screen.getByRole("button", { name: "Change photo: Tokyo Adventure" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Rename trip: Tokyo Adventure" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Change photo: Kyoto Journey" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Rename trip: Kyoto Journey" })).toBeInTheDocument();
+
+    // Finished trip is locked: no rename or photo buttons
+    expect(screen.queryByRole("button", { name: "Change photo: Paris Getaway" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Rename trip: Paris Getaway" })).not.toBeInTheDocument();
+
+    // Switch to Planned tab
+    const plannedTab = within(tablist).getByRole("tab", { name: "Planned (1)" });
+    await userEvent.click(plannedTab);
+    expect(plannedTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("Kyoto Journey")).toBeInTheDocument();
+    expect(screen.queryByText("Tokyo Adventure")).not.toBeInTheDocument();
+    expect(screen.queryByText("Paris Getaway")).not.toBeInTheDocument();
   });
 });

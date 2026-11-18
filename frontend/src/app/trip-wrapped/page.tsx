@@ -9,9 +9,11 @@ import { useAuth } from "@/context/AuthContext";
 import {
   getTripAlbum,
   getTripBenchmark,
+  getTripJournal,
   getTripWorkspace,
   listTrips,
   type AlbumPhoto,
+  type JournalEntry,
   type TripResponse,
   type TripWorkspace,
   type TripWrappedBenchmark,
@@ -29,6 +31,7 @@ function WrappedContent() {
   const [photos, setPhotos] = useState<AlbumPhoto[]>([]);
   const [travel, setTravel] = useState<TravelState | null>(null);
   const [reviews, setReviews] = useState<PlaceReviews | null>(null);
+  const [journal, setJournal] = useState<JournalEntry[]>([]);
   const [userTrips, setUserTrips] = useState<TripResponse[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -50,12 +53,13 @@ function WrappedContent() {
         const token = firebaseUser ? await firebaseUser.getIdToken() : undefined;
 
         // Fetch workspace, benchmark, album, travel state, place reviews, and user trips concurrently
-        const [ws, bm, album, trv, revs, myTrips] = await Promise.all([
+        const [ws, bm, album, trv, revs, notes, myTrips] = await Promise.all([
           getTripWorkspace(tripId!, token),
           getTripBenchmark(tripId!, token),
           getTripAlbum(tripId!).catch(() => ({ photos: [] })),
           getTravelState(tripId!).catch(() => null),
           getPlaceReviews(tripId!).catch(() => null),
+          getTripJournal(tripId!).catch(() => ({ entries: [] as JournalEntry[] })),
           token ? listTrips(token).catch(() => []) : Promise.resolve([]),
         ]);
 
@@ -65,6 +69,7 @@ function WrappedContent() {
         setPhotos(album.photos || []);
         setTravel(trv);
         setReviews(revs);
+        setJournal(notes.entries || []);
         setUserTrips(myTrips || []);
       } catch (err: unknown) {
         if (isCancelled) return;
@@ -84,10 +89,10 @@ function WrappedContent() {
 
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-black text-white p-4">
+      <div className="flex min-h-screen items-center justify-center bg-[var(--color-background)] text-[var(--color-text-primary)] p-4 font-sans select-none">
         <div className="flex flex-col items-center gap-3">
-          <div className="h-10 w-10 animate-spin rounded-full border-4 border-emerald-500 border-t-transparent" />
-          <p className="text-sm font-semibold tracking-wider uppercase text-emerald-400">
+          <div className="h-10 w-10 animate-spin rounded-full border-4 border-[var(--color-accent)] border-t-transparent" />
+          <p className="text-sm font-semibold tracking-wider uppercase text-[var(--color-text-secondary)]">
             Unwrapping your trip...
           </p>
         </div>
@@ -165,7 +170,10 @@ function WrappedContent() {
       photos={photos}
       travel={travel}
       reviews={reviews}
+      journal={journal}
       userTrips={userTrips}
+      currentUserId={firebaseUser?.uid}
+      currentUsername={firebaseUser?.displayName ?? undefined}
       onClose={() => router.push(`/trip-album?id=${encodeURIComponent(tripId!)}`)}
     />
   );
@@ -175,8 +183,8 @@ export default function TripWrappedPage() {
   return (
     <Suspense
       fallback={
-        <div className="flex min-h-screen items-center justify-center bg-black text-white">
-          <div className="h-8 w-8 animate-spin rounded-full border-3 border-emerald-500 border-t-transparent" />
+        <div className="flex min-h-screen items-center justify-center bg-[var(--color-background)] text-[var(--color-text-primary)]">
+          <div className="h-8 w-8 animate-spin rounded-full border-3 border-[var(--color-accent)] border-t-transparent" />
         </div>
       }
     >
