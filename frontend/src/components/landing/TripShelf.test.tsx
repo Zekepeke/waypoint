@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import TripShelf from "@/components/landing/TripShelf";
 import type { BrowseTrip } from "@/lib/api";
 
-const api = vi.hoisted(() => ({ listBrowseTrips: vi.fn(), browseSuggested: vi.fn() }));
+const api = vi.hoisted(() => ({ listBrowseTrips: vi.fn(), browseSuggested: vi.fn(), browseTripsPage: vi.fn() }));
 vi.mock("@/lib/api", () => api);
 const auth = vi.hoisted(() => ({ user: null as { uid: string } | null }));
 vi.mock("@/context/AuthContext", () => ({ useAuth: () => ({ firebaseUser: auth.user, loading: false }) }));
@@ -40,6 +40,8 @@ const filters = { region: "all", style: "all" as const, duration: "all" };
 beforeEach(() => {
   api.listBrowseTrips.mockReset();
   api.browseSuggested.mockReset();
+  api.browseTripsPage.mockReset();
+  api.browseTripsPage.mockResolvedValue({ items: [], nextCursor: null }); // no rated trips unless a test lists some
   auth.user = null;
   // jsdom has no scrolling.
   Element.prototype.scrollTo = vi.fn();
@@ -211,3 +213,84 @@ describe("TripShelf: a signed-in traveler's suggestions", () => {
   });
 });
 
+
+describe("TripShelf: the best rated trips, at most 8 to a grouping", () => {
+  const rated = (n: number, overrides: Partial<BrowseTrip> = {}) =>
+    trip(`Rated ${n}`, { ratingAverage: Math.round((5 - n * 0.1) * 10) / 10, ratingCount: 3, ...overrides });
+  const names = () =>
+    screen.getAllByRole("link").filter((a) => a.getAttribute("href")?.startsWith("/trip-preview"))
+      .map((a) => within(a).getByRole("heading").textContent);
+  const ranked = (items: BrowseTrip[]) => api.browseTripsPage.mockResolvedValue({ items, nextCursor: null });
+
+  it("shows the 8 best rated of every listed trip, in order, to anyone", async () => {
+    ranked([...Array.from({ length: 12 }, (_, i) => rated(i + 1)), trip("Unrated", { ratingAverage: null })]);
+    renderShelf();
+    await screen.findByRole("link", { name: /Rated 1\b/ });
+    expect(names()).toEqual(Array.from({ length: 8 }, (_, i) => `Rated ${i + 1}`));
+    expect(screen.getByText("Top rated by travelers")).toBeInTheDocument();
+    expect(api.browseTripsPage).toHaveBeenCalledWith(expect.objectContaining({ section: "all", sort: "rating_desc" }));
+    expect(api.listBrowseTrips).not.toHaveBeenCalled();
+  });
+
+  it("gives each grouping its own 8, from every listed trip", async () => {
+    // 10 city trips rated highest, then 3 road trips: Road trips still has its 3, though none are in the top 8.
+    ranked([
+      ...Array.from({ length: 10 }, (_, i) => rated(i + 1)),
+      ...[11, 12, 13].map((n) => rated(n, { tripType: "road_trip" })),
+    ]);
+    renderShelf({ ...filters, style: "road" } as typeof filters);
+    await screen.findByRole("link", { name: /Rated 11/ });
+    expect(names()).toEqual(["Rated 11", "Rated 12", "Rated 13"]);
+  });
+
+  it("puts a trip in every grouping it fits", async () => {
+    ranked([rated(1, { tripType: "road_trip", styles: ["food", "nature"] })]);
+    for (const style of ["road", "food", "outdoors"] as const) {
+      const { unmount } = renderShelf({ ...filters, style } as typeof filters);
+      expect(await screen.findByRole("link", { name: /Rated 1/ })).toBeInTheDocument();
+      unmount();
+    }
+    renderShelf({ ...filters, style: "city" } as typeof filters);
+    expect(await screen.findByText("No trips match those filters")).toBeInTheDocument();
+  });
+
+  it("puts a signed-in traveler's suggestions first: 8 of their 10, ahead of better rated trips", async () => {
+    auth.user = { uid: "me" };
+    const suggested = Array.from({ length: 10 }, (_, i) => trip(`Pick ${i + 1}`));
+    api.browseSuggested.mockResolvedValue({ items: suggested.map((t) => ({ trip: t, reason: "" })), nextOffset: null, why: null });
+    ranked([rated(1), suggested[0]]);
+    renderShelf();
+    await screen.findByRole("link", { name: /Pick 1\b/ });
+    expect(names()).toEqual(Array.from({ length: 8 }, (_, i) => `Pick ${i + 1}`));
+    expect(screen.getByText("Suggested for you")).toBeInTheDocument();
+  });
+
+  it("fills a grouping past the suggestions with the best rated, each trip once", async () => {
+    auth.user = { uid: "me" };
+    api.browseSuggested.mockResolvedValue({
+      items: [trip("Pick 1"), rated(2)].map((t) => ({ trip: t, reason: "" })), nextOffset: null, why: null,
+    });
+    ranked([rated(1), rated(2), rated(3)]);
+    renderShelf();
+    await screen.findByRole("link", { name: /Pick 1/ });
+    expect(names()).toEqual(["Pick 1", "Rated 2", "Rated 1", "Rated 3"]);
+  });
+
+  it("reads the listed trips page after page", async () => {
+    api.browseTripsPage
+      .mockResolvedValueOnce({ items: [rated(1)], nextCursor: "c1" })
+      .mockResolvedValueOnce({ items: [rated(2)], nextCursor: null });
+    renderShelf();
+    await screen.findByRole("link", { name: /Rated 2/ });
+    expect(api.browseTripsPage).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: "c1" }));
+  });
+
+  it("still shows the suggestions when the listed trips can't be loaded", async () => {
+    auth.user = { uid: "me" };
+    vi.spyOn(console, "warn").mockImplementation(noop);
+    api.browseSuggested.mockResolvedValue({ items: [{ trip: trip("Seville Tapas"), reason: "" }], nextOffset: null, why: null });
+    api.browseTripsPage.mockRejectedValue(new Error("503"));
+    renderShelf();
+    expect(await screen.findByRole("link", { name: /Seville Tapas/ })).toBeInTheDocument();
+  });
+});

@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { STYLES, createTripUrl, type StyleFilter, type TripFilters } from "@/components/landing/filters";
 import { useAuth } from "@/context/AuthContext";
-import { browseSuggested, listBrowseTrips, type BrowseTrip } from "@/lib/api";
+import { browseSuggested, browseTripsPage, listBrowseTrips, type BrowseTrip } from "@/lib/api";
 import { routes } from "@/lib/routes";
 import PlaceAndPrice from "@/components/browse/TripPrice";
 import { isCurated, tripRegions } from "@/lib/browseFilters";
@@ -38,15 +38,54 @@ function SkeletonPostcard({ index }: { index: number }) {
   );
 }
 
-/** At most this many travelers' trips on the shelf, newest first. */
+/** At most this many newest trips on the shelf, when neither suggestions nor ranked trips could be loaded. */
 const COMMUNITY_LIMIT = 12;
+/** At most this many trips in each of the shelf's groupings (All trips, City breaks, Road trips, ...). */
+export const PER_GROUP = 8;
+/** The listed trips are ranked by reading this many at a time (the most the browse listing gives at once)... */
+const RANKED_PAGE = 48;
+/** ...over at most this many pages. */
+const RANKED_PAGES = 4;
+
+/** Where the shelf's trips came from, for its heading. */
+type ShelfSource = "suggested" | "rated" | "newest";
+
+/** Every listed trip (curated and community alike), best rated first; unrated ones last. */
+async function rankedTrips(): Promise<BrowseTrip[]> {
+  const trips: BrowseTrip[] = [];
+  let cursor: string | null = null;
+  for (let page = 0; page < RANKED_PAGES; page++) {
+    const result = await browseTripsPage({ section: "all", sort: "rating_desc", limit: RANKED_PAGE, cursor });
+    trips.push(...result.items);
+    cursor = result.nextCursor;
+    if (!cursor) break;
+  }
+  return trips;
+}
 const SKELETON_COUNT = 4;
-/** The shelf style a traveler's trip files under, from its type and trip styles. */
+const OUTDOOR_STYLES = ["nature", "beaches", "adventure"];
+const CITY_STYLES = ["sightseeing", "museums", "art", "history", "nightlife", "shopping", "landmarks"];
+
+/**
+ * Every shelf grouping a trip belongs to (one trip can be in several): a road trip is a road trip, food is food,
+ * nature, beaches and adventure are outdoors, and a destination trip of sights and culture (or of nothing else) is a
+ * city break.
+ */
+export function shelfStyles(trip: BrowseTrip): Set<TripStyle> {
+  const groups = new Set<TripStyle>();
+  if (trip.tripType === "road_trip") groups.add("road");
+  if (trip.styles.includes("food")) groups.add("food");
+  if (trip.styles.some((s) => OUTDOOR_STYLES.includes(s))) groups.add("outdoors");
+  if (trip.tripType !== "road_trip" && (trip.styles.some((s) => CITY_STYLES.includes(s)) || groups.size === 0)) {
+    groups.add("city");
+  }
+  return groups;
+}
+
+/** The grouping a trip's card names: its first, in the order above. */
 function communityStyle(trip: BrowseTrip): TripStyle {
-  if (trip.tripType === "road_trip") return "road";
-  if (trip.styles.includes("food")) return "food";
-  if (trip.styles.some((s) => s === "nature" || s === "beaches" || s === "adventure")) return "outdoors";
-  return "city";
+  const groups = shelfStyles(trip);
+  return (["road", "food", "outdoors", "city"] as const).find((g) => groups.has(g)) ?? "city";
 }
 
 /** Whole days from start to end, both included. */
@@ -127,8 +166,8 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
   const [community, setCommunity] = useState<{
     status: "loading" | "ready" | "failed";
     trips: BrowseTrip[];
-    /** The signed-in traveler's Suggested for You, rather than the newest listed trips. */
-    suggested?: boolean;
+    /** Where they came from: the traveler's Suggested for You (and the top rated), the top rated, or the newest. */
+    source?: ShelfSource;
   }>({
     status: "loading",
     trips: [],
@@ -137,27 +176,40 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
   const { firebaseUser, loading: authLoading } = useAuth();
   const uid = firebaseUser?.uid ?? null;
 
-  // Signed in, with enough to go on: their Suggested for You (the same list as Browse Trips). Otherwise, signed out
-  // or too little to suggest from (Browse Trips shows stand-ins then), the newest trips listed in Browse Trips.
+  // The signed-in traveler's Suggested for You first (the same list as Browse Trips), when there's enough to suggest
+  // from, then every other listed trip, best rated first. Each grouping then shows the first PER_GROUP of these that
+  // belong to it. With neither list to go on, the newest trips listed in Browse Trips.
   useEffect(() => {
     if (authLoading) return;
     let cancelled = false;
-    const newest = () => listBrowseTrips(COMMUNITY_LIMIT).then((result) => ({ trips: result.slice(0, COMMUNITY_LIMIT), suggested: false }));
-    const load = uid
+    const mine: Promise<BrowseTrip[]> = uid
       ? browseSuggested()
-          .then((page) =>
-            page.why === null && page.items.length > 0
-              ? { trips: page.items.map((i) => i.trip).slice(0, COMMUNITY_LIMIT), suggested: true }
-              : newest(),
-          )
+          .then((page) => (page.why === null ? page.items.map((i) => i.trip) : []))
           .catch((err: unknown) => {
-            console.warn("Couldn't load suggestions for the shelf, showing the newest trips:", err);
-            return newest();
+            console.warn("Couldn't load suggestions for the shelf:", err);
+            return [];
           })
-      : newest();
+      : Promise.resolve([]);
+    const ranked: Promise<BrowseTrip[]> = Promise.resolve()
+      .then(rankedTrips)
+      .catch((err: unknown) => {
+        console.warn("Couldn't load the best rated trips for the shelf:", err);
+        return [];
+      });
+    const load = Promise.all([mine, ranked]).then(([suggested, rated]) => {
+      const seen = new Set<string>();
+      const trips = [...suggested, ...rated].filter((t) => !seen.has(t.id) && Boolean(seen.add(t.id)));
+      if (trips.length > 0) {
+        return { trips, source: (suggested.length > 0 ? "suggested" : "rated") as ShelfSource };
+      }
+      return listBrowseTrips(COMMUNITY_LIMIT).then((result) => ({
+        trips: result.slice(0, COMMUNITY_LIMIT),
+        source: "newest" as ShelfSource,
+      }));
+    });
     load
-      .then(({ trips, suggested }) => {
-        if (!cancelled) setCommunity({ status: "ready", trips, suggested });
+      .then(({ trips, source }) => {
+        if (!cancelled) setCommunity({ status: "ready", trips, source });
       })
       .catch((err: unknown) => {
         console.warn("Couldn't load travelers' trips for the shelf:", err);
@@ -174,12 +226,15 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
   };
 
   const { region, style, duration } = filters;
-  const shownCommunityTrips = community.trips.filter(
-    (t) =>
-      (region === "all" || tripRegions(t).has(region)) &&
-      (style === "all" || communityStyle(t) === style) &&
-      (duration === "all" || durationBucket(tripDays(t)) === duration),
-  );
+  // The grouping's first PER_GROUP, in the shelf's order (suggestions, then best rated).
+  const shownCommunityTrips = community.trips
+    .filter(
+      (t) =>
+        (region === "all" || tripRegions(t).has(region)) &&
+        (style === "all" || shelfStyles(t).has(style)) &&
+        (duration === "all" || durationBucket(tripDays(t)) === duration),
+    )
+    .slice(0, PER_GROUP);
   const shelfCount = shownCommunityTrips.length;
   const loading = community.status === "loading";
 
@@ -394,7 +449,11 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
     <section className="lp-shelf" id="trips" ref={sectionRef} aria-labelledby="lp-trips-title" data-entered={entered || undefined} data-fits={edges.fits || undefined}>
       <div className="lp-shelf-head">
         <div className="lp-head-stack">
-          <span className="wp-eyebrow">{community.suggested ? "Suggested for you" : "Shared by travelers"}</span>
+          <span className="wp-eyebrow">{community.source === "suggested"
+            ? "Suggested for you"
+            : community.source === "rated"
+            ? "Top rated by travelers"
+            : "Shared by travelers"}</span>
           <h2 className="lp-title" id="lp-trips-title">
             Start from someone else&apos;s <span className="wp-emphasis">good idea</span>
           </h2>

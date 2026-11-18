@@ -690,6 +690,15 @@ def budget_band(budget: Optional[float], start: date, end: date) -> Optional[Bud
     return "budget" if budget < low else "moderate" if budget < high else "premium"
 
 
+def listed_budget_band(
+    cost_usd: Optional[float], budget: Optional[float], start: date, end: date
+) -> Optional[BudgetBand]:
+    """A listed trip's band in Browse Trips: from the price its card shows (what its plan comes to for one traveler)
+    when that's known, so a trip shown at $800 is under $1,000; else from its owner's budget until it has a price.
+    The same order the price sort uses (services/browse.py)."""
+    return budget_band(cost_usd if cost_usd and cost_usd > 0 else budget, start, end)
+
+
 def browse_out(trip: TripOut) -> BrowseTripOut:
     """A listed trip as strangers may see it (see BrowseTripOut)."""
     owner = next((m for m in trip.trip_members.values() if m.role == "owner"), None)
@@ -716,7 +725,7 @@ def browse_out(trip: TripOut) -> BrowseTripOut:
         image_credit_url=trip.image_credit_url,
         rating_average=round(trip.rating_sum / trip.rating_count, 1) if trip.rating_count else None,
         rating_count=trip.rating_count,
-        budget_band=budget_band(trip.preferences.budget, trip.start_date, trip.end_date),
+        budget_band=listed_budget_band(trip.cost_usd, trip.preferences.budget, trip.start_date, trip.end_date),
         daily_cost_usd=trip.daily_cost_usd,
         cost_usd=trip.cost_usd,
         updated_at=trip.updated_at,

@@ -33,28 +33,41 @@ export interface OffPathDistanceFieldProps {
   error?: string;
   /** The destination's name, for the destination trip's help text. */
   placeName?: string | null;
+  /** No box and no help sentence: the label, value, slider and its two ends only (the trip form). */
+  plain?: boolean;
 }
 
 /**
  * The traveler's off-path distance (preferences.detourKm): a slider and a number box limited to the trip type's
  * range (OFF_PATH_LIMITS), so a far-flung value can't be picked in the first place.
  */
-export default function OffPathDistanceField({ tripType, value, onChange, error, placeName }: OffPathDistanceFieldProps) {
+export default function OffPathDistanceField({ tripType, value, onChange, error, placeName, plain = false }: OffPathDistanceFieldProps) {
   const { min, max, default: fallback } = OFF_PATH_LIMITS[tripType];
   const copy = COPY[tripType];
   const parsed = parseFloat(value);
   const shown = Number.isFinite(parsed) ? parsed : fallback;
 
   return (
-    <div className="p-3.5 rounded-xl border border-(color:--color-border) bg-(color:--color-background)/50 space-y-2.5">
+    <div
+      className={
+        plain
+          ? "space-y-2.5"
+          : "p-3.5 rounded-xl border border-(color:--color-border) bg-(color:--color-background)/50 space-y-2.5"
+      }
+    >
       <div className="flex items-center justify-between gap-3">
         <div>
-          <label htmlFor={`off-path-${tripType}`} className="text-xs sm:text-sm font-medium text-(color:--color-text-primary)">
+          <label
+            htmlFor={`off-path-${tripType}`}
+            className={plain ? "wp-label" : "text-xs sm:text-sm font-medium text-(color:--color-text-primary)"}
+          >
             {copy.title}
           </label>
-          <div className="text-[11px] text-(color:--color-text-secondary) mt-0.5 leading-snug">
-            {copy.help(placeName?.trim() || "your destination")}
-          </div>
+          {!plain && (
+            <div className="text-[11px] text-(color:--color-text-secondary) mt-0.5 leading-snug">
+              {copy.help(placeName?.trim() || "your destination")}
+            </div>
+          )}
         </div>
         <span className="shrink-0 text-xs font-semibold text-(color:--color-accent) bg-(color:--color-surface) px-2.5 py-1 rounded-md border border-(color:--color-border)">
           {shown === 0 ? "Destination only" : `${shown} km · ${toMiles(shown)} mi`}
@@ -98,15 +111,22 @@ export default function OffPathDistanceField({ tripType, value, onChange, error,
           <span>{error}</span>
         </p>
       )}
-      <div className="flex justify-between text-[10px] text-(color:--color-text-secondary) px-0.5">
-        <span>
-          {min} km ({copy.low})
-        </span>
-        <span>{fallback} km (default)</span>
-        <span>
-          {max} km ({copy.high})
-        </span>
-      </div>
+      {plain ? (
+        <div className="flex justify-between text-[11px] text-(color:--color-text-secondary) px-0.5">
+          <span>{copy.low}</span>
+          <span>{copy.high}</span>
+        </div>
+      ) : (
+        <div className="flex justify-between text-[10px] text-(color:--color-text-secondary) px-0.5">
+          <span>
+            {min} km ({copy.low})
+          </span>
+          <span>{fallback} km (default)</span>
+          <span>
+            {max} km ({copy.high})
+          </span>
+        </div>
+      )}
     </div>
   );
 }

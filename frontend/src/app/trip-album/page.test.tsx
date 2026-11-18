@@ -617,7 +617,9 @@ describe("a trip's shared photo album", () => {
       travelApi.getTravelState.mockResolvedValue(travelState({ status: "completed", currentDay: 3 }));
       render(<TripAlbumPage />);
       expect(await screen.findByRole("progressbar")).toHaveAttribute("aria-valuetext", "Trip complete");
-      expect(screen.getByText(/This trip is complete/)).toBeInTheDocument();
+      expect(screen.getByText(/Trip Concluded/)).toBeInTheDocument();
+      expect(screen.queryByText(/This trip is complete/)).toBeNull();
+      expect(screen.queryByText(/Preserved/)).toBeNull();
     });
   });
 
@@ -657,7 +659,8 @@ describe("a trip's shared photo album", () => {
       render(<TripAlbumPage />);
       await waitFor(() => expect(screen.getByTestId("companion")).toHaveAttribute("data-day", "3"));
       await userEvent.click(screen.getByRole("button", { name: "Finish the day" }));
-      expect(await screen.findByText(/This trip is complete/)).toBeInTheDocument();
+      expect(await screen.findByText(/Trip Concluded/)).toBeInTheDocument();
+      expect(screen.queryByText(/This trip is complete/)).toBeNull();
       expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuetext", "Trip complete");
       expect(screen.getByTestId("companion")).toHaveAttribute("data-readonly", "yes");
     });
@@ -724,9 +727,11 @@ describe("a trip's shared photo album", () => {
     it("an ended trip is kept as it was: nothing to add, remove, or take back to planning", async () => {
       api.getTripWorkspace.mockResolvedValue({ ...owned, trip: { ...owned.trip, endedAt: "2026-06-04T10:00:00Z" } });
       render(<TripAlbumPage />);
-      expect(await screen.findByText(/This trip is complete/)).toBeInTheDocument();
+      expect(await screen.findByText(/Trip Concluded/)).toBeInTheDocument();
+      expect(screen.queryByText(/This trip is complete/)).toBeNull();
       expect(screen.getByRole("link", { name: "🎉 Launch Trip Wrapped" })).toHaveAttribute("href", "/trip-wrapped?id=trip-1");
-      expect(screen.getByRole("link", { name: "Review the trip" })).toHaveAttribute("href", "/trip-review?id=trip-1");
+      expect(screen.getByRole("button", { name: "📤 Share Trip" })).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Review the trip" })).toBeNull();
       expect(screen.getByTestId("companion")).toHaveAttribute("data-readonly", "yes"); // no photo or entry from a card
       expect(screen.queryByRole("button", { name: "Add to the album" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Back to planning" })).toBeNull();

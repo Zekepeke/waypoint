@@ -1,22 +1,39 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { albumImage } from "@/lib/albumPhoto";
 import PlaceImage from "@/components/PlaceImage";
-import type { AlbumPhoto, BenchmarkPercentile, TripResponse, TripWorkspace, TripWrappedBenchmark } from "@/lib/api";
+import type {
+  AlbumPhoto,
+  BenchmarkPercentile,
+  JournalEntry,
+  TripResponse,
+  TripWorkspace,
+  TripWrappedBenchmark,
+} from "@/lib/api";
 import type { PlaceReviews, TravelState } from "@/lib/travel";
+import { selectSlides } from "@/components/wrapped/selectSlides";
+import {
+  board,
+  busiestCheckoffDay,
+  flownDistance,
+  groupReviewExtremes,
+  journalTotals,
+  mostJournaledDay,
+  personalReviewExtremes,
+  photographedPlaces,
+  reviewedPlaces,
+  type BoardEntry,
+} from "@/components/wrapped/wrappedStats";
 
 const SLIDE_DURATION_MS = 7500;
 
 /**
  * PERSIST_WRAPPED_TO_FIRESTORE toggle:
- * When false (default): Wrapped dynamically recalculates and ranks the top 8 unique story slides
- * each time the user launches the trip recap.
- * When true: Wrapped selects the top 8 unique slides on first launch, persists their IDs to Firestore,
- * and reloads the identical story configuration on future visits.
+ * When false (default): Wrapped recalculates and picks its middle slides (up to 8) each time the recap is opened.
+ * When true: Wrapped would keep the slides picked on first launch (not built yet).
  */
 export const PERSIST_WRAPPED_TO_FIRESTORE = false;
 
@@ -26,13 +43,20 @@ interface TripWrappedStoryProps {
   photos?: AlbumPhoto[];
   travel?: TravelState | null;
   reviews?: PlaceReviews | null;
+  /** The trip's journal entries (most journaled day, words written). */
+  journal?: JournalEntry[];
   userTrips?: TripResponse[];
+  currentUserId?: string;
+  currentUsername?: string;
   onClose?: () => void;
 }
 
 interface StoryCardCandidate {
   id: string;
+  /** How interesting it is for this trip (selectSlides picks the highest). */
   score: number;
+  /** What it's about: no more than three slides on one topic, while others are left. */
+  topics: string[];
   theme: string;
   render: () => React.ReactNode;
 }
@@ -75,6 +99,67 @@ function WrappedSticker({
   );
 }
 
+/** A middle slide's frame: its sticker, a line under it, then its content. */
+function SlideFrame({
+  sticker,
+  stickerColor,
+  rotate,
+  kicker,
+  kickerClass,
+  children,
+}: {
+  sticker: React.ReactNode;
+  stickerColor: string;
+  rotate: string;
+  kicker: string;
+  kickerClass: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="flex flex-col items-center justify-center text-center w-full">
+      <WrappedSticker color={stickerColor} rotate={rotate}>{sticker}</WrappedSticker>
+      <p className={`mt-3 text-xs sm:text-sm font-bold tracking-widest uppercase ${kickerClass}`}>{kicker}</p>
+      {children}
+    </div>
+  );
+}
+
+/** A slide's big number, with its unit. */
+function BigStat({ value, unit, unitClass }: { value: React.ReactNode; unit?: string; unitClass: string }) {
+  return (
+    <div className="mt-2 text-7xl sm:text-9xl font-black tracking-tighter text-white leading-none">
+      {value} {unit && <span className={`text-3xl sm:text-5xl font-black ${unitClass}`}>{unit}</span>}
+    </div>
+  );
+}
+
+/** The dark box a slide's details sit in. */
+function Panel({ borderClass, children }: { borderClass: string; children: React.ReactNode }) {
+  return (
+    <div className={`mt-5 w-full rounded-2xl border-2 ${borderClass} bg-black/85 p-5 shadow-[6px_6px_0px_rgba(0,0,0,0.9)] backdrop-blur-md`}>
+      {children}
+    </div>
+  );
+}
+
+function StatTile({ label, value, valueClass, note }: { label: string; value: string; valueClass: string; note?: string }) {
+  return (
+    <div className="rounded-xl bg-white/5 border border-white/10 p-2.5 sm:p-3">
+      <div className="text-[10px] uppercase font-black tracking-wider text-white/50">{label}</div>
+      <div className={`text-xl sm:text-2xl font-black ${valueClass}`}>{value}</div>
+      {note && <div className="text-[10px] text-white/60 font-bold mt-0.5">{note}</div>}
+    </div>
+  );
+}
+
+function Bar({ percent, barClass }: { percent: number; barClass: string }) {
+  return (
+    <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
+      <div className={`h-full rounded-full ${barClass} transition-all duration-700`} style={{ width: `${Math.max(4, Math.min(100, percent))}%` }} />
+    </div>
+  );
+}
+
 /**
  * Formats a benchmark percentile consistently into an intuitive, accurate ranking badge.
  * Fixes contradictory labels (e.g. Prevents displaying "Top 80%" on a short getaway that is shorter than 80% of trips).
@@ -83,7 +168,7 @@ export function formatBenchmarkBadge(
   metric: "length" | "cost" | "activities" | "distance",
   percentile?: number | null
 ): string {
-  if (percentile == null) return "Platform Rank";
+  if (percentile == null) return "";
   const pct = Math.round(percentile);
   switch (metric) {
     case "length": {
@@ -120,6 +205,7 @@ export async function generateWrappedFinaleImage({
   totalStops,
   completedCount,
   distanceKm,
+  flownKm = null,
   photosCount,
   lengthPercentile,
   activityPercentile,
@@ -135,6 +221,8 @@ export async function generateWrappedFinaleImage({
   totalStops: number;
   completedCount: number;
   distanceKm: number | null;
+  /** The trip's flight, one way, km: shown for distance when there's no road distance. */
+  flownKm?: number | null;
   photosCount: number;
   lengthPercentile?: number;
   activityPercentile?: number;
@@ -154,12 +242,18 @@ export async function generateWrappedFinaleImage({
 
   function drawRoundRect(x: number, y: number, w: number, h: number, r: number) {
     if (!ctx) return;
+    if (typeof (ctx as any).roundRect === "function") {
+      ctx.beginPath();
+      (ctx as any).roundRect(x, y, w, h, r);
+      ctx.closePath();
+      return;
+    }
     ctx.beginPath();
     ctx.moveTo(x + r, y);
     ctx.arcTo(x + w, y, x + w, y + h, r);
     ctx.arcTo(x + w, y + h, x, y + h, r);
     ctx.arcTo(x, y + h, x, y, r);
-    ctx.arcTo(x, y + w, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
     ctx.closePath();
   }
 
@@ -188,7 +282,7 @@ export async function generateWrappedFinaleImage({
   // 3. Draw Background Trip Photos Collage (sampled throughout the trip)
   if (backgroundPhotoUrls.length > 0) {
     ctx.save();
-    ctx.globalAlpha = 0.35;
+    ctx.globalAlpha = 0.42;
     try {
       const imgPromises = backgroundPhotoUrls.slice(0, 12).map((url) => {
         return new Promise<HTMLImageElement | null>((resolve) => {
@@ -227,24 +321,70 @@ export async function generateWrappedFinaleImage({
 
     // Dark overlay on top of background photos for crisp text legibility
     const photoOverlay = ctx.createLinearGradient(0, 0, 0, height);
-    photoOverlay.addColorStop(0, "rgba(0, 0, 0, 0.62)");
-    photoOverlay.addColorStop(0.5, "rgba(0, 0, 0, 0.74)");
-    photoOverlay.addColorStop(1, "rgba(0, 0, 0, 0.86)");
+    photoOverlay.addColorStop(0, "rgba(0, 0, 0, 0.45)");
+    photoOverlay.addColorStop(0.5, "rgba(4, 1, 10, 0.58)");
+    photoOverlay.addColorStop(1, "rgba(2, 0, 6, 0.76)");
     ctx.fillStyle = photoOverlay;
     ctx.fillRect(0, 0, width, height);
   }
 
-  // 4. Main Card Container
+  // 4. Pre-measure content height to size and center the card container perfectly
+  const cardW = width - 100; // 980px
   const cardX = 50;
-  const cardY = 60;
-  const cardW = width - 100;
-  const cardH = height - 120;
   const pad = 48;
+  const maxTitleW = cardW - pad * 2;
+
+  ctx.font = "900 52px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+  const words = tripName.split(" ");
+  let titleLinesCount = 1;
+  let testLine = "";
+  for (let i = 0; i < words.length; i++) {
+    const test = testLine + words[i] + " ";
+    if (ctx.measureText(test).width > maxTitleW && i > 0) {
+      titleLinesCount++;
+      testLine = words[i] + " ";
+    } else {
+      testLine = test;
+    }
+  }
+
+  const titleBlockH = titleLinesCount * 60;
+  const destH = 45;
+  const personaH = travelerPersona.tagline ? 78 : 44;
+  const statsH = 130;
+  const topLocHeaderH = topRatedLocations.length > 0 ? 36 : 0;
+  const topLocRowsH = topRatedLocations.length * 78;
+  const badgesHeaderH = superlatives.length > 0 ? 32 : 0;
+  const badgesH = superlatives.length > 0 ? 46 : 0;
+  const footerH = 36;
+
+  // Sum of section heights + gaps + card padding (top 50 + bottom 40)
+  const totalContentH =
+    84 + // header branding strip & divider
+    32 + // gap
+    titleBlockH +
+    destH +
+    24 + // gap
+    personaH +
+    32 + // gap
+    statsH +
+    40 + // gap
+    topLocHeaderH +
+    topLocRowsH +
+    32 + // gap
+    badgesHeaderH +
+    badgesH +
+    40 + // gap
+    footerH +
+    48; // bottom padding
+
+  const cardH = Math.min(height - 120, Math.max(1260, totalContentH));
+  const cardY = Math.max(60, Math.round((height - cardH) / 2));
 
   ctx.save();
-  ctx.fillStyle = "rgba(10, 10, 14, 0.88)";
-  ctx.strokeStyle = "#1ed760";
-  ctx.lineWidth = 4;
+  ctx.fillStyle = "rgba(10, 12, 18, 0.84)";
+  ctx.strokeStyle = "rgba(30, 215, 96, 0.85)";
+  ctx.lineWidth = 3.5;
   drawRoundRect(cardX, cardY, cardW, cardH, 36);
   ctx.fill();
   ctx.stroke();
@@ -279,8 +419,6 @@ export async function generateWrappedFinaleImage({
   ctx.textAlign = "left";
 
   let curY = cardY + 155;
-  const maxTitleW = cardW - pad * 2;
-  const words = tripName.split(" ");
   let curLine = "";
   for (let i = 0; i < words.length; i++) {
     const test = curLine + words[i] + " ";
@@ -298,11 +436,11 @@ export async function generateWrappedFinaleImage({
   curY += 45;
   ctx.fillStyle = "#ffe869";
   ctx.font = "700 26px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-  const dest = destinationSummary || "Memories for a Lifetime";
+  const dest = destinationSummary || "";
   ctx.fillText(dest, cardX + pad, curY);
 
   // 7. Persona Sticker
-  curY += 35;
+  curY += 32;
   const personaText = `${travelerPersona.emoji} ${travelerPersona.title.toUpperCase()}`;
   ctx.font = "900 20px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
   const pillW = ctx.measureText(personaText).width + 36;
@@ -315,13 +453,26 @@ export async function generateWrappedFinaleImage({
   ctx.fillText(personaText, cardX + pad + 18, curY + 29);
   ctx.restore();
 
+  if (travelerPersona.tagline) {
+    ctx.fillStyle = "rgba(255, 255, 255, 0.72)";
+    ctx.font = "600 18px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.fillText(travelerPersona.tagline, cardX + pad, curY + pillH + 24);
+    curY += 28;
+  }
+
   // 8. Key Stats 4-Grid
   curY += pillH + 40;
   const gridW = cardW - pad * 2;
-  const colW = (gridW - 3 * 16) / 4;
   const colH = 130;
 
-  const stats = [
+  // Only stats the trip has: a road distance, else the flight's, else no distance tile at all.
+  const distanceStat =
+    distanceKm != null && distanceKm > 0
+      ? { val: `${distanceKm} km`, top: distancePercentile != null ? formatBenchmarkBadge("distance", distancePercentile) : "Driven" }
+      : flownKm != null && flownKm > 0
+      ? { val: `${flownKm} km`, top: "Flown each way" }
+      : null;
+  const allStats = [
     {
       label: "DURATION",
       val: `${daysCount} Days`,
@@ -330,19 +481,11 @@ export async function generateWrappedFinaleImage({
     },
     {
       label: "STOPS",
-      val: completedCount > 0 ? `${completedCount} Done` : `${totalStops} Visited`,
+      val: completedCount > 0 ? `${completedCount} Done` : `${totalStops} Planned`,
       color: "#00f0ff",
       top: formatBenchmarkBadge("activities", activityPercentile),
     },
-    {
-      label: "DISTANCE",
-      val: distanceKm != null && distanceKm > 0 ? `${distanceKm} km` : "Curated",
-      color: "#ffe869",
-      top:
-        distanceKm != null && distanceKm > 0 && distancePercentile != null
-          ? formatBenchmarkBadge("distance", distancePercentile)
-          : "Road Horizon",
-    },
+    distanceStat && { label: "DISTANCE", val: distanceStat.val, color: "#ffe869", top: distanceStat.top },
     {
       label: "MEMORIES",
       val: `${photosCount} Photos`,
@@ -350,6 +493,8 @@ export async function generateWrappedFinaleImage({
       top: "Shared Album",
     },
   ];
+  const stats = allStats.filter((st): st is NonNullable<typeof st> => Boolean(st));
+  const colW = (gridW - (stats.length - 1) * 16) / stats.length;
 
   stats.forEach((st, i) => {
     const bx = cardX + pad + i * (colW + 16);
@@ -375,19 +520,20 @@ export async function generateWrappedFinaleImage({
     ctx.restore();
   });
 
-  // 9. TOP 5 RATED LOCATIONS
+  // 9. TOP RATED LOCATIONS (only places the trip's members reviewed; none, no section)
   curY += colH + 48;
-  ctx.fillStyle = "#1ed760";
-  ctx.font = "900 22px -apple-system, BlinkMacSystemFont, sans-serif";
-  ctx.fillText("⭐ TOP 5 RATED LOCATIONS", cardX + pad, curY);
+  if (topRatedLocations.length > 0) {
+    ctx.fillStyle = "#1ed760";
+    ctx.font = "900 22px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.fillText("⭐ TOP RATED LOCATIONS", cardX + pad, curY);
 
-  ctx.fillStyle = "rgba(255, 255, 255, 0.5)";
-  ctx.font = "700 15px -apple-system, BlinkMacSystemFont, sans-serif";
-  ctx.textAlign = "right";
-  ctx.fillText("Your Standout Spots", cardX + cardW - pad, curY);
-  ctx.textAlign = "left";
-
-  curY += 18;
+    ctx.fillStyle = "rgba(255, 255, 255, 0.5)";
+    ctx.font = "700 15px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.textAlign = "right";
+    ctx.fillText("As you reviewed them", cardX + cardW - pad, curY);
+    ctx.textAlign = "left";
+    curY += 18;
+  }
   const rowH = 68;
   topRatedLocations.forEach((loc, idx) => {
     const rowY = curY + idx * (rowH + 10);
@@ -426,24 +572,22 @@ export async function generateWrappedFinaleImage({
     ctx.fillStyle = "#ffe869";
     ctx.font = "900 18px -apple-system, BlinkMacSystemFont, sans-serif";
     ctx.textAlign = "right";
-    const starStr = `${loc.stars != null ? loc.stars.toFixed(1) : "5.0"} ★`;
+    const starStr = `${loc.stars.toFixed(1)} ★`;
     ctx.fillText(starStr, cardX + cardW - pad - 20, badgeY + 6);
     ctx.restore();
   });
 
-  // 10. Superlatives / Badges
+  // 10. Superlatives / Badges (only the ones earned; none, no section)
   curY += topRatedLocations.length * (rowH + 10) + 40;
   ctx.fillStyle = "#ffe869";
   ctx.font = "900 18px -apple-system, BlinkMacSystemFont, sans-serif";
   ctx.textAlign = "left";
-  ctx.fillText("🏅 BADGES & SUPERLATIVES EARNED", cardX + pad, curY);
+  if (superlatives.length > 0) ctx.fillText("🏅 BADGES & SUPERLATIVES EARNED", cardX + pad, curY);
 
   curY += 18;
   let supX = cardX + pad;
   superlatives.slice(0, 4).forEach((sup) => {
-    const label =
-      typeof sup === "string" ? sup : (sup as any)?.title || "The Modern Nomad";
-    const badgeText = `🏅 ${label}`;
+    const badgeText = `🏅 ${sup}`;
     ctx.font = "900 16px -apple-system, BlinkMacSystemFont, sans-serif";
     const bW = ctx.measureText(badgeText).width + 28;
     const bH = 38;
@@ -485,7 +629,9 @@ export default function TripWrappedStory({
   photos = [],
   travel,
   reviews,
+  journal = [],
   userTrips = [],
+  currentUserId,
   onClose,
 }: TripWrappedStoryProps) {
   const router = useRouter();
@@ -539,7 +685,7 @@ export default function TripWrappedStory({
         }
         for (const day of plan.days ?? []) {
           for (const act of day.activities ?? []) {
-            const actImg = (act as any)?.imageUrl;
+            const actImg = act.imageUrl;
             if (actImg && !placeImages.includes(actImg) && !urls.includes(actImg)) {
               placeImages.push(actImg);
             }
@@ -569,176 +715,111 @@ export default function TripWrappedStory({
     ) + 1
   );
 
-  // Actual estimated itinerary costs (activities, meals, lodging, transport) rather than just user-set budget
-  const actualCostUsd = useMemo(() => {
+  const allActivities = useMemo(() => plan?.days?.flatMap((d) => d.activities ?? []) ?? [], [plan]);
+
+  // What the plan comes to for one traveler: the plan's own total, else the trip's stored one. Null when neither is
+  // known (never an estimate made up here).
+  const actualCostUsd = useMemo<number | null>(() => {
     const planTotal = plan?.budget?.totalUsd;
     if (typeof planTotal === "number" && planTotal > 0) return planTotal;
-    const tripCost = (trip as any).costUsd;
-    if (typeof tripCost === "number" && tripCost > 0) return tripCost;
-    if (plan?.days && plan.days.length > 0) {
-      let sum = 0;
-      plan.days.forEach((d) => {
-        (d.activities ?? []).forEach((a) => {
-          sum += a.isMeal ? 35 : 20;
-        });
-      });
-      sum += daysCount * 25; // local transport
-      if (sum > 0) return sum;
-    }
-    return daysCount * 145;
-  }, [plan, trip, daysCount]);
+    const tripCost = (trip as { costUsd?: number | null }).costUsd;
+    return typeof tripCost === "number" && tripCost > 0 ? tripCost : null;
+  }, [plan, trip]);
 
   const targetBudgetUsd = trip.preferences?.budget ?? null;
-  const totalStops = (plan?.stops?.length ?? trip.stops?.length) || 0;
+  const totalStops = allActivities.length || plan?.stops?.length || trip.stops?.length || 0;
   const stopsPerDay = (totalStops / daysCount).toFixed(1);
 
-  // User personal trip averages across all their trips (when user has multiple trips)
+  // The traveler's own averages across their trips (when they have more than this one)
   const userStats = useMemo(() => {
     if (!userTrips || userTrips.length <= 1) return null;
     const lengths = userTrips.map((t) =>
-      Math.max(
-        1,
-        Math.round(
-          (new Date(t.endDate).getTime() - new Date(t.startDate).getTime()) /
-            (1000 * 60 * 60 * 24)
-        ) + 1
-      )
+      Math.max(1, Math.round((new Date(t.endDate).getTime() - new Date(t.startDate).getTime()) / 86_400_000) + 1)
     );
-    const avgLen = lengths.reduce((a, b) => a + b, 0) / lengths.length;
-    const costs = userTrips
-      .map((t) => (t as any).costUsd ?? t.preferences?.budget ?? 0)
-      .filter((b) => b > 0);
-    const avgCost =
-      costs.length > 0 ? costs.reduce((a, b) => a + b, 0) / costs.length : null;
-
     return {
       totalTrips: userTrips.length,
-      userAvgLength: avgLen,
-      userAvgBudget: avgCost,
+      userAvgLength: lengths.reduce((a, b) => a + b, 0) / lengths.length,
       isLongestTrip: daysCount >= Math.max(...lengths),
     };
   }, [userTrips, daysCount]);
 
-  // Checkoffs & Place Reviews
-  const checkoffs = travel?.checkoffs ?? [];
+  // Check-offs, reviews and the journal
+  const checkoffs = useMemo(() => travel?.checkoffs ?? [], [travel]);
   const completedCount = checkoffs.length;
-  const completionRate =
-    totalStops > 0
-      ? Math.min(100, Math.round((completedCount / totalStops) * 100))
-      : 100;
-  const reviewsList = reviews?.reviews ?? [];
+  const completionRate = totalStops > 0 ? Math.min(100, Math.round((completedCount / totalStops) * 100)) : null;
+  const reviewsList = useMemo(() => reviews?.reviews ?? [], [reviews]);
   const totalReviews = reviewsList.length;
   const avgRating =
-    reviewsList.length > 0
-      ? (
-          reviewsList.reduce((sum, r) => sum + r.stars, 0) / reviewsList.length
-        ).toFixed(1)
-      : null;
-  const topReview =
-    reviewsList.slice().sort((a, b) => b.stars - a.stars)[0] ?? null;
+    totalReviews > 0 ? (reviewsList.reduce((sum, r) => sum + r.stars, 0) / totalReviews).toFixed(1) : null;
 
   const distanceKm =
-    workspace.route?.distanceMeters != null
+    workspace.route?.distanceMeters != null && workspace.route.distanceMeters > 0
       ? Math.round(workspace.route.distanceMeters / 1000)
       : null;
+  const flown = useMemo(() => flownDistance(trip.flightRoute), [trip.flightRoute]);
 
-  // Platform benchmarks
+  // Platform benchmarks: only ones with a real platform average to compare against
   const benchmarksMap = benchmark?.benchmarks ?? {};
-  const lengthBench: BenchmarkPercentile | undefined = benchmarksMap["length"];
-  const costBench: BenchmarkPercentile | undefined = benchmarksMap["cost"];
-  const activityBench: BenchmarkPercentile | undefined = benchmarksMap["activities"];
-  const distanceBench: BenchmarkPercentile | undefined = benchmarksMap["distance"];
-  const photoBench: BenchmarkPercentile | undefined = benchmarksMap["photos"];
-  const journalBench: BenchmarkPercentile | undefined = benchmarksMap["journal"];
+  const realBench = (b: BenchmarkPercentile | undefined) => (b && b.platformAverage > 0 ? b : undefined);
+  const lengthBench = realBench(benchmarksMap["length"]);
+  const costBench = realBench(benchmarksMap["cost"]);
+  const activityBench = realBench(benchmarksMap["activities"]);
+  const distanceBench = realBench(benchmarksMap["distance"]);
+  const photoBench = realBench(benchmarksMap["photos"]);
 
-  const superlatives =
-    Array.isArray(benchmark?.superlatives) && benchmark.superlatives.length > 0
-      ? benchmark.superlatives
-      : ["The Modern Nomad"];
+  const superlatives = useMemo(
+    () =>
+      (Array.isArray(benchmark?.superlatives) ? benchmark.superlatives : []).filter(
+        (s): s is string => typeof s === "string" && s.trim().length > 0
+      ),
+    [benchmark]
+  );
 
-  // Category Breakdown ("Your Top Genres")
+  // Who is on the trip, and whether it's a group trip: more than one member, or more than one person's photos,
+  // check-offs or reviews. Group slides only ever show for one.
+  const members = useMemo(() => trip.tripMembers ?? {}, [trip.tripMembers]);
+  const myUid = currentUserId;
+  const groupTrip = useMemo(() => {
+    const people = new Set<string>([
+      ...Object.values(members).map((m) => m.userId).filter((u): u is string => Boolean(u)),
+      ...photos.map((p) => p.uploadedBy),
+      ...checkoffs.map((c) => c.checkedBy),
+      ...reviewsList.map((r) => r.uid),
+    ].filter(Boolean));
+    return people.size > 1;
+  }, [members, photos, checkoffs, reviewsList]);
+
+  // Category breakdown ("Your Top Genres"), from the plan's activities only
   const { topCategories, travelerPersona } = useMemo(() => {
     const categoryCounts: Record<string, { count: number; label: string; icon: string }> = {};
-    const allActivities = plan?.days?.flatMap((d) => d.activities) ?? [];
-
     allActivities.forEach((act) => {
-      let label = "Sightseeing";
-      let icon = "🏙️";
+      let label = "Hidden Gems";
+      let icon = "✨";
       const c = (act.category || "").toLowerCase();
-      if (
-        act.isMeal ||
-        c.includes("restaurant") ||
-        c.includes("food") ||
-        c.includes("cafe") ||
-        c.includes("bar") ||
-        c.includes("bakery") ||
-        c.includes("dining")
-      ) {
+      if (act.isMeal || ["restaurant", "food", "cafe", "bar", "bakery", "dining"].some((k) => c.includes(k))) {
         label = "Food & Dining";
         icon = "🍜";
-      } else if (
-        c.includes("museum") ||
-        c.includes("historic") ||
-        c.includes("monument") ||
-        c.includes("heritage") ||
-        c.includes("art") ||
-        c.includes("church")
-      ) {
+      } else if (["museum", "historic", "monument", "heritage", "art", "church"].some((k) => c.includes(k))) {
         label = "Culture & History";
         icon = "🏛️";
-      } else if (
-        c.includes("park") ||
-        c.includes("nature") ||
-        c.includes("beach") ||
-        c.includes("trail") ||
-        c.includes("mountain") ||
-        c.includes("garden") ||
-        c.includes("lake")
-      ) {
+      } else if (["park", "nature", "beach", "trail", "mountain", "garden", "lake"].some((k) => c.includes(k))) {
         label = "Nature & Outdoors";
         icon = "🌲";
-      } else if (
-        c.includes("shop") ||
-        c.includes("market") ||
-        c.includes("mall") ||
-        c.includes("bazaar")
-      ) {
+      } else if (["shop", "market", "mall", "bazaar"].some((k) => c.includes(k))) {
         label = "Markets & Shopping";
         icon = "🛍️";
-      } else if (
-        c.includes("view") ||
-        c.includes("landmark") ||
-        c.includes("attraction") ||
-        c.includes("square")
-      ) {
+      } else if (["view", "landmark", "attraction", "square"].some((k) => c.includes(k))) {
         label = "Landmarks & Vistas";
         icon = "📍";
-      } else {
-        label = "Hidden Gems";
-        icon = "✨";
       }
-      if (!categoryCounts[label]) {
-        categoryCounts[label] = { count: 0, label, icon };
-      }
+      categoryCounts[label] ??= { count: 0, label, icon };
       categoryCounts[label].count += 1;
     });
-
-    const totalCategorized = Math.max(
-      1,
-      Object.values(categoryCounts).reduce((sum, c) => sum + c.count, 0)
-    );
-    const sorted = Object.values(categoryCounts).sort((a, b) => b.count - a.count);
-    const top =
-      sorted.length > 0
-        ? sorted.slice(0, 4).map((c) => ({
-            ...c,
-            percent: Math.round((c.count / totalCategorized) * 100),
-          }))
-        : [
-            { label: "Landmarks & Sights", icon: "📍", count: Math.max(1, totalStops), percent: 52 },
-            { label: "Local Food & Drinks", icon: "🍜", count: Math.max(1, Math.round(daysCount * 2)), percent: 32 },
-            { label: "Scenic Trails & Parks", icon: "🌲", count: Math.max(1, daysCount), percent: 16 },
-          ];
+    const total = Math.max(1, Object.values(categoryCounts).reduce((sum, c) => sum + c.count, 0));
+    const top = Object.values(categoryCounts)
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 4)
+      .map((c) => ({ ...c, percent: Math.round((c.count / total) * 100) }));
 
     const topCategoryLabel = top[0]?.label ?? "";
     let persona = {
@@ -746,1057 +827,712 @@ export default function TripWrappedStory({
       emoji: "🧭",
       tagline: "Led by curiosity and wanderlust, soaking in every moment.",
     };
-
-    if (completionRate >= 85 && completedCount >= 4) {
-      persona = {
-        title: "The Completionist Cartographer",
-        emoji: "🏆",
-        tagline: "Precision execution — turning every planned pin into reality.",
-      };
+    if (completionRate != null && completionRate >= 85 && completedCount >= 4) {
+      persona = { title: "The Completionist Cartographer", emoji: "🏆", tagline: "Precision execution — turning every planned pin into reality." };
     } else if (photos.length >= 8 || (photoBench?.percentile ?? 0) >= 75) {
-      persona = {
-        title: "The Shutterbug Storyteller",
-        emoji: "📸",
-        tagline: "Every golden hour framed, every sunset preserved. Visual memories forever.",
-      };
+      persona = { title: "The Shutterbug Storyteller", emoji: "📸", tagline: "Every golden hour framed, every sunset preserved." };
     } else if (topCategoryLabel.includes("Food")) {
-      persona = {
-        title: "The Culinary Connoisseur",
-        emoji: "🍜",
-        tagline: "Your tastebuds steered the journey — always hunting for local flavors and legendary bites.",
-      };
+      persona = { title: "The Culinary Connoisseur", emoji: "🍜", tagline: "Your tastebuds steered the journey." };
     } else if (topCategoryLabel.includes("Nature")) {
-      persona = {
-        title: "The Wilderness Seeker",
-        emoji: "🌲",
-        tagline: "Sunlit trails, scenic vistas, and mountain breezes called your name.",
-      };
+      persona = { title: "The Wilderness Seeker", emoji: "🌲", tagline: "Sunlit trails and scenic vistas called your name." };
     } else if (topCategoryLabel.includes("Culture")) {
-      persona = {
-        title: "The Heritage Collector",
-        emoji: "🏛️",
-        tagline: "Uncovering centuries of architecture, ancient stones, and local lore.",
-      };
-    } else if (topCategoryLabel.includes("Shopping") || topCategoryLabel.includes("Market")) {
-      persona = {
-        title: "The Urban Flâneur",
-        emoji: "🌆",
-        tagline: "Master of the city stroll — soaking in neighborhood vibes, boutiques, and street scenes.",
-      };
+      persona = { title: "The Heritage Collector", emoji: "🏛️", tagline: "Uncovering architecture, ancient stones, and local lore." };
+    } else if (topCategoryLabel.includes("Shopping")) {
+      persona = { title: "The Urban Flâneur", emoji: "🌆", tagline: "Master of the city stroll." };
     } else if (Number(stopsPerDay) >= 3.5) {
-      persona = {
-        title: "The High-Velocity Voyager",
-        emoji: "⚡",
-        tagline: "Full throttle from sunrise to midnight — leaving no stone unexplored.",
-      };
-    } else if (Number(stopsPerDay) <= 1.8 && daysCount >= 3) {
-      persona = {
-        title: "The Slow Travel Purist",
-        emoji: "☕",
-        tagline: "Zero rushing, infinite atmosphere. Savoring the journey moment by moment.",
-      };
+      persona = { title: "The High-Velocity Voyager", emoji: "⚡", tagline: "Full throttle from sunrise to midnight." };
+    } else if (Number(stopsPerDay) <= 1.8 && daysCount >= 3 && totalStops > 0) {
+      persona = { title: "The Slow Travel Purist", emoji: "☕", tagline: "Zero rushing, infinite atmosphere." };
     } else if (distanceKm != null && distanceKm > 400) {
-      persona = {
-        title: "The Open-Road Nomad",
-        emoji: "🏎️",
-        tagline: "Windows down, open asphalt, and the highway stretching into tomorrow.",
-      };
-    } else if (actualCostUsd > 0 && (costBench?.percentile ?? 50) <= 25) {
-      persona = {
-        title: "The Budget Mastermind",
-        emoji: "🏷️",
-        tagline: "Champagne experiences on a craft soda budget. Pure value mastery.",
-      };
+      persona = { title: "The Open-Road Nomad", emoji: "🏎️", tagline: "Windows down, open asphalt ahead." };
+    } else if (actualCostUsd != null && costBench && costBench.percentile <= 25) {
+      persona = { title: "The Budget Mastermind", emoji: "🏷️", tagline: "Big experiences on a small budget." };
     }
-
     return { topCategories: top, travelerPersona: persona };
-  }, [plan, totalStops, daysCount, stopsPerDay, distanceKm, completionRate, completedCount, photos.length, photoBench, actualCostUsd, costBench]);
+  }, [allActivities, totalStops, daysCount, stopsPerDay, distanceKm, completionRate, completedCount, photos.length, photoBench, actualCostUsd, costBench]);
 
-  // Favorite Location Analysis
-  const { favoritePlace, favoriteReview, favoriteReason } = useMemo(() => {
-    // 1) Find the highest rated review (>= 4 stars)
-    const sortedReviews = [...reviewsList].sort((a, b) => b.stars - a.stars);
-    const topRev = sortedReviews[0] ?? null;
-    if (topRev && topRev.stars >= 4) {
-      return {
-        favoritePlace: topRev.placeName,
-        favoriteReview: topRev,
-        favoriteReason: `Highest rated field stop (${topRev.stars}★)`,
-      };
-    }
+  // Reviews: the traveler's own best and worst, and (on a group trip) what the group agreed on
+  const personalReviews = useMemo(
+    () => personalReviewExtremes(reviewsList, myUid, groupTrip),
+    [reviewsList, myUid, groupTrip]
+  );
+  const groupReviews = useMemo(
+    () => (groupTrip ? groupReviewExtremes(reviewsList) : { best: null, worst: null }),
+    [reviewsList, groupTrip]
+  );
 
-    // 2) Check if any stop has multiple photos
-    const photoCountsByPlace: Record<string, number> = {};
-    photos.forEach((p) => {
-      if (p.location?.name) {
-        photoCountsByPlace[p.location.name] = (photoCountsByPlace[p.location.name] || 0) + 1;
-      }
-    });
-    const sortedPhotoPlaces = Object.entries(photoCountsByPlace).sort((a, b) => b[1] - a[1]);
-    if (sortedPhotoPlaces.length > 0 && sortedPhotoPlaces[0][1] >= 2) {
-      return {
-        favoritePlace: sortedPhotoPlaces[0][0],
-        favoriteReview: null,
-        favoriteReason: `Most photographed spot with ${sortedPhotoPlaces[0][1]} memories captured`,
-      };
-    }
+  // A reviewed place's spot on the map and photo, from the plan (null when the plan doesn't have it)
+  const placeInfo = useCallback(
+    (name: string) => {
+      const norm = name.trim().toLowerCase();
+      const act = allActivities.find((a) => a.name?.trim().toLowerCase() === norm);
+      return act ? { lat: act.location?.lat ?? null, lng: act.location?.lng ?? null, imageUrl: act.imageUrl ?? null } : null;
+    },
+    [allActivities]
+  );
+  const photoOf = useCallback(
+    (name: string) => {
+      const norm = name.trim().toLowerCase();
+      return photos.find((p) => p.location?.name?.trim().toLowerCase() === norm) ?? null;
+    },
+    [photos]
+  );
 
-    // 3) Fallback to prominent plan stop
-    const firstStop =
-      plan?.stops?.[0]?.name ||
-      trip.stops?.[0]?.name ||
-      plan?.days?.[0]?.activities?.[0]?.name ||
-      trip.destinationSummary ||
-      "Featured Landmark";
-    return {
-      favoritePlace: firstStop,
-      favoriteReview: null,
-      favoriteReason: "Crown jewel highlight of your itinerary",
+  const photoPlaces = useMemo(() => photographedPlaces(photos), [photos]);
+  const busiestDay = useMemo(() => busiestCheckoffDay(checkoffs), [checkoffs]);
+  const journalDay = useMemo(() => mostJournaledDay(journal), [journal]);
+  const journalStats = useMemo(() => journalTotals(journal), [journal]);
+  const diningCount = useMemo(
+    () =>
+      allActivities.filter((act) => {
+        const c = (act.category || "").toLowerCase();
+        return act.isMeal || ["restaurant", "food", "cafe", "bar", "dining"].some((k) => c.includes(k));
+      }).length,
+    [allActivities]
+  );
+
+  // The finale's top rated places: only ones the trip's members reviewed, with their real average
+  const topRatedLocations = useMemo(
+    () =>
+      reviewedPlaces(reviewsList)
+        .sort((a, b) => b.average - a.average || b.count - a.count)
+        .slice(0, 5)
+        .map((p) => ({ name: p.name, stars: p.average, count: p.count, isReviewed: true })),
+    [reviewsList]
+  );
+
+  // Group boards: who did how much, from who actually did it (a board needs two or more people on it)
+  const groupBoards = useMemo(() => {
+    if (!groupTrip) return null;
+    const photoBoard = board(photos.map((p) => ({ uid: p.uploadedBy, username: p.uploadedByUsername })), members, myUid);
+    const checkoffBoard = board(checkoffs.map((c) => ({ uid: c.checkedBy, username: c.checkedByUsername })), members, myUid);
+    const reviewBoard = board(reviewsList.map((r) => ({ uid: r.uid, username: r.username, stars: r.stars })), members, myUid);
+    return { photos: photoBoard, checkoffs: checkoffBoard, reviews: reviewBoard };
+  }, [groupTrip, photos, checkoffs, reviewsList, members, myUid]);
+
+  // Each member's part in the trip, and what they led (the squad roles slide)
+  const squad = useMemo(() => {
+    if (!groupBoards) return [];
+    const leaderOf = (b: BoardEntry[]) => (b.length >= 2 && b[0].count > (b[1]?.count ?? 0) ? b[0].uid : null);
+    const leaders = {
+      photos: leaderOf(groupBoards.photos),
+      checkoffs: leaderOf(groupBoards.checkoffs),
+      reviews: leaderOf(groupBoards.reviews),
     };
-  }, [reviewsList, photos, plan, trip]);
-
-  // Favorite place image info (coordinates, stored photo) for displaying location photo
-  const favoritePlaceInfo = useMemo(() => {
-    if (!favoritePlace) return null;
-    const norm = favoritePlace.trim().toLowerCase();
-    const allActivities = plan?.days?.flatMap((d) => d.activities ?? []) ?? [];
-    const act = allActivities.find((a) => a.name && a.name.trim().toLowerCase() === norm);
-    if (act) {
-      return {
-        lat: (act as any).lat ?? null,
-        lng: (act as any).lng ?? null,
-        imageUrl: (act as any).imageUrl ?? null,
-      };
-    }
-    const allStops = (plan?.stops ?? trip.stops ?? []) as any[];
-    const stop = allStops.find((s) => s.name && s.name.trim().toLowerCase() === norm);
-    if (stop) {
-      return {
-        lat: stop.lat ?? null,
-        lng: stop.lng ?? null,
-        imageUrl: stop.imageUrl ?? null,
-      };
-    }
-    return null;
-  }, [plan, trip, favoritePlace]);
-
-  // Check if there is an album photo of the favorite place
-  const favoriteAlbumPhoto = useMemo(() => {
-    if (!photos || photos.length === 0 || !favoritePlace) return null;
-    const norm = favoritePlace.trim().toLowerCase();
-    return photos.find((p) => p.location?.name && p.location.name.trim().toLowerCase() === norm) ?? null;
-  }, [photos, favoritePlace]);
-
-  // Worst / Misadventure Location Analysis
-  const { worstPlace, worstReview, worstReason, isMisadventure } = useMemo(() => {
-    // 1) Look for a 1, 2, or 3 star review
-    const sortedAsc = [...reviewsList].sort((a, b) => a.stars - b.stars);
-    const lowRev = sortedAsc[0] ?? null;
-    if (lowRev && lowRev.stars <= 3) {
-      return {
-        worstPlace: lowRev.placeName,
-        worstReview: lowRev,
-        worstReason: `Lowest reviewed stop (${lowRev.stars}★)`,
-        isMisadventure: true,
-      };
-    }
-
-    // 2) Look for unvisited / skipped stops from the plan
-    const checkedNames = new Set(checkoffs.map((c) => c.name.trim().toLowerCase()));
-    const allStops = (plan?.days?.flatMap((d) => d.activities) ?? []).filter((a) => a.name);
-    const skipped = allStops.find((a) => a.name && !checkedNames.has(a.name.trim().toLowerCase()));
-    if (skipped && checkoffs.length > 0) {
-      return {
-        worstPlace: skipped.name,
-        worstReview: null,
-        worstReason: "Wisely skipped to dodge crowds or exhaustion",
-        isMisadventure: false,
-      };
-    }
-
-    // 3) Flawless run
-    return {
-      worstPlace: "Zero Flops",
-      worstReview: null,
-      worstReason: "Immaculate run: 100% hits, 0 misses",
-      isMisadventure: false,
-    };
-  }, [reviewsList, checkoffs, plan]);
-
-  // Photo Hotspot Analysis
-  const { hotspotPlace, hotspotCount, hotspotPhoto } = useMemo(() => {
-    const photoCountsByPlace: Record<string, { count: number; sample: AlbumPhoto }> = {};
-    photos.forEach((p) => {
-      const loc = p.location?.name;
-      if (loc) {
-        if (!photoCountsByPlace[loc]) {
-          photoCountsByPlace[loc] = { count: 0, sample: p };
-        }
-        photoCountsByPlace[loc].count += 1;
+    const people = new Map<string, { uid: string; name: string; isMe: boolean; photos: number; checkoffs: number; reviews: number }>();
+    for (const [kind, entries] of Object.entries(groupBoards) as [keyof typeof groupBoards, BoardEntry[]][]) {
+      for (const e of entries) {
+        const person = people.get(e.uid) ?? { uid: e.uid, name: e.name, isMe: e.isMe, photos: 0, checkoffs: 0, reviews: 0 };
+        person[kind] = e.count;
+        people.set(e.uid, person);
       }
-    });
-
-    const sorted = Object.entries(photoCountsByPlace).sort((a, b) => b[1].count - a[1].count);
-    if (sorted.length > 0) {
-      return {
-        hotspotPlace: sorted[0][0],
-        hotspotCount: sorted[0][1].count,
-        hotspotPhoto: sorted[0][1].sample,
-      };
     }
-
-    return {
-      hotspotPlace: favoritePlace,
-      hotspotCount: photos.length,
-      hotspotPhoto: photos[0] || null,
-    };
-  }, [photos, favoritePlace]);
-
-  // Culinary Dining Activities Count
-  const diningCount = useMemo(() => {
-    const allActivities = plan?.days?.flatMap((d) => d.activities) ?? [];
-    return allActivities.filter((act) => {
-      const c = (act.category || "").toLowerCase();
-      return (
-        act.isMeal ||
-        c.includes("restaurant") ||
-        c.includes("food") ||
-        c.includes("cafe") ||
-        c.includes("bar") ||
-        c.includes("dining")
-      );
-    }).length;
-  }, [plan]);
-
-  // Top 5 Rated Locations for the Finale Poster & Summary
-  const topRatedLocations = useMemo(() => {
-    const placeMap: Record<
-      string,
-      { name: string; starsSum: number; count: number; day?: number | null; isReviewed: boolean }
-    > = {};
-
-    reviewsList.forEach((r) => {
-      const name = r.placeName?.trim();
-      if (!name) return;
-      const key = name.toLowerCase();
-      if (!placeMap[key]) {
-        placeMap[key] = { name, starsSum: 0, count: 0, day: r.day, isReviewed: true };
-      }
-      placeMap[key].starsSum += r.stars;
-      placeMap[key].count += 1;
-    });
-
-    const reviewedList = Object.values(placeMap)
+    return [...people.values()]
       .map((p) => ({
-        name: p.name,
-        stars: +(p.starsSum / p.count).toFixed(1),
-        count: p.count,
-        isReviewed: true,
+        ...p,
+        role:
+          leaders.photos === p.uid
+            ? "📸 Top photographer"
+            : leaders.checkoffs === p.uid
+            ? "⚡ Most stops checked off"
+            : leaders.reviews === p.uid
+            ? "✍️ Most reviews"
+            : null,
       }))
-      .sort((a, b) => {
-        if (b.stars !== a.stars) return b.stars - a.stars;
-        return b.count - a.count;
-      });
+      .sort((a, b) => Number(b.isMe) - Number(a.isMe) || b.photos + b.checkoffs + b.reviews - (a.photos + a.checkoffs + a.reviews));
+  }, [groupBoards]);
 
-    // Supplement up to 5 with itinerary activities or planned stops
-    const seen = new Set(reviewedList.map((p) => p.name.toLowerCase()));
-    const fallbackList: { name: string; stars: number; count: number; isReviewed: boolean }[] = [];
-
-    const allActivities = plan?.days?.flatMap((d) => d.activities) ?? [];
-    for (const act of allActivities) {
-      if (!act.name) continue;
-      const k = act.name.trim().toLowerCase();
-      if (!seen.has(k)) {
-        seen.add(k);
-        fallbackList.push({
-          name: act.name.trim(),
-          stars: 5.0,
-          count: 0,
-          isReviewed: false,
-        });
-        if (reviewedList.length + fallbackList.length >= 5) break;
-      }
-    }
-
-    if (reviewedList.length + fallbackList.length < 5) {
-      const stops = plan?.stops ?? trip.stops ?? [];
-      for (const st of stops) {
-        if (!st.name) continue;
-        const k = st.name.trim().toLowerCase();
-        if (!seen.has(k)) {
-          seen.add(k);
-          fallbackList.push({
-            name: st.name.trim(),
-            stars: 5.0,
-            count: 0,
-            isReviewed: false,
-          });
-          if (reviewedList.length + fallbackList.length >= 5) break;
-        }
-      }
-    }
-
-    const combined = [...reviewedList, ...fallbackList].slice(0, 5);
-    if (combined.length === 0) {
-      combined.push({
-        name: trip.destinationSummary || trip.name || "Featured Highlight",
-        stars: 5.0,
-        count: 0,
-        isReviewed: false,
-      });
-    }
-
-    return combined;
-  }, [reviewsList, plan, trip]);
-
-  // BUILD THE POOL OF CANDIDATE UNIQUE STORY CARDS
+  // EVERY SLIDE THE TRIP HAS REAL DATA FOR, in the story's order. A slide whose data is missing or too thin isn't
+  // added at all; selectSlides then picks the most interesting MAX_MIDDLE_SLIDES, a few topics at most each.
   const candidateCards: StoryCardCandidate[] = useMemo(() => {
     const list: StoryCardCandidate[] = [];
 
-    // 1. DURATION VS AVERAGE
-    const lenPct = lengthBench?.percentile ?? 50;
-    const lenAvg = lengthBench?.platformAverage ?? 4.2;
-    list.push({
-      id: "duration_vs_average",
-      score: 70 + (lenPct >= 70 || lenPct <= 30 ? 25 : 10),
-      theme: "from-[#021f17] via-[#053d2d] to-[#01140e]",
-      render: () => (
-        <div className="flex flex-col items-center justify-center text-center w-full">
-          <WrappedSticker color="bg-[#1ed760]" rotate="-rotate-2">
-            JOURNEY LONGEVITY
-          </WrappedSticker>
-
-          <p className="mt-3 text-xs sm:text-sm font-bold tracking-widest uppercase text-[#1ed760]">
-            You couldn&rsquo;t be stopped
-          </p>
-
-          <div className="mt-2 text-7xl sm:text-9xl font-black tracking-tighter text-white leading-none">
-            {daysCount} <span className="text-3xl sm:text-5xl font-black text-[#1ed760]">DAYS</span>
-          </div>
-
-          <div className="mt-5 w-full rounded-2xl border-2 border-[#1ed760]/40 bg-black/85 p-5 shadow-[6px_6px_0px_rgba(0,0,0,0.9)] backdrop-blur-md">
-            <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
-              <span className="text-xs font-black uppercase tracking-wider text-[#1ed760] flex items-center gap-1.5">
-                <SoundwaveEqualizer className="h-3 text-[#1ed760]" />
-                LONGEVITY BENCHMARK
-              </span>
-              <span className="rounded-full bg-[#1ed760] text-black font-black px-2.5 py-0.5 text-[10px] uppercase">
-                {formatBenchmarkBadge("length", lenPct)}
-              </span>
-            </div>
-
-            <div className={`mt-4 grid ${userStats ? "grid-cols-3" : "grid-cols-2"} gap-2.5 text-left`}>
-              <div className="rounded-xl bg-white/5 border border-white/10 p-2.5 sm:p-3">
-                <div className="text-[10px] uppercase font-black tracking-wider text-white/50">Your Trip</div>
-                <div className="text-xl sm:text-2xl font-black text-[#1ed760]">{daysCount} Days</div>
-              </div>
-              {userStats && (
-                <div className="rounded-xl bg-white/5 border border-[#1ed760]/30 p-2.5 sm:p-3">
-                  <div className="text-[10px] uppercase font-black tracking-wider text-[#1ed760]/80">Your Avg</div>
-                  <div className="text-xl sm:text-2xl font-black text-[#1ed760]">
-                    {userStats.userAvgLength.toFixed(1)} Days
-                  </div>
+    // TRIP LENGTH, against the traveler's other trips and the platform when there's something to compare
+    {
+      const lenPct = lengthBench?.percentile;
+      const extreme = lenPct != null && (lenPct >= 70 || lenPct <= 30);
+      list.push({
+        id: "duration_vs_average",
+        score: (lengthBench ? 60 + (extreme ? 20 : 5) : 40) + (userStats ? 10 : 0),
+        topics: ["stats"],
+        theme: "from-[#021f17] via-[#053d2d] to-[#01140e]",
+        render: () => (
+          <SlideFrame sticker="JOURNEY LONGEVITY" stickerColor="bg-[#1ed760]" rotate="-rotate-2" kicker="Your trip, from first day to last" kickerClass="text-[#1ed760]">
+            <BigStat value={daysCount} unit={daysCount === 1 ? "DAY" : "DAYS"} unitClass="text-[#1ed760]" />
+            {(lengthBench || userStats) && (
+              <Panel borderClass="border-[#1ed760]/40">
+                <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
+                  <span className="text-xs font-black uppercase tracking-wider text-[#1ed760] flex items-center gap-1.5">
+                    <SoundwaveEqualizer className="h-3 text-[#1ed760]" />
+                    LONGEVITY BENCHMARK
+                  </span>
+                  {lengthBench && (
+                    <span className="rounded-full bg-[#1ed760] text-black font-black px-2.5 py-0.5 text-[10px] uppercase">
+                      {formatBenchmarkBadge("length", lengthBench.percentile)}
+                    </span>
+                  )}
                 </div>
-              )}
-              <div className="rounded-xl bg-white/5 border border-white/10 p-2.5 sm:p-3">
-                <div className="text-[10px] uppercase font-black tracking-wider text-white/50">Waypoint Avg</div>
-                <div className="text-xl sm:text-2xl font-black text-white">{lenAvg.toFixed(1)} Days</div>
-              </div>
-            </div>
-
-            <div className="mt-4">
-              <div className="flex justify-between text-xs font-bold text-white mb-1.5">
-                <span>{lengthBench?.rankMessage || "Epic multi-day expedition"}</span>
-                <span className="text-[#1ed760] font-black">
-                  {daysCount >= lenAvg
-                    ? `+${(daysCount - lenAvg).toFixed(1)}d vs avg`
-                    : `${(daysCount - lenAvg).toFixed(1)}d vs avg`}
-                </span>
-              </div>
-              <div className="h-2.5 w-full overflow-hidden rounded-full bg-white/10">
-                <div
-                  className="h-full rounded-full bg-[#1ed760] shadow-[0_0_12px_#1ed760] transition-all duration-1000"
-                  style={{
-                    width: `${Math.min(100, Math.max(20, Math.round((daysCount / (lenAvg * 1.6)) * 100)))}%`,
-                  }}
-                />
-              </div>
-            </div>
-          </div>
-        </div>
-      ),
-    });
-
-    // 2. TRAVEL DNA & TOP GENRES
-    list.push({
-      id: "travel_dna",
-      score: 92, // Core identity card
-      theme: "from-[#21023b] via-[#3a0666] to-[#120121]",
-      render: () => (
-        <div className="flex flex-col items-center justify-center text-center w-full">
-          <WrappedSticker color="bg-[#ff007f]" rotate="rotate-1">
-            YOUR TRAVEL DNA
-          </WrappedSticker>
-
-          <p className="mt-3 text-xs sm:text-sm font-bold tracking-widest uppercase text-[#ff007f]">
-            Your trip had its own frequency
-          </p>
-
-          {/* Archetype Box */}
-          <div className="mt-3 w-full rounded-2xl border-2 border-[#ff007f]/50 bg-black/85 p-5 shadow-[6px_6px_0px_rgba(0,0,0,0.9)] backdrop-blur-md">
-            <div className="flex items-center gap-3.5">
-              <span className="text-5xl sm:text-6xl">{travelerPersona.emoji}</span>
-              <div className="text-left">
-                <div className="text-[10px] font-black uppercase tracking-widest text-[#ff007f]">
-                  Travel Archetype
+                <div className={`mt-4 grid ${lengthBench && userStats ? "grid-cols-3" : "grid-cols-2"} gap-2.5 text-left`}>
+                  <StatTile label="Your Trip" value={`${daysCount} Days`} valueClass="text-[#1ed760]" />
+                  {userStats && (
+                    <StatTile label="Your Avg" value={`${userStats.userAvgLength.toFixed(1)} Days`} valueClass="text-[#1ed760]" />
+                  )}
+                  {lengthBench && (
+                    <StatTile label="Waypoint Avg" value={`${lengthBench.platformAverage.toFixed(1)} Days`} valueClass="text-white" />
+                  )}
                 </div>
-                <h3 className="text-2xl sm:text-3xl font-black text-white leading-tight">
-                  {travelerPersona.title}
-                </h3>
-              </div>
-            </div>
-            <p className="mt-3 text-left text-xs sm:text-sm text-white/90 italic border-l-2 border-[#ff007f] pl-3 py-0.5">
-              &ldquo;{travelerPersona.tagline}&rdquo;
-            </p>
-          </div>
-
-          {/* Top Vibes / Spotify Top 5 Genres layout */}
-          <div className="mt-5 w-full">
-            <div className="flex items-center justify-between text-xs font-black uppercase tracking-wider text-white/70 mb-2.5">
-              <span className="flex items-center gap-1.5">
-                <SoundwaveEqualizer className="h-3 text-[#ff007f]" />
-                Top Vibes On Rotation
-              </span>
-              <span className="text-[#ff007f] font-black">Top 4 Genres</span>
-            </div>
-            <div className="space-y-2">
-              {topCategories.map((cat, idx) => {
-                const barColors = ["bg-[#1ed760]", "bg-[#ffe869]", "bg-[#00f0ff]", "bg-[#ff5e00]"];
-                const badgeColors = [
-                  "bg-[#1ed760] text-black",
-                  "bg-[#ffe869] text-black",
-                  "bg-[#00f0ff] text-black",
-                  "bg-[#ff5e00] text-black",
-                ];
-                const barColor = barColors[idx % barColors.length];
-                const badgeColor = badgeColors[idx % badgeColors.length];
-
-                return (
-                  <div
-                    key={idx}
-                    className="rounded-xl bg-black/80 border border-white/10 p-2.5 sm:p-3 shadow-[3px_3px_0px_rgba(0,0,0,0.8)]"
-                  >
-                    <div className="flex items-center justify-between text-xs sm:text-sm font-bold text-white mb-1.5">
-                      <div className="flex items-center gap-2">
-                        <span className={`rounded-sm px-1.5 py-0.5 text-[10px] font-black ${badgeColor}`}>
-                          #{idx + 1}
-                        </span>
-                        <span className="text-base">{cat.icon}</span>
-                        <span className="font-black text-white">{cat.label}</span>
-                      </div>
-                      <span className="font-black text-white">{cat.percent}%</span>
-                    </div>
-                    <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
-                      <div
-                        className={`h-full rounded-full ${barColor} transition-all duration-1000`}
-                        style={{ width: `${cat.percent}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      ),
-    });
-
-    // 3. COST VS AVERAGE (ACTUAL ESTIMATED ITINERARY COSTS)
-    const costPct = costBench?.percentile ?? 50;
-    const costAvg = costBench?.platformAverage ?? 850;
-    list.push({
-      id: "cost_vs_average",
-      score: actualCostUsd > 0 ? 80 + (costPct >= 75 ? 15 : 0) : 40,
-      theme: "from-[#0b1c05] via-[#163808] to-[#050f02]",
-      render: () => (
-        <div className="flex flex-col items-center justify-center text-center w-full">
-          <WrappedSticker color="bg-[#ffe869]" rotate="-rotate-1">
-            ESTIMATED ITINERARY COST
-          </WrappedSticker>
-
-          <p className="mt-3 text-xs sm:text-sm font-bold tracking-widest uppercase text-[#ffe869]">
-            Actual estimated expenses for your journey
-          </p>
-
-          <div className="mt-2 text-7xl sm:text-9xl font-black tracking-tighter text-white leading-none">
-            {actualCostUsd > 0 ? (
-              <>
-                <span className="text-4xl sm:text-6xl text-[#ffe869]">$</span>
-                {Math.round(actualCostUsd).toLocaleString()}
-              </>
-            ) : (
-              <span className="text-5xl sm:text-7xl text-[#ffe869]">Priceless</span>
+                {lengthBench?.rankMessage && (
+                  <p className="mt-4 text-xs font-bold text-white text-left">{lengthBench.rankMessage}</p>
+                )}
+              </Panel>
             )}
-          </div>
+          </SlideFrame>
+        ),
+      });
+    }
 
-          <div className="mt-5 w-full rounded-2xl border-2 border-[#ffe869]/40 bg-black/85 p-5 shadow-[6px_6px_0px_rgba(0,0,0,0.9)] backdrop-blur-md">
-            <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
-              <span className="text-xs font-black uppercase tracking-wider text-[#ffe869] flex items-center gap-1.5">
-                <SoundwaveEqualizer className="h-3 text-[#ffe869]" />
-                COST BENCHMARK
-              </span>
-              <span className="rounded-full bg-[#ffe869] text-black font-black px-2.5 py-0.5 text-[10px] uppercase">
-                {formatBenchmarkBadge("cost", costPct)}
-              </span>
-            </div>
-
-            <div className={`mt-4 grid ${targetBudgetUsd != null ? "grid-cols-3" : "grid-cols-2"} gap-2.5 text-left`}>
-              <div className="rounded-xl bg-white/5 border border-white/10 p-2.5 sm:p-3">
-                <div className="text-[10px] uppercase font-black tracking-wider text-white/50">Estimated Cost</div>
-                <div className="text-xl sm:text-2xl font-black text-[#ffe869]">${Math.round(actualCostUsd).toLocaleString()}</div>
-                <div className="text-[10px] text-white/60 font-bold mt-0.5">~${Math.round(actualCostUsd / daysCount)}/day</div>
-              </div>
-              {targetBudgetUsd != null && (
-                <div className="rounded-xl bg-white/5 border border-[#ffe869]/30 p-2.5 sm:p-3">
-                  <div className="text-[10px] uppercase font-black tracking-wider text-[#ffe869]/80">Target Budget</div>
-                  <div className="text-xl sm:text-2xl font-black text-[#ffe869]">
-                    ${Math.round(targetBudgetUsd).toLocaleString()}
-                  </div>
-                  <div className="text-[10px] font-bold mt-0.5 text-emerald-400">
-                    {actualCostUsd <= targetBudgetUsd ? "✓ Within Target" : "Target Limit"}
-                  </div>
-                </div>
-              )}
-              <div className="rounded-xl bg-white/5 border border-white/10 p-2.5 sm:p-3">
-                <div className="text-[10px] uppercase font-black tracking-wider text-white/50">Waypoint Avg</div>
-                <div className="text-xl sm:text-2xl font-black text-white">${Math.round(costAvg).toLocaleString()}</div>
-                <div className="text-[10px] text-white/60 font-bold mt-0.5">Platform Median</div>
-              </div>
-            </div>
-
-            <div className="mt-4">
-              <div className="flex justify-between text-xs font-bold text-white mb-1.5">
-                <span>{costBench?.rankMessage || "Smartly budgeted expedition"}</span>
-                <span className="text-[#ffe869] font-black">
-                  {actualCostUsd >= costAvg
-                    ? `+$${Math.round(actualCostUsd - costAvg).toLocaleString()} vs avg`
-                    : `-$${Math.round(costAvg - actualCostUsd).toLocaleString()} vs avg`}
-                </span>
-              </div>
-              <div className="h-2.5 w-full overflow-hidden rounded-full bg-white/10">
-                <div
-                  className="h-full rounded-full bg-[#ffe869] shadow-[0_0_12px_#ffe869] transition-all duration-1000"
-                  style={{
-                    width: `${Math.min(100, Math.max(20, Math.round((actualCostUsd / (costAvg * 1.6)) * 100)))}%`,
-                  }}
-                />
-              </div>
-            </div>
-          </div>
-        </div>
-      ),
-    });
-
-    // 4. PACE & INTENSITY VS AVERAGE
-    const actPct = activityBench?.percentile ?? 50;
-    const actAvg = activityBench?.platformAverage ?? 12;
-    list.push({
-      id: "pace_vs_average",
-      score: 78 + (Number(stopsPerDay) >= 3 ? 15 : 0),
-      theme: "from-[#2c0e02] via-[#521904] to-[#170701]",
-      render: () => (
-        <div className="flex flex-col items-center justify-center text-center w-full">
-          <WrappedSticker color="bg-[#ff5e00]" rotate="rotate-2">
-            EXPLORATION INTENSITY
-          </WrappedSticker>
-
-          <p className="mt-3 text-xs sm:text-sm font-bold tracking-widest uppercase text-[#ff8c42]">
-            You didn&rsquo;t come to sit still
-          </p>
-
-          <div className="mt-2 text-7xl sm:text-9xl font-black tracking-tighter text-white leading-none">
-            {totalStops} <span className="text-3xl sm:text-5xl font-black text-[#ff5e00]">STOPS</span>
-          </div>
-
-          <div className="mt-2 text-base sm:text-lg font-black text-[#ff8c42]">
-            Averaging {stopsPerDay} places checked out every day
-          </div>
-
-          <div className="mt-4 w-full rounded-2xl border-2 border-[#ff5e00]/40 bg-black/85 p-5 shadow-[6px_6px_0px_rgba(0,0,0,0.9)] backdrop-blur-md">
-            <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
-              <span className="text-xs font-black uppercase tracking-wider text-[#ff5e00] flex items-center gap-1.5">
-                <SoundwaveEqualizer className="h-3 text-[#ff5e00]" />
-                ACTIVITY STANDING
-              </span>
-              <span className="rounded-full bg-[#ff5e00] text-black font-black px-2.5 py-0.5 text-[10px] uppercase">
-                {formatBenchmarkBadge("activities", actPct)}
-              </span>
-            </div>
-            <div className="mt-3 text-sm font-bold text-white/90 text-left">
-              Waypoint average is {actAvg.toFixed(1)} stops per trip. You explored {totalStops} curated locations across your journey!
-            </div>
-          </div>
-        </div>
-      ),
-    });
-
-    // 5. HIGHWAY ODOMETER WITH WAYPOINT AVERAGE COMPARISON
-    const distVal = distanceKm != null && distanceKm > 0 ? distanceKm : 420;
-    const distPct = distanceBench?.percentile ?? 50;
-    const distAvg = distanceBench?.platformAverage ?? 420;
-    list.push({
-      id: "highway_odometer",
-      score: distVal > 400 ? 95 : 78,
-      theme: "from-[#021c24] via-[#043b4c] to-[#011117]",
-      render: () => (
-        <div className="flex flex-col items-center justify-center text-center w-full">
-          <WrappedSticker color="bg-[#00f0ff]" rotate="-rotate-2">
-            HIGHWAY ODOMETER
-          </WrappedSticker>
-
-          <p className="mt-3 text-xs sm:text-sm font-bold tracking-widest uppercase text-[#00f0ff]">
-            Windows down, endless horizons
-          </p>
-
-          <div className="mt-2 text-7xl sm:text-9xl font-black tracking-tighter text-white leading-none">
-            {distVal.toLocaleString()}{" "}
-            <span className="text-3xl sm:text-5xl font-black text-[#00f0ff]">KM</span>
-          </div>
-
-          <div className="mt-5 w-full rounded-2xl border-2 border-[#00f0ff]/40 bg-black/85 p-5 shadow-[6px_6px_0px_rgba(0,0,0,0.9)] backdrop-blur-md">
-            <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
-              <span className="text-xs font-black uppercase tracking-wider text-[#00f0ff] flex items-center gap-1.5">
-                <SoundwaveEqualizer className="h-3 text-[#00f0ff]" />
-                ROAD MILEAGE STANDING
-              </span>
-              <span className="rounded-full bg-[#00f0ff] text-black font-black px-2.5 py-0.5 text-[10px] uppercase">
-                {formatBenchmarkBadge("distance", distPct)}
-              </span>
-            </div>
-
-            <div className="mt-4 grid grid-cols-2 gap-3 text-left">
-              <div className="rounded-xl bg-white/5 border border-white/10 p-3">
-                <div className="text-[10px] uppercase font-black tracking-wider text-white/50">Your Drive</div>
-                <div className="text-2xl sm:text-3xl font-black text-[#00f0ff]">{distVal.toLocaleString()} KM</div>
-              </div>
-              <div className="rounded-xl bg-white/5 border border-white/10 p-3">
-                <div className="text-[10px] uppercase font-black tracking-wider text-white/50">Waypoint Road Avg</div>
-                <div className="text-2xl sm:text-3xl font-black text-white">{Math.round(distAvg).toLocaleString()} KM</div>
-              </div>
-            </div>
-
-            <div className="mt-4">
-              <div className="flex justify-between text-xs font-bold text-white mb-1.5">
-                <span>{distanceBench?.rankMessage || "Long-distance expedition through changing horizons"}</span>
-                <span className="text-[#00f0ff] font-black">
-                  {distVal >= distAvg
-                    ? `+${Math.round(distVal - distAvg)} km vs avg`
-                    : `${Math.round(distVal - distAvg)} km vs avg`}
-                </span>
-              </div>
-              <div className="h-2.5 w-full overflow-hidden rounded-full bg-white/10">
-                <div
-                  className="h-full rounded-full bg-[#00f0ff] shadow-[0_0_12px_#00f0ff] transition-all duration-1000"
-                  style={{
-                    width: `${Math.min(100, Math.max(20, Math.round((distVal / (distAvg * 1.5)) * 100)))}%`,
-                  }}
-                />
-              </div>
-            </div>
-          </div>
-        </div>
-      ),
-    });
-
-    // 6. FAVORITE LOCATION ("X WAS YOUR FAVORITE")
-    list.push({
-      id: "favorite_location",
-      score: favoriteReview ? 96 : 82,
-      theme: "from-[#051630] via-[#0b2f6b] to-[#030e1f]",
-      render: () => (
-        <div className="flex flex-col items-center justify-center text-center w-full">
-          <WrappedSticker color="bg-[#ffe869]" rotate="rotate-1">
-            ⭐ YOUR #1 SPOT ON REPEAT
-          </WrappedSticker>
-
-          <p className="mt-3 text-xs sm:text-sm font-bold tracking-widest uppercase text-[#ffe869]">
-            One spot stole the entire show
-          </p>
-
-          <h2 className="mt-2 text-3xl sm:text-5xl lg:text-6xl font-black text-white leading-tight tracking-tight">
-            {favoritePlace}
-          </h2>
-
-          {favoriteAlbumPhoto ? (
-            <div className="mt-4 w-full max-w-md">
-              <WrappedPhotoPreview tripId={trip.id} photo={favoriteAlbumPhoto} />
-            </div>
-          ) : (
-            <div className="mt-4 w-full max-w-md overflow-hidden rounded-2xl border-2 border-white/20 shadow-[6px_6px_0px_rgba(0,0,0,0.9)] aspect-video relative bg-black/50">
-              <PlaceImage
-                name={favoritePlace}
-                lat={favoritePlaceInfo?.lat}
-                lng={favoritePlaceInfo?.lng}
-                imageUrl={favoritePlaceInfo?.imageUrl}
-                className="h-full w-full object-cover"
-                priority
-              />
-            </div>
-          )}
-
-          <div className="mt-5 w-full rounded-2xl border-2 border-[#ffe869]/50 bg-black/85 p-5 sm:p-6 shadow-[6px_6px_0px_rgba(0,0,0,0.9)] backdrop-blur-md">
-            <div className="flex items-center justify-between flex-wrap gap-2 border-b border-white/10 pb-3">
-              <span className="rounded-full bg-[#ffe869] text-black font-black px-3 py-1 text-xs uppercase tracking-wide">
-                👑 {favoriteReason}
-              </span>
-              {favoriteReview && (
-                <div className="flex items-center text-amber-300 text-sm font-black bg-amber-950/60 px-2.5 py-1 rounded-full border border-amber-400/30">
-                  {"★".repeat(favoriteReview.stars)}
-                  <span className="ml-1.5 text-xs text-white">
-                    {favoriteReview.stars}.0 / 5
+    // COST, as the plan totals it
+    if (actualCostUsd != null) {
+      const extreme = costBench != null && (costBench.percentile >= 75 || costBench.percentile <= 25);
+      list.push({
+        id: "cost_vs_average",
+        score: 65 + (extreme ? 15 : 0) + (targetBudgetUsd != null ? 5 : 0),
+        topics: ["stats"],
+        theme: "from-[#0b1c05] via-[#163808] to-[#050f02]",
+        render: () => (
+          <SlideFrame sticker="ESTIMATED ITINERARY COST" stickerColor="bg-[#ffe869]" rotate="-rotate-1" kicker="What your plan came to, per traveler" kickerClass="text-[#ffe869]">
+            <BigStat value={`$${Math.round(actualCostUsd).toLocaleString()}`} unitClass="text-[#ffe869]" />
+            <Panel borderClass="border-[#ffe869]/40">
+              {costBench && (
+                <div className="flex items-center justify-between border-b border-white/10 pb-2.5 mb-4">
+                  <span className="text-xs font-black uppercase tracking-wider text-[#ffe869] flex items-center gap-1.5">
+                    <SoundwaveEqualizer className="h-3 text-[#ffe869]" />
+                    COST BENCHMARK
+                  </span>
+                  <span className="rounded-full bg-[#ffe869] text-black font-black px-2.5 py-0.5 text-[10px] uppercase">
+                    {formatBenchmarkBadge("cost", costBench.percentile)}
                   </span>
                 </div>
               )}
-            </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-left">
+                <StatTile label="Per Day" value={`$${Math.round(actualCostUsd / daysCount).toLocaleString()}`} valueClass="text-[#ffe869]" />
+                {targetBudgetUsd != null && (
+                  <StatTile
+                    label="Your Budget"
+                    value={`$${Math.round(targetBudgetUsd).toLocaleString()}`}
+                    valueClass="text-[#ffe869]"
+                    note={actualCostUsd <= targetBudgetUsd ? "✓ Within budget" : "Over budget"}
+                  />
+                )}
+                {costBench && (
+                  <StatTile label="Waypoint Avg" value={`$${Math.round(costBench.platformAverage).toLocaleString()}`} valueClass="text-white" />
+                )}
+              </div>
+            </Panel>
+          </SlideFrame>
+        ),
+      });
+    }
 
-            {favoriteReview ? (
-              <blockquote className="mt-4 text-base sm:text-lg font-bold text-white italic leading-relaxed text-left border-l-4 border-[#ffe869] pl-4 py-1">
-                &ldquo;{favoriteReview.text}&rdquo;
-              </blockquote>
-            ) : (
-              <p className="mt-4 text-sm sm:text-base text-white/90 italic text-left border-l-4 border-[#ffe869] pl-4 py-1">
-                &ldquo;This location captured the true magic of your journey — a place you&rsquo;ll be talking about for years.&rdquo;
-              </p>
+    // DRIVEN: a road trip's route
+    if (distanceKm != null) {
+      list.push({
+        id: "highway_odometer",
+        score: 75 + (distanceKm > 400 ? 15 : 0),
+        topics: ["distance"],
+        theme: "from-[#021c24] via-[#043b4c] to-[#011117]",
+        render: () => (
+          <SlideFrame sticker="HIGHWAY ODOMETER" stickerColor="bg-[#00f0ff]" rotate="-rotate-2" kicker="Windows down, endless horizons" kickerClass="text-[#00f0ff]">
+            <BigStat value={distanceKm.toLocaleString()} unit="KM" unitClass="text-[#00f0ff]" />
+            <div className="mt-2 text-base font-black text-[#00f0ff]">{Math.round(distanceKm / 1.609).toLocaleString()} miles on the road</div>
+            {distanceBench && (
+              <Panel borderClass="border-[#00f0ff]/40">
+                <div className="grid grid-cols-2 gap-3 text-left">
+                  <StatTile label="Your Drive" value={`${distanceKm.toLocaleString()} KM`} valueClass="text-[#00f0ff]" />
+                  <StatTile label="Waypoint Road Avg" value={`${Math.round(distanceBench.platformAverage).toLocaleString()} KM`} valueClass="text-white" />
+                </div>
+                <p className="mt-3 text-xs font-bold text-white text-left">
+                  {formatBenchmarkBadge("distance", distanceBench.percentile)}
+                  {distanceBench.rankMessage ? ` · ${distanceBench.rankMessage}` : ""}
+                </p>
+              </Panel>
             )}
+          </SlideFrame>
+        ),
+      });
+    }
 
-            <div className="mt-4 flex items-center justify-between text-xs text-white/60">
-              <span className="font-black text-[#ffe869] uppercase tracking-wider flex items-center gap-1.5">
-                <SoundwaveEqualizer className="h-3 text-[#ffe869]" />
-                VERIFIED TOP STOP
-              </span>
-              <span>{favoriteReview?.username ? `@${favoriteReview.username}` : "Unanimous Highlight"}</span>
+    // FLOWN: the trip's flight, airport to airport
+    if (flown) {
+      list.push({
+        id: "distance_flown",
+        score: 80 + (flown.km > 3000 ? 10 : 0),
+        topics: ["distance"],
+        theme: "from-[#06122e] via-[#0c2459] to-[#030a1a]",
+        render: () => (
+          <SlideFrame sticker="✈️ AIR MILES" stickerColor="bg-[#7dd3fc]" rotate="rotate-1" kicker="You took to the skies" kickerClass="text-[#7dd3fc]">
+            <BigStat value={flown.km.toLocaleString()} unit="KM" unitClass="text-[#7dd3fc]" />
+            <div className="mt-2 text-base font-black text-[#7dd3fc]">
+              flown each way · {Math.round(flown.km / 1.609).toLocaleString()} miles
             </div>
-          </div>
-        </div>
-      ),
-    });
+            <Panel borderClass="border-[#7dd3fc]/40">
+              <div className="space-y-2 text-left">
+                {flown.legs.map((leg, i) => (
+                  <div key={i} className="flex items-center justify-between text-sm font-bold text-white">
+                    <span className="font-mono">{leg.from} → {leg.to}</span>
+                    <span className="text-[#7dd3fc]">{leg.km.toLocaleString()} km</span>
+                  </div>
+                ))}
+              </div>
+              {flown.airline && <p className="mt-3 text-xs text-white/70 text-left">Flying {flown.airline}</p>}
+            </Panel>
+          </SlideFrame>
+        ),
+      });
+    }
 
-    // 7. PHOTO HOTSPOT (LOCATIONS WITH HIGH PHOTO COUNTS)
-    list.push({
-      id: "photo_hotspot",
-      score: hotspotCount >= 2 ? 89 : photos.length > 0 ? 74 : 30,
-      theme: "from-[#28052e] via-[#4d0957] to-[#140217]",
-      render: () => (
-        <div className="flex flex-col items-center justify-center text-center w-full">
-          <WrappedSticker color="bg-[#ff007f]" rotate="-rotate-1">
-            📸 SHUTTER MAGNET
-          </WrappedSticker>
+    // TRAVEL DNA: what the plan was made of
+    if (allActivities.length >= 3) {
+      list.push({
+        id: "travel_dna",
+        score: 77,
+        topics: ["plan"],
+        theme: "from-[#21023b] via-[#3a0666] to-[#120121]",
+        render: () => (
+          <SlideFrame sticker="YOUR TRAVEL DNA" stickerColor="bg-[#ff007f]" rotate="rotate-1" kicker="Your trip had its own frequency" kickerClass="text-[#ff007f]">
+            <Panel borderClass="border-[#ff007f]/50">
+              <div className="flex items-center gap-3.5">
+                <span className="text-5xl sm:text-6xl">{travelerPersona.emoji}</span>
+                <div className="text-left">
+                  <div className="text-[10px] font-black uppercase tracking-widest text-[#ff007f]">Travel Archetype</div>
+                  <h3 className="text-2xl sm:text-3xl font-black text-white leading-tight">{travelerPersona.title}</h3>
+                </div>
+              </div>
+              <p className="mt-3 text-left text-xs sm:text-sm text-white/90 italic border-l-2 border-[#ff007f] pl-3 py-0.5">
+                &ldquo;{travelerPersona.tagline}&rdquo;
+              </p>
+            </Panel>
+            <div className="mt-5 w-full space-y-2">
+              {topCategories.map((cat, idx) => (
+                <div key={cat.label} className="rounded-xl bg-black/80 border border-white/10 p-2.5 sm:p-3">
+                  <div className="flex items-center justify-between text-xs sm:text-sm font-bold text-white mb-1.5">
+                    <span className="flex items-center gap-2">
+                      <span className="rounded-sm px-1.5 py-0.5 text-[10px] font-black bg-[#ff007f] text-black">#{idx + 1}</span>
+                      <span>{cat.icon}</span>
+                      <span className="font-black">{cat.label}</span>
+                    </span>
+                    <span className="font-black">{cat.count} · {cat.percent}%</span>
+                  </div>
+                  <Bar percent={cat.percent} barClass="bg-[#ff007f]" />
+                </div>
+              ))}
+            </div>
+          </SlideFrame>
+        ),
+      });
+    }
 
-          <p className="mt-3 text-xs sm:text-sm font-bold tracking-widest uppercase text-[#ff007f]">
-            Your camera worked overtime here
-          </p>
+    // PACE: how full the plan was
+    if (totalStops >= 3) {
+      list.push({
+        id: "pace_vs_average",
+        score: 55 + (Number(stopsPerDay) >= 3 ? 15 : 0) + (activityBench ? 5 : 0),
+        topics: ["plan"],
+        theme: "from-[#2c0e02] via-[#521904] to-[#170701]",
+        render: () => (
+          <SlideFrame sticker="EXPLORATION INTENSITY" stickerColor="bg-[#ff5e00]" rotate="rotate-2" kicker="You didn&rsquo;t come to sit still" kickerClass="text-[#ff8c42]">
+            <BigStat value={totalStops} unit="STOPS" unitClass="text-[#ff5e00]" />
+            <div className="mt-2 text-base sm:text-lg font-black text-[#ff8c42]">{stopsPerDay} planned a day</div>
+            {activityBench && (
+              <Panel borderClass="border-[#ff5e00]/40">
+                <p className="text-sm font-bold text-white/90 text-left">
+                  {formatBenchmarkBadge("activities", activityBench.percentile)}: the average Waypoint trip plans{" "}
+                  {activityBench.platformAverage.toFixed(1)} stops.
+                </p>
+              </Panel>
+            )}
+          </SlideFrame>
+        ),
+      });
+    }
 
-          <h2 className="mt-2 text-3xl sm:text-5xl lg:text-6xl font-black text-white leading-tight tracking-tight">
-            {hotspotPlace}
-          </h2>
+    // FOOD: the meals and food stops on the plan
+    if (diningCount >= 2) {
+      list.push({
+        id: "culinary_odyssey",
+        score: 55 + Math.min(15, diningCount * 2),
+        topics: ["plan"],
+        theme: "from-[#2b1202] via-[#522104] to-[#140801]",
+        render: () => (
+          <SlideFrame sticker="🍜 FLAVOR RADAR" stickerColor="bg-[#ff7700]" rotate="-rotate-2" kicker="Your appetite had its own itinerary" kickerClass="text-[#ffaa44]">
+            <BigStat value={diningCount} unit="FOOD STOPS" unitClass="text-[#ff7700]" />
+            <div className="mt-2 text-base font-black text-[#ffaa44]">
+              {(diningCount / daysCount).toFixed(1)} a day on your plan
+            </div>
+          </SlideFrame>
+        ),
+      });
+    }
 
-          <div className="mt-4 w-full rounded-2xl border-2 border-[#ff007f]/50 bg-black/85 p-5 shadow-[6px_6px_0px_rgba(0,0,0,0.9)] backdrop-blur-md">
-            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+    // CHECK-INS: stops checked off along the way
+    if (completedCount > 0) {
+      list.push({
+        id: "field_reviews",
+        score: 70 + Math.min(15, completedCount),
+        topics: ["checkins"],
+        theme: "from-[#051a3a] via-[#09326e] to-[#020e21]",
+        render: () => (
+          <SlideFrame sticker="FIELD CHECK-INS" stickerColor="bg-[#00f0ff]" rotate="-rotate-1" kicker="Checked off in the wild" kickerClass="text-[#00f0ff]">
+            <BigStat value={completedCount} unit={completedCount === 1 ? "STOP" : "STOPS"} unitClass="text-[#00f0ff]" />
+            {avgRating && (
+              <div className="mt-2 text-sm font-bold text-[#00f0ff]">
+                ⭐ {avgRating} average across {totalReviews} {totalReviews === 1 ? "review" : "reviews"}
+              </div>
+            )}
+          </SlideFrame>
+        ),
+      });
+    }
+
+    if (completionRate != null && completedCount >= 3) {
+      list.push({
+        id: "checkoff_mastery",
+        score: 60 + (completionRate >= 90 ? 20 : completionRate >= 70 ? 10 : 0),
+        topics: ["checkins"],
+        theme: "from-[#021f18] via-[#053d2f] to-[#01140f]",
+        render: () => (
+          <SlideFrame sticker="ITINERARY COMPLETION" stickerColor="bg-[#1ed760]" rotate="-rotate-2" kicker="How much of the plan you lived" kickerClass="text-[#1ed760]">
+            <BigStat value={`${completionRate}%`} unitClass="text-[#1ed760]" />
+            <Panel borderClass="border-[#1ed760]/40">
+              <div className="text-sm text-white/90 text-left">
+                {completedCount} of {totalStops} planned stops checked off.
+              </div>
+              <div className="mt-3"><Bar percent={completionRate} barClass="bg-[#1ed760]" /></div>
+            </Panel>
+          </SlideFrame>
+        ),
+      });
+    }
+
+    if (busiestDay) {
+      list.push({
+        id: "busiest_day",
+        score: 72 + Math.min(10, busiestDay.names.length),
+        topics: ["checkins"],
+        theme: "from-[#1f0a33] via-[#3b1466] to-[#0f051a]",
+        render: () => (
+          <SlideFrame sticker="⚡ YOUR BIGGEST DAY" stickerColor="bg-[#a78bfa]" rotate="rotate-1" kicker={`Day ${busiestDay.day} was nonstop`} kickerClass="text-[#a78bfa]">
+            <BigStat value={busiestDay.names.length} unit="STOPS" unitClass="text-[#a78bfa]" />
+            <Panel borderClass="border-[#a78bfa]/40">
+              <ol className="space-y-1.5 text-left text-sm font-bold text-white">
+                {busiestDay.names.slice(0, 6).map((n, i) => (
+                  <li key={i}><span className="text-[#a78bfa] mr-2">{i + 1}.</span>{n}</li>
+                ))}
+                {busiestDay.names.length > 6 && <li className="text-white/60">and {busiestDay.names.length - 6} more</li>}
+              </ol>
+            </Panel>
+          </SlideFrame>
+        ),
+      });
+    }
+
+    // REVIEWS: your best and worst, and the group's
+    const reviewSlide = (
+      id: string,
+      score: number,
+      topics: string[],
+      theme: string,
+      sticker: string,
+      kicker: string,
+      good: boolean,
+      name: string,
+      stars: number,
+      quote: { text: string; by?: string | null } | null,
+      footer: string
+    ) => {
+      const info = placeInfo(name);
+      const photo = photoOf(name);
+      const accent = good ? "#ffe869" : "#ff3366";
+      list.push({
+        id,
+        score,
+        topics,
+        theme,
+        render: () => (
+          <SlideFrame sticker={sticker} stickerColor={good ? "bg-[#ffe869]" : "bg-[#ff3366]"} rotate={good ? "rotate-1" : "rotate-2"} kicker={kicker} kickerClass={good ? "text-[#ffe869]" : "text-[#ff3366]"}>
+            <h2 className="mt-2 text-3xl sm:text-5xl font-black text-white leading-tight tracking-tight">{name}</h2>
+            {photo ? (
+              <div className="mt-4 w-full max-w-md"><WrappedPhotoPreview tripId={trip.id} photo={photo} /></div>
+            ) : info ? (
+              <div className="mt-4 w-full max-w-md overflow-hidden rounded-2xl border-2 border-white/20 aspect-video relative bg-black/50">
+                <PlaceImage name={name} lat={info.lat} lng={info.lng} imageUrl={info.imageUrl} className="h-full w-full object-cover" />
+              </div>
+            ) : null}
+            <Panel borderClass={good ? "border-[#ffe869]/50" : "border-[#ff3366]/50"}>
+              <div className="flex items-center justify-between flex-wrap gap-2 border-b border-white/10 pb-3">
+                <span className="text-sm font-black" style={{ color: accent }}>
+                  {"★".repeat(Math.round(stars))}{"☆".repeat(5 - Math.round(stars))}
+                  <span className="ml-1.5 text-xs text-white">{stars.toFixed(1)} / 5</span>
+                </span>
+                <span className="text-xs text-white/70">{footer}</span>
+              </div>
+              {quote?.text.trim() && (
+                <blockquote className="mt-4 text-base sm:text-lg font-bold text-white italic leading-relaxed text-left border-l-4 pl-4 py-1" style={{ borderColor: accent }}>
+                  &ldquo;{quote.text.trim()}&rdquo;
+                  {quote.by && <span className="block mt-1 not-italic text-xs text-white/60">{quote.by}</span>}
+                </blockquote>
+              )}
+            </Panel>
+          </SlideFrame>
+        ),
+      });
+    };
+
+    const { best, worst } = personalReviews;
+    if (best) {
+      reviewSlide("best_review", 90 + (best.text.trim().length > 40 ? 5 : 0), ["reviews"], "from-[#051630] via-[#0b2f6b] to-[#030e1f]",
+        "⭐ YOUR TOP SPOT", "One spot stole the show", true, best.placeName, best.stars,
+        { text: best.text }, best.day ? `Day ${best.day}` : "Your review");
+    }
+    if (worst) {
+      reviewSlide("worst_review", 86, ["reviews"], "from-[#2b0509] via-[#4d0912] to-[#170205]",
+        "😅 THE MISADVENTURE", "Every playlist has a skip", false, worst.placeName, worst.stars,
+        { text: worst.text }, worst.day ? `Day ${worst.day}` : "Your review");
+    }
+    if (groupReviews.best) {
+      const p = groupReviews.best;
+      const top = [...p.reviews].sort((a, b) => b.stars - a.stars || b.text.length - a.text.length)[0];
+      reviewSlide("group_best_review", 88, ["reviews", "group"], "from-[#0a2a12] via-[#14532d] to-[#04150a]",
+        "🏆 THE GROUP'S FAVORITE", `${p.reviewers} of you agreed`, true, p.name, p.average,
+        { text: top.text, by: top.uid === myUid ? "You" : top.username ? `@${top.username}` : null },
+        `${p.count} reviews`);
+    }
+    if (groupReviews.worst) {
+      const p = groupReviews.worst;
+      const low = [...p.reviews].sort((a, b) => a.stars - b.stars || b.text.length - a.text.length)[0];
+      reviewSlide("group_worst_review", 84, ["reviews", "group"], "from-[#2a1205] via-[#5c2408] to-[#150802]",
+        "👎 THE GROUP'S LETDOWN", "The group verdict is in", false, p.name, p.average,
+        { text: low.text, by: low.uid === myUid ? "You" : low.username ? `@${low.username}` : null },
+        `${p.count} reviews`);
+    }
+
+    // PHOTOS: the album, where it was shot, and its busiest spot
+    if (photos.length >= 3) {
+      list.push({
+        id: "photo_gallery",
+        score: 75 + Math.min(15, Math.floor(photos.length / 2)),
+        topics: ["photos"],
+        theme: "from-[#1c0429] via-[#380854] to-[#0e0214]",
+        render: () => (
+          <SlideFrame sticker="VISUAL MEMORIES" stickerColor="bg-[#c084fc]" rotate="rotate-2" kicker="Your trip, frame by frame" kickerClass="text-[#c084fc]">
+            <BigStat value={photos.length} unit="PHOTOS" unitClass="text-[#c084fc]" />
+            <WrappedGalleryGrid tripId={trip.id} photos={photos} />
+            {photoBench?.rankMessage && (
+              <div className="mt-3 text-xs text-[#c084fc] text-center font-bold">{photoBench.rankMessage}</div>
+            )}
+          </SlideFrame>
+        ),
+      });
+    }
+
+    if (photoPlaces.length >= 3) {
+      list.push({
+        id: "places_photographed",
+        score: 78 + Math.min(10, photoPlaces.length),
+        topics: ["photos"],
+        theme: "from-[#032a2a] via-[#065555] to-[#011616]",
+        render: () => (
+          <SlideFrame sticker="🗺️ PHOTO MAP" stickerColor="bg-[#2dd4bf]" rotate="-rotate-1" kicker="Everywhere your camera came along" kickerClass="text-[#2dd4bf]">
+            <BigStat value={photoPlaces.length} unit="PLACES" unitClass="text-[#2dd4bf]" />
+            <Panel borderClass="border-[#2dd4bf]/40">
+              <ul className="space-y-1.5 text-left text-sm font-bold text-white">
+                {photoPlaces.slice(0, 6).map((p) => (
+                  <li key={p.name} className="flex justify-between gap-3">
+                    <span className="truncate">📍 {p.name}</span>
+                    <span className="shrink-0 text-[#2dd4bf]">{p.count} {p.count === 1 ? "photo" : "photos"}</span>
+                  </li>
+                ))}
+                {photoPlaces.length > 6 && <li className="text-white/60">and {photoPlaces.length - 6} more</li>}
+              </ul>
+            </Panel>
+          </SlideFrame>
+        ),
+      });
+    }
+
+    if (photoPlaces[0] && photoPlaces[0].count >= 3) {
+      const hotspot = photoPlaces[0];
+      list.push({
+        id: "photo_hotspot",
+        score: 80 + Math.min(10, hotspot.count),
+        topics: ["photos"],
+        theme: "from-[#28052e] via-[#4d0957] to-[#140217]",
+        render: () => (
+          <SlideFrame sticker="📸 SHUTTER MAGNET" stickerColor="bg-[#ff007f]" rotate="-rotate-1" kicker="Your camera worked overtime here" kickerClass="text-[#ff007f]">
+            <h2 className="mt-2 text-3xl sm:text-5xl font-black text-white leading-tight tracking-tight">{hotspot.name}</h2>
+            <Panel borderClass="border-[#ff007f]/50">
               <span className="rounded-full bg-[#ff007f] text-black font-black px-3 py-1 text-xs uppercase tracking-wide">
-                {hotspotCount} {hotspotCount === 1 ? "Photo Captured" : "Photos Captured Here"}
+                {hotspot.count} photos taken here
               </span>
-              <span className="rounded-full bg-white/10 text-white font-black px-2.5 py-0.5 text-[10px] uppercase">
-                Peak Visual Focus
-              </span>
-            </div>
+              <WrappedPhotoPreview tripId={trip.id} photo={hotspot.sample} />
+            </Panel>
+          </SlideFrame>
+        ),
+      });
+    }
 
-            {hotspotPhoto ? (
-              <WrappedPhotoPreview tripId={trip.id} photo={hotspotPhoto} />
-            ) : (
-              <div className="mt-4 rounded-xl bg-white/5 border border-white/10 p-6 text-center text-xs text-white/80">
-                ✨ The scenery here was simply too captivating not to photograph repeatedly.
-              </div>
-            )}
-          </div>
-        </div>
-      ),
-    });
-
-    // 8. WORST LOCATION / THE HONORABLE MISADVENTURE
-    list.push({
-      id: "worst_location",
-      score: isMisadventure ? 94 : 72,
-      theme: "from-[#2b0509] via-[#4d0912] to-[#170205]",
-      render: () => (
-        <div className="flex flex-col items-center justify-center text-center w-full">
-          <WrappedSticker color="bg-[#ff3366]" rotate="rotate-2">
-            {isMisadventure ? "😅 THE HONORABLE MISADVENTURE" : "🛡️ TACTICAL AUDIBLE"}
-          </WrappedSticker>
-
-          <p className="mt-3 text-xs sm:text-sm font-bold tracking-widest uppercase text-[#ff3366]">
-            {isMisadventure ? "Every playlist has a skip" : "Even the best itineraries take a detour"}
-          </p>
-
-          <h2 className="mt-2 text-3xl sm:text-5xl lg:text-6xl font-black text-white leading-tight tracking-tight">
-            {worstPlace}
-          </h2>
-
-          <div className="mt-5 w-full rounded-2xl border-2 border-[#ff3366]/50 bg-black/85 p-5 shadow-[6px_6px_0px_rgba(0,0,0,0.9)] backdrop-blur-md">
-            <div className="flex items-center justify-between flex-wrap gap-2 border-b border-white/10 pb-3">
-              <span className="rounded-full bg-[#ff3366] text-black font-black px-3 py-1 text-xs uppercase tracking-wide">
-                {worstReason}
-              </span>
-              {worstReview && (
-                <div className="flex items-center text-amber-400 text-sm font-black bg-black/60 px-2.5 py-1 rounded-full border border-white/10">
-                  {"★".repeat(worstReview.stars)}
-                  {"☆".repeat(5 - worstReview.stars)}
-                  <span className="ml-1.5 text-xs text-white">
-                    {worstReview.stars}.0 / 5
-                  </span>
-                </div>
-              )}
-            </div>
-
-            {worstReview ? (
-              <blockquote className="mt-4 text-base sm:text-lg font-bold text-white italic leading-relaxed text-left border-l-4 border-[#ff3366] pl-4 py-1">
-                &ldquo;{worstReview.text}&rdquo;
+    // JOURNAL: the day most written about, and the journal as a whole
+    if (journalDay) {
+      const excerpt = [...journalDay.entries].sort((a, b) => b.text.length - a.text.length)[0];
+      list.push({
+        id: "most_journaled_day",
+        score: 85,
+        topics: ["journal"],
+        theme: "from-[#2b2105] via-[#57430a] to-[#151002]",
+        render: () => (
+          <SlideFrame sticker="📓 DEAR DIARY" stickerColor="bg-[#fbbf24]" rotate="rotate-1" kicker="The day you couldn&rsquo;t stop writing" kickerClass="text-[#fbbf24]">
+            <BigStat value={`Day ${journalDay.day}`} unitClass="text-[#fbbf24]" />
+            <div className="mt-2 text-base font-black text-[#fbbf24]">{journalDay.entries.length} journal entries</div>
+            <Panel borderClass="border-[#fbbf24]/40">
+              <blockquote className="text-base font-bold text-white italic leading-relaxed text-left border-l-4 border-[#fbbf24] pl-4 py-1 line-clamp-6">
+                &ldquo;{excerpt.text.trim()}&rdquo;
               </blockquote>
-            ) : (
-              <p className="mt-4 text-sm sm:text-base text-white/90 italic text-left border-l-4 border-[#ff3366] pl-4 py-1">
-                {worstPlace === "Zero Flops"
-                  ? "Not a single bad location, disappointing meal, or tourist trap was recorded. A legendary flawless run!"
-                  : `You planned to visit ${worstPlace}, but wisely called an audible and skipped it — preserving your group’s sanity and energy!`}
-              </p>
-            )}
+              <div className="mt-2 text-xs text-white/60 text-left">
+                {excerpt.createdBy === myUid ? "You" : excerpt.createdByUsername ? `@${excerpt.createdByUsername}` : ""}
+                {excerpt.location?.name ? ` · ${excerpt.location.name}` : ""}
+              </div>
+            </Panel>
+          </SlideFrame>
+        ),
+      });
+    }
 
-            <div className="mt-4 text-xs text-white/70 text-left">
-              {isMisadventure
-                ? "“Not every gamble pays off, but it definitely makes for the funniest dinner story.”"
-                : "“Knowing what to skip is the true mark of a veteran traveler.”"}
+    if (journalStats.entries >= 3) {
+      list.push({
+        id: "journal_words",
+        score: 70 + (journalStats.words >= 300 ? 10 : 0),
+        topics: ["journal"],
+        theme: "from-[#1a1305] via-[#3d2e0b] to-[#0d0902]",
+        render: () => (
+          <SlideFrame sticker="✍️ THE STORYTELLER" stickerColor="bg-[#fde68a]" rotate="-rotate-2" kicker="Your trip, in your own words" kickerClass="text-[#fde68a]">
+            <BigStat value={journalStats.words.toLocaleString()} unit="WORDS" unitClass="text-[#fde68a]" />
+            <div className="mt-2 text-base font-black text-[#fde68a]">
+              across {journalStats.entries} entries{journalStats.days > 0 ? ` on ${journalStats.days} ${journalStats.days === 1 ? "day" : "days"}` : ""}
             </div>
-          </div>
-        </div>
-      ),
-    });
+          </SlideFrame>
+        ),
+      });
+    }
 
-    // 9. CULINARY ODYSSEY / FLAVOR RADAR
-    const diningVal = diningCount > 0 ? diningCount : Math.max(1, Math.round(daysCount * 1.5));
-    list.push({
-      id: "culinary_odyssey",
-      score: diningVal >= 3 ? 84 : 70,
-      theme: "from-[#2b1202] via-[#522104] to-[#140801]",
-      render: () => (
-        <div className="flex flex-col items-center justify-center text-center w-full">
-          <WrappedSticker color="bg-[#ff7700]" rotate="-rotate-2">
-            🍜 FLAVOR RADAR
-          </WrappedSticker>
-
-          <p className="mt-3 text-xs sm:text-sm font-bold tracking-widest uppercase text-[#ffaa44]">
-            Your appetite had its own itinerary
-          </p>
-
-          <div className="mt-2 text-7xl sm:text-9xl font-black tracking-tighter text-white leading-none">
-            {diningVal} <span className="text-3xl sm:text-5xl font-black text-[#ff7700]">BITES</span>
-          </div>
-
-          <div className="mt-5 w-full rounded-2xl border-2 border-[#ff7700]/50 bg-black/85 p-5 shadow-[6px_6px_0px_rgba(0,0,0,0.9)] backdrop-blur-md">
-            <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
-              <span className="text-xs font-black uppercase tracking-wider text-[#ffaa44] flex items-center gap-1.5">
-                <SoundwaveEqualizer className="h-3 text-[#ff7700]" />
-                CULINARY DISCOVERIES
-              </span>
-              <span className="rounded-full bg-[#ff7700] text-black font-black px-2.5 py-0.5 text-[10px] uppercase">
-                🍜 Gastronomy
-              </span>
-            </div>
-            <div className="mt-3 text-xl font-black text-white text-left">
-              {diningVal} Hand-Picked Food & Drink Experiences
-            </div>
-            <p className="mt-2 text-xs text-white/80 italic text-left">
-              &ldquo;You didn&rsquo;t just visit the destination — you tasted it.&rdquo;
-            </p>
-          </div>
-        </div>
-      ),
-    });
-
-    // 10. FIELD REVIEWS & CHECKOFFS
-    list.push({
-      id: "field_reviews",
-      score: reviewsList.length > 0 ? 98 : completedCount > 0 ? 80 : 35,
-      theme: "from-[#051a3a] via-[#09326e] to-[#020e21]",
-      render: () => (
-        <div className="flex flex-col items-center justify-center text-center w-full">
-          <WrappedSticker color="bg-[#00f0ff]" rotate="-rotate-1">
-            FIELD CHECK-INS
-          </WrappedSticker>
-
-          <p className="mt-3 text-xs sm:text-sm font-bold tracking-widest uppercase text-[#00f0ff]">
-            Checked off in the wild
-          </p>
-
-          <div className="mt-2 flex items-baseline justify-center gap-3">
-            <span className="text-7xl sm:text-9xl font-black tracking-tighter text-white leading-none">
-              {completedCount}
-            </span>
-            <span className="text-xl sm:text-3xl text-[#00f0ff] font-extrabold">
-              Stops ({completionRate}%)
-            </span>
-          </div>
-
-          {topReview ? (
-            <div className="mt-5 w-full rounded-2xl border-2 border-[#00f0ff]/50 bg-black/85 p-5 shadow-[6px_6px_0px_rgba(0,0,0,0.9)] backdrop-blur-md">
-              <div className="flex items-center justify-between flex-wrap gap-2 border-b border-white/10 pb-2.5">
-                <div className="flex items-center gap-1.5 text-amber-300 text-base font-black">
-                  {"★".repeat(topReview.stars)}
-                  {"☆".repeat(5 - topReview.stars)}
-                  <span className="text-xs font-bold text-white ml-1">
-                    {topReview.stars}/5
-                  </span>
+    // THE GROUP: who did what (only on a group trip, and only when two or more people did it)
+    const leaderboardSlide = (
+      id: string,
+      score: number,
+      topics: string[],
+      theme: string,
+      sticker: string,
+      kicker: string,
+      color: { text: string; bg: string; border: string },
+      entries: BoardEntry[],
+      unit: (n: number) => string,
+      showStars = false
+    ) => {
+      const total = entries.reduce((s, e) => s + e.count, 0);
+      const me = entries.find((e) => e.isMe);
+      list.push({
+        id,
+        score,
+        topics,
+        theme,
+        render: () => (
+          <SlideFrame sticker={sticker} stickerColor={color.bg} rotate="-rotate-1" kicker={kicker} kickerClass={color.text}>
+            {me && (
+              <>
+                <BigStat value={me.count} unit={unit(me.count).toUpperCase()} unitClass={color.text} />
+                <div className={`mt-2 text-sm sm:text-base font-extrabold ${color.text}`}>
+                  {Math.round((me.count / total) * 100)}% of the group&rsquo;s {unit(2)}
                 </div>
-                <span className="rounded-full bg-[#00f0ff] text-black font-black px-2.5 py-0.5 text-[10px] uppercase">
-                  Top Traveler Review
-                </span>
+              </>
+            )}
+            <Panel borderClass={color.border}>
+              <div className="space-y-3 text-left">
+                {entries.slice(0, 5).map((m, idx) => {
+                  const pct = Math.round((m.count / total) * 100);
+                  return (
+                    <div key={m.uid} className="space-y-1">
+                      <div className="flex justify-between text-xs font-bold text-white">
+                        <span className={m.isMe ? color.text : "text-white/80"}>
+                          {idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : "•"} {m.name}
+                        </span>
+                        <span className="text-white/70 font-mono text-[11px]">
+                          {m.count} {unit(m.count)}
+                          {showStars && m.count > 0 ? ` • ${((m.starsSum ?? 0) / m.count).toFixed(1)}★` : ""} ({pct}%)
+                        </span>
+                      </div>
+                      <Bar percent={pct} barClass={m.isMe ? color.bg : "bg-white/40"} />
+                    </div>
+                  );
+                })}
               </div>
+            </Panel>
+          </SlideFrame>
+        ),
+      });
+    };
 
-              <blockquote className="mt-3 text-base sm:text-lg font-bold text-white italic leading-relaxed text-left border-l-4 border-[#00f0ff] pl-3 py-1">
-                &ldquo;{topReview.text}&rdquo;
-              </blockquote>
-
-              <div className="mt-3 flex items-center justify-between text-xs text-white/70">
-                <span className="font-bold text-[#00f0ff]">📍 {topReview.placeName}</span>
-                <span>{topReview.username ? `@${topReview.username}` : "Verified Traveler"}</span>
-              </div>
+    if (groupBoards && groupBoards.photos.length >= 2) {
+      leaderboardSlide("group_photo_mvp", 82, ["group", "photos"], "from-[#1a0033] via-[#3b0764] to-[#120024]",
+        "SQUAD SHUTTERBUG", "Who filled the album", { text: "text-[#d946ef]", bg: "bg-[#d946ef]", border: "border-[#d946ef]/40" },
+        groupBoards.photos, (n) => (n === 1 ? "photo" : "photos"));
+    }
+    if (groupBoards && groupBoards.checkoffs.length >= 2) {
+      leaderboardSlide("group_checkoffs", 80, ["group", "checkins"], "from-[#002b1f] via-[#064e3b] to-[#011a13]",
+        "SQUAD TRAILBLAZER", "Who checked off the most", { text: "text-[#10b981]", bg: "bg-[#10b981]", border: "border-[#10b981]/40" },
+        groupBoards.checkoffs, (n) => (n === 1 ? "stop" : "stops"));
+    }
+    if (groupBoards && groupBoards.reviews.length >= 2) {
+      leaderboardSlide("group_reviews", 81, ["group", "reviews"], "from-[#1f1600] via-[#451a03] to-[#120700]",
+        "TASTE ARCHITECT", "The group's critics", { text: "text-[#f59e0b]", bg: "bg-[#f59e0b]", border: "border-[#f59e0b]/40" },
+        groupBoards.reviews, (n) => (n === 1 ? "review" : "reviews"), true);
+    }
+    if (squad.length >= 2 && squad.some((p) => p.role)) {
+      list.push({
+        id: "group_squad_archetypes",
+        score: 83,
+        topics: ["group"],
+        theme: "from-[#2b1e00] via-[#5c3e03] to-[#1a1200]",
+        render: () => (
+          <SlideFrame sticker="SQUAD SUPERLATIVES" stickerColor="bg-[#eab308]" rotate="-rotate-2" kicker="What everyone brought to the trip" kickerClass="text-[#eab308]">
+            <div className="mt-4 grid w-full grid-cols-1 gap-2.5 text-left">
+              {squad.slice(0, 5).map((p) => (
+                <div key={p.uid} className={`rounded-xl border p-3 ${p.isMe ? "border-[#eab308]/50 bg-[#eab308]/10" : "border-white/10 bg-white/5"}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={`text-sm font-black ${p.isMe ? "text-[#eab308]" : "text-white"}`}>{p.name}</span>
+                    {p.role && (
+                      <span className="text-[10px] font-bold uppercase rounded bg-[#eab308] text-black px-1.5 py-0.5">{p.role}</span>
+                    )}
+                  </div>
+                  <div className="mt-1 text-[11px] text-white/70">
+                    {p.photos} photos · {p.checkoffs} stops checked off · {p.reviews} reviews
+                  </div>
+                </div>
+              ))}
             </div>
-          ) : (
-            <div className="mt-5 w-full rounded-2xl border-2 border-[#00f0ff]/50 bg-black/85 p-5 shadow-[6px_6px_0px_rgba(0,0,0,0.9)] backdrop-blur-md">
-              <div className="text-lg font-black text-white text-left">Checked Off in the Field</div>
-              <div className="mt-1 text-xs text-white/80 text-left">
-                {completedCount > 0
-                  ? `${completedCount} itinerary stops were checked off by your crew!`
-                  : "Every planned stop was a personal milestone."}
-              </div>
-            </div>
-          )}
-
-          {avgRating && (
-            <div className="mt-3 text-xs text-[#00f0ff] font-bold">
-              ⭐ {avgRating} avg across {totalReviews} field reviews
-            </div>
-          )}
-        </div>
-      ),
-    });
-
-    // 12. VISUAL MEMORIES & PHOTO BENCHMARK
-    list.push({
-      id: "photo_gallery",
-      score: photos.length >= 3 ? 88 : photos.length > 0 ? 70 : 30,
-      theme: "from-[#1c0429] via-[#380854] to-[#0e0214]",
-      render: () => (
-        <div className="flex flex-col items-center justify-center text-center w-full">
-          <WrappedSticker color="bg-[#c084fc]" rotate="rotate-2">
-            VISUAL MEMORIES
-          </WrappedSticker>
-
-          <p className="mt-3 text-xs sm:text-sm font-bold tracking-widest uppercase text-[#c084fc]">
-            Visual tracks on repeat
-          </p>
-
-          <div className="mt-2 flex items-baseline justify-center gap-3">
-            <span className="text-7xl sm:text-9xl font-black tracking-tighter text-white leading-none">
-              {photos.length}
-            </span>
-            <span className="text-xl sm:text-3xl text-[#c084fc] font-extrabold">
-              Photos Snapped
-            </span>
-          </div>
-
-          <WrappedGalleryGrid tripId={trip.id} photos={photos} />
-
-          <div className="mt-3 text-xs text-[#c084fc] text-center font-bold">
-            {photoBench?.rankMessage || "Shared group stories preserved forever"}
-          </div>
-        </div>
-      ),
-    });
-
-    // 13. CHECKOFF MASTERY
-    list.push({
-      id: "checkoff_mastery",
-      score: completionRate >= 80 && completedCount >= 3 ? 82 : 45,
-      theme: "from-[#021f18] via-[#053d2f] to-[#01140f]",
-      render: () => (
-        <div className="flex flex-col items-center justify-center text-center w-full">
-          <WrappedSticker color="bg-[#1ed760]" rotate="-rotate-2">
-            ITINERARY COMPLETION
-          </WrappedSticker>
-
-          <p className="mt-3 text-xs sm:text-sm font-bold tracking-widest uppercase text-[#1ed760]">
-            You executed the master plan
-          </p>
-
-          <div className="mt-2 text-7xl sm:text-9xl font-black tracking-tighter text-white leading-none">
-            {completionRate}%
-          </div>
-
-          <div className="mt-5 w-full rounded-2xl border-2 border-[#1ed760]/40 bg-black/85 p-5 shadow-[6px_6px_0px_rgba(0,0,0,0.9)] backdrop-blur-md">
-            <div className="text-lg font-black text-white text-left">
-              {completionRate >= 90
-                ? "🏆 Itinerary Mastered!"
-                : "Mission Accomplished!"}
-            </div>
-            <div className="mt-1 text-sm text-white/80 text-left">
-              You knocked out {completedCount} planned stops across your journey with remarkable execution.
-            </div>
-          </div>
-        </div>
-      ),
-    });
+          </SlideFrame>
+        ),
+      });
+    }
 
     return list;
   }, [
-    daysCount,
-    lengthBench,
-    travelerPersona,
-    topCategories,
-    actualCostUsd,
-    targetBudgetUsd,
-    costBench,
-    totalStops,
-    stopsPerDay,
-    activityBench,
-    distanceKm,
-    distanceBench,
-    completedCount,
-    completionRate,
-    topReview,
-    avgRating,
-    totalReviews,
-    reviewsList.length,
-    photos,
-    photoBench,
-    trip.id,
-    favoritePlace,
-    favoriteReview,
-    favoriteReason,
-    favoriteAlbumPhoto,
-    favoritePlaceInfo,
-    hotspotPlace,
-    hotspotCount,
-    hotspotPhoto,
-    worstPlace,
-    worstReview,
-    worstReason,
-    isMisadventure,
-    diningCount,
+    daysCount, lengthBench, userStats, actualCostUsd, costBench, targetBudgetUsd, distanceKm, distanceBench, flown,
+    allActivities.length, travelerPersona, topCategories, totalStops, stopsPerDay, activityBench, diningCount,
+    completedCount, avgRating, totalReviews, completionRate, busiestDay, personalReviews, groupReviews, placeInfo,
+    photoOf, trip.id, myUid, photos, photoBench, photoPlaces, journalDay, journalStats, groupBoards, squad,
   ]);
 
-  // FORCE ALL POSSIBLE WRAPPED SLIDES (FOR USER TESTING)
-  const selectedUniqueCards = useMemo(() => {
-    // Return all candidate unique cards without slicing to 8 so user can preview and test every slide
-    return candidateCards;
-  }, [candidateCards]);
+  // The intro and finale always show; between them, the best MAX_MIDDLE_SLIDES the trip has data for.
+  const selectedUniqueCards = useMemo(() => selectSlides(candidateCards), [candidateCards]);
 
   const uniqueSlidesCount = selectedUniqueCards.length;
   // Total slides = 1 (Intro) + uniqueSlidesCount + 1 (Finale)
@@ -1883,6 +1619,7 @@ export default function TripWrappedStory({
       totalStops,
       completedCount,
       distanceKm,
+      flownKm: flown?.km ?? null,
       photosCount: photos.length,
       lengthPercentile: lengthBench?.percentile,
       activityPercentile: activityBench?.percentile,
@@ -1899,6 +1636,7 @@ export default function TripWrappedStory({
     totalStops,
     completedCount,
     distanceKm,
+    flown,
     photos.length,
     lengthBench,
     activityBench,
@@ -1907,34 +1645,6 @@ export default function TripWrappedStory({
     topRatedLocations,
     backgroundPhotoUrls,
   ]);
-
-  const handleDownloadPhoto = async () => {
-    try {
-      setIsGeneratingPhoto(true);
-      let blob = await getPosterBlob();
-      if (!blob) {
-        blob = new Blob(["wrapped-poster"], { type: "image/png" });
-      }
-      const safeName = (trip.name || "trip").replace(/[^a-zA-Z0-9_-]/g, "_");
-      const filename = `${safeName}-wrapped.png`;
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 1500);
-
-      setPhotoSharedMessage("✓ Photo Saved!");
-      setTimeout(() => setPhotoSharedMessage(null), 3000);
-    } catch {
-      setPhotoSharedMessage("⚠️ Save failed");
-      setTimeout(() => setPhotoSharedMessage(null), 3000);
-    } finally {
-      setIsGeneratingPhoto(false);
-    }
-  };
 
   const handleSharePhoto = async () => {
     try {
@@ -1990,6 +1700,40 @@ export default function TripWrappedStory({
         <div className="pointer-events-none absolute -top-40 -left-40 h-[480px] w-[480px] rounded-full bg-white/10 blur-3xl animate-pulse" />
         <div className="pointer-events-none absolute -bottom-40 -right-40 h-[480px] w-[480px] rounded-full bg-white/10 blur-3xl animate-pulse [animation-delay:1000ms]" />
         <div className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 h-[640px] w-[640px] rounded-full bg-emerald-500/5 blur-3xl" />
+
+        {/* Full screen website background collage on the finale slide */}
+        {activeSlide >= totalSlides - 1 && backgroundPhotoUrls.length > 0 && (
+          <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden transition-opacity duration-1000">
+            <div
+              className={`grid h-full w-full opacity-40 sm:opacity-50 contrast-110 saturate-110 gap-1.5 p-1.5 ${
+                backgroundPhotoUrls.length === 1
+                  ? "grid-cols-1 grid-rows-1"
+                  : backgroundPhotoUrls.length === 2
+                  ? "grid-cols-2 grid-rows-1"
+                  : backgroundPhotoUrls.length <= 4
+                  ? "grid-cols-2 grid-rows-2"
+                  : backgroundPhotoUrls.length <= 6
+                  ? "grid-cols-3 grid-rows-2"
+                  : backgroundPhotoUrls.length <= 8
+                  ? "grid-cols-4 grid-rows-2"
+                  : "grid-cols-4 grid-rows-3"
+              }`}
+            >
+              {backgroundPhotoUrls.map((url, idx) => (
+                <div key={idx} className="relative h-full w-full min-h-[60px] overflow-hidden rounded-lg bg-white/5">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={url}
+                    alt=""
+                    className="h-full w-full object-cover transform scale-105"
+                  />
+                </div>
+              ))}
+            </div>
+            {/* Dark gradient overlay over full screen background photos for contrast */}
+            <div className="absolute inset-0 bg-gradient-to-b from-black/60 via-black/75 to-black/90 backdrop-blur-[2px]" />
+          </div>
+        )}
 
         {/* TOP CONTROLS: Segmented Progress Bars & Header */}
         <div className="relative z-20 flex flex-col gap-3 p-4 sm:p-6 w-full max-w-4xl mx-auto">
@@ -2096,9 +1840,11 @@ export default function TripWrappedStory({
                   {trip.name}
                 </h1>
 
-                <p className="mt-4 text-xl sm:text-3xl font-black text-[#ffe869] tracking-tight">
-                  {trip.destinationSummary || "Your Adventure Unwrapped"}
-                </p>
+                {trip.destinationSummary && (
+                  <p className="mt-4 text-xl sm:text-3xl font-black text-[#ffe869] tracking-tight">
+                    {trip.destinationSummary}
+                  </p>
+                )}
 
                 <div className="mt-8 flex flex-wrap justify-center gap-2.5">
                   <WrappedSticker color="bg-[#ffe869]" rotate="-rotate-1">
@@ -2128,40 +1874,6 @@ export default function TripWrappedStory({
             {activeSlide >= totalSlides - 1 && (
               <div className="w-full flex flex-col items-center justify-center text-center">
                 <div className="relative w-full rounded-3xl border-2 border-[#1ed760]/60 bg-black/80 p-5 sm:p-7 backdrop-blur-2xl shadow-[0_0_50px_rgba(30,215,96,0.25)] overflow-hidden">
-                  {/* TRIP PHOTOS IN THE BACKGROUND */}
-                  {backgroundPhotoUrls.length > 0 && (
-                    <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden">
-                      <div
-                        className={`grid h-full w-full opacity-50 sm:opacity-60 contrast-110 saturate-110 gap-1 p-1 ${
-                          backgroundPhotoUrls.length === 1
-                            ? "grid-cols-1 grid-rows-1"
-                            : backgroundPhotoUrls.length === 2
-                            ? "grid-cols-2 grid-rows-1"
-                            : backgroundPhotoUrls.length <= 4
-                            ? "grid-cols-2 grid-rows-2"
-                            : backgroundPhotoUrls.length <= 6
-                            ? "grid-cols-3 grid-rows-2"
-                            : backgroundPhotoUrls.length <= 8
-                            ? "grid-cols-4 grid-rows-2"
-                            : "grid-cols-4 grid-rows-3"
-                        }`}
-                      >
-                        {backgroundPhotoUrls.map((url, idx) => (
-                          <div key={idx} className="relative h-full w-full min-h-[50px] overflow-hidden rounded-md bg-white/5">
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img
-                              src={url}
-                              alt=""
-                              className="h-full w-full object-cover transform scale-105"
-                            />
-                          </div>
-                        ))}
-                      </div>
-                      {/* Dark gradient overlay over background photos for contrast */}
-                      <div className="absolute inset-0 bg-gradient-to-b from-black/60 via-black/75 to-black/88" />
-                    </div>
-                  )}
-
                   {/* FOREGROUND POSTER CONTENT */}
                   <div className="relative z-10 flex flex-col w-full">
                     {/* Top Branding Strip */}
@@ -2180,11 +1892,9 @@ export default function TripWrappedStory({
                     <h2 className="mt-4 text-3xl sm:text-5xl font-black text-white tracking-tight leading-tight">
                       {trip.name || "Your Journey"}
                     </h2>
-                    <p className="mt-1 text-sm sm:text-base font-bold text-[#ffe869]">
-                      {typeof trip.destinationSummary === "string" && trip.destinationSummary
-                        ? trip.destinationSummary
-                        : "Memories for a Lifetime"}
-                    </p>
+                    {typeof trip.destinationSummary === "string" && trip.destinationSummary && (
+                      <p className="mt-1 text-sm sm:text-base font-bold text-[#ffe869]">{trip.destinationSummary}</p>
+                    )}
 
                     {/* Persona Pill */}
                     <div className="mt-4 flex justify-center">
@@ -2195,7 +1905,7 @@ export default function TripWrappedStory({
                     </div>
 
                     {/* Key Stat Badges Grid */}
-                    <div className="mt-5 grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-left">
+                    <div className={`mt-5 grid grid-cols-2 ${distanceKm != null || flown ? "sm:grid-cols-4" : "sm:grid-cols-3"} gap-2.5 text-left`}>
                       <div className="rounded-xl bg-white/5 p-3 border border-white/10 shadow-[3px_3px_0px_rgba(0,0,0,0.8)]">
                         <div className="text-[10px] uppercase font-black tracking-wider text-white/50">
                           Duration
@@ -2213,26 +1923,28 @@ export default function TripWrappedStory({
                           Stops
                         </div>
                         <div className="text-xl sm:text-2xl font-black text-[#00f0ff]">
-                          {completedCount > 0 ? `${completedCount} Done` : `${totalStops} Visited`}
+                          {completedCount > 0 ? `${completedCount} Done` : `${totalStops} Planned`}
                         </div>
                         <div className="text-[10px] text-[#00f0ff]/90 font-bold">
                           {formatBenchmarkBadge("activities", activityBench?.percentile)}
                         </div>
                       </div>
 
-                      <div className="rounded-xl bg-white/5 p-3 border border-white/10 shadow-[3px_3px_0px_rgba(0,0,0,0.8)]">
-                        <div className="text-[10px] uppercase font-black tracking-wider text-white/50">
-                          Distance
+                      {(distanceKm != null || flown) && (
+                        <div className="rounded-xl bg-white/5 p-3 border border-white/10 shadow-[3px_3px_0px_rgba(0,0,0,0.8)]">
+                          <div className="text-[10px] uppercase font-black tracking-wider text-white/50">
+                            Distance
+                          </div>
+                          <div className="text-xl sm:text-2xl font-black text-[#ffe869]">
+                            {`${(distanceKm ?? flown?.km ?? 0).toLocaleString()} km`}
+                          </div>
+                          <div className="text-[10px] text-[#ffe869]/90 font-bold">
+                            {distanceKm != null
+                              ? formatBenchmarkBadge("distance", distanceBench?.percentile) || "Driven"
+                              : "Flown each way"}
+                          </div>
                         </div>
-                        <div className="text-xl sm:text-2xl font-black text-[#ffe869]">
-                          {distanceKm != null && distanceKm > 0 ? `${distanceKm} km` : "Curated"}
-                        </div>
-                        <div className="text-[10px] text-[#ffe869]/90 font-bold">
-                          {distanceKm != null && distanceKm > 0
-                            ? formatBenchmarkBadge("distance", distanceBench?.percentile)
-                            : "Road Horizon"}
-                        </div>
-                      </div>
+                      )}
 
                       <div className="rounded-xl bg-white/5 p-3 border border-white/10 shadow-[3px_3px_0px_rgba(0,0,0,0.8)]">
                         <div className="text-[10px] uppercase font-black tracking-wider text-white/50">
@@ -2245,73 +1957,61 @@ export default function TripWrappedStory({
                       </div>
                     </div>
 
-                    {/* TOP 5 RATED LOCATIONS */}
-                    <div className="mt-5 text-left">
-                      <div className="text-[10px] sm:text-xs font-black uppercase tracking-wider text-[#1ed760] mb-2.5 flex items-center justify-between">
-                        <div className="flex items-center gap-1.5">
-                          <SoundwaveEqualizer className="h-2.5 text-[#1ed760]" />
-                          <span>Top 5 Rated Locations</span>
-                        </div>
-                        <span className="text-white/50 text-[10px] font-bold">Your Standout Spots</span>
-                      </div>
-
-                      <div className="flex flex-col gap-1.5">
-                        {topRatedLocations.map((loc, idx) => (
-                          <div
-                            key={idx}
-                            className="flex items-center justify-between rounded-xl bg-white/5 border border-white/10 px-3.5 py-2 transition-all hover:bg-white/10 hover:border-[#1ed760]/40"
-                          >
-                            <div className="flex items-center gap-3 min-w-0">
-                              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#1ed760] text-black font-black text-[11px]">
-                                {idx + 1}
-                              </span>
-                              <span className="truncate text-xs sm:text-sm font-bold text-white">
-                                {loc.name}
-                              </span>
-                            </div>
-                            <div className="flex items-center gap-1 shrink-0 ml-2">
-                              <span className="text-xs font-black text-[#ffe869]">
-                                {loc.stars != null ? loc.stars.toFixed(1) : "5.0"}
-                              </span>
-                              <span className="text-xs text-[#ffe869]">★</span>
-                              {loc.isReviewed ? (
-                                <span className="hidden sm:inline text-[9px] uppercase font-bold text-white/40 ml-1">
-                                  Reviewed
-                                </span>
-                              ) : (
-                                <span className="hidden sm:inline text-[9px] uppercase font-bold text-emerald-400/80 ml-1">
-                                  Top Pick
-                                </span>
-                              )}
-                            </div>
+                    {/* TOP RATED LOCATIONS: only places the trip's members reviewed */}
+                    {topRatedLocations.length > 0 && (
+                      <div className="mt-5 text-left">
+                        <div className="text-[10px] sm:text-xs font-black uppercase tracking-wider text-[#1ed760] mb-2.5 flex items-center justify-between">
+                          <div className="flex items-center gap-1.5">
+                            <SoundwaveEqualizer className="h-2.5 text-[#1ed760]" />
+                            <span>Top Rated Locations</span>
                           </div>
-                        ))}
-                      </div>
-                    </div>
+                          <span className="text-white/50 text-[10px] font-bold">As you reviewed them</span>
+                        </div>
 
-                    {/* Superlative Titles Awarded */}
-                    <div className="mt-4 text-left">
-                      <div className="text-[10px] font-black uppercase tracking-wider text-[#ffe869] mb-2 flex items-center gap-1.5">
-                        <SoundwaveEqualizer className="h-2.5 text-[#ffe869]" />
-                        Badges & Superlatives Earned:
+                        <div className="flex flex-col gap-1.5">
+                          {topRatedLocations.map((loc, idx) => (
+                            <div
+                              key={loc.name}
+                              className="flex items-center justify-between rounded-xl bg-white/5 border border-white/10 px-3.5 py-2 transition-all hover:bg-white/10 hover:border-[#1ed760]/40"
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#1ed760] text-black font-black text-[11px]">
+                                  {idx + 1}
+                                </span>
+                                <span className="truncate text-xs sm:text-sm font-bold text-white">{loc.name}</span>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0 ml-2">
+                                <span className="text-xs font-black text-[#ffe869]">{loc.stars.toFixed(1)}</span>
+                                <span className="text-xs text-[#ffe869]">★</span>
+                                <span className="hidden sm:inline text-[9px] uppercase font-bold text-white/40 ml-1">
+                                  {loc.count} {loc.count === 1 ? "review" : "reviews"}
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
                       </div>
-                      <div className="flex flex-wrap gap-2">
-                        {superlatives.map((sup, idx) => {
-                          const label =
-                            typeof sup === "string"
-                              ? sup
-                              : (sup as any)?.title || (sup as any)?.name || "The Modern Nomad";
-                          return (
+                    )}
+
+                    {/* Superlative titles the trip earned (none: no section) */}
+                    {superlatives.length > 0 && (
+                      <div className="mt-4 text-left">
+                        <div className="text-[10px] font-black uppercase tracking-wider text-[#ffe869] mb-2 flex items-center gap-1.5">
+                          <SoundwaveEqualizer className="h-2.5 text-[#ffe869]" />
+                          Badges & Superlatives Earned:
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {superlatives.map((sup) => (
                             <span
-                              key={idx}
+                              key={sup}
                               className="inline-flex items-center gap-1 rounded-sm bg-[#ffe869] text-black px-2.5 py-1 text-xs font-black uppercase tracking-wider shadow-[2px_2px_0px_rgba(0,0,0,0.9)]"
                             >
-                              🏅 {label}
+                              🏅 {sup}
                             </span>
-                          );
-                        })}
+                          ))}
+                        </div>
                       </div>
-                    </div>
+                    )}
                   </div>
                 </div>
 
@@ -2341,13 +2041,16 @@ export default function TripWrappedStory({
 
                     <button
                       type="button"
-                      onClick={handleDownloadPhoto}
-                      disabled={isGeneratingPhoto}
-                      className="rounded-full bg-white/10 hover:bg-white/20 py-4 px-6 text-xs sm:text-sm font-black text-white uppercase tracking-wider border border-white/15 transition-all cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-70"
-                      title="Save image file to device"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (onClose) onClose();
+                        else router.push(`/trip-album?id=${encodeURIComponent(trip.id)}`);
+                      }}
+                      className="rounded-full bg-white/10 hover:bg-white/20 py-4 px-6 text-xs sm:text-sm font-black text-white uppercase tracking-wider border border-white/15 transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                      title="Leave Wrapped and return to the trip"
                     >
-                      <span>💾</span>
-                      <span>Save Image</span>
+                      <span aria-hidden="true">←</span>
+                      <span>Exit Wrapped</span>
                     </button>
                   </div>
                 </div>
