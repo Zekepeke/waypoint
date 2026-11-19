@@ -10,10 +10,11 @@ from typing import Annotated, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from pydantic.alias_generators import to_camel
 
+from app.schemas.bookings import BookingType
 from recommendation_system.schemas import Day
 
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
-PinnedKind = Literal["event", "booking"]  # "booking" is for later sprints
+PinnedKind = Literal["event", "booking"]  # "booking": imported from a confirmation (app/services/bookings.py)
 
 
 class _CamelModel(BaseModel):
@@ -35,6 +36,19 @@ class PinnedSourceRef(_CamelModel):
     url: Optional[Annotated[str, StringConstraints(max_length=2000)]] = None
 
 
+class PinnedBooking(_CamelModel):
+    """What a booking imported from a confirmation adds to its pinned item (Sprint 3 Story 8). The item's own date and
+    times are its slot in the plan; these are the booking as made, for its card."""
+
+    type: BookingType
+    confirmation_number: Optional[str] = None
+    address: Optional[str] = None
+    notes: Optional[str] = None
+    # When it ends, as booked, when that's another day (an overnight flight's arrival, a hotel's check-out).
+    end_date: Optional[date] = None
+    end_time: Optional[str] = None
+
+
 class PinnedItem(_CamelModel):
     id: str
     title: Title
@@ -45,6 +59,7 @@ class PinnedItem(_CamelModel):
     venue: PinnedVenue
     kind: PinnedKind = "event"
     source_ref: Optional[PinnedSourceRef] = None
+    booking: Optional[PinnedBooking] = None  # set on a "booking"
     added_by: str
     added_at: datetime
     # Outside the trip's dates since they last changed: kept (and shown) for the traveler to decide, never placed.
@@ -63,6 +78,7 @@ class PinnedItemCreate(_CamelModel):
     venue: PinnedVenue
     kind: PinnedKind = "event"
     source_ref: Optional[PinnedSourceRef] = None
+    booking: Optional[PinnedBooking] = None
 
 
 class DisplacedStop(_CamelModel):

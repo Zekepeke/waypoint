@@ -2492,10 +2492,23 @@ export interface PinnedItem {
   venue: { name: string; lat: number; lng: number; placeId?: string | null };
   kind: "event" | "booking";
   sourceRef?: { provider: string; id: string; url?: string | null } | null;
+  /** On a "booking" (imported from a confirmation): the booking as made, for its card. */
+  booking?: PinnedBooking | null;
   addedBy: string;
   addedAt: string;
   /** Outside the trip's dates since they changed: kept, with no stop, for the traveler to decide. */
   flagged: boolean;
+}
+
+/** An imported booking's details. The item's own date and times are its slot in the plan (a hotel's is check-in);
+ * `endDate`/`endTime` are when it ends as booked, `endDate` only when that's another day. */
+export interface PinnedBooking {
+  type: BookingType;
+  confirmationNumber?: string | null;
+  address?: string | null;
+  notes?: string | null;
+  endDate?: string | null;
+  endTime?: string | null;
 }
 
 export interface PinnedItemCreate {
@@ -2631,7 +2644,8 @@ export function readBookingText(tripId: string, text: string, token?: string): P
 }
 
 /** Save a checked booking: it's pinned at its time and the day's other stops move around it (listed in
- * `displaced`). Owners and editors. */
+ * `displaced`). Owners and editors. Refused with 400 already_pinned for one saved before, or a 422 that says why
+ * (outside_trip_dates, invalid_time, pinned_overlap, must_visit_overlap, venue_unreachable). */
 export async function addBooking(tripId: string, booking: BookingCreate, token?: string): Promise<PinnedItemAdded> {
   const added = await request<PinnedItemAdded>(
     `/trips/${encodeURIComponent(tripId)}/bookings?${expectedVersion(tripId)}`,
@@ -2640,4 +2654,14 @@ export async function addBooking(tripId: string, booking: BookingCreate, token?:
   );
   rememberTripVersion(tripId, added.version);
   return added;
+}
+
+/** Remove an imported booking and its stop. Owners and editors. */
+export async function removeBooking(tripId: string, itemId: string, token?: string): Promise<void> {
+  const removed = await request<{ version: number }>(
+    `/trips/${encodeURIComponent(tripId)}/bookings/${encodeURIComponent(itemId)}?${expectedVersion(tripId)}`,
+    { method: "DELETE" },
+    token,
+  );
+  rememberTripVersion(tripId, removed.version);
 }

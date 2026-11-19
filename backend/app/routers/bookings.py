@@ -1,30 +1,41 @@
 """Importing bookings from a confirmation (Sprint 3 Story 8):
 
-  POST /trips/{tripId}/bookings/read     multipart `file` (a PDF or screenshot), or JSON {"text"} (a pasted email)
+  POST   /trips/{tripId}/bookings/read        multipart `file` (a PDF or screenshot), or JSON {"text"} (a pasted
+                                              email): the bookings in it, for the traveler to check and correct
+  POST   /trips/{tripId}/bookings             save a checked booking: pinned at its time, the day made room for it
+  DELETE /trips/{tripId}/bookings/{itemId}    remove one, and its stop
 
-Owners and editors only. Reads the bookings in it for the traveler to check and correct; nothing is saved. See
-app/services/booking_import.py.
+Owners and editors only; saving and removing take expectedVersion (409 trip_conflict when stale). Reading saves
+nothing (app/services/booking_import.py); saving and removing are pinned items of kind "booking"
+(app/services/bookings.py).
 """
 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
 from functools import partial
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Path, Request
 from fastapi.exceptions import RequestValidationError
+from google.cloud.firestore import Client as FirestoreClient
 from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile  # what request.form() gives (FastAPI's is a subclass)
 
 from app.config import Settings, get_settings
-from app.dependencies import require_profile, require_trip_role
+from app.dependencies import require_expected_version, require_profile, require_trip_role
 from app.errors import AttachmentTooLarge, ErrorResponse
+from app.firebase import get_db
 from app.rate_limit import limit_chat_uploads
-from app.schemas.bookings import BookingsRead, BookingText
+from app.schemas.bookings import BookingCreate, BookingsRead, BookingText
+from app.schemas.pinned_items import PinnedItemAdded, PinnedItemRemoved
 from app.schemas.trips import TripOut
 from app.schemas.users import UserOut
 from app.services import booking_import as service
+from app.services import bookings as saving
 from app.services.trip_ended import refuse_ended_trip_edits
+from recommendation_system.api import service as plan_service
 from recommendation_system.api.dependencies import get_places_client
 from recommendation_system.config import RecommenderConfig, get_recommender_config
 from recommendation_system.places import PlacesClient
@@ -107,3 +118,57 @@ async def read_booking(
         found = await service.read_booking_text(body.text, trip, completer, settings.groq_extract_model)
     found.bookings = await service.locate(found.bookings, partial(search, trip))
     return found
+
+
+_EDIT_ERRORS = {
+    401: {"model": ErrorResponse},
+    403: {"model": ErrorResponse},
+    404: {"model": ErrorResponse},
+    409: {"model": ErrorResponse, "description": "trip_conflict: the trip changed since expectedVersion."},
+    503: {"model": ErrorResponse},
+}
+
+
+@router.post(
+    "/{trip_id}/bookings",
+    response_model=PinnedItemAdded,
+    status_code=201,
+    responses={**_EDIT_ERRORS,
+               400: {"model": ErrorResponse, "description": "already_pinned: this booking was saved before."},
+               422: {"model": ErrorResponse, "description": (
+                   "outside_trip_dates, invalid_time, pinned_overlap, must_visit_overlap or venue_unreachable. "
+                   "Nothing is saved.")}},
+)
+async def save_booking(
+    body: BookingCreate,
+    trip: TripOut = Depends(require_trip_role("editor")),
+    expected_version: int = Depends(require_expected_version),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+    config: RecommenderConfig = Depends(get_recommender_config),
+) -> PinnedItemAdded:
+    """Save a booking the traveler checked: pinned on its day at its time (a hotel at check-in; an overnight flight
+    from departure to the end of its day), the stops it overlaps back in the suggestions (listed in `displaced`) and
+    an overlapped meal moved or dropped. Nothing is searched or planned again."""
+    await plan_service.wait_for_pending_save(trip.id)  # a generation still saving: its days come first
+    return await run_in_threadpool(partial(
+        saving.save_booking, db, trip.id, body, caller_uid=caller.uid, expected_version=expected_version,
+        config=config))
+
+
+@router.delete(
+    "/{trip_id}/bookings/{item_id}",
+    response_model=PinnedItemRemoved,
+    responses=_EDIT_ERRORS,
+)
+async def remove_booking(
+    item_id: Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{1,128}$")],
+    trip: TripOut = Depends(require_trip_role("editor")),
+    expected_version: int = Depends(require_expected_version),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> PinnedItemRemoved:
+    """Remove an imported booking and its stop (404 pinned_item_not_found for anything that isn't one)."""
+    await plan_service.wait_for_pending_save(trip.id)
+    return await run_in_threadpool(partial(
+        saving.remove_booking, db, trip.id, item_id, caller_uid=caller.uid, expected_version=expected_version))

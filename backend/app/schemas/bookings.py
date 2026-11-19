@@ -24,7 +24,7 @@ class _CamelModel(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
 
-def _clock(value: Optional[str]) -> Optional[str]:
+def hhmm(value: Optional[str]) -> Optional[str]:
     """"HH:MM" (24-hour), or None for anything that isn't a clock time."""
     if value is None:
         return None
@@ -61,7 +61,7 @@ class FoundBooking(_CamelModel):
     @field_validator("start_time", "end_time")
     @classmethod
     def _times(cls, value: Optional[str]) -> Optional[str]:
-        return _clock(value)
+        return hhmm(value)
 
     @field_validator("confirmation_number")
     @classmethod
@@ -71,6 +71,31 @@ class FoundBooking(_CamelModel):
             return None
         value = " ".join(value.split())
         return value if _CONFIRMATION.match(value) else None
+
+
+class BookingPlace(_CamelModel):
+    """Where a booking being saved is: a real place, matched when it was read or picked in the review."""
+
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    address: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)]] = None
+    lat: float = Field(ge=-90, le=90)
+    lng: float = Field(ge=-180, le=180)
+    place_id: Optional[Annotated[str, StringConstraints(max_length=200)]] = None
+
+
+class BookingCreate(_CamelModel):
+    """Body of POST /trips/{tripId}/bookings: a booking the traveler checked in the review. Times are checked by the
+    service (invalid_time), so a missing or reversed one gets that code rather than a generic validation error."""
+
+    type: BookingType
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    date: dt.date
+    start_time: Optional[str] = None
+    end_date: Optional[dt.date] = None
+    end_time: Optional[str] = None
+    confirmation_number: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=60)]] = None
+    venue: BookingPlace
+    notes: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)]] = None
 
 
 class BookingsRead(_CamelModel):

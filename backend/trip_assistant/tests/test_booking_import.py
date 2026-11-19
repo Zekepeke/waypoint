@@ -224,3 +224,63 @@ def test_empty_text_is_refused(harness: Harness, searches: list[str]) -> None:
     assert harness.client.post(URL, json={"text": "   "}).status_code == 422
     assert harness.client.post(URL, content=b"not json", headers={"content-type": "text/plain"}).status_code == 422
     assert harness.reader.calls == []
+
+
+# ---- saving and removing: who may (the saving itself is in app/tests/test_bookings.py, on the emulator) ----
+
+SAVE = {"type": "restaurant", "title": "Dinner at Le Comptoir", "date": "2026-11-03", "startTime": "19:30",
+        "endTime": "21:00", "confirmationNumber": "LCR-48213",
+        "venue": {"name": "Le Comptoir du Relais", "lat": 48.85, "lng": 2.34}}
+
+
+@pytest.fixture
+def saved(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Stands in for the Firestore writes: records each save and remove that got past the route's checks."""
+    from app.schemas.pinned_items import PinnedItem, PinnedItemAdded, PinnedItemRemoved
+    from app.services import bookings
+
+    calls: list[str] = []
+
+    def save(db: object, trip_id: str, body: object, **_: object) -> PinnedItemAdded:
+        calls.append("save")
+        item = PinnedItem(id="p1", title="Dinner", date="2026-11-03", start_time="19:30", end_time="21:00",
+                          venue={"name": "Le Comptoir du Relais", "lat": 48.85, "lng": 2.34}, kind="booking",
+                          added_by="u1", added_at="2026-11-01T00:00:00Z")
+        return PinnedItemAdded(item=item, version=2)
+
+    def remove(db: object, trip_id: str, item_id: str, **_: object) -> PinnedItemRemoved:
+        calls.append(f"remove {item_id}")
+        return PinnedItemRemoved(version=3)
+
+    monkeypatch.setattr(bookings, "save_booking", save)
+    monkeypatch.setattr(bookings, "remove_booking", remove)
+    return calls
+
+
+def test_owners_and_editors_can_save_and_remove(harness: Harness, saved: list[str]) -> None:
+    harness.as_user(EDITOR)
+    response = harness.client.post(f"/trips/{TRIP_ID}/bookings?expectedVersion=1", json=SAVE)
+    assert response.status_code == 201, response.text
+    assert response.json()["item"]["kind"] == "booking"
+    assert harness.client.delete(f"/trips/{TRIP_ID}/bookings/p1?expectedVersion=2").status_code == 200
+    assert saved == ["save", "remove p1"]
+
+
+@pytest.mark.parametrize("uid", [VIEWER, OUTSIDER])
+def test_viewers_and_outsiders_cant_save_or_remove(harness: Harness, saved: list[str], uid: str) -> None:
+    harness.as_user(uid)
+    assert harness.client.post(f"/trips/{TRIP_ID}/bookings?expectedVersion=1", json=SAVE).status_code in (403, 404)
+    assert harness.client.delete(f"/trips/{TRIP_ID}/bookings/p1?expectedVersion=1").status_code in (403, 404)
+    assert saved == []
+
+
+def test_saving_and_removing_need_the_version_the_page_saw(harness: Harness, saved: list[str]) -> None:
+    assert harness.client.post(f"/trips/{TRIP_ID}/bookings", json=SAVE).status_code == 400
+    assert harness.client.delete(f"/trips/{TRIP_ID}/bookings/p1").status_code == 400
+    assert saved == []
+
+
+def test_a_booking_without_a_located_place_is_refused(harness: Harness, saved: list[str]) -> None:
+    unlocated = {**SAVE, "venue": {"name": "Le Comptoir du Relais"}}
+    assert harness.client.post(f"/trips/{TRIP_ID}/bookings?expectedVersion=1", json=unlocated).status_code == 422
+    assert saved == []

@@ -25,7 +25,14 @@ from app.errors import (
     VenueUnreachable,
 )
 from app.repositories import trip_versions as versions
-from app.schemas.pinned_items import DisplacedStop, PinnedItem, PinnedItemAdded, PinnedItemCreate, PinnedItemRemoved
+from app.schemas.pinned_items import (
+    DisplacedStop,
+    PinnedItem,
+    PinnedItemAdded,
+    PinnedItemCreate,
+    PinnedItemRemoved,
+    PinnedKind,
+)
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import LatLng
 from recommendation_system.scheduling.pinned import (
@@ -49,7 +56,8 @@ def block_of(item: PinnedItem) -> FixedBlock:
     return FixedBlock(
         pinned_id=item.id, title=item.title, day=item.date, start=minutes(item.start_time),
         end=minutes(item.end_time), location=LatLng(item.venue.lat, item.venue.lng), venue_name=item.venue.name,
-        venue_place_id=item.venue.place_id, url=item.source_ref.url if item.source_ref else None)
+        venue_place_id=item.venue.place_id, url=item.source_ref.url if item.source_ref else None,
+        address=item.booking.address if item.booking else None)
 
 
 def placeable(items: Iterable[PinnedItem]) -> list[FixedBlock]:
@@ -134,7 +142,7 @@ def add_pinned_item(
     start, end = _check_times(body)
     item = PinnedItem(
         id=uuid.uuid4().hex, title=body.title, date=body.date, start_time=start, end_time=end, timezone=body.timezone,
-        venue=body.venue, kind=body.kind, source_ref=body.source_ref, added_by=caller_uid,
+        venue=body.venue, kind=body.kind, source_ref=body.source_ref, booking=body.booking, added_by=caller_uid,
         added_at=now or datetime.now(timezone.utc))
     out: dict[str, Any] = {}
 
@@ -184,15 +192,16 @@ def add_pinned_item(
 
 def remove_pinned_item(
     db: FirestoreClient, trip_id: str, item_id: str, *, caller_uid: str, expected_version: int,
+    kind: Optional[PinnedKind] = None,
 ) -> PinnedItemRemoved:
     """Take the item and its stop out. The rest of the plan stays exactly as it is (what made way for the item stays
-    in the suggestions)."""
+    in the suggestions). With `kind`, only an item of that kind is taken out (another is pinned_item_not_found)."""
     out: dict[str, Any] = {}
 
     def apply(transaction, trip_ref, data):  # type: ignore[no-untyped-def]
         out.clear()
         items = stored_items(data)
-        item = next((i for i in items if i.id == item_id), None)
+        item = next((i for i in items if i.id == item_id and (kind is None or i.kind == kind)), None)
         if item is None:
             raise PinnedItemNotFound()
         snap = _day_ref(db, trip_id, item.date).get(transaction=transaction)

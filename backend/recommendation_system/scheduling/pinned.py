@@ -45,6 +45,7 @@ class FixedBlock:
     venue_name: str
     venue_place_id: Optional[str] = None
     url: Optional[str] = None
+    address: Optional[str] = None  # a booking's street address (an event's venue name stands in for one)
 
 
 DisplacedReason = Literal["suggested", "meal_moved", "meal_dropped"]
@@ -83,7 +84,7 @@ def pinned_activity(block: FixedBlock) -> Activity:
         start_time=clock(block.start),
         end_time=clock(min(block.end, END_OF_DAY)),
         location=LatLngOut(lat=block.location.lat, lng=block.location.lng),
-        address=block.venue_name,
+        address=block.address or block.venue_name,
         website=block.url,
         reasons=[f"At {block.venue_name}"],
         photo_checked=True,  # an event's title isn't a place to look a photo up for
