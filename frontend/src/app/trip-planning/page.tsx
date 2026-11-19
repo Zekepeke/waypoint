@@ -4126,6 +4126,25 @@ function TripPlanningContent({
                           </div>
                         )}
 
+                        {/* The day's flights, as the trip's own page shows them: those that leave before the day's
+                            plans above them (on the day the traveler lands, the flight comes first), the evening's
+                            below. A day spent in the air says so. */}
+                        {dayGroup.kind !== "departure" && (() => {
+                          const flights = (logisticsByDate.get(dayGroup.planDate ?? "") ?? []).filter((i) => i.kind === "flight");
+                          const early = flights.filter((i) => i.when === "start");
+                          const inTheAir = dayGroup.kind === "transit" && dayGroup.locations.length === 0
+                            && !(rawPlanDays.find((d) => d.date === dayGroup.planDate)?.driveMinutes);
+                          if (early.length === 0 && !inTheAir) return null;
+                          return (
+                            <div className="px-1 space-y-2" data-testid="day-flights-before">
+                              {inTheAir && (
+                                <p className="text-xs text-muted">Getting there: nothing is planned until you land.</p>
+                              )}
+                              <div className="relative space-y-2"><LogisticsTimeline items={early} /></div>
+                            </div>
+                          );
+                        })()}
+
                         {/* Activity tiles for this day, with a slot before, between and after them to add a place,
                             and drag and drop to rearrange them (also across days). */}
                         <PersonalPlanDay day={planDateOf(dayGroup.dayNumber)} personal={personal} groupVisits={candidatesFromLocations(dayGroup.locations)} firstNumber={firstPinNumber(mapLocations, planDateOf(dayGroup.dayNumber))}>
@@ -4390,6 +4409,15 @@ function TripPlanningContent({
                           {renderSlot(dayGroup, dayGroup.locations.length)}
                         </div>
                         </PersonalPlanDay>
+                        {dayGroup.kind !== "departure" && (() => {
+                          const late = (logisticsByDate.get(dayGroup.planDate ?? "") ?? [])
+                            .filter((i) => i.kind === "flight" && i.when === "end");
+                          return late.length > 0 ? (
+                            <div className="px-1 mt-2 relative space-y-2" data-testid="day-flights-after">
+                              <LogisticsTimeline items={late} />
+                            </div>
+                          ) : null;
+                        })()}
                       </section>
                     );
                   })

@@ -654,3 +654,17 @@ describe("picking another flight", () => {
     expect(fetchMock.mock.calls.some(([u]) => new URL(u as string).pathname === "/trips/trip-1/generate")).toBe(false);
   });
 });
+
+
+describe("the trip's flights in the plan", () => {
+  it("shows the flight there on the day it lands, before the day's plans", async () => {
+    const morning = { ...EARLY_FLIGHT, segments: [{ ...EARLY_FLIGHT.segments[0], departingAt: "2026-11-02T06:00:00" }] };
+    flightRoute = { hasFlight: true, flight: morning, options: [morning] };
+    await openTrip("editor");
+    const before = await screen.findByTestId("day-flights-before");
+    expect(before).toHaveTextContent("Flight ORD → BCN");
+    // It comes before the day's first stop.
+    const firstStop = screen.getAllByText("Sagrada Família")[0];
+    expect(before.compareDocumentPosition(firstStop) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});

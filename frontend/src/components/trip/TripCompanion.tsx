@@ -381,7 +381,11 @@ export default function TripCompanion({
           {morning.length > 0 && <TravelRows items={morning} label="Before the day's plans" />}
           {stops.length === 0 ? (
             dayLogistics.length === 0 && <p className="wp-body-sm wp-companion-muted">
-              {current?.kind === "departure" ? "Heading home today." : current?.kind === "transit" ? "A day on the road." : "Nothing planned: a free day."}
+              {current?.kind === "departure" ? "Heading home today."
+                : current?.kind === "transit"
+                  ? (plan.days?.find((d) => d.date?.slice(0, 10) === current?.planDate?.slice(0, 10))?.driveMinutes
+                    ? "A day on the road." : "Getting there: nothing is planned until you land.")
+                  : "Nothing planned: a free day."}
             </p>
           ) : (
             <ol className="wp-companion-stops">
