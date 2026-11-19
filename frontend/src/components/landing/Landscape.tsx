@@ -5,12 +5,12 @@ import { useEffect, useRef } from "react";
 import {
   DARK_FRAMES,
   FRAMES,
-  STOP_X,
-  VIEW_H,
-  VIEW_W,
   HANDOFF,
   SET_DEPTH,
   finaleRise,
+  STOP_X,
+  VIEW_H,
+  VIEW_W,
   geometry,
   lerp,
   locate,
@@ -20,7 +20,7 @@ import {
   peakRise,
   rgbString,
   ridgeRise,
-  skyArc,
+  sunAt,
   type ColorToken,
   type FrameName,
   type LandFrame,
@@ -54,13 +54,13 @@ const STARS = (() => {
   }));
 })();
 
+const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+
 /** Space kept between the closing scene's content and the tallest peak, and between the orb and the ridge, in px. */
 const CTA_GAP = 32;
 const ORB_GAP = 10;
-/** The top of the travelling body's arc, as a share of the viewport height. */
-const NOON = 0.14;
-/** How quickly the bodies catch up with the scroll each frame (0 to 1); lower is floatier. */
-const GLIDE = 0.1;
+/** Space between the sun and the heading it rides above, and between its arc's top and the nav bar, in px. */
+const SUN_GAP = 18;
 /** How long the sky takes to cross-fade when the theme flips, in ms. */
 const THEME_FADE = 800;
 
@@ -71,6 +71,13 @@ interface Layout {
   /** Where the closing content starts and ends, measured from the top of the scene (the top of the viewport at rest). */
   ctaContentTop: number;
   ctaContentBottom: number;
+  /** The trips scene's eyebrow ("Suggested for you"): its left edge and its top's document y, for the sun to ride
+   * above; and the bottom of the site's nav bar, which the sun stays under. */
+  shelfHeadLeft: number;
+  shelfHeadTop: number;
+  /** The right edge of the trips scene's title ("Start from someone else's good idea"). */
+  shelfTitleRight: number;
+  navBottom: number;
 }
 
 /** Document y where each scene starts holding its frame and where it lets go, and the closing scene's fit. */
@@ -110,7 +117,25 @@ function measure(vh: number, pxPerUnit: number): Layout | null {
   const final = FRAMES.final;
   const room = vh - ctaContentBottom - CTA_GAP - (final.lift ?? 0) * vh - peakRise(final.amp) * pxPerUnit;
   const finalReveal = Math.max(0.1, Math.min(final.reveal ?? 0.32, room / vh));
-  return { stations, finalReveal, ctaContentTop, ctaContentBottom };
+  const head = trips.el.querySelector<HTMLElement>(".wp-eyebrow, h2");
+  const headBox = head?.getBoundingClientRect();
+  // The title's text, not its box (a heading's box runs the width of its column).
+  const title = trips.el.querySelector<HTMLElement>("h2");
+  let titleRight = headBox ? headBox.right : 64;
+  if (title) {
+    const range = document.createRange();
+    range.selectNodeContents(title);
+    const rects = [...range.getClientRects()];
+    if (rects.length) titleRight = Math.max(...rects.map((r) => r.right));
+  }
+  const nav = document.querySelector("header");
+  return {
+    stations, finalReveal, ctaContentTop, ctaContentBottom,
+    shelfHeadLeft: headBox ? headBox.left : 64,
+    shelfHeadTop: headBox ? headBox.top + window.scrollY : trips.top,
+    shelfTitleRight: titleRight,
+    navBottom: nav ? Math.max(0, nav.getBoundingClientRect().bottom) : 0,
+  };
 }
 
 const isDark = () => document.documentElement.dataset.theme === "dark";
@@ -160,7 +185,9 @@ export default function Landscape() {
     let themeTo = theme;
     let themeStart = 0;
     // How far along its arc the travelling body is drawn, easing toward where the scroll says it should be.
-    let travelS: number | null = null;
+    // Where the closing bodies rest (centers, in px), measured once per layout rather than every frame: reading
+    // offsetLeft/Top right after writing styles would make the browser lay the page out again on every scroll frame.
+    let rests: { moon: { x: number; y: number; h: number }; sun: { x: number; y: number; h: number } } | null = null;
 
     // Content above the ridges has to clear their real height, not their average: publish the tallest crest the trips
     // scene's land reaches, so the shelf can leave exactly that much room (TripShelf's padding reads it).
@@ -234,70 +261,69 @@ export default function Landscape() {
       if (flag !== skyFlag) html.dataset.lpSky = skyFlag = flag;
 
       const along = (p: number, q: number) => p + (q - p) * t;
-      const ridgeAt = (screenX: number) => landBox.top + g.crest((screenX - landBox.left) / pxPerUnit) * pxPerUnit;
 
       // Where each closing body rests: top right on wide screens; on phones, in the gap between the closing
-      // content and the peaks. The travelling body sets at exactly that spot.
-      const peaksTop = vh * (1 - finalReveal - (FRAMES.final.lift ?? 0)) - peakRise(FRAMES.final.amp) * pxPerUnit;
+      // content and the peaks. The travelling body sets right under that spot, and the closing body rises from there.
       const finales: [HTMLDivElement | null, number][] = [
         [finaleMoonRef.current, 1 - theme],
         [finaleSunRef.current, theme],
       ];
-      for (const [el] of finales) {
-        if (!el) continue;
-        if (vw < 768) {
-          const h = el.offsetHeight;
-          el.style.top = `${Math.min((ctaContentBottom + peaksTop) / 2 - h / 2, peaksTop - h - ORB_GAP).toFixed(0)}px`;
-        } else {
-          el.style.top = "";
+      if (!rests) {
+        const peaksTop = vh * (1 - finalReveal - (FRAMES.final.lift ?? 0)) - peakRise(FRAMES.final.amp) * pxPerUnit;
+        for (const [el] of finales) {
+          if (!el) continue;
+          if (vw < 768) {
+            const h = el.offsetHeight;
+            el.style.top = `${Math.min((ctaContentBottom + peaksTop) / 2 - h / 2, peaksTop - h - ORB_GAP).toFixed(0)}px`;
+          } else {
+            el.style.top = "";
+          }
         }
+        const restOf = (el: HTMLDivElement | null) =>
+          el ? { x: el.offsetLeft + el.offsetWidth / 2, y: el.offsetTop + el.offsetHeight / 2, h: el.offsetHeight } : null;
+        const moon = restOf(finaleMoonRef.current) ?? { x: vw * 0.8, y: vh * 0.2, h: 64 };
+        rests = { moon, sun: restOf(finaleSunRef.current) ?? moon };
       }
-      // offsetLeft/Top ignore transforms, so this is the resting spot even mid-rise.
-      const restOf = (el: HTMLDivElement) => ({ x: el.offsetLeft + el.offsetWidth / 2, y: el.offsetTop + el.offsetHeight / 2 });
-      const moonRest = finaleMoonRef.current ? restOf(finaleMoonRef.current) : { x: vw * 0.8, y: vh * 0.2 };
-      const sunRest = finaleSunRef.current ? restOf(finaleSunRef.current) : moonRest;
-      const handoffX = lerp(moonRest.x, sunRest.x, theme);
+      const ridgeAt = (screenX: number) => landBox.top + g.crest((screenX - landBox.left) / pxPerUnit) * pxPerUnit;
 
-      // The travelling body follows one fixed arc for the whole page: up from below the bottom-left of the screen, over
-      // the top mid-page, and down past the bottom edge where the closing body rests. The arc is measured against the
-      // viewport, not the hills (which reshape scene by scene), and nothing on the page moves it: it passes behind the
-      // content (the sky sits under everything) rather than steering around it. Only its progress along the arc is
-      // eased, and both coordinates come from that one value, so it never wanders off the curve.
+      // The travelling body rides up with the trips scene just above its heading, then arcs over and down to the
+      // right and sets behind the ridges under the closing body's spot (sunAt). Straight from the scroll position,
+      // with nothing easing it, so it keeps pace with the page exactly.
       const finalY = stations[stations.length - 1].y;
-      const sTarget = Math.max(0, Math.min(1, y / Math.max(1, finalY)));
+      const s = Math.max(0, Math.min(1, y / Math.max(1, finalY)));
       const travelSun = travelSunRef.current;
       const travelMoon = travelMoonRef.current;
       if (travelSun && travelMoon) {
         const r = travelSun.offsetWidth / 2;
-        if (travelS === null) travelS = sTarget;
-        else {
-          travelS += (sTarget - travelS) * GLIDE;
-          if (Math.abs(sTarget - travelS) > 0.0002) schedule();
-          else travelS = sTarget;
-        }
-        const { p, h, below } = skyArc(travelS);
-        const horizon = vh + r; // just below the bottom of the screen: it rises into view and sets out of it
-        const x = lerp(0.07 * vw, handoffX, p);
-        const top = vh * NOON + r;
-        const ty = horizon + (top - horizon) * h + below * r;
-        const transform = `translate(${(x - r).toFixed(1)}px, ${(ty - r).toFixed(1)}px)`;
-        // Past the handoff it has set; the closing body takes over.
-        const up = travelS < HANDOFF ? 1 : 0;
+        const lift = vh * 0.08;
+        const pos = sunAt(y, {
+          x0: layout.shelfHeadLeft + r + 8,
+          xApex: Math.min(layout.shelfTitleRight + SUN_GAP * 2 + r, vw - r - 16),
+          riding: layout.shelfHeadTop - SUN_GAP - r,
+          startY: vh,
+          apexY: Math.max(layout.navBottom + SUN_GAP + r + lift * 0.75, vh * 0.12),
+          lift,
+          endX: lerp(rests.moon.x, rests.sun.x, theme),
+          endY: vh + r * (1 + SET_DEPTH),
+          end: HANDOFF * finalY,
+        });
+        const transform = `translate3d(${(pos.x - r).toFixed(2)}px, ${(pos.y - r).toFixed(2)}px, 0)`;
+        const up = s < HANDOFF ? 1 : 0;
         travelSun.style.transform = transform;
         travelMoon.style.transform = transform;
         travelSun.style.opacity = String(up * (1 - theme));
         travelMoon.style.opacity = String(up * theme);
         // Low in the sky the sun warms toward terracotta, as at sunrise and sunset.
+        const h = clamp01((vh - pos.y) / (vh * 0.75));
         travelSun.style.backgroundColor = rgbString(mixRGB(color("--palette-sun"), color("--palette-terracotta"), (1 - h) ** 2 * 0.55));
       }
 
-      // The closing body rises straight up out of the ridge from the point where the other one set.
-      const s = travelS ?? sTarget;
+      // The closing body rises straight up out of the ridge, under its spot, once the other one has set there.
       const rise = finaleRise(s);
       for (const [el, weight] of finales) {
         if (!el) continue;
-        const rest = restOf(el);
-        const start = ridgeAt(rest.x) + SET_DEPTH * (el.offsetHeight / 2);
+        const rest = el === finaleSunRef.current ? rests.sun : rests.moon;
+        const start = ridgeAt(rest.x) + SET_DEPTH * (rest.h / 2);
         el.style.transform = `translateY(${(Math.max(0, start - rest.y) * (1 - rise)).toFixed(1)}px)`;
         el.style.opacity = String(s > HANDOFF ? weight : 0);
       }
@@ -310,6 +336,7 @@ export default function Landscape() {
     }
     const remeasure = () => {
       layout = null;
+      rests = null;
       publishRidge();
       schedule();
     };

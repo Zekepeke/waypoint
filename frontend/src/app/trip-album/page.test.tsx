@@ -641,6 +641,25 @@ describe("a trip's shared photo album", () => {
       expect(travelApi.setActivityDone).toHaveBeenCalledWith("trip-1", 2, "belem", "group", true);
     });
 
+    it("when check-offs overlap, waits for the last, then asks for the state that has them all", async () => {
+      const done = (key: string) => ({ scope: "group", day: 2, activityKey: key, name: key, checkedAt: "2026-06-02T10:00:00Z",
+                                       checkedBy: "uid-1", checkedByUsername: "traveler" });
+      const answers: ((v: unknown) => void)[] = [];
+      travelApi.setActivityDone.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+      render(<TripAlbumPage />);
+      await waitFor(() => expect(screen.getByTestId("companion")).toHaveAttribute("data-day", "2"));
+      const loads = travelApi.getTravelState.mock.calls.length;
+      await userEvent.click(screen.getByRole("button", { name: "Check off Belém Tower" }));
+      await userEvent.click(screen.getByRole("button", { name: "Check off Belém Tower" }));
+      // The first answered is from before the second was saved: not shown.
+      await act(async () => answers[0](travelState({ checkoffs: [done("belem")] })));
+      expect(screen.getByTestId("companion")).toHaveAttribute("data-checked", "0");
+      travelApi.getTravelState.mockResolvedValue(travelState({ checkoffs: [done("belem"), done("tower")] }));
+      await act(async () => answers[1](travelState({ checkoffs: [done("belem")] })));
+      await waitFor(() => expect(screen.getByTestId("companion")).toHaveAttribute("data-checked", "2"));
+      expect(travelApi.getTravelState.mock.calls.length).toBe(loads + 1);
+    });
+
     it("finishing the day moves the trip on to the next one", async () => {
       api.finishTravelDay.mockResolvedValue({ ...WORKSPACE.trip, status: "traveling", currentDay: 3, version: 5,
         completedDays: { "1": { at: "", by: "uid-2" }, "2": { at: "", by: "uid-1" } } });

@@ -288,7 +288,7 @@ function AddMenu({ open, onToggle, onPhotos, onJournal, disabled }: {
 
 function AlbumContent() {
   const tripId = useSearchParams().get("id");
-  const { firebaseUser } = useAuth();
+  const { firebaseUser, profile } = useAuth();
   const uid = firebaseUser?.uid ?? null;
   const [workspace, setWorkspace] = useState<TripWorkspace | null>(null);
   const [photos, setPhotos] = useState<AlbumPhoto[] | null>(null);
@@ -354,6 +354,41 @@ function AlbumContent() {
     };
   }, [tripId, uid]);
 
+  // The checklist shows a check-off at once and sends it in the background, so several can be in flight together.
+  // Each answer is the whole state, and one answered early may not have the others yet: the state is taken once the
+  // last is answered (asked for again when they overlapped, so every one is in it).
+  const checksInFlight = useRef(0);
+  const checksOverlapped = useRef(false);
+  const checkFailed = useRef(false);
+  const checkEdits = useRef(0);
+  async function setDone(day: number, key: string, scope: CheckoffScope, done: boolean) {
+    if (!tripId) return;
+    if (checksInFlight.current > 0) checksOverlapped.current = true;
+    checksInFlight.current += 1;
+    checkEdits.current += 1;
+    let answer: TravelState | null = null;
+    let failure: unknown = null;
+    try {
+      answer = await setActivityDone(tripId, day, key, scope, done);
+    } catch (err) {
+      failure = err;
+      checkFailed.current = true;
+    }
+    try {
+      if (checksInFlight.current === 1) {
+        const stale = checksOverlapped.current || checkFailed.current;
+        const state = stale ? await getTravelState(tripId).catch(() => answer) : answer;
+        if (state) setTravel(state);
+      }
+    } finally {
+      checksInFlight.current -= 1;
+      if (checksInFlight.current === 0) {
+        checksOverlapped.current = false;
+        checkFailed.current = false;
+      }
+    }
+    if (failure) throw failure;
+  }
   // Live: everyone's new photos and entries show up without a reload. Asked for again every LIVE_MS while the page is
   // on screen, and at once when it's come back to (another tab, the phone unlocked); never while it's hidden.
   const finished = Boolean(workspace?.trip.finishedAt);
@@ -362,13 +397,16 @@ function AlbumContent() {
     let live = true;
     const refresh = () => {
       if (document.visibilityState !== "visible") return;
+      const edits = checkEdits.current;
       Promise.all([getTripAlbum(tripId), getTripJournal(tripId), getTravelState(tripId), getPlaceReviews(tripId)])
         .then(([album, notes, state, placeReviews]) => {
           if (!live) return;
           setPhotos(album.photos);
           setRemaining(album.remaining);
           setJournal(notes.entries);
-          setTravel(state); // other members' check-offs, and the day they've moved the trip on to
+          // Other members' check-offs, and the day they've moved the trip on to; not when the member checked something
+          // off meanwhile (this answer may be from before it).
+          if (checkEdits.current === edits && checksInFlight.current === 0) setTravel(state);
           setReviews(placeReviews);
         })
         .catch(() => {}); // tried again on the next tick
@@ -409,10 +447,6 @@ function AlbumContent() {
   const ended = Boolean(trip?.endedAt) || travel?.status === "completed" || trip?.status === "completed";
 
   // Check off one of the current day's activities, or undo it: the answer is the trip's whole travel state.
-  const setDone = useCallback(async (day: number, key: string, scope: CheckoffScope, done: boolean) => {
-    if (!tripId) return;
-    setTravel(await setActivityDone(tripId, day, key, scope, done));
-  }, [tripId]);
   // Review a place the member checked off (or edit their review), and delete their own.
   const saveReview = useCallback(async (key: string, stars: number, text: string) => {
     if (!tripId) return;
@@ -836,7 +870,7 @@ function AlbumContent() {
             onOpenJournal={(e) => setOpenedEntry(e)}
             readOnly={ended}
             travel={travel} onSetDone={setDone} onFinishDay={finishDay} myPlans={myPlans}
-            reviews={reviews} myUid={uid} onSaveReview={saveReview} onDeleteReview={deleteReview}
+            reviews={reviews} myUid={uid} myUsername={profile?.username ?? null} onSaveReview={saveReview} onDeleteReview={deleteReview}
             onWriteAbout={writeAbout}
             onPhotoAdded={(added) => {
               setPhotos((list) => [...(list ?? []), added]);

@@ -160,7 +160,7 @@ export default function MapPlaceCard({
             </div>
           </div>
         )}
-        {actions && <div className="mt-2">{actions}</div>}
+        {actions && <div className="mt-2 grid gap-2 justify-items-start">{actions}</div>}
       </div>
       <button type="button" className="tp-fullmap-close" onClick={onClose} aria-label="Close">
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">

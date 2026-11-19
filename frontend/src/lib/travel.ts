@@ -66,6 +66,31 @@ export async function getTravelState(tripId: string): Promise<TravelState> {
   return remember(tripId, await apiRequest<TravelState>(`${base(tripId)}/travel`));
 }
 
+/** A check-off made (or undone) here but not yet answered by the backend: shown at once, over what it last said. */
+export interface PendingCheck {
+  scope: CheckoffScope;
+  day: number;
+  activityKey: string;
+  /** The check-off to show, or null for one undone. */
+  checkoff: Checkoff | null;
+}
+
+export const checkId = (scope: CheckoffScope, day: number, key: string) => `${scope}|${day}|${key}`;
+
+/** The check-offs with the pending ones laid over them: checked-off ones added (or kept), undone ones removed. */
+export function withPendingChecks(checkoffs: Checkoff[], pending: Iterable<PendingCheck>): Checkoff[] {
+  const byId = new Map(checkoffs.map((c) => [checkId(c.scope, c.day, c.activityKey), c]));
+  for (const p of pending) {
+    const id = checkId(p.scope, p.day, p.activityKey);
+    if (p.checkoff) {
+      if (!byId.has(id)) byId.set(id, p.checkoff); // checking off one already checked keeps the first time
+    } else {
+      byId.delete(id);
+    }
+  }
+  return [...byId.values()];
+}
+
 /** Check off one of the current day's activities (done: true) or undo it. Answers with the whole state. */
 export async function setActivityDone(
   tripId: string, day: number, key: string, scope: CheckoffScope, done: boolean,

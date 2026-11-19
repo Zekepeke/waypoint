@@ -2932,8 +2932,9 @@ export default function TripMap({
       {!loading && !error && (
         <div
           className={`absolute top-4 ${selectedFlight || tripType === "destination" ? "" : "left-4"} flex flex-col items-start gap-2 pointer-events-none`}
-          // Beside the flight button (its width is set by the planning page, 1rem in from the edge), 0.5rem apart.
-          style={{ zIndex: PIN_Z_MAX + 10, ...(selectedFlight || tripType === "destination" ? { left: "calc(var(--flight-widget-w, 8rem) + 1.5rem)" } : {}) }}
+          // Beside the flight button (its width is set by the planning page, 1rem in from the edge), 0.5rem apart; in the
+          // top-left corner, 1rem in, where there's no flight button (a started trip's map).
+          style={{ zIndex: PIN_Z_MAX + 10, ...(selectedFlight || tripType === "destination" ? { left: "calc(var(--flight-widget-w, -0.5rem) + 1.5rem)" } : {}) }}
         >
           {/* Only when there's a badge to show: an empty row would still take the column's gap and push the
               Locations panel below the other pills along the top of the map. */}
