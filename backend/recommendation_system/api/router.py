@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import inspect
 from functools import partial
 from datetime import datetime, timezone
+import logging
 from typing import Annotated, Optional
 
 from pydantic import ValidationError
@@ -70,8 +72,11 @@ from recommendation_system.schemas.plan_edit import PlanEditRequest
 from recommendation_system.schemas.responses import PlanSaved
 from recommendation_system.schemas.request import check_off_path
 from recommendation_system.search import off_path_km
-from scheduling.trip_input_adapter import convert_detour_to_km, trip_json_to_generate_request
+from app.schemas.flights import FlightRouteResponse, SideTripFlights
+from scheduling.trip_input_adapter import convert_detour_to_km, flight_times_from, trip_json_to_generate_request
 from app.services.trip_ended import refuse_ended_trip_edits
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/trips", tags=["recommendations"], dependencies=[Depends(refuse_ended_trip_edits)])  # an ended trip takes no edits
 
@@ -127,7 +132,11 @@ async def generate(
     else:  # the trip's own list is the only one planned: a list in the body can't bring back a removed place
         payload = payload.model_copy(update={"must_visit": from_trip.must_visit})
 
-    payload = await _with_side_trip_flights(db, trip, payload)
+    # The side trips' flights and the trip's own (looked for now if never yet), side by side, then the plan starts
+    # after each lands.
+    (payload, side_flights), flight_route = await asyncio.gather(
+        _with_side_trip_flights(db, trip, payload), _trip_flight_for_plan(db, trip, caller, payload))
+    payload = _with_flight_times(trip, payload, flight_route, side_flights)
 
     timings: dict[str, float] = {}
     result = await service.generate_for_trip(
@@ -154,12 +163,15 @@ async def generate(
     return result
 
 
-async def _with_side_trip_flights(db: FirestoreClient, trip: TripOut, payload: GenerateRequest) -> GenerateRequest:
+async def _with_side_trip_flights(
+    db: FirestoreClient, trip: TripOut, payload: GenerateRequest,
+) -> tuple[GenerateRequest, Optional[SideTripFlights]]:
     """A destination trip with extra destinations: are they flown to, or (no flight found) driven? Searches the flights
-    (or reuses the stored answer for the same search) and sets how the plan reaches them, with the reason."""
+    (or reuses the stored answer for the same search) and sets how the plan reaches them, with the reason. Also hands
+    back the flights, as the traveler sees them, for the plan to start each side trip after its flight lands."""
     if payload.trip_type != "destination" or len(payload.stops) < 2 or not trip.preferences.suggest_transport:
         # (flight suggestions off: no flights are searched; the extras are still reached the usual way, by air)
-        return payload.model_copy(update={"additional_mode": "flight", "additional_note": None})
+        return payload.model_copy(update={"additional_mode": "flight", "additional_note": None}), None
     from datetime import timedelta
 
     from app.services.flights.side_trips import resolve_side_trips
@@ -170,12 +182,49 @@ async def _with_side_trip_flights(db: FirestoreClient, trip: TripOut, payload: G
             db, trip.id, trip.side_trip_flights, payload.stops[0].name, [s.name for s in payload.stops[1:]], dates,
             getattr(trip.preferences, "preferred_airline", None))
     except TripTooShort:
-        return payload  # the plan says so, with its own error
+        return payload, None  # the plan says so, with its own error
     if found is not None:
         found = found.for_traveler(trip.preferences.preferred_airlines, trip.preferences.excluded_airlines)
     if found is None or found.mode == "flight":
-        return payload.model_copy(update={"additional_mode": "flight", "additional_note": None})
-    return payload.model_copy(update={"additional_mode": "road", "additional_note": found.note})
+        return payload.model_copy(update={"additional_mode": "flight", "additional_note": None}), found
+    return payload.model_copy(update={"additional_mode": "road", "additional_note": found.note}), found
+
+
+async def _trip_flight_for_plan(
+    db: FirestoreClient, trip: TripOut, caller: UserOut, payload: GenerateRequest,
+) -> Optional[FlightRouteResponse]:
+    """The flight the trip shows (the one Waypoint picked, or the traveler's own pick), as the traveler sees it. A
+    destination trip whose flight was never looked for has it looked for now, as the planning page would right after,
+    so its very first plan already starts after that flight; picking another plans the trip again around it."""
+    if payload.trip_type != "destination" or not trip.preferences.suggest_transport:
+        return None
+    if trip.flight_route is not None:
+        return trip.flight_route
+    from app.routers.trips import _trip_flight_route
+
+    prefs = trip.preferences
+    try:
+        found = await _trip_flight_route(False, trip, caller, db)
+        return found.for_traveler(prefs.preferred_airlines, prefs.excluded_airlines)
+    except Exception as exc:  # no flight to plan around: every day in full, as without one
+        logger.warning("Couldn't look up trip %s's flight before planning: %r", trip.id, exc)
+        return None
+
+
+def _with_flight_times(
+    trip: TripOut, payload: GenerateRequest, flight_route: Optional[FlightRouteResponse],
+    side_flights: Optional[SideTripFlights],
+) -> GenerateRequest:
+    """When the trip's flights land, so nothing is planned before then (scheduling/flights.py): the trip's own flight
+    and each side trip's."""
+    if payload.trip_type != "destination" or not trip.preferences.suggest_transport:
+        return payload.model_copy(update={"flight_times": None})
+    side = side_flights if side_flights is not None else trip.side_trip_flights
+    times = flight_times_from(
+        flight_route.model_dump(by_alias=True, mode="json") if flight_route is not None else None,
+        side.model_dump(by_alias=True, mode="json") if side is not None else None,
+        payload.start_date, payload.end_date)
+    return payload.model_copy(update={"flight_times": times})
 
 
 @router.get(

@@ -84,3 +84,22 @@ def test_flights_dont_change_a_road_trip_or_the_day_home(config):
     road = make_request(tripType="road_trip", endDate="2026-11-05", stops=[stop("Dallas"), stop("Austin")],
                         flightTimes={"arriveAt": "2026-11-03T10:00:00"})
     assert arrivals(road, dates, config).in_transit == frozenset()
+
+
+def test_the_trips_flight_times_are_read_from_the_flight_it_shows():
+    from scheduling.trip_input_adapter import flight_times_from
+
+    seg = lambda arr: {"arrivingAt": arr}  # noqa: E731
+    route = {"hasFlight": True, "flight": {"segments": [seg("2026-11-02T08:55:00"), seg("2026-11-02T20:30:00+01:00")]}}
+    side = {"mode": "flight", "legs": [{"index": 0, "flight": {"segments": [seg("2026-11-05T12:40:00")]}},
+                                       {"index": 1, "flight": None}]}
+    times = flight_times_from(route, side, "2026-11-02", "2026-11-08")
+    assert times is not None
+    assert times.arrive_at == datetime(2026, 11, 2, 20, 30)  # the last segment's, at its own clock time
+    assert [(leg.index, leg.arrive_at) for leg in times.legs] == [(0, datetime(2026, 11, 5, 12, 40))]
+    # No flight, a flight found without times, or one landing outside the trip: nothing to plan around.
+    assert flight_times_from({"hasFlight": False}, None, "2026-11-02", "2026-11-08") is None
+    assert flight_times_from({"hasFlight": True, "flight": {"segments": []}}, None, "2026-11-02", "2026-11-08") is None
+    assert flight_times_from(route, None, "2026-12-01", "2026-12-05") is None
+    # Side trips driven (no flight found for one of them) aren't flown.
+    assert flight_times_from(None, {**side, "mode": "road"}, "2026-11-02", "2026-11-08") is None

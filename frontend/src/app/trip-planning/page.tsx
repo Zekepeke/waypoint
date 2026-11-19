@@ -58,6 +58,7 @@ import {
 } from "@/lib/api";
 import { attachAirports, buildFlightLegs, placeFlightLegs } from "@/lib/flightLegs";
 import { buildTripLogistics } from "@/lib/calendarLogistics";
+import { landingOf, landingText } from "@/lib/flightLanding";
 import { LogisticsTimeline } from "@/components/calendar/TripLogistics";
 import { auth } from "@/lib/firebase";
 import { Button, Modal, Toast } from "@/components/ui";
@@ -495,6 +496,10 @@ function TripPlanningContent({
   }, []);
   // Whether the traveler has rearranged the generated plan: re-planning would replace that.
   const [editedByHand, setEditedByHand] = useState(false);
+  // A newly picked flight lands at a different time, and the plan has the traveler's own changes: asked before the
+  // days are planned again around it (which replaces them). `landsAt`: when it lands, as the airline gives it.
+  const [flightReplan, setFlightReplan] = useState<{ landsAt: string | null } | null>(null);
+  const [replanningForFlight, setReplanningForFlight] = useState(false);
 
   // Look up the photos of the plan's visits and the top suggestions as soon as they arrive, so those cards paint at
   // once; every other card looks its photo up when scrolled to. Leaving the page drops whatever is still queued.
@@ -1737,6 +1742,8 @@ function TripPlanningContent({
     () => (sideLegPicksFor.tripId === tripId ? sideLegPicksFor.picks : {}),
     [sideLegPicksFor, tripId]
   );
+  // The step after a flight is picked (afterFlightPicked, below), current on every render for the callback here.
+  const afterFlightPickedRef = useRef<((before: FlightRouteResult | null | undefined, picked: FlightRouteResult) => void) | null>(null);
   const pickSideLeg = React.useCallback(
     (legIndex: number, flight: FlightRouteResult) => {
       setSideLegPicksFor((prev) => ({
@@ -1747,9 +1754,11 @@ function TripPlanningContent({
       const key = (f: FlightRouteResult) => (f.id || f.flightNumber || "").trim().replace(/\s+/g, "").toUpperCase();
       const optionIndex = leg?.options?.findIndex((o) => key(o) !== "" && key(o) === key(flight)) ?? -1;
       if (!tripId || optionIndex < 0) return; // nothing to match it to: the pick stays for this visit only
+      const before = sideLegPicks[legIndex] ?? leg?.flight ?? null;
       void selectSideTripFlight(tripId, legIndex, optionIndex)
         .then((saved) => {
           setSideTripFlightsFor({ tripId, flights: saved });
+          afterFlightPickedRef.current?.(before, flight);
           setSideLegPicksFor((prev) => {
             if (prev.tripId !== tripId) return prev;
             const rest = { ...prev.picks };
@@ -1761,7 +1770,7 @@ function TripPlanningContent({
           // not saved (the trip changed meanwhile, or offline): the pick still shows for this visit
         });
     },
-    [tripId, sideTripFlights]
+    [tripId, sideTripFlights, sideLegPicks]
   );
   // The flights of a destination trip (A to B, B to C, C to B, B to A…), each a pseudo-day in the day bar: no itinerary
   // day, just that flight's path highlighted on the map.
@@ -2292,6 +2301,42 @@ function TripPlanningContent({
     (planDates[0] !== loadedTrip?.startDate ||
       planDates[planDates.length - 1] !== loadedTrip?.endDate ||
       planDates.length !== tripDayCount);
+
+  /** Plan the days again around the trip's flights (the search is reused, so it's quick): nothing before landing. */
+  async function replanAroundFlight(landsAt: string | null) {
+    if (!tripId) return;
+    setReplanningForFlight(true);
+    setCurrentSaveStatus("Replanning…");
+    try {
+      await flushPlanSave();
+      const token = (await firebaseUser?.getIdToken()) ?? undefined;
+      await generateAndGetPlan(tripId, token);
+      await refreshWorkspaceRef.current?.({ force: true }); // shows the new plan as the backend stored it
+      setEditedByHand(false);
+      setPlanFailed(false);
+      setCurrentSaveStatus("Saved to cloud");
+      flash(landsAt ? `Planned around your flight: it lands ${landingText(landsAt)}.` : "Planned around your flight.", 4500);
+    } catch (err) {
+      setCurrentSaveStatus("Not saved");
+      if (isPlanGenerationFailed(err)) showPlanGenerationFailed();
+      else if (!isTripConflict(err)) showEditError(err instanceof ApiError ? err.message : PLAN_GENERATION_FAILED_MESSAGE);
+    } finally {
+      setReplanningForFlight(false);
+      setFlightReplan(null);
+    }
+  }
+
+  /** A flight was picked and saved: when it lands at another time than the one before, the days are planned again
+   * around it, at once, or after asking when the traveler has changed the plan themselves. */
+  function afterFlightPicked(before: FlightRouteResult | null | undefined, picked: FlightRouteResult) {
+    const landsAt = landingOf(picked);
+    if (landsAt === landingOf(before)) return;
+    if (editedByHand) setFlightReplan({ landsAt });
+    else void replanAroundFlight(landsAt);
+  }
+  useEffect(() => {
+    afterFlightPickedRef.current = afterFlightPicked;
+  });
 
   function showPlanGenerationFailed() {
     setEditError(null);
@@ -4840,7 +4885,12 @@ function TripPlanningContent({
                 );
               }
               if (idx >= 0) {
-                void selectTripFlightOption(tripId, idx);
+                const before = selectedFlight ?? loadedTrip?.flightRoute?.flight;
+                void selectTripFlightOption(tripId, idx)
+                  .then(() => afterFlightPicked(before, f))
+                  .catch(() => {
+                    // not saved (the trip changed meanwhile, or offline): the pick still shows for this visit
+                  });
               }
             }
           }}
@@ -5806,6 +5856,27 @@ function TripPlanningContent({
             last day completes the trip. The owner can take it back to planning until then.
           </p>
           {startError && <p className="wp-helper wp-helper--error" role="alert">{startError}</p>}
+        </Modal>
+      )}
+
+      {flightReplan && (
+        <Modal
+          open
+          onClose={() => !replanningForFlight && setFlightReplan(null)}
+          busy={replanningForFlight}
+          title="Plan around your new flight?"
+          description={flightReplan.landsAt ? `It lands ${landingText(flightReplan.landsAt)}.` : undefined}
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setFlightReplan(null)} disabled={replanningForFlight}>Keep my plan</Button>
+              <Button onClick={() => void replanAroundFlight(flightReplan.landsAt)} loading={replanningForFlight}>Plan around it</Button>
+            </>
+          }
+        >
+          <p className="wp-body-sm">
+            Nothing is planned before you land, and the day you land is lighter. Planning the days again replaces the
+            changes you made to the plan.
+          </p>
         </Modal>
       )}
 

@@ -24,8 +24,14 @@ vi.mock("@/context/AuthContext", () => ({
 }));
 vi.mock("@/lib/firebase", () => ({ auth: { currentUser: null }, getFirestoreDb: () => Promise.resolve({}) }));
 // The map itself is a stand-in; the panels the page lays over it (Additional Activities, the assistant) are its children.
+// The map area as a stand-in; its flight picker as a button that picks the later of the trip's two flights.
 vi.mock("@/components/planning/PlanningMapArea", () => ({
-  default: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
+  default: ({ children, onFlightSelect }: { children?: React.ReactNode; onFlightSelect?: (f: unknown) => void }) => (
+    <>
+      {children}
+      <button type="button" onClick={() => onFlightSelect?.(LATER_FLIGHT)}>Pick the later flight</button>
+    </>
+  ),
 }));
 vi.mock("@/components/TripMap", () => ({ default: () => null }));
 vi.mock("@/lib/usePresence", () => ({ usePresence: () => [] }));
@@ -50,6 +56,19 @@ let pinnedStop: boolean; // day 1 has the pinned Concert (20:00-22:00) and the t
 let flaggedItem: boolean; // the trip has a pinned item outside its dates (no stop)
 let pinnedResponse: () => Response;
 let generateResponse: () => Response;
+let flightRoute: unknown = null; // the trip's flights, when a test gives it some
+
+function flightLanding(id: string, arrivingAt: string) {
+  const airport = (iata: string) => ({ iata, name: iata, latitude: 0, longitude: 0 });
+  return {
+    id, airline: "Iberia", flightNumber: id, originAirport: airport("ORD"), destinationAirport: airport("BCN"),
+    durationText: "9h", stops: 0, isLive: true, waypoints: [], priceUsd: 700,
+    segments: [{ origin: airport("ORD"), destination: airport("BCN"), airline: "Iberia", flightNumber: id,
+                 departingAt: "2026-11-01T22:00:00", arrivingAt, duration: "9h" }],
+  };
+}
+const EARLY_FLIGHT = flightLanding("IB1", "2026-11-02T09:00:00");
+const LATER_FLIGHT = flightLanding("IB2", "2026-11-02T15:40:00");
 
 function member(r: string, username: string) {
   return { userId: "x", username, role: r, joinedAt: "2026-10-01T00:00:00Z", sharingLocation: false };
@@ -69,6 +88,7 @@ function workspace() {
     preferences: { budget: 1000 },
     mustVisit: mustVisits,
     finishedAt,
+    flightRoute,
   };
   const activity = {
     placeId: "osm_N1", name: "Sagrada Família", category: "sights", startTime: "10:00", endTime: "11:30",
@@ -113,6 +133,7 @@ beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } });
   live = null;
+  flightRoute = null;
   mustVisits = [];
   finishedAt = null;
   suggestions = [];
@@ -144,6 +165,12 @@ beforeEach(() => {
       return Promise.resolve(json({ ...workspace().trip, preferences: { budget: 1000, ...changes }, version: version + 1 }));
     }
     if (path === "/trips/trip-1/generate" && init?.method === "POST") return Promise.resolve(generateResponse());
+    if (path === "/trips/trip-1/flight-route/select" && init?.method === "PUT") {
+      const { optionIndex } = JSON.parse(init.body as string);
+      const route = flightRoute as { options: unknown[] };
+      version += 1;
+      return Promise.resolve(json({ ...route, flight: route.options[optionIndex], picked: true, tripVersion: version }));
+    }
     if (path === "/trips/trip-1/events") return Promise.resolve(json(EVENTS));
     if (path === "/trips/trip-1/pinned-items" && init?.method === "POST") return Promise.resolve(pinnedResponse());
     if (path === "/trips/trip-1/pinned-items/p1" && init?.method === "DELETE") {
@@ -600,3 +627,30 @@ describe("starting the trip", () => {
   });
 });
 
+
+
+describe("picking another flight", () => {
+  beforeEach(() => {
+    flightRoute = { hasFlight: true, flight: EARLY_FLIGHT, options: [EARLY_FLIGHT, LATER_FLIGHT] };
+    generateResponse = () => json({ tripId: "trip-1", days: [], warnings: [], plan: { ...workspace().plan, version } });
+  });
+
+  it("plans the days again around it when it lands at another time", async () => {
+    await openTrip("editor");
+    await userEvent.click(screen.getByRole("button", { name: "Pick the later flight" }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u, i]) =>
+      new URL(u as string).pathname === "/trips/trip-1/generate" && (i as RequestInit)?.method === "POST")).toBe(true));
+    const paths = fetchMock.mock.calls.map(([u]) => new URL(u as string).pathname);
+    expect(paths.indexOf("/trips/trip-1/flight-route/select")).toBeLessThan(paths.indexOf("/trips/trip-1/generate"));
+    expect(await screen.findByText("Planned around your flight: it lands Mon, Nov 2 at 3:40 PM.")).toBeInTheDocument();
+  });
+
+  it("leaves the plan alone when the flight picked lands at the same time", async () => {
+    flightRoute = { hasFlight: true, flight: LATER_FLIGHT, options: [EARLY_FLIGHT, LATER_FLIGHT] };
+    await openTrip("editor");
+    await userEvent.click(screen.getByRole("button", { name: "Pick the later flight" }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) =>
+      new URL(u as string).pathname === "/trips/trip-1/flight-route/select")).toBe(true));
+    expect(fetchMock.mock.calls.some(([u]) => new URL(u as string).pathname === "/trips/trip-1/generate")).toBe(false);
+  });
+});
