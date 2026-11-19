@@ -3407,10 +3407,11 @@ function TripPlanningContent({
             type="button"
             onClick={open}
             className={`w-full rounded-lg border border-dashed border-border bg-transparent text-[11px] font-semibold text-muted hover:text-amber hover:border-amber/60 cursor-pointer transition-colors ${
-              visits.length === 0 ? "py-5" : "py-1.5"
+              visits.length === 0 && day.kind !== "transit" ? "py-5" : "py-1.5"
             }`}
           >
-            {visits.length === 0 ? `No plans for Day ${day.dayNumber} yet. + Add a place` : `+ Add a place to Day ${day.dayNumber}`}
+            {/* A day spent getting there is empty on purpose (it says so above): just the way to add a place. */}
+            {visits.length === 0 && day.kind !== "transit" ? `No plans for Day ${day.dayNumber} yet. + Add a place` : `+ Add a place to Day ${day.dayNumber}`}
           </button>
         </div>
       );
