@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import Literal, Optional
 
 from pydantic import Field, field_validator, model_validator
@@ -99,6 +99,22 @@ class TripPreferences(CamelModel):
         return list({e.place_id: e for e in value}.values())
 
 
+class LegFlightTime(CamelModel):
+    """When a side trip's flight lands (local time where it lands): its leg's index, as in the plan's legs."""
+
+    index: int = Field(ge=0)
+    arrive_at: datetime
+
+
+class FlightTimes(CamelModel):
+    """When the trip's flights land, in local time where they land (as airlines give it, with no time zone). The days
+    are planned around them (scheduling/flights.py): nothing before the traveler has landed. Absent when the trip has no
+    flight (none found, flights switched off, a road trip): every day is then a full day, as before."""
+
+    arrive_at: Optional[datetime] = None  # the flight there, at the main destination
+    legs: list[LegFlightTime] = Field(default_factory=list)  # the side trips' flights
+
+
 class GenerateRequest(CamelModel):
     trip_type: TripType
     start_date: date
@@ -120,6 +136,9 @@ class GenerateRequest(CamelModel):
     # which case the side trips are driven and `additional_note` tells the traveler why.
     additional_mode: Literal["flight", "road"] = "flight"
     additional_note: Optional[str] = Field(default=None, max_length=500)
+    # When the trip's flights land (destination trips with a flight on the trip): never part of the search, so a new
+    # flight re-plans from the stored pool.
+    flight_times: Optional[FlightTimes] = None
     refresh_search: bool = False
 
     @field_validator("must_visit")
