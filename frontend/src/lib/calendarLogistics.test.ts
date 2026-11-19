@@ -39,6 +39,16 @@ describe("buildTripLogistics", () => {
     expect(byDay.get("2026-06-04")?.[0]).toMatchObject({ kind: "flight", when: "end", title: "Return flight LAX → ORD" });
   });
 
+  it("shows the flight home at its own times when the round trip kept them", () => {
+    const home = flight([{ from: ORD, to: LAX, dep: "2026-06-01T08:05:00", arr: "2026-06-01T10:40:00" }]);
+    home.returnSegments = [{ origin: LAX, destination: ORD, airline: "Delta", flightNumber: "DL9",
+                             departingAt: "2026-06-04T13:10:00", arrivingAt: "2026-06-04T19:05:00", duration: "3h 55m" }];
+    const byDay = buildTripLogistics({ dates: DATES, tripType: "destination", homeFlight: home, destinationName: "Los Angeles, CA" });
+    expect(byDay.get("2026-06-04")?.[0]).toMatchObject({
+      kind: "flight", title: "Flight LAX → ORD", time: "13:10", endTime: "19:05", detail: "Delta DL9",
+    });
+  });
+
   it("an evening flight goes after the day's visits", () => {
     const byDay = buildTripLogistics({
       dates: DATES, tripType: "destination",

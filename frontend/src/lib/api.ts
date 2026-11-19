@@ -2177,6 +2177,8 @@ export interface FlightRouteResult {
   durationText: string;
   stops: number;
   segments: FlightSegment[];
+  /** The flight home, when it was searched as a round trip: its own segments and times (empty when not kept). */
+  returnSegments?: FlightSegment[];
   waypoints: Array<{ lat: number; lng: number }>;
   bookingUrl?: string | null;
   isLive: boolean;

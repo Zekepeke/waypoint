@@ -116,9 +116,27 @@ function flightItems(
   ];
 }
 
-/** The flight back on a round trip: found and priced with the outbound, but its own times aren't kept. */
-function returnItem(id: string, date: string, from: string, to: string, flight: FlightRouteResult | null): CalendarLogisticsItem {
-  return {
+/** The flight back on a round trip: found and priced with the outbound. With its own segments kept (searches since
+ * they were), a row per segment with its times, like the way there; otherwise one row, its times left to booking. */
+function returnItem(id: string, date: string, from: string, to: string, flight: FlightRouteResult | null): CalendarLogisticsItem[] {
+  const back = flight?.returnSegments ?? [];
+  if (flight && back.length > 0) {
+    return back.map((seg, i) => {
+      const time = timePart(seg.departingAt);
+      return {
+        id: `${id}-seg${i}`,
+        kind: "flight",
+        date,
+        when: time != null && minutes(time) >= LATE_FROM ? "end" : "start",
+        time,
+        endTime: timePart(seg.arrivingAt),
+        title: `Flight ${seg.origin.iata} → ${seg.destination.iata}`,
+        detail: [seg.airline || flight.airline, seg.flightNumber].filter(Boolean).join(" "),
+        durationText: seg.duration || null,
+      };
+    });
+  }
+  return [{
     id,
     kind: "flight",
     date,
@@ -126,7 +144,7 @@ function returnItem(id: string, date: string, from: string, to: string, flight: 
     title: `Return flight ${from} → ${to}`,
     detail: flight ? `${flight.airline}, in the round-trip fare · times on booking` : "Times on booking",
     durationText: flight?.durationText ?? null,
-  };
+  }];
 }
 
 function hotelLine(hotel: HotelOption | null, place: string): string {
@@ -197,7 +215,7 @@ export function buildTripLogistics(input: LogisticsInputs): Map<string, Calendar
                      title: `Flight ${cityOf(leg.origin)} → ${cityOf(leg.destination)}`, detail: "No flight found yet" });
       }
       if (leg.kind === "round_trip" && leg.returnDate && dates.includes(leg.returnDate)) {
-        items.push(returnItem(`leg${leg.index}-return`, leg.returnDate,
+        items.push(...returnItem(`leg${leg.index}-return`, leg.returnDate,
                               flight?.destinationAirport.iata || cityOf(leg.destination),
                               flight?.originAirport.iata || cityOf(leg.origin), flight));
       }
@@ -208,7 +226,7 @@ export function buildTripLogistics(input: LogisticsInputs): Map<string, Calendar
   // back to the main destination, then home from there).
   if (input.tripType === "destination" && home && last !== first) {
     items.push(
-      returnItem("home-return", last, home.destinationAirport.iata || cityOf(input.destinationName),
+      ...returnItem("home-return", last, home.destinationAirport.iata || cityOf(input.destinationName),
                  home.originAirport.iata || cityOf(input.originName), home)
     );
   }
