@@ -43,6 +43,7 @@ beforeEach(() => {
   api.browseTripsPage.mockReset();
   api.browseTripsPage.mockResolvedValue({ items: [], nextCursor: null }); // no rated trips unless a test lists some
   auth.user = null;
+  window.localStorage.clear(); // the shelf a test showed would otherwise show first in the next
   // jsdom has no scrolling.
   Element.prototype.scrollTo = vi.fn();
   Element.prototype.scrollBy = vi.fn();
@@ -283,6 +284,28 @@ describe("TripShelf: the best rated trips, at most 8 to a grouping", () => {
     renderShelf();
     await screen.findByRole("link", { name: /Rated 2/ });
     expect(api.browseTripsPage).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: "c1" }));
+  });
+
+  it("shows the best rated at once, without waiting for the traveler's suggestions, then puts those first", async () => {
+    auth.user = { uid: "me" };
+    let suggest: (v: unknown) => void = noop;
+    api.browseSuggested.mockReturnValue(new Promise((r) => (suggest = r)));
+    ranked([rated(1), rated(2)]);
+    renderShelf();
+    await screen.findByRole("link", { name: /Rated 1/ });
+    expect(names()).toEqual(["Rated 1", "Rated 2"]);
+    await act(async () => suggest({ items: [{ trip: trip("Pick 1"), reason: "" }], nextOffset: null, why: null }));
+    expect(names()).toEqual(["Pick 1", "Rated 1", "Rated 2"]);
+  });
+
+  it("shows the shelf this browser showed last time at once, while it's asked for again", async () => {
+    ranked([rated(1)]);
+    const { unmount } = renderShelf();
+    await screen.findByRole("link", { name: /Rated 1/ });
+    unmount();
+    api.browseTripsPage.mockReturnValue(new Promise(noop)); // the next visit's answer hasn't come yet
+    renderShelf();
+    expect(screen.getByRole("link", { name: /Rated 1/ })).toBeInTheDocument();
   });
 
   it("still shows the suggestions when the listed trips can't be loaded", async () => {

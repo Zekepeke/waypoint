@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { STYLES, createTripUrl, type StyleFilter, type TripFilters } from "@/components/landing/filters";
 import { useAuth } from "@/context/AuthContext";
@@ -147,6 +147,45 @@ const reduceMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)")
 
 /** The progress route under the row: a dotted wave that ripples as the row scrolls. Sizes in px. */
 const WAVE = { amp: 7, length: 150, step: 6, pin: 32 };
+/** The shelf as this browser last showed it, to show at once on the next visit while it's asked for again. */
+const SHELF_MEMORY_KEY = "wp:landing-shelf";
+const SHELF_MEMORY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+type RememberedShelf = { trips: BrowseTrip[]; source: ShelfSource };
+let rememberedRead: { raw: string | null; value: RememberedShelf | null } | null = null;
+const noSubscription = () => () => {};
+
+/** The remembered shelf, parsed once for as long as what's stored is the same (a store's snapshot must be stable). */
+function readRememberedShelf(): RememberedShelf | null {
+  let raw: string | null = null;
+  try {
+    raw = window.localStorage.getItem(SHELF_MEMORY_KEY);
+  } catch {
+    raw = null;
+  }
+  if (rememberedRead && rememberedRead.raw === raw) return rememberedRead.value;
+  let value: RememberedShelf | null = null;
+  try {
+    const saved = raw ? (JSON.parse(raw) as { at?: number; trips?: BrowseTrip[]; source?: ShelfSource }) : null;
+    if (saved?.at && Date.now() - saved.at <= SHELF_MEMORY_MAX_AGE_MS && Array.isArray(saved.trips)
+      && saved.trips.length > 0 && saved.source) {
+      value = { trips: saved.trips, source: saved.source };
+    }
+  } catch {
+    value = null;
+  }
+  rememberedRead = { raw, value };
+  return value;
+}
+
+function rememberShelf(trips: BrowseTrip[], source: ShelfSource): void {
+  try {
+    window.localStorage.setItem(SHELF_MEMORY_KEY, JSON.stringify({ at: Date.now(), trips: trips.slice(0, 60), source }));
+  } catch {
+    // Storage full or blocked: the next visit loads it as this one did.
+  }
+}
+
 /** Radians the wave travels per px the row scrolls. */
 const WAVE_SPEED = 0.012;
 
@@ -163,15 +202,6 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
   const pinRef = useRef<HTMLSpanElement>(null);
   const [edges, setEdges] = useState({ start: true, end: false, fits: false });
   const [entered, setEntered] = useState(false);
-  const [community, setCommunity] = useState<{
-    status: "loading" | "ready" | "failed";
-    trips: BrowseTrip[];
-    /** Where they came from: the traveler's Suggested for You (and the top rated), the top rated, or the newest. */
-    source?: ShelfSource;
-  }>({
-    status: "loading",
-    trips: [],
-  });
   const [attempt, setAttempt] = useState(0);
   const { firebaseUser, loading: authLoading } = useAuth();
   const uid = firebaseUser?.uid ?? null;
@@ -179,51 +209,96 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
   // The signed-in traveler's Suggested for You first (the same list as Browse Trips), when there's enough to suggest
   // from, then every other listed trip, best rated first. Each grouping then shows the first PER_GROUP of these that
   // belong to it. With neither list to go on, the newest trips listed in Browse Trips.
+  //
+  // Shown as soon as there's something to show: the shelf this browser showed last time at once, the best rated as
+  // soon as they're in (without waiting for sign-in to settle), and the traveler's suggestions put in front when they
+  // arrive (the one list that waits for sign-in, and is built on the spot the first time).
+  const [rated, setRated] = useState<{ attempt: number; trips: BrowseTrip[] | null } | null>(null);
+  const [suggested, setSuggested] = useState<{ key: string; trips: BrowseTrip[] } | null>(null);
+  const [newest, setNewest] = useState<{ attempt: number; trips: BrowseTrip[] | null } | null>(null);
+  // Read in the browser only: the server renders the shelf without it (and so does hydration).
+  const remembered = useSyncExternalStore(noSubscription, readRememberedShelf, () => null);
+
   useEffect(() => {
-    if (authLoading) return;
     let cancelled = false;
-    const mine: Promise<BrowseTrip[]> = uid
-      ? browseSuggested()
-          .then((page) => (page.why === null ? page.items.map((i) => i.trip) : []))
-          .catch((err: unknown) => {
-            console.warn("Couldn't load suggestions for the shelf:", err);
-            return [];
-          })
-      : Promise.resolve([]);
-    const ranked: Promise<BrowseTrip[]> = Promise.resolve()
+    Promise.resolve()
       .then(rankedTrips)
       .catch((err: unknown) => {
         console.warn("Couldn't load the best rated trips for the shelf:", err);
-        return [];
-      });
-    const load = Promise.all([mine, ranked]).then(([suggested, rated]) => {
-      const seen = new Set<string>();
-      const trips = [...suggested, ...rated].filter((t) => !seen.has(t.id) && Boolean(seen.add(t.id)));
-      if (trips.length > 0) {
-        return { trips, source: (suggested.length > 0 ? "suggested" : "rated") as ShelfSource };
-      }
-      return listBrowseTrips(COMMUNITY_LIMIT).then((result) => ({
-        trips: result.slice(0, COMMUNITY_LIMIT),
-        source: "newest" as ShelfSource,
-      }));
-    });
-    load
-      .then(({ trips, source }) => {
-        if (!cancelled) setCommunity({ status: "ready", trips, source });
+        return null;
       })
+      .then((trips) => {
+        if (!cancelled) setRated({ attempt, trips });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [attempt]);
+
+  const suggestKey = `${attempt}:${uid ?? ""}`;
+  useEffect(() => {
+    if (authLoading || !uid) return;
+    let cancelled = false;
+    browseSuggested()
+      .then((page) => (page.why === null ? page.items.map((i) => i.trip) : []))
       .catch((err: unknown) => {
-        console.warn("Couldn't load travelers' trips for the shelf:", err);
-        if (!cancelled) setCommunity({ status: "failed", trips: [] });
+        console.warn("Couldn't load suggestions for the shelf:", err);
+        return [];
+      })
+      .then((trips) => {
+        if (!cancelled) setSuggested({ key: `${attempt}:${uid}`, trips });
       });
     return () => {
       cancelled = true;
     };
   }, [attempt, authLoading, uid]);
 
-  const retryTrips = () => {
-    setCommunity({ status: "loading", trips: [] });
-    setAttempt((n) => n + 1);
-  };
+  const ratedNow = rated?.attempt === attempt ? rated.trips : undefined;
+  // Signed out, there's nothing to suggest; signed in, the suggestions for this traveler (none yet: still coming).
+  const suggestedNow = !authLoading && !uid ? [] : suggested?.key === suggestKey ? suggested.trips : undefined;
+  const nothingRanked = ratedNow !== undefined && (ratedNow ?? []).length === 0 && suggestedNow !== undefined
+    && suggestedNow.length === 0;
+  useEffect(() => {
+    if (!nothingRanked) return;
+    let cancelled = false;
+    listBrowseTrips(COMMUNITY_LIMIT)
+      .then((trips) => trips.slice(0, COMMUNITY_LIMIT))
+      .catch((err: unknown) => {
+        console.warn("Couldn't load travelers' trips for the shelf:", err);
+        return null;
+      })
+      .then((trips) => {
+        if (!cancelled) setNewest({ attempt, trips });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [nothingRanked, attempt]);
+
+  const community = ((): { status: "loading" | "ready" | "failed"; trips: BrowseTrip[]; source?: ShelfSource } => {
+    if (ratedNow !== undefined && !nothingRanked) {
+      const seen = new Set<string>();
+      const mine = suggestedNow ?? [];
+      const trips = [...mine, ...(ratedNow ?? [])].filter((t) => !seen.has(t.id) && Boolean(seen.add(t.id)));
+      if (trips.length > 0) return { status: "ready", trips, source: mine.length > 0 ? "suggested" : "rated" };
+    }
+    if (nothingRanked) {
+      const latest = newest?.attempt === attempt ? newest.trips : undefined;
+      if (latest) return { status: "ready", trips: latest, source: "newest" };
+      if (latest === null) return { status: "failed", trips: [] };
+    }
+    if (suggestedNow && suggestedNow.length > 0) return { status: "ready", trips: suggestedNow, source: "suggested" };
+    if (remembered && attempt === 0) return { status: "ready", ...remembered };
+    return { status: "loading", trips: [] };
+  })();
+
+  // Remember the shelf once it's settled, for the next visit to show at once.
+  const settled = community.status === "ready" && ratedNow !== undefined && suggestedNow !== undefined;
+  useEffect(() => {
+    if (settled && community.source) rememberShelf(community.trips, community.source);
+  }, [settled, community.trips, community.source]);
+
+  const retryTrips = () => setAttempt((n) => n + 1);
 
   const { region, style, duration } = filters;
   // The grouping's first PER_GROUP, in the shelf's order (suggestions, then best rated).

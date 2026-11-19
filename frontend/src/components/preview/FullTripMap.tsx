@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { TripLocation } from "@/components/planning/types";
 import AddActivityPhoto from "@/components/trip/AddActivityPhoto";
-import DirectionsMenu from "@/components/trip/DirectionsMenu";
+import { DirectionsButtons } from "@/components/trip/DirectionsMenu";
 import WriteAboutButton from "@/components/trip/WriteAboutButton";
 import MapPlaceCard from "@/components/trip/MapPlaceCard";
 import { getTripRoute, type AlbumPhoto, type JournalEntry, type TripPlanResponse, type TripResponse, type TripRouteResult } from "@/lib/api";
@@ -162,7 +162,7 @@ export default function FullTripMap({
             onOpenPhoto={onOpenPhoto}
             onOpenJournal={onOpenJournal}
             onClose={() => setPicked(null)}
-            actions={withDirections ? <DirectionsMenu place={shown} /> : undefined}
+            actions={withDirections ? <DirectionsButtons place={shown} /> : undefined}
             photoAction={onPhotoAdded || onWriteAbout ? (
               <>
                 {onPhotoAdded && <AddActivityPhoto key={shown.id} tripId={trip.id} place={shown} onAdded={onPhotoAdded} />}
