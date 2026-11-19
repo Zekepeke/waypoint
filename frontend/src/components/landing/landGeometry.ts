@@ -339,25 +339,58 @@ export function peakRise(amp: number): number {
   return (mean(PEAKS.far) - Math.min(...PEAKS.far)) * amp;
 }
 
-/** Share of the page where the travelling body reaches the closing body's spot and has given way to it. */
+/** Share of the page where the travelling body has set and the closing body starts to rise from under the same spot. */
 export const HANDOFF = 0.86;
 
-/** Share of the page, just before HANDOFF, over which the travelling body fades into the closing one. */
-export const HANDOFF_FADE = 0.06;
+/** How far below the ridge, in radii, a body sits when it is fully set: just out of sight. */
+export const SET_DEPTH = 1.25;
+
+/** The travelling body's path, in viewport px, for the page's layout (measured once per layout, not per frame). */
+export interface SunPath {
+  /** Its x as it comes into view above the trips scene's heading ("Suggested for you")... */
+  x0: number;
+  /** ...and its x at the top of the climb, clear of the heading's right edge, where its arc starts. */
+  xApex: number;
+  /** Its center's document y while it rides just above that heading. */
+  riding: number;
+  /** The viewport y where it comes into view (the bottom of the screen). */
+  startY: number;
+  /** The viewport y where it leaves the heading and starts its arc (high in the sky). */
+  apexY: number;
+  /** How far above apexY the arc bows before coming down. */
+  lift: number;
+  /** Where it sets: the closing body's x, and a y below the bottom of the screen (behind the ridges). */
+  endX: number;
+  endY: number;
+  /** The scroll position where it has set. */
+  end: number;
+}
 
 /**
- * The sky's story, as the page scrolls from the top (0) to the closing scene (1). The travelling body (the sun
- * by day, the moon in the dark theme) glides in a straight line from just below the bottom-left of the screen to
- * where the closing body (the moon by day, the sun at night) rests, at a steady pace, and fades into it there.
- *
- * `p` is progress along the line (0 at the start, 1 at the closing body's spot) and `fade` how far the travelling
- * body has given way to the closing one (0 before the last stretch, 1 from HANDOFF on).
+ * Where the travelling body (the sun by day, the moon in the dark theme) is at scroll position `y`. It comes up with
+ * the trips scene, riding just above its heading ("Suggested for you") and drifting right as it climbs, so it's clear
+ * of the heading by the time it's high in the sky; from there it arcs over and down to the right, and sets behind the
+ * ridges under the spot where the closing body rests. One smooth curve: at the top of the climb it's heading straight
+ * up, and the arc carries on from there.
  */
-export function skyPath(s: number): { p: number; fade: number } {
-  return {
-    p: clamp(s / HANDOFF),
-    fade: smoothstep(clamp((s - (HANDOFF - HANDOFF_FADE)) / HANDOFF_FADE)),
-  };
+export function sunAt(y: number, path: SunPath): { x: number; y: number } {
+  const { x0, xApex, riding, startY, apexY, lift, endX, endY, end } = path;
+  const join = riding - apexY; // the scroll position where it reaches apexY
+  if (y <= join) {
+    const vy = riding - y;
+    const climbed = startY > apexY ? clamp((startY - vy) / (startY - apexY)) : 1;
+    return { x: lerp(x0, xApex, smoothstep(climbed)), y: vy };
+  }
+  const u = end > join ? clamp((y - join) / (end - join)) : 1;
+  // A cubic Bezier: up from (xApex, apexY), over at apexY - lift, and down onto (endX, endY).
+  const top = apexY - lift;
+  const a = (1 - u) ** 3, b = 3 * u * (1 - u) ** 2, c = 3 * u * u * (1 - u), d = u ** 3;
+  return { x: (a + b) * xApex + (c + d) * endX, y: a * apexY + b * top + c * top + d * endY };
+}
+
+/** How far the closing body (the moon by day, the sun at night) has risen from the handoff point, 0 to 1. */
+export function finaleRise(s: number): number {
+  return smoothstep(clamp((s - HANDOFF) / (1 - HANDOFF)));
 }
 
 export type RGB = [number, number, number];

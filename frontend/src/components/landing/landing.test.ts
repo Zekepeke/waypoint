@@ -6,12 +6,12 @@ import {
   VIEW_H,
   XS,
   HANDOFF,
-  HANDOFF_FADE,
+  finaleRise,
   geometry,
   locate,
   parseColor,
   profile,
-  skyPath,
+  sunAt,
   upsample,
   yAt,
   type Station,
@@ -94,12 +94,31 @@ describe("landscape geometry", () => {
     expect(locate(stations, 999)).toEqual({ a: "planner", b: "planner", t: 0 });
   });
 
-  it("moves the travelling body at a steady pace along one line, and fades it into the closing body at its end", () => {
-    expect(skyPath(0)).toEqual({ p: 0, fade: 0 });
-    expect(skyPath(HANDOFF / 2).p).toBeCloseTo(0.5); // steady: half the scroll, half the line
-    expect(skyPath(HANDOFF - HANDOFF_FADE).fade).toBe(0);
-    expect(skyPath(HANDOFF)).toEqual({ p: 1, fade: 1 });
-    expect(skyPath(1)).toEqual({ p: 1, fade: 1 });
+  it("hands the sky over to the closing body as the travelling one sets", () => {
+    expect(finaleRise(HANDOFF)).toBe(0);
+    expect(finaleRise(HANDOFF + 0.001)).toBeGreaterThan(0);
+    expect(finaleRise(1)).toBe(1);
+  });
+
+  it("rides the sun up above the trips heading, then arcs it down to where the closing body rests", () => {
+    // A 900px-tall screen; the heading's top at y 1000 on the page; the moon's spot at x 1170.
+    const path = { x0: 100, xApex: 640, riding: 1000 - 50, startY: 900, apexY: 180, lift: 70, endX: 1170, endY: 990, end: 3000 };
+    // Riding: it keeps its place just above the heading as the page scrolls, drifting right as it climbs.
+    expect(sunAt(50, path)).toEqual({ x: 100, y: 900 });
+    expect(sunAt(400, path).y).toBe(550);
+    expect(sunAt(400, path).x).toBeGreaterThan(100);
+    expect(sunAt(770, path)).toEqual({ x: 640, y: 180 }); // the top of the climb, clear of the heading
+    // Then over and down: higher than where it started its arc on the way, and set below the screen under the spot.
+    expect(sunAt(1200, path).y).toBeLessThan(180);
+    expect(sunAt(3000, path)).toEqual({ x: 1170, y: 990 });
+    expect(sunAt(3500, path)).toEqual({ x: 1170, y: 990 });
+    // No jumps anywhere along the way.
+    let last = sunAt(0, path);
+    for (let y = 10; y <= 3200; y += 10) {
+      const now = sunAt(y, path);
+      expect(Math.hypot(now.x - last.x, now.y - last.y)).toBeLessThan(20); // 10px of scroll: up 10, and right as it climbs
+      last = now;
+    }
   });
 
   it("parses token colors", () => {
