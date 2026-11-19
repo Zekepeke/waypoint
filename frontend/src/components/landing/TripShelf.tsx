@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { STYLES, createTripUrl, type StyleFilter, type TripFilters } from "@/components/landing/filters";
 import { useAuth } from "@/context/AuthContext";
@@ -46,6 +46,9 @@ export const PER_GROUP = 8;
 const RANKED_PAGE = 48;
 /** ...over at most this many pages. */
 const RANKED_PAGES = 4;
+
+/** No trips, the same array every time (a new [] each render would redraw the row each render). */
+const NO_TRIPS: BrowseTrip[] = [];
 
 /** Where the shelf's trips came from, for its heading. */
 type ShelfSource = "suggested" | "rated" | "newest";
@@ -255,7 +258,7 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
 
   const ratedNow = rated?.attempt === attempt ? rated.trips : undefined;
   // Signed out, there's nothing to suggest; signed in, the suggestions for this traveler (none yet: still coming).
-  const suggestedNow = !authLoading && !uid ? [] : suggested?.key === suggestKey ? suggested.trips : undefined;
+  const suggestedNow = !authLoading && !uid ? NO_TRIPS : suggested?.key === suggestKey ? suggested.trips : undefined;
   const nothingRanked = ratedNow !== undefined && (ratedNow ?? []).length === 0 && suggestedNow !== undefined
     && suggestedNow.length === 0;
   useEffect(() => {
@@ -275,7 +278,9 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
     };
   }, [nothingRanked, attempt]);
 
-  const community = ((): { status: "loading" | "ready" | "failed"; trips: BrowseTrip[]; source?: ShelfSource } => {
+  // Memoized: the row redraws (sync, below) whenever this changes, and redrawing sets state.
+  const latestNewest = newest?.attempt === attempt ? newest.trips : undefined;
+  const community = useMemo((): { status: "loading" | "ready" | "failed"; trips: BrowseTrip[]; source?: ShelfSource } => {
     if (ratedNow !== undefined && !nothingRanked) {
       const seen = new Set<string>();
       const mine = suggestedNow ?? [];
@@ -283,20 +288,26 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
       if (trips.length > 0) return { status: "ready", trips, source: mine.length > 0 ? "suggested" : "rated" };
     }
     if (nothingRanked) {
-      const latest = newest?.attempt === attempt ? newest.trips : undefined;
-      if (latest) return { status: "ready", trips: latest, source: "newest" };
-      if (latest === null) return { status: "failed", trips: [] };
+      if (latestNewest) return { status: "ready", trips: latestNewest, source: "newest" };
+      if (latestNewest === null) return { status: "failed", trips: [] };
     }
     if (suggestedNow && suggestedNow.length > 0) return { status: "ready", trips: suggestedNow, source: "suggested" };
     if (remembered && attempt === 0) return { status: "ready", ...remembered };
     return { status: "loading", trips: [] };
-  })();
+  }, [ratedNow, suggestedNow, nothingRanked, latestNewest, remembered, attempt]);
 
   // Remember the shelf once it's settled, for the next visit to show at once.
+  // Saved only when which trips it shows changes: saving changes what's remembered, which builds the list again.
   const settled = community.status === "ready" && ratedNow !== undefined && suggestedNow !== undefined;
+  const shownKey = settled ? `${community.source}:${community.trips.map((t) => t.id).join(",")}` : "";
+  const shownRef = useRef({ trips: community.trips, source: community.source });
   useEffect(() => {
-    if (settled && community.source) rememberShelf(community.trips, community.source);
-  }, [settled, community.trips, community.source]);
+    shownRef.current = { trips: community.trips, source: community.source };
+  });
+  useEffect(() => {
+    const { trips, source } = shownRef.current;
+    if (shownKey && source) rememberShelf(trips, source);
+  }, [shownKey]);
 
   const retryTrips = () => setAttempt((n) => n + 1);
 

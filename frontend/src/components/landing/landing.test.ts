@@ -6,13 +6,12 @@ import {
   VIEW_H,
   XS,
   HANDOFF,
-  SET_DEPTH,
-  finaleRise,
+  HANDOFF_FADE,
   geometry,
   locate,
   parseColor,
   profile,
-  skyArc,
+  skyPath,
   upsample,
   yAt,
   type Station,
@@ -95,20 +94,12 @@ describe("landscape geometry", () => {
     expect(locate(stations, 999)).toEqual({ a: "planner", b: "planner", t: 0 });
   });
 
-  it("moves the travelling body along one arc and hands over to the closing body at the same point", () => {
-    // Up out of the ridges, over the top, and back down behind them.
-    expect(skyArc(0)).toMatchObject({ p: 0, below: SET_DEPTH });
-    expect(skyArc(HANDOFF / 2).h).toBeCloseTo(1);
-    expect(skyArc(HANDOFF / 2).below).toBe(0);
-    expect(skyArc(HANDOFF)).toMatchObject({ p: 1, below: SET_DEPTH });
-    expect(skyArc(HANDOFF).h).toBeCloseTo(0);
-    // Progress only moves forward, so the arc reads left to right.
-    const ps = [0, 0.2, 0.4, 0.6, 0.8].map((s) => skyArc(s).p);
-    expect(ps).toEqual([...ps].sort((a, b) => a - b));
-    // The closing body starts rising exactly as the travelling one finishes setting.
-    expect(finaleRise(HANDOFF)).toBe(0);
-    expect(finaleRise(HANDOFF + 0.001)).toBeGreaterThan(0);
-    expect(finaleRise(1)).toBe(1);
+  it("moves the travelling body at a steady pace along one line, and fades it into the closing body at its end", () => {
+    expect(skyPath(0)).toEqual({ p: 0, fade: 0 });
+    expect(skyPath(HANDOFF / 2).p).toBeCloseTo(0.5); // steady: half the scroll, half the line
+    expect(skyPath(HANDOFF - HANDOFF_FADE).fade).toBe(0);
+    expect(skyPath(HANDOFF)).toEqual({ p: 1, fade: 1 });
+    expect(skyPath(1)).toEqual({ p: 1, fade: 1 });
   });
 
   it("parses token colors", () => {

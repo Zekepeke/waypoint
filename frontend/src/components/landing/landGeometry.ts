@@ -339,30 +339,25 @@ export function peakRise(amp: number): number {
   return (mean(PEAKS.far) - Math.min(...PEAKS.far)) * amp;
 }
 
-/** Share of the page where the travelling body has set and the closing body starts to rise from the same spot. */
+/** Share of the page where the travelling body reaches the closing body's spot and has given way to it. */
 export const HANDOFF = 0.86;
 
-/** How far below the ridge, in radii, a body sits when it is fully set: just out of sight. */
-export const SET_DEPTH = 1.25;
+/** Share of the page, just before HANDOFF, over which the travelling body fades into the closing one. */
+export const HANDOFF_FADE = 0.06;
 
 /**
  * The sky's story, as the page scrolls from the top (0) to the closing scene (1). The travelling body (the sun
- * by day, the moon in the dark theme) comes up out of the ridges, arcs over the sky and goes back down behind
- * them at the spot where the closing body rests, which then rises from that same point.
+ * by day, the moon in the dark theme) glides in a straight line from just below the bottom-left of the screen to
+ * where the closing body (the moon by day, the sun at night) rests, at a steady pace, and fades into it there.
  *
- * `p` is progress along the arc (0 rising, 1 set), `h` its height from 0 on the horizon to 1 at the top, and
- * `below` how far behind the ridge it has dipped, in radii (SET_DEPTH at either end).
+ * `p` is progress along the line (0 at the start, 1 at the closing body's spot) and `fade` how far the travelling
+ * body has given way to the closing one (0 before the last stretch, 1 from HANDOFF on).
  */
-export function skyArc(s: number): { p: number; h: number; below: number } {
-  const p = clamp(s / HANDOFF);
-  const rising = 1 - smoothstep(clamp(p / 0.15));
-  const setting = smoothstep(clamp((p - 0.85) / 0.15));
-  return { p, h: Math.sin(Math.PI * p), below: SET_DEPTH * Math.max(rising, setting) };
-}
-
-/** How far the closing body (the moon by day, the sun at night) has risen from the handoff point, 0 to 1. */
-export function finaleRise(s: number): number {
-  return smoothstep(clamp((s - HANDOFF) / (1 - HANDOFF)));
+export function skyPath(s: number): { p: number; fade: number } {
+  return {
+    p: clamp(s / HANDOFF),
+    fade: smoothstep(clamp((s - (HANDOFF - HANDOFF_FADE)) / HANDOFF_FADE)),
+  };
 }
 
 export type RGB = [number, number, number];
