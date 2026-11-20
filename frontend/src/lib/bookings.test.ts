@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { FoundBooking } from "@/lib/api";
-import { bookingFileProblem, toCreate, toDraft, validateDraft } from "@/lib/bookings";
+import { bookingFileProblem, summarizeRestored, toCreate, toDraft, validateDraft } from "@/lib/bookings";
 
 const TRIP = { startDate: "2026-11-02", endDate: "2026-11-05" };
 const LOCATED = { name: "Le Comptoir", address: "9 Carrefour de l'Odéon", lat: 48.85, lng: 2.34, placeId: "osm_1" };
@@ -68,5 +68,21 @@ describe("toCreate", () => {
 
   it("drops an end date on a booking that can't span days", () => {
     expect(toCreate({ ...toDraft(DINNER, 0), endDate: "2026-11-04" }).endDate).toBeNull();
+  });
+});
+
+describe("summarizeRestored", () => {
+  it("says what went back and why the rest didn't", () => {
+    expect(
+      summarizeRestored([
+        { name: "Musée Rodin", date: "2026-11-03", startTime: "14:00", endTime: "16:00", restored: true },
+        { name: "Musée Picasso", date: "2026-11-03", startTime: "10:00", endTime: "12:00", restored: false,
+          whyNot: "Its time (10:00) is taken now." },
+      ]),
+    ).toEqual(["Musée Rodin is back at 14:00.", "Musée Picasso didn't go back: its time (10:00) is taken now."]);
+  });
+
+  it("says nothing when the booking made way for nothing", () => {
+    expect(summarizeRestored([])).toEqual([]);
   });
 });

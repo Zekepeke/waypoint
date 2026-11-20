@@ -27,11 +27,13 @@ from app.errors import (
 from app.repositories import trip_versions as versions
 from app.schemas.pinned_items import (
     DisplacedStop,
+    MadeWay,
     PinnedItem,
     PinnedItemAdded,
     PinnedItemCreate,
     PinnedItemRemoved,
     PinnedKind,
+    RestoredStop,
 )
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import LatLng
@@ -45,8 +47,9 @@ from recommendation_system.scheduling.pinned import (
     minutes,
     overlaps,
     place_pinned,
+    with_travel,
 )
-from recommendation_system.schemas import Day
+from recommendation_system.schemas import Activity, Day
 from recommendation_system.storage import repository as plan_repo
 
 _CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -122,17 +125,88 @@ def _other_days(db: FirestoreClient, trip_id: str, transaction: Any, first: date
     return [Day.model_validate(s.to_dict()) for s in db.get_all(refs, transaction=transaction) if s.exists]
 
 
-def _without_venue(days: list[Day], block: FixedBlock) -> tuple[list[Day], list[Displaced]]:
-    """The other days that have the item's venue as a stop, without it (back to the suggestions), and those stops.
-    The pinned stop is the visit; a must-visit there is the traveler's own choice and stays."""
+def _without_venue(days: list[Day], block: FixedBlock) -> tuple[list[Day], list[tuple[Day, Displaced]]]:
+    """The other days that have the item's venue as a stop, without it (back to the suggestions), and those stops
+    with the day they were on. The pinned stop is the visit; a must-visit there is the traveler's own choice and
+    stays."""
     changed: list[Day] = []
-    gone: list[Displaced] = []
+    gone: list[tuple[Day, Displaced]] = []
     for day in days:
         drop = [a for a in day.activities if is_same_venue(a, block) and not a.must_visit]
         if drop:
             changed.append(day.model_copy(update={"activities": [a for a in day.activities if a not in drop]}))
-            gone += [Displaced(a, "suggested") for a in drop]
+            gone += [(day, Displaced(a, "suggested")) for a in drop]
     return changed, gone
+
+
+def _made_way(day: Day, gone: Displaced) -> MadeWay:
+    a = gone.activity
+    return MadeWay(date=day.date, activity=a, reason=gone.reason,
+                   moved_start=gone.moved_to[0] if gone.moved_to else None,
+                   moved_end=gone.moved_to[1] if gone.moved_to else None,
+                   was_pillar=bool(a.place_id) and a.place_id == day.pillar_place_id)
+
+
+def restore_made_way(
+    item: PinnedItem, days: dict[date, Day], statuses: dict[str, str], config: RecommenderConfig,
+) -> tuple[list[Day], list[RestoredStop], dict[str, date]]:
+    """What a removed booking made way for, put back where it was, for each that still fits: the plan's days as
+    they are now (the booking's own stop already out), and each place's status in the pool now. A moved meal goes
+    back to its time; a stop or dropped meal goes back in at its time, unless that time is taken now, the place is
+    in the plan again (the traveler added it since) or it's no longer one to offer (excluded since). Moved meals
+    go first, so a stop can have back the slot its meal had made room in. The days changed, each stop with whether
+    it went back (and why not), and the places scheduled again with their day."""
+    activities = {d: list(day.activities) for d, day in days.items()}
+    planned = {a.place_id for acts in activities.values() for a in acts if a.place_id}
+    changed: set[date] = set()
+    pillars: dict[date, Activity] = {}
+    scheduled: dict[str, date] = {}
+    out: list[RestoredStop] = []
+
+    def free(d: date, start: str, end: str, skip: Optional[Activity] = None) -> bool:
+        return not any(a is not skip and overlaps(minutes(a.start_time), minutes(a.end_time), minutes(start),
+                                                  minutes(end)) for a in activities[d])
+
+    for entry in sorted(item.made_way, key=lambda e: e.reason != "meal_moved"):
+        a, d = entry.activity, entry.date
+        why_not: Optional[str] = None
+        if d not in activities:
+            why_not = "That day isn't in the plan anymore."
+        elif entry.reason == "meal_moved":
+            current = next((x for x in activities[d] if x.is_meal and x.place_id == a.place_id and x.name == a.name
+                            and x.start_time == entry.moved_start), None)
+            if current is None:
+                why_not = "It was changed since."
+            elif not free(d, a.start_time, a.end_time, skip=current):
+                why_not = f"Its time ({a.start_time}) is taken now."
+            else:
+                activities[d][activities[d].index(current)] = current.model_copy(update={
+                    "start_time": a.start_time, "end_time": a.end_time, "weather": a.weather})
+        elif a.place_id and a.place_id in planned:
+            why_not = "It's already in the plan."
+        elif a.place_id and statuses.get(a.place_id, "suggested") != "suggested":
+            why_not = "It isn't offered anymore."
+        elif not free(d, a.start_time, a.end_time):
+            why_not = f"Its time ({a.start_time}) is taken now."
+        else:
+            activities[d].append(a)
+            if a.place_id:
+                planned.add(a.place_id)
+                scheduled[a.place_id] = d
+            if entry.was_pillar:
+                pillars[d] = a
+        if why_not is None:
+            changed.add(d)
+        out.append(RestoredStop(place_id=a.place_id, name=a.name, date=d, start_time=a.start_time,
+                                end_time=a.end_time, restored=why_not is None, why_not=why_not))
+
+    updated: list[Day] = []
+    for d in sorted(changed):
+        update: dict[str, Any] = {"activities": with_travel(activities[d], config)}
+        if d in pillars and days[d].pillar_place_id is None:
+            update.update(pillar_place_id=pillars[d].place_id, pillar_name=pillars[d].name)
+        updated.append(days[d].model_copy(update=update))
+    return updated, out, scheduled
 
 
 def add_pinned_item(
@@ -147,7 +221,9 @@ def add_pinned_item(
     out: dict[str, Any] = {}
 
     def apply(transaction, trip_ref, data):  # type: ignore[no-untyped-def]
+        nonlocal saved
         out.clear()  # a contended transaction runs again
+        saved = item
         first, last = _trip_dates(data)
         if not first <= item.date <= last:
             raise PinnedOutsideTripDates(f"{item.date.isoformat()} isn't one of this trip's days "
@@ -174,7 +250,13 @@ def add_pinned_item(
                     raise VenueUnreachable(f"You'll be about {round(away)} km away from {item.venue.name} that day.")
             placement = place_pinned(day, block, config, away_km=away)  # MustVisitOverlap
             venue_days, venue_stops = _without_venue(others, block)
-            placement = Placement(placement.day, placement.displaced + venue_stops, placement.warnings)
+            if item.kind == "booking":  # kept so removing it can put them back (restore_made_way)
+                saved = saved.model_copy(update={
+                    "made_way": [_made_way(day, d) for d in placement.displaced]
+                                + [_made_way(other, d) for other, d in venue_stops],
+                    "plan_generated_at": plan_repo.generated_at(db, trip_id, transaction)})
+            placement = Placement(placement.day, placement.displaced + [d for _, d in venue_stops],
+                                  placement.warnings)
             ids = {d.activity.place_id for d in placement.displaced
                    if d.activity.place_id and d.reason != "meal_moved"}
             recs = []
@@ -184,18 +266,25 @@ def add_pinned_item(
                         for r in pool.places() if r.place_id in ids and r.status == "scheduled"]
             plan_repo.queue_plan_edits(db, transaction, trip_id, [placement.day, *venue_days], recs)
             out.update(day=placement.day, displaced=_displaced_out(placement), warnings=placement.warnings)
-        return {"pinnedItems": _dump([*items, item])}
+        return {"pinnedItems": _dump([*items, saved])}
 
+    saved = item
     version = versions.mutate_trip(db, trip_id, expected_version, caller_uid, apply)
-    return PinnedItemAdded(item=item, version=version, **out)
+    return PinnedItemAdded(item=saved, version=version, **out)
+
+
+NEW_PLAN = "The plan was made again since this booking was added, so nothing was put back."
 
 
 def remove_pinned_item(
     db: FirestoreClient, trip_id: str, item_id: str, *, caller_uid: str, expected_version: int,
-    kind: Optional[PinnedKind] = None,
+    kind: Optional[PinnedKind] = None, config: Optional[RecommenderConfig] = None,
 ) -> PinnedItemRemoved:
-    """Take the item and its stop out. The rest of the plan stays exactly as it is (what made way for the item stays
-    in the suggestions). With `kind`, only an item of that kind is taken out (another is pinned_item_not_found)."""
+    """Take the item and its stop out. An event leaves the rest of the plan exactly as it is (what made way for it
+    stays in the suggestions). A booking also puts back what it made way for where that still fits
+    (restore_made_way, with `config` for the travel between stops), listed in `restored`, as long as the plan is
+    still the one it was added to. With `kind`, only an item of that kind is taken out (another is
+    pinned_item_not_found)."""
     out: dict[str, Any] = {}
 
     def apply(transaction, trip_ref, data):  # type: ignore[no-untyped-def]
@@ -204,13 +293,43 @@ def remove_pinned_item(
         item = next((i for i in items if i.id == item_id and (kind is None or i.kind == kind)), None)
         if item is None:
             raise PinnedItemNotFound()
+        restoring = bool(item.made_way) and config is not None
+        # Every read before any write: the item's day (every day, and the plan's run and places, to restore).
         snap = _day_ref(db, trip_id, item.date).get(transaction=transaction)
+        days: dict[date, Day] = {}
+        pool = None
+        same_plan = False
+        if restoring and snap.exists:
+            first, last = _trip_dates(data)
+            days = {d.date: d for d in _other_days(db, trip_id, transaction, first, last, item.date)}
+            same_plan = plan_repo.generated_at(db, trip_id, transaction) == item.plan_generated_at
+            ids = {e.activity.place_id for e in item.made_way if e.activity.place_id}
+            if same_plan and ids:
+                pool = plan_repo.read_pool(db, trip_id, transaction, ids)
         if snap.exists:
             day = Day.model_validate(snap.to_dict())
             kept = [a for a in day.activities if a.pinned_id != item_id]
-            if len(kept) != len(day.activities):
+            stop_removed = len(kept) != len(day.activities)
+            if stop_removed:
                 day = day.model_copy(update={"activities": kept})
-                plan_repo.queue_plan_edits(db, transaction, trip_id, [day], [])
+            edited = [day] if stop_removed else []
+            recs = []
+            if restoring and same_plan:
+                assert config is not None
+                days[day.date] = day
+                statuses = {r.place_id: r.status for r in pool.places()} if pool is not None else {}
+                put_back, out["restored"], scheduled = restore_made_way(item, days, statuses, config)
+                edited = [d for d in edited if d.date not in {p.date for p in put_back}] + put_back
+                day = next((d for d in put_back if d.date == day.date), day)
+                if pool is not None:
+                    recs = [r.model_copy(update={"status": "scheduled", "scheduled_date": scheduled[r.place_id]})
+                            for r in pool.places() if r.place_id in scheduled]
+            elif restoring:
+                out["restored"] = [RestoredStop(place_id=e.activity.place_id, name=e.activity.name, date=e.date,
+                                                start_time=e.activity.start_time, end_time=e.activity.end_time,
+                                                restored=False, why_not=NEW_PLAN) for e in item.made_way]
+            if edited or recs:
+                plan_repo.queue_plan_edits(db, transaction, trip_id, edited, recs)
             out["day"] = day
         return {"pinnedItems": _dump(i for i in items if i.id != item_id)}
 

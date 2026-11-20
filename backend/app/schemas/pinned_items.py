@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from pydantic.alias_generators import to_camel
 
 from app.schemas.bookings import BookingType
-from recommendation_system.schemas import Day
+from recommendation_system.schemas import Activity, Day
 
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 PinnedKind = Literal["event", "booking"]  # "booking": imported from a confirmation (app/services/bookings.py)
@@ -49,6 +49,18 @@ class PinnedBooking(_CamelModel):
     end_time: Optional[str] = None
 
 
+class MadeWay(_CamelModel):
+    """A stop or meal a booking made way for when it was saved, as it was then, so removing the booking can put it
+    back (services/pinned_items.restore_made_way). `moved_start`/`moved_end`: where a moved meal went."""
+
+    date: date
+    activity: Activity
+    reason: Literal["suggested", "meal_moved", "meal_dropped"]
+    moved_start: Optional[str] = None
+    moved_end: Optional[str] = None
+    was_pillar: bool = False  # it was its day's main event
+
+
 class PinnedItem(_CamelModel):
     id: str
     title: Title
@@ -60,6 +72,10 @@ class PinnedItem(_CamelModel):
     kind: PinnedKind = "event"
     source_ref: Optional[PinnedSourceRef] = None
     booking: Optional[PinnedBooking] = None  # set on a "booking"
+    # A booking's: what it made way for, and the plan that was (generation/latest's generatedAt). Removing it puts
+    # them back only while the plan is still that one.
+    made_way: list[MadeWay] = Field(default_factory=list)
+    plan_generated_at: Optional[str] = None
     added_by: str
     added_at: datetime
     # Outside the trip's dates since they last changed: kept (and shown) for the traveler to decide, never placed.
@@ -102,6 +118,19 @@ class PinnedItemAdded(_CamelModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class RestoredStop(_CamelModel):
+    """A stop or meal a removed booking had made way for: put back at its time, or why it wasn't."""
+
+    place_id: Optional[str] = None
+    name: str
+    date: date
+    start_time: str
+    end_time: str
+    restored: bool
+    why_not: Optional[str] = None
+
+
 class PinnedItemRemoved(_CamelModel):
     version: int
     day: Optional[Day] = None
+    restored: list[RestoredStop] = Field(default_factory=list)  # a booking's, when it made way for anything

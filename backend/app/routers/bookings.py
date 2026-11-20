@@ -167,8 +167,13 @@ async def remove_booking(
     expected_version: int = Depends(require_expected_version),
     caller: UserOut = Depends(require_profile),
     db: FirestoreClient = Depends(get_db),
+    config: RecommenderConfig = Depends(get_recommender_config),
 ) -> PinnedItemRemoved:
-    """Remove an imported booking and its stop (404 pinned_item_not_found for anything that isn't one)."""
+    """Remove an imported booking and its stop, and put back the stops and meals it made way for where they still
+    fit, at their times (`restored`, each with `whyNot` when it couldn't go back: its time is taken now, the
+    traveler added it elsewhere since, or the plan was made again since). 404 pinned_item_not_found for anything
+    that isn't a booking."""
     await plan_service.wait_for_pending_save(trip.id)
     return await run_in_threadpool(partial(
-        saving.remove_booking, db, trip.id, item_id, caller_uid=caller.uid, expected_version=expected_version))
+        saving.remove_booking, db, trip.id, item_id, caller_uid=caller.uid, expected_version=expected_version,
+        config=config))

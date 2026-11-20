@@ -113,7 +113,10 @@ def save_booking(
 
 def remove_booking(
     db: FirestoreClient, trip_id: str, item_id: str, *, caller_uid: str, expected_version: int,
+    config: RecommenderConfig,
 ) -> PinnedItemRemoved:
-    """Take an imported booking and its stop out. Only a booking: a pinned event is pinned_item_not_found here."""
+    """Take an imported booking and its stop out, and put back what it made way for where that still fits (listed
+    in `restored`, each with why not when it couldn't go back). Only a booking: a pinned event is
+    pinned_item_not_found here."""
     return pinned_items.remove_pinned_item(db, trip_id, item_id, caller_uid=caller_uid,
-                                           expected_version=expected_version, kind="booking")
+                                           expected_version=expected_version, kind="booking", config=config)

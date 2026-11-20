@@ -20,6 +20,7 @@ import {
   addPinnedItem,
   removePinnedItem,
   addBooking,
+  removeBooking,
   type BookingCreate,
   type PinnedItemAdded,
   type PinnedItemCreate,
@@ -126,6 +127,7 @@ import PlanRetryAlert from "@/components/planning/PlanRetryAlert";
 import FlaggedPinnedItems from "@/components/planning/FlaggedPinnedItems";
 import NearbyEventsDialog from "@/components/events/NearbyEventsDialog";
 import ImportBookingDialog from "@/components/bookings/ImportBookingDialog";
+import { summarizeRestored } from "@/lib/bookings";
 import { summarizeAdded } from "@/lib/pinnedEvents";
 
 const PLAN_DATES_MISMATCH_MESSAGE = "Your plan doesn't match your trip dates. Try again to update it.";
@@ -1081,7 +1083,7 @@ function TripPlanningContent({
   async function excludeFromTrip(target: TripLocation | SwapSuggestion) {
     if (refuseViewOnlyEdit()) return;
     if ("pinnedId" in target && target.pinnedId) {
-      // A pinned event isn't a place to leave out: removing it removes its pinned item (and only that).
+      // A pinned event or booking isn't a place to leave out: removing it removes its pinned item.
       await removePinned(target.pinnedId, target.name);
       return;
     }
@@ -2361,12 +2363,25 @@ function TripPlanningContent({
     return addBooking(tripId, booking, token);
   }
 
-  /** Remove a pinned item and its stop (nothing else in the plan changes). */
+  // The trip's imported bookings, by pinned id: removing one also puts back what it made way for.
+  const bookingIds = React.useMemo(
+    () => new Set((loadedTrip?.pinnedItems ?? []).filter((item) => item.kind === "booking").map((item) => item.id)),
+    [loadedTrip?.pinnedItems],
+  );
+
+  /** Remove a pinned item and its stop. An event changes nothing else in the plan; a booking puts back the stops
+   * and meals it made way for where they still fit, and says which. */
   async function removePinned(itemId: string, title: string) {
     if (!tripId) return;
     try {
       await flushPlanSave();
       const token = (await firebaseUser?.getIdToken()) ?? undefined;
+      if (bookingIds.has(itemId)) {
+        const restored = summarizeRestored(await removeBooking(tripId, itemId, token));
+        await refreshWorkspaceRef.current?.({ force: true });
+        flash([`Removed ${title}.`, ...restored].join(" "), restored.length > 0 ? 9000 : 4000);
+        return;
+      }
       await removePinnedItem(tripId, itemId, token);
       await refreshWorkspaceRef.current?.({ force: true });
       flash(`Removed ${title}.`, 4000);
@@ -4313,7 +4328,7 @@ function TripPlanningContent({
                                           )}
                                         </div>
 
-                                        {/* A pinned event is only removed (with its pinned item), never retimed or moved */}
+                                        {/* A pinned event or booking is only removed (with its pinned item), never retimed or moved */}
                                         {canEditPlan && pinned && location.pinnedId && (
                                           <div
                                             className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-1 shrink-0 ml-auto"
@@ -4323,8 +4338,8 @@ function TripPlanningContent({
                                               type="button"
                                               onClick={() => void removePinned(location.pinnedId!, location.name)}
                                               className="text-muted hover:text-red-600 bg-surface/90 border border-border/70 p-1.5 cursor-pointer rounded-md hover:bg-surface transition-colors shadow-2xs"
-                                              aria-label={`Remove pinned event ${location.name}`}
-                                              title="Remove this pinned event"
+                                              aria-label={`Remove ${bookingIds.has(location.pinnedId) ? "booking" : "pinned event"} ${location.name}`}
+                                              title={bookingIds.has(location.pinnedId) ? "Remove this booking" : "Remove this pinned event"}
                                             >
                                               <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
                                                 <path d="M4 4l8 8M12 4l-8 8" />

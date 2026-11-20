@@ -2713,12 +2713,26 @@ export async function addBooking(tripId: string, booking: BookingCreate, token?:
   return added;
 }
 
-/** Remove an imported booking and its stop. Owners and editors. */
-export async function removeBooking(tripId: string, itemId: string, token?: string): Promise<void> {
-  const removed = await request<{ version: number }>(
+/** A stop or meal a removed booking had made way for: put back at its time, or why it wasn't. */
+export interface RestoredStop {
+  placeId?: string | null;
+  name: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  restored: boolean;
+  /** "Its time (14:00) is taken now.", "It's already in the plan.", "The plan was made again since…" */
+  whyNot?: string | null;
+}
+
+/** Remove an imported booking and its stop, putting back what it made way for where that still fits. Owners and
+ * editors. Returns each stop it had made way for, with whether it went back. */
+export async function removeBooking(tripId: string, itemId: string, token?: string): Promise<RestoredStop[]> {
+  const removed = await request<{ version: number; restored?: RestoredStop[] }>(
     `/trips/${encodeURIComponent(tripId)}/bookings/${encodeURIComponent(itemId)}?${expectedVersion(tripId)}`,
     { method: "DELETE" },
     token,
   );
   rememberTripVersion(tripId, removed.version);
+  return removed.restored ?? [];
 }

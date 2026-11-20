@@ -14,9 +14,14 @@ from app.errors import AlreadyPinned, PinnedInvalidTime
 from app.schemas.bookings import BookingCreate
 from app.schemas.pinned_items import PinnedItem, PinnedItemAdded, PinnedItemCreate
 from app.services import bookings
+from app.services.pinned_items import _made_way, restore_made_way
 from app.tests.test_collab_editing import Collab
 from app.tests.test_pinned_items import day_doc, everything, plain_stop, trip_doc
 from recommendation_system.config import get_recommender_config
+from recommendation_system.storage import repository as plan_repo
+from recommendation_system.domain import LatLng
+from recommendation_system.scheduling.pinned import FixedBlock, minutes, place_pinned
+from recommendation_system.schemas import Activity, Day, LatLngOut
 
 PLACE = {"name": "Le Comptoir du Relais", "address": "9 Carrefour de l'Odéon, Paris", "lat": 41.3876,
          "lng": 2.1753, "placeId": "osm_comptoir"}
@@ -133,6 +138,101 @@ def test_an_overnight_flights_note_comes_before_what_moved(monkeypatch: pytest.M
                               "Moved lunch to 12:30."]
 
 
+# ---- removing one puts back what it made way for (restore_made_way) ----
+
+DAY = date(2026, 11, 3)
+
+
+def _stop(place_id: Optional[str], name: str, start: str, end: str, *, meal: bool = False,
+          at: tuple[float, float] = (48.86, 2.34)) -> Activity:
+    return Activity(place_id=place_id, name=name, category="restaurant" if meal else "museum", start_time=start,
+                    end_time=end, is_meal=meal, location=LatLngOut(lat=at[0], lng=at[1]))
+
+
+def _plan_day(*activities: Activity, pillar: Optional[str] = None) -> Day:
+    return Day(date=DAY, day_index=1, kind="explore", stop_name="Paris", activities=list(activities),
+               pillar_place_id=pillar, pillar_name="Musée d'Orsay" if pillar else None)
+
+
+ORSAY = _stop("p_orsay", "Musée d'Orsay", "09:30", "12:00")
+LUNCH = _stop("p_lunch", "Lunch at Chez Janou", "12:30", "13:30", meal=True)
+RODIN = _stop("p_rodin", "Musée Rodin", "14:00", "16:00")
+DINNER = _stop("p_dinner", "Dinner at Septime", "19:00", "20:30", meal=True)
+
+
+def _booked(day: Day, start: str, end: str) -> tuple[Day, PinnedItem]:
+    """`day` with a booking pinned from start to end, and the booking as saved (what it made way for)."""
+    block = FixedBlock(pinned_id="b1", title="Seine cruise", day=DAY, start=minutes(start), end=minutes(end),
+                       location=LatLng(48.858, 2.294), venue_name="Bateaux Parisiens")
+    placement = place_pinned(day, block, get_recommender_config())
+    item = PinnedItem(id="b1", title="Seine cruise", date=DAY, start_time=start, end_time=end, kind="booking",
+                      venue={"name": "Bateaux Parisiens", "lat": 48.858, "lng": 2.294}, added_by="u1",
+                      added_at="2026-11-01T00:00:00Z", made_way=[_made_way(day, d) for d in placement.displaced])
+    return placement.day, item
+
+
+def _unbooked(day: Day) -> Day:
+    return day.model_copy(update={"activities": [a for a in day.activities if a.pinned_id != "b1"]})
+
+
+def _times(day: Day) -> list[tuple[Optional[str], str, str]]:
+    return [(a.place_id, a.start_time, a.end_time) for a in day.activities]
+
+
+def test_removing_a_booking_gives_the_day_back_as_it_was() -> None:
+    before = _plan_day(ORSAY, LUNCH, RODIN, DINNER, pillar="p_orsay")
+    booked_day, item = _booked(before, "11:00", "14:30")  # over Orsay's end, lunch and Rodin's start
+    assert [(e.activity.place_id, e.reason, e.was_pillar) for e in item.made_way] == [
+        ("p_orsay", "suggested", True), ("p_rodin", "suggested", False), ("p_lunch", "meal_dropped", False)]
+    assert booked_day.pillar_place_id is None  # Orsay made way
+
+    days, restored, scheduled = restore_made_way(item, {DAY: _unbooked(booked_day)}, {}, get_recommender_config())
+    [day] = days
+    assert _times(day) == _times(before)
+    assert day.pillar_place_id == "p_orsay"
+    assert all(r.restored for r in restored)
+    assert scheduled == {"p_orsay": DAY, "p_rodin": DAY, "p_lunch": DAY}
+
+
+def test_a_moved_meal_goes_back_to_its_time() -> None:
+    before = _plan_day(ORSAY, LUNCH)
+    booked_day, item = _booked(before, "12:15", "13:45")  # lunch only: it moves to after the cruise
+    [moved] = item.made_way
+    assert (moved.reason, moved.moved_start, moved.moved_end) == ("meal_moved", "13:45", "14:45")
+    days, restored, scheduled = restore_made_way(item, {DAY: _unbooked(booked_day)}, {}, get_recommender_config())
+    assert _times(days[0]) == _times(before)
+    assert restored[0].restored and scheduled == {}  # a moved meal never left the plan
+
+
+def test_a_stop_whose_time_is_taken_now_stays_in_the_suggestions() -> None:
+    booked_day, item = _booked(_plan_day(ORSAY, RODIN), "14:00", "16:00")
+    later = _unbooked(booked_day)
+    later = later.model_copy(update={"activities": [*later.activities, _stop("p_picasso", "Musée Picasso",
+                                                                              "15:00", "16:30")]})
+    days, [rodin], scheduled = restore_made_way(item, {DAY: later}, {}, get_recommender_config())
+    assert days == [] and scheduled == {}
+    assert not rodin.restored and rodin.why_not == "Its time (14:00) is taken now."
+
+
+def test_a_stop_added_elsewhere_since_or_excluded_since_isnt_put_back() -> None:
+    booked_day, item = _booked(_plan_day(ORSAY, RODIN), "14:00", "16:00")
+    other = Day(date=date(2026, 11, 4), day_index=2, kind="explore", stop_name="Paris",
+                activities=[_stop("p_rodin", "Musée Rodin", "10:00", "12:00")])
+    _, [rodin], _ = restore_made_way(item, {DAY: _unbooked(booked_day), other.date: other}, {},
+                                     get_recommender_config())
+    assert rodin.why_not == "It's already in the plan."
+    _, [rodin], _ = restore_made_way(item, {DAY: _unbooked(booked_day)}, {"p_rodin": "excluded"},
+                                     get_recommender_config())
+    assert rodin.why_not == "It isn't offered anymore."
+
+
+def test_travel_times_are_worked_out_again_for_the_restored_day() -> None:
+    far = _stop("p_far", "Basilique de Saint-Denis", "14:00", "16:00", at=(48.9356, 2.3594))
+    booked_day, item = _booked(_plan_day(ORSAY, far), "14:00", "16:00")
+    [day], _, _ = restore_made_way(item, {DAY: _unbooked(booked_day)}, {}, get_recommender_config())
+    assert day.activities[1].place_id == "p_far" and day.activities[1].travel_minutes_from_previous > 0
+
+
 # ---- end to end on the emulator ----
 
 
@@ -184,14 +284,39 @@ def test_the_same_booking_twice_is_refused(collab):
     assert res.status_code == 400 and res.json()["error"]["message"] == "This booking is already in your plan."
 
 
-def test_removing_a_booking_takes_out_it_and_its_stop(collab):
+def test_removing_a_booking_puts_back_what_it_made_way_for(collab):
     day = collab.days()[0]["date"]
-    item_id = collab.as_(collab.editor).post(url(collab), json=body(day, "21:00", "22:00")).json()["item"]["id"]
-    res = collab.as_(collab.editor).delete(url(collab, item_id))
+    target = plain_stop(collab, day)
+    saved = collab.as_(collab.editor).post(url(collab), json=body(day, target["startTime"], target["endTime"]))
+    assert saved.status_code == 201, saved.text
+    assert saved.json()["item"]["madeWay"]  # what it displaced is kept on it
+
+    res = collab.as_(collab.editor).delete(url(collab, saved.json()["item"]["id"]))
     assert res.status_code == 200, res.text
-    assert res.json()["version"] == collab.version
+    removed = res.json()
+    assert removed["version"] == collab.version
+    assert any(r["placeId"] == target["placeId"] and r["restored"] for r in removed["restored"])
     assert not trip_doc(collab).get("pinnedItems")
-    assert all(a["source"] != "pinned" for a in day_doc(collab, day)["activities"])
+
+    activities = day_doc(collab, day)["activities"]
+    assert all(a["source"] != "pinned" for a in activities)
+    back = next(a for a in activities if a["placeId"] == target["placeId"])
+    assert (back["startTime"], back["endTime"]) == (target["startTime"], target["endTime"])
+    status = next(r.status for r in plan_repo.load_recommendations(collab.db, collab.trip_id)
+                  if r.place_id == target["placeId"])
+    assert status == "scheduled"
+
+
+def test_after_the_plan_is_made_again_removing_a_booking_puts_nothing_back(collab, monkeypatch):
+    day = collab.days()[0]["date"]
+    target = plain_stop(collab, day)
+    item_id = collab.as_(collab.editor).post(url(collab), json=body(day, target["startTime"], target["endTime"])
+                                             ).json()["item"]["id"]
+    monkeypatch.setattr(plan_repo, "generated_at", lambda *args, **kwargs: "2026-12-01T00:00:00+00:00")
+    removed = collab.as_(collab.editor).delete(url(collab, item_id)).json()
+    assert removed["restored"] and not any(r["restored"] for r in removed["restored"])
+    assert removed["restored"][0]["whyNot"].startswith("The plan was made again")
+    assert all(a["placeId"] != target["placeId"] for a in day_doc(collab, day)["activities"])
 
 
 def test_the_bookings_route_doesnt_remove_a_pinned_event(collab):

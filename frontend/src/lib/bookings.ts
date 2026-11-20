@@ -1,7 +1,7 @@
 /** Importing a booking from a confirmation (Sprint 3 Story 8): the review form's rules, shared by the dialog and its
  * tests. A booking is read into a draft of plain strings the traveler can correct, checked, then saved. */
 
-import type { BookingCreate, BookingType, BookingVenue, FoundBooking } from "@/lib/api";
+import type { BookingCreate, BookingType, BookingVenue, FoundBooking, RestoredStop } from "@/lib/api";
 import { toMinutes } from "@/lib/itineraryEdits";
 
 export const BOOKING_TYPES: BookingType[] = ["flight", "hotel", "restaurant", "tour"];
@@ -131,4 +131,13 @@ export function toCreate(draft: BookingDraft): BookingCreate {
     venue: { name, address: address ?? null, lat, lng, placeId: placeId ?? null },
     notes: draft.notes.trim() || null,
   };
+}
+
+/** What removing a booking put back, one line each: "Musée Rodin is back at 14:00." or why one couldn't go back. */
+export function summarizeRestored(stops: RestoredStop[]): string[] {
+  return stops.map((stop) =>
+    stop.restored
+      ? `${stop.name} is back at ${stop.startTime}.`
+      : `${stop.name} didn't go back${stop.whyNot ? `: ${stop.whyNot.charAt(0).toLowerCase()}${stop.whyNot.slice(1)}` : "."}`,
+  );
 }
