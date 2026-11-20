@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
 
-import type { FoundBooking } from "@/lib/api";
-import { bookingFileProblem, summarizeRestored, toCreate, toDraft, validateDraft } from "@/lib/bookings";
+import type { FoundBooking, PinnedItem } from "@/lib/api";
+import {
+  bookingEndsLine,
+  bookingFileProblem,
+  bookingOf,
+  summarizeRestored,
+  toCreate,
+  toDraft,
+  validateDraft,
+} from "@/lib/bookings";
 
 const TRIP = { startDate: "2026-11-02", endDate: "2026-11-05" };
 const LOCATED = { name: "Le Comptoir", address: "9 Carrefour de l'Odéon", lat: 48.85, lng: 2.34, placeId: "osm_1" };
@@ -84,5 +92,39 @@ describe("summarizeRestored", () => {
 
   it("says nothing when the booking made way for nothing", () => {
     expect(summarizeRestored([])).toEqual([]);
+  });
+});
+
+describe("bookingOf", () => {
+  const base = {
+    title: "x", date: "2026-11-03", startTime: "19:30", endTime: "21:00", venue: { name: "v", lat: 0, lng: 0 },
+    addedBy: "u1", addedAt: "2026-11-01T00:00:00Z", flagged: false,
+  };
+  const items: PinnedItem[] = [
+    { ...base, id: "b1", kind: "booking", booking: { type: "restaurant", confirmationNumber: "LCR-48213" } },
+    { ...base, id: "e1", kind: "event" },
+  ];
+
+  it("finds a stop's booking by its pinned id", () => {
+    expect(bookingOf(items, "b1")?.confirmationNumber).toBe("LCR-48213");
+  });
+
+  it("is null for a pinned event or an ordinary stop", () => {
+    expect(bookingOf(items, "e1")).toBeNull();
+    expect(bookingOf(items, null)).toBeNull();
+    expect(bookingOf(undefined, "b1")).toBeNull();
+  });
+});
+
+describe("bookingEndsLine", () => {
+  it("says when an overnight flight lands and when a hotel's check-out is", () => {
+    expect(bookingEndsLine({ type: "flight", endDate: "2026-11-04", endTime: "06:15" })).toBe("Lands Wed, Nov 4 at 06:15");
+    expect(bookingEndsLine({ type: "hotel", endDate: "2026-11-05", endTime: "11:00" })).toBe("Check-out Thu, Nov 5 at 11:00");
+    expect(bookingEndsLine({ type: "hotel", endTime: "11:00" })).toBe("Check-out at 11:00");
+  });
+
+  it("says nothing when the slot already shows it", () => {
+    expect(bookingEndsLine({ type: "flight", endTime: "09:05" })).toBeNull();
+    expect(bookingEndsLine({ type: "restaurant", endTime: "21:00" })).toBeNull();
   });
 });

@@ -1,7 +1,15 @@
 /** Importing a booking from a confirmation (Sprint 3 Story 8): the review form's rules, shared by the dialog and its
  * tests. A booking is read into a draft of plain strings the traveler can correct, checked, then saved. */
 
-import type { BookingCreate, BookingType, BookingVenue, FoundBooking, RestoredStop } from "@/lib/api";
+import type {
+  BookingCreate,
+  BookingType,
+  BookingVenue,
+  FoundBooking,
+  PinnedBooking,
+  PinnedItem,
+  RestoredStop,
+} from "@/lib/api";
 import { toMinutes } from "@/lib/itineraryEdits";
 
 export const BOOKING_TYPES: BookingType[] = ["flight", "hotel", "restaurant", "tour"];
@@ -140,4 +148,28 @@ export function summarizeRestored(stops: RestoredStop[]): string[] {
       ? `${stop.name} is back at ${stop.startTime}.`
       : `${stop.name} didn't go back${stop.whyNot ? `: ${stop.whyNot.charAt(0).toLowerCase()}${stop.whyNot.slice(1)}` : "."}`,
   );
+}
+
+/** The imported booking a plan stop is, by its pinned id (null for an ordinary stop or a pinned event). The details
+ * live on the trip's pinned item, not the stop, so there's one copy of them. */
+export function bookingOf(items: PinnedItem[] | null | undefined, pinnedId: string | null | undefined): PinnedBooking | null {
+  if (!pinnedId) return null;
+  return items?.find((item) => item.id === pinnedId && item.kind === "booking")?.booking ?? null;
+}
+
+/** "Wed, Nov 4" for a YYYY-MM-DD. */
+function weekdayDate(iso: string): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  if (!y || !m || !d) return iso;
+  return new Date(y, m - 1, d).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+}
+
+/** When a booking ends as booked, when its slot in the plan doesn't show it: an overnight flight's landing or a
+ * hotel's check-out ("Lands Wed, Nov 4 at 06:15", "Check-out Thu, Nov 5 at 11:00"). Null otherwise. */
+export function bookingEndsLine(booking: PinnedBooking): string | null {
+  const at = booking.endTime ? ` at ${booking.endTime}` : "";
+  if (booking.type === "hotel" && booking.endDate) return `Check-out ${weekdayDate(booking.endDate)}${at}`;
+  if (booking.type === "hotel" && booking.endTime) return `Check-out at ${booking.endTime}`;
+  if (booking.type === "flight" && booking.endDate) return `Lands ${weekdayDate(booking.endDate)}${at}`;
+  return null;
 }

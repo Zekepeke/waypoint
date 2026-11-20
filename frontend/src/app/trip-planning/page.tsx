@@ -127,7 +127,8 @@ import PlanRetryAlert from "@/components/planning/PlanRetryAlert";
 import FlaggedPinnedItems from "@/components/planning/FlaggedPinnedItems";
 import NearbyEventsDialog from "@/components/events/NearbyEventsDialog";
 import ImportBookingDialog from "@/components/bookings/ImportBookingDialog";
-import { summarizeRestored } from "@/lib/bookings";
+import BookingDetails from "@/components/bookings/BookingDetails";
+import { BOOKING_LABELS, bookingOf, summarizeRestored } from "@/lib/bookings";
 import { summarizeAdded } from "@/lib/pinnedEvents";
 
 const PLAN_DATES_MISMATCH_MESSAGE = "Your plan doesn't match your trip dates. Try again to update it.";
@@ -4142,8 +4143,10 @@ function TripPlanningContent({
                               (location.status && location.status.includes(":") ? location.status : null);
                             const isDragged = dragging?.kind === "visit" && dragging.id === location.id;
                             const pinned = isPinned(location);
+                            const booking = bookingOf(loadedTrip?.pinnedItems, location.pinnedId);
                             const isSelected = selectedLocation?.id === location.id || selectedId === location.id;
                             const displayCategory =
+                              (booking && BOOKING_LABELS[booking.type].type) ||
                               location.category ||
                               location.type ||
                               (location.types && location.types[0] ? location.types[0].replace(/_/g, " ") : null) ||
@@ -4314,7 +4317,11 @@ function TripPlanningContent({
                                           {/* What it costs, for someone looking at the trip (planners see it in the budget) */}
                                           {viewOnly && location.estimatedCostUsd != null && <CostBadge visit={location} />}
 
-                                          {pinned && (
+                                          {booking ? (
+                                            <span className="wp-tag wp-tag--solid" title="A booking you imported: it keeps its day and time">
+                                              Booked
+                                            </span>
+                                          ) : pinned && (
                                             <span className="wp-tag" title="An event at a fixed time: it keeps its day and time">
                                               Pinned
                                             </span>
@@ -4638,6 +4645,15 @@ function TripPlanningContent({
                       />
                     </div>
                     )}
+
+                    {(() => {
+                      const booking = bookingOf(loadedTrip?.pinnedItems, selectedLocation.pinnedId);
+                      return booking ? (
+                        <div className="mt-4 pt-3 border-t border-border">
+                          <BookingDetails booking={booking} />
+                        </div>
+                      ) : null;
+                    })()}
 
                     <div className="mt-4 pt-3 border-t border-border">
                       <PlaceFacts
