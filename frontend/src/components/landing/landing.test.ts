@@ -6,13 +6,12 @@ import {
   VIEW_H,
   XS,
   HANDOFF,
-  SET_DEPTH,
   finaleRise,
   geometry,
   locate,
   parseColor,
   profile,
-  skyArc,
+  sunAt,
   upsample,
   yAt,
   type Station,
@@ -95,20 +94,31 @@ describe("landscape geometry", () => {
     expect(locate(stations, 999)).toEqual({ a: "planner", b: "planner", t: 0 });
   });
 
-  it("moves the travelling body along one arc and hands over to the closing body at the same point", () => {
-    // Up out of the ridges, over the top, and back down behind them.
-    expect(skyArc(0)).toMatchObject({ p: 0, below: SET_DEPTH });
-    expect(skyArc(HANDOFF / 2).h).toBeCloseTo(1);
-    expect(skyArc(HANDOFF / 2).below).toBe(0);
-    expect(skyArc(HANDOFF)).toMatchObject({ p: 1, below: SET_DEPTH });
-    expect(skyArc(HANDOFF).h).toBeCloseTo(0);
-    // Progress only moves forward, so the arc reads left to right.
-    const ps = [0, 0.2, 0.4, 0.6, 0.8].map((s) => skyArc(s).p);
-    expect(ps).toEqual([...ps].sort((a, b) => a - b));
-    // The closing body starts rising exactly as the travelling one finishes setting.
+  it("hands the sky over to the closing body as the travelling one sets", () => {
     expect(finaleRise(HANDOFF)).toBe(0);
     expect(finaleRise(HANDOFF + 0.001)).toBeGreaterThan(0);
     expect(finaleRise(1)).toBe(1);
+  });
+
+  it("rides the sun up above the trips heading, then arcs it down to where the closing body rests", () => {
+    // A 900px-tall screen; the heading's top at y 1000 on the page; the moon's spot at x 1170.
+    const path = { x0: 100, xApex: 640, riding: 1000 - 50, startY: 900, apexY: 180, lift: 70, endX: 1170, endY: 990, end: 3000 };
+    // Riding: it keeps its place just above the heading as the page scrolls, drifting right as it climbs.
+    expect(sunAt(50, path)).toEqual({ x: 100, y: 900 });
+    expect(sunAt(400, path).y).toBe(550);
+    expect(sunAt(400, path).x).toBeGreaterThan(100);
+    expect(sunAt(770, path)).toEqual({ x: 640, y: 180 }); // the top of the climb, clear of the heading
+    // Then over and down: higher than where it started its arc on the way, and set below the screen under the spot.
+    expect(sunAt(1200, path).y).toBeLessThan(180);
+    expect(sunAt(3000, path)).toEqual({ x: 1170, y: 990 });
+    expect(sunAt(3500, path)).toEqual({ x: 1170, y: 990 });
+    // No jumps anywhere along the way.
+    let last = sunAt(0, path);
+    for (let y = 10; y <= 3200; y += 10) {
+      const now = sunAt(y, path);
+      expect(Math.hypot(now.x - last.x, now.y - last.y)).toBeLessThan(20); // 10px of scroll: up 10, and right as it climbs
+      last = now;
+    }
   });
 
   it("parses token colors", () => {

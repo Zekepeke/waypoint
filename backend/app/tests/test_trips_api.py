@@ -1717,6 +1717,39 @@ def test_a_listed_trip_shows_its_whole_budget_as_a_band(budget, band):
     assert budget_band(budget, date(2026, 6, 1), date(2026, 6, 28)) == band  # a longer trip: the same band
 
 
+@pytest.mark.parametrize(("cost", "budget", "band"), [
+    (800, 2500, "budget"),      # shown at $800: under $1,000, whatever its owner set aside
+    (1500, 600, "moderate"),    # shown at $1,500: not under $1,000
+    (None, 2500, "moderate"),   # no price yet: its owner's budget, as before
+    (0, 400, "budget"),         # a plan without costs is no price
+    (None, None, None),
+])
+def test_a_listed_trips_band_follows_the_price_its_card_shows(cost, budget, band):
+    """Browse Trips' budget filter puts a trip in the band of the price on its card, not of its owner's budget."""
+    from datetime import date
+
+    from app.services.trips import listed_budget_band
+
+    assert listed_budget_band(cost, budget, date(2026, 6, 1), date(2026, 6, 5)) == band
+
+
+def test_a_browse_index_entry_saved_with_its_old_band_is_read_in_the_band_of_its_price(monkeypatch):
+    """Cards indexed before the band followed the price come back in the right band, without rebuilding the index."""
+    from app.services import browse, browse_index
+    from app.services.browse import Filters, matches
+
+    entry = {
+        "id": "t1", "name": "Cheap Lisbon", "tripType": "destination", "startDate": "2026-06-01",
+        "endDate": "2026-06-05", "destinationSummary": "Lisbon, Portugal", "pace": "moderate", "styles": [],
+        "costUsd": 800, "budgetBand": "moderate", "updatedAt": "2026-05-01T00:00:00Z", "budget": 2500,
+    }
+    monkeypatch.setattr(browse_index, "read_entries", lambda db: [entry])
+    [listed] = browse._read_listing(object())
+    assert listed.out.budget_band == "budget"
+    assert matches(listed.out, "all", Filters(budget="budget"))
+    assert not matches(listed.out, "all", Filters(budget="moderate"))
+
+
 def test_the_owner_writes_a_trips_description_tidied_and_blank_clears_it():
     client = TestClient(app)
     app.dependency_overrides[dependencies.require_profile] = lambda: make_profile(uid="owner-1")

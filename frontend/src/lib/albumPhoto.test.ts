@@ -53,5 +53,37 @@ describe("filling in a photo's day and place", () => {
     expect([onDay(castle, 1), onDay(castle, 2), onDay(castle, null)]).toEqual([false, true, true]);
     expect([onDay(belem, 2), onDay(lisbon, 1), onDay(lisbon, 2)]).toEqual([true, true, true]); // destinations: any day
   });
+
+  it("matches album photos to an itinerary location by placeId or name and day", async () => {
+    const { photosForLocation } = await import("@/lib/albumPhoto");
+    const photos = [
+      { id: "p1", day: 1, location: { name: "Belém Tower", placeId: "belem" }, caption: "Tower morning" },
+      { id: "p2", day: 2, location: { name: "Belém Tower", placeId: "belem" }, caption: "Tower evening" },
+      { id: "p3", day: 1, location: { name: "São Jorge Castle", placeId: "castle" }, caption: "Castle view" },
+      { id: "p4", day: null, location: { name: "belém tower", placeId: null }, caption: "Loose match" },
+    ] as any;
+
+    const belemLocDay1 = { id: "l1", name: "Belém Tower", placeId: "belem", dayNumber: 1 } as any;
+    const belemLocDay2 = { id: "l2", name: "Belém Tower", placeId: "belem", dayNumber: 2 } as any;
+    const castleLoc = { id: "l3", name: "São Jorge Castle", placeId: "castle", dayNumber: 1 } as any;
+
+    expect(photosForLocation(photos, belemLocDay1).map((p) => p.id)).toEqual(["p1", "p2", "p4"]);
+    expect(photosForLocation(photos, belemLocDay2).map((p) => p.id)).toEqual(["p1", "p2", "p4"]);
+    expect(photosForLocation(photos, castleLoc).map((p) => p.id)).toEqual(["p3"]);
+  });
+
+  it("matches journal entries to an itinerary location by placeId or name and day", async () => {
+    const { entriesForLocation } = await import("@/lib/albumPhoto");
+    const entries = [
+      { id: "e1", day: 1, location: { name: "Belém Tower", placeId: "belem" }, text: "Loved the climb", createdByUsername: "ana" },
+      { id: "e2", day: 2, location: { name: "São Jorge Castle", placeId: "castle" }, text: "Peacocks everywhere", createdByUsername: "ana" },
+    ] as any;
+
+    const belemLoc = { id: "l1", name: "Belém Tower", placeId: "belem", dayNumber: 1 } as any;
+    const castleLoc = { id: "l2", name: "São Jorge Castle", placeId: "castle", dayNumber: 2 } as any;
+
+    expect(entriesForLocation(entries, belemLoc).map((e) => e.id)).toEqual(["e1"]);
+    expect(entriesForLocation(entries, castleLoc).map((e) => e.id)).toEqual(["e2"]);
+  });
 });
 

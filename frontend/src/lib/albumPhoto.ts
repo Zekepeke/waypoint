@@ -4,11 +4,58 @@
  * place filled in from what the photo says about itself (lib/photoExif.ts) when it can be. The backend checks each
  * again (backend/app/services/trip_album.py: at most 900 KB and 2400 px).
  */
-import type { PlanDay, PlanStop, TripResponse } from "@/lib/api";
+import { fetchAlbumImage, type AlbumPhoto, type JournalEntry, type PlanDay, type PlanStop, type TripResponse } from "@/lib/api";
+import type { TripLocation } from "@/components/planning/types";
 import { readPhotoMetadata } from "@/lib/photoExif";
 import { prepareTripPhoto, type PreparedPhoto } from "@/lib/tripPhoto";
 
 export const ALBUM_LIMITS = { maxSide: 2000, targetBytes: 700 * 1024, minSide: 100 };
+
+// Thumbnails and photos fetched once per visit (with the member's token), as object URLs.
+const imageCache = new Map<string, Promise<string>>();
+
+export function albumImage(tripId: string, photoId: string, size: "thumb" | "full" = "thumb"): Promise<string> {
+  const key = `${tripId}/${photoId}/${size}`;
+  let found = imageCache.get(key);
+  if (!found) {
+    found = fetchAlbumImage(tripId, photoId, size).then((blob) => URL.createObjectURL(blob));
+    found.catch(() => imageCache.delete(key)); // tried again next time
+    imageCache.set(key, found);
+  }
+  return found;
+}
+
+/** The uploaded album photos that belong to a specific itinerary location. */
+export function photosForLocation(photos: AlbumPhoto[] | undefined, loc: TripLocation | null | undefined): AlbumPhoto[] {
+  if (!photos || photos.length === 0 || !loc) return [];
+  const normName = loc.name.trim().toLowerCase();
+  return photos.filter((p) => {
+    if (p.location?.placeId && loc.placeId && p.location.placeId === loc.placeId) return true;
+    if (p.location?.name && p.location.name.trim().toLowerCase() === normName) {
+      if (p.day != null && loc.dayNumber != null) {
+        return p.day === loc.dayNumber;
+      }
+      return true;
+    }
+    return false;
+  });
+}
+
+/** The journal entries that belong to a specific itinerary location. */
+export function entriesForLocation(entries: JournalEntry[] | undefined, loc: TripLocation | null | undefined): JournalEntry[] {
+  if (!entries || entries.length === 0 || !loc) return [];
+  const normName = loc.name.trim().toLowerCase();
+  return entries.filter((e) => {
+    if (e.location?.placeId && loc.placeId && e.location.placeId === loc.placeId) return true;
+    if (e.location?.name && e.location.name.trim().toLowerCase() === normName) {
+      if (e.day != null && loc.dayNumber != null) {
+        return e.day === loc.dayNumber;
+      }
+      return true;
+    }
+    return false;
+  });
+}
 
 /** A place a photo can be tagged with: one of the trip's places or stops, or a name the traveler typed. */
 export interface AlbumPlace {
@@ -107,12 +154,20 @@ const NEAR_STOP_KM = 40;
  * (a city) around it; null when it's near neither. */
 export function nearestPlace(places: AlbumPlace[], gps: { lat: number; lng: number } | null): AlbumPlace | null {
   if (!gps) return null;
-  let best: { place: AlbumPlace; km: number } | null = null;
+  let bestPlace: { place: AlbumPlace; km: number } | null = null;
+  let bestStop: { place: AlbumPlace; km: number } | null = null;
   for (const place of places) {
     if (place.lat == null || place.lng == null) continue;
     const distance = km(gps, { lat: place.lat, lng: place.lng });
-    const limit = place.day != null ? NEAR_PLACE_KM : NEAR_STOP_KM;
-    if (distance <= limit && (!best || distance < best.km)) best = { place, km: distance };
+    if (place.day != null) {
+      if (distance <= NEAR_PLACE_KM && (!bestPlace || distance < bestPlace.km)) {
+        bestPlace = { place, km: distance };
+      }
+    } else {
+      if (distance <= NEAR_STOP_KM && (!bestStop || distance < bestStop.km)) {
+        bestStop = { place, km: distance };
+      }
+    }
   }
-  return best?.place ?? null;
+  return bestPlace?.place ?? bestStop?.place ?? null;
 }

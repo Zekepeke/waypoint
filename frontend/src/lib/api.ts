@@ -906,6 +906,26 @@ export async function setTripFinished(tripId: string, finished: boolean, token?:
   ).then(trackTrip);
 }
 
+/** Start the trip (owners and editors): it goes from planning to traveling and opens on day 1 (Story 5). 409
+ * TRIP_ALREADY_STARTED once it's traveling. */
+export async function startTrip(tripId: string, token?: string): Promise<TripResponse> {
+  return request<TripResponse>(
+    `/trips/${encodeURIComponent(tripId)}/start?${expectedVersion(tripId)}`,
+    { method: "POST" },
+    token,
+  ).then(trackTrip);
+}
+
+/** Finish the trip's current day (any member): it's locked and the trip moves to the next day, or is completed
+ * after its last. 409 DAY_NOT_CURRENT when someone else finished it first. */
+export async function finishTravelDay(tripId: string, day: number, token?: string): Promise<TripResponse> {
+  return request<TripResponse>(
+    `/trips/${encodeURIComponent(tripId)}/travel/days/${day}/finish?${expectedVersion(tripId)}`,
+    { method: "POST" },
+    token,
+  ).then(trackTrip);
+}
+
 /** End a finished trip for good (its owner only): nothing on it can be changed from then on, by anyone, and it
  * can't go back to planning. 409 TRIP_ENDED once it has been. */
 export async function endTrip(tripId: string, token?: string): Promise<TripResponse> {
@@ -1386,6 +1406,12 @@ export interface TripResponse {
   /** When it was ended for good (endTrip): nothing on it can be changed from then on, and it goes on to its review. */
   endedAt?: string | null;
   endedBy?: string | null;
+  /** Where the trip is (Story 5): being planned, traveling (started: finishedAt set), or completed (endedAt set). */
+  status?: TripStatus;
+  /** The day the travelers are on while traveling, from 1; null while it's planned. */
+  currentDay?: number | null;
+  /** The days finished, by day number ("1", "2", ...): locked from then on. */
+  completedDays?: Record<string, DayCompletion>;
   packingList: string[];
   flightRoute?: FlightRouteResponse | null;
   hotelOptions?: HotelSearchResponse | null;
@@ -1396,6 +1422,14 @@ export interface TripResponse {
   /** Things at a fixed time on a trip day, like an event's tickets (Story 10). Each has a stop in its day. */
   pinnedItems?: PinnedItem[];
 }
+export type TripStatus = "planning" | "traveling" | "completed";
+
+/** A trip day the travelers finished: when, and by whom (their uid). */
+export interface DayCompletion {
+  at: string;
+  by: string;
+}
+
 export interface PlanHourlyForecastPoint {
   time: string;
   temperature?: number | null;
@@ -1957,6 +1991,7 @@ export interface JournalEntry {
   text: string;
   day: number | null;
   location: AlbumLocation | null;
+  isShared?: boolean;
   createdBy: string;
   createdByUsername: string | null;
   createdAt: string;
@@ -1968,7 +2003,7 @@ export function getTripJournal(tripId: string): Promise<{ entries: JournalEntry[
 
 export function addJournalEntry(
   tripId: string,
-  entry: { text: string; day: number | null; location: AlbumLocation | null },
+  entry: { text: string; day: number | null; location: AlbumLocation | null; isShared?: boolean },
 ): Promise<JournalEntry> {
   return request(`/trips/${encodeURIComponent(tripId)}/journal`, { method: "POST", body: JSON.stringify(entry) });
 }
@@ -2039,6 +2074,28 @@ export function getTripWorkspace(tripId: string, token?: string): Promise<TripWo
 export function getTripRoute(tripId: string, token?: string): Promise<TripRouteResult> {
   return request<TripRouteResult>(
     `/trips/${encodeURIComponent(tripId)}/route`,
+    { method: "GET" },
+    token,
+  );
+}
+
+export interface BenchmarkPercentile {
+  metric: string;
+  value: number;
+  platformAverage: number;
+  percentile: number;
+  rankMessage: string;
+}
+
+export interface TripWrappedBenchmark {
+  tripId: string;
+  benchmarks: Record<string, BenchmarkPercentile>;
+  superlatives: string[];
+}
+
+export function getTripBenchmark(tripId: string, token?: string): Promise<TripWrappedBenchmark> {
+  return request<TripWrappedBenchmark>(
+    `/trips/${encodeURIComponent(tripId)}/benchmark`,
     { method: "GET" },
     token,
   );

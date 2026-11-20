@@ -124,7 +124,7 @@ function placeRegion(place: string): string | null {
 }
 
 /** Every region a trip goes through: a road trip's summary names each end ("Paris, France → Berlin, Germany"). */
-export function tripRegions(trip: BrowseTrip): Set<string> {
+export function tripRegions(trip: { destinationSummary: string }): Set<string> {
   const regions = new Set<string>();
   for (const place of trip.destinationSummary.split(/→|->/)) {
     const region = placeRegion(place);

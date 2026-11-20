@@ -1,11 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { STYLES, createTripUrl, type StyleFilter, type TripFilters } from "@/components/landing/filters";
 import { useAuth } from "@/context/AuthContext";
-import { browseSuggested, listBrowseTrips, type BrowseTrip } from "@/lib/api";
+import { browseSuggested, browseTripsPage, listBrowseTrips, type BrowseTrip } from "@/lib/api";
 import { routes } from "@/lib/routes";
 import PlaceAndPrice from "@/components/browse/TripPrice";
 import { isCurated, tripRegions } from "@/lib/browseFilters";
@@ -38,15 +38,57 @@ function SkeletonPostcard({ index }: { index: number }) {
   );
 }
 
-/** At most this many travelers' trips on the shelf, newest first. */
+/** At most this many newest trips on the shelf, when neither suggestions nor ranked trips could be loaded. */
 const COMMUNITY_LIMIT = 12;
+/** At most this many trips in each of the shelf's groupings (All trips, City breaks, Road trips, ...). */
+export const PER_GROUP = 8;
+/** The listed trips are ranked by reading this many at a time (the most the browse listing gives at once)... */
+const RANKED_PAGE = 48;
+/** ...over at most this many pages. */
+const RANKED_PAGES = 4;
+
+/** No trips, the same array every time (a new [] each render would redraw the row each render). */
+const NO_TRIPS: BrowseTrip[] = [];
+
+/** Where the shelf's trips came from, for its heading. */
+type ShelfSource = "suggested" | "rated" | "newest";
+
+/** Every listed trip (curated and community alike), best rated first; unrated ones last. */
+async function rankedTrips(): Promise<BrowseTrip[]> {
+  const trips: BrowseTrip[] = [];
+  let cursor: string | null = null;
+  for (let page = 0; page < RANKED_PAGES; page++) {
+    const result = await browseTripsPage({ section: "all", sort: "rating_desc", limit: RANKED_PAGE, cursor });
+    trips.push(...result.items);
+    cursor = result.nextCursor;
+    if (!cursor) break;
+  }
+  return trips;
+}
 const SKELETON_COUNT = 4;
-/** The shelf style a traveler's trip files under, from its type and trip styles. */
+const OUTDOOR_STYLES = ["nature", "beaches", "adventure"];
+const CITY_STYLES = ["sightseeing", "museums", "art", "history", "nightlife", "shopping", "landmarks"];
+
+/**
+ * Every shelf grouping a trip belongs to (one trip can be in several): a road trip is a road trip, food is food,
+ * nature, beaches and adventure are outdoors, and a destination trip of sights and culture (or of nothing else) is a
+ * city break.
+ */
+export function shelfStyles(trip: BrowseTrip): Set<TripStyle> {
+  const groups = new Set<TripStyle>();
+  if (trip.tripType === "road_trip") groups.add("road");
+  if (trip.styles.includes("food")) groups.add("food");
+  if (trip.styles.some((s) => OUTDOOR_STYLES.includes(s))) groups.add("outdoors");
+  if (trip.tripType !== "road_trip" && (trip.styles.some((s) => CITY_STYLES.includes(s)) || groups.size === 0)) {
+    groups.add("city");
+  }
+  return groups;
+}
+
+/** The grouping a trip's card names: its first, in the order above. */
 function communityStyle(trip: BrowseTrip): TripStyle {
-  if (trip.tripType === "road_trip") return "road";
-  if (trip.styles.includes("food")) return "food";
-  if (trip.styles.some((s) => s === "nature" || s === "beaches" || s === "adventure")) return "outdoors";
-  return "city";
+  const groups = shelfStyles(trip);
+  return (["road", "food", "outdoors", "city"] as const).find((g) => groups.has(g)) ?? "city";
 }
 
 /** Whole days from start to end, both included. */
@@ -108,6 +150,45 @@ const reduceMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)")
 
 /** The progress route under the row: a dotted wave that ripples as the row scrolls. Sizes in px. */
 const WAVE = { amp: 7, length: 150, step: 6, pin: 32 };
+/** The shelf as this browser last showed it, to show at once on the next visit while it's asked for again. */
+const SHELF_MEMORY_KEY = "wp:landing-shelf";
+const SHELF_MEMORY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+type RememberedShelf = { trips: BrowseTrip[]; source: ShelfSource };
+let rememberedRead: { raw: string | null; value: RememberedShelf | null } | null = null;
+const noSubscription = () => () => {};
+
+/** The remembered shelf, parsed once for as long as what's stored is the same (a store's snapshot must be stable). */
+function readRememberedShelf(): RememberedShelf | null {
+  let raw: string | null = null;
+  try {
+    raw = window.localStorage.getItem(SHELF_MEMORY_KEY);
+  } catch {
+    raw = null;
+  }
+  if (rememberedRead && rememberedRead.raw === raw) return rememberedRead.value;
+  let value: RememberedShelf | null = null;
+  try {
+    const saved = raw ? (JSON.parse(raw) as { at?: number; trips?: BrowseTrip[]; source?: ShelfSource }) : null;
+    if (saved?.at && Date.now() - saved.at <= SHELF_MEMORY_MAX_AGE_MS && Array.isArray(saved.trips)
+      && saved.trips.length > 0 && saved.source) {
+      value = { trips: saved.trips, source: saved.source };
+    }
+  } catch {
+    value = null;
+  }
+  rememberedRead = { raw, value };
+  return value;
+}
+
+function rememberShelf(trips: BrowseTrip[], source: ShelfSource): void {
+  try {
+    window.localStorage.setItem(SHELF_MEMORY_KEY, JSON.stringify({ at: Date.now(), trips: trips.slice(0, 60), source }));
+  } catch {
+    // Storage full or blocked: the next visit loads it as this one did.
+  }
+}
+
 /** Radians the wave travels per px the row scrolls. */
 const WAVE_SPEED = 0.012;
 
@@ -124,62 +205,122 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
   const pinRef = useRef<HTMLSpanElement>(null);
   const [edges, setEdges] = useState({ start: true, end: false, fits: false });
   const [entered, setEntered] = useState(false);
-  const [community, setCommunity] = useState<{
-    status: "loading" | "ready" | "failed";
-    trips: BrowseTrip[];
-    /** The signed-in traveler's Suggested for You, rather than the newest listed trips. */
-    suggested?: boolean;
-  }>({
-    status: "loading",
-    trips: [],
-  });
   const [attempt, setAttempt] = useState(0);
   const { firebaseUser, loading: authLoading } = useAuth();
   const uid = firebaseUser?.uid ?? null;
 
-  // Signed in, with enough to go on: their Suggested for You (the same list as Browse Trips). Otherwise, signed out
-  // or too little to suggest from (Browse Trips shows stand-ins then), the newest trips listed in Browse Trips.
+  // The signed-in traveler's Suggested for You first (the same list as Browse Trips), when there's enough to suggest
+  // from, then every other listed trip, best rated first. Each grouping then shows the first PER_GROUP of these that
+  // belong to it. With neither list to go on, the newest trips listed in Browse Trips.
+  //
+  // Shown as soon as there's something to show: the shelf this browser showed last time at once, the best rated as
+  // soon as they're in (without waiting for sign-in to settle), and the traveler's suggestions put in front when they
+  // arrive (the one list that waits for sign-in, and is built on the spot the first time).
+  const [rated, setRated] = useState<{ attempt: number; trips: BrowseTrip[] | null } | null>(null);
+  const [suggested, setSuggested] = useState<{ key: string; trips: BrowseTrip[] } | null>(null);
+  const [newest, setNewest] = useState<{ attempt: number; trips: BrowseTrip[] | null } | null>(null);
+  // Read in the browser only: the server renders the shelf without it (and so does hydration).
+  const remembered = useSyncExternalStore(noSubscription, readRememberedShelf, () => null);
+
   useEffect(() => {
-    if (authLoading) return;
     let cancelled = false;
-    const newest = () => listBrowseTrips(COMMUNITY_LIMIT).then((result) => ({ trips: result.slice(0, COMMUNITY_LIMIT), suggested: false }));
-    const load = uid
-      ? browseSuggested()
-          .then((page) =>
-            page.why === null && page.items.length > 0
-              ? { trips: page.items.map((i) => i.trip).slice(0, COMMUNITY_LIMIT), suggested: true }
-              : newest(),
-          )
-          .catch((err: unknown) => {
-            console.warn("Couldn't load suggestions for the shelf, showing the newest trips:", err);
-            return newest();
-          })
-      : newest();
-    load
-      .then(({ trips, suggested }) => {
-        if (!cancelled) setCommunity({ status: "ready", trips, suggested });
-      })
+    Promise.resolve()
+      .then(rankedTrips)
       .catch((err: unknown) => {
-        console.warn("Couldn't load travelers' trips for the shelf:", err);
-        if (!cancelled) setCommunity({ status: "failed", trips: [] });
+        console.warn("Couldn't load the best rated trips for the shelf:", err);
+        return null;
+      })
+      .then((trips) => {
+        if (!cancelled) setRated({ attempt, trips });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [attempt]);
+
+  const suggestKey = `${attempt}:${uid ?? ""}`;
+  useEffect(() => {
+    if (authLoading || !uid) return;
+    let cancelled = false;
+    browseSuggested()
+      .then((page) => (page.why === null ? page.items.map((i) => i.trip) : []))
+      .catch((err: unknown) => {
+        console.warn("Couldn't load suggestions for the shelf:", err);
+        return [];
+      })
+      .then((trips) => {
+        if (!cancelled) setSuggested({ key: `${attempt}:${uid}`, trips });
       });
     return () => {
       cancelled = true;
     };
   }, [attempt, authLoading, uid]);
 
-  const retryTrips = () => {
-    setCommunity({ status: "loading", trips: [] });
-    setAttempt((n) => n + 1);
-  };
+  const ratedNow = rated?.attempt === attempt ? rated.trips : undefined;
+  // Signed out, there's nothing to suggest; signed in, the suggestions for this traveler (none yet: still coming).
+  const suggestedNow = !authLoading && !uid ? NO_TRIPS : suggested?.key === suggestKey ? suggested.trips : undefined;
+  const nothingRanked = ratedNow !== undefined && (ratedNow ?? []).length === 0 && suggestedNow !== undefined
+    && suggestedNow.length === 0;
+  useEffect(() => {
+    if (!nothingRanked) return;
+    let cancelled = false;
+    listBrowseTrips(COMMUNITY_LIMIT)
+      .then((trips) => trips.slice(0, COMMUNITY_LIMIT))
+      .catch((err: unknown) => {
+        console.warn("Couldn't load travelers' trips for the shelf:", err);
+        return null;
+      })
+      .then((trips) => {
+        if (!cancelled) setNewest({ attempt, trips });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [nothingRanked, attempt]);
+
+  // Memoized: the row redraws (sync, below) whenever this changes, and redrawing sets state.
+  const latestNewest = newest?.attempt === attempt ? newest.trips : undefined;
+  const community = useMemo((): { status: "loading" | "ready" | "failed"; trips: BrowseTrip[]; source?: ShelfSource } => {
+    if (ratedNow !== undefined && !nothingRanked) {
+      const seen = new Set<string>();
+      const mine = suggestedNow ?? [];
+      const trips = [...mine, ...(ratedNow ?? [])].filter((t) => !seen.has(t.id) && Boolean(seen.add(t.id)));
+      if (trips.length > 0) return { status: "ready", trips, source: mine.length > 0 ? "suggested" : "rated" };
+    }
+    if (nothingRanked) {
+      if (latestNewest) return { status: "ready", trips: latestNewest, source: "newest" };
+      if (latestNewest === null) return { status: "failed", trips: [] };
+    }
+    if (suggestedNow && suggestedNow.length > 0) return { status: "ready", trips: suggestedNow, source: "suggested" };
+    if (remembered && attempt === 0) return { status: "ready", ...remembered };
+    return { status: "loading", trips: [] };
+  }, [ratedNow, suggestedNow, nothingRanked, latestNewest, remembered, attempt]);
+
+  // Remember the shelf once it's settled, for the next visit to show at once.
+  // Saved only when which trips it shows changes: saving changes what's remembered, which builds the list again.
+  const settled = community.status === "ready" && ratedNow !== undefined && suggestedNow !== undefined;
+  const shownKey = settled ? `${community.source}:${community.trips.map((t) => t.id).join(",")}` : "";
+  const shownRef = useRef({ trips: community.trips, source: community.source });
+  useEffect(() => {
+    shownRef.current = { trips: community.trips, source: community.source };
+  });
+  useEffect(() => {
+    const { trips, source } = shownRef.current;
+    if (shownKey && source) rememberShelf(trips, source);
+  }, [shownKey]);
+
+  const retryTrips = () => setAttempt((n) => n + 1);
 
   const { region, style, duration } = filters;
-  const shownCommunityTrips = community.trips.filter(
-    (t) =>
-      (region === "all" || tripRegions(t).has(region)) &&
-      (style === "all" || communityStyle(t) === style) &&
-      (duration === "all" || durationBucket(tripDays(t)) === duration),
-  );
+  // The grouping's first PER_GROUP, in the shelf's order (suggestions, then best rated).
+  const shownCommunityTrips = community.trips
+    .filter(
+      (t) =>
+        (region === "all" || tripRegions(t).has(region)) &&
+        (style === "all" || shelfStyles(t).has(style)) &&
+        (duration === "all" || durationBucket(tripDays(t)) === duration),
+    )
+    .slice(0, PER_GROUP);
   const shelfCount = shownCommunityTrips.length;
   const loading = community.status === "loading";
 
@@ -394,7 +535,11 @@ export default function TripShelf({ filters, setStyle, clearFilters }: TripShelf
     <section className="lp-shelf" id="trips" ref={sectionRef} aria-labelledby="lp-trips-title" data-entered={entered || undefined} data-fits={edges.fits || undefined}>
       <div className="lp-shelf-head">
         <div className="lp-head-stack">
-          <span className="wp-eyebrow">{community.suggested ? "Suggested for you" : "Shared by travelers"}</span>
+          <span className="wp-eyebrow">{community.source === "suggested"
+            ? "Suggested for you"
+            : community.source === "rated"
+            ? "Top rated by travelers"
+            : "Shared by travelers"}</span>
           <h2 className="lp-title" id="lp-trips-title">
             Start from someone else&apos;s <span className="wp-emphasis">good idea</span>
           </h2>

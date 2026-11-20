@@ -25,6 +25,8 @@ _STILL_ALLOWED: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("PUT", re.compile(r"^/visibility$")),
     ("PUT", re.compile(r"^/description$")),
     ("PUT", re.compile(r"^/rating$")),
+    ("PUT", re.compile(r"^/reviews/[^/]+$")),  # reviewing the places visited (Story 5) goes on after the trip
+    ("DELETE", re.compile(r"^/reviews/[^/]+$")),
     ("POST", re.compile(r"^/copy$")),
     ("DELETE", re.compile(r"^/members/[^/]+$")),
     ("PUT", re.compile(r"^/location$")),

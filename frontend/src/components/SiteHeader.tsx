@@ -34,6 +34,8 @@ const LANDING_LINKS = [
 
 /** The landing page and the auth modal routes that render it. */
 const LANDING_PATHS: string[] = [routes.landing, routes.login, routes.createAccount];
+/** Pages that are the whole window, with their own way back: the trip planner (its header has a back arrow). */
+const NO_BAR_PATHS: string[] = ["/trip-planning"];
 
 
 /** The app-wide navigation bar, mounted once in the root layout. */
@@ -116,6 +118,9 @@ export default function SiteHeader() {
       )}
     </Link>
   );
+
+  // After every hook (they run on every render): the planner leaves the window to the trip itself.
+  if (NO_BAR_PATHS.includes(pathname)) return null;
 
   return (
     <header className={onLanding ? "wp-navbar wp-navbar--landing" : "wp-navbar"} ref={headerRef}>

@@ -76,11 +76,12 @@ def trip_cost(budget: Optional[dict[str, Any]]) -> Optional[float]:
 def entry_for(trip: TripOut, cost_usd: Optional[float] = None) -> dict[str, Any]:
     """A listed trip's card as the index keeps it: what strangers see of it (with what it costs one traveler), and
     its budget and daily cost (used to sort and match, never sent)."""
-    from app.services.trips import browse_out
+    from app.services.trips import browse_out, listed_budget_band
 
     out = browse_out(trip)
     if cost_usd is not None:  # as the preview totals it; else the trip's own (stored with its plan)
-        out = out.model_copy(update={"cost_usd": cost_usd})
+        band = listed_budget_band(cost_usd, trip.preferences.budget, trip.start_date, trip.end_date)
+        out = out.model_copy(update={"cost_usd": cost_usd, "budget_band": band})
     entry = out.model_dump(by_alias=True, mode="json")
     entry["dailyCostUsd"] = trip.daily_cost_usd
     entry["budget"] = trip.preferences.budget

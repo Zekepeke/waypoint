@@ -45,7 +45,7 @@ _LEFT_BEHIND = (
     "flightRoute", "hotelOptions", "stayHotels", "sideTripFlights", "shareLink", "detailsHidden", "lastEdit",
     "pinnedItems",  # an event's tickets are the original travelers', not the copy's (their stops are left out too)
     # A copy is planned anew: never finished or ended because the original was.
-    "finishedAt", "finishedBy", "endedAt", "endedBy",
+    "finishedAt", "finishedBy", "endedAt", "endedBy", "currentDay", "completedDays",
 )
 _BATCH = 400
 

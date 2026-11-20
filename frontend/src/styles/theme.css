@@ -309,11 +309,35 @@
 .wp-chip { padding: var(--space-2) var(--space-4); border: var(--border-line) solid var(--color-border-strong); border-radius: var(--radius-full); background: transparent; color: var(--color-text-primary); font: var(--font-weight-semibold) var(--font-size-body-sm)/1 var(--font-body); cursor: pointer; transition: all var(--duration-hover); }
 .wp-chip-scroller { overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
 .wp-chip-scroller::-webkit-scrollbar { display: none; }
-/* Browse Trips: the heading, search, tabs and filters on a panel, as the app's cards are. */
-.wp-browse-top { min-width: 0; padding: var(--space-6); border: var(--border-line) solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); }
-@media (min-width: 768px) { .wp-browse-top { padding: var(--space-8); } }
+/* Browse Trips & My Trips: the heading, search, tabs and filters on a panel, as the app's cards are. */
+.wp-browse-top, .wp-trips-top { min-width: 0; padding: var(--space-6); border: var(--border-line) solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); }
+@media (min-width: 768px) { .wp-browse-top, .wp-trips-top { padding: var(--space-8); } }
 .wp-chip:hover { background: var(--color-surface); }
 .wp-chip[aria-pressed='true'], .wp-chip[aria-selected='true'] { background: var(--color-text-primary); color: var(--color-background); }
+/* An include / exclude pill (IncludeExcludeChip): a .wp-chip with ✓ and ✕ beside its name. */
+.wp-choice { display: inline-flex; align-items: center; gap: 2px; padding-right: var(--space-1); border: var(--border-line) solid var(--color-border-strong); border-radius: var(--radius-full); background: var(--color-surface); color: var(--color-text-primary); transition: background var(--duration-hover), color var(--duration-hover), border-color var(--duration-hover); }
+.wp-choice[data-state='include'] { border-color: var(--color-text-primary); background: var(--color-text-primary); color: var(--color-background); }
+.wp-choice[data-state='exclude'] { border-color: var(--color-error); background: var(--color-error-subtle); color: var(--color-error); }
+.wp-choice[data-state='exclude'] .wp-choice-label { text-decoration: line-through; }
+.wp-choice[aria-disabled='true'] { opacity: 0.5; }
+.wp-choice-main { padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4); border: 0; border-radius: var(--radius-full); background: transparent; color: inherit; font: var(--font-weight-semibold) var(--font-size-body-sm)/1 var(--font-body); white-space: nowrap; cursor: pointer; }
+.wp-choice-icon { display: inline-grid; place-items: center; width: 1.5rem; height: 1.5rem; border: 0; border-radius: var(--radius-full); background: transparent; color: inherit; opacity: 0.4; cursor: pointer; transition: opacity var(--duration-hover), background var(--duration-hover); }
+.wp-choice-icon:hover, .wp-choice-icon[aria-pressed='true'] { opacity: 1; background: color-mix(in srgb, currentColor 14%, transparent); }
+.wp-choice button:disabled { cursor: not-allowed; }
+.wp-choice-main:focus-visible, .wp-choice-icon:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+/* A small on / off switch (role="switch"). */
+.wp-switch { position: relative; display: inline-flex; flex: none; width: 2.75rem; height: 1.5rem; padding: 2px; border: 0; border-radius: var(--radius-full); background: var(--color-border-strong); cursor: pointer; transition: background var(--duration-hover); }
+.wp-switch::after { content: ''; width: 1.25rem; height: 1.25rem; border-radius: var(--radius-full); background: var(--color-surface); transition: transform var(--duration-hover); }
+.wp-switch[aria-checked='true'] { background: var(--color-text-primary); }
+.wp-switch[aria-checked='true']::after { transform: translateX(1.25rem); background: var(--color-background); }
+.wp-switch:disabled { opacity: 0.5; cursor: not-allowed; }
+.wp-switch:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+/* The trip form (/trips/create): its selections in the brand green rather than black, and switches green when on, red when off. */
+.wp-create .wp-segment[aria-pressed='true'], .wp-create .wp-segment[aria-selected='true'] { background: var(--color-accent); color: var(--color-on-accent); }
+.wp-create .wp-choice[data-state='include'] { border-color: var(--color-success); background: var(--color-success-subtle); color: var(--color-success); }
+.wp-create .wp-switch { background: var(--color-error); }
+.wp-create .wp-switch[aria-checked='true'] { background: var(--color-success); }
+.wp-create .wp-switch::after, .wp-create .wp-switch[aria-checked='true']::after { background: var(--color-surface); }
 
 .wp-select { position: relative; }
 .wp-select-trigger { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); text-align: left; cursor: pointer; }
@@ -375,7 +399,10 @@
 .wp-meta--small { font-size: .7rem; }
 /* The smaller meta sits at the right end: of each option, and of the closed dropdown's value (before its chevron). */
 .wp-meta--small { margin-left: auto; text-align: right; white-space: nowrap; }
-.wp-dropdown-item.wp-select-option:has(> .wp-meta--small) { display: flex; }
+/* Every option is a row: its label on the left, its meta ("2-3 days") right-aligned, never running into the label.
+   (.wp-dropdown-item, further down, would otherwise make it a block.) */
+.wp-dropdown-item.wp-select-option { display: flex; }
+.wp-select-option > .wp-meta { margin-left: auto; flex: none; text-align: right; white-space: nowrap; }
 .wp-select-value:has(> .wp-meta--small) { flex: 1; justify-content: space-between; }
 .wp-skeleton { border-radius: var(--radius-sm); background: var(--color-surface-muted); animation: waypoint-pulse 1.5s ease-in-out infinite; }
 .wp-image-fallback { width: 100%; height: 100%; display: grid; place-items: center; color: var(--color-text-secondary); background: var(--color-surface-muted); }
@@ -722,6 +749,51 @@ html[data-lp-sky='dark']:not([data-theme='dark']) .wp-navbar--landing .wp-accoun
 /* An activity's weather, under its time */
 .wp-companion-stop-weather { display: flex; align-items: center; gap: 0.25rem; margin-top: 0.3rem; font-weight: var(--font-weight-regular, 400); font-size: 0.72rem; color: var(--color-text-secondary); }
 .wp-companion-stop-rain { color: var(--color-accent); }
+/* Traveling mode (Story 5): each day a checklist, its progress, finished days locked */
+.wp-companion-day[data-state='current']:not([aria-selected='true']) { border-color: var(--color-accent); }
+.wp-companion-day[data-state='finished']:not([aria-selected='true']) { background: var(--color-surface-muted); }
+.wp-companion-day-mark { color: var(--color-success, var(--color-accent)); }
+.wp-companion-day[aria-selected='true'] .wp-companion-day-mark { color: inherit; }
+.wp-companion-plan-switch { margin: var(--space-2) 0; }
+.wp-companion-checklist-bar { display: grid; gap: var(--space-1); margin: var(--space-2) 0 var(--space-3); }
+.wp-companion-progress { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); font-size: 0.8rem; }
+.wp-companion-progress-count { font-weight: var(--font-weight-semibold); }
+.wp-companion-progress-track { position: relative; height: 0.375rem; overflow: hidden; border-radius: var(--radius-full); background: var(--color-surface-muted); }
+.wp-companion-progress-fill { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--color-accent); transition: width 0.3s ease; }
+.wp-companion-lock { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.75rem; color: var(--color-text-secondary); }
+.wp-companion-check { flex: none; width: 1.15rem; height: 1.15rem; accent-color: var(--color-accent); cursor: pointer; }
+.wp-companion-check:disabled { cursor: not-allowed; }
+.wp-companion-stop[data-done] .wp-companion-stop-name { text-decoration: line-through; text-decoration-color: var(--color-text-secondary); }
+.wp-companion-stop[data-done] { background: var(--color-surface-muted); }
+.wp-companion-done { display: block; margin-top: 0.2rem; font-size: 0.72rem; font-weight: var(--font-weight-semibold); color: var(--color-accent); }
+.wp-companion-finish { display: flex; justify-content: flex-end; margin-top: var(--space-4); }
+/* Place reviews (Story 5): asked for after a check-off, and each place's average and reviews */
+.wp-companion-review-row { list-style: none; margin: calc(-1 * var(--space-1)) 0 0 var(--space-6); }
+.wp-companion-review-row:empty { display: none; }
+.wp-review-form { display: grid; gap: var(--space-2); padding: var(--space-3); border: var(--border-line) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
+.wp-review-form-title { font: var(--font-weight-semibold) 0.9rem/1.3 var(--font-display); }
+.wp-review-text { width: 100%; resize: vertical; min-height: 4.5rem; font-size: 0.85rem; }
+.wp-review-form-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
+.wp-stars-input { display: flex; align-items: center; gap: 0.15rem; }
+.wp-star { padding: 0 0.1rem; border: 0; background: none; font-size: 1.35rem; line-height: 1; color: var(--color-border-strong); cursor: pointer; transition: color var(--duration-hover), transform var(--duration-hover); }
+.wp-star[data-on] { color: var(--color-sun, #f5b301); }
+.wp-star:hover { transform: scale(1.1); }
+.wp-star:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: var(--radius-sm); }
+.wp-stars-word { margin-left: var(--space-2); font-size: 0.75rem; color: var(--color-text-secondary); }
+.wp-stars { color: var(--color-sun, #f5b301); letter-spacing: 0.05em; font-size: 0.8rem; }
+.wp-stars-empty { color: var(--color-border-strong); }
+.wp-place-reviews { display: grid; gap: var(--space-2); margin-top: var(--space-1); }
+.wp-place-reviews-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); font-size: 0.78rem; }
+.wp-place-reviews-summary { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0; border: 0; background: none; color: var(--color-text-primary); font: inherit; font-weight: var(--font-weight-semibold); cursor: pointer; }
+.wp-place-reviews-star { color: var(--color-sun, #f5b301); }
+.wp-place-reviews-write, .wp-place-review-actions button { padding: 0; border: 0; background: none; color: var(--color-accent); font: inherit; font-weight: var(--font-weight-semibold); cursor: pointer; }
+.wp-place-reviews-write:hover, .wp-place-review-actions button:hover { text-decoration: underline; }
+.wp-place-reviews-list { display: grid; gap: var(--space-2); }
+.wp-place-review { padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); background: var(--color-surface-muted); }
+.wp-place-review-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-size: 0.75rem; }
+.wp-place-review-who { font-weight: var(--font-weight-semibold); }
+.wp-place-review-text { margin-top: 0.2rem; font-size: 0.82rem; white-space: pre-line; }
+.wp-place-review-actions { display: flex; gap: var(--space-3); margin-top: 0.3rem; font-size: 0.75rem; }
 /* Between two stops: how long it is on foot or by car */
 .wp-companion-leg { display: flex; align-items: center; gap: 0.4rem; margin: -0.15rem 0; padding-left: calc(var(--space-3) + 4.75rem + var(--space-3)); font-size: 0.75rem; color: var(--color-text-secondary); }
 /* The day's flights, drives and hotel nights, before or after its stops */
@@ -760,6 +832,23 @@ html[data-lp-sky='dark']:not([data-theme='dark']) .wp-navbar--landing .wp-accoun
 .wp-activity-photo-add:hover:not(:disabled) { background: var(--color-text-primary); color: var(--color-background); }
 .wp-activity-photo-add:disabled { cursor: progress; opacity: 0.7; }
 .wp-activity-photo-status { margin: 0; max-width: 7rem; font-size: 0.68rem; line-height: 1.3; color: var(--color-accent); }
+/* A checklist stop: a small photo of the place beside its name, and adding to the album or journal from the row */
+.wp-companion-stop-body { display: flex; align-items: flex-start; gap: var(--space-3); min-width: 0; }
+.wp-companion-stop-photo { flex: none; width: 3.5rem; height: 3.5rem; border-radius: var(--radius-sm); overflow: hidden; }
+.wp-companion-stop-actions { display: grid; gap: 0.35rem; flex: none; }
+.wp-companion-stop-actions .wp-activity-photo-add { width: 100%; }
+@media (max-width: 40rem) {
+  .wp-companion-stop { flex-wrap: wrap; }
+  .wp-companion-stop-actions { display: flex; flex-wrap: wrap; flex-basis: 100%; padding-left: 2.15rem; }
+  .wp-companion-stop-actions .wp-activity-photo-add { width: auto; }
+  .wp-companion-stop-photo { width: 2.75rem; height: 2.75rem; }
+}
+/* A picked pin's directions: a button per maps app */
+.wp-directions-apps { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.wp-directions-app { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.35rem 0.65rem 0.35rem 0.45rem; border: var(--border-line) solid var(--color-border-strong); border-radius: var(--radius-full); background: var(--color-surface); color: var(--color-text-primary); font: var(--font-weight-semibold) 0.72rem/1 var(--font-body); text-decoration: none; white-space: nowrap; }
+.wp-directions-app:hover { background: var(--color-surface-muted); border-color: var(--color-text-primary); }
+.wp-directions-app:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.wp-directions-app svg { flex: none; }
 
 /* The album's + button: bottom left, opening to "Add photos" and "Write a journal entry" */
 /* Just left of the page's content (outside .wp-container's left edge, where there's room), else at its margin. */
@@ -833,4 +922,352 @@ html[data-lp-sky='dark']:not([data-theme='dark']) .wp-navbar--landing .wp-accoun
 .wp-trip-progress-tick { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--color-surface); opacity: 0.8; }
 /* An ended trip: kept as it was */
 .wp-trip-ended { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-6); padding: var(--space-3) var(--space-4); border: var(--border-line) solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface-muted); }
+
+/* Map pin hand-of-cards photo preview */
+.wp-map-card-hand {
+  position: absolute;
+  bottom: calc(100% - 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 38px;
+  pointer-events: auto;
+  cursor: pointer;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: 10;
+}
+.wp-map-card-hand::before {
+  content: "";
+  position: absolute;
+  inset: -6px -8px -14px -8px;
+  pointer-events: auto;
+}
+.wp-map-card-hand:hover {
+  transform: translateX(-50%) translateY(-2px) scale(1.05);
+}
+.wp-map-card {
+  position: absolute;
+  width: 25px;
+  height: 30px;
+  border-radius: 4px;
+  border: 1.5px solid #ffffff;
+  background: #1e293b;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.4);
+  overflow: hidden;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: bottom center;
+}
+.wp-map-card img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+/* Miniature journal page card in the pin's hand of cards */
+.wp-map-card--journal {
+  background-color: var(--paper, #fdfbf7);
+  background-image: repeating-linear-gradient(to bottom, transparent 0, transparent 4px, rgba(44, 42, 37, 0.18) 4px, rgba(44, 42, 37, 0.18) 5px);
+  border-color: #f59e0b;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: #b45309;
+}
+.wp-map-card-journal-mini-tag {
+  font-size: 7px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+
+/* Expanded Hand of Cards Overlay */
+.wp-expanded-deck-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 50;
+  background: rgba(15, 23, 42, 0.78);
+  backdrop-filter: blur(6px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0.75rem 1rem;
+  overflow: hidden;
+  animation: wp-fade-in 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes wp-fade-in {
+  from { opacity: 0; transform: scale(0.97); }
+  to { opacity: 1; transform: scale(1); }
+}
+.wp-expanded-deck-box {
+  width: 100%;
+  max-width: min(38rem, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  margin: auto;
+}
+.wp-expanded-deck-header {
+  text-align: center;
+  color: #ffffff;
+  margin-bottom: 0.35rem;
+  position: relative;
+  width: 100%;
+  max-width: 32rem;
+  padding-inline: 2.25rem;
+}
+.wp-expanded-deck-title {
+  font-size: clamp(0.95rem, 2.2vw, 1.25rem);
+  font-weight: 700;
+  color: #ffffff;
+  margin: 0;
+  line-height: 1.2;
+}
+.wp-expanded-deck-subtitle {
+  font-size: clamp(0.7rem, 1.6vw, 0.8rem);
+  color: rgba(255, 255, 255, 0.75);
+  margin-top: 0.15rem;
+}
+.wp-expanded-deck-close {
+  position: absolute;
+  top: 50%;
+  right: 0.25rem;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+.wp-expanded-deck-close:hover {
+  background: rgba(255, 255, 255, 0.32);
+  transform: translateY(-50%) scale(1.05);
+}
+.wp-expanded-deck-hand {
+  position: relative;
+  width: 100%;
+  height: clamp(9.5rem, 26vh, 14rem);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.wp-expanded-card-slot {
+  position: absolute;
+  width: clamp(96px, 20vw, 124px);
+  height: clamp(124px, 26vw, 158px);
+  /* Base position stays stationary with slot to guarantee rock-solid hover hit-testing */
+  transform: translate(var(--card-x, 0px), var(--card-y, 0px)) rotate(var(--card-angle, 0deg));
+  z-index: var(--card-z, 10);
+  transform-origin: bottom center;
+  cursor: pointer;
+  outline: none;
+  /* Extends hover hit area downward so hovering from below never jitters */
+  padding-bottom: 24px;
+  margin-bottom: -24px;
+}
+.wp-expanded-card-slot:hover,
+.wp-expanded-card-slot:focus-visible {
+  z-index: 60;
+}
+.wp-expanded-card {
+  width: 100%;
+  height: 100%;
+  border-radius: 8px;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.4), 0 2px 6px rgba(0, 0, 0, 0.25);
+  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.32s ease, opacity 0.28s ease, filter 0.28s ease;
+  transform-origin: bottom center;
+  overflow: hidden;
+  user-select: none;
+}
+/* Smooth, calm lift on hover without flying across the screen or losing fan layout */
+.wp-expanded-card-slot:hover .wp-expanded-card,
+.wp-expanded-card-slot:focus-visible .wp-expanded-card {
+  transform: translateY(-12px) scale(1.05);
+  box-shadow: 0 16px 32px rgba(0, 0, 0, 0.55), 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+/* Subtle focus on the hovered card while others calmly recede slightly */
+.wp-expanded-deck-hand:hover .wp-expanded-card-slot:not(:hover) .wp-expanded-card {
+  opacity: 0.88;
+  filter: brightness(0.94);
+}
+.wp-expanded-card--photo {
+  background: #ffffff;
+  border: 4px solid #ffffff;
+  display: flex;
+  flex-direction: column;
+}
+.wp-expanded-card--photo img {
+  width: 100%;
+  height: calc(100% - 22px);
+  object-fit: cover;
+  border-radius: 4px;
+}
+.wp-expanded-card-photo-meta {
+  padding: 2px 4px 1px;
+  font-size: 9px;
+  line-height: 18px;
+  font-weight: 600;
+  color: #475569;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wp-expanded-card--journal {
+  background-color: var(--paper, #fdfbf7);
+  background-image: linear-gradient(90deg, transparent 18px, var(--paper-margin, rgba(239, 68, 68, 0.35)) 18px, var(--paper-margin, rgba(239, 68, 68, 0.35)) 19px, transparent 19px), repeating-linear-gradient(to bottom, transparent 0, transparent 15px, var(--paper-line, rgba(44, 42, 37, 0.12)) 15px, var(--paper-line, rgba(44, 42, 37, 0.12)) 16px);
+  border: 1.5px solid rgba(0, 0, 0, 0.15);
+  padding: 10px 8px 8px 22px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  color: var(--paper-ink, #2c2a25);
+}
+
+/* Centered Actions row for the expanded card hand */
+.wp-expanded-deck-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-top: 0.5rem;
+  width: 100%;
+}
+.wp-expanded-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  padding: 0.35rem 0.85rem;
+  border-radius: 9999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+  backdrop-filter: blur(6px);
+  text-decoration: none;
+}
+.wp-expanded-action-btn--primary {
+  background: rgba(255, 255, 255, 0.24);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+.wp-expanded-action-btn--primary:hover {
+  background: rgba(255, 255, 255, 0.36);
+  border-color: rgba(255, 255, 255, 0.65);
+  transform: translateY(-1px);
+}
+.wp-expanded-action-btn--close {
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+.wp-expanded-action-btn--close:hover {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  transform: translateY(-1px);
+}
+.wp-expanded-card-journal-tag {
+  font-size: 8px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #b45309;
+}
+.wp-expanded-card-journal-text {
+  font: italic 400 0.8rem/1.35 var(--font-display, serif);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  margin: 4px 0;
+}
+.wp-expanded-card-journal-by {
+  font-size: 9px;
+  text-align: right;
+  color: rgba(44, 42, 37, 0.7);
+  font-weight: 600;
+}
+/* 1 photo */
+.wp-map-card-hand[data-count="1"] .wp-map-card:nth-child(1) {
+  transform: rotate(-3deg);
+}
+/* 2 photos */
+.wp-map-card-hand[data-count="2"] .wp-map-card:nth-child(1) {
+  transform: translateX(-7px) rotate(-12deg);
+}
+.wp-map-card-hand[data-count="2"] .wp-map-card:nth-child(2) {
+  transform: translateX(7px) rotate(10deg);
+}
+.wp-map-card-hand[data-count="2"]:hover .wp-map-card:nth-child(1) {
+  transform: translateX(-11px) rotate(-18deg);
+}
+.wp-map-card-hand[data-count="2"]:hover .wp-map-card:nth-child(2) {
+  transform: translateX(11px) rotate(16deg);
+}
+/* 3 or more photos */
+.wp-map-card-hand[data-count="3"] .wp-map-card:nth-child(1) {
+  transform: translateX(-11px) translateY(1px) rotate(-18deg);
+  z-index: 1;
+}
+.wp-map-card-hand[data-count="3"] .wp-map-card:nth-child(2) {
+  transform: translateX(0) translateY(-2px) rotate(0deg);
+  z-index: 2;
+}
+.wp-map-card-hand[data-count="3"] .wp-map-card:nth-child(3) {
+  transform: translateX(11px) translateY(1px) rotate(18deg);
+  z-index: 3;
+}
+.wp-map-card-hand[data-count="3"]:hover .wp-map-card:nth-child(1) {
+  transform: translateX(-16px) translateY(2px) rotate(-26deg);
+}
+.wp-map-card-hand[data-count="3"]:hover .wp-map-card:nth-child(2) {
+  transform: translateX(0) translateY(-5px) rotate(0deg);
+}
+.wp-map-card-hand[data-count="3"]:hover .wp-map-card:nth-child(3) {
+  transform: translateX(16px) translateY(2px) rotate(26deg);
+}
+/* Count chip for extra photos beyond 3 */
+.wp-map-card-count {
+  position: absolute;
+  right: -6px;
+  bottom: -2px;
+  z-index: 5;
+  padding: 1px 4px;
+  border-radius: 99px;
+  background: var(--color-accent, #f59e0b);
+  color: #000000;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.1;
+  border: 1.5px solid #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+}
+
+/* Card Place photos gallery in MapPlaceCard */
+.tp-fullmap-album-section {
+  display: grid;
+  gap: var(--space-2);
+}
+.wp-map-card-thumb {
+  cursor: pointer;
+}
+.wp-map-card-thumb:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-sm);
+}
 

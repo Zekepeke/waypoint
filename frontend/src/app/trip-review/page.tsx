@@ -1,36 +1,37 @@
 "use client";
 
-import { useSearchParams } from "next/navigation";
-import { Suspense } from "react";
-
-import { Button } from "@/components/ui";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useEffect } from "react";
 
 /**
- * Where an ended trip goes (POST /trips/{tripId}/end): its review. A placeholder for now; the review itself (how the
- * trip went, its highlights) comes later. Until then it points back to the trip, kept as it was.
+ * Review page now consolidated into the trip-album page.
+ * Redirects callers to /trip-album?id=... where the map, schedule, photos, journal,
+ * reviews, wrapped recap, and share options live.
  */
-function ReviewContent() {
-  const tripId = useSearchParams().get("id") ?? "";
+function ReviewRedirect() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const tripId = searchParams.get("id");
+
+  useEffect(() => {
+    if (tripId) {
+      router.replace(`/trip-album?id=${encodeURIComponent(tripId)}`);
+    } else {
+      router.replace("/trips");
+    }
+  }, [tripId, router]);
+
   return (
-    <main className="wp-container wp-section">
-      <div className="wp-state">
-        <h1 className="wp-h2">Trip review</h1>
-        <p className="wp-body mt-3" style={{ color: "var(--color-text-secondary)" }}>
-          Your trip has ended. Reviewing it is coming soon.
-        </p>
-        <div className="mt-6 flex flex-wrap justify-center gap-3">
-          {tripId && <Button href={`/trip-album?id=${encodeURIComponent(tripId)}`}>Back to the trip</Button>}
-          <Button variant="secondary" href="/trips">My Trips</Button>
-        </div>
-      </div>
-    </main>
+    <div className="flex min-h-[50vh] items-center justify-center">
+      <div className="h-8 w-8 animate-spin rounded-full border-3 border-emerald-500 border-t-transparent" />
+    </div>
   );
 }
 
 export default function TripReviewPage() {
   return (
     <Suspense fallback={null}>
-      <ReviewContent />
+      <ReviewRedirect />
     </Suspense>
   );
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { ApiError, currentTripVersion, deleteTrip, updateTripName, type TripResponse } from "@/lib/api";
 import EditableTripTitle from "@/components/EditableTripTitle";
@@ -19,9 +19,75 @@ import {
   renameSharedTripWorkspace,
 } from "@/lib/tripPlanCache";
 import { useAuth } from "@/context/AuthContext";
-import { Button, Card, Modal, Toast } from "@/components/ui";
+import Dropdown from "@/components/Dropdown";
+import LengthFilter from "@/components/browse/LengthFilter";
+import { Button, Card, Input, Modal, Toast } from "@/components/ui";
 import { takeFlashMessage } from "@/lib/flashMessage";
 import { routes } from "@/lib/routes";
+import { BROWSE_REGIONS, MAX_TRIP_DAYS, styleLabel, tripRegions } from "@/lib/browseFilters";
+
+type SubFilter = "all" | "planned" | "finished" | "created" | "shared";
+
+export type TripSort =
+  | "departure_asc"
+  | "departure_desc"
+  | "length_asc"
+  | "length_desc"
+  | "name_asc"
+  | "newest";
+
+export const TRIP_SORTS: { value: TripSort; label: string }[] = [
+  { value: "departure_asc", label: "Departure: soonest" },
+  { value: "departure_desc", label: "Departure: latest" },
+  { value: "length_asc", label: "Length: short to long" },
+  { value: "length_desc", label: "Length: long to short" },
+  { value: "name_asc", label: "Name: A to Z" },
+  { value: "newest", label: "Recently created" },
+];
+
+/** The page's heading, for the tab being viewed: what the trips under it are. */
+const HEADINGS: Record<SubFilter, { eyebrow: string; title: ReactNode }> = {
+  all: {
+    eyebrow: "Manage and revisit your custom itineraries",
+    title: (
+      <>
+        Your <span className="wp-emphasis">Journeys</span>
+      </>
+    ),
+  },
+  created: {
+    eyebrow: "Trips currently being planned",
+    title: (
+      <>
+        In <span className="wp-emphasis">Planning</span>
+      </>
+    ),
+  },
+  planned: {
+    eyebrow: "Active and upcoming itineraries ready for travel",
+    title: (
+      <>
+        <span className="wp-emphasis">Planned</span> Trips
+      </>
+    ),
+  },
+  finished: {
+    eyebrow: "Revisit your completed journeys and Trip Wrapped recaps",
+    title: (
+      <>
+        <span className="wp-emphasis">Finished</span> Trips
+      </>
+    ),
+  },
+  shared: {
+    eyebrow: "Trips where you have been invited to collaborate",
+    title: (
+      <>
+        Invited <span className="wp-emphasis">to</span>
+      </>
+    ),
+  },
+};
 
 interface SavedTrip {
   id: string;
@@ -48,10 +114,29 @@ interface SavedTrip {
   imageCreditUrl?: string | null;
   /** Its planning is finished: it opens as the trip itself, with its photo album (/trip-album), not the planner. */
   finished?: boolean;
+  /** The trip has ended: post planning and post trip completion, Waypoint Wrapped available, locked from edits. */
+  ended?: boolean;
+  status?: string;
 }
 
-/** Where a trip opens: the planner while it's planned, the trip and its photo album once that's finished. */
-function tripHref(trip: { id: string; finished?: boolean }): string {
+/**
+ * A trip is finished ONLY when it is post-planning AND post-trip-completion (endedAt is set, or status is 'completed').
+ * In this phase, Waypoint Wrapped is available, and the trip is sealed: it cannot be edited for new pictures,
+ * itinerary changes, or rename.
+ */
+export function isFinishedTrip(trip: { ended?: boolean; endedAt?: string | null; status?: string }): boolean {
+  return Boolean(trip.ended || trip.endedAt || trip.status === "completed");
+}
+
+export function isPlannedTrip(trip: { ended?: boolean; endedAt?: string | null; status?: string }): boolean {
+  return !isFinishedTrip(trip);
+}
+
+/** Where a trip opens: the end-of-trip review once ended, photo album once finished, or planner while planned. */
+function tripHref(trip: { id: string; finished?: boolean; ended?: boolean; endedAt?: string | null; status?: string }): string {
+  if (isFinishedTrip(trip)) {
+    return `/trip-review?id=${encodeURIComponent(trip.id)}`;
+  }
   return `${trip.finished ? "/trip-album" : "/trip-planning"}?id=${encodeURIComponent(trip.id)}`;
 }
 
@@ -71,7 +156,13 @@ export default function TripsPage() {
   // RequireAuth has a signed-in user, so localStorage is there).
   const [trips, setTrips] = useState<SavedTrip[]>(() => readCachedTripList<SavedTrip>(firebaseUser?.uid) ?? []);
   const [loading, setLoading] = useState<boolean>(true);
-  const [subFilter, setSubFilter] = useState<"all" | "created" | "shared">("all");
+  const [subFilter, setSubFilter] = useState<SubFilter>("all");
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [region, setRegion] = useState<string>("all");
+  const [minDays, setMinDays] = useState<number>(1);
+  const [maxDays, setMaxDays] = useState<number>(MAX_TRIP_DAYS);
+  const [sort, setSort] = useState<TripSort>("departure_asc");
+  const [selectedStyles, setSelectedStyles] = useState<string[]>([]);
   const [renamingTripId, setRenamingTripId] = useState<string | null>(null);
   const [tripToDelete, setTripToDelete] = useState<{ id: string; name: string } | null>(null);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
@@ -137,7 +228,7 @@ export default function TripsPage() {
     }
   }
 
-  function openTrip(trip: { id: string; finished?: boolean }) {
+  function openTrip(trip: { id: string; finished?: boolean; ended?: boolean; endedAt?: string | null; status?: string }) {
     router.push(tripHref(trip));
   }
 
@@ -281,6 +372,8 @@ export default function TripsPage() {
             imageCredit: finalImageCredit,
             imageCreditUrl: finalImageCreditUrl,
             finished: Boolean(rt.finishedAt),
+            ended: Boolean(rt.endedAt || rt.status === "completed"),
+            status: rt.status,
           };
         });
 
@@ -379,16 +472,232 @@ export default function TripsPage() {
               </svg>
   );
 
+  const availableStyles = Array.from(
+    new Set(trips.map((t) => t.style).filter((s): s is string => Boolean(s)))
+  );
+
+  const hasActiveFilters =
+    region !== "all" ||
+    minDays > 1 ||
+    maxDays < MAX_TRIP_DAYS ||
+    selectedStyles.length > 0;
+
+  const clearFilters = () => {
+    setRegion("all");
+    setMinDays(1);
+    setMaxDays(MAX_TRIP_DAYS);
+    setSelectedStyles([]);
+  };
+
+  const query = searchQuery.trim().toLowerCase();
+  const matchesQuery = (t: SavedTrip) => {
+    if (!query) return true;
+    return (
+      t.name.toLowerCase().includes(query) ||
+      t.destination.toLowerCase().includes(query) ||
+      Boolean(t.style && t.style.toLowerCase().includes(query)) ||
+      Boolean(t.ownerName && t.ownerName.toLowerCase().includes(query))
+    );
+  };
+
+  const matchesRegion = (t: SavedTrip) => {
+    if (region === "all") return true;
+    const dest = t.destination || t.name;
+    const regions = tripRegions({ destinationSummary: dest });
+    return regions.has(region);
+  };
+
+  const matchesLength = (t: SavedTrip) => {
+    const days = calculateDays(t.departureDate, t.returnDate);
+    return days >= minDays && days <= maxDays;
+  };
+
+  const matchesStyle = (t: SavedTrip) => {
+    if (selectedStyles.length === 0) return true;
+    return Boolean(t.style && selectedStyles.includes(t.style));
+  };
+
+  const displayedTrips = trips.filter(
+    (t) => matchesQuery(t) && matchesRegion(t) && matchesLength(t) && matchesStyle(t)
+  );
+
+  displayedTrips.sort((a, b) => {
+    switch (sort) {
+      case "departure_asc": {
+        const da = a.departureDate ? new Date(a.departureDate).getTime() : Infinity;
+        const db = b.departureDate ? new Date(b.departureDate).getTime() : Infinity;
+        return da - db;
+      }
+      case "departure_desc": {
+        const da = a.departureDate ? new Date(a.departureDate).getTime() : -Infinity;
+        const db = b.departureDate ? new Date(b.departureDate).getTime() : -Infinity;
+        return db - da;
+      }
+      case "length_asc": {
+        return calculateDays(a.departureDate, a.returnDate) - calculateDays(b.departureDate, b.returnDate);
+      }
+      case "length_desc": {
+        return calculateDays(b.departureDate, b.returnDate) - calculateDays(a.departureDate, a.returnDate);
+      }
+      case "name_asc": {
+        return a.name.localeCompare(b.name);
+      }
+      case "newest": {
+        const ca = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+        const cb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+        return cb - ca;
+      }
+      default:
+        return 0;
+    }
+  });
+
+  const inPlanningTrips = displayedTrips.filter((t) => t.isOwner !== false && !t.finished && !isFinishedTrip(t));
+  const plannedGroupTrips = displayedTrips.filter((t) => t.isOwner !== false && Boolean(t.finished) && !isFinishedTrip(t));
+  const finishedGroupTrips = displayedTrips.filter((t) => t.isOwner !== false && isFinishedTrip(t));
+  const invitedTrips = displayedTrips.filter((t) => t.isOwner === false);
+
+  const plannedTrips = displayedTrips.filter(isPlannedTrip);
+  const finishedTrips = displayedTrips.filter(isFinishedTrip);
+
+  const createdTrips = displayedTrips.filter((t) => t.isOwner !== false);
+  const sharedTrips = displayedTrips.filter((t) => t.isOwner === false);
+
+  const createdPlannedTrips = createdTrips.filter(isPlannedTrip);
+  const createdFinishedTrips = createdTrips.filter(isFinishedTrip);
+
+  const sharedPlannedTrips = sharedTrips.filter(isPlannedTrip);
+  const sharedFinishedTrips = sharedTrips.filter(isFinishedTrip);
+
+  const totalCount = trips.length;
+  const inPlanningCount = trips.filter((t) => t.isOwner !== false && !t.finished && !isFinishedTrip(t)).length;
+  const plannedGroupCount = trips.filter((t) => t.isOwner !== false && Boolean(t.finished) && !isFinishedTrip(t)).length;
+  const finishedGroupCount = trips.filter(isFinishedTrip).length;
+  const invitedCount = trips.filter((t) => t.isOwner === false).length;
+
+  const TABS: { id: SubFilter; label: string }[] = [
+    { id: "all", label: `All Journeys (${totalCount})` },
+    { id: "created", label: `In Planning (${inPlanningCount})` },
+    { id: "planned", label: `Planned (${plannedGroupCount})` },
+    { id: "finished", label: `Finished (${finishedGroupCount})` },
+    { id: "shared", label: `Invited to (${invitedCount})` },
+  ];
+
   return (
     <main className="wp-container wp-section">
       <InviteInbox onAccepted={() => setReloadKey((key) => key + 1)} />
 
-      {/* Page heading (curated and community trips are on Browse Trips) */}
-      <div className="mb-8">
-        <h1 className="wp-h2">Your Journeys</h1>
-        <p className="wp-body-sm mt-2" style={{ color: "var(--color-text-secondary)" }}>
-          Manage and revisit your custom itineraries.
-        </p>
+      {/* The top of the page on a panel of its own: heading, search, new trip button, and tabs. */}
+      <div className="wp-browse-top mb-8">
+        <div className="mb-6 flex flex-col gap-4 md:flex-row md:items-end md:justify-between md:gap-8">
+          <div className="min-w-0 grid gap-2">
+            <span className="wp-eyebrow">{HEADINGS[subFilter].eyebrow}</span>
+            <h1 className="wp-h2" aria-live="polite">{HEADINGS[subFilter].title}</h1>
+          </div>
+          <div className="w-full md:max-w-md md:shrink-0 flex items-center gap-3">
+            <div className="flex-1">
+              <Input
+                type="search"
+                aria-label="Search trips"
+                placeholder="Search by trip name, destination, or style"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                adornment={
+                  <svg className="wp-input-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                    strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <circle cx="11" cy="11" r="7" />
+                    <path d="m20 20-3.5-3.5" />
+                  </svg>
+                }
+              />
+            </div>
+            <Button href={routes.createTrip} className="shrink-0">
+              Plan a trip
+            </Button>
+          </div>
+        </div>
+
+        <div className="wp-segmented max-w-full overflow-x-auto" role="tablist" aria-label="Which trips to show">
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              id={`trips-tab-${t.id}`}
+              aria-selected={subFilter === t.id}
+              aria-controls={`trips-panel-${t.id}`}
+              className="wp-segment whitespace-nowrap"
+              onClick={() => setSubFilter(t.id)}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Basic filtering by location, trip length, sort, and styles from Browse */}
+        <div className="mt-6 border-t border-(--color-border-subtle) pt-6 space-y-3" role="group" aria-label="Filter your trips">
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="w-56">
+              <Dropdown
+                label="Location"
+                options={BROWSE_REGIONS}
+                value={region}
+                onChange={setRegion}
+              />
+            </div>
+            <LengthFilter
+              min={minDays}
+              max={maxDays}
+              onChange={(lo, hi) => {
+                setMinDays(lo);
+                setMaxDays(hi);
+              }}
+              className="min-w-[17rem] flex-1"
+            />
+            <div className="ml-auto flex items-end gap-3">
+              <div className="w-56">
+                <Dropdown
+                  label="Sort by"
+                  options={TRIP_SORTS}
+                  value={sort}
+                  onChange={(s) => setSort(s as TripSort)}
+                />
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                className={hasActiveFilters ? "" : "invisible"}
+                aria-hidden={!hasActiveFilters}
+                tabIndex={hasActiveFilters ? undefined : -1}
+                disabled={!hasActiveFilters}
+                onClick={clearFilters}
+              >
+                Clear filters
+              </Button>
+            </div>
+          </div>
+          {availableStyles.length > 0 && (
+            <div className="wp-chip-scroller">
+              <div className="flex flex-nowrap gap-2" role="group" aria-label="Trip styles">
+                {availableStyles.map((style) => (
+                  <button
+                    key={style}
+                    type="button"
+                    className="wp-chip shrink-0 whitespace-nowrap"
+                    aria-pressed={selectedStyles.includes(style)}
+                    onClick={() =>
+                      setSelectedStyles((prev) =>
+                        prev.includes(style) ? prev.filter((s) => s !== style) : [...prev, style]
+                      )
+                    }
+                  >
+                    {styleLabel(style)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* MY SAVED TRIPS */}
@@ -419,13 +728,27 @@ export default function TripsPage() {
               </Button>
             </div>
           </div>
+        ) : displayedTrips.length === 0 ? (
+          <div className="wp-state">
+            <p className="wp-h4">
+              {searchQuery ? `No trips match "${searchQuery}"` : "No trips match the selected filters"}
+            </p>
+            <p className="wp-body-sm mx-auto mt-1 max-w-sm" style={{ color: "var(--color-text-secondary)" }}>
+              Try adjusting your location, trip length, or search keywords.
+            </p>
+            <div className="mt-4 flex justify-center">
+              <Button variant="secondary" size="sm" onClick={() => { setSearchQuery(""); clearFilters(); }}>
+                Reset all filters
+              </Button>
+            </div>
+          </div>
         ) : (() => {
-          const createdTrips = trips.filter((t) => t.isOwner !== false);
-          const sharedTrips = trips.filter((t) => t.isOwner === false);
 
           const renderTripCard = (trip: SavedTrip) => {
             const days = calculateDays(trip.departureDate, trip.returnDate);
             const isOwner = trip.isOwner !== false;
+            const isFinished = isFinishedTrip(trip);
+            const canEditTrip = Boolean(trip.canEdit && !isFinished);
             const tag = isOwner
               ? trip.style
                 ? trip.style.toUpperCase()
@@ -466,8 +789,12 @@ export default function TripsPage() {
                   {trip.imageCredit && <PhotoCredit credit={trip.imageCredit} url={trip.imageCreditUrl} />}
                   <div className="wp-card-badges">
                     <span className="wp-badge">{tag}</span>
-                    {trip.finished && <span className="wp-badge">Finished</span>}
-                    {!isOwner && <span className="wp-badge">Can Edit</span>}
+                    {isFinished ? (
+                      <span className="wp-badge">Ended</span>
+                    ) : trip.finished ? (
+                      <span className="wp-badge">Traveling</span>
+                    ) : null}
+                    {!isOwner && canEditTrip && <span className="wp-badge">Can Edit</span>}
                   </div>
                 </Card.Image>
 
@@ -475,10 +802,10 @@ export default function TripsPage() {
                   <h3 className="min-w-0">
                     <EditableTripTitle
                       title={trip.name}
-                      canEdit={Boolean(trip.canEdit)}
+                      canEdit={canEditTrip}
                       onRename={(name) => handleRenameTrip(trip.id, name)}
                       editWith="external"
-                      editing={renamingTripId === trip.id}
+                      editing={canEditTrip && renamingTripId === trip.id}
                       onEditingChange={(on) => setRenamingTripId(on ? trip.id : null)}
                       textClassName="wp-h4"
                       inputClassName="wp-h4 w-full max-w-[16rem]"
@@ -488,7 +815,7 @@ export default function TripsPage() {
                     <span className="wp-h4">{price}</span>
                     <span className="flex shrink-0 items-center gap-1.5">
                       <span className="wp-meta">{days} days</span>
-                      {trip.canEdit && (
+                      {canEditTrip && (
                         <button
                           type="button"
                           onClick={(e) => {
@@ -507,7 +834,7 @@ export default function TripsPage() {
                           </svg>
                         </button>
                       )}
-                      {trip.canEdit && (
+                      {canEditTrip && (
                         <button
                           type="button"
                           onClick={(e) => {
@@ -553,7 +880,7 @@ export default function TripsPage() {
                       onTouchStart={() => void prefetchTripWorkspace(trip.id)}
                       onClick={(e: React.MouseEvent) => e.stopPropagation()}
                     >
-                      {trip.finished ? "Open trip" : "View itinerary"}
+                      {isFinished ? "View review & recap" : trip.finished ? "Open trip" : "View itinerary"}
                     </Button>
                     {/* Only owners get the delete button */}
                     {isOwner && (
@@ -577,70 +904,233 @@ export default function TripsPage() {
           };
 
           return (
-            <div className="space-y-8">
-              {/* Sub-navigation filters */}
-              <div className="flex flex-wrap items-center gap-2 pb-4" style={{ borderBottom: "var(--border-hairline) solid var(--color-border)" }}>
-                <button type="button" className="wp-chip" aria-pressed={subFilter === "all"} onClick={() => setSubFilter("all")}>
-                  All Journeys ({trips.length})
-                </button>
-                <button type="button" className="wp-chip" aria-pressed={subFilter === "created"} onClick={() => setSubFilter("created")}>
-                  Created by You ({createdTrips.length})
-                </button>
-                <button type="button" className="wp-chip" aria-pressed={subFilter === "shared"} onClick={() => setSubFilter("shared")}>
-                  Trips You&apos;re Added To ({sharedTrips.length})
-                </button>
-              </div>
-
-              {/* Panel Section: Created by You */}
-              {(subFilter === "all" || subFilter === "created") && (
-                <section className="space-y-4">
-                  {subFilter === "all" && (
+            <div className="space-y-8" id={`trips-panel-${subFilter}`}>
+              {/* All Journeys View: Groupings ordered as in planning, planned, finished, invited to */}
+              {subFilter === "all" && (
+                <>
+                  {/* Group 1: In Planning */}
+                  <section className="space-y-4">
                     <div className="pb-2" style={{ borderBottom: "var(--border-hairline) solid var(--color-border)" }}>
-                      <h2 className="wp-h3">Trips Created by You ({createdTrips.length})</h2>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="wp-h3">In Planning ({inPlanningTrips.length})</h2>
+                        <span className="wp-tag">Drafting</span>
+                      </div>
                       <p className="wp-body-sm mt-1" style={{ color: "var(--color-text-secondary)" }}>
-                        Itineraries you own and manage. You can edit, share, or delete these trips.
+                        Trips currently being planned. Add destinations, customize activities, and build your route.
                       </p>
                     </div>
-                  )}
 
-                  {createdTrips.length === 0 ? (
-                    <div className="wp-state">
-                      <p className="wp-h4">No trips created by you yet</p>
-                      <div className="mt-4 flex justify-center">
-                        <Button href={routes.createTrip} size="sm">Plan a Trip →</Button>
+                    {inPlanningTrips.length === 0 ? (
+                      <div className="wp-state">
+                        <p className="wp-h4">{query ? `No trips in planning match "${searchQuery}"` : "No trips in planning right now"}</p>
+                        <p className="wp-body-sm mx-auto mt-1 max-w-sm" style={{ color: "var(--color-text-secondary)" }}>
+                          {query ? "Try adjusting your search query or clearing your filters." : "Start planning a new journey or customize a route."}
+                        </p>
+                        {query ? (
+                          <div className="mt-4 flex justify-center">
+                            <Button variant="secondary" size="sm" onClick={() => setSearchQuery("")}>Clear search</Button>
+                          </div>
+                        ) : (
+                          <div className="mt-4 flex justify-center">
+                            <Button href={routes.createTrip} size="sm">Plan a Trip →</Button>
+                          </div>
+                        )}
                       </div>
+                    ) : (
+                      <div className="wp-card-grid">{inPlanningTrips.map(renderTripCard)}</div>
+                    )}
+                  </section>
+
+                  {/* Group 2: Planned */}
+                  <section
+                    className="space-y-4"
+                    style={{ paddingTop: "var(--space-6)", borderTop: "var(--border-hairline) solid var(--color-border)" }}
+                  >
+                    <div className="pb-2" style={{ borderBottom: "var(--border-hairline) solid var(--color-border)" }}>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="wp-h3">Planned ({plannedGroupTrips.length})</h2>
+                        <span className="wp-tag">Ready &amp; Traveling</span>
+                      </div>
+                      <p className="wp-body-sm mt-1" style={{ color: "var(--color-text-secondary)" }}>
+                        Completed itineraries ready for travel or currently underway with photo albums.
+                      </p>
+                    </div>
+
+                    {plannedGroupTrips.length === 0 ? (
+                      <div className="wp-state">
+                        <p className="wp-h4">{query ? `No planned trips match "${searchQuery}"` : "No planned trips ready yet"}</p>
+                        <p className="wp-body-sm mx-auto mt-1 max-w-sm" style={{ color: "var(--color-text-secondary)" }}>
+                          {query ? "Try adjusting your search query or clearing your filters." : "When you finish planning a trip, it will appear here ready for your adventure."}
+                        </p>
+                        {query && (
+                          <div className="mt-4 flex justify-center">
+                            <Button variant="secondary" size="sm" onClick={() => setSearchQuery("")}>Clear search</Button>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="wp-card-grid">{plannedGroupTrips.map(renderTripCard)}</div>
+                    )}
+                  </section>
+
+                  {/* Group 3: Finished */}
+                  <section
+                    className="space-y-4"
+                    style={{ paddingTop: "var(--space-6)", borderTop: "var(--border-hairline) solid var(--color-border)" }}
+                  >
+                    <div className="pb-2" style={{ borderBottom: "var(--border-hairline) solid var(--color-border)" }}>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="wp-h3">Finished ({finishedGroupTrips.length})</h2>
+                        <span className="wp-tag">Wrapped Available</span>
+                      </div>
+                      <p className="wp-body-sm mt-1" style={{ color: "var(--color-text-secondary)" }}>
+                        Completed journeys locked from edits. Revisit your travel story and view your Waypoint Wrapped recaps.
+                      </p>
+                    </div>
+
+                    {finishedGroupTrips.length === 0 ? (
+                      <div className="wp-state">
+                        <p className="wp-h4">{query ? `No finished trips match "${searchQuery}"` : "No finished trips yet"}</p>
+                        <p className="wp-body-sm mx-auto mt-1 max-w-sm" style={{ color: "var(--color-text-secondary)" }}>
+                          {query
+                            ? "Try a different search term or clear the filter."
+                            : "When a journey concludes, it will appear here sealed from edits with its memories and Waypoint Wrapped recap."}
+                        </p>
+                        {query && (
+                          <div className="mt-4 flex justify-center">
+                            <Button variant="secondary" size="sm" onClick={() => setSearchQuery("")}>Clear search</Button>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="wp-card-grid">{finishedGroupTrips.map(renderTripCard)}</div>
+                    )}
+                  </section>
+
+                  {/* Group 4: Invited to */}
+                  <section
+                    className="space-y-4"
+                    style={{ paddingTop: "var(--space-6)", borderTop: "var(--border-hairline) solid var(--color-border)" }}
+                  >
+                    <div className="pb-2" style={{ borderBottom: "var(--border-hairline) solid var(--color-border)" }}>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="wp-h3">Invited to ({invitedTrips.length})</h2>
+                        <span className="wp-tag">Collaborator</span>
+                      </div>
+                      <p className="wp-body-sm mt-1" style={{ color: "var(--color-text-secondary)" }}>
+                        Trips created by other travelers where you have been invited to collaborate and edit.
+                      </p>
+                    </div>
+
+                    {invitedTrips.length === 0 ? (
+                      <div className="wp-state">
+                        <p className="wp-h4">{query ? `No invited trips match "${searchQuery}"` : "No shared trips yet"}</p>
+                        <p className="wp-body-sm mx-auto mt-1 max-w-sm" style={{ color: "var(--color-text-secondary)" }}>
+                          {query
+                            ? "Try a different search term or clear the filter."
+                            : "When someone adds your username or email to their trip, it will appear in this panel."}
+                        </p>
+                        {query && (
+                          <div className="mt-4 flex justify-center">
+                            <Button variant="secondary" size="sm" onClick={() => setSearchQuery("")}>Clear search</Button>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="wp-card-grid">{invitedTrips.map(renderTripCard)}</div>
+                    )}
+                  </section>
+                </>
+              )}
+
+              {/* Panel Section: In Planning */}
+              {subFilter === "created" && (
+                <section className="space-y-4">
+                  {inPlanningTrips.length === 0 ? (
+                    <div className="wp-state">
+                      <p className="wp-h4">{query ? `No trips in planning match "${searchQuery}"` : "No trips in planning right now"}</p>
+                      <p className="wp-body-sm mx-auto mt-1 max-w-sm" style={{ color: "var(--color-text-secondary)" }}>
+                        {query ? "Try adjusting your search query or clearing your filters." : "Start planning a new journey or customize a route."}
+                      </p>
+                      {query ? (
+                        <div className="mt-4 flex justify-center">
+                          <Button variant="secondary" size="sm" onClick={() => setSearchQuery("")}>Clear search</Button>
+                        </div>
+                      ) : (
+                        <div className="mt-4 flex justify-center">
+                          <Button href={routes.createTrip} size="sm">Plan a Trip →</Button>
+                        </div>
+                      )}
                     </div>
                   ) : (
-                    <div className="wp-card-grid">{createdTrips.map(renderTripCard)}</div>
+                    <div className="wp-card-grid">{inPlanningTrips.map(renderTripCard)}</div>
                   )}
                 </section>
               )}
 
-              {/* Panel Section: Trips You're Added To (Shared With You) */}
-              {(subFilter === "all" || subFilter === "shared") && (
-                <section
-                  className="space-y-4"
-                  style={subFilter === "all" && createdTrips.length > 0 ? { paddingTop: "var(--space-6)", borderTop: "var(--border-hairline) solid var(--color-border)" } : undefined}
-                >
-                  <div className="pb-2" style={{ borderBottom: "var(--border-hairline) solid var(--color-border)" }}>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="wp-h3">Trips You&apos;re Added To ({sharedTrips.length})</h2>
-                      <span className="wp-tag">Collaborator</span>
-                    </div>
-                    <p className="wp-body-sm mt-1" style={{ color: "var(--color-text-secondary)" }}>
-                      Trips created by other travelers where you have been invited to collaborate and edit.
-                    </p>
-                  </div>
-
-                  {sharedTrips.length === 0 ? (
+              {/* Panel Section: Planned */}
+              {subFilter === "planned" && (
+                <section className="space-y-4">
+                  {plannedGroupTrips.length === 0 ? (
                     <div className="wp-state">
-                      <p className="wp-h4">No shared trips yet</p>
+                      <p className="wp-h4">{query ? `No planned trips match "${searchQuery}"` : "No planned trips ready yet"}</p>
                       <p className="wp-body-sm mx-auto mt-1 max-w-sm" style={{ color: "var(--color-text-secondary)" }}>
-                        When someone adds your username or email to their trip, it will appear in this panel.
+                        {query ? "Try adjusting your search query or clearing your filters." : "When you finish planning a trip, it will appear here ready for your adventure."}
                       </p>
+                      {query && (
+                        <div className="mt-4 flex justify-center">
+                          <Button variant="secondary" size="sm" onClick={() => setSearchQuery("")}>Clear search</Button>
+                        </div>
+                      )}
                     </div>
                   ) : (
-                    <div className="wp-card-grid">{sharedTrips.map(renderTripCard)}</div>
+                    <div className="wp-card-grid">{plannedGroupTrips.map(renderTripCard)}</div>
+                  )}
+                </section>
+              )}
+
+              {/* Panel Section: Finished */}
+              {subFilter === "finished" && (
+                <section className="space-y-4">
+                  {finishedTrips.length === 0 ? (
+                    <div className="wp-state">
+                      <p className="wp-h4">{query ? `No finished trips match "${searchQuery}"` : "No finished trips yet"}</p>
+                      <p className="wp-body-sm mx-auto mt-1 max-w-sm" style={{ color: "var(--color-text-secondary)" }}>
+                        {query
+                          ? "Try a different search term or clear the filter."
+                          : "When you finish planning or conclude a trip, it will appear here with its photo album and Trip Wrapped recap."}
+                      </p>
+                      {query && (
+                        <div className="mt-4 flex justify-center">
+                          <Button variant="secondary" size="sm" onClick={() => setSearchQuery("")}>Clear search</Button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="wp-card-grid">{finishedTrips.map(renderTripCard)}</div>
+                  )}
+                </section>
+              )}
+
+              {/* Panel Section: Invited to */}
+              {subFilter === "shared" && (
+                <section className="space-y-4">
+                  {invitedTrips.length === 0 ? (
+                    <div className="wp-state">
+                      <p className="wp-h4">{query ? `No invited trips match "${searchQuery}"` : "No shared trips yet"}</p>
+                      <p className="wp-body-sm mx-auto mt-1 max-w-sm" style={{ color: "var(--color-text-secondary)" }}>
+                        {query
+                          ? "Try a different search term or clear the filter."
+                          : "When someone adds your username or email to their trip, it will appear in this panel."}
+                      </p>
+                      {query && (
+                        <div className="mt-4 flex justify-center">
+                          <Button variant="secondary" size="sm" onClick={() => setSearchQuery("")}>Clear search</Button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="wp-card-grid">{invitedTrips.map(renderTripCard)}</div>
                   )}
                 </section>
               )}

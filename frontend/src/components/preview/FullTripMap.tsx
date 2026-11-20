@@ -5,11 +5,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { TripLocation } from "@/components/planning/types";
 import AddActivityPhoto from "@/components/trip/AddActivityPhoto";
-import DirectionsMenu from "@/components/trip/DirectionsMenu";
+import { DirectionsButtons } from "@/components/trip/DirectionsMenu";
 import WriteAboutButton from "@/components/trip/WriteAboutButton";
 import MapPlaceCard from "@/components/trip/MapPlaceCard";
-import { getTripRoute, type AlbumPhoto, type TripPlanResponse, type TripResponse, type TripRouteResult } from "@/lib/api";
+import { getTripRoute, type AlbumPhoto, type JournalEntry, type TripPlanResponse, type TripResponse, type TripRouteResult } from "@/lib/api";
 import { adaptPlanToTripLocations } from "@/lib/tripAdapter";
+import { entriesForLocation, photosForLocation } from "@/lib/albumPhoto";
 
 
 // The planner's map (Mapbox GL), loaded only when the full map is opened.
@@ -27,6 +28,14 @@ export interface FullTripMapProps {
   initialDay?: number | null;
   /** A picked place's card offers directions to it (a finished trip, used on the trip). */
   withDirections?: boolean;
+  /** Uploaded album photos to preview on pins and cards. */
+  photos?: AlbumPhoto[];
+  /** Journal entries to show as notebook paper pages on pins and cards. */
+  journal?: JournalEntry[];
+  /** Open a photo full-size. */
+  onOpenPhoto?: (photo: AlbumPhoto) => void;
+  /** Open a journal entry in full notebook spread. */
+  onOpenJournal?: (entry: JournalEntry) => void;
   /** A picked place's card offers to add photos of it to the album (a finished trip), handed back here. */
   onPhotoAdded?: (photo: AlbumPhoto) => void;
   /** A picked place's card offers to write a journal entry about it (a finished trip). */
@@ -38,7 +47,20 @@ export interface FullTripMapProps {
  * route), to pan and zoom around, one day at a time or all of them. Picking a pin says what it is. Closes on Escape,
  * the close button, or the Back to the trip button.
  */
-export default function FullTripMap({ trip, plan, route, onClose, initialDay = null, withDirections = false, onPhotoAdded, onWriteAbout }: FullTripMapProps) {
+export default function FullTripMap({
+  trip,
+  plan,
+  route,
+  onClose,
+  initialDay = null,
+  withDirections = false,
+  photos,
+  journal,
+  onOpenPhoto,
+  onOpenJournal,
+  onPhotoAdded,
+  onWriteAbout,
+}: FullTripMapProps) {
   const [day, setDay] = useState<number | null>(initialDay);
   const [picked, setPicked] = useState<TripLocation | null>(null);
   // A road trip's whole route, for "All days": the preview's own, else asked for once the map opens (a preview made
@@ -119,6 +141,10 @@ export default function FullTripMap({ trip, plan, route, onClose, initialDay = n
           onSelectLocation={(l) => setPicked((p) => (p?.id === l.id ? null : l))}
           selectedDay={day}
           tripId={trip.id}
+          albumPhotos={photos}
+          journalEntries={journal}
+          onOpenPhoto={onOpenPhoto}
+          onOpenJournal={onOpenJournal}
           tripType={trip.tripType}
           routePoints={routePoints}
           routePending={routeLookup === "loading"}
@@ -128,8 +154,15 @@ export default function FullTripMap({ trip, plan, route, onClose, initialDay = n
           destinationCityName={trip.primaryDestination}
         />
         {shown && (
-          <MapPlaceCard place={shown} onClose={() => setPicked(null)}
-            actions={withDirections ? <DirectionsMenu place={shown} /> : undefined}
+          <MapPlaceCard
+            place={shown}
+            tripId={trip.id}
+            photos={photosForLocation(photos, shown)}
+            journalEntries={entriesForLocation(journal, shown)}
+            onOpenPhoto={onOpenPhoto}
+            onOpenJournal={onOpenJournal}
+            onClose={() => setPicked(null)}
+            actions={withDirections ? <DirectionsButtons place={shown} /> : undefined}
             photoAction={onPhotoAdded || onWriteAbout ? (
               <>
                 {onPhotoAdded && <AddActivityPhoto key={shown.id} tripId={trip.id} place={shown} onAdded={onPhotoAdded} />}

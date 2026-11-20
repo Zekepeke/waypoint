@@ -18,6 +18,7 @@ import {
   getTripAlbum,
   getTripJournal,
   endTrip,
+  finishTravelDay,
   getTripWorkspace,
   setTripFinished,
   type AlbumLocation,
@@ -26,6 +27,7 @@ import {
   type TripWorkspace,
 } from "@/lib/api";
 import {
+  albumImage,
   albumPlaces,
   dayOfTrip,
   nearestPlace,
@@ -35,12 +37,24 @@ import {
   type AlbumPlace,
   type PreparedAlbumPhoto,
 } from "@/lib/albumPhoto";
+import { fetchPersonalPlans, type PersonalPlan } from "@/lib/personalPlans";
 import { shortPlaces } from "@/lib/placeNames";
+import {
+  deletePlaceReview,
+  getPlaceReviews,
+  getTravelState,
+  savePlaceReview,
+  setActivityDone,
+  type CheckoffScope,
+  type PlaceReviews,
+  type TravelState,
+} from "@/lib/travel";
 import { ACCEPT_ATTRIBUTE, TripPhotoError } from "@/lib/tripPhoto";
 
 /**
- * A trip's shared photo album, for the people on it: add photos (checked, compressed, and their day and place
- * filled in from the photo when it says), tag each with the day and place, and see everyone's by day.
+ * A started trip, for the people on it (Story 5): its days one at a time as a checklist (Today), and its shared photo
+ * album and journal. Photos are checked, compressed, and their day and place filled in from the photo when it says;
+ * each is tagged with its day and place, and everyone's are shown by day.
  */
 
 const CUSTOM = "__custom";
@@ -78,18 +92,7 @@ function tripLength(trip: { startDate: string; endDate: string }): number {
   return Number.isFinite(ms) ? Math.max(1, Math.round(ms / 86_400_000) + 1) : 1;
 }
 
-// Thumbnails and photos fetched once per visit (with the member's token), as object URLs.
-const imageCache = new Map<string, Promise<string>>();
-function albumImage(tripId: string, photoId: string, size: "thumb" | "full"): Promise<string> {
-  const key = `${tripId}/${photoId}/${size}`;
-  let found = imageCache.get(key);
-  if (!found) {
-    found = fetchAlbumImage(tripId, photoId, size).then((blob) => URL.createObjectURL(blob));
-    found.catch(() => imageCache.delete(key)); // tried again next time
-    imageCache.set(key, found);
-  }
-  return found;
-}
+
 
 function AlbumImage({ tripId, photo, size, className, alt }: {
   tripId: string; photo: AlbumPhoto; size: "thumb" | "full"; className?: string; alt: string;
@@ -200,25 +203,27 @@ function todayOfTrip(startDate: string, days: number): number | null {
 }
 
 /**
- * How far into the trip today is, as a bar: the days gone and today's, of all of them. Before it starts, how long
- * until it does; after its last day, done.
+ * How far through the trip the travelers are, as a bar (Story 5): the days they've finished, of all of them, and the
+ * day they're on. Completed once its last day is finished (or the owner ended it early).
  */
-function TripProgress({ startDate, days, ended }: { startDate: string; days: number; ended: boolean }) {
-  const start = new Date(`${startDate.slice(0, 10)}T00:00:00`);
-  const now = new Date();
-  const day = Math.floor((new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() - start.getTime()) / 86_400_000) + 1;
-  const done = ended || day > days;
-  const label = ended ? "Trip ended" : day > days ? "Trip complete" : day < 1
-    ? `Starts in ${1 - day} day${1 - day === 1 ? "" : "s"}` : `Day ${day} of ${days}`;
-  const share = done ? 1 : day < 1 ? 0 : day / days;
+function TripProgress({ days, currentDay, finished, completed }: {
+  days: number; currentDay: number; finished: number; completed: boolean;
+}) {
+  const label = completed ? "Trip complete" : `Day ${currentDay} of ${days}`;
+  const left = days - currentDay;
+  const share = completed ? 1 : Math.min(1, finished / days);
   return (
     <div className="wp-trip-progress">
       <div className="wp-trip-progress-label">
         <span>{label}</span>
-        {!done && day >= 1 && <span className="wp-trip-progress-left">{days - day === 0 ? "Last day" : `${days - day} to go`}</span>}
+        {!completed && (
+          <span className="wp-trip-progress-left">
+            {finished} of {days} {days === 1 ? "day" : "days"} finished · {left === 0 ? "Last day" : `${left} to go`}
+          </span>
+        )}
       </div>
       <div className="wp-trip-progress-track" role="progressbar" aria-label="How far into the trip"
-        aria-valuemin={0} aria-valuemax={days} aria-valuenow={Math.round(share * days)} aria-valuetext={label}>
+        aria-valuemin={0} aria-valuemax={days} aria-valuenow={completed ? days : finished} aria-valuetext={label}>
         <span className="wp-trip-progress-fill" style={{ width: `${Math.round(share * 100)}%` }} />
         {Array.from({ length: Math.max(0, days - 1) }, (_, i) => (
           <span key={i} className="wp-trip-progress-tick" style={{ left: `${((i + 1) / days) * 100}%` }} aria-hidden="true" />
@@ -283,7 +288,7 @@ function AddMenu({ open, onToggle, onPhotos, onJournal, disabled }: {
 
 function AlbumContent() {
   const tripId = useSearchParams().get("id");
-  const { firebaseUser } = useAuth();
+  const { firebaseUser, profile } = useAuth();
   const uid = firebaseUser?.uid ?? null;
   const [workspace, setWorkspace] = useState<TripWorkspace | null>(null);
   const [photos, setPhotos] = useState<AlbumPhoto[] | null>(null);
@@ -298,7 +303,7 @@ function AlbumContent() {
   const [dayFilter, setDayFilter] = useState<number | "none" | null>(null);
   const [placeFilter, setPlaceFilter] = useState<string | null>(null);
   // The trip's schedule and map first (what's used on the trip), its photos a tab away.
-  const [view, setView] = useState<"plan" | "photos" | "journal">("plan");
+  const [view, setView] = useState<"plan" | "photos" | "journal" | "reviews">("plan");
   // A journal entry opened: on its page, with the photos of its day (and place) beside it.
   const [openedEntry, setOpenedEntry] = useState<JournalEntry | null>(null);
   // The day the Plan tab shows (today's while the trip is on, else the first): what's added there is about it.
@@ -308,23 +313,34 @@ function AlbumContent() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [addingPhotos, setAddingPhotos] = useState(false);
   const [writing, setWriting] = useState(false);
-  const [draft, setDraft] = useState({ text: "", day: null as number | null, place: "", customName: "" });
+  const [draft, setDraft] = useState({ text: "", day: null as number | null, place: "", customName: "", isShared: true });
+  const [visibilityFilter, setVisibilityFilter] = useState<"all" | "shared" | "personal">("all");
   const [saving, setSaving] = useState(false);
   const [draftError, setDraftError] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
+  const [copied, setCopied] = useState(false);
+  // Traveling mode: the trip's current day and what's checked off, and the member's own plans of its days.
+  const [travel, setTravel] = useState<TravelState | null>(null);
+  const [myPlans, setMyPlans] = useState<PersonalPlan[]>([]);
+  const [reviews, setReviews] = useState<PlaceReviews | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const counter = useRef(0);
 
   useEffect(() => {
     if (!tripId || !uid) return;
     let live = true;
-    Promise.all([getTripWorkspace(tripId), getTripAlbum(tripId), getTripJournal(tripId).catch(() => ({ entries: [] }))])
-      .then(([w, album, notes]) => {
+    Promise.all([getTripWorkspace(tripId), getTripAlbum(tripId), getTripJournal(tripId).catch(() => ({ entries: [] })),
+      getTravelState(tripId).catch(() => null), fetchPersonalPlans(tripId).catch(() => []),
+      getPlaceReviews(tripId).catch(() => null)])
+      .then(([w, album, notes, state, plans, placeReviews]) => {
         if (!live) return;
         setWorkspace(w);
         setPhotos(album.photos);
         setRemaining(album.remaining);
         setJournal(notes.entries);
+        setTravel(state);
+        setMyPlans(plans);
+        setReviews(placeReviews);
       })
       .catch((err: unknown) => {
         if (!live) return;
@@ -338,6 +354,41 @@ function AlbumContent() {
     };
   }, [tripId, uid]);
 
+  // The checklist shows a check-off at once and sends it in the background, so several can be in flight together.
+  // Each answer is the whole state, and one answered early may not have the others yet: the state is taken once the
+  // last is answered (asked for again when they overlapped, so every one is in it).
+  const checksInFlight = useRef(0);
+  const checksOverlapped = useRef(false);
+  const checkFailed = useRef(false);
+  const checkEdits = useRef(0);
+  async function setDone(day: number, key: string, scope: CheckoffScope, done: boolean) {
+    if (!tripId) return;
+    if (checksInFlight.current > 0) checksOverlapped.current = true;
+    checksInFlight.current += 1;
+    checkEdits.current += 1;
+    let answer: TravelState | null = null;
+    let failure: unknown = null;
+    try {
+      answer = await setActivityDone(tripId, day, key, scope, done);
+    } catch (err) {
+      failure = err;
+      checkFailed.current = true;
+    }
+    try {
+      if (checksInFlight.current === 1) {
+        const stale = checksOverlapped.current || checkFailed.current;
+        const state = stale ? await getTravelState(tripId).catch(() => answer) : answer;
+        if (state) setTravel(state);
+      }
+    } finally {
+      checksInFlight.current -= 1;
+      if (checksInFlight.current === 0) {
+        checksOverlapped.current = false;
+        checkFailed.current = false;
+      }
+    }
+    if (failure) throw failure;
+  }
   // Live: everyone's new photos and entries show up without a reload. Asked for again every LIVE_MS while the page is
   // on screen, and at once when it's come back to (another tab, the phone unlocked); never while it's hidden.
   const finished = Boolean(workspace?.trip.finishedAt);
@@ -346,12 +397,17 @@ function AlbumContent() {
     let live = true;
     const refresh = () => {
       if (document.visibilityState !== "visible") return;
-      Promise.all([getTripAlbum(tripId), getTripJournal(tripId)])
-        .then(([album, notes]) => {
+      const edits = checkEdits.current;
+      Promise.all([getTripAlbum(tripId), getTripJournal(tripId), getTravelState(tripId), getPlaceReviews(tripId)])
+        .then(([album, notes, state, placeReviews]) => {
           if (!live) return;
           setPhotos(album.photos);
           setRemaining(album.remaining);
           setJournal(notes.entries);
+          // Other members' check-offs, and the day they've moved the trip on to; not when the member checked something
+          // off meanwhile (this answer may be from before it).
+          if (checkEdits.current === edits && checksInFlight.current === 0) setTravel(state);
+          setReviews(placeReviews);
         })
         .catch(() => {}); // tried again on the next tick
     };
@@ -380,18 +436,74 @@ function AlbumContent() {
   // Write about one of the trip's activities (from its card on the map): its day and place already picked.
   const writeAbout = useCallback((activity: TripLocation) => {
     const key = activity.placeId || activity.name;
-    setDraft({ text: "", day: activity.dayNumber ?? null, place: places.some((p) => p.key === key) ? key : "", customName: "" });
+    setDraft({ text: "", day: activity.dayNumber ?? null, place: places.some((p) => p.key === key) ? key : "", customName: "", isShared: true });
     setDraftError(null);
     setWriting(true);
   }, [places]);
   const isOwner = Boolean(trip && uid && trip.tripMembers?.[uid]?.role === "owner");
   const router = useRouter();
   const [reopening, setReopening] = useState(false);
-  const ended = Boolean(trip?.endedAt);
+  // Completed: its last day finished, or ended early by the owner (here, or by someone else since it was opened).
+  const ended = Boolean(trip?.endedAt) || travel?.status === "completed" || trip?.status === "completed";
+
+  // Check off one of the current day's activities, or undo it: the answer is the trip's whole travel state.
+  // Review a place the member checked off (or edit their review), and delete their own.
+  const saveReview = useCallback(async (key: string, stars: number, text: string) => {
+    if (!tripId) return;
+    setReviews(await savePlaceReview(tripId, key, stars, text));
+  }, [tripId]);
+  const deleteReview = useCallback(async (key: string) => {
+    if (!tripId) return;
+    setReviews(await deletePlaceReview(tripId, key));
+  }, [tripId]);
+  // Finish the current day: it's locked and the trip moves on to the next, or is completed after its last. When
+  // someone else got there first (409), catch up with where the trip is, then say so.
+  const finishDay = useCallback(async (day: number) => {
+    if (!tripId) return;
+    try {
+      const updated = await finishTravelDay(tripId, day);
+      setWorkspace((w) => (w ? { ...w, trip: updated } : w));
+      setTravel((t) => (t ? {
+        ...t, status: updated.status ?? t.status, currentDay: updated.currentDay ?? t.currentDay,
+        completedDays: updated.completedDays ?? t.completedDays, version: updated.version ?? t.version,
+      } : t));
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        const [w, state] = await Promise.all([getTripWorkspace(tripId), getTravelState(tripId)]).catch(() => [null, null]);
+        if (w) setWorkspace(w);
+        if (state) setTravel(state);
+        throw new Error(err.code === "DAY_NOT_CURRENT"
+          ? "Someone on the trip already finished that day. Here's where the trip is now."
+          : err.message);
+      }
+      throw err;
+    }
+  }, [tripId]);
   const [confirmingEnd, setConfirmingEnd] = useState(false);
   const [ending, setEnding] = useState(false);
   const [endError, setEndError] = useState<string | null>(null);
-  // The owner ends the trip for good: locked for everyone, then on to its review.
+  const handleShare = async () => {
+    const url = typeof window !== "undefined" ? window.location.href : "";
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: `${trip?.name ?? "Trip"} • Waypoint Album`,
+          text: `Check out our trip photos and memories for ${trip?.name ?? "our trip"} on Waypoint!`,
+          url,
+        });
+        return;
+      } catch {
+        // Fall back to copy
+      }
+    }
+    if (url) {
+      await navigator.clipboard.writeText(url);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 3000);
+    }
+  };
+
+  // The owner ends the trip for good: locked for everyone, then on to its review/album.
   async function finishForGood() {
     if (!tripId) return;
     setEnding(true);
@@ -441,13 +553,31 @@ function AlbumContent() {
       try {
         const photo = await prepareAlbumPhoto(file);
         previews.current.add(photo.previewUrl);
-        // The photo's own date, else (added from the Plan tab) the day being looked at there.
+        // Find nearest place from photo GPS metadata across all trip places.
+        const near = nearestPlace(places, photo.gps);
+        // The photo's own date from EXIF, matched against the trip's date range.
         const fromPhoto = dayOfTrip(trip, photo.takenAt);
-        const day = fromPhoto ?? (view === "plan" ? planDay : null);
-        // The place it was taken at, among that day's (the place list follows the day picked).
-        const near = nearestPlace(places.filter((place) => onDay(place, day)), photo.gps);
+
+        // When a location is found in photo metadata, set the date to match the day the user
+        // has that found location in the plan, even if the photo's date is unmatched or not available.
+        let day: number | null = null;
+        let dayFilled = false;
+        if (near && near.day != null) {
+          if (fromPhoto != null && near.days?.includes(fromPhoto)) {
+            day = fromPhoto;
+          } else {
+            day = near.day;
+          }
+          dayFilled = true;
+        } else if (fromPhoto != null) {
+          day = fromPhoto;
+          dayFilled = true;
+        } else if (view === "plan" && planDay != null) {
+          day = planDay;
+        }
+
         update(key, {
-          status: "ready", photo, day, place: near?.key ?? "", filled: { day: fromPhoto != null, place: near != null },
+          status: "ready", photo, day, place: near?.key ?? "", filled: { day: dayFilled, place: near != null },
         });
       } catch (err) {
         update(key, {
@@ -513,10 +643,10 @@ function AlbumContent() {
     setSaving(true);
     setDraftError(null);
     try {
-      const entry = await addJournalEntry(tripId, { text: draft.text.trim(), day: draft.day, location: where });
+      const entry = await addJournalEntry(tripId, { text: draft.text.trim(), day: draft.day, location: where, isShared: draft.isShared });
       setJournal((list) => [...list, entry]);
       setWriting(false);
-      setDraft({ text: "", day: null, place: "", customName: "" });
+      setDraft({ text: "", day: null, place: "", customName: "", isShared: true });
     } catch (err) {
       setDraftError(err instanceof ApiError ? err.message : "That entry couldn't be saved. Try again.");
     } finally {
@@ -577,12 +707,13 @@ function AlbumContent() {
 
   const ready = staged.filter((s) => s.status === "ready").length;
   // The filters first (a day, a place, or both), then the groups.
-  const keep = (l: { day: number | null; location: AlbumLocation | null }) =>
+  const keep = (l: { day: number | null; location: AlbumLocation | null; isShared?: boolean }) =>
     (dayFilter == null || (dayFilter === "none" ? l.day == null : l.day === dayFilter))
-    && (placeFilter == null || (placeFilter === "" ? !placeName(l) : placeName(l) === placeFilter));
+    && (placeFilter == null || (placeFilter === "" ? !placeName(l) : placeName(l) === placeFilter))
+    && (visibilityFilter === "all" || (visibilityFilter === "shared" ? l.isShared !== false : l.isShared === false));
   const shownPhotos = photos.filter(keep);
   const shownEntries = journal.filter(keep);
-  const filtering = dayFilter != null || placeFilter != null;
+  const filtering = dayFilter != null || placeFilter != null || (view === "journal" && visibilityFilter !== "all");
   const placeOptions = [...new Set([...photos, ...journal].map(placeName).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const groups = view === "journal" ? byDay([], shownEntries, days, trip.startDate) : byDay(shownPhotos, [], days, trip.startDate);
   const photoTile = (p: AlbumPhoto) => (
@@ -606,40 +737,116 @@ function AlbumContent() {
             {dateRange(trip.startDate, trip.endDate)} · {shortPlaces(trip.destinationSummary)}
           </p>
         </div>
-        {isOwner && trip.finishedAt && !ended && (
-          <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" size="sm" onClick={() => void backToPlanning()} loading={reopening}>
-              Back to planning
-            </Button>
-            <Button variant="danger" size="sm" onClick={() => { setEndError(null); setConfirmingEnd(true); }}>
-              End trip
-            </Button>
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {isOwner && trip.finishedAt && !ended && (
+            <>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => void backToPlanning()}
+                loading={reopening}
+              >
+                Back to planning
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => { setEndError(null); setConfirmingEnd(true); }}>
+                End trip early
+              </Button>
+            </>
+          )}
+        </div>
       </div>
-      {trip.finishedAt && <TripProgress startDate={trip.startDate} days={days} ended={ended} />}
+      {trip.finishedAt && (
+        <TripProgress days={travel?.totalDays ?? days} completed={ended}
+          currentDay={travel?.currentDay ?? trip.currentDay ?? 1}
+          finished={Object.keys(travel?.completedDays ?? trip.completedDays ?? {}).length} />
+      )}
       {ended && (
-        // Ended for good: shown as it was, and nothing on it can be changed.
-        <div className="wp-trip-ended" role="status">
-          <p className="wp-body-sm">This trip has ended. Its plan, photos and journal are kept as they are and can&apos;t be changed.</p>
-          <Button size="sm" href={`/trip-review?id=${encodeURIComponent(tripId)}`}>Review the trip</Button>
+        <div className="my-6 space-y-4">
+          <div className="wp-trip-ended" role="status">
+            {/* Full width, so the buttons sit at the box's right edge rather than beside the heading. */}
+            <div className="flex w-full flex-wrap items-center justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="font-bold text-base text-[var(--color-text)]">✨ Trip Concluded</span>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-2 ml-auto">
+                <Button size="sm" href={`/trip-wrapped?id=${encodeURIComponent(tripId)}`}>
+                  🎉 Launch Trip Wrapped
+                </Button>
+                <Button size="sm" variant="secondary" onClick={handleShare}>
+                  {copied ? "✓ Copied!" : "📤 Share Trip"}
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          {/* End of Trip Overview Metrics Strip */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xs">
+              <div className="text-xs uppercase font-semibold text-[var(--color-text-secondary)]">
+                Duration
+              </div>
+              <div className="mt-1 text-2xl font-black text-[var(--color-text)]">
+                {days} <span className="text-sm font-normal text-[var(--color-text-secondary)]">Days</span>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xs">
+              <div className="text-xs uppercase font-semibold text-[var(--color-text-secondary)]">
+                Stops Visited
+              </div>
+              <div className="mt-1 text-2xl font-black text-cyan-600 dark:text-cyan-400">
+                {travel?.checkoffs?.length ?? 0}{" "}
+                <span className="text-sm font-normal text-[var(--color-text-secondary)]">Checked Off</span>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xs">
+              <div className="text-xs uppercase font-semibold text-[var(--color-text-secondary)]">
+                Album Memories
+              </div>
+              <div className="mt-1 text-2xl font-black text-purple-600 dark:text-purple-400">
+                {photos.length}{" "}
+                <span className="text-sm font-normal text-[var(--color-text-secondary)]">Photos</span>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xs">
+              <div className="text-xs uppercase font-semibold text-[var(--color-text-secondary)]">
+                Field Reviews
+              </div>
+              <div className="mt-1 text-2xl font-black text-amber-500">
+                {(reviews?.reviews?.length ?? 0) > 0 ? (
+                  <>
+                    ⭐ {(reviews!.reviews.reduce((s, r) => s + r.stars, 0) / reviews!.reviews.length).toFixed(1)}{" "}
+                    <span className="text-xs font-normal text-[var(--color-text-secondary)]">
+                      ({reviews!.reviews.length})
+                    </span>
+                  </>
+                ) : (
+                  <span className="text-lg font-bold text-[var(--color-text-secondary)]">—</span>
+                )}
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
       {!trip.finishedAt ? (
-        // Opened directly while the trip is still being planned: the album comes once the plan's finished.
+        // Opened directly while the trip is still being planned: the trip and its album open once it's started.
         <div className="wp-state">
-          <p className="wp-body">The photo album opens once the trip&apos;s plan is finished.</p>
+          <p className="wp-body">The trip and its photo album open once the trip is started.</p>
           <div className="mt-6">
             <Button href={`/trip-planning?id=${encodeURIComponent(tripId)}`}>Go to the planner</Button>
           </div>
         </div>
       ) : (
       <>
-      {/* While on the trip: its schedule and map (Plan); and everyone's photos (Photos) */}
-      <div className="wp-segmented mb-6" role="tablist" aria-label="Trip">
+      {/* While on the trip: the day's checklist, schedule and map (Today); and everyone's photos and journal */}
+      <div id="trip-album-tabs" className="wp-segmented mb-6" role="tablist" aria-label="Trip">
         <button type="button" role="tab" className="wp-segment" aria-selected={view === "plan"} onClick={() => setView("plan")}>
-          Plan
+          {ended ? "Days & Map" : "Today"}
         </button>
         <button type="button" role="tab" className="wp-segment" aria-selected={view === "photos"} onClick={() => setView("photos")}>
           Photos{photos.length > 0 ? ` (${photos.length})` : ""}
@@ -647,18 +854,76 @@ function AlbumContent() {
         <button type="button" role="tab" className="wp-segment" aria-selected={view === "journal"} onClick={() => setView("journal")}>
           Journal{journal.length > 0 ? ` (${journal.length})` : ""}
         </button>
+        {ended && (
+          <button type="button" role="tab" className="wp-segment" aria-selected={view === "reviews"} onClick={() => setView("reviews")}>
+            Reviews{(reviews?.reviews?.length ?? 0) > 0 ? ` (${reviews!.reviews.length})` : ""}
+          </button>
+        )}
       </div>
 
       {view === "plan" ? (
         workspace && (
           <TripCompanion trip={trip} plan={workspace.plan} route={workspace.route} onDayChange={setPlanDay}
+            photos={photos ?? []}
+            journal={journal}
+            onOpenPhoto={(p) => setOpened(p)}
+            onOpenJournal={(e) => setOpenedEntry(e)}
             readOnly={ended}
+            travel={travel} onSetDone={setDone} onFinishDay={finishDay} myPlans={myPlans}
+            reviews={reviews} myUid={uid} myUsername={profile?.username ?? null} onSaveReview={saveReview} onDeleteReview={deleteReview}
             onWriteAbout={writeAbout}
             onPhotoAdded={(added) => {
               setPhotos((list) => [...(list ?? []), added]);
               setRemaining((n) => Math.max(0, n - 1));
             }} />
         )
+      ) : view === "reviews" ? (
+        <section aria-label="Place Reviews" className="mb-10">
+          {(reviews?.reviews?.length ?? 0) === 0 ? (
+            <div className="wp-state">
+              <p className="wp-body">No place reviews were written during this trip.</p>
+            </div>
+          ) : (
+            <div className="grid gap-4 sm:grid-cols-2">
+              {reviews!.reviews.map((rev, idx) => (
+                <div
+                  key={idx}
+                  className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-5 shadow-xs flex flex-col justify-between"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1 text-amber-400 text-sm">
+                        {"★".repeat(rev.stars)}
+                        {"☆".repeat(5 - rev.stars)}
+                        <span className="ml-1 text-xs font-semibold text-[var(--color-text-secondary)]">
+                          {rev.stars}/5
+                        </span>
+                      </div>
+                      {rev.day && (
+                        <span className="text-xs text-[var(--color-text-secondary)]">
+                          Day {rev.day}
+                        </span>
+                      )}
+                    </div>
+
+                    <h3 className="mt-2 text-base font-bold text-[var(--color-text)]">
+                      📍 {rev.placeName}
+                    </h3>
+
+                    <blockquote className="mt-2 text-sm text-[var(--color-text)] italic leading-relaxed">
+                      &ldquo;{rev.text}&rdquo;
+                    </blockquote>
+                  </div>
+
+                  <div className="mt-4 pt-3 border-t border-[var(--color-border)] text-xs text-[var(--color-text-secondary)] flex items-center justify-between">
+                    <span>{rev.username ? `@${rev.username}` : "Explorer"}</span>
+                    <span>{rev.createdAt ? new Date(rev.createdAt).toLocaleDateString() : ""}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
       ) : (
       <>
       <p className="wp-body-sm mb-4" style={{ color: "var(--color-text-secondary)" }}>
@@ -691,10 +956,22 @@ function AlbumContent() {
               <option value="">No place given</option>
             </select>
           </label>
+          {view === "journal" && (
+            <label className="grid gap-1">
+              <span className="wp-label">Visibility</span>
+              <select className="wp-control" value={visibilityFilter}
+                onChange={(e) => setVisibilityFilter(e.target.value as "all" | "shared" | "personal")}>
+                <option value="all">All entries</option>
+                <option value="shared">Shared with group</option>
+                <option value="personal">Personal only</option>
+              </select>
+            </label>
+          )}
           {filtering && (
             <Button variant="secondary" size="sm" onClick={() => {
               setDayFilter(null);
               setPlaceFilter(null);
+              setVisibilityFilter("all");
             }}>
               Clear filters
             </Button>
@@ -727,10 +1004,23 @@ function AlbumContent() {
                         <button type="button" className="wp-journal-card" onClick={() => setOpenedEntry(e)}
                           aria-label={`Open journal entry${e.location ? ` at ${e.location.name}` : ""}`}>
                           <span className="wp-journal-card-text">{e.text}</span>
-                          <span className="wp-journal-meta">
-                            {[e.createdByUsername ? `@${e.createdByUsername}` : null, e.location?.name,
-                              matched > 0 ? `${matched} ${matched === 1 ? "photo" : "photos"}` : null]
-                              .filter(Boolean).join(" · ")}
+                          <span className="wp-journal-meta flex items-center justify-between gap-2 flex-wrap">
+                            <span>
+                              {[e.createdByUsername ? `@${e.createdByUsername}` : null, e.location?.name,
+                                matched > 0 ? `${matched} ${matched === 1 ? "photo" : "photos"}` : null]
+                                .filter(Boolean).join(" · ")}
+                            </span>
+                            {e.isShared === false ? (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 text-amber-800 dark:text-amber-200 px-2 py-0.5 text-[10px] font-bold tracking-wide uppercase">
+                                <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                  <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+                                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                                </svg>
+                                Personal
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-muted">Shared</span>
+                            )}
                           </span>
                         </button>
                       </li>
@@ -757,7 +1047,7 @@ function AlbumContent() {
           onJournal={() => {
             setMenuOpen(false);
             // About the day being looked at on the Plan tab; on Photos, today's while the trip is on.
-            setDraft((d) => ({ ...d, day: d.day ?? (view === "plan" ? planDay : null) ?? todayOfTrip(trip.startDate, days) }));
+            setDraft((d) => ({ ...d, day: d.day ?? (view === "plan" ? planDay : null) ?? (ended ? null : trip.currentDay) ?? todayOfTrip(trip.startDate, days) }));
             setWriting(true);
           }} />
       )}
@@ -834,7 +1124,11 @@ function AlbumContent() {
                         <label className="grid gap-1">
                           <span className="wp-label">Place{s.filled.place && <span className="wp-album-hint"> · from the photo</span>}</span>
                           <PlaceSelect id={`place-${s.key}`} places={places} value={s.place} day={s.day}
-                            onChange={(place) => update(s.key, { place })} />
+                            onChange={(place) => {
+                              const picked = places.find((p) => p.key === place);
+                              const newDay = s.day ?? picked?.day ?? null;
+                              update(s.key, { place, ...(newDay != null ? { day: newDay } : {}) });
+                            }} />
                         </label>
                       </div>
                       {s.place === CUSTOM && (
@@ -909,6 +1203,31 @@ function AlbumContent() {
               <input className="wp-control" placeholder="Where?" maxLength={120} aria-label="Where it was"
                 value={draft.customName} onChange={(e) => setDraft({ ...draft, customName: e.target.value })} />
             )}
+            <fieldset className="grid gap-1.5 border-0 p-0 m-0">
+              <legend className="wp-label mb-1">Visibility</legend>
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="flex items-center gap-2 text-sm cursor-pointer" style={{ color: "var(--color-text)" }}>
+                  <input
+                    type="radio"
+                    name="journal-visibility"
+                    value="shared"
+                    checked={draft.isShared}
+                    onChange={() => setDraft({ ...draft, isShared: true })}
+                  />
+                  <span>Shared with group</span>
+                </label>
+                <label className="flex items-center gap-2 text-sm cursor-pointer" style={{ color: "var(--color-text)" }}>
+                  <input
+                    type="radio"
+                    name="journal-visibility"
+                    value="personal"
+                    checked={!draft.isShared}
+                    onChange={() => setDraft({ ...draft, isShared: false })}
+                  />
+                  <span>Personal only (only you)</span>
+                </label>
+              </div>
+            </fieldset>
             {draftError && <p className="wp-helper wp-helper--error" role="alert">{draftError}</p>}
           </div>
         </Modal>
@@ -920,8 +1239,11 @@ function AlbumContent() {
         return (
           <Modal open size="wide" onClose={() => setOpenedEntry(null)}
             title={e.location?.name ?? (e.day ? `Day ${e.day}` : "Journal entry")}
-            description={[e.day ? dayLabel(trip.startDate, e.day) : null,
-              e.createdByUsername ? `Written by @${e.createdByUsername}` : null].filter(Boolean).join(" · ")}
+            description={[
+              e.day ? dayLabel(trip.startDate, e.day) : null,
+              e.createdByUsername ? `Written by @${e.createdByUsername}` : null,
+              e.isShared === false ? "🔒 Personal (only you)" : "👥 Shared with group",
+            ].filter(Boolean).join(" · ")}
             footer={!ended && (e.createdBy === uid || isOwner) ? (
               <Button variant="danger" onClick={() => {
                 setOpenedEntry(null);
@@ -978,8 +1300,8 @@ function AlbumContent() {
       )}
 
       {confirmingEnd && (
-        <Modal open title="End this trip?" busy={ending} onClose={() => setConfirmingEnd(false)}
-          description="This can't be undone."
+        <Modal open title="End this trip early?" busy={ending} onClose={() => setConfirmingEnd(false)}
+          description="This can't be undone. Trips are completed by finishing their last day."
           footer={
             <>
               <Button variant="secondary" onClick={() => setConfirmingEnd(false)} disabled={ending}>Keep it going</Button>
@@ -992,6 +1314,16 @@ function AlbumContent() {
           </p>
           {endError && <p className="wp-body-sm mt-3" role="alert" style={{ color: "var(--color-error)" }}>{endError}</p>}
         </Modal>
+      )}
+
+      {copied && (
+        <div
+          role="status"
+          className="fixed bottom-6 right-6 z-50 flex items-center gap-2 rounded-2xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white shadow-2xl transition-all animate-bounce"
+        >
+          <span>✓</span>
+          <span>Trip link copied to clipboard! Share your journey with friends.</span>
+        </div>
       )}
     </main>
   );

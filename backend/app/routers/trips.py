@@ -67,8 +67,9 @@ from app.schemas.trips import (
     RatingIn,
     RatingOut,
 )
+from app.schemas.trip_stats import OverallTripStatsOut, TripWrappedBenchmarkOut
 from app.schemas.users import UserOut
-from app.services import access, members as members_service, trips as trips_service
+from app.services import access, members as members_service, trip_stats, trips as trips_service
 from app.schemas.workspace import TripPreview, TripWorkspace
 from app.services.places import PlacesService
 from app.services.weather import WeatherService
@@ -263,6 +264,34 @@ def featured(
     one Firestore read per process per hour (app/premade/featured.py), and browsers and the CDN may keep it too."""
     response.headers["Cache-Control"] = "public, max-age=300, s-maxage=3600"
     return featured_trips.list_featured(db)
+
+
+@router.get(
+    "/stats/overall",
+    response_model=OverallTripStatsOut,
+    summary="Get platform-wide trip aggregate statistics for comparisons and benchmarking",
+)
+def get_overall_trip_stats(
+    response: Response,
+    db: FirestoreClient = Depends(get_db),
+) -> OverallTripStatsOut:
+    """Platform-wide aggregate statistics (average trip length, cost distributions, activity counts,
+    road trip vs destination percentages, popular destinations and regions). Used for comparisons in Spotify Wrapped."""
+    response.headers["Cache-Control"] = "public, max-age=300, s-maxage=900"
+    return trip_stats.get_overall_stats(db)
+
+
+@router.post(
+    "/stats/recompute",
+    response_model=OverallTripStatsOut,
+    summary="Recompute platform-wide trip aggregate statistics from Firestore and persist to analytics/tripStats",
+)
+def recompute_overall_trip_stats(
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> OverallTripStatsOut:
+    """Recomputes aggregate trip statistics across all trips in Firestore and updates analytics/tripStats."""
+    return trip_stats.compute_and_save_overall_stats(db)
 
 
 @router.post(
@@ -1040,6 +1069,24 @@ def get_trip(
     return _as_seen_by(caller, trip, trip)
 
 
+@router.get(
+    "/{trip_id}/benchmark",
+    response_model=TripWrappedBenchmarkOut,
+    summary="Benchmark an individual trip against platform averages to produce Spotify Wrapped statistics",
+    responses={
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+    },
+)
+def get_trip_wrapped_benchmark(
+    trip: TripOut = Depends(require_trip_role("viewer")),
+    db: FirestoreClient = Depends(get_db),
+) -> TripWrappedBenchmarkOut:
+    """Benchmark a trip against platform-wide metrics (length, budget, pace, distance, memories) to compute
+    percentiles and Wrapped superlatives (e.g., 'Top 5% budget', 'The Grand Expedition', 'Energizer Bunny')."""
+    return trip_stats.get_trip_benchmark(db, trip)
+
+
 @router.put(
     "/{trip_id}/name",
     response_model=TripOut,
@@ -1077,23 +1124,36 @@ def set_trip_finished(
     caller: UserOut = Depends(require_profile),
     db: FirestoreClient = Depends(get_db),
 ) -> TripOut:
-    """Finish the trip's planning (owners and editors): from then on its people open the trip itself and its shared
-    photo album rather than the planner. Or take it back to planning (the owner only). 409 trip_conflict if the trip
+    """Finish the trip's planning (owners and editors), the same as POST /trips/{tripId}/start: from then on its
+    people open the trip itself, day by day, and its shared photo album rather than the planner. Or take it back to
+    planning (the owner only), which starts its days over. 409 trip_conflict if the trip
     is no longer at expectedVersion. The others on the trip are told, as for any edit."""
     from datetime import timezone
 
     from app.errors import OwnerOnly, TripNotFound
     from app.repositories import trip_versions as versions, trips as trips_repo
 
+    from app.services import travel
+
     if not payload.finished and trip.trip_members[caller.uid].role != "owner":
         raise OwnerOnly("Only the trip's owner can take it back to planning.")
     recommender_service.wait_for_pending_save_sync(trip.id)  # a generation still saving bumps the version first
-    now = datetime.now(timezone.utc)
-    fields = {"finishedAt": now, "finishedBy": caller.uid} if payload.finished else {"finishedAt": None, "finishedBy": None}
-    versions.mutate_trip(db, trip.id, expected_version, caller.uid, lambda _t, _ref, _data: fields)
+    def apply(_t, _ref, data):  # type: ignore[no-untyped-def]
+        if not payload.finished:
+            return {**travel.planning_fields(), "wrappedBenchmark": None}  # its days start over when it's started again
+        if data.get("finishedAt"):
+            return {}  # already started: its days stay where they are
+        return travel.started_fields(caller.uid, datetime.now(timezone.utc))
+
+    versions.mutate_trip(db, trip.id, expected_version, caller.uid, apply)
     updated = trips_repo.get_trip(db, trip.id)
     if updated is None:
         raise TripNotFound()
+    if payload.finished:
+        try:
+            trip_stats.compute_and_save_trip_benchmark(db, updated)
+        except Exception as exc:
+            logger.warning("Could not compute and save initial wrappedBenchmark for finished trip %s: %s", trip.id, exc)
     return updated
 
 
@@ -1132,6 +1192,10 @@ def end_trip(
     updated = trips_repo.get_trip(db, trip.id)
     if updated is None:
         raise TripNotFound()
+    try:
+        trip_stats.compute_and_save_trip_benchmark(db, updated)
+    except Exception as exc:
+        logger.warning("Could not compute and save wrappedBenchmark for ended trip %s: %s", trip.id, exc)
     return updated
 
 
@@ -1447,7 +1511,7 @@ def get_trip_journal(
     from app.services import trip_album, trip_journal
 
     trip_album.check_member(trip, caller)
-    return JournalOut(entries=trip_journal.list_entries(db, trip.id))
+    return JournalOut(entries=trip_journal.list_entries(db, trip.id, caller_uid=caller.uid))
 
 
 @router.post(
@@ -1467,7 +1531,7 @@ def add_trip_journal_entry(
     members only, once its planning is finished."""
     from app.services import trip_journal
 
-    return trip_journal.add_entry(db, trip, caller, payload.text, payload.day, payload.location)
+    return trip_journal.add_entry(db, trip, caller, payload.text, payload.day, payload.location, is_shared=payload.is_shared)
 
 
 @router.delete(
