@@ -10,8 +10,9 @@ A pinned item is one slot on one day; a booking's slot is:
   flight             departure to arrival; an overnight one, departure to the end of its day (it lands the next)
   hotel              check-in, for CHECK_IN_MIN (staying the night isn't a stop that fills the evening)
 
-The booking as made (its type, confirmation number, address, notes, and when it ends on a later day) is kept on the
-item (`booking`) for its card.
+The booking as made (its type, confirmation number, address, notes, when it ends on a later day, and a flight's
+airports and number) is kept on the item (`booking`) for its card. A flight landing on the trip's first day also
+becomes the trip's flight in place of the one suggested (services/booked_flights.py).
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ from app.schemas.pinned_items import (
     PinnedSourceRef,
     PinnedVenue,
 )
-from app.services import pinned_items
+from app.services import booked_flights, pinned_items
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.scheduling.pinned import END_OF_DAY, minutes
 from recommendation_system.scheduling.timing import clock
@@ -100,11 +101,12 @@ def save_booking(
         booking=PinnedBooking(
             type=body.type, confirmation_number=body.confirmation_number or None, address=body.venue.address,
             notes=body.notes or None, end_date=body.end_date if body.end_date != body.date else None,
-            end_time=hhmm(body.end_time)),
+            end_time=hhmm(body.end_time), flight=body.flight if body.type == "flight" else None),
     )
     try:
         added = pinned_items.add_pinned_item(db, trip_id, item, caller_uid=caller_uid,
-                                             expected_version=expected_version, config=config, now=now)
+                                             expected_version=expected_version, config=config, now=now,
+                                             flight_route=booked_flights.flight_route(body))
     except AlreadyPinned as exc:
         raise AlreadyPinned(ALREADY_SAVED) from exc
     added.warnings = [*notes, *added.warnings]

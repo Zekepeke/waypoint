@@ -1828,6 +1828,12 @@ function TripPlanningContent({
   // Each flight's legs reach the map at the airports it really uses: the home flight shown (the one picked, else the
   // trip's), and each side trip's flight (the traveler's pick for that leg, else the one found).
   const homeFlightForMap = selectedFlight ?? loadedTrip?.flightRoute?.flight ?? null;
+  // A flight the traveler booked is the trip's flight: its confirmation number is on its booking (members only).
+  const bookedFlightConfirmation = React.useMemo(() => {
+    const flight = loadedTrip?.flightRoute?.flight;
+    if (flight?.provider !== "booking" || !flight.id?.startsWith("booking-")) return null;
+    return bookingOf(loadedTrip?.pinnedItems, flight.id.slice("booking-".length))?.confirmationNumber ?? null;
+  }, [loadedTrip?.flightRoute?.flight, loadedTrip?.pinnedItems]);
   const sideTripsForMap = React.useMemo(
     () => sideTripFlights?.legs.map((leg) => ({ ...leg, flight: sideLegPicks[leg.index] ?? leg.flight ?? null })) ?? null,
     [sideTripFlights, sideLegPicks],
@@ -2361,7 +2367,9 @@ function TripPlanningContent({
     if (!tripId) throw new Error("This trip isn't saved yet.");
     await flushPlanSave();
     const token = (await firebaseUser?.getIdToken()) ?? undefined;
-    return addBooking(tripId, booking, token);
+    const added = await addBooking(tripId, booking, token);
+    if (added.replacedFlight) setSelectedFlight(null); // the booked flight is the trip's now, not one picked earlier
+    return added;
   }
 
   // The trip's imported bookings, by pinned id: removing one also puts back what it made way for.
@@ -2378,7 +2386,12 @@ function TripPlanningContent({
       await flushPlanSave();
       const token = (await firebaseUser?.getIdToken()) ?? undefined;
       if (bookingIds.has(itemId)) {
-        const restored = summarizeRestored(await removeBooking(tripId, itemId, token));
+        const removed = await removeBooking(tripId, itemId, token);
+        const restored = summarizeRestored(removed.restored);
+        if (removed.flightRestored) {
+          setSelectedFlight(null);
+          restored.push("The suggested flight is back.");
+        }
         await refreshWorkspaceRef.current?.({ force: true });
         flash([`Removed ${title}.`, ...restored].join(" "), restored.length > 0 ? 9000 : 4000);
         return;
@@ -4875,6 +4888,7 @@ function TripPlanningContent({
           endDate={tripEndDate}
           selectedFlight={selectedFlight ?? loadedTrip?.flightRoute?.flight}
           flightResponse={loadedTrip?.flightRoute}
+          bookedFlightConfirmation={bookedFlightConfirmation}
           sideTripFlights={sideTripFlights}
           sideLegPicks={sideLegPicks}
           onSideLegPick={pickSideLeg}

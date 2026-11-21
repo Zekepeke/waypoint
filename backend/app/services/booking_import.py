@@ -34,7 +34,7 @@ from trip_assistant.attachments.readers.image import image_data_url
 from trip_assistant.attachments.readers.pdf import read_pdf
 from trip_assistant.attachments.service import check_file
 from trip_assistant.llm.client import JSONCompleter
-from trip_assistant.llm.types import LLMError
+from trip_assistant.llm.types import LLMBusy, LLMError
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +43,21 @@ PlaceFinder = Callable[[str], Awaitable[Sequence[MustVisitOption]]]
 
 UNSUPPORTED = "Upload the confirmation as a PDF or a screenshot (PNG, JPEG or WebP), or paste the email's text."
 BUSY = "We couldn't read the confirmation right now. Please try again in a minute."
+# The extract model's free tier reads about two confirmations a minute (8,000 tokens: ~2,400 for a screenshot, plus
+# the 1,500 its answer may take). Text (a pasted email, a PDF's) goes to the fallback model when it's limited (Groq
+# counts limits per model); a screenshot has no other model to go to (the extract model is the only vision one).
+# The fallback reasons before answering (~850 tokens for one booking), so its answer gets more room.
+FALLBACK_MAX_TOKENS = 4000
+
+
+def _busy(exc: LLMError) -> str:
+    """What to tell the traveler when the model can't read it now: how long to wait, when a rate limit says."""
+    wait = exc.retry_after_s if isinstance(exc, LLMBusy) else None
+    if not isinstance(wait, (int, float)) or wait <= 0:
+        return BUSY
+    seconds = max(5, round(wait / 5) * 5)  # "about 20 seconds", not "17.3"
+    when = f"about {seconds} seconds" if seconds < 60 else "a minute"
+    return f"Too many confirmations were read in the last minute. Try again in {when}."
 _MAX_LOOKUPS = 5  # place searches per confirmation (each a free Photon search; a long itinerary lists many)
 
 _SYSTEM = """\
@@ -51,7 +66,7 @@ Reply with one JSON object:
 {"bookings": [{"type": "flight"|"hotel"|"restaurant"|"tour"|null, "title": string, "date": "YYYY-MM-DD"|null, \
 "start": "HH:MM"|null, "end_date": "YYYY-MM-DD"|null, "end": "HH:MM"|null, "confirmation_number": string|null, \
 "place": string|null, "address": string|null, "from_airport": string|null, "to_airport": string|null, \
-"notes": string|null}]}
+"airline": string|null, "flight_number": string|null, "notes": string|null}]}
 - One entry per booking: a flight (each leg its own entry), a hotel stay, a restaurant reservation, a tour. A \
 ticket for a museum, show, class or activity is a "tour". null when it's none of these.
 - "title" the way the confirmation names it ("Dinner at Le Comptoir", "AF 22 Paris to New York").
@@ -61,7 +76,8 @@ date without a year is in the trip's year given below.
 - "confirmation_number": the booking reference, record locator or confirmation code, exactly as printed. Not a \
 ticket number, member number or price.
 - "place": the venue's name (the restaurant, the hotel, the tour's meeting point); "address" its street address as \
-printed. For a flight, "from_airport" and "to_airport" are the 3-letter IATA codes ("CDG").
+printed. For a flight, "from_airport" and "to_airport" are the 3-letter IATA codes ("CDG"), "airline" the \
+airline's name and "flight_number" the flight as printed ("AF 7").
 - "notes": at most one short line of what else matters (party size, seat, terminal, room type). No names of other \
 people or payment details.
 - Only what the confirmation shows. Leave a field null when it isn't there; never guess a time, date or place.
@@ -104,6 +120,11 @@ def _prepare(trip_start: date) -> Callable[[dict[str, object]], dict[str, object
             airport = _airport_venue(landing if on_first_day and landing else origin or landing)
             if airport is not None:
                 fields["venue"] = airport.model_dump()
+            airline = str(entry.get("airline") or "").strip()[:80] or None  # too long is cut, not the booking dropped
+            flight = {"from_airport": origin, "to_airport": landing, "airline": airline,
+                      "flight_number": entry.get("flight_number")}
+            if any(flight.values()):
+                fields["flight"] = flight
             if origin and landing:
                 route = f"{origin} to {landing}"
                 fields["notes"] = f"{route}. {fields['notes']}" if fields.get("notes") else route
@@ -119,19 +140,32 @@ def _bookings(answer: str, trip: TripOut) -> list[FoundBooking]:
 
 
 async def _read(completer: JSONCompleter, model: str, trip: TripOut, *, text: Optional[str] = None,
-                image: Optional[str] = None, text_label: str = "The confirmation's text") -> list[FoundBooking]:
+                image: Optional[str] = None, text_label: str = "The confirmation's text",
+                fallback_model: Optional[str] = None) -> list[FoundBooking]:
+    async def on(using: str, max_tokens: int) -> str:
+        return await ask(completer, using, _SYSTEM, destination=_destination(trip), trip_start=trip.start_date,
+                         trip_end=trip.end_date, text=text, image_data_url=image, text_label=text_label,
+                         max_tokens=max_tokens)
+
     try:
-        answer = await ask(completer, model, _SYSTEM, destination=_destination(trip), trip_start=trip.start_date,
-                           trip_end=trip.end_date, text=text, image_data_url=image, text_label=text_label)
+        try:
+            answer = await on(model, 1500)
+        except LLMBusy:
+            if image is not None or not fallback_model or fallback_model == model:
+                raise
+            logger.info("%s is rate limited; reading the confirmation (trip %s) on %s", model, trip.id, fallback_model)
+            answer = await on(fallback_model, FALLBACK_MAX_TOKENS)
     except LLMError as exc:
         logger.warning("Couldn't read a booking confirmation (trip %s): %s", trip.id, exc)
-        raise AssistantUnavailable(BUSY) from exc
+        raise AssistantUnavailable(_busy(exc)) from exc
     return await run_in_threadpool(_bookings, answer, trip)  # the airport list may load from Firestore once
 
 
-async def read_booking_file(data: bytes, trip: TripOut, completer: JSONCompleter, model: str) -> BookingsRead:
+async def read_booking_file(data: bytes, trip: TripOut, completer: JSONCompleter, model: str,
+                            fallback_model: Optional[str] = None) -> BookingsRead:
     """The bookings in a confirmation PDF or screenshot. 413/415/422 as for a file shared with the assistant; 503
-    when the model is busy (a booking can't be picked out without it, unlike a PDF shared in the chat)."""
+    when the model is busy (a booking can't be picked out without it, unlike a PDF shared in the chat). A PDF's text
+    is read on `fallback_model` when `model` is rate limited."""
     kind = check_file(data)
     if kind == "calendar":
         raise AttachmentUnsupported(UNSUPPORTED)
@@ -140,7 +174,8 @@ async def read_booking_file(data: bytes, trip: TripOut, completer: JSONCompleter
         pdf = await run_in_threadpool(read_pdf, data)
         note = pdf.note
         if pdf.text:
-            return BookingsRead(bookings=await _read(completer, model, trip, text=pdf.text), note=note)
+            return BookingsRead(bookings=await _read(completer, model, trip, text=pdf.text,
+                                                     fallback_model=fallback_model), note=note)
         if pdf.scan is None:
             raise AttachmentUnreadable("The PDF has no text to read (it may be a scan). Upload a screenshot of it.")
         image = await run_in_threadpool(image_data_url, pdf.scan)
@@ -150,9 +185,11 @@ async def read_booking_file(data: bytes, trip: TripOut, completer: JSONCompleter
     return BookingsRead(bookings=await _read(completer, model, trip, image=image), note=note)
 
 
-async def read_booking_text(text: str, trip: TripOut, completer: JSONCompleter, model: str) -> BookingsRead:
-    """The bookings in a pasted confirmation email."""
-    bookings = await _read(completer, model, trip, text=text, text_label="The confirmation email")
+async def read_booking_text(text: str, trip: TripOut, completer: JSONCompleter, model: str,
+                            fallback_model: Optional[str] = None) -> BookingsRead:
+    """The bookings in a pasted confirmation email (on `fallback_model` when `model` is rate limited)."""
+    bookings = await _read(completer, model, trip, text=text, text_label="The confirmation email",
+                           fallback_model=fallback_model)
     return BookingsRead(bookings=bookings)
 
 

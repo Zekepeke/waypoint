@@ -13,6 +13,8 @@ import pytest
 from app.main import app
 from app.routers.bookings import get_trip_place_search
 from app.schemas.bookings import BookingVenue, FoundBooking
+from app.config import get_settings
+from app.services import booking_import as service
 from app.services.booking_import import _bookings, locate, match
 from recommendation_system.schemas.common import LatLngOut
 from recommendation_system.schemas.must_visit import MustVisitOption
@@ -214,10 +216,38 @@ def test_a_damaged_pdf_is_unreadable(harness: Harness, searches: list[str]) -> N
 
 
 def test_a_busy_model_is_a_retryable_error(harness: Harness, searches: list[str]) -> None:
-    harness.reader.answers = [LLMBusy("rate limited")]
+    harness.reader.answers = [LLMBusy(), LLMBusy()]  # the fallback model too
     response = harness.client.post(URL, json={"text": "Your table at Le Comptoir"})
     assert response.status_code == 503
     assert "try again" in response.json()["error"]["message"].lower()
+
+
+def test_text_is_read_on_the_fallback_model_when_the_extract_model_is_limited(
+    harness: Harness, searches: list[str],
+) -> None:
+    harness.reader.answers = [LLMBusy(12), {"bookings": [DINNER]}]
+    response = harness.client.post(URL, json={"text": "Your table at Le Comptoir du Relais, Tue 3 Nov 7:30pm"})
+    assert response.status_code == 200, response.text
+    assert response.json()["bookings"][0]["confirmationNumber"] == "LCR-48213"
+    first, second = harness.reader.calls
+    settings = get_settings()
+    assert (first.model, second.model) == (settings.groq_extract_model, settings.groq_fallback_model)
+    assert second.max_tokens == service.FALLBACK_MAX_TOKENS and second.text == first.text
+
+
+def test_a_screenshot_waits_for_the_extract_model_and_says_how_long(harness: Harness, searches: list[str]) -> None:
+    harness.reader.answers = [LLMBusy(17.3)]
+    response = harness.client.post(URL, files={"file": ("shot.png", make_png(), "image/png")})
+    assert response.status_code == 503
+    assert response.json()["error"]["message"] == (
+        "Too many confirmations were read in the last minute. Try again in about 15 seconds.")
+    assert len(harness.reader.calls) == 1  # no other model reads images
+
+
+@pytest.mark.parametrize(("wait", "says"), [(None, service.BUSY), (2, "about 5 seconds"), (58, "a minute"),
+                                            (90, "a minute")])
+def test_the_wait_is_rounded_for_people(wait: object, says: str) -> None:
+    assert says in service._busy(LLMBusy(wait))  # type: ignore[arg-type]
 
 
 def test_empty_text_is_refused(harness: Harness, searches: list[str]) -> None:

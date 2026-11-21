@@ -115,6 +115,7 @@ async def ask(
     text: Optional[str] = None,
     image_data_url: Optional[str] = None,
     text_label: str = "The file's text",
+    max_tokens: int = 1500,
 ) -> str:
     """One call to the extract model about `text` or the image, with the trip it's for (so a date without a year
     lands in the trip's). The raw JSON answer. Raises LLMBusy or LLMUnavailable."""
@@ -123,7 +124,8 @@ async def ask(
         prompt += f"\n\n{text_label}:\n" + text[:MAX_INPUT_CHARS]
     else:
         prompt += "\n\nThe file is the image."
-    return await completer.complete_json(model=model, system=system, text=prompt, image_data_url=image_data_url)
+    return await completer.complete_json(model=model, system=system, text=prompt, image_data_url=image_data_url,
+                                         max_tokens=max_tokens)
 
 
 async def extract(

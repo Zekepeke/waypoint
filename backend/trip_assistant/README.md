@@ -262,7 +262,9 @@ way, or takes a pasted email's text, and asks the same extract model through `ex
 items `extract.valid_items` validates like these. Unlike the chat, it keeps the confirmation number, sorts each booking
 into flight, hotel, restaurant or tour, and matches its place (a flight's airport by IATA code, anything else with the
 must-visit search, the confirmation's street address first). Nothing is stored; the traveler checks it in the Import
-booking dialog before it's saved.
+booking dialog before it's saved. A flight's airline, flight number and airports are read too: once saved, a flight
+landing on the trip's first day becomes the trip's flight in place of the suggested one, which comes back when the
+booking is removed (`app/services/booked_flights.py`).
 
 ## Conflicts and alternatives (Story 10)
 

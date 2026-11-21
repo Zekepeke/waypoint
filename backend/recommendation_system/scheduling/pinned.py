@@ -9,6 +9,10 @@ the day again: the item's stop goes in at its time and only what it collides wit
 - A meal the item overlaps moves to a free slot in its meal window, else it's dropped.
 - On a travel day (driving, transit or the way home) the stop goes in all the same, with a warning: the drive is
   the traveler's to fit around it.
+- A flight the traveler booked that lands on the trip's first day clears the day up to AFTER_LANDING_MIN past its
+  landing, and one that leaves on the last day clears it from BEFORE_TAKEOFF_MIN ahead of its takeoff
+  (FixedBlock.clears): the traveler isn't there, or is at the airport. What's in that time makes way as if the
+  flight overlapped it.
 
 Nothing else in the day moves; travel times are worked out again for the new order.
 """
@@ -30,6 +34,10 @@ SAME_VENUE_KM = 0.15
 # On a travel day, a venue farther than this from where the traveler is around the item's time can't be fitted.
 REACH_KM = 50.0
 END_OF_DAY = 24 * 60 - 1  # a stop can't run past midnight (the next day is its own plan)
+# Time at the airport around a booked flight, on top of getting there: off the plane and out with the bags after
+# landing, and checked in and through security before takeoff (the usual advice for a domestic flight).
+AFTER_LANDING_MIN = 45
+BEFORE_TAKEOFF_MIN = 90
 
 
 @dataclass(frozen=True)
@@ -46,6 +54,23 @@ class FixedBlock:
     venue_place_id: Optional[str] = None
     url: Optional[str] = None
     address: Optional[str] = None  # a booking's street address (an event's venue name stands in for one)
+    # "before": nothing else that day before it ends (a flight arriving on the trip's first day); "after": nothing
+    # from when it starts (one leaving on the last day). Its stop keeps its own times either way.
+    clears: Optional[Literal["before", "after"]] = None
+
+    @property
+    def busy_start(self) -> int:
+        """When the day is taken from, for planning around it (getting to the venue comes on top)."""
+        if self.clears == "before":
+            return 0
+        return max(0, self.start - BEFORE_TAKEOFF_MIN) if self.clears == "after" else self.start
+
+    @property
+    def busy_end(self) -> int:
+        """When the day is free again, for planning around it (getting from the venue comes on top)."""
+        if self.clears == "after":
+            return END_OF_DAY
+        return min(END_OF_DAY, self.end + AFTER_LANDING_MIN) if self.clears == "before" else self.end
 
 
 DisplacedReason = Literal["suggested", "meal_moved", "meal_dropped"]
@@ -200,7 +225,7 @@ def place_pinned(day: Day, block: FixedBlock, config: RecommenderConfig, *,
     """`day` with the block's stop in it, and what made way for it (see the module docstring). Other pinned stops in
     the day are left as they are: pinned items never overlap one another (checked when they're added). `away_km`: on
     a travel day, how far the venue is from where the traveler will be (km_from_plan), for its warning."""
-    end = min(block.end, END_OF_DAY)
+    busy_start, end = block.busy_start, min(block.busy_end, END_OF_DAY)
     kept: list[Activity] = []
     displaced: list[Displaced] = []
     warnings: list[str] = []
@@ -212,7 +237,7 @@ def place_pinned(day: Day, block: FixedBlock, config: RecommenderConfig, *,
         if is_same_venue(a, block):
             displaced.append(Displaced(a, "suggested"))
             continue
-        if not overlaps(minutes(a.start_time), minutes(a.end_time), block.start, end):
+        if not overlaps(minutes(a.start_time), minutes(a.end_time), busy_start, end):
             kept.append(a)
             continue
         if a.must_visit:
@@ -225,7 +250,7 @@ def place_pinned(day: Day, block: FixedBlock, config: RecommenderConfig, *,
         else:
             displaced.append(Displaced(a, "suggested"))
 
-    busy = [(minutes(a.start_time), minutes(a.end_time)) for a in kept] + [(block.start, end)]
+    busy = [(minutes(a.start_time), minutes(a.end_time)) for a in kept] + [(busy_start, end)]
     for meal in meals:
         slot = _free_meal_slot(meal, busy, config)
         if slot is None:
@@ -268,6 +293,15 @@ def _skipped_meal(label: str, block: FixedBlock) -> str:
     return f"No time for {label.lower()} before {block.title} ({clock(block.start)})."
 
 
+def _in_cleared_time(earliest: int, latest: int, block: FixedBlock) -> bool:
+    """Whether a meal window is all in the time a booked flight clears (before it lands, after it leaves)."""
+    if block.clears == "before":
+        return latest <= block.busy_end
+    if block.clears == "after":
+        return earliest >= block.busy_start
+    return False
+
+
 def skipped_meal_warnings(day: Day, blocks: list[FixedBlock], config: RecommenderConfig) -> list[str]:
     """For a day the planner walked around pinned items: each meal it has none of where a pinned item takes the time
     the meal could have had (its window, or up to EARLY_MEAL_MIN before it)."""
@@ -276,6 +310,8 @@ def skipped_meal_warnings(day: Day, blocks: list[FixedBlock], config: Recommende
         lo, hi = window.earliest - EARLY_MEAL_MIN, window.latest + window.duration_min
         if any(a.is_meal and lo <= minutes(a.start_time) <= window.latest for a in day.activities):
             continue
+        if any(_in_cleared_time(window.earliest, window.latest, b) for b in blocks):
+            continue  # not there yet, or gone: not a meal the day skipped
         block = next((b for b in blocks if overlaps(b.start, b.end, lo, hi)), None)
         if block is not None:
             warnings.append(_skipped_meal(label, block))

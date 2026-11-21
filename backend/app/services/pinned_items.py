@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Literal, Optional
 
 from google.cloud.firestore import Client as FirestoreClient
 
@@ -25,6 +25,7 @@ from app.errors import (
     VenueUnreachable,
 )
 from app.repositories import trip_versions as versions
+from app.schemas.flights import FlightRouteResponse
 from app.schemas.pinned_items import (
     DisplacedStop,
     MadeWay,
@@ -35,6 +36,7 @@ from app.schemas.pinned_items import (
     PinnedKind,
     RestoredStop,
 )
+from app.services import booked_flights
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import LatLng
 from recommendation_system.scheduling.pinned import (
@@ -55,17 +57,31 @@ from recommendation_system.storage import repository as plan_repo
 _CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
-def block_of(item: PinnedItem) -> FixedBlock:
+def block_of(item: PinnedItem, first: Optional[date] = None, last: Optional[date] = None) -> FixedBlock:
+    """The item as the planner sees it. With the trip's dates, a booked flight on its first or last day clears the
+    day before or after it (flight_clears)."""
     return FixedBlock(
         pinned_id=item.id, title=item.title, day=item.date, start=minutes(item.start_time),
         end=minutes(item.end_time), location=LatLng(item.venue.lat, item.venue.lng), venue_name=item.venue.name,
         venue_place_id=item.venue.place_id, url=item.source_ref.url if item.source_ref else None,
-        address=item.booking.address if item.booking else None)
+        address=item.booking.address if item.booking else None,
+        clears=flight_clears(item, first, last) if first is not None and last is not None else None)
 
 
-def placeable(items: Iterable[PinnedItem]) -> list[FixedBlock]:
-    """The items a plan has a stop for: those inside the trip's dates."""
-    return [block_of(i) for i in items if not i.flagged]
+def flight_clears(item: PinnedItem, first: date, last: date) -> Optional[Literal["before", "after"]]:
+    """What a booked flight clears of its day: before it on the trip's first day (the traveler arrives with it),
+    after it on the last (they leave). A flight on any other day, or anything else, clears nothing."""
+    if item.booking is None or item.booking.type != "flight":
+        return None
+    if item.date == first:
+        return "before"
+    return "after" if item.date == last else None
+
+
+def placeable(items: Iterable[PinnedItem], first: Optional[date] = None,
+              last: Optional[date] = None) -> list[FixedBlock]:
+    """The items a plan has a stop for: those inside the trip's dates (`first` to `last`, for its booked flights)."""
+    return [block_of(i, first, last) for i in items if not i.flagged]
 
 
 def stored_items(data: dict[str, Any]) -> list[PinnedItem]:
@@ -211,8 +227,10 @@ def restore_made_way(
 
 def add_pinned_item(
     db: FirestoreClient, trip_id: str, body: PinnedItemCreate, *, caller_uid: str, expected_version: int,
-    config: RecommenderConfig, now: Optional[datetime] = None,
+    config: RecommenderConfig, now: Optional[datetime] = None, flight_route: Optional[FlightRouteResponse] = None,
 ) -> PinnedItemAdded:
+    """Pin the item at its time on its day. `flight_route`: a flight booking as the trip's flight, which it becomes
+    when it lands on the trip's first day (services/booked_flights.py)."""
     start, end = _check_times(body)
     item = PinnedItem(
         id=uuid.uuid4().hex, title=body.title, date=body.date, start_time=start, end_time=end, timezone=body.timezone,
@@ -229,18 +247,29 @@ def add_pinned_item(
             raise PinnedOutsideTripDates(f"{item.date.isoformat()} isn't one of this trip's days "
                                          f"({first.isoformat()} to {last.isoformat()}).")
         items = stored_items(data)
+        block = block_of(item, first, last)
         if item.source_ref and any(_same_source(other, item) for other in items):
             raise AlreadyPinned()  # the same event twice, not an overlap with a different one
         for other in items:
-            if other.date == item.date and overlaps(minutes(other.start_time), minutes(other.end_time),
-                                                    minutes(start), minutes(end)):
+            if other.date != item.date:
+                continue
+            if overlaps(minutes(other.start_time), minutes(other.end_time), minutes(start), minutes(end)):
                 raise PinnedOverlap(f"This overlaps {other.title} ({other.start_time}-{other.end_time}). "
                                     "Remove it first.")
+            if overlaps(minutes(other.start_time), minutes(other.end_time), block.busy_start, block.busy_end):
+                when = "before it lands" if block.clears == "before" else "after it leaves"
+                raise PinnedOverlap(f"{other.title} ({other.start_time}-{other.end_time}) is {when}. "
+                                    "Remove it first.")
+            other_block = block_of(other, first, last)  # an arriving flight saved already: nothing before it
+            if overlaps(other_block.busy_start, other_block.busy_end, minutes(start), minutes(end)):
+                when = (f"lands at {other.end_time}: nothing can go before it" if other_block.clears == "before"
+                        else f"leaves at {other.start_time}: nothing can go after it")
+                raise PinnedOverlap(f"{other.title} {when} that day.")
         # Every read before any write: the day, the trip's other days, then the places that make way for the item.
         snap = _day_ref(db, trip_id, item.date).get(transaction=transaction)
         if snap.exists:
             others = _other_days(db, trip_id, transaction, first, last, item.date)
-            day, block, away = Day.model_validate(snap.to_dict()), block_of(item), None
+            day, away = Day.model_validate(snap.to_dict()), None
             if day.kind != "explore":  # a travel day: the venue has to be near where the drive is at that time
                 around = [_day_ref(db, trip_id, item.date + timedelta(days=n)).get(transaction=transaction)
                           for n in (-1, 1)]
@@ -248,7 +277,9 @@ def add_pinned_item(
                 away = km_from_plan(day, block, before, after)
                 if away is not None and away > REACH_KM:
                     raise VenueUnreachable(f"You'll be about {round(away)} km away from {item.venue.name} that day.")
-            placement = place_pinned(day, block, config, away_km=away)  # MustVisitOverlap
+            # A must-visit in the time a booked flight clears makes way (with a warning): the flight was booked.
+            placement = place_pinned(day, block, config, away_km=away,
+                                     must_visit="make_way" if block.clears else "refuse")  # MustVisitOverlap
             venue_days, venue_stops = _without_venue(others, block)
             if item.kind == "booking":  # kept so removing it can put them back (restore_made_way)
                 saved = saved.model_copy(update={
@@ -266,7 +297,9 @@ def add_pinned_item(
                         for r in pool.places() if r.place_id in ids and r.status == "scheduled"]
             plan_repo.queue_plan_edits(db, transaction, trip_id, [placement.day, *venue_days], recs)
             out.update(day=placement.day, displaced=_displaced_out(placement), warnings=placement.warnings)
-        return {"pinnedItems": _dump([*items, saved])}
+        trip_updates, saved = booked_flights.on_add(data, saved, flight_route, first)
+        out["replaced_flight"] = saved.replaces_flight
+        return {"pinnedItems": _dump([*items, saved]), **trip_updates}
 
     saved = item
     version = versions.mutate_trip(db, trip_id, expected_version, caller_uid, apply)
@@ -331,7 +364,9 @@ def remove_pinned_item(
             if edited or recs:
                 plan_repo.queue_plan_edits(db, transaction, trip_id, edited, recs)
             out["day"] = day
-        return {"pinnedItems": _dump(i for i in items if i.id != item_id)}
+        trip_updates = booked_flights.on_remove(data, item)
+        out["flight_restored"] = "flightRoute" in trip_updates
+        return {"pinnedItems": _dump(i for i in items if i.id != item_id), **trip_updates}
 
     version = versions.mutate_trip(db, trip_id, expected_version, caller_uid, apply)
     return PinnedItemRemoved(version=version, **out)

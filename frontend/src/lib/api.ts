@@ -2182,7 +2182,8 @@ export interface FlightRouteResult {
   isLive: boolean;
   /** Whether it's on one of the traveler's preferred airlines (unset when they prefer none). */
   preferred?: boolean | null;
-  provider?: "ignav" | "duffel" | "scheduled" | null;
+  /** "booking": a flight the traveler booked themselves (an imported confirmation), not a suggestion. */
+  provider?: "ignav" | "duffel" | "scheduled" | "booking" | null;
   nearbyOriginUsed?: string | null;
   nearbyDestinationUsed?: string | null;
 }
@@ -2192,7 +2193,7 @@ export interface FlightRouteResponse {
   flight?: FlightRouteResult | null;
   options?: FlightRouteResult[];
   additionalSuggestions?: FlightRouteResult[];
-  provider?: "ignav" | "duffel" | "scheduled" | null;
+  provider?: "ignav" | "duffel" | "scheduled" | "booking" | null;
   fallbackReason?: string | null;
   nearbyOriginUsed?: string | null;
   nearbyDestinationUsed?: string | null;
@@ -2551,6 +2552,8 @@ export interface PinnedItem {
   sourceRef?: { provider: string; id: string; url?: string | null } | null;
   /** On a "booking" (imported from a confirmation): the booking as made, for its card. */
   booking?: PinnedBooking | null;
+  /** A flight booking that's the trip's flight in place of the one suggested (it comes back when this is removed). */
+  replacesFlight?: boolean;
   addedBy: string;
   addedAt: string;
   /** Outside the trip's dates since they changed: kept, with no stop, for the traveler to decide. */
@@ -2566,6 +2569,18 @@ export interface PinnedBooking {
   notes?: string | null;
   endDate?: string | null;
   endTime?: string | null;
+  flight?: BookedFlight | null;
+}
+
+/** A flight booking's own details, as the confirmation printed them. A flight landing on the trip's first day becomes
+ * the trip's flight. */
+export interface BookedFlight {
+  /** IATA codes ("JFK"). */
+  fromAirport?: string | null;
+  toAirport?: string | null;
+  airline?: string | null;
+  /** "AF 7" */
+  flightNumber?: string | null;
 }
 
 export interface PinnedItemCreate {
@@ -2596,6 +2611,8 @@ export interface PinnedItemAdded {
   day?: PlanDay | null;
   displaced: DisplacedStop[];
   warnings: string[];
+  /** A flight booking that became the trip's flight in place of the one suggested. */
+  replacedFlight?: boolean;
 }
 
 /** Events near the trip on one of its days. Any member. */
@@ -2656,6 +2673,7 @@ export interface FoundBooking {
   confirmationNumber?: string | null;
   venue?: BookingVenue | null;
   notes?: string | null;
+  flight?: BookedFlight | null;
 }
 
 export interface BookingsRead {
@@ -2674,6 +2692,7 @@ export interface BookingCreate {
   confirmationNumber?: string | null;
   venue: { name: string; address?: string | null; lat: number; lng: number; placeId?: string | null };
   notes?: string | null;
+  flight?: BookedFlight | null;
 }
 
 // Reading a confirmation is one vision-model call; a scanned PDF or a busy model takes longer than an ordinary request.
@@ -2725,14 +2744,21 @@ export interface RestoredStop {
   whyNot?: string | null;
 }
 
-/** Remove an imported booking and its stop, putting back what it made way for where that still fits. Owners and
- * editors. Returns each stop it had made way for, with whether it went back. */
-export async function removeBooking(tripId: string, itemId: string, token?: string): Promise<RestoredStop[]> {
-  const removed = await request<{ version: number; restored?: RestoredStop[] }>(
+export interface BookingRemoved {
+  /** Each stop it had made way for, with whether it went back. */
+  restored: RestoredStop[];
+  /** A booked flight that was the trip's flight: the suggested one is back. */
+  flightRestored: boolean;
+}
+
+/** Remove an imported booking and its stop, putting back what it made way for where that still fits (and the
+ * suggested flight, for a booked flight that replaced it). Owners and editors. */
+export async function removeBooking(tripId: string, itemId: string, token?: string): Promise<BookingRemoved> {
+  const removed = await request<{ version: number; restored?: RestoredStop[]; flightRestored?: boolean }>(
     `/trips/${encodeURIComponent(tripId)}/bookings/${encodeURIComponent(itemId)}?${expectedVersion(tripId)}`,
     { method: "DELETE" },
     token,
   );
   rememberTripVersion(tripId, removed.version);
-  return removed.restored ?? [];
+  return { restored: removed.restored ?? [], flightRestored: Boolean(removed.flightRestored) };
 }

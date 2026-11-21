@@ -13,7 +13,7 @@ import pytest
 from app.errors import AlreadyPinned, PinnedInvalidTime
 from app.schemas.bookings import BookingCreate
 from app.schemas.pinned_items import PinnedItem, PinnedItemAdded, PinnedItemCreate
-from app.services import bookings
+from app.services import bookings, pinned_items
 from app.services.pinned_items import _made_way, restore_made_way
 from app.tests.test_collab_editing import Collab
 from app.tests.test_pinned_items import day_doc, everything, plain_stop, trip_doc
@@ -108,7 +108,7 @@ def test_a_booking_is_pinned_as_a_booking_with_its_details(monkeypatch: pytest.M
     assert item.booking is not None
     assert item.booking.model_dump() == {"type": "restaurant", "confirmation_number": "LCR-48213",
                                          "address": PLACE["address"], "notes": "Table for 2", "end_date": None,
-                                         "end_time": "21:00"}
+                                         "end_time": "21:00", "flight": None}
     assert item.source_ref is not None and item.source_ref.provider == "booking"
 
 
@@ -343,3 +343,81 @@ def test_a_stale_version_saves_nothing(collab):
     res = collab.as_(collab.editor).post(url(collab, version=collab.version - 1), json=body(day, "21:00", "22:00"))
     assert res.status_code == 409 and res.json()["error"]["code"] == "trip_conflict"
     assert everything(collab) == before
+
+
+def test_a_flight_landing_on_the_first_day_is_the_trips_flight_until_removed(collab):
+    first = collab.days()[0]["date"]
+    suggested = {"hasFlight": True, "provider": "duffel", "picked": False, "options": [],
+                 "flight": {"id": "JFK_BCN_UA1", "originAirport": {"iata": "JFK", "name": "JFK", "latitude": 40.64,
+                                                                   "longitude": -73.78},
+                            "destinationAirport": {"iata": "BCN", "name": "El Prat", "latitude": 41.29,
+                                                   "longitude": 2.07},
+                            "airline": "United", "flightNumber": "UA 1", "durationText": "8h", "stops": 0,
+                            "provider": "duffel"}}
+    collab.db.collection("trips").document(collab.trip_id).update({"flightRoute": suggested})
+    airport = {"name": "Barcelona El Prat Airport (BCN)", "lat": 41.2974, "lng": 2.0833}
+    flight = body(first, "07:10", "08:05", type="flight", title="IB 3012 Madrid to Barcelona", venue=airport,
+                  confirmationNumber="QX7Z2P",
+                  flight={"fromAirport": "MAD", "toAirport": "BCN", "airline": "Iberia", "flightNumber": "IB 3012"})
+    saved = collab.as_(collab.editor).post(url(collab), json=flight)
+    assert saved.status_code == 201, saved.text
+    assert saved.json()["replacedFlight"] and saved.json()["item"]["replacesFlight"]
+
+    shown = collab.as_(collab.editor).get(f"/trips/{collab.trip_id}/flight-route").json()
+    assert shown["provider"] == "booking" and shown["flight"]["flightNumber"] == "IB 3012"
+    assert shown["flight"]["originAirport"]["iata"] == "MAD"
+    assert trip_doc(collab)["suggestedFlightRoute"]["flight"]["id"] == "JFK_BCN_UA1"
+
+    removed = collab.as_(collab.editor).delete(url(collab, saved.json()["item"]["id"]))
+    assert removed.status_code == 200 and removed.json()["flightRestored"]
+    after = trip_doc(collab)
+    assert after["flightRoute"]["flight"]["id"] == "JFK_BCN_UA1" and "suggestedFlightRoute" not in after
+
+
+# ---- a booked flight clears its day before it lands or after it leaves ----
+
+
+def _flight_item(day: str, **fields: Any) -> PinnedItem:
+    return PinnedItem.model_validate({
+        "id": "f1", "title": "SSA 118", "date": day, "startTime": "14:40", "endTime": "15:25",
+        "venue": {"name": "LaGuardia Airport (LGA)", "lat": 40.77, "lng": -73.87}, "kind": "booking",
+        "booking": {"type": "flight"}, "addedBy": "u1", "addedAt": "2026-11-01T00:00:00Z", **fields})
+
+
+@pytest.mark.parametrize(("day", "kind", "clears"), [
+    ("2026-11-02", "flight", "before"),  # lands on the first day: the trip starts with it
+    ("2026-11-05", "flight", "after"),  # leaves on the last
+    ("2026-11-03", "flight", None),  # mid-trip: only its own time
+    ("2026-11-02", "tour", None),
+])
+def test_which_flights_clear_their_day(day: str, kind: str, clears: Optional[str]) -> None:
+    item = _flight_item(day, booking={"type": kind})
+    assert pinned_items.flight_clears(item, date(2026, 11, 2), date(2026, 11, 5)) == clears
+    assert pinned_items.block_of(item, date(2026, 11, 2), date(2026, 11, 5)).clears == clears
+    assert pinned_items.block_of(item).clears is None  # without the trip's dates
+
+
+def test_an_arriving_flight_clears_the_morning_and_puts_it_back_when_removed(collab):
+    first = collab.days()[0]["date"]
+    morning = [a for a in day_doc(collab, first)["activities"] if a["placeId"] and a["endTime"] <= "13:00"]
+    assert morning
+    airport = {"name": "Barcelona El Prat Airport (BCN)", "lat": 41.2974, "lng": 2.0833}
+    flight = body(first, "13:10", "14:05", type="flight", title="IB 3012", venue=airport, confirmationNumber="QX7Z2P")
+    saved = collab.as_(collab.editor).post(url(collab), json=flight)
+    assert saved.status_code == 201, saved.text
+    gone = {d["placeId"] for d in saved.json()["displaced"]}
+    assert {a["placeId"] for a in morning if not a["isMeal"]} <= gone
+
+    activities = day_doc(collab, first)["activities"]
+    assert activities[0]["source"] == "pinned"
+    assert all(a["startTime"] >= "14:50" for a in activities[1:])  # 45 minutes off the plane
+
+    # An event before it lands is refused: the traveler isn't there yet.
+    event = {"title": "Concert", "date": first, "startTime": "10:00", "endTime": "11:00", "venue": PLACE}
+    refused = collab.as_(collab.owner).post(
+        f"/trips/{collab.trip_id}/pinned-items?expectedVersion={collab.version}", json=event)
+    assert refused.status_code == 422 and "nothing can go before it" in refused.json()["error"]["message"]
+
+    removed = collab.as_(collab.editor).delete(url(collab, saved.json()["item"]["id"])).json()
+    back = {r["placeId"] for r in removed["restored"] if r["restored"]}
+    assert {a["placeId"] for a in morning if not a["isMeal"]} <= back

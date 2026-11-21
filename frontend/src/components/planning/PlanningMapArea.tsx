@@ -39,6 +39,8 @@ export interface PlanningMapAreaProps {
   endDate?: string | null;
   selectedFlight?: FlightRouteResult | null;
   flightResponse?: FlightRouteResponse | null;
+  /** The trip's flight's confirmation number, when it's one the traveler booked (members only). */
+  bookedFlightConfirmation?: string | null;
   /** The flights to a destination trip's additional destinations, one per leg; listed under the main flight. */
   sideTripFlights?: SideTripFlights | null;
   /** False while the picked day's hotels are still being looked up (its route waits for them). */
@@ -121,13 +123,18 @@ function FlightSummary({
   startDate,
   onSwap,
   options = [],
+  confirmationNumber,
 }: {
   flight: FlightRouteResult;
   startDate?: string | null;
   onSwap?: () => void;
   /** The other flights the traveler could swap to, for the preferred-airline notice. */
   options?: readonly FlightRouteResult[];
+  /** A booked flight's confirmation number, for its members. */
+  confirmationNumber?: string | null;
 }) {
+  // A flight the traveler booked (an imported confirmation): nothing to swap to or book, and no fare read.
+  const booked = flight.provider === "booking";
   const firstSeg = flight.segments?.[0];
   const lastSeg = flight.segments?.[flight.segments.length - 1] ?? firstSeg;
   const depTimeText = formatFlightTime(firstSeg?.departingAt);
@@ -140,7 +147,7 @@ function FlightSummary({
         )}%20from%20${encodeURIComponent(flight.originAirport.iata)}${startDate ? `%20on%20${startDate}` : ""}`;
   return (
     <>
-                      <PreferredAirlineNotice flight={flight} options={options} onSwap={onSwap} />
+                      {!booked && <PreferredAirlineNotice flight={flight} options={options} onSwap={onSwap} />}
                       {/* Airport-to-Airport Basic Timings & Route */}
                       <div className="flex items-center justify-between gap-3">
                         <div className="min-w-0 flex-1">
@@ -196,7 +203,18 @@ function FlightSummary({
                         </div>
                       </div>
 
-                      {/* Bottom row: Price, Swap, and Book */}
+                      {booked ? (
+                        <div className="pt-2.5 border-t border-border/50 flex items-center justify-between gap-2">
+                          <span className="wp-tag wp-tag--solid">Booked</span>
+                          {confirmationNumber && (
+                            <span className="text-[11px] text-muted">
+                              Confirmation{" "}
+                              <span className="font-mono font-bold text-ink select-all">{confirmationNumber}</span>
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                      /* Bottom row: Price, Swap, and Book */
                       <div className="pt-2.5 border-t border-border/50 flex items-center justify-between gap-2">
                         <div>
                           <span className="text-sm font-extrabold text-ink font-mono">
@@ -233,6 +251,7 @@ function FlightSummary({
                           </a>
                         </div>
                       </div>
+                      )}
     </>
   );
 }
@@ -266,6 +285,7 @@ export default function PlanningMapArea({
   endDate,
   selectedFlight,
   flightResponse,
+  bookedFlightConfirmation,
   sideTripFlights,
   sideLegPicks,
   onSideLegPick,
@@ -508,6 +528,9 @@ export default function PlanningMapArea({
               <path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z" />
             </svg>
             <span>{flightTriggerLabel}</span>
+            {activeFlight?.provider === "booking" && (
+              <span className={flightOpen ? "text-white font-bold" : "text-ink font-bold"}>· Booked</span>
+            )}
             {activeFlight?.priceFormatted && (
               <span className={flightOpen ? "text-white font-bold" : "text-ink font-bold"}>
                 · {activeFlight.priceFormatted}
@@ -674,6 +697,7 @@ export default function PlanningMapArea({
                       startDate={startDate}
                       onSwap={() => setIsSwappingFlight(true)}
                       options={flightOptions}
+                      confirmationNumber={bookedFlightConfirmation}
                     />
                   ) : (
                     <div className="py-2 text-center text-muted">

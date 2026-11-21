@@ -2,6 +2,7 @@
  * tests. A booking is read into a draft of plain strings the traveler can correct, checked, then saved. */
 
 import type {
+  BookedFlight,
   BookingCreate,
   BookingType,
   BookingVenue,
@@ -59,9 +60,23 @@ export interface BookingDraft {
   confirmationNumber: string;
   venue: BookingVenue | null;
   notes: string;
+  /** A flight's: the airports' codes, the airline and the flight number. */
+  airline: string;
+  flightNumber: string;
+  fromAirport: string;
+  toAirport: string;
 }
 
-export type BookingField = "type" | "title" | "date" | "startTime" | "endDate" | "endTime" | "venue";
+export type BookingField =
+  | "type"
+  | "title"
+  | "date"
+  | "startTime"
+  | "endDate"
+  | "endTime"
+  | "venue"
+  | "fromAirport"
+  | "toAirport";
 export type BookingErrors = Partial<Record<BookingField, string>>;
 
 /** A booking as read, made into a draft. A title the file didn't give is built from the place. */
@@ -79,8 +94,14 @@ export function toDraft(found: FoundBooking, index: number): BookingDraft {
     confirmationNumber: found.confirmationNumber ?? "",
     venue,
     notes: found.notes ?? "",
+    airline: found.flight?.airline ?? "",
+    flightNumber: found.flight?.flightNumber ?? "",
+    fromAirport: found.flight?.fromAirport ?? "",
+    toAirport: found.flight?.toAirport ?? "",
   };
 }
+
+const AIRPORT_CODE = /^[A-Za-z]{3}$/;
 
 export function isLocated(venue: BookingVenue | null): venue is BookingVenue & { lat: number; lng: number } {
   return venue != null && typeof venue.lat === "number" && typeof venue.lng === "number";
@@ -121,7 +142,28 @@ export function validateDraft(draft: BookingDraft, trip: { startDate: string; en
   } else if (!endsLater && start != null && end != null && end <= start) {
     errors.endTime = `${labels.end} has to be after ${labels.start.toLowerCase()}.`;
   }
+
+  if (draft.type === "flight") {
+    if (draft.fromAirport.trim() && !AIRPORT_CODE.test(draft.fromAirport.trim())) {
+      errors.fromAirport = "Use the airport's 3-letter code (JFK).";
+    }
+    if (draft.toAirport.trim() && !AIRPORT_CODE.test(draft.toAirport.trim())) {
+      errors.toAirport = "Use the airport's 3-letter code (LGA).";
+    }
+  }
   return errors;
+}
+
+/** A flight draft's own details as saved, or null when it has none (or isn't a flight). */
+function flightOf(draft: BookingDraft): BookedFlight | null {
+  if (draft.type !== "flight") return null;
+  const flight: BookedFlight = {
+    fromAirport: draft.fromAirport.trim().toUpperCase() || null,
+    toAirport: draft.toAirport.trim().toUpperCase() || null,
+    airline: draft.airline.trim() || null,
+    flightNumber: draft.flightNumber.trim().toUpperCase() || null,
+  };
+  return Object.values(flight).some(Boolean) ? flight : null;
 }
 
 /** The draft as the save request sends it. Call only once validateDraft finds nothing. */
@@ -138,6 +180,7 @@ export function toCreate(draft: BookingDraft): BookingCreate {
     confirmationNumber: draft.confirmationNumber.trim() || null,
     venue: { name, address: address ?? null, lat, lng, placeId: placeId ?? null },
     notes: draft.notes.trim() || null,
+    flight: flightOf(draft),
   };
 }
 

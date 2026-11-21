@@ -107,7 +107,8 @@ async def read_booking(
         if not isinstance(upload, UploadFile):
             raise _invalid("Send the confirmation as `file`.")
         data = await upload.read(MAX_BYTES + 1)  # one byte past the cap is enough to know it's over
-        found = await service.read_booking_file(data, trip, completer, settings.groq_extract_model)
+        found = await service.read_booking_file(data, trip, completer, settings.groq_extract_model,
+                                                settings.groq_fallback_model)
     else:
         try:
             body = BookingText.model_validate(await request.json())
@@ -115,7 +116,8 @@ async def read_booking(
             raise RequestValidationError(exc.errors()) from exc
         except ValueError as exc:  # not JSON at all
             raise _invalid("Send a file, or the confirmation's text as {\"text\": ...}.") from exc
-        found = await service.read_booking_text(body.text, trip, completer, settings.groq_extract_model)
+        found = await service.read_booking_text(body.text, trip, completer, settings.groq_extract_model,
+                                                settings.groq_fallback_model)
     found.bookings = await service.locate(found.bookings, partial(search, trip))
     return found
 
@@ -149,7 +151,8 @@ async def save_booking(
 ) -> PinnedItemAdded:
     """Save a booking the traveler checked: pinned on its day at its time (a hotel at check-in; an overnight flight
     from departure to the end of its day), the stops it overlaps back in the suggestions (listed in `displaced`) and
-    an overlapped meal moved or dropped. Nothing is searched or planned again."""
+    an overlapped meal moved or dropped. Nothing is searched or planned again. A flight landing on the trip's first
+    day becomes the trip's flight in place of the one suggested (`replacedFlight`)."""
     await plan_service.wait_for_pending_save(trip.id)  # a generation still saving: its days come first
     return await run_in_threadpool(partial(
         saving.save_booking, db, trip.id, body, caller_uid=caller.uid, expected_version=expected_version,
@@ -172,7 +175,8 @@ async def remove_booking(
     """Remove an imported booking and its stop, and put back the stops and meals it made way for where they still
     fit, at their times (`restored`, each with `whyNot` when it couldn't go back: its time is taken now, the
     traveler added it elsewhere since, or the plan was made again since). 404 pinned_item_not_found for anything
-    that isn't a booking."""
+    that isn't a booking. A booked flight that was the trip's flight gives way to the one suggested again
+    (`flightRestored`)."""
     await plan_service.wait_for_pending_save(trip.id)
     return await run_in_threadpool(partial(
         saving.remove_booking, db, trip.id, item_id, caller_uid=caller.uid, expected_version=expected_version,

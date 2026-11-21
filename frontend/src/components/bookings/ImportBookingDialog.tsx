@@ -416,6 +416,37 @@ function BookingCard({
         />
       </div>
 
+      {draft.type === "flight" && (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <Input label="Airline" value={draft.airline} onChange={(e) => onChange({ airline: e.target.value })} />
+          <Input
+            label="Flight number"
+            value={draft.flightNumber}
+            autoComplete="off"
+            onChange={(e) => onChange({ flightNumber: e.target.value })}
+          />
+          <Input
+            label="From (airport code)"
+            value={draft.fromAirport}
+            error={errors.fromAirport}
+            placeholder="JFK"
+            maxLength={3}
+            autoComplete="off"
+            onChange={(e) => onChange({ fromAirport: e.target.value.toUpperCase() })}
+          />
+          <Input
+            label="To (airport code)"
+            value={draft.toAirport}
+            error={errors.toAirport}
+            placeholder="LGA"
+            maxLength={3}
+            autoComplete="off"
+            hint="Landing on the trip's first day, it becomes the trip's flight."
+            onChange={(e) => onChange({ toAirport: e.target.value.toUpperCase() })}
+          />
+        </div>
+      )}
+
       <Input
         label="Confirmation number"
         value={draft.confirmationNumber}
@@ -576,7 +607,9 @@ export default function ImportBookingDialog({
       const booking = toCreate(draft);
       try {
         const added = await onSave(booking);
-        saved.push({ title: booking.title, when: whenText(booking), changes: summarizeAdded(added) });
+        const changes = summarizeAdded(added);
+        if (added.replacedFlight) changes.unshift("It's now the trip's flight, in place of the suggested one.");
+        saved.push({ title: booking.title, when: whenText(booking), changes });
         setDrafts((now) => now.filter((d) => d.key !== draft.key));
       } catch (err) {
         if (isTripConflict(err)) {

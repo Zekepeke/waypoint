@@ -10,7 +10,7 @@ from typing import Annotated, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from pydantic.alias_generators import to_camel
 
-from app.schemas.bookings import BookingType
+from app.schemas.bookings import BookedFlight, BookingType
 from recommendation_system.schemas import Activity, Day
 
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
@@ -47,6 +47,7 @@ class PinnedBooking(_CamelModel):
     # When it ends, as booked, when that's another day (an overnight flight's arrival, a hotel's check-out).
     end_date: Optional[date] = None
     end_time: Optional[str] = None
+    flight: Optional[BookedFlight] = None  # a flight's airports, airline and number
 
 
 class MadeWay(_CamelModel):
@@ -76,6 +77,9 @@ class PinnedItem(_CamelModel):
     # them back only while the plan is still that one.
     made_way: list[MadeWay] = Field(default_factory=list)
     plan_generated_at: Optional[str] = None
+    # A flight booking that became the trip's flight (flightRoute) in place of the one suggested, which removing it
+    # brings back (services/booked_flights.py).
+    replaces_flight: bool = False
     added_by: str
     added_at: datetime
     # Outside the trip's dates since they last changed: kept (and shown) for the traveler to decide, never placed.
@@ -116,6 +120,7 @@ class PinnedItemAdded(_CamelModel):
     day: Optional[Day] = None  # the item's day as saved, when the trip has a plan with that day
     displaced: list[DisplacedStop] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    replaced_flight: bool = False  # a flight booking that became the trip's flight in place of the one suggested
 
 
 class RestoredStop(_CamelModel):
@@ -134,3 +139,4 @@ class PinnedItemRemoved(_CamelModel):
     version: int
     day: Optional[Day] = None
     restored: list[RestoredStop] = Field(default_factory=list)  # a booking's, when it made way for anything
+    flight_restored: bool = False  # the suggested flight is the trip's flight again (a booked flight removed)

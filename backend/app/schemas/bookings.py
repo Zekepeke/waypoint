@@ -18,6 +18,7 @@ MAX_PASTED_CHARS = 20_000
 
 _CONFIRMATION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 \-/]{1,38}[A-Za-z0-9]$")
 _IATA = re.compile(r"^[A-Z]{3}$")
+_FLIGHT_NUMBER = re.compile(r"^[A-Z0-9]{2,3}\s?\d{1,4}[A-Z]?$")  # "AF 7", "B61234", "SSA 118" (an ICAO prefix)
 
 
 class _CamelModel(BaseModel):
@@ -44,6 +45,28 @@ class BookingVenue(_CamelModel):
     place_id: Optional[str] = None
 
 
+class BookedFlight(_CamelModel):
+    """A flight booking's own details: which airports, which flight. What isn't printed is left empty. A flight that
+    lands on the trip's first day becomes the trip's flight in place of the one suggested (services/booked_flights.py)."""
+
+    from_airport: Optional[str] = None  # IATA ("JFK")
+    to_airport: Optional[str] = None
+    airline: Optional[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]] = None
+    flight_number: Optional[str] = None  # "AF 7"
+
+    @field_validator("from_airport", "to_airport", mode="before")
+    @classmethod
+    def _airport(cls, value: object) -> Optional[str]:
+        return iata(value)
+
+    @field_validator("flight_number", mode="before")
+    @classmethod
+    def _number(cls, value: object) -> Optional[str]:
+        """A flight number as printed ("AF 7", "SSA118"); anything else is dropped."""
+        number = " ".join(str(value or "").upper().split())
+        return number if _FLIGHT_NUMBER.match(number) else None
+
+
 class FoundBooking(_CamelModel):
     """A booking as the confirmation shows it. Anything it doesn't show is left empty, never guessed: the review step
     asks the traveler for it."""
@@ -57,6 +80,7 @@ class FoundBooking(_CamelModel):
     confirmation_number: Optional[str] = None
     venue: Optional[BookingVenue] = None
     notes: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)]] = None
+    flight: Optional[BookedFlight] = None  # a flight's airports, airline and number
 
     @field_validator("start_time", "end_time")
     @classmethod
@@ -96,6 +120,7 @@ class BookingCreate(_CamelModel):
     confirmation_number: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=60)]] = None
     venue: BookingPlace
     notes: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)]] = None
+    flight: Optional[BookedFlight] = None
 
 
 class BookingsRead(_CamelModel):

@@ -32,6 +32,14 @@ describe("bookingFileProblem", () => {
 });
 
 describe("validateDraft", () => {
+  it("asks for an airport's 3-letter code on a flight", () => {
+    const flight = { ...toDraft({ ...DINNER, type: "flight", startTime: "07:00", endTime: "09:00" }, 0) };
+    expect(validateDraft({ ...flight, fromAirport: "JFK", toAirport: "" }, TRIP)).toEqual({});
+    const errors = validateDraft({ ...flight, fromAirport: "New Haven", toAirport: "LG1" }, TRIP);
+    expect(errors.fromAirport).toMatch(/3-letter code/);
+    expect(errors.toAirport).toMatch(/3-letter code/);
+  });
+
   it("accepts a complete booking on a trip day", () => {
     expect(validateDraft(toDraft(DINNER, 0), TRIP)).toEqual({});
   });
@@ -70,8 +78,25 @@ describe("toCreate", () => {
     const draft = { ...toDraft(DINNER, 0), confirmationNumber: "  ", startTime: "20:00" };
     expect(toCreate(draft)).toEqual({
       type: "restaurant", title: "Dinner at Le Comptoir", date: "2026-11-03", startTime: "20:00", endDate: null,
-      endTime: "21:00", confirmationNumber: null, venue: LOCATED, notes: null,
+      endTime: "21:00", confirmationNumber: null, venue: LOCATED, notes: null, flight: null,
     });
+  });
+
+  it("sends a flight's airports and number, tidied", () => {
+    const found: FoundBooking = {
+      ...DINNER, type: "flight", title: "SSA 118", startTime: "14:40", endTime: "15:25",
+      flight: { fromAirport: "HVN", toAirport: "LGA", airline: "Sound & Skyline Air", flightNumber: "SSA 118" },
+    };
+    const draft = { ...toDraft(found, 0), toAirport: "lga ", flightNumber: "ssa 118" };
+    expect(toCreate(draft).flight).toEqual({
+      fromAirport: "HVN", toAirport: "LGA", airline: "Sound & Skyline Air", flightNumber: "SSA 118",
+    });
+  });
+
+  it("leaves flight details off a booking that isn't a flight, or a flight with none", () => {
+    const found: FoundBooking = { ...DINNER, flight: { fromAirport: "JFK" } };
+    expect(toCreate(toDraft(found, 0)).flight).toBeNull();
+    expect(toCreate(toDraft({ ...DINNER, type: "flight", startTime: "07:00", endTime: "09:00" }, 0)).flight).toBeNull();
   });
 
   it("drops an end date on a booking that can't span days", () => {
