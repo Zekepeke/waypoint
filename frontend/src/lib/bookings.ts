@@ -216,3 +216,72 @@ export function bookingEndsLine(booking: PinnedBooking): string | null {
   if (booking.type === "flight" && booking.endDate) return `Lands ${weekdayDate(booking.endDate)}${at}`;
   return null;
 }
+
+/** An imported flight as the flight card lists it. */
+export interface BookedFlightRow {
+  /** Its pinned item's id. */
+  id: string;
+  title: string;
+  /** "Sat, Dec 19" */
+  date: string;
+  /** "HVN → LGA", or the airport on the plan when the confirmation didn't give both. */
+  route: string;
+  /** "14:40–15:25", "22:40–06:15 (+1 day)" */
+  times: string;
+  /** "Sound & Skyline Air SSA 118" */
+  flight: string | null;
+  confirmationNumber: string | null;
+  /** It's the trip's flight (it took the suggested one's place), shown above the list. */
+  isTripFlight: boolean;
+}
+
+/** The trip's imported flights in time order, for the flight card: every one, whichever day it's on.
+ * `tripFlightId`: the id of the trip's flight, "booking-{itemId}" when a booked one is it. */
+export function bookedFlights(items: PinnedItem[] | null | undefined, tripFlightId?: string | null): BookedFlightRow[] {
+  return (items ?? [])
+    .filter((item) => item.kind === "booking" && item.booking?.type === "flight")
+    .sort((a, b) => `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`))
+    .map((item) => {
+      const booking = item.booking!;
+      const { fromAirport, toAirport, airline, flightNumber } = booking.flight ?? {};
+      const end = booking.endTime ?? item.endTime;
+      const nextDay = booking.endDate && booking.endDate !== item.date ? " (+1 day)" : "";
+      return {
+        id: item.id,
+        title: item.title,
+        date: weekdayDate(item.date),
+        route: fromAirport && toAirport ? `${fromAirport} → ${toAirport}` : item.venue.name,
+        times: `${item.startTime}–${end}${nextDay}`,
+        flight: [airline, flightNumber].filter(Boolean).join(" ") || null,
+        confirmationNumber: booking.confirmationNumber ?? null,
+        isTripFlight: tripFlightId === `booking-${item.id}`,
+      };
+    });
+}
+
+/** Whether a plan stop is an imported flight's (shown on the flight card, not in the itinerary). */
+function isFlightStop(loc: { pinnedId?: string | null }, flightIds: ReadonlySet<string>): boolean {
+  return Boolean(loc.pinnedId && flightIds.has(loc.pinnedId));
+}
+
+/** The stops the itinerary and map show: all but the imported flights'. */
+export function withoutFlightStops<T extends { pinnedId?: string | null }>(stops: T[], flightIds: ReadonlySet<string>): T[] {
+  return flightIds.size === 0 ? stops : stops.filter((loc) => !isFlightStop(loc, flightIds));
+}
+
+/** A slot in a day as shown (flight stops left out) as a position among all of the day's stops: before the stop
+ * shown there, or right after the last one shown. On a day showing nothing, after the trip's arriving flight when
+ * it's the trip's first day, else before the flight (one leaving). */
+export function slotAmongAll<T extends { id: string; pinnedId?: string | null }>(
+  all: T[],
+  flightIds: ReadonlySet<string>,
+  shownIndex: number,
+  firstDay = false,
+): number {
+  const shown = withoutFlightStops(all, flightIds);
+  if (shownIndex < shown.length) return all.indexOf(shown[shownIndex]);
+  if (shown.length > 0) return all.indexOf(shown[shown.length - 1]) + 1;
+  if (firstDay) return all.length;
+  const flight = all.findIndex((loc) => isFlightStop(loc, flightIds));
+  return flight >= 0 ? flight : all.length;
+}

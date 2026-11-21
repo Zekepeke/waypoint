@@ -4,6 +4,9 @@ import type { FoundBooking, PinnedItem } from "@/lib/api";
 import {
   bookingEndsLine,
   bookingFileProblem,
+  bookedFlights,
+  slotAmongAll,
+  withoutFlightStops,
   bookingOf,
   summarizeRestored,
   toCreate,
@@ -151,5 +154,62 @@ describe("bookingEndsLine", () => {
   it("says nothing when the slot already shows it", () => {
     expect(bookingEndsLine({ type: "flight", endTime: "09:05" })).toBeNull();
     expect(bookingEndsLine({ type: "restaurant", endTime: "21:00" })).toBeNull();
+  });
+});
+
+describe("bookedFlights", () => {
+  const flight = (id: string, date: string, startTime: string, booking: Partial<PinnedItem["booking"]> = {}): PinnedItem => ({
+    id, title: `Flight ${id}`, date, startTime, endTime: "23:59", kind: "booking", addedBy: "u1", addedAt: "", flagged: false,
+    venue: { name: "LaGuardia Airport (LGA)", lat: 40.77, lng: -73.87 },
+    booking: { type: "flight", ...booking },
+  });
+
+  it("lists every imported flight in time order, marking the trip's flight", () => {
+    const rows = bookedFlights(
+      [
+        flight("back", "2026-12-23", "18:00", { endTime: "18:45", confirmationNumber: "SKY4R7",
+          flight: { fromAirport: "LGA", toAirport: "HVN", airline: "Sound & Skyline Air", flightNumber: "SSA 121" } }),
+        flight("out", "2026-12-19", "14:40", { endTime: "15:25", confirmationNumber: "SKY4R7",
+          flight: { fromAirport: "HVN", toAirport: "LGA", airline: "Sound & Skyline Air", flightNumber: "SSA 118" } }),
+        { ...flight("dinner", "2026-12-19", "19:00"), booking: { type: "restaurant" } },
+      ],
+      "booking-out",
+    );
+    expect(rows.map((r) => [r.id, r.route, r.times, r.flight, r.isTripFlight])).toEqual([
+      ["out", "HVN → LGA", "14:40–15:25", "Sound & Skyline Air SSA 118", true],
+      ["back", "LGA → HVN", "18:00–18:45", "Sound & Skyline Air SSA 121", false],
+    ]);
+    expect(rows[0].date).toBe("Sat, Dec 19");
+  });
+
+  it("falls back to the airport on the plan, and says when it lands the next day", () => {
+    const [row] = bookedFlights([flight("x", "2026-11-03", "22:40", { endDate: "2026-11-04", endTime: "06:15" })]);
+    expect(row).toMatchObject({ route: "LaGuardia Airport (LGA)", times: "22:40–06:15 (+1 day)", flight: null });
+  });
+});
+
+describe("flight stops in the itinerary", () => {
+  const FLIGHTS = new Set(["f-out", "f-back"]);
+  const stop = (id: string, startTime: string, pinnedId?: string) => ({ id, startTime, pinnedId: pinnedId ?? null });
+  const arrival = [stop("pin-f-out", "14:40", "f-out"), stop("tower", "16:30"), stop("dinner", "19:00")];
+  const departure = [stop("museum", "09:00"), stop("lunch", "12:00"), stop("pin-f-back", "16:00", "f-back")];
+
+  it("leaves imported flights out of what's shown, and an event or a visit in", () => {
+    const day = [...arrival, stop("pin-concert", "21:00", "concert")];
+    expect(withoutFlightStops(day, FLIGHTS).map((s) => s.id)).toEqual(["tower", "dinner", "pin-concert"]);
+    expect(withoutFlightStops(day, new Set())).toBe(day);
+  });
+
+  it("puts a slot in the shown list at the same place among all the day's stops", () => {
+    expect(slotAmongAll(arrival, FLIGHTS, 0)).toBe(1); // before the first stop shown: after the landing
+    expect(slotAmongAll(arrival, FLIGHTS, 2)).toBe(3); // after the last
+    expect(slotAmongAll(departure, FLIGHTS, 2)).toBe(2); // after the last shown: still before the departure
+    expect(slotAmongAll(departure, FLIGHTS, 0)).toBe(0);
+  });
+
+  it("fills a day showing nothing after the trip's arriving flight and before a departing one", () => {
+    expect(slotAmongAll([arrival[0]], FLIGHTS, 0, true)).toBe(1); // an afternoon landing: still after it
+    expect(slotAmongAll([departure[2]], FLIGHTS, 0)).toBe(0);
+    expect(slotAmongAll([], FLIGHTS, 0)).toBe(0);
   });
 });

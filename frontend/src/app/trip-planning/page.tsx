@@ -128,7 +128,14 @@ import FlaggedPinnedItems from "@/components/planning/FlaggedPinnedItems";
 import NearbyEventsDialog from "@/components/events/NearbyEventsDialog";
 import ImportBookingDialog from "@/components/bookings/ImportBookingDialog";
 import BookingDetails from "@/components/bookings/BookingDetails";
-import { BOOKING_LABELS, bookingOf, summarizeRestored } from "@/lib/bookings";
+import {
+  BOOKING_LABELS,
+  bookedFlights,
+  bookingOf,
+  slotAmongAll,
+  summarizeRestored,
+  withoutFlightStops,
+} from "@/lib/bookings";
 import { summarizeAdded } from "@/lib/pinnedEvents";
 
 const PLAN_DATES_MISMATCH_MESSAGE = "Your plan doesn't match your trip dates. Try again to update it.";
@@ -1621,8 +1628,17 @@ function TripPlanningContent({
       cancelled = true;
     };
   }, [tripId, previewedVersion, loadedTrip?.version]);
+  // Imported flights are shown on the flight card, not as stops: their stop stays in the plan (it holds the day's
+  // time for the flight), but the itinerary and map leave it out. Removing one is on the flight card.
+  const flightBookingIds = React.useMemo(
+    () => new Set(bookedFlights(loadedTrip?.pinnedItems).map((f) => f.id)),
+    [loadedTrip?.pinnedItems],
+  );
   // What the itinerary and map show: the trip's stops, or the previewed change's.
-  const shownLocations = preview?.locations ?? locations;
+  const shownLocations = React.useMemo(
+    () => withoutFlightStops(preview?.locations ?? locations, flightBookingIds),
+    [preview?.locations, locations, flightBookingIds],
+  );
   const editDays = React.useMemo(() => planDays(planDaysState, locations), [planDaysState, locations]);
 
   const dayGroups = React.useMemo<DayGroupedLocations[]>(() => {
@@ -1834,6 +1850,10 @@ function TripPlanningContent({
     if (flight?.provider !== "booking" || !flight.id?.startsWith("booking-")) return null;
     return bookingOf(loadedTrip?.pinnedItems, flight.id.slice("booking-".length))?.confirmationNumber ?? null;
   }, [loadedTrip?.flightRoute?.flight, loadedTrip?.pinnedItems]);
+  const bookedFlightRows = React.useMemo(
+    () => bookedFlights(loadedTrip?.pinnedItems, loadedTrip?.flightRoute?.flight?.id),
+    [loadedTrip?.pinnedItems, loadedTrip?.flightRoute?.flight?.id],
+  );
   const sideTripsForMap = React.useMemo(
     () => sideTripFlights?.legs.map((leg) => ({ ...leg, flight: sideLegPicks[leg.index] ?? leg.flight ?? null })) ?? null,
     [sideTripFlights, sideLegPicks],
@@ -2673,6 +2693,12 @@ function TripPlanningContent({
     onAddSuggestedStop?.(suggestion);
   }
 
+  /** A slot in the day as shown (flights left out) as a position among the day's stops, for insertVisit. */
+  function planSlot(dayNumber: number, shownIndex: number): number {
+    const firstDay = planDateOf(dayNumber) != null && planDateOf(dayNumber) === tripStartDate;
+    return slotAmongAll(visitsOn(locations, dayNumber), flightBookingIds, shownIndex, firstDay);
+  }
+
   function moveTo(id: string, dayNumber: number, index: number) {
     if (refuseViewOnlyEdit()) return;
     const visit = locations.find((loc) => loc.id === id);
@@ -2810,10 +2836,10 @@ function TripPlanningContent({
     setDropAt(null);
     if (!target || !item) return;
     if (item.kind === "visit") {
-      moveTo(item.id, target.dayNumber, target.index);
+      moveTo(item.id, target.dayNumber, planSlot(target.dayNumber, target.index));
     } else {
       const suggestion = additionalStops.find((s) => s.id === item.id);
-      if (suggestion) addAt(target.dayNumber, target.index, suggestion);
+      if (suggestion) addAt(target.dayNumber, planSlot(target.dayNumber, target.index), suggestion);
     }
   }
 
@@ -2997,7 +3023,7 @@ function TripPlanningContent({
     if (!placing) return;
     const suggestion = placing;
     setPlacing(null);
-    addAt(dayNumber, slot, suggestion);
+    addAt(dayNumber, planSlot(dayNumber, slot), suggestion);
   }
 
   // Escape stops choosing a spot.
@@ -3339,7 +3365,7 @@ function TripPlanningContent({
           <InsertStopPicker
             label={label}
             options={suggestionsForSlot(additionalStops, locations, [before, after].filter((v): v is TripLocation => Boolean(v)))}
-            onPick={(suggestion) => addAt(day.dayNumber, slot, suggestion)}
+            onPick={(suggestion) => addAt(day.dayNumber, planSlot(day.dayNumber, slot), suggestion)}
             onClose={() => setInsertAt(null)}
             onAddAsMustVisit={mustVisitContext && canEditMustVisit ? openMustVisits : undefined}
           />
@@ -4889,6 +4915,8 @@ function TripPlanningContent({
           selectedFlight={selectedFlight ?? loadedTrip?.flightRoute?.flight}
           flightResponse={loadedTrip?.flightRoute}
           bookedFlightConfirmation={bookedFlightConfirmation}
+          bookedFlights={bookedFlightRows}
+          onRemoveBooking={tripId && canEditPlan ? (itemId, title) => void removePinned(itemId, title) : undefined}
           sideTripFlights={sideTripFlights}
           sideLegPicks={sideLegPicks}
           onSideLegPick={pickSideLeg}
