@@ -151,6 +151,9 @@ class RegenerateSettingsChanged(DomainError): ...
 class RegeneratePreviewChanged(DomainError): ...
 
 
+class RegenerateTooFewPlaces(DomainError): ...
+
+
 class PersonalPlanNotFound(DomainError): ...
 
 
@@ -417,6 +420,7 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     RegenerateNotStayDay: (400, "REGENERATE_NOT_STAY_DAY", "Only a day spent at a destination can be rebuilt. Travel days and the way home can't.", None),
     RegeneratePlaceholderPlan: (400, "REGENERATE_PLACEHOLDER_PLAN", "This trip's plan was a placeholder. Regenerate the whole trip first.", None),
     RegenerateSettingsChanged: (400, "REGENERATE_SETTINGS_CHANGED", "This trip's dates, stops, styles, exclusions, must-visits or pace changed since its plan was made. Regenerate the whole trip first.", None),
+    RegenerateTooFewPlaces: (400, "REGENERATE_TOO_FEW_PLACES", "Not enough places nearby fit these settings. Try without Indoor only.", "constraints"),
     RegeneratePreviewChanged: (409, "REGENERATE_PREVIEW_CHANGED", "This day would come out differently now. Preview it again before applying.", None),
     ChangeStale: (409, "CHANGE_STALE", "The trip changed after this was proposed, so it wasn't applied. Ask the assistant again for an up-to-date change.", None),
     ChangeAlreadyDecided: (409, "CHANGE_ALREADY_DECIDED", "This change was already applied, discarded or undone.", None),

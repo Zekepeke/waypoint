@@ -350,6 +350,12 @@ def overridden(base: Optional[DayWeather], day: date, override: dict[str, Any]) 
     return weather
 
 
+def _described(exc: BaseException) -> str:
+    """The exception's type and message for a log line: a timeout's message is empty, so its type says what happened."""
+    message = str(exc)
+    return f"{type(exc).__name__}: {message}" if message else type(exc).__name__
+
+
 class WeatherUnavailable(Exception):
     """Open-Meteo couldn't be reached (connection failed or timed out)."""
 
@@ -451,7 +457,7 @@ class WeatherService:
                 return {}
             data = res.json()
         except Exception as exc:
-            logger.warning("Error fetching Open-Meteo forecast: %s", exc)
+            logger.warning("Error fetching Open-Meteo forecast: %s", _described(exc))
             return {}
         if isinstance(data, dict):
             _forecasts.put(key, data)
@@ -501,7 +507,7 @@ class WeatherService:
         except WeatherUnavailable:
             raise
         except Exception as exc:
-            logger.warning("Error fetching Open-Meteo batch forecast: %r", exc)
+            logger.warning("Error fetching Open-Meteo batch forecast: %s", _described(exc))
             return None
         if len(missing) == 1 and isinstance(data, dict):
             data = [data]
@@ -561,7 +567,7 @@ class WeatherService:
                 return None
             data = res.json()
         except Exception as exc:
-            logger.warning("Error fetching the Open-Meteo archive: %r", exc)
+            logger.warning("Error fetching the Open-Meteo archive: %s", _described(exc))
             return None
         if isinstance(data, dict):
             data = [data]
@@ -757,7 +763,7 @@ class WeatherService:
                              lambda key, data: hourly_cache.__setitem__(key, _parse_hourly(data, forecast_hours_param))),
                 )
             except WeatherUnavailable as exc:
-                logger.warning("Open-Meteo unavailable, real forecast skipped for now: %s", exc)
+                logger.warning("Open-Meteo unavailable, real forecast skipped for now: %s", _described(exc))
                 return False
             return True
 
@@ -765,7 +771,7 @@ class WeatherService:
             try:
                 return await self.typical_days(sorted(typical_points), sorted(typical_dates), today)
             except Exception as exc:  # no typical weather this time: those days are shown without it
-                logger.warning("Typical weather failed: %r", exc)
+                logger.warning("Typical weather failed: %s", _described(exc))
                 return {}
 
         reachable, typical = await asyncio.gather(forecasts(), typicals())

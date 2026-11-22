@@ -577,11 +577,18 @@ class WeatherRulesConfig(BaseModel):
     # Needs daylight: these categories, except places of the excluded types (a visitor center is indoors).
     daylight_categories: list[str] = Field(default_factory=lambda: ["park", "nature", "beach", "viewpoint"])
     indoor_types: list[str] = Field(default_factory=lambda: ["visitor_center"])
-    # Outdoor: the daylight places, these categories, and landmarks whose one-line summary names an outdoor kind.
+    # Outdoor: the daylight places, these categories and types, and landmarks whose one-line summary or name names
+    # an outdoor kind. Museums only by the open-air kinds: a "memorial museum" is indoors.
     outdoor_categories: list[str] = Field(default_factory=lambda: ["plaza"])
+    outdoor_types: list[str] = Field(default_factory=lambda: ["public_art"])
     outdoor_landmark_categories: list[str] = Field(default_factory=lambda: ["landmark"])
     outdoor_kinds: list[str] = Field(default_factory=lambda: [
-        "statue", "fountain", "monument", "memorial", "bridge", "square", "ruins", "pier"])
+        "statue", "fountain", "monument", "memorial", "bridge", "square", "ruins", "pier", "castle", "fortress",
+        "cemetery", "sculpture", "sculpture garden", "statue garden", "stamp battery"])
+    outdoor_museum_kinds: list[str] = Field(default_factory=lambda: ["open-air museum", "open air museum"])
+    # Of those, the ones best seen in daylight (grounds that close or go dark), like the daylight categories.
+    daylight_kinds: list[str] = Field(default_factory=lambda: [
+        "fortress", "cemetery", "ruins", "sculpture garden", "statue garden", "open-air museum", "open air museum"])
 
 
 class RecommenderConfig(BaseModel):

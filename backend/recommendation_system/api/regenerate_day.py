@@ -34,6 +34,7 @@ from app.errors import (
     RegeneratePreviewChanged,
     RegenerateRoadTrip,
     RegenerateSettingsChanged,
+    RegenerateTooFewPlaces,
     TripConflict,
 )
 from app.schemas.trips import TripOut
@@ -41,7 +42,13 @@ from app.services import pinned_items as pinned_service
 from recommendation_system.api.service import stored_bubbles, stored_stops
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import Bubble, ResolvedStop
-from recommendation_system.scheduling.one_day import DayConstraints, constraint_problem, day_hash, regenerate_stay_day
+from recommendation_system.scheduling.one_day import (
+    DayConstraints,
+    constraint_problem,
+    day_hash,
+    has_activities,
+    regenerate_stay_day,
+)
 from recommendation_system.scheduling.pinned import FixedBlock
 from recommendation_system.schemas import Day, GenerateRequest, Recommendation, StopOut
 from recommendation_system.schemas.common import CamelModel, PlaceId
@@ -167,9 +174,12 @@ def plan_day(inputs: DayInputs, body: RegenerateDayIn, config: RecommenderConfig
     problem = constraint_problem(body.constraints, inputs.places, config)
     if problem:
         raise DayConstraintsInvalid(problem)
-    return regenerate_stay_day(inputs.day, inputs.other_days, inputs.places, inputs.bubbles, inputs.stop,
-                               inputs.request, inputs.pinned, inputs.day.weather, body.constraints,
-                               [*body.exclude_ids, *sorted(inputs.left_out)], config)
+    day = regenerate_stay_day(inputs.day, inputs.other_days, inputs.places, inputs.bubbles, inputs.stop,
+                              inputs.request, inputs.pinned, inputs.day.weather, body.constraints,
+                              [*body.exclude_ids, *sorted(inputs.left_out)], config)
+    if not has_activities(day):  # only meals left: refused rather than offered as a day
+        raise RegenerateTooFewPlaces()
+    return day
 
 
 def preview_day(db: FirestoreClient, trip: TripOut, when: date, body: RegenerateDayIn,

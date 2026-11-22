@@ -5,7 +5,9 @@ DayConstraints). Pure: everything comes in as arguments, nothing is read or writ
   like pinned items (FixedBlock.activity puts each back unchanged), and its must-visits. Stops stored without a
   source read as the planner's.
 - What it picks from: the day's own section of the stop (its bubbles), without the places other days have, nor the
-  day's current planner stops (it's a different day). Too few left, and it reaches into the whole stop.
+  day's current planner stops (it's a different day). When that can't fill the day at its pace, the whole stop; then
+  the whole stop with the day's current stops allowed back. A day that still has nothing is the caller's to refuse
+  (has_activities).
 - Settings: indoor_only leaves out outdoor places (weather_rules.is_outdoor); a relaxed pace plans this day only at
   the relaxed pace's number of places; avoid leaves out places and kinds of place; exclude_ids leaves out what
   earlier previews offered.
@@ -84,6 +86,11 @@ def constraint_problem(constraints: DayConstraints, places: Iterable[Recommendat
     return None
 
 
+def has_activities(day: Day) -> bool:
+    """Whether a regenerated day has anything to do besides eating (a kept or pinned stop counts)."""
+    return any(not a.is_meal for a in day.activities)
+
+
 def day_hash(day: Day) -> str:
     """What a preview showed, to check Apply plans the same day."""
     return hashlib.sha1(json.dumps(day.model_dump(mode="json"), sort_keys=True).encode()).hexdigest()[:16]
@@ -117,45 +124,63 @@ def regenerate_stay_day(
     exclude_ids: Iterable[str],
     config: RecommenderConfig,
 ) -> Day:
-    ctx = PlanContext.for_request(request, config)
-    if constraints.pace == "relaxed":
-        ctx = replace(ctx, activities_per_day=config.pace["relaxed"].activities_per_day)
     kept = [a for a in day.activities if a.source == "user"]
     blocks = [b for b in pinned_blocks if b.day == day.date] + [kept_stop_block(a, day, stop.location) for a in kept]
-    ctx.fixed_blocks = {day.date: sorted(blocks, key=lambda b: (b.start, b.end))} if blocks else {}
-    ctx.weather_by_stop = {stop.index: {day.date: weather}} if weather is not None else {}
-
     on_other_days = {a.place_id for d in other_days for a in d.activities if a.place_id}
-    ctx.used_meals = {a.place_id for d in other_days for a in d.activities if a.is_meal and a.place_id}
     musts = {a.place_id for a in day.activities if a.must_visit and a.place_id and a.source == "planner"}
     planned_now = {a.place_id for a in day.activities if a.place_id and not a.is_meal} - musts
-    leave_out = on_other_days | planned_now | set(exclude_ids) | set(constraints.avoid.place_ids)
     avoid_kinds = set(constraints.avoid.categories)
     meal_kinds = set(config.meals.categories)
-
-    scored = [_scored(r) for r in places if r.status in ELIGIBLE and r.segment == f"stop:{stop.index}"]
-    give_usual_hours([sc.candidate for sc in scored], config)
-
-    def wanted(sc: ScoredCandidate) -> bool:
-        if sc.place.id in musts:
-            return True  # the day's must-visits stay, whatever else is asked
-        if sc.candidate.must_visit:  # another day's, or one no day had room for: not this day's to take
-            return False
-        return (sc.place.id not in leave_out and sc.category not in avoid_kinds
-                and not (constraints.indoor_only and is_outdoor(sc, config)))
-
-    activities = [sc for sc in scored if sc.category not in meal_kinds and wanted(sc)]
-    meals = [sc for sc in scored if sc.category in meal_kinds and sc.place.id not in on_other_days
-             and sc.place.id not in constraints.avoid.place_ids and sc.category not in avoid_kinds
-             and (sc.place.id in musts or not sc.candidate.must_visit)]  # another day's must-visit meal stays there
-
     section = set(day.section.bubbles) if day.section is not None else set()
-    in_section = [sc for sc in activities if sc.candidate.bubble_index in section or sc.place.id in musts]
-    stop_bubbles = [b for b in bubbles if b.stop_index == stop.index]
-    if section and sum(sc.place.id not in musts for sc in in_section) >= ctx.activities_per_day:
-        activities, stop_bubbles = in_section, [b for b in stop_bubbles if b.index in section]
 
-    planned = plan_stay([day.date], stop, stop_bubbles, activities, meals, ctx, day.day_index)[0]
+    def context() -> PlanContext:
+        ctx = PlanContext.for_request(request, config)
+        if constraints.pace == "relaxed":
+            ctx = replace(ctx, activities_per_day=config.pace["relaxed"].activities_per_day)
+        ctx.fixed_blocks = {day.date: sorted(blocks, key=lambda b: (b.start, b.end))} if blocks else {}
+        ctx.weather_by_stop = {stop.index: {day.date: weather}} if weather is not None else {}
+        ctx.used_meals = {a.place_id for d in other_days for a in d.activities if a.is_meal and a.place_id}
+        return ctx
+
+    def attempt(step: str) -> tuple[Day, int, list[ScoredCandidate], int]:
+        """The day planned from one widening step: "section" (the day's own part of the stop), "stop" (all of it),
+        "own" (all of it, and the day's current planner stops back in). Each from fresh candidates and context (planning
+        changes their statuses and the restaurants used). Returns the day, its new stops, the places and the pace."""
+        ctx = context()
+        leave_out = on_other_days | set(exclude_ids) | set(constraints.avoid.place_ids)
+        if step != "own":
+            leave_out |= planned_now
+        scored = [_scored(r) for r in places if r.status in ELIGIBLE and r.segment == f"stop:{stop.index}"]
+        give_usual_hours([sc.candidate for sc in scored], config)
+
+        def wanted(sc: ScoredCandidate) -> bool:
+            if sc.place.id in musts:
+                return True  # the day's must-visits stay, whatever else is asked
+            if sc.candidate.must_visit:  # another day's, or one no day had room for: not this day's to take
+                return False
+            return (sc.place.id not in leave_out and sc.category not in avoid_kinds
+                    and not (constraints.indoor_only and is_outdoor(sc, config)))
+
+        activities = [sc for sc in scored if sc.category not in meal_kinds and wanted(sc)]
+        meals = [sc for sc in scored if sc.category in meal_kinds and sc.place.id not in on_other_days
+                 and sc.place.id not in constraints.avoid.place_ids and sc.category not in avoid_kinds
+                 and (sc.place.id in musts or not sc.candidate.must_visit)]  # another day's must-visit meal stays there
+        stop_bubbles = [b for b in bubbles if b.stop_index == stop.index]
+        if step == "section":
+            activities = [sc for sc in activities if sc.candidate.bubble_index in section or sc.place.id in musts]
+            stop_bubbles = [b for b in stop_bubbles if b.index in section]
+        planned = plan_stay([day.date], stop, stop_bubbles, activities, meals, ctx, day.day_index)[0]
+        placed = sum(1 for a in planned.activities if a.source == "planner" and not a.is_meal and a.place_id)
+        return planned, placed, scored, ctx.activities_per_day
+
+    # Widen step by step until the day has as many places as its pace allows: its own section, the whole stop, then the
+    # whole stop with the day's current stops allowed back (still never another day's, nor what's avoided). The first
+    # step that fills the day wins; if none does, the widest one.
+    steps = (["section"] if section else []) + ["stop", "own"]
+    for step in steps:
+        planned, placed, scored, per_day = attempt(step)
+        if placed >= per_day:
+            break
 
     by_id = {sc.place.id: sc.place for sc in scored}
     for activity in planned.activities:

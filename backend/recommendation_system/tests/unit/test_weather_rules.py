@@ -57,3 +57,31 @@ def test_earliest_open_waits_out_the_rain(config):
     assert earliest_open(park, monday, 9 * 60 + 15, 60, 20 * 60, 15, [(600, 720)]) == 720
     assert earliest_open(park, monday, 9 * 60, 60, 20 * 60, 15, [(600, 720)]) == 9 * 60  # done before it starts
     assert earliest_open(park, monday, 11 * 60, 60, 12 * 60 + 30, 15, [(600, 720)]) is None  # no room after it
+
+
+def _named(category: str, name: str, summary: Optional[str] = None, primary_type: Optional[str] = None) -> ScoredCandidate:
+    sc = _place(category, primary_type, summary)
+    sc.candidate.place.name = name
+    return sc
+
+
+def test_the_outdoor_sights_the_review_found(config):
+    """From real stored pools: what their one-line summaries (or names) say."""
+    akershus = _named("landmark", "Akershus Fortress", "Medieval castle in Oslo, Norway", "historical_landmark")
+    suomenlinna = _named("landmark", "Suomenlinna", "Sea fortress by Helsinki, Finland", "historical_landmark")
+    cemetery = _named("landmark", "Skogskyrkogården", "Cemetery in Stockholm, Sweden", "tourist_attraction")
+    fire_walker = _named("landmark", "Fire Walker", "public art sculpture in South Africa", "public_art")
+    konglen = _named("landmark", "Konglen", None, "public_art")  # no summary: its type says it
+    battery = _named("landmark", "langlaagte stamp battery", None, "tourist_attraction")  # its name says it
+    for sc in (akershus, suomenlinna, cemetery, fire_walker, konglen, battery):
+        assert is_outdoor(sc, config), sc.place.name
+    assert needs_daylight(suomenlinna, config) and needs_daylight(cemetery, config)  # grounds that go dark
+    assert needs_daylight(akershus, config)  # "Medieval castle", but its name says fortress: grounds that close
+    assert not needs_daylight(fire_walker, config)  # a sculpture is fine lit at night
+    assert not needs_daylight(_named("landmark", "Hohenzollern", "Castle in Germany"), config)  # a castle alone isn't
+    assert is_outdoor(_named("museum", "Skansen", "Open-air museum and zoo in Stockholm"), config)
+    assert needs_daylight(_named("museum", "Skansen", "Open-air museum and zoo in Stockholm"), config)
+    # indoors, whatever the words
+    assert not is_outdoor(_named("museum", "Memorial Museum", "Memorial museum of the war"), config)
+    assert not is_outdoor(_named("landmark", "Oscarshall", "Palace in Oslo, Norway"), config)
+    assert not is_outdoor(_named("landmark", "Castle Hotel", "Hotel in a former castle", "visitor_center"), config)

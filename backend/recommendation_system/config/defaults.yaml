@@ -183,8 +183,14 @@ weather:
   daylight_categories: [park, nature, beach, viewpoint]
   indoor_types: [visitor_center]   # never outdoors, whatever its category
   outdoor_categories: [plaza]      # outdoors, but fine after dark
+  outdoor_types: [public_art]      # a sculpture or mural, with or without a summary
   outdoor_landmark_categories: [landmark]
-  outdoor_kinds: [statue, fountain, monument, memorial, bridge, square, ruins, pier]  # in a landmark's summary
+  # in a landmark's one-line summary ("Sea fortress by Helsinki") or name ("Akershus Fortress")
+  outdoor_kinds: [statue, fountain, monument, memorial, bridge, square, ruins, pier, castle, fortress, cemetery,
+                  sculpture, sculpture garden, statue garden, stamp battery]
+  outdoor_museum_kinds: [open-air museum, open air museum]  # museums only by these: a "memorial museum" is indoors
+  # of those, the ones that need daylight like parks do (grounds that close or go dark)
+  daylight_kinds: [fortress, cemetery, ruins, sculpture garden, statue garden, open-air museum, open air museum]
 
 # User-facing trip styles -> categories. Adding a style = a block here, no code change.
 styles:

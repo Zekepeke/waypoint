@@ -313,3 +313,18 @@ def test_the_routes_need_an_editor_and_answer_with_codes(plan: FakePlan, monkeyp
         assert refused.status_code == 400 and refused.json()["error"]["code"] == "REGENERATE_NOT_STAY_DAY"
     finally:
         app.dependency_overrides.clear()
+
+
+def test_a_day_left_with_only_meals_is_400(plan: FakePlan) -> None:
+    """Nothing fits (every place excluded, even the day's own): refused with a reason, never an empty day."""
+    from app.errors import RegenerateTooFewPlaces
+
+    day = next(d for d in plan.days if d.kind == "explore" and not any(a.must_visit for a in d.activities))
+    everything = [r.place_id for r in plan.recs if r.category not in CONFIG.meals.categories][:200]
+    with pytest.raises(RegenerateTooFewPlaces) as raised:
+        regen.preview_day(None, _trip(), day.date,  # type: ignore[arg-type]
+                          _body(constraints={"indoorOnly": True}, excludeIds=everything), CONFIG)
+    from app.errors import _ERRORS
+    status, code, message, _ = _ERRORS[type(raised.value)]
+    assert (status, code) == (400, "REGENERATE_TOO_FEW_PLACES")
+    assert message == "Not enough places nearby fit these settings. Try without Indoor only."

@@ -32,8 +32,29 @@ def _indoor_type(sc: ScoredCandidate, config: RecommenderConfig) -> bool:
     return sc.place.primary_type in indoor or bool(indoor.intersection(sc.place.types))
 
 
+def _names_a(sc: ScoredCandidate, kinds: list[str]) -> bool:
+    """Whether the place's one-line summary or its name names one of the kinds, as whole words ("Medieval castle in
+    Oslo" is Akershus Fortress; a stamp battery has no summary at all)."""
+    text = " ".join(t for t in (sc.place.summary, sc.place.name) if t)
+    return bool(kinds and text and _kinds_pattern(tuple(kinds)).search(text))
+
+
+def _kinds_for(sc: ScoredCandidate, config: RecommenderConfig) -> list[str]:
+    """The kinds that make a place of this category outdoor: a landmark's, or a museum's open-air ones."""
+    rules = config.weather
+    if sc.category in rules.outdoor_landmark_categories:
+        return rules.outdoor_kinds
+    return rules.outdoor_museum_kinds if sc.category == "museum" else []
+
+
 def needs_daylight(sc: ScoredCandidate, config: RecommenderConfig) -> bool:
-    return sc.category in config.weather.daylight_categories and not _indoor_type(sc, config)
+    if _indoor_type(sc, config):
+        return False
+    rules = config.weather
+    if sc.category in rules.daylight_categories:
+        return True
+    kinds = _kinds_for(sc, config)
+    return bool(kinds) and _names_a(sc, [k for k in rules.daylight_kinds if k in kinds])
 
 
 def is_outdoor(sc: ScoredCandidate, config: RecommenderConfig) -> bool:
@@ -44,9 +65,9 @@ def is_outdoor(sc: ScoredCandidate, config: RecommenderConfig) -> bool:
         return False
     if sc.category in rules.outdoor_categories:
         return True
-    if sc.category in rules.outdoor_landmark_categories and sc.place.summary and rules.outdoor_kinds:
-        return bool(_kinds_pattern(tuple(rules.outdoor_kinds)).search(sc.place.summary))
-    return False
+    if sc.place.primary_type in rules.outdoor_types or set(rules.outdoor_types).intersection(sc.place.types):
+        return True
+    return _names_a(sc, _kinds_for(sc, config))
 
 
 def outdoor_share(places: list[ScoredCandidate], config: RecommenderConfig) -> float:

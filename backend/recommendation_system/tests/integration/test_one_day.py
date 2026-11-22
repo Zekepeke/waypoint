@@ -182,3 +182,28 @@ def test_a_full_generation_after_a_regenerated_day_keeps_its_pinned_items_and_mu
     pinned = [(d.date, a.start_time, a.end_time) for d in again.days for a in d.activities if a.pinned_id == "show"]
     assert pinned == [(day.date, "21:00", "22:30")]
     assert any(a.must_visit and a.name == "Park Güell" for d in again.days for a in d.activities)
+
+
+def test_a_day_with_nothing_else_left_gets_its_own_stops_back():
+    """Widening, last step: when nothing outside the day can fill it (here every other place is excluded), the day's
+    current stops are allowed back rather than leaving it empty. Another day's places never are."""
+    day = next(d for d in _generated().days if d.kind == "explore" and not any(a.must_visit for a in d.activities))
+    own = {a.place_id for a in _visits(day)}
+    elsewhere = {a.place_id for d in _generated().days if d.date != day.date for a in d.activities if a.place_id}
+    everything_else = tuple(r.place_id for r in _generated().recommendations
+                            if r.place_id not in own and r.place_id not in elsewhere)
+    after = _regen(day.model_copy(deep=True), exclude=everything_else)
+    back = {a.place_id for a in _visits(after)}
+    assert back and back <= own
+    assert not back & elsewhere
+
+
+def test_widening_stops_at_the_first_step_that_fills_the_day(config):
+    """With places to spare, the day is planned from its own section, as before: no stop is taken from farther off."""
+    day = _day()
+    section = set(day.section.bubbles) if day.section else set()
+    after = _regen(day.model_copy(deep=True))
+    recs = {r.place_id: r for r in _generated().recommendations}
+    new = [recs[a.place_id] for a in _visits(after) if not a.must_visit]
+    assert len(new) >= config.pace[REQUEST.preferences.pace].activities_per_day
+    assert all(r.bubble_index in section for r in new)

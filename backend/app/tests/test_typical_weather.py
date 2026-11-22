@@ -322,3 +322,18 @@ def test_weather_settings_are_not_part_of_the_search() -> None:
     config = get_recommender_config()
     rainier = config.model_copy(update={"weather": config.weather.model_copy(update={"swap_rain_chance": 1.0})})
     assert search_fingerprint(make_request(), config) == search_fingerprint(make_request(), rainier)
+
+
+@pytest.mark.anyio
+async def test_a_failed_fetch_is_logged_with_its_kind(caplog: pytest.LogCaptureFixture) -> None:
+    """A timeout's message is empty: the log line says what it was."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("")
+
+    service, _ = _service(handler)
+    with caplog.at_level("WARNING"):
+        await service.lookup_daily_forecast(*NEW_YORK)
+        await service.typical_days([NEW_YORK], [TODAY + timedelta(days=30)], TODAY)
+    lines = [r.getMessage() for r in caplog.records]
+    assert "Error fetching Open-Meteo forecast: ReadTimeout" in lines
+    assert "Error fetching the Open-Meteo archive: ReadTimeout" in lines
