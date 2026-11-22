@@ -184,9 +184,10 @@ def get_places_service(
 
 def get_weather_service(
     settings: Settings = Depends(get_settings),
+    db: FirestoreClient = Depends(get_db),
 ) -> "WeatherService":
     from app.services.weather import WeatherService
-    return WeatherService(enabled=settings.enable_weather)
+    return WeatherService(enabled=settings.enable_weather, db=db)  # db: the typical days' cache
 
 
 

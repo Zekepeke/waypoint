@@ -1457,6 +1457,12 @@ export interface PlanDayWeather {
   temperatureUnit?: string;
   isHistoricalAverage?: boolean;
   hourlyForecast?: PlanHourlyForecastPoint[];
+  /** "typical": what the date is usually like (past years); isHistoricalAverage is true exactly then. */
+  source?: "forecast" | "typical" | "override";
+  precipitationMm?: number | null;
+  /** Local hours (0-23) the forecast expects rain in; empty for typical days. */
+  rainyHours?: number[];
+  maxPrecipitationChance?: number | null;
 }
 
 export interface PlanWaypointWeather {

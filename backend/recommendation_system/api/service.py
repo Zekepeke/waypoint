@@ -32,7 +32,7 @@ from app.errors import (
 from app.repositories import trip_history as history
 from app.repositories import trip_versions as versions
 from app.repositories.trips import TRIPS
-from app.services.weather import WeatherService
+from app.services.weather import WeatherService, in_forecast_range
 from app.services.wikipedia import WikipediaService
 from recommendation_system import engine, search
 from recommendation_system.budget import summarize, with_estimates
@@ -531,8 +531,10 @@ def _details_found(days: list[Day], places: Iterable[Recommendation]) -> dict[st
 
 
 def _weather_filled(days: list[Day]) -> int:
-    """How much weather the days carry (days, hourly forecasts, visits): it grows when a read fills some in."""
+    """How much weather the days carry (days, hourly forecasts, forecasts in place of typical days, visits): it grows
+    when a read fills some in."""
     return sum((d.weather is not None) + bool(d.weather and d.weather.hourly_forecast)
+               + bool(d.weather and d.weather.source == "forecast")
                + (d.transit_weather is not None) + sum(a.weather is not None for a in d.activities) for d in days)
 
 
@@ -850,6 +852,8 @@ async def get_plan_for_trip(
                 d.weather is None
                 or not d.weather.hourly_forecast
                 or any(a.weather is None for a in d.activities if a.start_time)
+                # stored as typical, and now the forecast reaches it
+                or (d.weather.source == "typical" and in_forecast_range(d.date, today))
             )
             for d in days
         )

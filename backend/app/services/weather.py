@@ -1,13 +1,26 @@
+"""A trip's weather, from Open-Meteo (free, no key).
+
+Days in the forecast's range (today and the next MAX_FORECAST_DAYS - 1) get the forecast: the day's high, low and
+chance of rain, its hours, and each visit's hour. Days past it get what that date is typically like: the same dates
+(TYPICAL_WINDOW_DAYS either side) in the last TYPICAL_YEARS years, from Open-Meteo's archive. Its chance of rain is
+the share of those days with at least RAIN_DAY_MM. Typical days are cached by place and calendar day, in memory and
+in Firestore (weatherNormals/{key}, like the events cache), since past weather never changes. If a source can't be
+reached, those days get no weather; nothing is raised to the traveler.
+"""
+
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime, timezone
+from collections import Counter
+from datetime import date, datetime, timedelta, timezone
 import logging
 import math
 import time
 from typing import Any, Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
+from google.cloud.firestore import Client as FirestoreClient
 
 from recommendation_system.places.cache import TTLCache
 from recommendation_system.places.http import shared_http
@@ -27,8 +40,21 @@ logger = logging.getLogger(__name__)
 
 # Open-Meteo: free, open-source weather API, no key. Free use is non-commercial, up to 10,000 calls/day.
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
-REAL_FORECAST_DAYS = 14
+ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
+# The forecast covers today and the 15 days after it (forecast_days=16, Open-Meteo's most).
 MAX_FORECAST_DAYS = 16
+
+# Typical days: the same dates, this many days either side, in the last TYPICAL_YEARS years (7 x 5 = 35 days).
+TYPICAL_YEARS = 5
+TYPICAL_WINDOW_DAYS = 3
+RAIN_DAY_MM = 1.0  # a day with at least this much rain counts as a rainy one
+# The archive is filled in a few days behind: a past year is only used once its whole window is this far back.
+ARCHIVE_LAG_DAYS = 7
+TYPICAL_CACHE = "weatherNormals"
+TYPICAL_CACHE_DAYS = 30  # a new year's data changes the average a little; past weather itself never changes
+# Forecast hours counted as rainy: likely enough and enough of it to matter for a visit outdoors.
+RAINY_HOUR_CHANCE = 50.0
+RAINY_HOUR_MM = 0.2
 
 # WMO weather interpretation codes (what Open-Meteo returns) -> short descriptions.
 WMO_CONDITIONS: dict[int, str] = {
@@ -61,88 +87,8 @@ def _local_time(value: Any) -> Optional[datetime]:
         return None
 
 
-def _estimate_historical_averages(
-    lat: float, lng: float, target_date: date
-) -> tuple[DayWeather, dict[tuple[date, int], ActivityWeather]]:
-    """Estimate monthly historical average daily & hourly weather based on location (lat/lng) and month."""
-    abs_lat = min(abs(lat), 70.0)
-    # Annual mean high temperature (°F): ~88°F near equator, ~40°F at high latitudes
-    annual_mean_high = 88.0 - 0.68 * abs_lat
-    # Seasonal swing (°F): minimal in tropics, larger in mid-latitudes
-    seasonal_amplitude = min(28.0, max(3.0, (abs_lat - 10.0) * 0.62)) if abs_lat > 10.0 else 3.0
-
-    # Peak summer is July (month 7) in Northern Hemisphere, January (month 1) in Southern Hemisphere
-    peak_month = 7.0 if lat >= 0 else 1.0
-    month_val = target_date.month + (target_date.day - 15.0) / 30.0
-    seasonal_phase = math.cos(2.0 * math.pi * (month_val - peak_month) / 12.0)
-
-    max_temp = round(annual_mean_high + seasonal_amplitude * seasonal_phase, 1)
-    # Diurnal temperature range (~16-20°F)
-    diurnal_range = 17.0
-    min_temp = round(max_temp - diurnal_range, 1)
-
-    # Monthly precipitation probability estimate based on latitude zone, longitude & season
-    lon_mod = math.sin(math.radians(lng * 1.5)) * 6.0
-    base_precip = 28.0 if abs_lat < 20.0 else (24.0 if abs_lat < 45.0 else 30.0)
-    precip_prob = round(min(65.0, max(10.0, base_precip - 4.0 * seasonal_phase + lon_mod)), 0)
-
-    if max_temp <= 34.0 and precip_prob >= 35.0:
-        condition = "Snow Showers"
-    elif precip_prob >= 45.0:
-        condition = "Partly Cloudy"
-    elif seasonal_phase > 0.25:
-        condition = "Mostly Clear"
-    else:
-        condition = "Partly Cloudy"
-
-    # Estimate sunrise/sunset based on latitude and season
-    daylight_offset = (abs_lat / 60.0) * 1.5 * seasonal_phase
-    sunrise_hour = 6.0 - daylight_offset
-    sunset_hour = 18.5 + daylight_offset
-    sr_h = int(max(4, min(8, sunrise_hour)))
-    sr_m = int(round((sunrise_hour - int(sunrise_hour)) * 60)) % 60
-    ss_h = int(max(16, min(21, sunset_hour)))
-    ss_m = int(round((sunset_hour - int(sunset_hour)) * 60)) % 60
-
-    hourly_map: dict[tuple[date, int], ActivityWeather] = {}
-    hourly_points: list[HourlyForecastPoint] = []
-
-    for hour in range(24):
-        # Diurnal temperature curve: minimum around 05:00, maximum around 15:00
-        temp_factor = 0.5 - 0.5 * math.cos(2.0 * math.pi * (hour - 5.0) / 24.0)
-        hr_temp = round(min_temp + (max_temp - min_temp) * temp_factor, 1)
-        hr_precip = round(min(80.0, max(5.0, precip_prob + (5.0 if 13 <= hour <= 18 else -3.0))), 0)
-        hr_cond = condition if 7 <= hour <= 19 else ("Mostly Clear" if condition == "Clear" else condition)
-        time_str = f"{hour:02d}:00"
-        hourly_map[(target_date, hour)] = ActivityWeather(
-            temperature=hr_temp,
-            precipitation_likelihood=hr_precip,
-            condition=hr_cond,
-            time=time_str,
-            temperature_unit="FAHRENHEIT",
-            is_historical_average=True,
-        )
-        hourly_points.append(
-            HourlyForecastPoint(
-                time=time_str,
-                temperature=hr_temp,
-                precipitation_likelihood=hr_precip,
-                condition=hr_cond,
-            )
-        )
-
-    day_weather = DayWeather(
-        max_temperature=max_temp,
-        min_temperature=min_temp,
-        precipitation_likelihood=precip_prob,
-        sunrise=f"{target_date.isoformat()}T{sr_h:02d}:{sr_m:02d}",
-        sunset=f"{target_date.isoformat()}T{ss_h:02d}:{ss_m:02d}",
-        condition=condition,
-        temperature_unit="FAHRENHEIT",
-        is_historical_average=True,
-        hourly_forecast=hourly_points,
-    )
-    return day_weather, hourly_map
+def in_forecast_range(day: date, today: date) -> bool:
+    return 0 <= (day - today).days < MAX_FORECAST_DAYS
 
 
 def _match_activity_hourly(
@@ -190,6 +136,7 @@ def _match_activity_hourly(
                     time=f"{h:02d}:00",
                     temperature=pt.temperature,
                     precipitation_likelihood=pt.precipitation_likelihood,
+                    precipitation_mm=pt.precipitation_mm,
                     condition=pt.condition,
                 )
             )
@@ -197,12 +144,144 @@ def _match_activity_hourly(
     return ActivityWeather(
         temperature=matched.temperature,
         precipitation_likelihood=matched.precipitation_likelihood,
+        precipitation_mm=matched.precipitation_mm,
         condition=matched.condition,
         time=start_time,
         temperature_unit=matched.temperature_unit,
         is_historical_average=is_historical or matched.is_historical_average,
         hourly_forecast=window_points,
     )
+
+
+def _hours_of(day: Day) -> dict[tuple[date, int], ActivityWeather]:
+    """A typical day's hourly curve, keyed like a forecast's hours, for matching visits to it."""
+    out: dict[tuple[date, int], ActivityWeather] = {}
+    for point in day.weather.hourly_forecast if day.weather else []:
+        try:
+            hour = int(point.time.split(":")[0])
+        except (ValueError, AttributeError):
+            continue
+        out[(day.date, hour)] = ActivityWeather(
+            temperature=point.temperature, precipitation_likelihood=point.precipitation_likelihood,
+            condition=point.condition, time=point.time, is_historical_average=True)
+    return out
+
+
+# ---- typical days (Open-Meteo's archive) -----------------------------------------------------------------------
+
+Point = tuple[float, float]  # rounded to 2 dp (~1 km): what typical weather is cached by
+
+
+def _point(lat: float, lng: float) -> Point:
+    return round(lat, 2), round(lng, 2)
+
+
+def _month_day(d: date) -> str:
+    return d.strftime("%m-%d")
+
+
+def _years_back(d: date, years: int) -> date:
+    try:
+        return d.replace(year=d.year - years)
+    except ValueError:  # Feb 29 in a year without one
+        return d.replace(year=d.year - years, day=28)
+
+
+def _sample_years(dates: list[date], today: date) -> list[int]:
+    """How many years back each sample year is: the TYPICAL_YEARS most recent whose window the archive already has."""
+    latest = max(dates)
+    usable = [k for k in range(1, TYPICAL_YEARS + 3)
+              if _years_back(latest, k) + timedelta(days=TYPICAL_WINDOW_DAYS) <= today - timedelta(days=ARCHIVE_LAG_DAYS)]
+    return usable[:TYPICAL_YEARS]
+
+
+def _utc_minutes(value: Any, utc_offset_s: int) -> Optional[int]:
+    """An archive time as minutes after midnight UTC. With timezone=auto the archive shifts every date by the zone's
+    offset today (not that date's), so taking that offset off again gives the true instant."""
+    moment = _local_time(value)
+    if moment is None:
+        return None
+    utc = moment - timedelta(seconds=utc_offset_s)
+    return utc.hour * 60 + utc.minute
+
+
+def _typical_stats(samples: list[dict[str, Any]], zone: str) -> Optional[dict[str, Any]]:
+    """What one calendar day is typically like at a place, from its samples (one per past day)."""
+    highs = [s["high"] for s in samples if s.get("high") is not None]
+    lows = [s["low"] for s in samples if s.get("low") is not None]
+    rain = [s["mm"] for s in samples if s.get("mm") is not None]
+    if not highs or not lows:
+        return None
+    codes = [s["code"] for s in samples if s.get("code") is not None]
+    return {
+        "zone": zone,
+        "samples": len(samples),
+        "high": round(sum(highs) / len(highs), 1),
+        "low": round(sum(lows) / len(lows), 1),
+        "mm": round(sum(rain) / len(rain), 1) if rain else None,
+        "chance": round(100.0 * sum(1 for mm in rain if mm >= RAIN_DAY_MM) / len(rain)) if rain else None,
+        "code": Counter(codes).most_common(1)[0][0] if codes else None,
+        "sunriseUtc": [s["sunrise"] for s in samples if s.get("sunrise") is not None],
+        "sunsetUtc": [s["sunset"] for s in samples if s.get("sunset") is not None],
+    }
+
+
+def _local_clock(utc_minutes: list[int], zone: str, day: date) -> Optional[str]:
+    """The average of the samples' UTC times of day, as local time on `day` (that date's own offset, DST included)."""
+    if not utc_minutes:
+        return None
+    try:
+        tz = ZoneInfo(zone)
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
+    offset = tz.utcoffset(datetime(day.year, day.month, day.day, 12))
+    shift = int(offset.total_seconds() // 60) if offset is not None else 0
+    local = [(m + shift) % (24 * 60) for m in utc_minutes]
+    mean = round(sum(local) / len(local))
+    return f"{day.isoformat()}T{mean // 60:02d}:{mean % 60:02d}"
+
+
+def _typical_condition(stats: dict[str, Any]) -> str:
+    named = _condition(stats.get("code"))
+    if named:
+        return named
+    chance = stats.get("chance") or 0
+    if stats["high"] <= 34.0 and chance >= 35:
+        return "Snow Showers"
+    return "Partly Cloudy" if chance >= 35 else "Mostly Clear"
+
+
+def typical_day_weather(stats: dict[str, Any], day: date) -> DayWeather:
+    """A typical day as DayWeather: means, the chance of rain, sunrise and sunset on that date, and an hourly curve
+    (coolest around 05:00, warmest around 15:00) for the day's hours and its visits."""
+    high, low = stats["high"], stats["low"]
+    chance = stats.get("chance")
+    condition = _typical_condition(stats)
+    hourly = []
+    for hour in range(24):
+        warmth = 0.5 - 0.5 * math.cos(2.0 * math.pi * (hour - 5.0) / 24.0)
+        hourly.append(HourlyForecastPoint(time=f"{hour:02d}:00", temperature=round(low + (high - low) * warmth, 1),
+                                          precipitation_likelihood=chance, condition=condition))
+    return DayWeather(
+        source="typical",
+        max_temperature=high,
+        min_temperature=low,
+        precipitation_likelihood=chance,
+        max_precipitation_chance=chance,
+        precipitation_mm=stats.get("mm"),
+        sunrise=_local_clock(stats.get("sunriseUtc") or [], stats["zone"], day),
+        sunset=_local_clock(stats.get("sunsetUtc") or [], stats["zone"], day),
+        condition=condition,
+        temperature_unit="FAHRENHEIT",
+        hourly_forecast=hourly,
+    )
+
+
+def _typical_key(point: Point, month_day: str) -> str:
+    return f"{point[0]:.2f}_{point[1]:.2f}_{month_day}"
+
+
+_typicals: TTLCache[dict[str, Any]] = TTLCache(TYPICAL_CACHE_DAYS * 86400.0, max_items=5000)
 
 
 class WeatherUnavailable(Exception):
@@ -236,10 +315,11 @@ def _back_off(status: int) -> bool:
 
 
 def reset_weather_state() -> None:
-    """Forget remembered forecasts and outages (tests)."""
+    """Forget remembered forecasts, typical days and outages (tests)."""
     global _open_meteo_down_until
     _open_meteo_down_until = 0.0
     _forecasts.clear()
+    _typicals.clear()
 
 
 def _forecast_key(lat: float, lng: float, params: dict[str, Any]) -> tuple[Any, ...]:
@@ -262,13 +342,23 @@ def _corridor(day: Day, stop_locs: dict[int, tuple[float, float]], primary: Opti
     return points, primary
 
 
-class WeatherService:
-    """Daily and hourly forecasts from Open-Meteo (/v1/forecast), in Fahrenheit and local time,
-    with automatic fallback to historical monthly averages for trips past the 2-week (14-day) mark."""
+def _primary_point(day: Day, stop_locs: dict[int, tuple[float, float]]) -> Optional[tuple[float, float]]:
+    """Where a day's own weather is for: its stop, else its first visit, else the trip's first stop."""
+    if day.stop_index is not None and day.stop_index in stop_locs:
+        return stop_locs[day.stop_index]
+    first = next(((a.location.lat, a.location.lng) for a in day.activities if a.location), None)
+    return first or next(iter(stop_locs.values()), None)
 
-    def __init__(self, enabled: bool = True, client: Optional[httpx.AsyncClient] = None) -> None:
+
+class WeatherService:
+    """Daily and hourly forecasts from Open-Meteo (/v1/forecast), in Fahrenheit and local time, and typical days
+    from its archive past the forecast's range."""
+
+    def __init__(self, enabled: bool = True, client: Optional[httpx.AsyncClient] = None,
+                 db: Optional[FirestoreClient] = None) -> None:
         self.enabled = enabled
         self._client = client
+        self._db = db  # the typical days' cache (weatherNormals); None keeps them in memory only
 
     def is_configured(self) -> bool:
         """Open-Meteo needs no key; weather can still be switched off (ENABLE_WEATHER=false)."""
@@ -359,6 +449,135 @@ class WeatherService:
             answers.append(hit)
         return answers
 
+    # -- typical days --
+
+    def _read_typicals(self, keys: list[str], now: datetime) -> dict[str, dict[str, Any]]:
+        if self._db is None or not keys:
+            return {}
+        try:
+            refs = [self._db.collection(TYPICAL_CACHE).document(k) for k in keys]
+            found: dict[str, dict[str, Any]] = {}
+            for snap in self._db.get_all(refs):
+                data = snap.to_dict() if snap.exists else None
+                fetched = (data or {}).get("fetchedAt")
+                if data and isinstance(fetched, datetime) and now - fetched <= timedelta(days=TYPICAL_CACHE_DAYS):
+                    found[snap.id] = data.get("stats") or {}
+            return {k: v for k, v in found.items() if v}
+        except Exception as exc:  # the cache only saves requests
+            logger.warning("Reading cached typical weather failed: %r", exc)
+            return {}
+
+    def _store_typicals(self, stats: dict[str, dict[str, Any]], now: datetime) -> None:
+        if self._db is None or not stats:
+            return
+        try:
+            batch = self._db.batch()
+            for key, value in stats.items():
+                batch.set(self._db.collection(TYPICAL_CACHE).document(key), {"stats": value, "fetchedAt": now})
+            batch.commit()
+        except Exception as exc:
+            logger.warning("Caching typical weather failed: %r", exc)
+
+    async def _archive_year(self, points: list[Point], start: date, end: date) -> Optional[list[dict[str, Any]]]:
+        """One archive request: daily weather from `start` to `end` at every point, one answer each, in order."""
+        client = self._client or shared_http()
+        try:
+            res = await client.get(ARCHIVE_URL, params={
+                "latitude": ",".join(f"{p[0]:.2f}" for p in points),
+                "longitude": ",".join(f"{p[1]:.2f}" for p in points),
+                "start_date": start.isoformat(), "end_date": end.isoformat(),
+                "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum,weather_code,sunrise,sunset",
+                "temperature_unit": "fahrenheit", "timezone": "auto",
+            })
+            if res.status_code != 200:
+                logger.warning("Open-Meteo archive failed (%d): %s", res.status_code, res.text[:300])
+                return None
+            data = res.json()
+        except Exception as exc:
+            logger.warning("Error fetching the Open-Meteo archive: %r", exc)
+            return None
+        if isinstance(data, dict):
+            data = [data]
+        if not (isinstance(data, list) and len(data) == len(points) and all(isinstance(d, dict) for d in data)):
+            return None
+        return data
+
+    async def typical_days(self, points: list[Point], dates: list[date], today: date
+                           ) -> dict[tuple[Point, date], DayWeather]:
+        """What each date is typically like at each point. Cached by point and calendar day; what's missing is asked
+        for in one archive request per sample year, for every point and date at once. Places or dates it couldn't get
+        are left out."""
+        if not points or not dates:
+            return {}
+        now = datetime.now(timezone.utc)
+        wanted = {(p, _month_day(d)) for p in points for d in dates}
+        stats: dict[tuple[Point, str], dict[str, Any]] = {}
+        for key in wanted:
+            if (hit := _typicals.get(_typical_key(*key))) is not None:
+                stats[key] = hit
+        missing = [key for key in wanted if key not in stats]
+        if missing:
+            stored = await asyncio.to_thread(self._read_typicals, [_typical_key(*k) for k in missing], now)
+            for key in missing:
+                if (hit := stored.get(_typical_key(*key))) is not None:
+                    stats[key] = hit
+                    _typicals.put(_typical_key(*key), hit)
+        missing = sorted(key for key in wanted if key not in stats)
+        if missing:
+            fetched = await self._fetch_typicals(sorted({p for p, _ in missing}), dates, today,
+                                                 {md for _, md in missing})
+            for key in missing:
+                if key in fetched:
+                    stats[key] = fetched[key]
+                    _typicals.put(_typical_key(*key), fetched[key])
+            await asyncio.to_thread(self._store_typicals,
+                                    {_typical_key(*k): fetched[k] for k in missing if k in fetched}, now)
+        return {(p, d): typical_day_weather(stats[(p, _month_day(d))], d)
+                for p in points for d in dates if (p, _month_day(d)) in stats}
+
+    async def _fetch_typicals(self, points: list[Point], dates: list[date], today: date, month_days: set[str]
+                              ) -> dict[tuple[Point, str], dict[str, Any]]:
+        targets = [d for d in dates if _month_day(d) in month_days]
+        years = _sample_years(targets, today)
+        if not years:
+            return {}
+        samples: dict[tuple[Point, str], list[dict[str, Any]]] = {}
+        zones: dict[Point, str] = {}
+        for i in range(0, len(points), BATCH_POINTS):
+            batch = points[i:i + BATCH_POINTS]
+            answers = await asyncio.gather(*(
+                self._archive_year(batch, _years_back(min(targets), k) - timedelta(days=TYPICAL_WINDOW_DAYS),
+                                   _years_back(max(targets), k) + timedelta(days=TYPICAL_WINDOW_DAYS))
+                for k in years))
+            if any(a is None for a in answers):
+                continue  # a year missing would skew the average: these places get no typical weather
+            for k, answer in zip(years, answers):
+                for point, data in zip(batch, answer or []):
+                    daily = data.get("daily") or {}
+                    offset = int(data.get("utc_offset_seconds") or 0)
+                    if isinstance(data.get("timezone"), str):
+                        zones[point] = data["timezone"]
+                    by_day = {value: i for i, value in enumerate(daily.get("time") or [])}
+                    for target in targets:
+                        center = _years_back(target, k)
+                        for shift in range(-TYPICAL_WINDOW_DAYS, TYPICAL_WINDOW_DAYS + 1):
+                            j = by_day.get((center + timedelta(days=shift)).isoformat())
+                            if j is None:
+                                continue
+                            samples.setdefault((point, _month_day(target)), []).append({
+                                "high": _number(daily.get("temperature_2m_max") or [], j),
+                                "low": _number(daily.get("temperature_2m_min") or [], j),
+                                "mm": _number(daily.get("precipitation_sum") or [], j),
+                                "code": (daily.get("weather_code") or [None] * (j + 1))[j],
+                                "sunrise": _utc_minutes((daily.get("sunrise") or [None] * (j + 1))[j], offset),
+                                "sunset": _utc_minutes((daily.get("sunset") or [None] * (j + 1))[j], offset),
+                            })
+        out: dict[tuple[Point, str], dict[str, Any]] = {}
+        for (point, md), found in samples.items():
+            if point in zones and (made := _typical_stats(found, zones[point])) is not None:
+                out[(point, md)] = made
+        return out
+
     async def enrich_days(
         self,
         days: list[Day],
@@ -366,9 +585,8 @@ class WeatherService:
         is_road_trip: bool = False,
         today: Optional[date] = None,
     ) -> list[Day]:
-        """Enrich trip days with daily, hourly activity, and transit weather.
-        Uses real Open-Meteo forecasts within 14 days of today, and switches to estimated historical
-        averages based on location and month for dates past the 2-week (14-day) mark."""
+        """Enrich trip days with daily, hourly activity, and transit weather: the forecast for days in its range,
+        and a typical day past it. A day stored as typical gets the forecast once its date is in range."""
         if not days:
             return days
 
@@ -378,14 +596,10 @@ class WeatherService:
 
         today = today or datetime.now(timezone.utc).date()
 
-        # Determine forecast horizon needed for days in the real forecast window (0..14 days)
-        real_deltas = [
-            (day.date - today).days
-            for day in days
-            if 0 <= (day.date - today).days <= REAL_FORECAST_DAYS
-        ]
+        # Determine forecast horizon needed for days in the forecast's range
+        real_deltas = [(day.date - today).days for day in days if in_forecast_range(day.date, today)]
         max_real_delta = max(real_deltas) if real_deltas else 0
-        forecast_days_param = 10 if max_real_delta <= 9 else min(MAX_FORECAST_DAYS, max_real_delta + 2)
+        forecast_days_param = 10 if max_real_delta <= 9 else MAX_FORECAST_DAYS
         forecast_hours_param = forecast_days_param * 24
 
         # Cache lookups by rounded coordinates to prevent redundant network requests
@@ -411,16 +625,23 @@ class WeatherService:
                 if s.location:
                     stop_locs[s.index] = (s.location.lat, s.location.lng)
 
-        # Prefetch real forecasts for days within the 14-day window
+        # Prefetch real forecasts for days in range, and collect where typical days are wanted
         daily_points: dict[tuple[float, float], tuple[float, float]] = {}
         hourly_points: dict[tuple[float, float], tuple[float, float]] = {}
+        typical_points: set[Point] = set()
+        typical_dates: set[date] = set()
         for day in days:
-            if not 0 <= (day.date - today).days <= REAL_FORECAST_DAYS:
+            if (day.date - today).days < 0:
                 continue
-            primary = stop_locs.get(day.stop_index) if day.stop_index is not None else None
-            primary = primary or next(((a.location.lat, a.location.lng) for a in day.activities if a.location),
-                                      None) or next(iter(stop_locs.values()), None)
+            primary = _primary_point(day, stop_locs)
             if primary is None:
+                continue
+            if not in_forecast_range(day.date, today):
+                typical_points.add(_point(*primary))
+                typical_dates.add(day.date)
+                if is_road_trip and day.kind == "transit":
+                    corridor, mid = _corridor(day, stop_locs, primary)
+                    typical_points.update(_point(*p) for p in [*(c[:2] for c in corridor[:3]), *([mid] if mid else [])])
                 continue
             daily_points.setdefault((round(primary[0], 2), round(primary[1], 2)), primary)
             hourly_points.setdefault((round(primary[0], 2), round(primary[1], 2)), primary)
@@ -443,8 +664,9 @@ class WeatherService:
                 for key, data in zip(chunk, answers or []):
                     store(key, data)
 
-        open_meteo_unreachable = False
-        if daily_points or hourly_points:
+        async def forecasts() -> bool:
+            if not (daily_points or hourly_points):
+                return True
             try:
                 await asyncio.gather(
                     prefetch(daily_points, _daily_params(forecast_days_param),
@@ -454,83 +676,58 @@ class WeatherService:
                 )
             except WeatherUnavailable as exc:
                 logger.warning("Open-Meteo unavailable, real forecast skipped for now: %s", exc)
-                open_meteo_unreachable = True
+                return False
+            return True
+
+        async def typicals() -> dict[tuple[Point, date], DayWeather]:
+            try:
+                return await self.typical_days(sorted(typical_points), sorted(typical_dates), today)
+            except Exception as exc:  # no typical weather this time: those days are shown without it
+                logger.warning("Typical weather failed: %r", exc)
+                return {}
+
+        reachable, typical = await asyncio.gather(forecasts(), typicals())
+        open_meteo_unreachable = not reachable
 
         for day in days:
-            delta = (day.date - today).days
-            if delta < 0:
+            if (day.date - today).days < 0:
                 continue
+            primary = _primary_point(day, stop_locs)
+            primary_lat, primary_lng = primary if primary else (None, None)
 
-            # Determine primary coordinates for the day
-            primary_lat: Optional[float] = None
-            primary_lng: Optional[float] = None
-
-            if day.stop_index is not None and day.stop_index in stop_locs:
-                primary_lat, primary_lng = stop_locs[day.stop_index]
-            else:
+            # Case A: past the forecast's range: what the date is typically like there
+            if not in_forecast_range(day.date, today):
+                if primary is None:
+                    continue
+                found = typical.get((_point(*primary), day.date))
+                if found is None:
+                    continue
+                day.weather = found
+                hours = _hours_of(day)
                 for act in day.activities:
-                    if act.location:
-                        primary_lat, primary_lng = act.location.lat, act.location.lng
-                        break
-
-            # If still None but stops exist, fallback to first available stop
-            if (primary_lat is None or primary_lng is None) and stop_locs:
-                primary_lat, primary_lng = next(iter(stop_locs.values()))
-
-            # Case A: Beyond the 2-week (14-day) real forecast window -> use estimated historical averages
-            if delta > REAL_FORECAST_DAYS:
-                if primary_lat is not None and primary_lng is not None:
-                    hist_day, hist_hourly = _estimate_historical_averages(primary_lat, primary_lng, day.date)
-                    day.weather = hist_day
-                else:
-                    hist_hourly = {}
-
-                for act in day.activities:
-                    act_lat = act.location.lat if act.location else primary_lat
-                    act_lng = act.location.lng if act.location else primary_lng
-                    if act_lat is None or act_lng is None:
-                        continue
-                    _, act_hist_hourly = _estimate_historical_averages(act_lat, act_lng, day.date)
-                    act.weather = _match_activity_hourly(
-                        day.date, act.start_time, act.end_time, act_hist_hourly, is_historical=True
-                    )
-
-                if is_road_trip and day.kind == "transit" and primary_lat is not None and primary_lng is not None:
-                    corridor_points: list[tuple[float, float, str]] = []
-                    if day.stop_index is not None and day.stop_index in stop_locs:
-                        dest_pt = stop_locs[day.stop_index]
-                        corridor_points.append((dest_pt[0], dest_pt[1], day.stop_name or "Arrival Stop"))
-                    for act in day.activities:
-                        if act.location:
-                            corridor_points.append((act.location.lat, act.location.lng, act.name))
-
-                    mid_lat = sum(p[0] for p in corridor_points) / len(corridor_points) if corridor_points else primary_lat
-                    mid_lng = sum(p[1] for p in corridor_points) / len(corridor_points) if corridor_points else primary_lng
-                    mid_w, _ = _estimate_historical_averages(mid_lat, mid_lng, day.date)
-
-                    transit_waypoints: list[WaypointWeather] = []
+                    matched = _match_activity_hourly(day.date, act.start_time, act.end_time, hours, is_historical=True)
+                    if matched is not None:
+                        act.weather = matched
+                if is_road_trip and day.kind == "transit":
+                    corridor_points, mid = _corridor(day, stop_locs, primary)
+                    mid_w = typical.get((_point(*mid), day.date)) if mid else None
+                    waypoints = []
                     for pt_lat, pt_lng, pt_name in corridor_points[:3]:
-                        pt_w, _ = _estimate_historical_averages(pt_lat, pt_lng, day.date)
-                        transit_waypoints.append(
-                            WaypointWeather(
-                                name=pt_name,
-                                location=LatLngOut(lat=round(pt_lat, 4), lng=round(pt_lng, 4)),
-                                temperature=pt_w.max_temperature,
-                                precipitation_likelihood=pt_w.precipitation_likelihood,
-                                condition=pt_w.condition,
-                            )
-                        )
-                    day.transit_weather = TransitWeather(
-                        summary=f"Historical corridor average: {mid_w.condition or 'Clear'}",
-                        condition=mid_w.condition,
-                        max_temperature=mid_w.max_temperature,
-                        min_temperature=mid_w.min_temperature,
-                        precipitation_likelihood=mid_w.precipitation_likelihood,
-                        waypoints=transit_waypoints,
-                    )
+                        pt_w = typical.get((_point(pt_lat, pt_lng), day.date))
+                        waypoints.append(WaypointWeather(
+                            name=pt_name, location=LatLngOut(lat=round(pt_lat, 4), lng=round(pt_lng, 4)),
+                            temperature=pt_w.max_temperature if pt_w else None,
+                            precipitation_likelihood=pt_w.precipitation_likelihood if pt_w else None,
+                            condition=pt_w.condition if pt_w else None))
+                    if mid_w is not None:
+                        day.transit_weather = TransitWeather(
+                            summary=f"Typical along the drive: {mid_w.condition or 'Clear'}",
+                            condition=mid_w.condition, max_temperature=mid_w.max_temperature,
+                            min_temperature=mid_w.min_temperature,
+                            precipitation_likelihood=mid_w.precipitation_likelihood, waypoints=waypoints)
                 continue
 
-            # Case B: Within the 14-day real forecast window (0 <= delta <= 14)
+            # Case B: in the forecast's range
             if open_meteo_unreachable:
                 continue
 
@@ -547,15 +744,25 @@ class WeatherService:
                 hourly_forecast = await get_hourly(primary_lat, primary_lng)
                 if day.weather is not None:
                     day_hours = sorted(h for (d, h) in hourly_forecast.keys() if d == day.date)
+                    points = [hourly_forecast[(day.date, h)] for h in day_hours]
                     day.weather.hourly_forecast = [
                         HourlyForecastPoint(
                             time=f"{h:02d}:00",
-                            temperature=hourly_forecast[(day.date, h)].temperature,
-                            precipitation_likelihood=hourly_forecast[(day.date, h)].precipitation_likelihood,
-                            condition=hourly_forecast[(day.date, h)].condition,
+                            temperature=p.temperature,
+                            precipitation_likelihood=p.precipitation_likelihood,
+                            precipitation_mm=p.precipitation_mm,
+                            condition=p.condition,
                         )
-                        for h in day_hours
+                        for h, p in zip(day_hours, points)
                     ]
+                    day.weather.rainy_hours = [
+                        h for h, p in zip(day_hours, points)
+                        if (p.precipitation_likelihood or 0) >= RAINY_HOUR_CHANCE
+                        and (p.precipitation_mm or 0) >= RAINY_HOUR_MM
+                    ]
+                    chances = [p.precipitation_likelihood for p in points if p.precipitation_likelihood is not None]
+                    if chances:
+                        day.weather.max_precipitation_chance = max(chances)
 
             for act in day.activities:
                 act_lat = act.location.lat if act.location else primary_lat
@@ -611,13 +818,14 @@ class WeatherService:
 
 def _daily_params(days: int) -> dict[str, Any]:
     return {
-        "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code,sunrise,sunset",
+        "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,"
+                 "weather_code,sunrise,sunset",
         "forecast_days": min(max(days, 1), MAX_FORECAST_DAYS),
     }
 
 
 def _hourly_params(hours: int) -> dict[str, Any]:
-    return {"hourly": "temperature_2m,precipitation_probability,weather_code",
+    return {"hourly": "temperature_2m,precipitation_probability,precipitation,weather_code",
             "forecast_days": min(MAX_FORECAST_DAYS, max(1, -(-hours // 24)))}
 
 
@@ -630,10 +838,14 @@ def _parse_daily(data: dict[str, Any]) -> dict[date, DayWeather]:
         except (TypeError, ValueError):
             continue
         sunrise, sunset = (daily.get("sunrise") or [None] * (i + 1))[i], (daily.get("sunset") or [None] * (i + 1))[i]
+        chance = _number(daily.get("precipitation_probability_max") or [], i)
         out[day] = DayWeather(
+            source="forecast",
             max_temperature=_number(daily.get("temperature_2m_max") or [], i),
             min_temperature=_number(daily.get("temperature_2m_min") or [], i),
-            precipitation_likelihood=_number(daily.get("precipitation_probability_max") or [], i),
+            precipitation_likelihood=chance,
+            max_precipitation_chance=chance,
+            precipitation_mm=_number(daily.get("precipitation_sum") or [], i),
             sunrise=sunrise if isinstance(sunrise, str) else None,
             sunset=sunset if isinstance(sunset, str) else None,
             condition=_condition((daily.get("weather_code") or [None] * (i + 1))[i]),
@@ -652,9 +864,9 @@ def _parse_hourly(data: dict[str, Any], hours: int) -> dict[tuple[date, int], Ac
         out[(moment.date(), moment.hour)] = ActivityWeather(
             temperature=_number(hourly.get("temperature_2m") or [], i),
             precipitation_likelihood=_number(hourly.get("precipitation_probability") or [], i),
+            precipitation_mm=_number(hourly.get("precipitation") or [], i),
             condition=_condition((hourly.get("weather_code") or [None] * (i + 1))[i]),
             time=f"{moment.hour:02d}:00",
             temperature_unit="FAHRENHEIT",
         )
     return out
-

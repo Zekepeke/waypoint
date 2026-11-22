@@ -24,6 +24,7 @@ from recommendation_system.schemas.itinerary import (
     StopOut,
     TransitWeather,
     WaypointWeather,
+    WeatherSource,
 )
 from recommendation_system.schemas.must_visit_result import MustVisitResult
 from recommendation_system.schemas.recommendation import Recommendation
@@ -40,6 +41,7 @@ __all__ = [
     "Day",
     "DayKind",
     "DayWeather",
+    "WeatherSource",
     "HourlyForecastPoint",
     "GenerateRequest",
     "GenerateResponse",
