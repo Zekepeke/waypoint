@@ -164,3 +164,21 @@ def test_unknown_kinds_and_places_are_named(config):
     assert "volcano" in (constraint_problem(bad_kind, recs, config) or "")
     bad_place = DayConstraints.model_validate({"avoid": {"placeIds": ["nowhere_1"]}})
     assert "nowhere_1" in (constraint_problem(bad_place, recs, config) or "")
+
+
+def test_a_full_generation_after_a_regenerated_day_keeps_its_pinned_items_and_must_visits():
+    """Regenerating one day, then the whole trip: the pinned item keeps its day and time, and the must-visit is still
+    planned. (A full generation plans every day from scratch, so the traveler's own hand-added stops are not carried
+    over: "Generating again replaces these edits", PUT /plan/days.)"""
+    config = get_recommender_config()
+    day = _day()
+    show = FixedBlock(pinned_id="show", title="Flamenco", day=day.date, start=minutes("21:00"), end=minutes("22:30"),
+                      location=LatLng(41.3851, 2.1734), venue_name="Tablao")
+    regenerated = _regen(day, pinned=(show,), constraints=DayConstraints(pace="relaxed", indoor_only=True))
+    assert any(a.pinned_id == "show" for a in regenerated.activities)
+
+    again = asyncio.run(engine.generate(REQUEST, FakePlacesClient(config), config, pinned=(show,),
+                                        now=datetime(2026, 10, 1, tzinfo=timezone.utc)))
+    pinned = [(d.date, a.start_time, a.end_time) for d in again.days for a in d.activities if a.pinned_id == "show"]
+    assert pinned == [(day.date, "21:00", "22:30")]
+    assert any(a.must_visit and a.name == "Park Güell" for d in again.days for a in d.activities)

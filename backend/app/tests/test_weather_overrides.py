@@ -135,3 +135,15 @@ def test_an_override_changes_the_planned_day(tmp_path: Path) -> None:
     assert rainy[1].weather is not None and rainy[1].weather.source == "override"
     assert len(outdoor_on(rainy[1])) < len(outdoor_on(plain[1]))
     assert [a.place_id for a in rainy[1].activities] != [a.place_id for a in plain[1].activities]
+
+
+@pytest.mark.anyio
+async def test_in_production_the_file_never_reaches_a_plan(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The service the app builds in production has no overrides, so a day keeps its real weather."""
+    path = _write(tmp_path / ".dev-weather.json", {"2026-11-03": {"precipitationChance": 90, "sunset": "16:45"}})
+    monkeypatch.setenv("VERCEL_ENV", "production")
+    service = get_weather_service(Settings(dev_weather_overrides=path), db=None)  # type: ignore[arg-type]
+    service._client = _archive_only()
+    day = Day(date=date(2026, 11, 3), day_index=0, kind="explore", stop_index=0, stop_name="Barcelona")
+    await service.enrich_days([day], stops=[BARCELONA], today=TODAY)
+    assert day.weather is not None and day.weather.source == "typical" and day.weather.max_precipitation_chance != 90
