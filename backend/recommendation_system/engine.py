@@ -102,7 +102,7 @@ def _usual_periods(hours: str) -> Optional[tuple[dict[str, Any], ...]]:
     return tuple(periods) if periods else None
 
 
-def _give_usual_hours(candidates: list[Candidate], config: RecommenderConfig) -> None:
+def give_usual_hours(candidates: list[Candidate], config: RecommenderConfig) -> None:
     """Places with no opening hours of their own get their kind's usual hours (config usual_hours) to be scheduled
     by: a museum isn't visited at 8 AM or 9 PM just because nobody recorded when it opens."""
     for c in candidates:
@@ -309,7 +309,7 @@ def _plan_once(
             )
         )
     ]
-    _give_usual_hours(candidates, config)
+    give_usual_hours(candidates, config)
     scored = score_candidates(candidates, search.effective_styles(request, config), config)
     limit_categories(scored, request.day_count, config)  # only a few churches and temples, the famous ones
     costs = {sc.place.id: budget.place_cost(sc.place, sc.category, config) for sc in scored}

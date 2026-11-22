@@ -151,6 +151,22 @@ async def flush_pending_saves() -> None:
         await asyncio.wait(tasks, timeout=SAVE_WAIT_S)
 
 
+def stored_stops(latest: dict[str, Any]) -> list[ResolvedStop]:
+    """The plan's stops as generation/latest keeps them."""
+    return [
+        ResolvedStop(index=s["index"], query=s["query"], name=s["name"], place_id=s.get("placeId"),
+                     location=LatLng(s["location"]["lat"], s["location"]["lng"]), radius_km=s["radiusKm"],
+                     bubble_count=s.get("bubbles", 0), country_code=s.get("countryCode"))
+        for s in latest.get("stops", [])
+    ]
+
+
+def stored_bubbles(latest: dict[str, Any]) -> list[Bubble]:
+    """The search bubbles generation/latest keeps (each stop's areas, which days' sections are made of)."""
+    return [Bubble(b["index"], b["stopIndex"], LatLng(b["lat"], b["lng"]), b["radiusKm"])
+            for b in latest.get("bubbles", [])]
+
+
 def _stored_pool(
     db: FirestoreClient, trip_id: str, fingerprint: str, activity_types: list[str],
 ) -> Optional[tuple[SearchPool, list[str]]]:
@@ -165,15 +181,9 @@ def _stored_pool(
         return None
     if "mustVisitPlaceIds" not in latest and (latest.get("request") or {}).get("mustVisit"):
         return None  # searched before the planner kept which place each must-visit became: search once more
-    stops = [
-        ResolvedStop(index=s["index"], query=s["query"], name=s["name"], place_id=s.get("placeId"),
-                     location=LatLng(s["location"]["lat"], s["location"]["lng"]), radius_km=s["radiusKm"],
-                     bubble_count=s.get("bubbles", 0), country_code=s.get("countryCode"))
-        for s in latest.get("stops", [])
-    ]
+    stops = stored_stops(latest)
     legs = [RouteLeg(distance_km=l["distanceKm"], duration_min=l["durationMin"]) for l in latest.get("routeLegs", [])]
-    bubbles = [Bubble(b["index"], b["stopIndex"], LatLng(b["lat"], b["lng"]), b["radiusKm"])
-               for b in latest.get("bubbles", [])]
+    bubbles = stored_bubbles(latest)
     candidates = [candidate_from_recommendation(r) for r in repo.load_recommendations(db, trip_id)]
     # The must-visits the search had to leave out stay left out while the search is reused (a trip's stops and
     # distances are part of the fingerprint, so what made them unusable hasn't changed).

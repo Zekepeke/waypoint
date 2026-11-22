@@ -57,6 +57,9 @@ class FixedBlock:
     # "before": nothing else that day before it ends (a flight arriving on the trip's first day); "after": nothing
     # from when it starts (one leaving on the last day). Its stop keeps its own times either way.
     clears: Optional[Literal["before", "after"]] = None
+    # A stop already in the plan kept where it is when one day is planned again (scheduling/one_day.py): a traveler's
+    # own stop is planned around like a pinned item, and put back exactly as it was.
+    activity: Optional[Activity] = field(default=None, compare=False)
 
     @property
     def busy_start(self) -> int:
@@ -100,6 +103,8 @@ def overlaps(a_start: int, a_end: int, b_start: int, b_end: int) -> bool:
 
 
 def pinned_activity(block: FixedBlock) -> Activity:
+    if block.activity is not None:
+        return block.activity.model_copy()
     return Activity(
         source="pinned",
         pinned_id=block.pinned_id,
