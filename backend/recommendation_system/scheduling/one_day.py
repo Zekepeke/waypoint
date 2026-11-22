@@ -100,7 +100,8 @@ def kept_stop_block(activity: Activity, day: Day, near: LatLng) -> FixedBlock:
     at = LatLng(activity.location.lat, activity.location.lng) if activity.location is not None else near
     return FixedBlock(pinned_id=f"user:{activity.place_id or activity.name}", title=activity.name, day=day.date,
                       start=minutes(activity.start_time), end=minutes(activity.end_time), location=at,
-                      venue_name=activity.name, venue_place_id=activity.place_id, activity=activity)
+                      venue_name=activity.name, venue_place_id=activity.place_id, activity=activity,
+                      meal=activity.is_meal)
 
 
 def regenerate_stay_day(

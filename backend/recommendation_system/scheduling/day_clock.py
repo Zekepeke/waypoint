@@ -58,7 +58,9 @@ class DayClock:
         self.ctx = ctx
         self.meal_pool = meal_pool  # None = feasibility check / on the road: placeholder meals
         self.pinned_meals = pinned_meals or []  # must-visit restaurants/cafes: eaten at the first meal they're open for
-        self.pending = list(ctx.meal_windows())
+        # A pinned or kept restaurant in a meal's window is that meal: no second one is planned.
+        self.pending = [(label, w) for label, w in ctx.meal_windows()
+                        if not any(b.is_meal_in(w) for b in ctx.fixed_blocks.get(day, ()))]
         self.activities: list[Activity] = []
         self.has_stop = False
         self.blocks: list[FixedBlock] = list(ctx.fixed_blocks.get(day, ()))  # still ahead today, in time order
