@@ -5,7 +5,7 @@ from datetime import date
 from typing import TYPE_CHECKING, Optional
 
 from recommendation_system.config import MealWindow, RecommenderConfig
-from recommendation_system.schemas import GenerateRequest
+from recommendation_system.schemas import DayWeather, GenerateRequest
 
 if TYPE_CHECKING:
     from recommendation_system.scheduling.pinned import FixedBlock
@@ -30,6 +30,11 @@ class PlanContext:
     # The trip's pinned items (events at a fixed time) by day, in time order: a day's clock plans around them
     # (day_clock.py). Empty for a trip without any, which plans exactly as before they existed.
     fixed_blocks: dict[date, list["FixedBlock"]] = field(default_factory=dict)
+    # Each stop's weather by date (forecast, typical or override), fetched before planning (api/service.py). Empty
+    # when it couldn't be: the trip then plans exactly as without weather. Never part of a place's score.
+    weather_by_stop: dict[int, dict[date, DayWeather]] = field(default_factory=dict)
+    # Dates a rainy forecast gave another date's day to (stay.py): date -> the date whose day it now has.
+    weather_swaps: dict[date, date] = field(default_factory=dict)
 
     @classmethod
     def for_request(cls, request: GenerateRequest, config: RecommenderConfig) -> "PlanContext":
@@ -53,6 +58,9 @@ class PlanContext:
     @property
     def sleep(self) -> int:
         return self.config.day.sleep
+
+    def weather_on(self, stop_index: Optional[int], day: date) -> Optional[DayWeather]:
+        return self.weather_by_stop.get(stop_index, {}).get(day) if stop_index is not None else None
 
     def meal_windows(self) -> list[tuple[str, MealWindow]]:
         return self.config.meals.windows()

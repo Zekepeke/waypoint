@@ -40,7 +40,8 @@ from recommendation_system.scheduling.timing import (
     travel_minutes,
     visit_minutes,
 )
-from recommendation_system.schemas import Activity
+from recommendation_system.scheduling.weather_rules import is_outdoor, needs_daylight, rainy_windows, sunset_minutes
+from recommendation_system.schemas import Activity, DayWeather
 
 
 
@@ -48,7 +49,7 @@ from recommendation_system.schemas import Activity
 class DayClock:
     def __init__(
         self, day: date, ctx: PlanContext, meal_pool: Optional[list[ScoredCandidate]],
-        pinned_meals: Optional[list[ScoredCandidate]] = None,
+        pinned_meals: Optional[list[ScoredCandidate]] = None, weather: Optional[DayWeather] = None,
     ) -> None:
         self.day = day
         self.t = ctx.wake
@@ -61,6 +62,21 @@ class DayClock:
         self.has_stop = False
         self.blocks: list[FixedBlock] = list(ctx.fixed_blocks.get(day, ()))  # still ahead today, in time order
         self.venues: tuple[FixedBlock, ...] = tuple(self.blocks)
+        # The day's weather (weather_rules.py): outdoor places stay out of a forecast's rainy hours, and places that
+        # need daylight end before sunset. Without weather, nothing changes.
+        self.rain = rainy_windows(weather)
+        sunset = sunset_minutes(weather)
+        self.daylight_end = sunset - ctx.config.weather.daylight_margin_min if sunset is not None else None
+
+    # -- weather --
+
+    def _weather_limits(self, sc: ScoredCandidate, limit: int) -> tuple[int, list[tuple[int, int]]]:
+        """The latest sc may end given daylight, and the windows it can't overlap (rain; a must-visit is exempt)."""
+        cfg = self.ctx.config
+        if self.daylight_end is not None and needs_daylight(sc, cfg):
+            limit = min(limit, self.daylight_end)
+        blocked = self.rain if self.rain and not sc.candidate.must_visit and is_outdoor(sc, cfg) else []
+        return limit, blocked
 
     # -- pinned items --
 
@@ -97,7 +113,8 @@ class DayClock:
                               cfg.travel.round_to_min)
             limit = latest_end if nxt is None else min(
                 latest_end, nxt.busy_start - travel_minutes(sc.place.location, nxt.location, cfg))
-            start = earliest_open(sc, self.day, arrive, duration, limit, cfg.schedule.open_check_step_min)
+            limit, blocked = self._weather_limits(sc, limit)
+            start = earliest_open(sc, self.day, arrive, duration, limit, cfg.schedule.open_check_step_min, blocked)
             if start is not None and (max_wait is None or start - arrive <= max_wait):
                 return True
         return False
@@ -323,7 +340,8 @@ class DayClock:
             meal_room = self._meal_room_before_next_block(sc.place.location)
             if meal_room is not None:
                 limit = min(limit, meal_room)
-            start = earliest_open(sc, self.day, arrive, duration, limit, cfg.schedule.open_check_step_min)
+            limit, blocked = self._weather_limits(sc, limit)
+            start = earliest_open(sc, self.day, arrive, duration, limit, cfg.schedule.open_check_step_min, blocked)
             if start is not None and (max_wait is None or start - arrive <= max_wait):
                 break
             # A meal still to be had before the item keeps the clock before it: something else may fit there yet

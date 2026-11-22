@@ -7,7 +7,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Awaitable, Iterable, Optional, Sequence, Union
 
 from google.cloud.firestore import Client as FirestoreClient
@@ -72,6 +72,8 @@ logger = logging.getLogger(__name__)
 
 # Longest the weather, or place details missing from a saved plan, may hold up a plan read (seconds).
 WEATHER_BUDGET_S = 2.5
+# Weather the planner uses (rain, daylight): asked for before planning, so it waits at most this long for it.
+WEATHER_PLAN_BUDGET_S = 4.0
 # Longest weather, photos and place details may hold up a generation's response (seconds). Generation's target is
 # 5 s end to end, and search alone takes up to 4.25 s. Whatever isn't in by then keeps going after the response
 # and is in the saved plan, which the planning page fetches right after showing the one it was handed.
@@ -341,7 +343,8 @@ async def generate_for_trip(
     lap("stored_pool")
 
     try:
-        result = await engine.generate(request, client, config, pool=pool, now=now, pinned=pinned)
+        result = await engine.generate(request, client, config, pool=pool, now=now, pinned=pinned,
+                                       weather=_weather_for_planning(weather_service, request, now))
     except _TRAVELERS_TO_FIX:
         raise  # a 422 that says what to change
     except Exception as exc:
@@ -470,6 +473,29 @@ async def generate_for_trip(
         response = _generate_response(trip_id, now, config, reused, result, metadata, include_plan, True)
     logger.info("Generated trip %s: %s", trip_id, ", ".join(f"{k} {v:.2f}s" for k, v in timings.items()))
     return response
+
+
+def _weather_for_planning(
+    weather_service: Optional[WeatherService], request: GenerateRequest, now: datetime,
+) -> Optional[engine.WeatherFetch]:
+    """Each of the pool's stops' weather on the trip's dates, for the planner (engine.generate asks once the stops are
+    known). Capped at WEATHER_PLAN_BUDGET_S; if it fails or runs long the trip is planned without weather, exactly as
+    before weather was used. Weather never changes the search or a place's score."""
+    if weather_service is None or not weather_service.is_configured():
+        return None
+    dates = [request.start_date + timedelta(days=i) for i in range(request.day_count)]
+
+    async def fetch(pool: SearchPool) -> engine.WeatherByStop:
+        stops = [StopOut(index=s.index, query=s.query, name=s.name, location=LatLngOut(lat=s.location.lat,
+                         lng=s.location.lng), radius_km=s.radius_km) for s in pool.stops]
+        try:
+            return await asyncio.wait_for(weather_service.weather_by_stop(stops, dates, now.date()),
+                                          WEATHER_PLAN_BUDGET_S)
+        except Exception as exc:
+            logger.warning("Weather for planning failed or ran long; planning without it: %r", exc)
+            return {}
+
+    return fetch
 
 
 def _with_pinned(result: GenerationResult, pinned: Sequence[FixedBlock], config: RecommenderConfig) -> None:

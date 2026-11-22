@@ -274,3 +274,51 @@ async def test_typical_days_are_cached_in_firestore(emulator_db: firestore.Clien
     await second.enrich_days([again], stops=stops, today=TODAY)
     assert _hosts(seen_again, ARCHIVE) == []
     assert again.weather is not None and again.weather.source == "typical"
+
+
+# ---- weather for the planner ---------------------------------------------------------------------------------------
+
+@pytest.mark.anyio
+async def test_the_planner_gets_each_stops_weather_by_date() -> None:
+    service, seen = _service(_open_meteo())
+    dates = [TODAY + timedelta(days=14), TODAY + timedelta(days=20)]
+    found = await service.weather_by_stop(STOPS, dates, TODAY)
+    assert [found[0][d].source for d in dates] == ["forecast", "typical"]
+    assert found[0][dates[0]].rainy_hours == [13]
+
+
+def _pool() -> Any:
+    from recommendation_system.domain import LatLng as Point, ResolvedStop, SearchPool
+    stop = ResolvedStop(index=0, query="New York", name="New York", place_id="ny", location=Point(*NEW_YORK),
+                        radius_km=10.0)
+    return SearchPool(stops=[stop], legs=[], candidates=[], bubbles=[], places_requests=0)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("trouble", ["raises", "slow"])
+async def test_without_weather_in_time_the_trip_is_planned_without_it(trouble: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from recommendation_system.tests.helpers import make_request
+
+    class Trouble(WeatherService):
+        async def weather_by_stop(self, stops, dates, today):  # type: ignore[no-untyped-def, override]
+            if trouble == "raises":
+                raise RuntimeError("down")
+            await asyncio.sleep(5)
+            return {0: {}}
+
+    monkeypatch.setattr(plan_service, "WEATHER_PLAN_BUDGET_S", 0.05)
+    fetch = plan_service._weather_for_planning(Trouble(), make_request(), datetime(2026, 10, 1, tzinfo=timezone.utc))
+    assert fetch is not None and await fetch(_pool()) == {}
+    assert plan_service._weather_for_planning(WeatherService(enabled=False), make_request(), datetime.now()) is None
+
+
+def test_weather_settings_are_not_part_of_the_search() -> None:
+    from recommendation_system.config import get_recommender_config
+    from recommendation_system.search import search_fingerprint
+    from recommendation_system.tests.helpers import make_request
+
+    config = get_recommender_config()
+    rainier = config.model_copy(update={"weather": config.weather.model_copy(update={"swap_rain_chance": 1.0})})
+    assert search_fingerprint(make_request(), config) == search_fingerprint(make_request(), rainier)

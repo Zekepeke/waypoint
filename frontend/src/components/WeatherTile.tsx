@@ -420,6 +420,11 @@ export function DayWeatherTile({
             {formatPrecip(precip)}
           </span>
         )}
+        {sunset !== "--" && (
+          <span className="text-[11px] text-muted font-medium border-l border-border/60 pl-2 whitespace-nowrap">
+            Sunset {sunset}
+          </span>
+        )}
         {isHistorical && (
           <span
             className="rounded-full bg-amber/15 text-amber px-1.5 py-0.2 text-[10px] font-semibold border border-amber/25"

@@ -49,7 +49,7 @@ class DayWeather(CamelModel):
     # "forecast".
     source: Optional[WeatherSource] = None
     precipitation_mm: Optional[float] = None  # the day's rain: forecast total, or the typical day's mean
-    # Local hours (0-23) the forecast expects rain in (RAINY_HOUR_* in weather.py). Empty for typical days: an
+    # Local hours (0-23) the forecast expects rain in (config weather.rainy_hour_*). Empty for typical days: an
     # average can't say when it will rain.
     rainy_hours: list[int] = Field(default_factory=list)
     # The day's highest chance of rain: the forecast's hourly maximum, or for a typical day the share of past years

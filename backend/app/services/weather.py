@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import httpx
 from google.cloud.firestore import Client as FirestoreClient
 
+from recommendation_system.config import get_recommender_config
 from recommendation_system.places.cache import TTLCache
 from recommendation_system.places.http import shared_http
 from recommendation_system.schemas import (
@@ -52,10 +53,6 @@ RAIN_DAY_MM = 1.0  # a day with at least this much rain counts as a rainy one
 ARCHIVE_LAG_DAYS = 7
 TYPICAL_CACHE = "weatherNormals"
 TYPICAL_CACHE_DAYS = 30  # a new year's data changes the average a little; past weather itself never changes
-# Forecast hours counted as rainy: likely enough and enough of it to matter for a visit outdoors.
-RAINY_HOUR_CHANCE = 50.0
-RAINY_HOUR_MM = 0.2
-
 # WMO weather interpretation codes (what Open-Meteo returns) -> short descriptions.
 WMO_CONDITIONS: dict[int, str] = {
     0: "Clear", 1: "Mostly Clear", 2: "Partly Cloudy", 3: "Cloudy",
@@ -578,6 +575,21 @@ class WeatherService:
                 out[(point, md)] = made
         return out
 
+    async def weather_by_stop(self, stops: list[StopOut], dates: list[date], today: date
+                              ) -> dict[int, dict[date, DayWeather]]:
+        """Each stop's weather on every date (the forecast in its range, a typical day past it), for planning: what
+        a stay day there would show. Stops or dates it couldn't get are left out."""
+        if not self.is_configured() or not stops or not dates:
+            return {}
+        days = [Day(date=d, day_index=i, kind="explore", stop_index=s.index, stop_name=s.name)
+                for s in stops for i, d in enumerate(dates)]
+        await self.enrich_days(days, stops=stops, today=today)
+        out: dict[int, dict[date, DayWeather]] = {}
+        for day in days:
+            if day.weather is not None and day.stop_index is not None:
+                out.setdefault(day.stop_index, {})[day.date] = day.weather
+        return out
+
     async def enrich_days(
         self,
         days: list[Day],
@@ -755,10 +767,11 @@ class WeatherService:
                         )
                         for h, p in zip(day_hours, points)
                     ]
+                    rules = get_recommender_config().weather  # what counts as a rainy hour
                     day.weather.rainy_hours = [
                         h for h, p in zip(day_hours, points)
-                        if (p.precipitation_likelihood or 0) >= RAINY_HOUR_CHANCE
-                        and (p.precipitation_mm or 0) >= RAINY_HOUR_MM
+                        if (p.precipitation_likelihood or 0) >= rules.rainy_hour_chance
+                        and (p.precipitation_mm or 0) >= rules.rainy_hour_mm
                     ]
                     chances = [p.precipitation_likelihood for p in points if p.precipitation_likelihood is not None]
                     if chances:
