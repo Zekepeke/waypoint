@@ -22,7 +22,7 @@ from recommendation_system.scheduling.day_clock import DayClock
 from recommendation_system.scheduling.regions import DayZone, plan_day_zones, zone_slack_km
 from recommendation_system.scheduling.timing import nearest_neighbor_order, sunday_weekday, visit_minutes
 from recommendation_system.scheduling.weather_rules import is_forecast, outdoor_share, rain_chance
-from recommendation_system.schemas import Activity, Day, DayWeather, SectionOut
+from recommendation_system.schemas import Activity, Day, DayReason, DayReasonCode, DayWeather, SectionOut
 
 
 Timed = tuple[list[Activity], list[ScoredCandidate], list[ScoredCandidate]]
@@ -268,6 +268,10 @@ def _drier_days_for_outdoor_zones(zones: list[DayZone], dates: list[date], weath
         zones[i], zones[j] = zones[j], zones[i]
         traded |= {i, j}
         ctx.weather_swaps[dates[i]], ctx.weather_swaps[dates[j]] = dates[j], dates[i]
+        moved = DayReason(code=DayReasonCode.RAIN_MOVED, params={
+            "from": dates[i].isoformat(), "to": dates[j].isoformat(), "chance": round(rain_chance(weathers[i]))})
+        for d in (dates[i], dates[j]):
+            ctx.day_reasons.setdefault(d, []).append(moved)
     return zones
 
 
@@ -355,7 +359,10 @@ def plan_stay(
             sc.status = "scheduled"
             sc.scheduled_date = d.isoformat()
         zone = zones[i]
-        days.append(Day(date=d, day_index=day_index_start + i, kind="explore",
+        reasons = [*ctx.day_reasons.get(d, []), *ctx.rule_reasons.get(d, []), *ctx.placement_reasons.get(d, [])]
+        if weathers[i] is not None and weathers[i].source == "typical":  # planned by what the date is usually like
+            reasons.append(DayReason(code=DayReasonCode.TYPICAL_WEATHER))
+        days.append(Day(date=d, day_index=day_index_start + i, kind="explore", reasons=reasons,
                         stop_index=stop.index, stop_name=stop.name, activities=acts,
                         pillar_place_id=zone.pillar.place.id if zone.pillar else None,
                         pillar_name=zone.pillar.place.name if zone.pillar else None,

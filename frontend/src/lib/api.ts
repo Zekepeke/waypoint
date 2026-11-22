@@ -1549,6 +1549,23 @@ export interface PlanDay {
   weather?: PlanDayWeather | null;
   transitWeather?: PlanTransitWeather | null;
   imageUrl?: string | null;
+  /** Why the planner planned the day this way (lib/dayReasons.ts words them). Absent on older plans. */
+  reasons?: PlanDayReason[];
+}
+
+/** The codes the backend uses (recommendation_system/schemas/day_reasons.py). */
+export type DayReasonCode =
+  | "rain_moved"
+  | "rain_indoor_hours"
+  | "must_visit_in_rain"
+  | "sunset"
+  | "typical_weather"
+  | "regenerated";
+
+export interface PlanDayReason {
+  code: DayReasonCode;
+  /** Dates are YYYY-MM-DD, times HH:MM. */
+  params?: Record<string, string | number | boolean>;
 }
 
 export interface PlanLeg {

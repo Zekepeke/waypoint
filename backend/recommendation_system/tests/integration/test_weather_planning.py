@@ -162,3 +162,61 @@ def test_a_must_visit_that_needs_daylight_is_still_planned_after_dark(config):
               if a.category in config.weather.daylight_categories and not a.must_visit
               and a.primary_type not in config.weather.indoor_types]
     assert others == []  # every other place that needs daylight had none left
+
+
+# ---- why: each day's reasons, given where the planner decides -----------------------------------------------------
+
+def _codes(day: Day) -> list[str]:
+    return [r.code.value for r in day.reasons]
+
+
+def test_no_weather_no_reasons(config):
+    assert all(d.reasons == [] for d in _plan(config))
+    assert all(d.reasons == [] for d in _plan(config, {d: _weather(d, chance=0) for d in DATES}))
+
+
+def test_a_traded_rainy_day_says_so_on_both_dates(config):
+    weather = {d: _weather(d, chance=90 if d == DATES[1] else 10) for d in DATES}
+    days = _plan(config, weather)
+    moved = [(d.date, r.params) for d in days for r in d.reasons if r.code.value == "rain_moved"]
+    assert len(moved) == 2 and moved[0][1] == moved[1][1]
+    params = moved[0][1]
+    assert params["from"] == DATES[1].isoformat() and params["chance"] == 90
+    assert {when for when, _ in moved} == {DATES[1], date.fromisoformat(str(params["to"]))}
+
+
+def test_rainy_hours_must_visits_in_the_rain_and_sunset_are_explained(config):
+    request = make_request(endDate="2026-11-06", mustVisit=[{"placeId": poi_id("Park Güell"), "name": "Park Güell"}],
+                           preferences={"styles": ["nature", "sightseeing", "museums"], "pace": "moderate"})
+    weather = {d: _weather(d, chance=90, rainy=tuple(range(10, 17)), sunset="16:30") for d in DATES}
+    days = _plan(config, weather, request=request)
+    rain = [r for d in days for r in d.reasons if r.code.value == "rain_indoor_hours"]
+    assert rain and all(r.params == {"from": "10:00", "to": "17:00"} for r in rain)
+    park_day = next(d for d in days if any(a.name == "Park Güell" for a in d.activities))
+    park = next(a for a in park_day.activities if a.name == "Park Güell")
+    in_rain = [r.params for r in park_day.reasons if r.code.value == "must_visit_in_rain"]
+    assert in_rain == ([{"place": "Park Güell"}] if _minutes(park.start_time) < 17 * 60 and _minutes(park.end_time) > 10 * 60
+                       else [])
+    assert all(d.reasons.count(r) == 1 for d in days for r in d.reasons)  # each said once a day
+
+    dark = _plan(config, {d: _weather(d, sunset="16:30") for d in DATES})
+    sunset = [r.params for d in dark for r in d.reasons if r.code.value == "sunset"]
+    assert sunset and all(p == {"time": "16:30"} for p in sunset)
+    assert not any(r.code.value.startswith("rain") for d in dark for r in d.reasons)  # dry: nothing about rain
+
+
+def test_a_must_visit_planned_in_the_rain_is_named(config):
+    request = make_request(endDate="2026-11-06", mustVisit=[{"placeId": poi_id("Park Güell"), "name": "Park Güell"}],
+                           preferences={"styles": ["nature", "sightseeing", "museums"], "pace": "moderate"})
+    weather = {d: _weather(d, chance=95, rainy=tuple(range(7, 23))) for d in DATES}
+    days = _plan(config, weather, request=request)
+    named = [(d.date, r.params) for d in days for r in d.reasons if r.code.value == "must_visit_in_rain"]
+    park_day = next(d.date for d in days if any(a.name == "Park Güell" for a in d.activities))
+    assert named == [(park_day, {"place": "Park Güell"})]
+
+
+def test_typical_days_say_they_are_typical(config):
+    weather = {d: _weather(d, source="typical" if d != DATES[0] else "forecast") for d in DATES}
+    days = _plan(config, weather)
+    assert "typical_weather" not in _codes(days[0])
+    assert all("typical_weather" in _codes(d) for d in days[1:])

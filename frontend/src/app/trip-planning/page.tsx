@@ -126,6 +126,7 @@ import SuggestionVoteButtons from "@/components/planning/SuggestionVoteButtons";
 import PlanRetryAlert from "@/components/planning/PlanRetryAlert";
 import FlaggedPinnedItems from "@/components/planning/FlaggedPinnedItems";
 import NearbyEventsDialog from "@/components/events/NearbyEventsDialog";
+import DayReasons from "@/components/planning/DayReasons";
 import ImportBookingDialog from "@/components/bookings/ImportBookingDialog";
 import BookingDetails from "@/components/bookings/BookingDetails";
 import {
@@ -1652,6 +1653,7 @@ function TripPlanningContent({
         dayTitle: day.dayTitle,
         dayDate: day.dayDate,
         dayWeather: day.dayWeather,
+        dayReasons: day.dayReasons,
         locations: visits,
         totalStops: visits.length,
         planDate: day.planDate,
@@ -4139,6 +4141,7 @@ function TripPlanningContent({
                             )}
                           </div>
                           )}
+                          {!communityView && <DayReasons reasons={dayGroup.dayReasons} planDate={dayGroup.planDate} />}
 
                           {/* Daily Hotel / Accommodation on the top bar */}
                           {!communityView && (

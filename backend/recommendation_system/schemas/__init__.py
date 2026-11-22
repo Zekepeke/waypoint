@@ -11,6 +11,7 @@ from recommendation_system.schemas.common import (
     TripId,
     TripType,
 )
+from recommendation_system.schemas.day_reasons import DayReason, DayReasonCode
 from recommendation_system.schemas.itinerary import (
     Activity,
     ActivityWeather,
@@ -40,6 +41,8 @@ __all__ = [
     "Counts",
     "Day",
     "DayKind",
+    "DayReason",
+    "DayReasonCode",
     "DayWeather",
     "WeatherSource",
     "HourlyForecastPoint",

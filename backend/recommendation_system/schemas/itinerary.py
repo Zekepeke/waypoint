@@ -8,6 +8,7 @@ from typing import Literal, Optional
 from pydantic import Field, model_validator
 
 from recommendation_system.schemas.common import CamelModel, DayKind, LatLngOut
+from recommendation_system.schemas.day_reasons import DayReason
 
 
 class HourlyForecastPoint(CamelModel):
@@ -156,6 +157,9 @@ class Day(CamelModel):
     weather: Optional[DayWeather] = None
     transit_weather: Optional[TransitWeather] = None
     image_url: Optional[str] = None
+    # Why the planner planned it this way (rain, sunset, typical weather): schemas/day_reasons.py. Empty on days
+    # planned without weather, and on plans made before reasons existed.
+    reasons: list[DayReason] = Field(default_factory=list)
 
 
 class StopOut(CamelModel):

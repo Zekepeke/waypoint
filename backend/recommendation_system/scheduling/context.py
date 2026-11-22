@@ -5,7 +5,7 @@ from datetime import date
 from typing import TYPE_CHECKING, Optional
 
 from recommendation_system.config import MealWindow, RecommenderConfig
-from recommendation_system.schemas import DayWeather, GenerateRequest
+from recommendation_system.schemas import DayReason, DayWeather, GenerateRequest
 
 if TYPE_CHECKING:
     from recommendation_system.scheduling.pinned import FixedBlock
@@ -35,6 +35,13 @@ class PlanContext:
     weather_by_stop: dict[int, dict[date, DayWeather]] = field(default_factory=dict)
     # Dates a rainy forecast gave another date's day to (stay.py): date -> the date whose day it now has.
     weather_swaps: dict[date, date] = field(default_factory=dict)
+    # Why each day is planned as it is (schemas/day_reasons.py), given where the planner decides: the days it traded
+    # (stay.py); what rain or sunset changed on the date (day_clock.py, from every time the date was timed: a park
+    # that can't end before dark is kept off the day while days are grouped); and what the date's last clock, the one
+    # its plan comes from, placed anyway (a must-visit in the rain).
+    day_reasons: dict[date, list[DayReason]] = field(default_factory=dict)
+    rule_reasons: dict[date, list[DayReason]] = field(default_factory=dict)
+    placement_reasons: dict[date, list[DayReason]] = field(default_factory=dict)
 
     @classmethod
     def for_request(cls, request: GenerateRequest, config: RecommenderConfig) -> "PlanContext":
