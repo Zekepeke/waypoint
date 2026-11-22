@@ -147,3 +147,18 @@ def test_places_that_need_daylight_end_before_a_winter_sunset(config):
     assert daylight and all(_minutes(a.end_time) <= _minutes("16:30") - margin for a in daylight)
     # indoor places still fill the evening
     assert any(_minutes(a.end_time) > 16 * 60 for d in days for a in _visits(d))
+
+
+def test_a_must_visit_that_needs_daylight_is_still_planned_after_dark(config):
+    """A must-visit is exempt from daylight as from rain: an observation deck (or a park) the traveler asked for is
+    planned even when the day has no daylight left for it, rather than dropped."""
+    request = make_request(endDate="2026-11-06", mustVisit=[{"placeId": poi_id("Park Güell"), "name": "Park Güell"}],
+                           preferences={"styles": ["nature", "sightseeing", "museums"], "pace": "moderate"})
+    weather = {d: _weather(d, sunset="07:30", source="typical") for d in DATES}  # daylight over before breakfast ends
+    days = _plan(config, weather, request=request)
+    park = [a for d in days for a in _visits(d) if a.name == "Park Güell"]
+    assert len(park) == 1 and park[0].must_visit and _minutes(park[0].end_time) > _minutes("07:00")
+    others = [a for d in days for a in _visits(d)
+              if a.category in config.weather.daylight_categories and not a.must_visit
+              and a.primary_type not in config.weather.indoor_types]
+    assert others == []  # every other place that needs daylight had none left

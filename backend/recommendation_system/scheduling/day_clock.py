@@ -71,11 +71,14 @@ class DayClock:
     # -- weather --
 
     def _weather_limits(self, sc: ScoredCandidate, limit: int) -> tuple[int, list[tuple[int, int]]]:
-        """The latest sc may end given daylight, and the windows it can't overlap (rain; a must-visit is exempt)."""
+        """The latest sc may end given daylight, and the windows it can't overlap (rain). A must-visit is exempt from
+        both: the traveler asked for it (an observation deck at night is still worth it), so it's never dropped."""
         cfg = self.ctx.config
+        if sc.candidate.must_visit:
+            return limit, []
         if self.daylight_end is not None and needs_daylight(sc, cfg):
             limit = min(limit, self.daylight_end)
-        blocked = self.rain if self.rain and not sc.candidate.must_visit and is_outdoor(sc, cfg) else []
+        blocked = self.rain if self.rain and is_outdoor(sc, cfg) else []
         return limit, blocked
 
     # -- pinned items --
