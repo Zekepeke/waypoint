@@ -77,6 +77,9 @@ class FlightRouteResult(_CamelModel):
     duration_text: str
     stops: int
     segments: list[FlightSegment] = []
+    # The flight home, when the search was a round trip (Duffel's second slice): its own segments, so the trip's last
+    # day can show when it leaves. Empty for a one-way search, and for options stored before it was kept.
+    return_segments: list[FlightSegment] = []
     waypoints: list[dict[str, float]] = []
     booking_url: Optional[str] = None
     is_live: bool = True

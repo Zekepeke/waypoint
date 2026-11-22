@@ -75,8 +75,17 @@ interface Layout {
    * above; and the bottom of the site's nav bar, which the sun stays under. */
   shelfHeadLeft: number;
   shelfHeadTop: number;
-  /** The right edge of the trips scene's title ("Start from someone else's good idea"). */
+  /** The right edge of the trips scene's title ("Start from someone else's good idea"), and its first line's middle
+   * (document y): the sun rides beside it, in the room to its right. */
   shelfTitleRight: number;
+  shelfTitleLineMid: number;
+  /** How far right that room goes: the left edge of what sits beside the title (the shelf's side column), or the
+   * screen's edge. */
+  shelfRoomRight: number;
+  /** The "Browse the full collection" button (its right edge, and middle as a document y): beside it instead, when
+   * the title leaves no room (phones). */
+  shelfBrowseRight: number;
+  shelfBrowseMid: number;
   navBottom: number;
 }
 
@@ -122,18 +131,33 @@ function measure(vh: number, pxPerUnit: number): Layout | null {
   // The title's text, not its box (a heading's box runs the width of its column).
   const title = trips.el.querySelector<HTMLElement>("h2");
   let titleRight = headBox ? headBox.right : 64;
+  let titleLineMid = headBox ? headBox.bottom + window.scrollY + 40 : trips.top;
+  let titleBottom = titleLineMid;
   if (title) {
     const range = document.createRange();
     range.selectNodeContents(title);
     const rects = [...range.getClientRects()];
-    if (rects.length) titleRight = Math.max(...rects.map((r) => r.right));
+    if (rects.length) {
+      titleRight = Math.max(...rects.map((r) => r.right));
+      titleLineMid = (rects[0].top + rects[0].bottom) / 2 + window.scrollY;
+      titleBottom = Math.max(...rects.map((r) => r.bottom)) + window.scrollY;
+    }
   }
+  // What sits beside the title, if anything (the side column with Browse the full collection and the filters):
+  // the room for the sun ends where it starts, when it's level with the title.
+  const side = trips.el.querySelector<HTMLElement>(".lp-shelf-side")?.getBoundingClientRect();
+  const besideTitle = side && side.left > titleRight && side.top + window.scrollY < titleBottom;
+  const browse = trips.el.querySelector<HTMLElement>(".lp-shelf-browse")?.getBoundingClientRect();
   const nav = document.querySelector("header");
   return {
     stations, finalReveal, ctaContentTop, ctaContentBottom,
     shelfHeadLeft: headBox ? headBox.left : 64,
     shelfHeadTop: headBox ? headBox.top + window.scrollY : trips.top,
     shelfTitleRight: titleRight,
+    shelfTitleLineMid: titleLineMid,
+    shelfRoomRight: besideTitle && side ? side.left : document.documentElement.clientWidth,
+    shelfBrowseRight: browse ? browse.right : document.documentElement.clientWidth,
+    shelfBrowseMid: browse ? (browse.top + browse.bottom) / 2 + window.scrollY : titleLineMid,
     navBottom: nav ? Math.max(0, nav.getBoundingClientRect().bottom) : 0,
   };
 }
@@ -296,10 +320,21 @@ export default function Landscape() {
       if (travelSun && travelMoon) {
         const r = travelSun.offsetWidth / 2;
         const lift = vh * 0.08;
+        // Where it rides up: beside the title's first line, in the room to its right (clear of the hero above, so
+        // it's whole the whole way); on phones, where the title takes the width, beside the Browse button; else just
+        // above the heading.
+        const edge = Math.min(layout.shelfRoomRight, vw) - 16;
+        const besideTitle = layout.shelfTitleRight + SUN_GAP * 2 + r;
+        const besideBrowse = Math.max(layout.shelfBrowseRight + SUN_GAP + r, edge - r);
+        const [rideX, rideY] = besideTitle + r <= edge
+          ? [Math.min(besideTitle + 0.25 * (edge - r - besideTitle), edge - r), layout.shelfTitleLineMid]
+          : layout.shelfBrowseRight + SUN_GAP + 2 * r <= vw - 16
+          ? [besideBrowse, layout.shelfBrowseMid]
+          : [layout.shelfHeadLeft + r + 8, layout.shelfHeadTop - SUN_GAP - r];
         const pos = sunAt(y, {
-          x0: layout.shelfHeadLeft + r + 8,
-          xApex: Math.min(layout.shelfTitleRight + SUN_GAP * 2 + r, vw - r - 16),
-          riding: layout.shelfHeadTop - SUN_GAP - r,
+          x0: rideX,
+          xApex: rideX,
+          riding: rideY,
           startY: vh,
           apexY: Math.max(layout.navBottom + SUN_GAP + r + lift * 0.75, vh * 0.12),
           lift,

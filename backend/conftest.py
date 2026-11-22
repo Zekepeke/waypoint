@@ -29,3 +29,17 @@ def _fresh_place_service_pacing() -> None:
     from recommendation_system.places.geoapify import reset_geoapify_state
 
     reset_geoapify_state()
+
+
+@pytest.fixture(autouse=True)
+def _no_live_flight_searches(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Planning a trip looks for its flight first when it has none yet (recommendation_system/api/router.py), and .env
+    may hold real flight provider keys: no test searches for real. A test that wants a flight stores one on the trip,
+    or patches these itself."""
+    from app.routers import trips
+
+    async def none_found(*args: object, **kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(trips, "get_destination_flight_route", none_found)
+    monkeypatch.setattr(trips, "get_multi_destination_flight_route", none_found)

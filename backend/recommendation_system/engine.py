@@ -15,7 +15,8 @@ from recommendation_system.places import PlacesClient
 from recommendation_system.places.opening_hours import parse_opening_hours
 from recommendation_system.scheduling import PlanContext, plan_road_trip, plan_stay
 from recommendation_system.scheduling.pinned import FixedBlock, blocks_by_day, is_venue, skipped_meal_warnings
-from recommendation_system.scheduling.hub_trip import departure_day, plan_hub_trip
+from recommendation_system.scheduling.flights import arrivals, transit_title
+from recommendation_system.scheduling.hub_trip import departure_day, plan_hub_trip, transit_days
 from recommendation_system.schemas import (
     BudgetSummary,
     Counts,
@@ -304,6 +305,10 @@ def _plan_once(
     segments = _Segments(scored, ctx)
 
     dates = [request.start_date + timedelta(days=i) for i in range(request.day_count)]
+    # Nothing planned before the traveler lands: days still in the air, and a late start on the day they land
+    # (scheduling/flights.py). None of either without flight times.
+    landed = arrivals(request, dates, config)
+    ctx.day_starts, ctx.in_transit = landed.starts, landed.in_transit
 
     if request.trip_type == "destination":
         num_stops = len(pool.stops)
@@ -317,9 +322,11 @@ def _plan_once(
             # The days at the destination, then a last day that is only the way home (a day trip has just its day).
             stay_dates = dates[:-1] if len(dates) > 1 else dates
             stop_days = {0: len(stay_dates)}
-            days = plan_stay(
-                stay_dates, pool.stops[0], pool.bubbles, segments.activities("stop:0"),
-                segments.meals("stop:0"), ctx, 0
+            # The days spent getting there first, then the days at the destination from the day the traveler lands.
+            days = transit_days(stay_dates, ctx, 0, 0, transit_title(home, pool.stops[0].name))
+            days += plan_stay(
+                [d for d in stay_dates if d not in ctx.in_transit], pool.stops[0], pool.bubbles,
+                segments.activities("stop:0"), segments.meals("stop:0"), ctx, len(days)
             )
             if len(dates) > 1:
                 days.append(departure_day(dates[-1], len(days), pool.stops[0].name, home))

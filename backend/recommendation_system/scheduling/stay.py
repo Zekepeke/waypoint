@@ -121,6 +121,23 @@ def _time_in_order(
     return day_clock.activities, placed, unplaced
 
 
+def _within(picks: list[ScoredCandidate], cap: int) -> list[ScoredCandidate]:
+    """A short day's starting picks (pillar first) cut down to `cap`: every must-visit stays, then the others in
+    order while there's room."""
+    if len(picks) <= cap:
+        return picks
+    musts = sum(1 for sc in picks if sc.candidate.must_visit)
+    room = max(0, cap - musts)
+    out: list[ScoredCandidate] = []
+    for sc in picks:
+        if sc.candidate.must_visit:
+            out.append(sc)
+        elif room > 0:
+            out.append(sc)
+            room -= 1
+    return out
+
+
 class _DayGroups:
     """Which places go on which day, checked for feasibility with placeholder meals.
     A place only joins a day whose zone reaches it, so days stay in their part of the city."""
@@ -130,11 +147,15 @@ class _DayGroups:
         self.zones = zones
         self.slack_km = slack_km
         self.ctx = ctx
-        self.groups: list[list[ScoredCandidate]] = [list(zone.picks) for zone in zones]
+        # How many activities each day gets: fewer on a day the traveler lands (PlanContext.activities_on).
+        self.caps = [ctx.activities_on(d) for d in dates]
+        self.groups: list[list[ScoredCandidate]] = [
+            list(zone.picks) if cap >= ctx.activities_per_day else _within(list(zone.picks), cap)
+            for zone, cap in zip(zones, self.caps)]
 
     @property
     def full(self) -> bool:
-        return all(len(g) >= self.ctx.activities_per_day for g in self.groups)
+        return all(len(g) >= cap for g, cap in zip(self.groups, self.caps))
 
     def retime(self, i: int) -> list[ScoredCandidate]:
         """Re-time day i, keep what fits, return what doesn't. The day's pillar is the last thing to go: its weakest
@@ -158,7 +179,7 @@ class _DayGroups:
         """Add sc to day i if it has room, its zone reaches sc, and it can still be timed with it.
         A must-visit needs neither room nor reach."""
         must = sc.candidate.must_visit
-        if not must and len(self.groups[i]) >= self.ctx.activities_per_day:
+        if not must and len(self.groups[i]) >= self.caps[i]:
             return False
         if not must and not self.zones[i].reaches(sc.place.location, self.slack_km):
             return False
@@ -201,6 +222,20 @@ def _open_that_day(sc: Optional[ScoredCandidate], day: date) -> bool:
         return True
     weekday = sunday_weekday(day)
     return any(p.get("close") is None or (p.get("open") or {}).get("day") == weekday for p in periods)
+
+
+def _best_zones_to_longest_days(zones: list[DayZone], dates: list[date], ctx: PlanContext) -> list[DayZone]:
+    """The sections (best pillar first) handed out so the days with the most hours get the best: a day the traveler
+    lands in the afternoon gets a lighter part of the city, not the trip's headline sight it has no time for. With
+    every day the same length, the order is unchanged."""
+    hours = [ctx.sleep - ctx.wake_on(d) for d in dates]
+    if len(set(hours)) <= 1:
+        return zones
+    longest_first = sorted(range(len(dates)), key=lambda i: -hours[i])  # stable: date order among equals
+    out: list[DayZone] = list(zones)
+    for zone, i in zip(zones, longest_first):
+        out[i] = zone
+    return out
 
 
 def _days_their_pillars_are_open(zones: list[DayZone], dates: list[date]) -> list[DayZone]:
@@ -262,7 +297,8 @@ def plan_stay(
     if not dates:
         return []
     per_day = ctx.activities_per_day
-    zones = _days_their_pillars_are_open(plan_day_zones(activities, bubbles, len(dates), per_day, ctx.config), dates)
+    zones = plan_day_zones(activities, bubbles, len(dates), per_day, ctx.config)
+    zones = _days_their_pillars_are_open(_best_zones_to_longest_days(zones, dates, ctx), dates)
     plan = _DayGroups(dates, zones, zone_slack_km(bubbles), ctx)
 
     leftovers = [sc for i in range(len(dates)) for sc in plan.retime(i)]
@@ -273,7 +309,7 @@ def plan_stay(
     chosen = {id(sc) for group in plan.groups for sc in group} | {id(sc) for sc in leftovers}
     for i, zone in enumerate(zones):
         for sc in zone.places:
-            if len(plan.groups[i]) >= per_day:
+            if len(plan.groups[i]) >= plan.caps[i]:
                 break
             if id(sc) not in chosen and plan.try_add(i, sc):
                 chosen.add(id(sc))

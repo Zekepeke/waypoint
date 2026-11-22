@@ -95,6 +95,55 @@ def test_generate_returns_plan_and_stores_it(client):
     assert len(store.saved["trip-1"]["recs"]) == body["counts"]["total"]
 
 
+def _flying_trip(arrive_at: str) -> TripOut:
+    """owned_trip, with the flight Waypoint found for it: Chicago to Barcelona, landing at `arrive_at`."""
+    airport = lambda code: {"iata": code, "name": code, "latitude": 0, "longitude": 0}  # noqa: E731
+    flight = {"originAirport": airport("ORD"), "destinationAirport": airport("BCN"), "airline": "Iberia",
+              "flightNumber": "IB1", "durationText": "9h", "stops": 0, "priceUsd": 700,
+              "segments": [{"origin": airport("ORD"), "destination": airport("BCN"), "airline": "Iberia",
+                            "flightNumber": "IB1", "departingAt": "2026-11-01T22:00:00", "arrivingAt": arrive_at,
+                            "duration": "9h"}]}
+    trip = owned_trip().model_dump(by_alias=True)
+    return TripOut.model_validate({**trip, "endDate": "2026-11-04",
+                                   "flightRoute": {"hasFlight": True, "flight": flight, "options": [flight]}})
+
+
+def test_the_plan_starts_after_the_trips_flight_lands(client, monkeypatch):
+    api, _, _ = client
+    monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, trip_id: _flying_trip("2026-11-02T13:00:00"))
+    res = api.post("/trips/trip-1/generate?expectedVersion=0", json={**BODY, "endDate": "2026-11-04"})
+    assert res.status_code == 200, res.text
+    first = res.json()["days"][0]
+    assert first["activities"] and min(a["startTime"] for a in first["activities"]) >= "14:30"
+
+
+def test_a_flight_that_lands_the_next_morning_makes_the_first_day_one_of_getting_there(client, monkeypatch):
+    api, _, _ = client
+    monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, trip_id: _flying_trip("2026-11-03T08:55:00"))
+    days = api.post("/trips/trip-1/generate?expectedVersion=0", json={**BODY, "endDate": "2026-11-04"}).json()["days"]
+    assert [d["kind"] for d in days] == ["transit", "explore", "departure"]
+    assert days[0]["activities"] == []
+
+
+def test_a_trips_flight_is_looked_for_before_its_first_plan(client, monkeypatch):
+    api, _, _ = client
+    looked: list[str] = []
+
+    async def found_none(refresh, trip, caller, db):  # type: ignore[no-untyped-def]
+        from app.schemas.flights import FlightRouteResponse
+
+        looked.append(trip.id)
+        return FlightRouteResponse(has_flight=False)
+
+    monkeypatch.setattr("app.routers.trips._trip_flight_route", found_none)
+    res = api.post("/trips/trip-1/generate?expectedVersion=0", json=BODY)
+    assert res.status_code == 200 and looked == ["trip-1"]
+    # A trip that already has its flight (or knows there's none) isn't searched again.
+    monkeypatch.setattr("app.repositories.trips.get_trip", lambda db, trip_id: _flying_trip("2026-11-02T09:00:00"))
+    api.post("/trips/trip-1/generate?expectedVersion=0", json=BODY)
+    assert looked == ["trip-1"]
+
+
 def test_changing_dates_reuses_the_stored_search(client):
     api, _, clients = client
     api.post("/trips/trip-1/generate?expectedVersion=0", json=BODY)
