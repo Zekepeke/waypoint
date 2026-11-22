@@ -30,3 +30,6 @@ serviceAccountKey.json
 
 # Firebase emulator logs
 *-debug.log
+
+# DEV_WEATHER_OVERRIDES files (weather for tests and demos): never committed
+.dev-weather*.json

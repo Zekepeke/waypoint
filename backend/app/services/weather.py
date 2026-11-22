@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
+import json
 from datetime import date, datetime, timedelta, timezone
 import logging
 import math
+import os
 import time
 from typing import Any, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -281,6 +283,73 @@ def _typical_key(point: Point, month_day: str) -> str:
 _typicals: TTLCache[dict[str, Any]] = TTLCache(TYPICAL_CACHE_DAYS * 86400.0, max_items=5000)
 
 
+# ---- developer overrides (DEV_WEATHER_OVERRIDES) ---------------------------------------------------------------
+
+_override_files: dict[str, tuple[float, dict[date, dict[str, Any]]]] = {}  # path -> (mtime, overrides as read)
+_warned_production = False
+
+
+def dev_overrides_path(path: str) -> Optional[str]:
+    """The overrides file to use: none in production (VERCEL_ENV=production), where setting one is logged once."""
+    global _warned_production
+    if not path:
+        return None
+    if os.environ.get("VERCEL_ENV") == "production":
+        if not _warned_production:
+            logger.error("DEV_WEATHER_OVERRIDES is set in production: ignored, real weather is used")
+            _warned_production = True
+        return None
+    return path
+
+
+def read_overrides(path: Optional[str]) -> dict[date, dict[str, Any]]:
+    """The file's overrides by date, read again whenever it changes (so a demo can edit it without a restart).
+    A file that can't be read or parsed counts as none, with a warning."""
+    if not path:
+        return {}
+    try:
+        mtime = os.path.getmtime(path)
+        cached = _override_files.get(path)
+        if cached is not None and cached[0] == mtime:
+            return cached[1]
+        with open(path, encoding="utf-8") as fh:
+            raw = json.load(fh)
+        found = {date.fromisoformat(k): v for k, v in raw.items() if isinstance(v, dict)}
+    except (OSError, ValueError, AttributeError) as exc:
+        logger.warning("DEV_WEATHER_OVERRIDES %s couldn't be read: %r", path, exc)
+        return {}
+    _override_files[path] = (mtime, found)
+    return found
+
+
+def overridden(base: Optional[DayWeather], day: date, override: dict[str, Any]) -> DayWeather:
+    """The day's weather with the override laid over it (what it doesn't set stays as it was), as source "override":
+    the planner treats it exactly like a forecast. Its rainy hours are rainy in the hourly curve too."""
+    weather = base.model_copy(deep=True) if base is not None else DayWeather()
+    chance = override.get("precipitationChance")
+    rainy = sorted({int(h) for h in override.get("rainyHours") or [] if 0 <= int(h) <= 23})
+    updates: dict[str, Any] = {"source": "override", "is_historical_average": False, "rainy_hours": rainy}
+    if chance is not None:
+        updates.update(precipitation_likelihood=float(chance), max_precipitation_chance=float(chance))
+    for key, field in (("precipitationMm", "precipitation_mm"), ("high", "max_temperature"),
+                       ("low", "min_temperature"), ("condition", "condition")):
+        if override.get(key) is not None:
+            updates[field] = override[key]
+    if chance is not None and chance >= 50 and "condition" not in override:
+        updates["condition"] = "Rain"
+    for key in ("sunrise", "sunset"):
+        if override.get(key):
+            updates[key] = f"{day.isoformat()}T{override[key]}"
+    weather = weather.model_copy(update=updates)
+    hourly = {p.time: p for p in weather.hourly_forecast}
+    for hour in rainy:
+        label = f"{hour:02d}:00"
+        point = hourly.get(label) or HourlyForecastPoint(time=label)
+        hourly[label] = point.model_copy(update={"precipitation_likelihood": float(chance or 100), "condition": "Rain"})
+    weather.hourly_forecast = sorted(hourly.values(), key=lambda p: p.time)
+    return weather
+
+
 class WeatherUnavailable(Exception):
     """Open-Meteo couldn't be reached (connection failed or timed out)."""
 
@@ -352,10 +421,11 @@ class WeatherService:
     from its archive past the forecast's range."""
 
     def __init__(self, enabled: bool = True, client: Optional[httpx.AsyncClient] = None,
-                 db: Optional[FirestoreClient] = None) -> None:
+                 db: Optional[FirestoreClient] = None, overrides_path: Optional[str] = None) -> None:
         self.enabled = enabled
         self._client = client
         self._db = db  # the typical days' cache (weatherNormals); None keeps them in memory only
+        self._overrides_path = overrides_path  # DEV_WEATHER_OVERRIDES, already refused in production
 
     def is_configured(self) -> bool:
         """Open-Meteo needs no key; weather can still be switched off (ENABLE_WEATHER=false)."""
@@ -826,7 +896,26 @@ class WeatherService:
                         waypoints=transit_waypoints,
                     )
 
+        self._apply_overrides(days, today)
         return days
+
+    def _apply_overrides(self, days: list[Day], today: date) -> None:
+        """Developer overrides (DEV_WEATHER_OVERRIDES) over the days they name, at any distance; visits on them take
+        their hour from the overridden curve."""
+        overrides = read_overrides(self._overrides_path)
+        for day in days:
+            override = overrides.get(day.date)
+            if override is None or (day.date - today).days < 0:
+                continue
+            day.weather = overridden(day.weather, day.date, override)
+            hours = {(day.date, int(p.time[:2])): ActivityWeather(
+                temperature=p.temperature, precipitation_likelihood=p.precipitation_likelihood,
+                precipitation_mm=p.precipitation_mm, condition=p.condition, time=p.time)
+                for p in day.weather.hourly_forecast}
+            for act in day.activities:
+                matched = _match_activity_hourly(day.date, act.start_time, act.end_time, hours)
+                if matched is not None:
+                    act.weather = matched
 
 
 def _daily_params(days: int) -> dict[str, Any]:
