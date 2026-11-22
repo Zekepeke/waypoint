@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { FlightRouteResult, PlanDay, StayHotels } from "@/lib/api";
+import type { FlightRouteResult, PinnedItem, PlanDay, StayHotels } from "@/lib/api";
 import { buildTripLogistics } from "@/lib/calendarLogistics";
 
 const DATES = ["2026-06-01", "2026-06-02", "2026-06-03", "2026-06-04"];
@@ -70,5 +70,61 @@ describe("buildTripLogistics", () => {
       stays: [stay("Paris", "2026-06-01", "2026-06-03", ["2026-06-01", "2026-06-02"])],
     });
     expect(byDay.size).toBe(0);
+  });
+});
+
+
+describe("buildTripLogistics with imported bookings", () => {
+  const booking = (id: string, date: string, startTime: string, endTime: string,
+                   b: Partial<NonNullable<PinnedItem["booking"]>>): PinnedItem => ({
+    id, title: b.type === "hotel" ? "The Jane" : `Flight ${id}`, date, startTime, endTime, kind: "booking",
+    addedBy: "u1", addedAt: "", flagged: false, venue: { name: "x", lat: 0, lng: 0 },
+    booking: { type: "flight", ...b },
+  });
+  const hotel = booking("h1", "2026-06-01", "15:00", "15:30",
+                        { type: "hotel", endDate: "2026-06-04", endTime: "11:00", confirmationNumber: "JANE-77" });
+  const suggested = { hasHotels: true, destination: "LA", nights: 3, options: [], budgetOptions: [],
+                      hotel: { id: "s", name: "Suggested Inn", totalPriceUsd: 500 } } as unknown as StayHotels["hotels"];
+
+  it("checks in and out of a booked hotel at its times, in place of the suggested one", () => {
+    const byDay = buildTripLogistics({
+      dates: DATES, tripType: "destination", destinationName: "Los Angeles, CA", hotelOptions: suggested,
+      pinnedItems: [hotel],
+    });
+    const all = [...byDay.values()].flat();
+    expect(all.some((i) => i.title.includes("Suggested Inn"))).toBe(false);
+    expect(byDay.get("2026-06-01")?.find((i) => i.kind === "checkin")).toMatchObject({
+      title: "Check in: The Jane", time: "15:00", detail: "3 nights · Booked · Confirmation JANE-77",
+    });
+    expect(byDay.get("2026-06-02")?.map((i) => i.title)).toEqual(["Night at The Jane"]);
+    expect(byDay.get("2026-06-04")?.[0]).toMatchObject({ kind: "checkout", title: "Check out: The Jane", time: "11:00" });
+  });
+
+  it("keeps the suggested hotel on the nights a booking doesn't cover, and shows a booking with hotels off", () => {
+    const short = booking("h2", "2026-06-01", "15:00", "15:30", { type: "hotel", endDate: "2026-06-02", endTime: "10:00" });
+    const byDay = buildTripLogistics({
+      dates: DATES, tripType: "destination", destinationName: "LA", hotelOptions: suggested, pinnedItems: [short],
+    });
+    expect(byDay.get("2026-06-03")?.map((i) => i.title)).toEqual(["Night at Suggested Inn"]);
+    expect(byDay.get("2026-06-04")?.[0].title).toBe("Check out: Suggested Inn");
+    const off = buildTripLogistics({ dates: DATES, tripType: "destination", hotelsEnabled: false, pinnedItems: [short] });
+    expect(off.get("2026-06-02")?.[0].title).toBe("Check out: The Jane");
+  });
+
+  it("a booked flight home replaces the return, and a booked flight there says the way home isn't booked", () => {
+    const out = booking("out", "2026-06-01", "08:05", "10:40", {
+      endTime: "10:40", confirmationNumber: "SKY4R7",
+      flight: { fromAirport: "ORD", toAirport: "LAX", airline: "Delta", flightNumber: "DL 1" },
+    });
+    const bookedHome = { ...flight([]), id: "booking-out", provider: "booking" as const };
+    const there = buildTripLogistics({ dates: DATES, tripType: "destination", homeFlight: bookedHome, pinnedItems: [out] });
+    expect(there.get("2026-06-01")).toEqual([expect.objectContaining({
+      title: "Flight ORD → LAX", time: "08:05", endTime: "10:40", detail: "Delta DL 1 · Booked · Confirmation SKY4R7",
+    })]);
+    expect(there.get("2026-06-04")?.[0]).toMatchObject({ title: "Return flight LAX → ORD", detail: "Not booked yet" });
+
+    const back = booking("back", "2026-06-04", "17:00", "23:10", { flight: { fromAirport: "LAX", toAirport: "ORD" } });
+    const home = buildTripLogistics({ dates: DATES, tripType: "destination", homeFlight: bookedHome, pinnedItems: [out, back] });
+    expect(home.get("2026-06-04")?.map((i) => i.title)).toEqual(["Flight LAX → ORD"]);
   });
 });

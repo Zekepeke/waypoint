@@ -5,6 +5,8 @@ import {
   bookingEndsLine,
   bookingFileProblem,
   bookedFlights,
+  bookedHotelsByDate,
+  cardBookingIds,
   slotAmongAll,
   withoutFlightStops,
   bookingOf,
@@ -211,5 +213,35 @@ describe("flight stops in the itinerary", () => {
     expect(slotAmongAll([arrival[0]], FLIGHTS, 0, true)).toBe(1); // an afternoon landing: still after it
     expect(slotAmongAll([departure[2]], FLIGHTS, 0)).toBe(0);
     expect(slotAmongAll([], FLIGHTS, 0)).toBe(0);
+  });
+});
+
+describe("bookedHotelsByDate", () => {
+  const hotel = (id: string, date: string, booking: Partial<PinnedItem["booking"]> = {}): PinnedItem => ({
+    id, title: `Hotel ${id}`, date, startTime: "15:00", endTime: "15:30", kind: "booking", addedBy: "u1", addedAt: "",
+    flagged: false, venue: { name: `Hotel ${id}`, lat: 40.75, lng: -73.98 },
+    booking: { type: "hotel", confirmationNumber: "HX-1", endDate: "2026-12-22", endTime: "11:00", ...booking },
+  });
+
+  it("covers each night from check-in and the check-out day", () => {
+    const days = bookedHotelsByDate([hotel("a", "2026-12-19")]);
+    expect([...days.keys()]).toEqual(["2026-12-19", "2026-12-20", "2026-12-21", "2026-12-22"]);
+    expect(days.get("2026-12-19")).toMatchObject({
+      name: "Hotel a", confirmationNumber: "HX-1", checkIn: "Check-in Sat, Dec 19 at 15:00",
+      checkOut: "Check-out Tue, Dec 22 at 11:00", isCheckOutDay: false,
+    });
+    expect(days.get("2026-12-22")?.isCheckOutDay).toBe(true);
+  });
+
+  it("covers just its night without a check-out date, and the first saved keeps a shared date", () => {
+    const days = bookedHotelsByDate([hotel("b", "2026-12-21", { endDate: null }), hotel("a", "2026-12-19")]);
+    expect(days.get("2026-12-21")?.id).toBe("a");
+    expect(bookedHotelsByDate([hotel("b", "2026-12-21", { endDate: null })]).size).toBe(1);
+  });
+
+  it("puts flights and hotels on cards, and leaves restaurants and tours in the itinerary", () => {
+    const tour = { ...hotel("t", "2026-12-20"), booking: { type: "tour" as const } };
+    const event = { ...hotel("e", "2026-12-20"), kind: "event" as const, booking: null };
+    expect([...cardBookingIds([hotel("a", "2026-12-19"), tour, event])]).toEqual(["a"]);
   });
 });

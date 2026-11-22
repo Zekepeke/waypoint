@@ -285,6 +285,7 @@ export default function TripCompanion({
     hotelsEnabled: trip.preferences?.suggestHotels !== false,
     stays: trip.stayHotels ?? null,
     hotelOptions: trip.hotelOptions ?? null,
+    pinnedItems: trip.pinnedItems ?? null,
   }), [plan, trip]);
   const dayLogistics = logistics.get(current?.planDate?.slice(0, 10) ?? "") ?? [];
   const morning = dayLogistics.filter((i) => i.when === "start");

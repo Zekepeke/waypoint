@@ -285,3 +285,64 @@ export function slotAmongAll<T extends { id: string; pinnedId?: string | null }>
   const flight = all.findIndex((loc) => isFlightStop(loc, flightIds));
   return flight >= 0 ? flight : all.length;
 }
+
+/** An imported hotel as a day's hotel bar shows it, in place of the hotel suggested for that night. */
+export interface BookedHotelDay {
+  /** Its pinned item's id. */
+  id: string;
+  name: string;
+  address: string | null;
+  confirmationNumber: string | null;
+  /** "Check-in Sat, Dec 19 at 15:00" */
+  checkIn: string;
+  /** "Check-out Wed, Dec 23 at 11:00", or null when the confirmation didn't say. */
+  checkOut: string | null;
+  /** This day is the stay's check-out: the traveler leaves it, no night there. */
+  isCheckOutDay: boolean;
+}
+
+/** "YYYY-MM-DD" one day later. */
+function nextDate(iso: string): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  const next = new Date(Date.UTC(y, m - 1, d + 1));
+  return next.toISOString().slice(0, 10);
+}
+
+/** Each day an imported hotel covers, by date: every night from check-in up to check-out, and the check-out day
+ * itself. A hotel without a check-out date covers its check-in night. The first booking saved for a date wins. */
+export function bookedHotelsByDate(items: PinnedItem[] | null | undefined): Map<string, BookedHotelDay> {
+  const byDate = new Map<string, BookedHotelDay>();
+  const hotels = (items ?? [])
+    .filter((item) => item.kind === "booking" && item.booking?.type === "hotel")
+    .sort((a, b) => a.date.localeCompare(b.date));
+  for (const item of hotels) {
+    const booking = item.booking!;
+    const checkOutDate = booking.endDate && booking.endDate > item.date ? booking.endDate : null;
+    const at = (time?: string | null) => (time ? ` at ${time}` : "");
+    const base = {
+      id: item.id,
+      name: item.title,
+      address: booking.address ?? null,
+      confirmationNumber: booking.confirmationNumber ?? null,
+      checkIn: `Check-in ${weekdayDate(item.date)}${at(item.startTime)}`,
+      checkOut: checkOutDate ? `Check-out ${weekdayDate(checkOutDate)}${at(booking.endTime)}` : null,
+    };
+    // Bounded, so a mistyped year can't loop for long (a booking is checked against the trip's days anyway).
+    for (let date = item.date, n = 0; n < 60 && (date === item.date || (checkOutDate && date <= checkOutDate)); n++) {
+      if (!byDate.has(date)) byDate.set(date, { ...base, isCheckOutDay: date === checkOutDate });
+      if (!checkOutDate) break;
+      date = nextDate(date);
+    }
+  }
+  return byDate;
+}
+
+/** The imported bookings shown on a card (flights on the flight card, hotels in the days' hotel bars) instead of
+ * as stops in the itinerary. */
+export function cardBookingIds(items: PinnedItem[] | null | undefined): Set<string> {
+  return new Set(
+    (items ?? [])
+      .filter((item) => item.kind === "booking" && (item.booking?.type === "flight" || item.booking?.type === "hotel"))
+      .map((item) => item.id),
+  );
+}

@@ -2,6 +2,7 @@ import type {
   FlightRouteResult,
   HotelOption,
   HotelSearchResponse,
+  PinnedItem,
   PlanDay,
   SideTripFlights,
   StayHotels,
@@ -47,6 +48,9 @@ export interface LogisticsInputs {
   stays?: StayHotels[] | null;
   /** A single-destination trip's one hotel, for when it has no stays. */
   hotelOptions?: HotelSearchResponse | null;
+  /** The trip's pinned items: its imported flights and hotels are the trip's own, in place of the suggested ones
+   * (whatever the suggestion settings). */
+  pinnedItems?: PinnedItem[] | null;
 }
 
 const LATE_FROM = 15 * 60; // a flight leaving at 3 PM or later goes after the day's visits
@@ -166,6 +170,61 @@ function stayItems(
   return out;
 }
 
+/** "Booked · Confirmation SKY4R7" */
+function bookedDetail(item: PinnedItem, ...more: (string | null | undefined)[]): string {
+  const number = item.booking?.confirmationNumber;
+  return [...more.filter(Boolean), "Booked", number ? `Confirmation ${number}` : null].filter(Boolean).join(" · ");
+}
+
+/** An imported flight on its day, at its booked times. */
+function bookedFlightItem(item: PinnedItem): CalendarLogisticsItem {
+  const flight = item.booking?.flight;
+  const route = flight?.fromAirport && flight.toAirport ? `${flight.fromAirport} → ${flight.toAirport}` : null;
+  return {
+    id: `booking-${item.id}`,
+    kind: "flight",
+    date: item.date,
+    when: minutes(item.startTime) >= LATE_FROM ? "end" : "start",
+    time: item.startTime,
+    endTime: item.booking?.endTime ?? item.endTime,
+    title: route ? `Flight ${route}` : item.title,
+    detail: bookedDetail(item, [flight?.airline, flight?.flightNumber].filter(Boolean).join(" ") || null),
+  };
+}
+
+/** Imported hotels' check-in (at its time), nights and check-out (at its time), on the trip's dates. A date two of
+ * them share keeps the one checked into first. */
+function bookedStayItems(stays: PinnedItem[], dates: string[]): CalendarLogisticsItem[] {
+  const out: CalendarLogisticsItem[] = [];
+  const taken = new Set<string>();
+  for (const item of [...stays].sort((a, b) => a.date.localeCompare(b.date))) {
+    const booking = item.booking!;
+    const checkOut = booking.endDate && booking.endDate > item.date ? booking.endDate : null;
+    const nights = checkOut ? nightsBetween(item.date, checkOut, dates) : [item.date];
+    const add = (entry: CalendarLogisticsItem) => {
+      if (!dates.includes(entry.date) || taken.has(`${entry.date}-${entry.kind}`)) return;
+      taken.add(`${entry.date}-${entry.kind}`);
+      out.push(entry);
+    };
+    add({
+      id: `booking-${item.id}-in`, kind: "checkin", date: item.date, when: "end", time: item.startTime,
+      title: `Check in: ${item.title}`,
+      detail: bookedDetail(item, checkOut ? `${nights.length} night${nights.length === 1 ? "" : "s"}` : null),
+    });
+    for (const d of nights) {
+      if (d !== item.date) {
+        add({ id: `booking-${item.id}-night-${d}`, kind: "night", date: d, when: "end", title: `Night at ${item.title}`,
+              detail: "Booked" });
+      }
+    }
+    if (checkOut) {
+      add({ id: `booking-${item.id}-out`, kind: "checkout", date: checkOut, when: "start", time: booking.endTime ?? null,
+            title: `Check out: ${item.title}`, detail: bookedDetail(item) });
+    }
+  }
+  return out;
+}
+
 function nightsBetween(checkIn: string, checkOut: string, dates: string[]): string[] {
   return dates.filter((d) => d >= checkIn && d < checkOut);
 }
@@ -178,9 +237,19 @@ export function buildTripLogistics(input: LogisticsInputs): Map<string, Calendar
   const last = dates[dates.length - 1];
   if (!first || !last) return new Map();
 
-  // The flight there (destination trips); the one back is added after the side trips' (below).
+  // Imported bookings: their flights, and the hotels in place of the suggested ones on the dates they cover.
+  const bookedFlights = (input.pinnedItems ?? []).filter((i) => i.kind === "booking" && i.booking?.type === "flight");
+  const bookedStays = (input.pinnedItems ?? []).filter((i) => i.kind === "booking" && i.booking?.type === "hotel");
+  for (const item of bookedFlights) {
+    if (!dates.includes(item.date)) continue;
+    items.push(bookedFlightItem(item));
+  }
+
+  // The flight there (destination trips); the one back is added after the side trips' (below). A booked one is in
+  // the imported flights already.
   const home = input.homeFlight ?? null;
-  if (input.tripType === "destination" && home) {
+  const homeBooked = home?.provider === "booking";
+  if (input.tripType === "destination" && home && !homeBooked) {
     items.push(...flightItems("home", home, first, dates, `Flight to ${cityOf(input.destinationName)}`));
   }
 
@@ -206,11 +275,13 @@ export function buildTripLogistics(input: LogisticsInputs): Map<string, Calendar
 
   // The flight home, after any flight back from the last extra destination on the same day (the day home holds both:
   // back to the main destination, then home from there).
-  if (input.tripType === "destination" && home && last !== first) {
-    items.push(
-      returnItem("home-return", last, home.destinationAirport.iata || cityOf(input.destinationName),
-                 home.originAirport.iata || cityOf(input.originName), home)
-    );
+  // A booked flight on the last day is the way home; a booked flight there is one way, so without one the way home
+  // isn't booked yet.
+  const bookedHome = bookedFlights.some((i) => i.date === last);
+  if (input.tripType === "destination" && home && last !== first && !bookedHome) {
+    const back = returnItem("home-return", last, home.destinationAirport.iata || cityOf(input.destinationName),
+                            home.originAirport.iata || cityOf(input.originName), homeBooked ? null : home);
+    items.push(homeBooked ? { ...back, detail: "Not booked yet" } : back);
   }
 
   // The long drives: a road trip's driving days, and a destination trip's driven side trips.
@@ -231,7 +302,11 @@ export function buildTripLogistics(input: LogisticsInputs): Map<string, Calendar
     });
   }
 
-  // Where each night is slept.
+  // Where each night is slept: a booked hotel's dates are its own, the suggested hotels' the rest.
+  const booked = bookedStayItems(bookedStays, dates);
+  const bookedDates = new Set(booked.map((i) => i.date));
+  items.push(...booked);
+  const suggestedFrom = items.length;
   if (input.hotelsEnabled !== false) {
     const stays = input.stays ?? [];
     if (stays.length > 0) {
@@ -244,6 +319,14 @@ export function buildTripLogistics(input: LogisticsInputs): Map<string, Calendar
       const hotel = input.hotelOptions.hotel ?? input.hotelOptions.options[0] ?? null;
       items.push(...stayItems("stay-main", input.destinationName ?? "", hotel, first, last,
                               nightsBetween(first, last, dates), dates));
+    }
+  }
+
+  // A suggested hotel's check-in, night or check-out on a date a booked hotel has is left out.
+  for (let i = items.length - 1; i >= suggestedFrom; i--) {
+    const item = items[i];
+    if ((item.kind === "checkin" || item.kind === "night" || item.kind === "checkout") && bookedDates.has(item.date)) {
+      items.splice(i, 1);
     }
   }
 

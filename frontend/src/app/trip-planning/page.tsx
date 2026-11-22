@@ -131,7 +131,9 @@ import BookingDetails from "@/components/bookings/BookingDetails";
 import {
   BOOKING_LABELS,
   bookedFlights,
+  bookedHotelsByDate,
   bookingOf,
+  cardBookingIds,
   slotAmongAll,
   summarizeRestored,
   withoutFlightStops,
@@ -1628,16 +1630,16 @@ function TripPlanningContent({
       cancelled = true;
     };
   }, [tripId, previewedVersion, loadedTrip?.version]);
-  // Imported flights are shown on the flight card, not as stops: their stop stays in the plan (it holds the day's
-  // time for the flight), but the itinerary and map leave it out. Removing one is on the flight card.
-  const flightBookingIds = React.useMemo(
-    () => new Set(bookedFlights(loadedTrip?.pinnedItems).map((f) => f.id)),
-    [loadedTrip?.pinnedItems],
-  );
+  // Imported flights and hotels are shown on their cards (the flight card, the days' hotel bars), not as stops:
+  // their stop stays in the plan (it holds the day's time for them), but the itinerary and map leave it out.
+  // Removing one is on its card.
+  const onCardBookingIds = React.useMemo(() => cardBookingIds(loadedTrip?.pinnedItems), [loadedTrip?.pinnedItems]);
+  // Imported hotels, by the dates they cover: each day's hotel bar shows the booked one instead of a suggestion.
+  const bookedHotels = React.useMemo(() => bookedHotelsByDate(loadedTrip?.pinnedItems), [loadedTrip?.pinnedItems]);
   // What the itinerary and map show: the trip's stops, or the previewed change's.
   const shownLocations = React.useMemo(
-    () => withoutFlightStops(preview?.locations ?? locations, flightBookingIds),
-    [preview?.locations, locations, flightBookingIds],
+    () => withoutFlightStops(preview?.locations ?? locations, onCardBookingIds),
+    [preview?.locations, locations, onCardBookingIds],
   );
   const editDays = React.useMemo(() => planDays(planDaysState, locations), [planDaysState, locations]);
 
@@ -1971,6 +1973,7 @@ function TripPlanningContent({
         hotelsEnabled,
         stays: stayHotels,
         hotelOptions: loadedTrip?.hotelOptions ?? null,
+        pinnedItems: loadedTrip?.pinnedItems ?? null,
       }),
     [rawPlanDays, loadedTrip, tripType, flightsEnabled, selectedFlight, sideTripFlights, sideLegPicks, hotelsEnabled,
      stayHotels]
@@ -2696,7 +2699,7 @@ function TripPlanningContent({
   /** A slot in the day as shown (flights left out) as a position among the day's stops, for insertVisit. */
   function planSlot(dayNumber: number, shownIndex: number): number {
     const firstDay = planDateOf(dayNumber) != null && planDateOf(dayNumber) === tripStartDate;
-    return slotAmongAll(visitsOn(locations, dayNumber), flightBookingIds, shownIndex, firstDay);
+    return slotAmongAll(visitsOn(locations, dayNumber), onCardBookingIds, shownIndex, firstDay);
   }
 
   function moveTo(id: string, dayNumber: number, index: number) {
@@ -4149,6 +4152,15 @@ function TripPlanningContent({
                             hotelResponse={isRoadTripHotels ? stayForDayNumber(dayGroup.dayNumber)?.hotels : loadedTrip?.hotelOptions}
                             destinationCity={stayForDayNumber(dayGroup.dayNumber)?.name ?? (getDayCity(dayGroup, loadedTrip) || loadedTrip?.primaryDestination)}
                             onHotelSelect={(hotel) => handleHotelSelectForDay(dayGroup.dayNumber, hotel)}
+                            booked={dayGroup.planDate ? bookedHotels.get(dayGroup.planDate) ?? null : null}
+                            onRemoveBooking={
+                              tripId && canEditPlan && dayGroup.planDate && bookedHotels.get(dayGroup.planDate)
+                                ? () => {
+                                    const stay = bookedHotels.get(dayGroup.planDate!)!;
+                                    void removePinned(stay.id, stay.name);
+                                  }
+                                : undefined
+                            }
                           />
                           )}
                         </header>
