@@ -48,11 +48,11 @@ TRIP_FIELDS = (
     "startingCity", "startingCityPlaceId", "endingCity", "endingCityPlaceId", "stopsAlongWay",
     "stopsAlongWayPlaceIds", "verifiedStops", "mustVisit", "excludedLocations", "excludedStyles",
     "excludedAccommodations", "derivedStyles", "mapPoints",
-    "flightRoute", "hotelOptions", "stayHotels", "sideTripFlights",
+    "flightRoute", "suggestedFlightRoute", "hotelOptions", "stayHotels", "sideTripFlights",
 )
 # Flight and hotel searches can be hundreds of KB. A version too big for a document keeps the rest without them
 # (`partial`), and restoring it leaves the trip's own flights and hotels as they are.
-HEAVY_FIELDS = ("flightRoute", "hotelOptions", "stayHotels", "sideTripFlights")
+HEAVY_FIELDS = ("flightRoute", "suggestedFlightRoute", "hotelOptions", "stayHotels", "sideTripFlights")
 MAX_VERSION_BYTES = 900_000  # Firestore caps a document at 1 MiB
 
 _MAX_SUMMARY_LINES = 4

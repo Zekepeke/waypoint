@@ -9,7 +9,10 @@ item with PRE_EVENT_ARRIVAL_MIN to spare, and no earlier than EARLY_MEAL_MIN bef
 only when even that doesn't fit. While such a meal is still to come, the time it needs is kept free, and the clock
 only moves past the item once nothing else fits before it (retry_around_blocks, shortest visits first). Nothing is
 planned after an evening item (one that ends after the last meal could start). No pinned venue is planned as a visit
-or a meal (engine.py leaves them out of the trip). A day without any is walked exactly as before."""
+or a meal (engine.py leaves them out of the trip). A booked flight that clears the day before it lands or after it
+leaves (FixedBlock.clears) is walked around as taking that time too (busy_start, busy_end): nothing is planned before
+an arriving flight lands, and the day ends in time to get to a departing one. A day without any is walked exactly as
+before."""
 
 from __future__ import annotations
 
@@ -72,14 +75,14 @@ class DayClock:
             return True
         block = self.blocks[0]
         travel = travel_minutes(there, block.location, self.ctx.config) if there is not None else 0
-        return end + travel <= block.start
+        return end + travel <= block.busy_start
 
     def _attend_next_block(self) -> None:
         """Go to the next pinned item's venue for it: its stop, at its time; the clock carries on when it ends."""
         block = self.blocks.pop(0)
         travel = travel_minutes(self.location, block.location, self.ctx.config) if self.location is not None else 0
         self.activities.append(pinned_activity(block).model_copy(update={"travel_minutes_from_previous": travel}))
-        self.t = max(self.t, min(block.end, END_OF_DAY))
+        self.t = max(self.t, min(block.busy_end, END_OF_DAY))
         self.location = block.location
         self.has_stop = True
 
@@ -90,12 +93,12 @@ class DayClock:
         for i, block in enumerate(self.blocks):
             if self._is_evening(block):
                 return False
-            t = max(t, min(block.end, END_OF_DAY))
+            t = max(t, min(block.busy_end, END_OF_DAY))
             nxt = self.blocks[i + 1] if i + 1 < len(self.blocks) else None
             arrive = round_up(t + cfg.day.buffer_min + travel_minutes(block.location, sc.place.location, cfg),
                               cfg.travel.round_to_min)
             limit = latest_end if nxt is None else min(
-                latest_end, nxt.start - travel_minutes(sc.place.location, nxt.location, cfg))
+                latest_end, nxt.busy_start - travel_minutes(sc.place.location, nxt.location, cfg))
             start = earliest_open(sc, self.day, arrive, duration, limit, cfg.schedule.open_check_step_min)
             if start is not None and (max_wait is None or start - arrive <= max_wait):
                 return True
@@ -184,7 +187,7 @@ class DayClock:
     def _eat_around_next_block(self, label: str, window: MealWindow, early: bool) -> None:
         """The meal doesn't fit before the next pinned item in its window: after the item if that's still in the
         window (picked near the venue then), else early before it, else it's skipped."""
-        if min(self.blocks[0].end, END_OF_DAY) <= window.latest:
+        if min(self.blocks[0].busy_end, END_OF_DAY) <= window.latest:
             self._attend_next_block()
             self.eat(label, window, early)
         elif not early:
@@ -202,7 +205,7 @@ class DayClock:
 
         def latest_start(there: Optional[LatLng]) -> int:
             to_venue = travel_minutes(there, block.location, cfg) if there is not None else 0
-            return (block.start - PRE_EVENT_ARRIVAL_MIN - to_venue - window.duration_min) // step * step
+            return (block.busy_start - PRE_EVENT_ARRIVAL_MIN - to_venue - window.duration_min) // step * step
 
         # Picked for (and checked open at) about when it will be eaten, which getting there may still push later.
         spot = self._pick_spot(window.model_copy(update={"earliest": max(lo, latest_start(self.location))}))
@@ -223,7 +226,7 @@ class DayClock:
     def _is_evening(self, block: FixedBlock) -> bool:
         """An item that ends after the day's last meal could start: nothing else is planned after it (a park at 22:00
         after a show isn't a visit); what didn't fit before it goes to another day."""
-        return min(block.end, END_OF_DAY) > max(w.latest for _, w in self.ctx.meal_windows())
+        return min(block.busy_end, END_OF_DAY) > max(w.latest for _, w in self.ctx.meal_windows())
 
     def retry_around_blocks(self, deferred: list[ScoredCandidate], latest_end: int) -> list[ScoredCandidate]:
         """What didn't fit on the first pass of a day with pinned items, tried again shortest first (so a quick visit
@@ -245,7 +248,8 @@ class DayClock:
         block = self.blocks[0]
         while self.pending:
             label, window = self.pending[0]
-            if window.earliest - EARLY_MEAL_MIN >= block.start or min(block.end, END_OF_DAY) <= window.latest:
+            if (window.earliest - EARLY_MEAL_MIN >= block.busy_start
+                    or min(block.busy_end, END_OF_DAY) <= window.latest):
                 break  # it can still be had after the item
             self.pending.pop(0)
             if self.t <= window.latest:
@@ -263,11 +267,11 @@ class DayClock:
             return None
         block = self.blocks[0]
         _, window = self.pending[0]
-        must_go_before = min(block.end, END_OF_DAY) > window.latest
-        no_room_in_window = window.earliest + window.duration_min > block.start
-        fits_early = window.earliest - EARLY_MEAL_MIN + window.duration_min <= block.start
+        must_go_before = min(block.busy_end, END_OF_DAY) > window.latest
+        no_room_in_window = window.earliest + window.duration_min > block.busy_start
+        fits_early = window.earliest - EARLY_MEAL_MIN + window.duration_min <= block.busy_start
         if must_go_before and no_room_in_window and fits_early:
-            return (block.start - PRE_EVENT_ARRIVAL_MIN - window.duration_min
+            return (block.busy_start - PRE_EVENT_ARRIVAL_MIN - window.duration_min
                     - 2 * travel_minutes(there, block.location, self.ctx.config))
         return None
 
@@ -318,7 +322,7 @@ class DayClock:
             arrive = round_up(self.t + buffer + travel, cfg.travel.round_to_min)
             block = self.blocks[0] if self.blocks else None
             limit = latest_end if block is None else min(
-                latest_end, block.start - travel_minutes(sc.place.location, block.location, cfg))
+                latest_end, block.busy_start - travel_minutes(sc.place.location, block.location, cfg))
             meal_room = self._meal_room_before_next_block(sc.place.location)
             if meal_room is not None:
                 limit = min(limit, meal_room)

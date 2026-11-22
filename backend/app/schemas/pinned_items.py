@@ -10,10 +10,11 @@ from typing import Annotated, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from pydantic.alias_generators import to_camel
 
-from recommendation_system.schemas import Day
+from app.schemas.bookings import BookedFlight, BookingType
+from recommendation_system.schemas import Activity, Day
 
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
-PinnedKind = Literal["event", "booking"]  # "booking" is for later sprints
+PinnedKind = Literal["event", "booking"]  # "booking": imported from a confirmation (app/services/bookings.py)
 
 
 class _CamelModel(BaseModel):
@@ -35,6 +36,32 @@ class PinnedSourceRef(_CamelModel):
     url: Optional[Annotated[str, StringConstraints(max_length=2000)]] = None
 
 
+class PinnedBooking(_CamelModel):
+    """What a booking imported from a confirmation adds to its pinned item (Sprint 3 Story 8). The item's own date and
+    times are its slot in the plan; these are the booking as made, for its card."""
+
+    type: BookingType
+    confirmation_number: Optional[str] = None
+    address: Optional[str] = None
+    notes: Optional[str] = None
+    # When it ends, as booked, when that's another day (an overnight flight's arrival, a hotel's check-out).
+    end_date: Optional[date] = None
+    end_time: Optional[str] = None
+    flight: Optional[BookedFlight] = None  # a flight's airports, airline and number
+
+
+class MadeWay(_CamelModel):
+    """A stop or meal a booking made way for when it was saved, as it was then, so removing the booking can put it
+    back (services/pinned_items.restore_made_way). `moved_start`/`moved_end`: where a moved meal went."""
+
+    date: date
+    activity: Activity
+    reason: Literal["suggested", "meal_moved", "meal_dropped"]
+    moved_start: Optional[str] = None
+    moved_end: Optional[str] = None
+    was_pillar: bool = False  # it was its day's main event
+
+
 class PinnedItem(_CamelModel):
     id: str
     title: Title
@@ -45,6 +72,14 @@ class PinnedItem(_CamelModel):
     venue: PinnedVenue
     kind: PinnedKind = "event"
     source_ref: Optional[PinnedSourceRef] = None
+    booking: Optional[PinnedBooking] = None  # set on a "booking"
+    # A booking's: what it made way for, and the plan that was (generation/latest's generatedAt). Removing it puts
+    # them back only while the plan is still that one.
+    made_way: list[MadeWay] = Field(default_factory=list)
+    plan_generated_at: Optional[str] = None
+    # A flight booking that became the trip's flight (flightRoute) in place of the one suggested, which removing it
+    # brings back (services/booked_flights.py).
+    replaces_flight: bool = False
     added_by: str
     added_at: datetime
     # Outside the trip's dates since they last changed: kept (and shown) for the traveler to decide, never placed.
@@ -63,6 +98,7 @@ class PinnedItemCreate(_CamelModel):
     venue: PinnedVenue
     kind: PinnedKind = "event"
     source_ref: Optional[PinnedSourceRef] = None
+    booking: Optional[PinnedBooking] = None
 
 
 class DisplacedStop(_CamelModel):
@@ -84,8 +120,23 @@ class PinnedItemAdded(_CamelModel):
     day: Optional[Day] = None  # the item's day as saved, when the trip has a plan with that day
     displaced: list[DisplacedStop] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    replaced_flight: bool = False  # a flight booking that became the trip's flight in place of the one suggested
+
+
+class RestoredStop(_CamelModel):
+    """A stop or meal a removed booking had made way for: put back at its time, or why it wasn't."""
+
+    place_id: Optional[str] = None
+    name: str
+    date: date
+    start_time: str
+    end_time: str
+    restored: bool
+    why_not: Optional[str] = None
 
 
 class PinnedItemRemoved(_CamelModel):
     version: int
     day: Optional[Day] = None
+    restored: list[RestoredStop] = Field(default_factory=list)  # a booking's, when it made way for anything
+    flight_restored: bool = False  # the suggested flight is the trip's flight again (a booked flight removed)

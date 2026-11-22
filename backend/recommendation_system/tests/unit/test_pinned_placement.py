@@ -33,10 +33,12 @@ def day(*activities: Activity, kind: str = "explore", pillar: Optional[str] = No
 
 
 def block(start: str, end: str, *, title: str = "Concert", venue: str = "Palau de la Música",
-          venue_place_id: Optional[str] = None, at: LatLng = HERE, end_min: Optional[int] = None) -> FixedBlock:
+          venue_place_id: Optional[str] = None, at: LatLng = HERE, end_min: Optional[int] = None,
+          clears: Optional[str] = None) -> FixedBlock:
     return FixedBlock(pinned_id="pin1", title=title, day=DAY, start=minutes(start),
                       end=end_min if end_min is not None else minutes(end), location=at, venue_name=venue,
-                      venue_place_id=venue_place_id, url="https://example.com/e/1")
+                      venue_place_id=venue_place_id, url="https://example.com/e/1",
+                      clears=clears)  # type: ignore[arg-type]
 
 
 def slots(d: Day) -> list[tuple[str, str, str, str]]:
@@ -157,3 +159,45 @@ def test_travel_day_warnings_say_how_far_or_what_to_do_by_the_kind_of_day(config
     assert near.warnings == ["Show at 19:30 is on a travel day: leave time for the drive around it."]
     leaving = place_pinned(day(kind="departure"), block("12:00", "13:45", title="Matinee"), config, away_km=2.0)
     assert leaving.warnings == ["Matinee at 12:00 is on the day you leave: leave after it."]
+
+
+# ---- a booked flight clears the day before it lands or after it leaves ----
+
+
+def test_an_arriving_flight_clears_everything_before_it_lands(config):
+    plan = day(visit("Breakfast spot", "08:00", "09:00", meal=True), visit("Museum", "09:30", "11:30"),
+               visit("Lunch spot", "12:30", "13:30", meal=True), visit("Park", "14:00", "15:00"),
+               visit("Tower", "16:30", "17:30"), visit("Dinner spot", "19:00", "20:30", meal=True))
+    placed = place_pinned(plan, block("14:40", "15:25", title="SSA 118", venue="LaGuardia Airport (LGA)",
+                                      clears="before"), config)
+    assert [a.name for a in placed.day.activities] == ["SSA 118", "Tower", "Dinner spot"]
+    assert reasons(placed) == {"Museum": "suggested", "Park": "suggested", "Breakfast spot": "meal_dropped",
+                               "Lunch spot": "meal_dropped"}
+    stop = placed.day.activities[0]
+    assert (stop.start_time, stop.end_time) == ("14:40", "15:25")  # the flight keeps its own times
+
+
+def test_a_departing_flight_clears_everything_after_it_leaves(config):
+    plan = day(visit("Museum", "09:00", "11:00"), visit("Lunch spot", "12:00", "13:00", meal=True),
+               visit("Market", "13:15", "14:15"), visit("Park", "15:00", "16:00"),
+               visit("Dinner spot", "19:00", "20:30", meal=True))
+    placed = place_pinned(plan, block("16:00", "18:30", title="AF 23", venue="JFK", clears="after"), config)
+    assert [a.name for a in placed.day.activities] == ["Museum", "Lunch spot", "Market", "AF 23"]
+    # Park ends 16:00, inside the BEFORE_TAKEOFF_MIN at the airport (14:30 on): it goes too.
+    assert reasons(placed) == {"Park": "suggested", "Dinner spot": "meal_dropped"}
+
+
+def test_an_arriving_flight_leaves_time_to_get_off_the_plane(config):
+    plan = day(visit("Tower", "15:40", "16:30"), visit("Park", "16:30", "17:30"))
+    placed = place_pinned(plan, block("14:40", "15:25", title="SSA 118", clears="before"), config)
+    assert reasons(placed) == {"Tower": "suggested"}  # starts within AFTER_LANDING_MIN of landing
+
+
+def test_a_must_visit_before_an_arriving_flight_is_refused_unless_it_makes_way(config):
+    plan = day(visit("Sagrada Família", "09:00", "11:00", must=True), visit("Park", "17:00", "18:00"))
+    flight = block("14:40", "15:25", title="SSA 118", clears="before")
+    with pytest.raises(MustVisitOverlap):
+        place_pinned(plan, flight, config)
+    placed = place_pinned(plan, flight, config, must_visit="make_way")
+    assert [a.name for a in placed.day.activities] == ["SSA 118", "Park"]
+    assert "Sagrada Família, one of your must-visits, made way for SSA 118" in placed.warnings[0]

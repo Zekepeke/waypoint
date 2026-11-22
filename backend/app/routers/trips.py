@@ -450,6 +450,8 @@ async def _trip_flight_route(
     trip_id = trip.id
     if refresh:
         access.check_trip_role(trip, caller, "editor")
+    if isinstance(trip.flight_route, FlightRouteResponse) and trip.flight_route.booked:
+        return trip.flight_route  # booked by the traveler: nothing to search for, whatever the settings
     if not trip.preferences.suggest_transport:  # nothing searched, nothing stored shown
         from app.schemas.flights import FLIGHTS_OFF
         return FlightRouteResponse(has_flight=False, fallback_reason=FLIGHTS_OFF)

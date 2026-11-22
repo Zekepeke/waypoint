@@ -2184,7 +2184,8 @@ export interface FlightRouteResult {
   isLive: boolean;
   /** Whether it's on one of the traveler's preferred airlines (unset when they prefer none). */
   preferred?: boolean | null;
-  provider?: "ignav" | "duffel" | "scheduled" | null;
+  /** "booking": a flight the traveler booked themselves (an imported confirmation), not a suggestion. */
+  provider?: "ignav" | "duffel" | "scheduled" | "booking" | null;
   nearbyOriginUsed?: string | null;
   nearbyDestinationUsed?: string | null;
 }
@@ -2194,7 +2195,7 @@ export interface FlightRouteResponse {
   flight?: FlightRouteResult | null;
   options?: FlightRouteResult[];
   additionalSuggestions?: FlightRouteResult[];
-  provider?: "ignav" | "duffel" | "scheduled" | null;
+  provider?: "ignav" | "duffel" | "scheduled" | "booking" | null;
   fallbackReason?: string | null;
   nearbyOriginUsed?: string | null;
   nearbyDestinationUsed?: string | null;
@@ -2551,10 +2552,37 @@ export interface PinnedItem {
   venue: { name: string; lat: number; lng: number; placeId?: string | null };
   kind: "event" | "booking";
   sourceRef?: { provider: string; id: string; url?: string | null } | null;
+  /** On a "booking" (imported from a confirmation): the booking as made, for its card. */
+  booking?: PinnedBooking | null;
+  /** A flight booking that's the trip's flight in place of the one suggested (it comes back when this is removed). */
+  replacesFlight?: boolean;
   addedBy: string;
   addedAt: string;
   /** Outside the trip's dates since they changed: kept, with no stop, for the traveler to decide. */
   flagged: boolean;
+}
+
+/** An imported booking's details. The item's own date and times are its slot in the plan (a hotel's is check-in);
+ * `endDate`/`endTime` are when it ends as booked, `endDate` only when that's another day. */
+export interface PinnedBooking {
+  type: BookingType;
+  confirmationNumber?: string | null;
+  address?: string | null;
+  notes?: string | null;
+  endDate?: string | null;
+  endTime?: string | null;
+  flight?: BookedFlight | null;
+}
+
+/** A flight booking's own details, as the confirmation printed them. A flight landing on the trip's first day becomes
+ * the trip's flight. */
+export interface BookedFlight {
+  /** IATA codes ("JFK"). */
+  fromAirport?: string | null;
+  toAirport?: string | null;
+  airline?: string | null;
+  /** "AF 7" */
+  flightNumber?: string | null;
 }
 
 export interface PinnedItemCreate {
@@ -2585,6 +2613,8 @@ export interface PinnedItemAdded {
   day?: PlanDay | null;
   displaced: DisplacedStop[];
   warnings: string[];
+  /** A flight booking that became the trip's flight in place of the one suggested. */
+  replacedFlight?: boolean;
 }
 
 /** Events near the trip on one of its days. Any member. */
@@ -2615,4 +2645,122 @@ export async function removePinnedItem(tripId: string, itemId: string, token?: s
     token,
   );
   rememberTripVersion(tripId, removed.version);
+}
+
+// ---- Imported bookings (Sprint 3 Story 8) ----
+// A confirmation (PDF, screenshot or pasted email) is read into bookings for the traveler to check and correct, then
+// each one saved is pinned at its time like an event (kind "booking"), with the day planned around it.
+
+export type BookingType = "flight" | "hotel" | "restaurant" | "tour";
+
+/** Where a booking is. Coordinates are set once the place is matched to a real one (needed to save it). */
+export interface BookingVenue {
+  name: string;
+  address?: string | null;
+  lat?: number | null;
+  lng?: number | null;
+  placeId?: string | null;
+}
+
+/** A booking as read from a confirmation: only what it showed, anything else left empty for the traveler to fill. */
+export interface FoundBooking {
+  type?: BookingType | null;
+  title: string;
+  /** YYYY-MM-DD: the day it starts (departure, check-in, the reservation). */
+  date?: string | null;
+  startTime?: string | null;
+  /** YYYY-MM-DD, when it ends on another day (an overnight flight's arrival, a hotel's check-out). */
+  endDate?: string | null;
+  endTime?: string | null;
+  confirmationNumber?: string | null;
+  venue?: BookingVenue | null;
+  notes?: string | null;
+  flight?: BookedFlight | null;
+}
+
+export interface BookingsRead {
+  bookings: FoundBooking[];
+  /** Why less could be read than expected ("The PDF has no text to read"). */
+  note?: string | null;
+}
+
+export interface BookingCreate {
+  type: BookingType;
+  title: string;
+  date: string;
+  startTime: string;
+  endDate?: string | null;
+  endTime: string;
+  confirmationNumber?: string | null;
+  venue: { name: string; address?: string | null; lat: number; lng: number; placeId?: string | null };
+  notes?: string | null;
+  flight?: BookedFlight | null;
+}
+
+// Reading a confirmation is one vision-model call; a scanned PDF or a busy model takes longer than an ordinary request.
+const READ_BOOKING_TIMEOUT_MS = 45_000;
+
+/** Read the bookings in a confirmation file (PDF, PNG, JPEG or WebP). Nothing is saved. Owners and editors. Rejects
+ * with an ApiError for a file of the wrong type (415), over 10 MB (413) or that can't be read (422). */
+export function readBookingFile(tripId: string, file: File, token?: string): Promise<BookingsRead> {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  return request<BookingsRead>(
+    `/trips/${encodeURIComponent(tripId)}/bookings/read`,
+    { method: "POST", body: form, timeoutMs: READ_BOOKING_TIMEOUT_MS },
+    token,
+  );
+}
+
+/** Read the bookings in a confirmation email's pasted text. Nothing is saved. Owners and editors. */
+export function readBookingText(tripId: string, text: string, token?: string): Promise<BookingsRead> {
+  return request<BookingsRead>(
+    `/trips/${encodeURIComponent(tripId)}/bookings/read`,
+    { method: "POST", body: JSON.stringify({ text }), timeoutMs: READ_BOOKING_TIMEOUT_MS },
+    token,
+  );
+}
+
+/** Save a checked booking: it's pinned at its time and the day's other stops move around it (listed in
+ * `displaced`). Owners and editors. Refused with 400 already_pinned for one saved before, or a 422 that says why
+ * (outside_trip_dates, invalid_time, pinned_overlap, must_visit_overlap, venue_unreachable). */
+export async function addBooking(tripId: string, booking: BookingCreate, token?: string): Promise<PinnedItemAdded> {
+  const added = await request<PinnedItemAdded>(
+    `/trips/${encodeURIComponent(tripId)}/bookings?${expectedVersion(tripId)}`,
+    { method: "POST", body: JSON.stringify(booking) },
+    token,
+  );
+  rememberTripVersion(tripId, added.version);
+  return added;
+}
+
+/** A stop or meal a removed booking had made way for: put back at its time, or why it wasn't. */
+export interface RestoredStop {
+  placeId?: string | null;
+  name: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  restored: boolean;
+  /** "Its time (14:00) is taken now.", "It's already in the plan.", "The plan was made again since…" */
+  whyNot?: string | null;
+}
+
+export interface BookingRemoved {
+  /** Each stop it had made way for, with whether it went back. */
+  restored: RestoredStop[];
+  /** A booked flight that was the trip's flight: the suggested one is back. */
+  flightRestored: boolean;
+}
+
+/** Remove an imported booking and its stop, putting back what it made way for where that still fits (and the
+ * suggested flight, for a booked flight that replaced it). Owners and editors. */
+export async function removeBooking(tripId: string, itemId: string, token?: string): Promise<BookingRemoved> {
+  const removed = await request<{ version: number; restored?: RestoredStop[]; flightRestored?: boolean }>(
+    `/trips/${encodeURIComponent(tripId)}/bookings/${encodeURIComponent(itemId)}?${expectedVersion(tripId)}`,
+    { method: "DELETE" },
+    token,
+  );
+  rememberTripVersion(tripId, removed.version);
+  return { restored: removed.restored ?? [], flightRestored: Boolean(removed.flightRestored) };
 }

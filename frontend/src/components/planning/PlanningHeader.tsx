@@ -43,6 +43,8 @@ export interface PlanningHeaderProps {
   onStart?: () => void;
   /** Opens the trip's version history. Omitted for anyone who can't restore a version (only owners and editors can). */
   onVersionHistory?: () => void;
+  /** Opens Import booking (a confirmation read into the plan). Omitted for anyone who can't edit the plan. */
+  onImportBooking?: () => void;
   /** The signed-in user's role on this trip, shown as a badge by the title. */
   role?: "owner" | "editor" | null;
   /** Other members with the trip open right now. */
@@ -122,6 +124,7 @@ export default function PlanningHeader({
   onPacking,
   onStart,
   onVersionHistory,
+  onImportBooking,
   role = null,
   viewers = [],
   onSettings,
@@ -335,6 +338,16 @@ export default function PlanningHeader({
               className="rounded-full border border-stone-800 bg-transparent px-4 py-1.5 text-xs sm:text-sm font-semibold text-stone-900 hover:border-amber hover:text-amber transition-colors cursor-pointer shadow-2xs"
             >
               Version history
+            </button>
+          )}
+
+          {onImportBooking && (
+            <button
+              type="button"
+              onClick={onImportBooking}
+              className="rounded-full border border-stone-800 bg-transparent px-4 py-1.5 text-xs sm:text-sm font-semibold text-stone-900 hover:border-amber hover:text-amber transition-colors cursor-pointer shadow-2xs"
+            >
+              Import booking
             </button>
           )}
 

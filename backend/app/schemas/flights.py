@@ -134,6 +134,12 @@ class FlightRouteResponse(_CamelModel):
     # flight shown is the best on their preferred airlines, when one was found (for_traveler).
     picked: bool = False
 
+    @property
+    def booked(self) -> bool:
+        """A flight the traveler booked themselves (an imported booking, services/booked_flights.py), not a suggestion:
+        shown whatever the trip's flight settings, and never searched over."""
+        return self.provider == "booking"
+
     def for_traveler(self, preferred: Iterable[str], avoided: Iterable[str]) -> "FlightRouteResponse":
         """What the traveler is shown: without flights on airlines they avoid, each option marked for whether it's on
         one they prefer, and whether the chosen flight is (preferred_match). A flight the traveler didn't pick
@@ -149,7 +155,7 @@ class FlightRouteResponse(_CamelModel):
         """A copy without the flights on these airlines (what is stored stays whole, so changing them needs no new
         search). A chosen flight on one is replaced by the first other option; with none left, there's no flight."""
         avoid = [a for a in airlines if a and a.strip()]
-        if not avoid or not self.has_flight:
+        if not avoid or not self.has_flight or self.booked:
             return self
         options = [o for o in self.options if not o.flies_with(avoid)]
         suggestions = [o for o in self.additional_suggestions if not o.flies_with(avoid)]

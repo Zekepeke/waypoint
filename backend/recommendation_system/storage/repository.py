@@ -78,6 +78,14 @@ def _latest_ref(db: FirestoreClient, trip_id: str) -> DocumentReference:
     return _trip(db, trip_id).collection(GENERATION).document(LATEST)
 
 
+def generated_at(db: FirestoreClient, trip_id: str, transaction: Optional[Transaction] = None) -> Optional[str]:
+    """When the trip's plan was last generated (generation/latest's generatedAt, ISO), or None before its first. An
+    edit to the plan leaves it as it is, so it tells whether the plan is still the one made then."""
+    snap = _latest_ref(db, trip_id).get(transaction=transaction)
+    value = (snap.to_dict() or {}).get("generatedAt") if snap.exists else None
+    return value.isoformat() if hasattr(value, "isoformat") else (str(value) if value else None)
+
+
 def _write_all(db: FirestoreClient, ops: Iterable[tuple[str, DocumentReference, Optional[dict[str, Any]]]]) -> None:
     """Commit the writes in batches, several at once: no document appears in two of them, so their order doesn't
     matter, and a plan's ~1,000 places would otherwise be several round trips back to back."""

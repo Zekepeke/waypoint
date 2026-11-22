@@ -780,7 +780,7 @@ class TripOut(_CamelModel):
         if not prefs.suggest_transport:
             # Flights switched off: none shown, those found before included (they stay stored for switching back).
             from app.schemas.flights import FLIGHTS_OFF
-            if self.flight_route is not None:
+            if self.flight_route is not None and not self.flight_route.booked:  # a booked one isn't a suggestion
                 self.flight_route = FlightRouteResponse(has_flight=False, fallback_reason=FLIGHTS_OFF)
             if self.side_trip_flights is not None:
                 self.side_trip_flights = SideTripFlights()

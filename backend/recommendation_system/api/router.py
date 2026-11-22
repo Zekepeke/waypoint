@@ -152,7 +152,7 @@ async def generate(
         photo_finder=photo_finder,
         defer_save=service.DEFER_SAVES,
         include_plan=include_plan,
-        pinned=pinned_service.placeable(trip.pinned_items),
+        pinned=pinned_service.placeable(trip.pinned_items, trip.start_date, trip.end_date),
     )
     response.headers["Server-Timing"] = ", ".join(f"{k};dur={v * 1000:.0f}" for k, v in timings.items())
     # The hotels for every night, looked for as soon as the plan is saved rather than when the page asks.

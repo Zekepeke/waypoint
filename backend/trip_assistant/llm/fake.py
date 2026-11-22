@@ -79,6 +79,7 @@ class RecordedJSONCall:
     system: str
     text: str
     image_data_url: Optional[str]
+    max_tokens: int = 1500
 
 
 @dataclass
@@ -92,7 +93,7 @@ class ScriptedJSONCompleter:
     async def complete_json(
         self, *, model: str, system: str, text: str, image_data_url: Optional[str] = None, max_tokens: int = 1500
     ) -> str:
-        self.calls.append(RecordedJSONCall(model, system, text, image_data_url))
+        self.calls.append(RecordedJSONCall(model, system, text, image_data_url, max_tokens))
         if not self.answers:
             raise AssertionError("ScriptedJSONCompleter ran out of scripted answers")
         answer = self.answers.pop(0)

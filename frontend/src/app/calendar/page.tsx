@@ -586,6 +586,7 @@ function CalendarPageContent() {
         hotelsEnabled,
         stays: travel?.stays ?? trip?.stayHotels ?? null,
         hotelOptions: trip?.hotelOptions ?? null,
+        pinnedItems: trip?.pinnedItems ?? null,
       }),
     [calendarDays, trip, travel, rawPlanDays, hotelsEnabled]
   );

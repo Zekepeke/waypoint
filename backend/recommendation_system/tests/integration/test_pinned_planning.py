@@ -14,7 +14,14 @@ import pytest
 from recommendation_system import engine
 from recommendation_system.api import service
 from recommendation_system.domain import LatLng
-from recommendation_system.scheduling.pinned import EARLY_MEAL_MIN, PRE_EVENT_ARRIVAL_MIN, FixedBlock, minutes
+from recommendation_system.scheduling.pinned import (
+    AFTER_LANDING_MIN,
+    BEFORE_TAKEOFF_MIN,
+    EARLY_MEAL_MIN,
+    PRE_EVENT_ARRIVAL_MIN,
+    FixedBlock,
+    minutes,
+)
 from recommendation_system.schemas import Day
 from recommendation_system.tests.fakes.places import FakePlacesClient, poi_id
 from recommendation_system.tests.helpers import make_request, road_trip_request
@@ -25,9 +32,9 @@ BARCELONA = LatLng(41.3874, 2.1686)
 
 
 def block(day: date, start: str, end: str, pid: str = "pin1", *, title: str = "Concert", venue: str = "Palau",
-          at: LatLng = BARCELONA, place_id: Optional[str] = None) -> FixedBlock:
+          at: LatLng = BARCELONA, place_id: Optional[str] = None, clears: Optional[str] = None) -> FixedBlock:
     return FixedBlock(pinned_id=pid, title=title, day=day, start=minutes(start), end=minutes(end), location=at,
-                      venue_name=venue, venue_place_id=place_id)
+                      venue_name=venue, venue_place_id=place_id, clears=clears)  # type: ignore[arg-type]
 
 
 def plan(config, request=None, *blocks: FixedBlock):
@@ -258,3 +265,30 @@ def test_a_meal_skipped_for_a_pinned_item_is_a_warning_and_a_moved_one_isnt(conf
     moved = plan(config, None, block(DAY2, "19:30", "22:00", title="Opera"))
     assert _dinners(the_day(moved, DAY2), config)  # eaten early instead
     assert not any(w.startswith("No time for") for w in moved.warnings)
+
+
+# ---- booked flights ----
+
+
+def test_nothing_is_planned_before_an_arriving_flight_lands(config):
+    result = plan(config, None, block(DAY1, "13:10", "14:05", title="IB 3012", venue="El Prat (BCN)",
+                                      clears="before"))
+    day = the_day(result, DAY1)
+    assert_clear_of_pins(day)
+    assert day.activities[0].source == "pinned" and day.activities[0].start_time == "13:10"
+    after = day.activities[1:]
+    assert after and all(minutes(a.start_time) >= minutes("14:05") + AFTER_LANDING_MIN for a in after)
+    assert any(not a.is_meal for a in after)  # the afternoon is still planned
+    assert not any("breakfast" in w.lower() for w in result.warnings)  # not a meal skipped: not there yet
+
+
+def test_nothing_is_planned_after_a_departing_flight_leaves(config):
+    # A planned day (the fixture's last day is a departure day without stops: placed as a travel day is, by
+    # place_pinned, in test_pinned_placement).
+    result = plan(config, None, block(DAY2, "15:00", "17:00", title="IB 3013", venue="El Prat (BCN)",
+                                      clears="after"))
+    day = the_day(result, DAY2)
+    assert_clear_of_pins(day)
+    assert day.activities[-1].source == "pinned" and day.activities[-1].start_time == "15:00"
+    assert all(minutes(a.end_time) <= minutes("15:00") - BEFORE_TAKEOFF_MIN for a in day.activities[:-1])
+    assert not any("dinner" in w.lower() for w in result.warnings)

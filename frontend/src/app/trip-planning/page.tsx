@@ -19,6 +19,9 @@ import {
   savePlanDays,
   addPinnedItem,
   removePinnedItem,
+  addBooking,
+  removeBooking,
+  type BookingCreate,
   type PinnedItemAdded,
   type PinnedItemCreate,
   shareTripLocation,
@@ -124,6 +127,18 @@ import SuggestionVoteButtons from "@/components/planning/SuggestionVoteButtons";
 import PlanRetryAlert from "@/components/planning/PlanRetryAlert";
 import FlaggedPinnedItems from "@/components/planning/FlaggedPinnedItems";
 import NearbyEventsDialog from "@/components/events/NearbyEventsDialog";
+import ImportBookingDialog from "@/components/bookings/ImportBookingDialog";
+import BookingDetails from "@/components/bookings/BookingDetails";
+import {
+  BOOKING_LABELS,
+  bookedFlights,
+  bookedHotelsByDate,
+  bookingOf,
+  cardBookingIds,
+  slotAmongAll,
+  summarizeRestored,
+  withoutFlightStops,
+} from "@/lib/bookings";
 import { summarizeAdded } from "@/lib/pinnedEvents";
 
 const PLAN_DATES_MISMATCH_MESSAGE = "Your plan doesn't match your trip dates. Try again to update it.";
@@ -1083,7 +1098,7 @@ function TripPlanningContent({
   async function excludeFromTrip(target: TripLocation | SwapSuggestion) {
     if (refuseViewOnlyEdit()) return;
     if ("pinnedId" in target && target.pinnedId) {
-      // A pinned event isn't a place to leave out: removing it removes its pinned item (and only that).
+      // A pinned event or booking isn't a place to leave out: removing it removes its pinned item.
       await removePinned(target.pinnedId, target.name);
       return;
     }
@@ -1620,8 +1635,17 @@ function TripPlanningContent({
       cancelled = true;
     };
   }, [tripId, previewedVersion, loadedTrip?.version]);
+  // Imported flights and hotels are shown on their cards (the flight card, the days' hotel bars), not as stops:
+  // their stop stays in the plan (it holds the day's time for them), but the itinerary and map leave it out.
+  // Removing one is on its card.
+  const onCardBookingIds = React.useMemo(() => cardBookingIds(loadedTrip?.pinnedItems), [loadedTrip?.pinnedItems]);
+  // Imported hotels, by the dates they cover: each day's hotel bar shows the booked one instead of a suggestion.
+  const bookedHotels = React.useMemo(() => bookedHotelsByDate(loadedTrip?.pinnedItems), [loadedTrip?.pinnedItems]);
   // What the itinerary and map show: the trip's stops, or the previewed change's.
-  const shownLocations = preview?.locations ?? locations;
+  const shownLocations = React.useMemo(
+    () => withoutFlightStops(preview?.locations ?? locations, onCardBookingIds),
+    [preview?.locations, locations, onCardBookingIds],
+  );
   const editDays = React.useMemo(() => planDays(planDaysState, locations), [planDaysState, locations]);
 
   const dayGroups = React.useMemo<DayGroupedLocations[]>(() => {
@@ -1831,6 +1855,16 @@ function TripPlanningContent({
   // Each flight's legs reach the map at the airports it really uses: the home flight shown (the one picked, else the
   // trip's), and each side trip's flight (the traveler's pick for that leg, else the one found).
   const homeFlightForMap = selectedFlight ?? loadedTrip?.flightRoute?.flight ?? null;
+  // A flight the traveler booked is the trip's flight: its confirmation number is on its booking (members only).
+  const bookedFlightConfirmation = React.useMemo(() => {
+    const flight = loadedTrip?.flightRoute?.flight;
+    if (flight?.provider !== "booking" || !flight.id?.startsWith("booking-")) return null;
+    return bookingOf(loadedTrip?.pinnedItems, flight.id.slice("booking-".length))?.confirmationNumber ?? null;
+  }, [loadedTrip?.flightRoute?.flight, loadedTrip?.pinnedItems]);
+  const bookedFlightRows = React.useMemo(
+    () => bookedFlights(loadedTrip?.pinnedItems, loadedTrip?.flightRoute?.flight?.id),
+    [loadedTrip?.pinnedItems, loadedTrip?.flightRoute?.flight?.id],
+  );
   const sideTripsForMap = React.useMemo(
     () => sideTripFlights?.legs.map((leg) => ({ ...leg, flight: sideLegPicks[leg.index] ?? leg.flight ?? null })) ?? null,
     [sideTripFlights, sideLegPicks],
@@ -1948,6 +1982,7 @@ function TripPlanningContent({
         hotelsEnabled,
         stays: stayHotels,
         hotelOptions: loadedTrip?.hotelOptions ?? null,
+        pinnedItems: loadedTrip?.pinnedItems ?? null,
       }),
     [rawPlanDays, loadedTrip, tripType, flightsEnabled, selectedFlight, sideTripFlights, sideLegPicks, hotelsEnabled,
      stayHotels]
@@ -2392,12 +2427,43 @@ function TripPlanningContent({
     return added;
   }
 
-  /** Remove a pinned item and its stop (nothing else in the plan changes). */
+  // Importing a booking from a confirmation (Sprint 3 Story 8).
+  const [isImportBookingOpen, setIsImportBookingOpen] = useState(false);
+
+  /** Save one checked booking: pending edits save first (each moves the version). The dialog lists what moved. */
+  async function saveBooking(booking: BookingCreate): Promise<PinnedItemAdded> {
+    if (!tripId) throw new Error("This trip isn't saved yet.");
+    await flushPlanSave();
+    const token = (await firebaseUser?.getIdToken()) ?? undefined;
+    const added = await addBooking(tripId, booking, token);
+    if (added.replacedFlight) setSelectedFlight(null); // the booked flight is the trip's now, not one picked earlier
+    return added;
+  }
+
+  // The trip's imported bookings, by pinned id: removing one also puts back what it made way for.
+  const bookingIds = React.useMemo(
+    () => new Set((loadedTrip?.pinnedItems ?? []).filter((item) => item.kind === "booking").map((item) => item.id)),
+    [loadedTrip?.pinnedItems],
+  );
+
+  /** Remove a pinned item and its stop. An event changes nothing else in the plan; a booking puts back the stops
+   * and meals it made way for where they still fit, and says which. */
   async function removePinned(itemId: string, title: string) {
     if (!tripId) return;
     try {
       await flushPlanSave();
       const token = (await firebaseUser?.getIdToken()) ?? undefined;
+      if (bookingIds.has(itemId)) {
+        const removed = await removeBooking(tripId, itemId, token);
+        const restored = summarizeRestored(removed.restored);
+        if (removed.flightRestored) {
+          setSelectedFlight(null);
+          restored.push("The suggested flight is back.");
+        }
+        await refreshWorkspaceRef.current?.({ force: true });
+        flash([`Removed ${title}.`, ...restored].join(" "), restored.length > 0 ? 9000 : 4000);
+        return;
+      }
       await removePinnedItem(tripId, itemId, token);
       await refreshWorkspaceRef.current?.({ force: true });
       flash(`Removed ${title}.`, 4000);
@@ -2675,6 +2741,12 @@ function TripPlanningContent({
     onAddSuggestedStop?.(suggestion);
   }
 
+  /** A slot in the day as shown (flights left out) as a position among the day's stops, for insertVisit. */
+  function planSlot(dayNumber: number, shownIndex: number): number {
+    const firstDay = planDateOf(dayNumber) != null && planDateOf(dayNumber) === tripStartDate;
+    return slotAmongAll(visitsOn(locations, dayNumber), onCardBookingIds, shownIndex, firstDay);
+  }
+
   function moveTo(id: string, dayNumber: number, index: number) {
     if (refuseViewOnlyEdit()) return;
     const visit = locations.find((loc) => loc.id === id);
@@ -2812,10 +2884,10 @@ function TripPlanningContent({
     setDropAt(null);
     if (!target || !item) return;
     if (item.kind === "visit") {
-      moveTo(item.id, target.dayNumber, target.index);
+      moveTo(item.id, target.dayNumber, planSlot(target.dayNumber, target.index));
     } else {
       const suggestion = additionalStops.find((s) => s.id === item.id);
-      if (suggestion) addAt(target.dayNumber, target.index, suggestion);
+      if (suggestion) addAt(target.dayNumber, planSlot(target.dayNumber, target.index), suggestion);
     }
   }
 
@@ -2999,7 +3071,7 @@ function TripPlanningContent({
     if (!placing) return;
     const suggestion = placing;
     setPlacing(null);
-    addAt(dayNumber, slot, suggestion);
+    addAt(dayNumber, planSlot(dayNumber, slot), suggestion);
   }
 
   // Escape stops choosing a spot.
@@ -3341,7 +3413,7 @@ function TripPlanningContent({
           <InsertStopPicker
             label={label}
             options={suggestionsForSlot(additionalStops, locations, [before, after].filter((v): v is TripLocation => Boolean(v)))}
-            onPick={(suggestion) => addAt(day.dayNumber, slot, suggestion)}
+            onPick={(suggestion) => addAt(day.dayNumber, planSlot(day.dayNumber, slot), suggestion)}
             onClose={() => setInsertAt(null)}
             onAddAsMustVisit={mustVisitContext && canEditMustVisit ? openMustVisits : undefined}
           />
@@ -3591,6 +3663,7 @@ function TripPlanningContent({
         onPacking={myRole ? handleViewPacking : undefined}
         onStart={tripId && canEditMustVisit && !loadedTrip?.finishedAt ? () => setIsStartOpen(true) : undefined}
         onVersionHistory={canEditMustVisit ? () => setIsVersionHistoryOpen(true) : undefined}
+        onImportBooking={tripId && canEditPlan ? () => setIsImportBookingOpen(true) : undefined}
         role={myRole === "owner" || myRole === "editor" ? myRole : null}
         viewers={viewers}
         regenerateHref={tripId && canEditMustVisit ? `/trips/create?edit=${encodeURIComponent(tripId)}` : null}
@@ -3776,6 +3849,19 @@ function TripPlanningContent({
                 onRemove={(item) => removePinned(item.id, item.title)}
               />
             </div>
+          )}
+
+          {tripId && isImportBookingOpen && (
+            <ImportBookingDialog
+              open
+              onClose={() => setIsImportBookingOpen(false)}
+              tripId={tripId}
+              tripStart={tripStartDate}
+              tripEnd={tripEndDate}
+              searchContext={mustVisitContext}
+              onSave={saveBooking}
+              onSaved={() => void refreshWorkspaceRef.current?.({ force: true })}
+            />
           )}
 
           {tripId && eventsDay && (
@@ -4112,6 +4198,15 @@ function TripPlanningContent({
                             hotelResponse={isRoadTripHotels ? stayForDayNumber(dayGroup.dayNumber)?.hotels : loadedTrip?.hotelOptions}
                             destinationCity={stayForDayNumber(dayGroup.dayNumber)?.name ?? (getDayCity(dayGroup, loadedTrip) || loadedTrip?.primaryDestination)}
                             onHotelSelect={(hotel) => handleHotelSelectForDay(dayGroup.dayNumber, hotel)}
+                            booked={dayGroup.planDate ? bookedHotels.get(dayGroup.planDate) ?? null : null}
+                            onRemoveBooking={
+                              tripId && canEditPlan && dayGroup.planDate && bookedHotels.get(dayGroup.planDate)
+                                ? () => {
+                                    const stay = bookedHotels.get(dayGroup.planDate!)!;
+                                    void removePinned(stay.id, stay.name);
+                                  }
+                                : undefined
+                            }
                           />
                           )}
                         </header>
@@ -4164,8 +4259,10 @@ function TripPlanningContent({
                               (location.status && location.status.includes(":") ? location.status : null);
                             const isDragged = dragging?.kind === "visit" && dragging.id === location.id;
                             const pinned = isPinned(location);
+                            const booking = bookingOf(loadedTrip?.pinnedItems, location.pinnedId);
                             const isSelected = selectedLocation?.id === location.id || selectedId === location.id;
                             const displayCategory =
+                              (booking && BOOKING_LABELS[booking.type].type) ||
                               location.category ||
                               location.type ||
                               (location.types && location.types[0] ? location.types[0].replace(/_/g, " ") : null) ||
@@ -4336,7 +4433,11 @@ function TripPlanningContent({
                                           {/* What it costs, for someone looking at the trip (planners see it in the budget) */}
                                           {viewOnly && location.estimatedCostUsd != null && <CostBadge visit={location} />}
 
-                                          {pinned && (
+                                          {booking ? (
+                                            <span className="wp-tag wp-tag--solid" title="A booking you imported: it keeps its day and time">
+                                              Booked
+                                            </span>
+                                          ) : pinned && (
                                             <span className="wp-tag" title="An event at a fixed time: it keeps its day and time">
                                               Pinned
                                             </span>
@@ -4350,7 +4451,7 @@ function TripPlanningContent({
                                           )}
                                         </div>
 
-                                        {/* A pinned event is only removed (with its pinned item), never retimed or moved */}
+                                        {/* A pinned event or booking is only removed (with its pinned item), never retimed or moved */}
                                         {canEditPlan && pinned && location.pinnedId && (
                                           <div
                                             className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-1 shrink-0 ml-auto"
@@ -4360,8 +4461,8 @@ function TripPlanningContent({
                                               type="button"
                                               onClick={() => void removePinned(location.pinnedId!, location.name)}
                                               className="text-muted hover:text-red-600 bg-surface/90 border border-border/70 p-1.5 cursor-pointer rounded-md hover:bg-surface transition-colors shadow-2xs"
-                                              aria-label={`Remove pinned event ${location.name}`}
-                                              title="Remove this pinned event"
+                                              aria-label={`Remove ${bookingIds.has(location.pinnedId) ? "booking" : "pinned event"} ${location.name}`}
+                                              title={bookingIds.has(location.pinnedId) ? "Remove this booking" : "Remove this pinned event"}
                                             >
                                               <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
                                                 <path d="M4 4l8 8M12 4l-8 8" />
@@ -4670,6 +4771,15 @@ function TripPlanningContent({
                     </div>
                     )}
 
+                    {(() => {
+                      const booking = bookingOf(loadedTrip?.pinnedItems, selectedLocation.pinnedId);
+                      return booking ? (
+                        <div className="mt-4 pt-3 border-t border-border">
+                          <BookingDetails booking={booking} />
+                        </div>
+                      ) : null;
+                    })()}
+
                     <div className="mt-4 pt-3 border-t border-border">
                       <PlaceFacts
                         // Why the planner picked it and its score are for planning; a viewer gets the place itself.
@@ -4890,6 +5000,9 @@ function TripPlanningContent({
           endDate={tripEndDate}
           selectedFlight={selectedFlight ?? loadedTrip?.flightRoute?.flight}
           flightResponse={loadedTrip?.flightRoute}
+          bookedFlightConfirmation={bookedFlightConfirmation}
+          bookedFlights={bookedFlightRows}
+          onRemoveBooking={tripId && canEditPlan ? (itemId, title) => void removePinned(itemId, title) : undefined}
           sideTripFlights={sideTripFlights}
           sideLegPicks={sideLegPicks}
           onSideLegPick={pickSideLeg}

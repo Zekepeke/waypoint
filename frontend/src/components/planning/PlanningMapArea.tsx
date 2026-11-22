@@ -7,6 +7,7 @@ import type { FlightRouteResponse, FlightRouteResult, HotelOption, MemberLocatio
 import { formatFlightTime } from "@/components/itinerary/FlightDetailsWidget";
 import type { MapDiff } from "@/components/TripMap";
 import type { FlightLegView } from "@/lib/flightLegs";
+import type { BookedFlightRow } from "@/lib/bookings";
 import { hiddenDayLabel } from "@/lib/hiddenDates";
 
 // The map (and mapbox-gl, the page's largest library) loads in its own bundle: the itinerary shows without waiting
@@ -39,6 +40,12 @@ export interface PlanningMapAreaProps {
   endDate?: string | null;
   selectedFlight?: FlightRouteResult | null;
   flightResponse?: FlightRouteResponse | null;
+  /** The trip's flight's confirmation number, when it's one the traveler booked (members only). */
+  bookedFlightConfirmation?: string | null;
+  /** Every flight the traveler imported (lib/bookings.bookedFlights), listed on the flight card whatever day it's on. */
+  bookedFlights?: readonly BookedFlightRow[];
+  /** Remove an imported booking by its pinned item's id (owners and editors); unset hides the buttons. */
+  onRemoveBooking?: (itemId: string, title: string) => void;
   /** The flights to a destination trip's additional destinations, one per leg; listed under the main flight. */
   sideTripFlights?: SideTripFlights | null;
   /** False while the picked day's hotels are still being looked up (its route waits for them). */
@@ -121,13 +128,21 @@ function FlightSummary({
   startDate,
   onSwap,
   options = [],
+  confirmationNumber,
+  onRemove,
 }: {
   flight: FlightRouteResult;
   startDate?: string | null;
   onSwap?: () => void;
   /** The other flights the traveler could swap to, for the preferred-airline notice. */
   options?: readonly FlightRouteResult[];
+  /** A booked flight's confirmation number, for its members. */
+  confirmationNumber?: string | null;
+  /** Remove a booked flight (owners and editors); unset otherwise. */
+  onRemove?: () => void;
 }) {
+  // A flight the traveler booked (an imported confirmation): nothing to swap to or book, and no fare read.
+  const booked = flight.provider === "booking";
   const firstSeg = flight.segments?.[0];
   const lastSeg = flight.segments?.[flight.segments.length - 1] ?? firstSeg;
   const depTimeText = formatFlightTime(firstSeg?.departingAt);
@@ -140,7 +155,7 @@ function FlightSummary({
         )}%20from%20${encodeURIComponent(flight.originAirport.iata)}${startDate ? `%20on%20${startDate}` : ""}`;
   return (
     <>
-                      <PreferredAirlineNotice flight={flight} options={options} onSwap={onSwap} />
+                      {!booked && <PreferredAirlineNotice flight={flight} options={options} onSwap={onSwap} />}
                       {/* Airport-to-Airport Basic Timings & Route */}
                       <div className="flex items-center justify-between gap-3">
                         <div className="min-w-0 flex-1">
@@ -196,7 +211,19 @@ function FlightSummary({
                         </div>
                       </div>
 
-                      {/* Bottom row: Price, Swap, and Book */}
+                      {booked ? (
+                        <div className="pt-2.5 border-t border-border/50 flex items-center justify-between gap-2">
+                          <span className="wp-tag wp-tag--solid">Booked</span>
+                          {confirmationNumber && (
+                            <span className="text-[11px] text-muted">
+                              Confirmation{" "}
+                              <span className="font-mono font-bold text-ink select-all">{confirmationNumber}</span>
+                            </span>
+                          )}
+                          {onRemove && <RemoveBookingButton label={`${flight.airline} ${flight.flightNumber}`.trim()} onClick={onRemove} />}
+                        </div>
+                      ) : (
+                      /* Bottom row: Price, Swap, and Book */
                       <div className="pt-2.5 border-t border-border/50 flex items-center justify-between gap-2">
                         <div>
                           <span className="text-sm font-extrabold text-ink font-mono">
@@ -233,7 +260,23 @@ function FlightSummary({
                           </a>
                         </div>
                       </div>
+                      )}
     </>
+  );
+}
+
+/** Takes an imported flight off the trip (its stop with it; what it made way for comes back). */
+function RemoveBookingButton({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="px-2 py-1 rounded-md text-[11px] font-semibold text-muted hover:text-black hover:bg-surface border border-border/60 transition-colors cursor-pointer"
+      aria-label={`Remove booking ${label}`}
+      title="Remove this booking"
+    >
+      Remove
+    </button>
   );
 }
 
@@ -266,6 +309,9 @@ export default function PlanningMapArea({
   endDate,
   selectedFlight,
   flightResponse,
+  bookedFlightConfirmation,
+  bookedFlights = [],
+  onRemoveBooking,
   sideTripFlights,
   sideLegPicks,
   onSideLegPick,
@@ -383,8 +429,13 @@ export default function PlanningMapArea({
 
   const sideLegs = sideTripFlights?.legs ?? [];
 
+  // Imported flights other than the trip's own (that one is the card's main flight): a way back, one mid-trip.
+  const otherBookedFlights = bookedFlights.filter((f) => !f.isTripFlight);
+  const tripBookedFlight = bookedFlights.find((f) => f.isTripFlight);
+
   const showFlightSection = !hideFlights && Boolean(
     activeFlight ||
+    bookedFlights.length > 0 ||
     sideLegs.length > 0 ||
     flightResponse?.hasFlight ||
     tripType === "destination" ||
@@ -508,6 +559,9 @@ export default function PlanningMapArea({
               <path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z" />
             </svg>
             <span>{flightTriggerLabel}</span>
+            {activeFlight?.provider === "booking" && (
+              <span className={flightOpen ? "text-white font-bold" : "text-ink font-bold"}>· Booked</span>
+            )}
             {activeFlight?.priceFormatted && (
               <span className={flightOpen ? "text-white font-bold" : "text-ink font-bold"}>
                 · {activeFlight.priceFormatted}
@@ -674,6 +728,12 @@ export default function PlanningMapArea({
                       startDate={startDate}
                       onSwap={() => setIsSwappingFlight(true)}
                       options={flightOptions}
+                      confirmationNumber={bookedFlightConfirmation}
+                      onRemove={
+                        onRemoveBooking && tripBookedFlight && activeFlight.id === `booking-${tripBookedFlight.id}`
+                          ? () => onRemoveBooking(tripBookedFlight.id, tripBookedFlight.title)
+                          : undefined
+                      }
                     />
                   ) : (
                     <div className="py-2 text-center text-muted">
@@ -687,6 +747,51 @@ export default function PlanningMapArea({
                       </button>
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* The traveler's own flights that aren't the main one above */}
+              {!isSwappingFlight && otherBookedFlights.length > 0 && (
+                <div className="px-3.5 pb-3.5 text-xs" aria-label="Your booked flights">
+                  <p className="mb-1.5 border-t border-border/50 pt-2.5 text-[10px] font-semibold uppercase tracking-wide text-muted">
+                    Your booked flights
+                  </p>
+                  <ul className="space-y-1.5">
+                    {otherBookedFlights.map((f) => (
+                      <li key={f.id} className="rounded-lg border border-border/70 bg-surface/70 px-2.5 py-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-bold text-ink">{f.route}</span>
+                          <span className="wp-tag wp-tag--solid">Booked</span>
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] text-muted">
+                          <span>{f.date}</span>
+                          <span>·</span>
+                          <span>{f.times}</span>
+                          {f.flight && (
+                            <>
+                              <span>·</span>
+                              <span>{f.flight}</span>
+                            </>
+                          )}
+                        </div>
+                        {(f.confirmationNumber || onRemoveBooking) && (
+                          <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-muted">
+                            <span>
+                              {f.confirmationNumber && (
+                                <>
+                                  Confirmation{" "}
+                                  <span className="font-mono font-bold text-ink select-all">{f.confirmationNumber}</span>
+                                </>
+                              )}
+                            </span>
+                            {onRemoveBooking && (
+                              <RemoveBookingButton label={f.flight ?? f.route} onClick={() => onRemoveBooking(f.id, f.title)} />
+                            )}
+                          </div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
 

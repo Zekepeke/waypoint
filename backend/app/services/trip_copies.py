@@ -42,7 +42,8 @@ _SEARCH_COLLECTIONS = ("pool", "generation")  # what a copy that's planned again
 # What the copy doesn't take from the original: who's on it, how it's shared, what was chosen for its dates, and
 # its last edit (the copy's version history starts with the copy; the original's history isn't copied).
 _LEFT_BEHIND = (
-    "flightRoute", "hotelOptions", "stayHotels", "sideTripFlights", "shareLink", "detailsHidden", "lastEdit",
+    "flightRoute", "suggestedFlightRoute", "hotelOptions", "stayHotels", "sideTripFlights", "shareLink",
+    "detailsHidden", "lastEdit",
     "pinnedItems",  # an event's tickets are the original travelers', not the copy's (their stops are left out too)
     # A copy is planned anew: never finished or ended because the original was.
     "finishedAt", "finishedBy", "endedAt", "endedBy", "currentDay", "completedDays",

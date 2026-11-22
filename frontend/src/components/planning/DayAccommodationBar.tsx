@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { HotelOption, HotelSearchResponse } from "@/lib/api";
 import HotelCard, { HOTEL_ICON, HotelTrigger } from "@/components/itinerary/HotelCard";
+import type { BookedHotelDay } from "@/lib/bookings";
 
 export interface DayAccommodationBarProps {
   dayNumber: number;
@@ -16,6 +17,10 @@ export interface DayAccommodationBarProps {
   destinationCity?: string | null;
   onHotelSelect?: (selected: HotelOption) => void;
   onOpenCompare?: () => void;
+  /** A hotel the traveler booked (imported) for this day: shown in place of the suggested one. */
+  booked?: BookedHotelDay | null;
+  /** Remove that booking (owners and editors); unset hides the button. */
+  onRemoveBooking?: () => void;
 }
 
 /** A day's hotel in the itinerary's header: a row like the flight's button, opening the hotel card (HotelCard). */
@@ -28,10 +33,23 @@ export default function DayAccommodationBar({
   destinationCity,
   onHotelSelect,
   onOpenCompare,
+  booked,
+  onRemoveBooking,
 }: DayAccommodationBarProps) {
   const [open, setOpen] = useState(false);
 
   const isLastDay = dayNumber === totalDays && totalDays > 1;
+  if (booked) {
+    return (
+      <BookedHotelBar
+        booked={booked}
+        open={open}
+        onToggle={() => setOpen((v) => !v)}
+        caption={booked.isCheckOutDay ? "Check-out" : `Night ${dayNumber}`}
+        onRemove={onRemoveBooking}
+      />
+    );
+  }
   const currentHotel = hotel ?? hotelResponse?.hotel;
 
   if (!currentHotel && (!hotelResponse || !hotelResponse.hasHotels)) {
@@ -85,6 +103,70 @@ export default function DayAccommodationBar({
           onSelect={onHotelSelect}
           onClose={() => setOpen(false)}
         />
+      )}
+    </div>
+  );
+}
+
+/** An imported hotel in a day's header: the row, and its booking's details when opened. */
+function BookedHotelBar({
+  booked,
+  open,
+  onToggle,
+  caption,
+  onRemove,
+}: {
+  booked: BookedHotelDay;
+  open: boolean;
+  onToggle: () => void;
+  caption: string;
+  onRemove?: () => void;
+}) {
+  return (
+    <div className="space-y-2" onClick={(e) => e.stopPropagation()}>
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        title={open ? "Hide booking details" : "Show booking details"}
+        className="w-full flex items-start gap-2 rounded-xl border border-border/80 bg-panel/95 px-3 py-2 text-xs text-ink text-left hover:border-amber/70 transition-colors cursor-pointer"
+      >
+        <span className="shrink-0 mt-0.5">{HOTEL_ICON}</span>
+        <span className="min-w-0 flex-1">
+          <span className="block font-semibold leading-snug line-clamp-2 break-words">{booked.name}</span>
+          <span className="mt-0.5 flex items-center gap-1.5 flex-wrap text-[11px] text-muted">
+            <span className="wp-tag wp-tag--solid">Booked</span>
+            <span className="font-medium">{caption}</span>
+          </span>
+        </span>
+      </button>
+      {open && (
+        <div className="rounded-xl border border-border/80 bg-panel/95 p-3 text-xs space-y-1.5" aria-label={`Booking for ${booked.name}`}>
+          {booked.address && <p className="text-muted">{booked.address}</p>}
+          <p className="text-ink">{booked.checkIn}</p>
+          {booked.checkOut && <p className="text-ink">{booked.checkOut}</p>}
+          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-border/50">
+            <span className="text-[11px] text-muted">
+              {booked.confirmationNumber && (
+                <>
+                  Confirmation{" "}
+                  <span className="font-mono font-bold text-ink select-all">{booked.confirmationNumber}</span>
+                </>
+              )}
+            </span>
+            {onRemove && (
+              <button
+                type="button"
+                onClick={onRemove}
+                className="px-2 py-1 rounded-md text-[11px] font-semibold text-muted hover:text-black hover:bg-surface border border-border/60 transition-colors cursor-pointer"
+                aria-label={`Remove booking ${booked.name}`}
+                title="Remove this booking"
+              >
+                Remove
+              </button>
+            )}
+          </div>
+        </div>
       )}
     </div>
   );
