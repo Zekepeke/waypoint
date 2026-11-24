@@ -55,6 +55,7 @@ location_window = SlidingWindow(60.0)
 location_reads_window = SlidingWindow(60.0)
 chat_window = SlidingWindow(60.0)
 upload_window = SlidingWindow(60.0)
+game_window = SlidingWindow(60.0)
 
 
 def _client_key(request: Request, caller: UserOut) -> str:
@@ -136,4 +137,14 @@ def limit_chat_uploads(
     """At most CHAT_UPLOADS_PER_MINUTE files shared with the trip assistant a minute: reading an image or a PDF's
     bookings spends the shared Groq quota."""
     upload_window.hit(f"user:{caller.uid}", settings.chat_uploads_per_minute)
+    return caller
+
+
+def limit_game(
+    caller: UserOut = Depends(require_profile),
+    settings: Settings = Depends(get_settings),
+) -> UserOut:
+    """At most GAME_REQUESTS_PER_MINUTE guessing-game calls a minute, so a script can't page through the place pool
+    (each round's photo is fetched from Wikimedia or Mapillary on the player's behalf)."""
+    game_window.hit(f"user:{caller.uid}", settings.game_requests_per_minute)
     return caller

@@ -24,6 +24,7 @@ const APP_LINKS: NavItem[] = [
   { label: "My Trips", href: routes.myTrips, isActive: (p) => p === routes.myTrips },
   { label: "Create Trip", href: routes.createTrip, isActive: (p) => p === routes.createTrip },
   { label: "Browse Trips", href: routes.browseTrips, isActive: (p) => p === routes.browseTrips || p === "/trip-preview" },
+  { label: "Play", href: routes.game, isActive: (p) => p === routes.game },
 ];
 
 const LANDING_LINKS = [
