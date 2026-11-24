@@ -88,6 +88,11 @@ export async function getSuitcase(): Promise<GamePlace[]> {
   return (await apiRequest<{ places: GamePlace[] }>("/game/suitcase")).places;
 }
 
+/** Takes a kept place out of the suitcase. Taking out one that's already gone is fine. */
+export function removeFromSuitcase(placeId: string): Promise<void> {
+  return apiRequest<void>(`/game/suitcase/${encodeURIComponent(placeId)}`, { method: "DELETE" });
+}
+
 export function buildTripFromSuitcase(body: GameTripRequest): Promise<GameTripResult> {
   // It finds each kept place on the map before creating the trip: longer than an ordinary request.
   return apiRequest<GameTripResult>("/game/trip", { method: "POST", body: JSON.stringify(body), timeoutMs: 30_000 });

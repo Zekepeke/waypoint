@@ -388,6 +388,28 @@ def test_keeping_fills_the_suitcase_and_the_taste_and_changing_it_takes_both_bac
     assert taste["category"]["nature"] == {"keep": 0, "toss": 1} and taste["country"]["Morocco"] == {"keep": 0, "toss": 1}
 
 
+def test_a_place_comes_out_of_the_suitcase_and_can_be_kept_again(emulator_db, api, pool, player):
+    pool(place(category="nature"))
+    round_id = api.post("/game/rounds").json()["roundId"]
+    api.post(f"/game/rounds/{round_id}/guess", json={"lat": 0, "lng": 0})
+    api.put(f"/game/rounds/{round_id}/verdict", json={"keep": True})
+    place_id = api.get("/game/suitcase").json()["places"][0]["placeId"]
+
+    assert api.delete(f"/game/suitcase/{place_id}").status_code == 204
+    assert api.get("/game/suitcase").json()["places"] == []
+    assert api.delete(f"/game/suitcase/{place_id}").status_code == 204  # already gone: fine
+    # The keep still counts toward what comes up next.
+    assert repo.load_progress(emulator_db, player).taste["category"]["nature"] == {"keep": 1, "toss": 0}
+
+    # Keeping it again from the same round puts it back without counting it twice.
+    assert api.put(f"/game/rounds/{round_id}/verdict", json={"keep": True}).json()["suitcaseSize"] == 1
+    assert repo.load_progress(emulator_db, player).taste["category"]["nature"] == {"keep": 1, "toss": 0}
+
+
+def test_removing_from_the_suitcase_needs_a_plain_place_id(api, player):
+    assert api.delete("/game/suitcase/bad%20id").status_code == 422
+
+
 def test_a_new_round_keeps_the_suitcase(emulator_db, api, pool, player):
     pool(place("a"), 0.3)
     pool(place("b"), 0.6)

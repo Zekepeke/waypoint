@@ -248,6 +248,8 @@ def _record_verdict(transaction: firestore.Transaction, db: FirestoreClient, uid
         taste = tally(tally(progress.taste, place, before, -1), place, after, 1)
         transaction.update(repo.round_ref(db, uid, round_id), {"verdict": after, "verdictAt": repo.now()})
         transaction.set(state_ref, {"seen": progress.seen, "kept": kept, "taste": taste})
+    elif kept != progress.kept:  # kept again after being taken out of the suitcase: the taste already counts it
+        transaction.set(state_ref, {"kept": kept}, merge=True)
     return VerdictOut(kept=keep, suitcase_size=len(kept))
 
 
@@ -255,6 +257,12 @@ def set_verdict(db: FirestoreClient, uid: str, round_id: str, keep: bool) -> Ver
     """Keep the round's place (into the suitcase) or toss it, once it's been guessed. Changing a verdict moves its
     count; giving the same one again changes nothing."""
     return _record_verdict(db.transaction(max_attempts=5), db, uid, round_id, keep)
+
+
+def remove_from_suitcase(db: FirestoreClient, uid: str, place_id: str) -> None:
+    """Take a place out of the suitcase (no error if it isn't there). The taste keeps the keep: the player still
+    liked it in play, they just don't want it on this trip."""
+    repo.progress_ref(db, uid).set({"kept": firestore.ArrayRemove([place_id])}, merge=True)
 
 
 def suitcase(db: FirestoreClient, uid: str) -> SuitcaseOut:

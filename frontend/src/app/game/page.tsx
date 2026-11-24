@@ -18,6 +18,7 @@ import {
   formatDistance,
   formatPoints,
   getSuitcase,
+  removeFromSuitcase,
   setVerdict,
   startRound,
   submitGuess,
@@ -134,6 +135,13 @@ export default function GamePage() {
     } finally {
       setSavingVerdict(false);
     }
+  };
+
+  const removePlace = async (placeId: string) => {
+    await removeFromSuitcase(placeId);
+    setSuitcase((s) => s.filter((p) => p.placeId !== placeId));
+    // Taken out while its reveal is still up: the Kept button shouldn't stay pressed.
+    if (result?.place.placeId === placeId && verdict === "keep") setVerdictState(null);
   };
 
   const nextRound = () => {
@@ -338,7 +346,7 @@ export default function GamePage() {
 
       {suitcaseOpen && (
         <SuitcaseDrawer places={suitcase} onClose={() => planning === null && setSuitcaseOpen(false)} onPlan={planTrip}
-          planning={planning} planError={planError} />
+          onRemove={removePlace} planning={planning} planError={planError} />
       )}
     </div>
   );

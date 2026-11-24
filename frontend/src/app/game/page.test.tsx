@@ -21,7 +21,7 @@ vi.mock("next/navigation", () => import("@/test/navigation"));
 
 const game = vi.hoisted(() => ({
   startRound: vi.fn(), submitGuess: vi.fn(), setVerdict: vi.fn(), getSuitcase: vi.fn(), fetchRoundPhoto: vi.fn(),
-  buildTripFromSuitcase: vi.fn(),
+  buildTripFromSuitcase: vi.fn(), removeFromSuitcase: vi.fn(),
 }));
 vi.mock("@/lib/game", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/game")>()), ...game }));
 const api = vi.hoisted(() => ({ generateAndGetPlan: vi.fn(), deleteTrip: vi.fn(), rememberTripVersion: vi.fn() }));
@@ -134,6 +134,19 @@ describe("GamePage", () => {
     expect(api.rememberTripVersion).toHaveBeenCalledWith("trip-9", 1);
     expect(api.generateAndGetPlan).toHaveBeenCalledWith("trip-9");
     expect(cache.saveSharedTripWorkspace).toHaveBeenCalled();
+  });
+
+  it("takes a place out of the suitcase", async () => {
+    game.getSuitcase.mockResolvedValue([CHEFCHAOUEN]);
+    game.removeFromSuitcase.mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    render(<GamePage />);
+    await user.click(await screen.findByRole("button", { name: "Open suitcase, 1 place" }));
+    const drawer = screen.getByRole("complementary", { name: "Your suitcase" });
+    await user.click(within(drawer).getByRole("button", { name: "Remove Chefchaouen" }));
+    expect(game.removeFromSuitcase).toHaveBeenCalledWith("wd_Q1");
+    expect(await within(drawer).findByText("Nothing packed yet")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open suitcase, 0 places" })).toBeInTheDocument();
   });
 
   it("removes the trip again when its plan can't be made", async () => {

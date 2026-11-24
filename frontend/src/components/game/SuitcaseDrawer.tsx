@@ -28,20 +28,36 @@ export interface SuitcaseDrawerProps {
   places: GamePlace[];
   onClose: () => void;
   onPlan: (request: GameTripRequest) => void;
+  /** Takes a place out; rejects (with a message to show) when it couldn't. */
+  onRemove: (placeId: string) => Promise<void>;
   planning: CreationStage | null;
   planError: string | null;
 }
 
 /** The kept places by country, and the form that turns them into a trip. */
-export default function SuitcaseDrawer({ places, onClose, onPlan, planning, planError }: SuitcaseDrawerProps) {
+export default function SuitcaseDrawer({ places, onClose, onPlan, onRemove, planning, planError }: SuitcaseDrawerProps) {
   const today = isoDate(new Date());
   const [startDate, setStartDate] = useState(() => addDays(today, 30));
   const [endDate, setEndDate] = useState(() => addDays(today, 32));
   const [budget, setBudget] = useState("1500");
   const [pace, setPace] = useState<GameTripRequest["pace"]>("moderate");
   const [formError, setFormError] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [removeError, setRemoveError] = useState<string | null>(null);
   const groups = groupByCountry(places);
   const destination = likelyDestination(places);
+
+  const remove = async (place: GamePlace) => {
+    setRemoving(place.placeId);
+    setRemoveError(null);
+    try {
+      await onRemove(place.placeId);
+    } catch {
+      setRemoveError(`We couldn't take ${place.name} out. Try again.`);
+    } finally {
+      setRemoving(null);
+    }
+  };
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -80,6 +96,7 @@ export default function SuitcaseDrawer({ places, onClose, onPlan, planning, plan
               Keep places you&apos;d like to visit after each round. They show up here, and your trip is built from them.
             </p>
           )}
+          {removeError && <p role="alert" className="m-0 text-sm text-(color:--color-error)">{removeError}</p>}
           {groups.map((group) => (
             <section key={group.country} className="rounded-xl border border-(color:--color-border) bg-(color:--color-surface) p-3">
               <div className="mb-2 flex items-baseline justify-between gap-2">
@@ -92,8 +109,15 @@ export default function SuitcaseDrawer({ places, onClose, onPlan, planning, plan
                 {group.places.map((p) => (
                   <li key={p.placeId} className="flex items-center gap-2 text-sm">
                     <Icon name="map-pin" size={14} />
-                    <span className="font-semibold">{p.name}</span>
-                    <span className="text-(color:--color-text-secondary)">· {p.type}, {p.city}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="font-semibold">{p.name}</span>
+                      <span className="text-(color:--color-text-secondary)"> · {p.type}, {p.city}</span>
+                    </span>
+                    <Button variant="ghost" size="sm" aria-label={`Remove ${p.name}`}
+                      loading={removing === p.placeId} disabled={removing !== null || planning !== null}
+                      onClick={() => void remove(p)}>
+                      Remove
+                    </Button>
                   </li>
                 ))}
               </ul>

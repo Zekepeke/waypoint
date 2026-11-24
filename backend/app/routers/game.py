@@ -27,6 +27,7 @@ from recommendation_system.places import PlacesClient
 router = APIRouter(prefix="/game", tags=["game"])
 
 RoundId = Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{1,128}$")]
+PlaceId = Annotated[str, Path(pattern=r"^[A-Za-z0-9_:.-]{1,200}$")]
 
 _ERRORS = {
     401: {"model": ErrorResponse},
@@ -108,6 +109,17 @@ async def suitcase(
 ) -> SuitcaseOut:
     """The places the player kept, newest first."""
     return await run_in_threadpool(partial(service.suitcase, db, caller.uid))
+
+
+@router.delete("/suitcase/{place_id}", status_code=204, response_class=Response, responses=_ERRORS)
+async def remove_from_suitcase(
+    place_id: PlaceId,
+    caller: UserOut = Depends(limit_game),
+    db: FirestoreClient = Depends(get_db),
+) -> Response:
+    """Take a kept place out of the suitcase. Removing one that isn't there is not an error."""
+    await run_in_threadpool(partial(service.remove_from_suitcase, db, caller.uid, place_id))
+    return Response(status_code=204)
 
 
 @router.post(
