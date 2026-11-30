@@ -7,21 +7,29 @@ from __future__ import annotations
 import asyncio
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Path, Response
+from fastapi import APIRouter, Depends, Path, Request, Response
+from fastapi.exceptions import RequestValidationError
+from starlette.datastructures import UploadFile
 from google.cloud.firestore import Client as FirestoreClient
 
+from app.config import Settings, get_settings
 from app.dependencies import require_expected_version, require_profile, require_trip_role
-from app.errors import ErrorResponse
+from app.errors import AttachmentTooLarge, ErrorResponse
+from app.rate_limit import limit_chat_uploads
 from app.firebase import get_db
 from app.repositories import trip_versions
 from app.schemas.budget import TripCostEstimate
-from app.schemas.expenses import ExpenseIn, ExpenseOut, GroupBudgetOut, SettlementIn, SettlementOut
+from app.schemas.expenses import ExpenseIn, ExpenseOut, GroupBudgetOut, ReceiptRead, SettlementIn, SettlementOut
 from app.schemas.trips import RoomsUpdate, TripOut
 from app.schemas.users import UserOut
-from app.services import group_budget
+from app.services import group_budget, receipt_scan
 from app.services import rooms as rooms_service
 from app.services import trip_costs
 from recommendation_system.api import service as recommender_service
+from trip_assistant.api.attachments import _declared_too_large
+from trip_assistant.api.dependencies import get_json_completer
+from trip_assistant.attachments.sniff import MAX_BYTES
+from trip_assistant.llm.client import JSONCompleter
 
 router = APIRouter(prefix="/trips", tags=["budget"])
 
@@ -137,3 +145,31 @@ def delete_settlement(
     """Undo a payment marked by mistake."""
     group_budget.delete_settlement(db, trip, caller, settlement_id)
     return Response(status_code=204)
+
+
+@router.post(
+    "/{trip_id}/receipts/read",
+    response_model=ReceiptRead,
+    responses={**_ERRORS, 413: {"model": ErrorResponse}, 415: {"model": ErrorResponse}, 429: {"model": ErrorResponse},
+               503: {"model": ErrorResponse, "description": "The model reading it is busy: try again in a minute."}},
+    openapi_extra={"requestBody": {"content": {"multipart/form-data": {"schema": {
+        "type": "object", "properties": {"file": {"type": "string", "format": "binary"}}}}}}},
+)
+async def read_receipt(
+    request: Request,
+    trip: TripOut = Depends(require_trip_role("member")),
+    _: UserOut = Depends(limit_chat_uploads),
+    completer: JSONCompleter = Depends(get_json_completer),
+    settings: Settings = Depends(get_settings),
+) -> ReceiptRead:
+    """A receipt photo or PDF read into its items, tax, tip and total, with what doesn't add up flagged, for the
+    member to check, assign to people and save as an expense split by items. Nothing is saved (not the photo
+    either)."""
+    if _declared_too_large(request):
+        raise AttachmentTooLarge()
+    upload = (await request.form()).get("file")
+    if not isinstance(upload, UploadFile):
+        raise RequestValidationError([{"type": "value_error", "loc": ("body", "file"),
+                                       "msg": "Send the receipt as `file`.", "input": None}])
+    data = await upload.read(MAX_BYTES + 1)  # one byte past the cap is enough to know it's over
+    return await receipt_scan.read_receipt(data, trip, completer, settings.groq_extract_model)

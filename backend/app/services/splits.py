@@ -88,8 +88,8 @@ def items(receipt: Sequence[Item], tax: int, tip: int, total: int, order: Sequen
     to their items. Items, tax and tip must add up to the total (fix the receipt on the review screen if not)."""
     if not receipt:
         raise InvalidExpense("Add the receipt's items.")
-    if tax < 0 or tip < 0 or any(i.price_cents < 0 for i in receipt):
-        raise InvalidExpense("A receipt's prices, tax and tip can't be negative.")
+    if tax < 0 or tip < 0:
+        raise InvalidExpense("A receipt's tax and tip can't be negative.")
     if any(not i.member_ids for i in receipt):
         raise InvalidExpense("Assign every item to the people who had it.")
     subtotal = sum(i.price_cents for i in receipt)
@@ -97,9 +97,11 @@ def items(receipt: Sequence[Item], tax: int, tip: int, total: int, order: Sequen
         raise SplitMismatch(f"The items, tax and tip come to ${(subtotal + tax + tip) / 100:,.2f}, not the "
                             f"${total / 100:,.2f} total.")
     own: dict[str, int] = {}
-    for item in receipt:
+    for item in receipt:  # a discount is an item with a negative price, taken off the items of whoever had it
         for person, cents in equal(item.price_cents, item.member_ids).items():
             own[person] = own.get(person, 0) + cents
+    if any(cents < 0 for cents in own.values()):
+        raise InvalidExpense("A discount can't come to more than the items of the people it's for.")
     extras = allocate(tax + tip, own, order)
     return {p: own[p] + extras.get(p, 0) for p in own}
 

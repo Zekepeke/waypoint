@@ -193,3 +193,12 @@ def test_signed_out_visitors_get_nothing(group):
 
     app.dependency_overrides[get_db] = lambda: group
     assert TestClient(app).get("/trips/t1/budget").status_code == 401
+
+
+def test_a_receipt_with_a_discount_takes_it_off_whoever_had_it(group):
+    res = _add(group, "ana", amountCents=2600, paidBy="ana", splitMode="items", taxCents=0, tipCents=0,
+               items=[{"name": "Pasta", "priceCents": 2000, "memberIds": ["ana"]},
+                      {"name": "Salad", "priceCents": 1000, "memberIds": ["ben"]},
+                      {"name": "Happy hour", "priceCents": -400, "memberIds": ["ana"]}])
+    assert res.status_code == 201, res.text
+    assert res.json()["shares"] == {"ana": 1600, "ben": 1000}

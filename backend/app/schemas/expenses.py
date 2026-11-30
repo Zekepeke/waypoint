@@ -19,7 +19,7 @@ Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, ma
 
 class ReceiptItemIn(_CamelModel):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
-    price_cents: int = Field(ge=0, le=MAX_CENTS)
+    price_cents: int = Field(ge=-MAX_CENTS, le=MAX_CENTS)  # a discount is negative
     member_ids: list[str] = Field(default_factory=list, max_length=50)
 
 
@@ -81,6 +81,32 @@ class ExpenseOut(_CamelModel):
     created_at: datetime
     updated_at: Optional[datetime] = None
     can_edit: bool = False  # for the caller: they added it, paid for it, or own the trip
+
+
+class ReceiptLine(_CamelModel):
+    """A line read off a receipt: what it was and what it added to the bill (negative for a discount)."""
+
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    quantity: Optional[float] = None
+    price_cents: Optional[int] = Field(default=None, ge=-MAX_CENTS, le=MAX_CENTS)
+
+
+ReceiptFlag = Literal["unreadable", "items_dont_match_subtotal", "total_mismatch", "not_usd"]
+
+
+class ReceiptRead(_CamelModel):
+    """A receipt as read (POST /trips/{id}/receipts/read), for the member to check and split. Nothing is saved."""
+
+    merchant: Optional[str] = None
+    date: Optional[str] = None
+    currency: Optional[str] = None
+    items: list[ReceiptLine] = Field(default_factory=list)
+    subtotal_cents: Optional[int] = None
+    tax_cents: int = 0
+    tip_cents: int = 0
+    total_cents: Optional[int] = None
+    # What doesn't add up, for the review screen to point out (the receipt is never refused for it).
+    flags: list[ReceiptFlag] = Field(default_factory=list)
 
 
 class SettlementIn(_CamelModel):
