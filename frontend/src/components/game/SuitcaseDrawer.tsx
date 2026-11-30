@@ -141,7 +141,7 @@ export default function SuitcaseDrawer({ places, onClose, onPlan, onRemove, plan
                 onChange={(e) => setEndDate(e.target.value)} required />
             </div>
             <div className="grid grid-cols-2 gap-3">
-              <Input type="number" label="Budget (USD)" min={1} step={50} value={budget}
+              <Input type="number" label="Budget (USD)" min={1} value={budget}
                 onChange={(e) => setBudget(e.target.value)} required />
               <label className="flex flex-col gap-1 text-sm font-medium">
                 Pace
