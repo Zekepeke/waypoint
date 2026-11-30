@@ -34,6 +34,12 @@ export interface UserPreferences {
 }
 
 /** The app profile from the class diagram. Separate from the Firebase Auth user. */
+/** Where trip members can pay this traveler back (Venmo username, PayPal.me name); shown only to co-members. */
+export interface PaymentHandles {
+  venmo?: string | null;
+  paypal?: string | null;
+}
+
 export interface User {
   userId: string;
   username: string;
@@ -41,6 +47,7 @@ export interface User {
   profilePictureUrl: string | null;
   authProvider: AuthProvider;
   preferences?: UserPreferences;
+  paymentHandles?: PaymentHandles;
 }
 
 /** Wire shape of the backend's UserOut. */
@@ -52,6 +59,7 @@ interface UserResponse {
   photoUrl: string | null;
   createdAt: string;
   preferences?: UserPreferences;
+  paymentHandles?: PaymentHandles;
 }
 
 function toUser(res: UserResponse): User {
@@ -62,6 +70,7 @@ function toUser(res: UserResponse): User {
     profilePictureUrl: res.photoUrl,
     authProvider: res.authProvider,
     preferences: res.preferences,
+    paymentHandles: res.paymentHandles,
   };
 }
 
@@ -308,6 +317,7 @@ export async function isUsernameAvailable(username: string): Promise<boolean> {
 export interface UserUpdatePayload {
   username?: string;
   preferences?: UserPreferences;
+  paymentHandles?: PaymentHandles;
 }
 
 export async function updateProfile(payload: UserUpdatePayload): Promise<User> {

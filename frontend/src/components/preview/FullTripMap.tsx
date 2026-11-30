@@ -7,6 +7,8 @@ import type { TripLocation } from "@/components/planning/types";
 import AddActivityPhoto from "@/components/trip/AddActivityPhoto";
 import { DirectionsButtons } from "@/components/trip/DirectionsMenu";
 import WriteAboutButton from "@/components/trip/WriteAboutButton";
+import LogExpenseButton from "@/components/budget/LogExpenseButton";
+import { expensesAt, type Expense } from "@/lib/budget";
 import MapPlaceCard from "@/components/trip/MapPlaceCard";
 import { getTripRoute, type AlbumPhoto, type JournalEntry, type TripPlanResponse, type TripResponse, type TripRouteResult } from "@/lib/api";
 import { adaptPlanToTripLocations } from "@/lib/tripAdapter";
@@ -40,6 +42,10 @@ export interface FullTripMapProps {
   onPhotoAdded?: (photo: AlbumPhoto) => void;
   /** A picked place's card offers to write a journal entry about it (a finished trip). */
   onWriteAbout?: (place: TripLocation) => void;
+  /** The group's expenses, shown on each place's card, and logging one from it (Story S3-6). */
+  expenses?: Expense[];
+  onLogExpense?: (place: TripLocation) => void;
+  onOpenExpense?: (expense: Expense) => void;
 }
 
 /**
@@ -60,6 +66,9 @@ export default function FullTripMap({
   onOpenJournal,
   onPhotoAdded,
   onWriteAbout,
+  expenses,
+  onLogExpense,
+  onOpenExpense,
 }: FullTripMapProps) {
   const [day, setDay] = useState<number | null>(initialDay);
   const [picked, setPicked] = useState<TripLocation | null>(null);
@@ -161,12 +170,15 @@ export default function FullTripMap({
             journalEntries={entriesForLocation(journal, shown)}
             onOpenPhoto={onOpenPhoto}
             onOpenJournal={onOpenJournal}
+            expenses={expensesAt(expenses, shown)}
+            onOpenExpense={onOpenExpense}
             onClose={() => setPicked(null)}
             actions={withDirections ? <DirectionsButtons place={shown} /> : undefined}
-            photoAction={onPhotoAdded || onWriteAbout ? (
+            photoAction={onPhotoAdded || onWriteAbout || onLogExpense ? (
               <>
                 {onPhotoAdded && <AddActivityPhoto key={shown.id} tripId={trip.id} place={shown} onAdded={onPhotoAdded} />}
                 {onWriteAbout && <WriteAboutButton place={shown} onWrite={onWriteAbout} />}
+                {onLogExpense && <LogExpenseButton place={shown} onLog={onLogExpense} />}
               </>
             ) : undefined} />
         )}

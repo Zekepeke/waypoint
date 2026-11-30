@@ -5,8 +5,11 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 
 import type { TripLocation } from "@/components/planning/types";
+import AddExpenseModal from "@/components/budget/AddExpenseModal";
 import TripCompanion from "@/components/trip/TripCompanion";
-import { Button, Modal } from "@/components/ui";
+import { Button, Modal, Toast } from "@/components/ui";
+import { expensePlaces, presetFromPlace, type Expense, type ExpensePreset } from "@/lib/budget";
+import { useGroupBudget } from "@/lib/useGroupBudget";
 import { useAuth } from "@/context/AuthContext";
 import {
   ApiError,
@@ -428,6 +431,15 @@ function AlbumContent() {
     [workspace],
   );
   const days = trip ? tripLength(trip) : 0;
+  // The group budget (Story S3-6): what was spent at each place shows on its card, and a place can log an expense,
+  // the way it can be written about. Members only.
+  const isMember = Boolean(uid && trip?.tripMembers?.[uid]);
+  const groupBudget = useGroupBudget(tripId, isMember);
+  const [expenseEditor, setExpenseEditor] = useState<
+    { key: number; expense: Expense | null; preset: ExpensePreset | null } | null
+  >(null);
+  const [expenseNotice, setExpenseNotice] = useState<string | null>(null);
+  const placesToLog = useMemo(() => (workspace ? expensePlaces(workspace.plan.days) : []), [workspace]);
   // A day's entries in the order of its activities, the ones about no activity of that day last.
   const entryOrder = (e: JournalEntry) =>
     orderOn(places.find((p) => (e.location?.placeId && p.placeId === e.location.placeId) || p.name === e.location?.name),
@@ -872,6 +884,11 @@ function AlbumContent() {
             travel={travel} onSetDone={setDone} onFinishDay={finishDay} myPlans={myPlans}
             reviews={reviews} myUid={uid} myUsername={profile?.username ?? null} onSaveReview={saveReview} onDeleteReview={deleteReview}
             onWriteAbout={writeAbout}
+            expenses={groupBudget.budget?.expenses}
+            onLogExpense={isMember && groupBudget.budget
+              ? (place) => setExpenseEditor({ key: Date.now(), expense: null, preset: presetFromPlace(place) })
+              : undefined}
+            onOpenExpense={(expense) => setExpenseEditor({ key: Date.now(), expense, preset: null })}
             onPhotoAdded={(added) => {
               setPhotos((list) => [...(list ?? []), added]);
               setRemaining((n) => Math.max(0, n - 1));
@@ -1315,6 +1332,14 @@ function AlbumContent() {
           {endError && <p className="wp-body-sm mt-3" role="alert" style={{ color: "var(--color-error)" }}>{endError}</p>}
         </Modal>
       )}
+
+      {expenseEditor && groupBudget.budget && uid && tripId && (
+        <AddExpenseModal key={expenseEditor.key} open onClose={() => setExpenseEditor(null)} tripId={tripId}
+          budget={groupBudget.budget} myUid={uid} places={placesToLog} tripDays={days}
+          expense={expenseEditor.expense} preset={expenseEditor.preset}
+          onSaved={(message) => { setExpenseNotice(message); groupBudget.reload(); }} />
+      )}
+      <Toast message={expenseNotice} onClose={() => setExpenseNotice(null)} />
 
       {copied && (
         <div

@@ -5,7 +5,9 @@ import { useEffect, useState, type ReactNode } from "react";
 import PlaceImage from "@/components/PlaceImage";
 import { formatUsd } from "@/components/itinerary/BudgetTracker";
 import type { TripLocation } from "@/components/planning/types";
+import SpentHere from "@/components/budget/SpentHere";
 import type { AlbumPhoto, JournalEntry } from "@/lib/api";
+import type { Expense } from "@/lib/budget";
 import { albumImage } from "@/lib/albumPhoto";
 import { getNormalizedCoords } from "@/lib/mapCache";
 
@@ -54,6 +56,8 @@ export default function MapPlaceCard({
   journalEntries,
   onOpenPhoto,
   onOpenJournal,
+  expenses,
+  onOpenExpense,
 }: {
   place: TripLocation;
   onClose: () => void;
@@ -67,6 +71,9 @@ export default function MapPlaceCard({
   journalEntries?: JournalEntry[];
   onOpenPhoto?: (photo: AlbumPhoto) => void;
   onOpenJournal?: (entry: JournalEntry) => void;
+  /** What the group logged spending here (Story S3-6), like its journal notes; each opens in the expense form. */
+  expenses?: Expense[];
+  onOpenExpense?: (expense: Expense) => void;
 }) {
   const photo = (
     <PlaceImage
@@ -159,6 +166,9 @@ export default function MapPlaceCard({
               ))}
             </div>
           </div>
+        )}
+        {expenses && expenses.length > 0 && (
+          <SpentHere expenses={expenses} estimatedCostUsd={place.estimatedCostUsd} onOpen={onOpenExpense} />
         )}
         {actions && <div className="mt-2 grid gap-2 justify-items-start">{actions}</div>}
       </div>
