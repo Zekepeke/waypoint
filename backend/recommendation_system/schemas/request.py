@@ -65,8 +65,8 @@ class TripPreferences(CamelModel):
     max_drive_hours_per_day: Optional[float] = Field(default=None, gt=0, le=16)
     stop_frequency: StopFrequency = "some"  # how often to stop on driving days
     route_style: RouteStyle = "fastest"  # "scenic": the route with the most to see, if not much slower
-    # What one traveler means to spend on the trip, USD: getting there (flight or fuel), food and activities
-    # (hotels aren't planned yet). The plan is fitted to it (budget/fit.py). None: planned without a budget.
+    # What each traveler means to spend on the trip, USD: getting there (flight or fuel), their share of a room, food
+    # and activities. The plan is fitted to it (budget/fit.py). None: planned without a budget.
     budget_usd: Optional[float] = Field(default=None, gt=0, le=1_000_000)
     excluded_places: list[StopInput] = Field(default_factory=list)
     excluded_styles: list[str] = Field(default_factory=list)
@@ -131,6 +131,17 @@ class GenerateRequest(CamelModel):
     # never searched.
     departure: Optional[StopInput] = None
     real_flight_cost_usd: Optional[float] = None
+    # Who is going and how they share rooms (app/services/rooms.py), so lodging is a room's price split among the
+    # people in it (budget/lodging.py). Fares are per traveler, so they don't change with these.
+    travelers: int = Field(default=1, ge=1, le=100)
+    rooms: int = Field(default=1, ge=1, le=100)
+    # The side trips' legs' real fares, in leg order (None: that leg has none), used in place of their share of the
+    # distance estimate. Empty: estimated.
+    real_side_trip_fares_usd: list[Optional[float]] = Field(default_factory=list)
+    # One room's real price over the nights that have a hotel price (the trip's picked hotels), and the nights that
+    # don't (estimated). None: lodging is estimated.
+    real_room_stay_usd: Optional[float] = Field(default=None, gt=0)
+    unpriced_nights: int = Field(default=0, ge=0)
     # Destination trips with more than one stop: the first is the main destination (the hub); the rest are side trips
     # from it. How they are reached: "flight" (the default), or "road" when no flight was found for one of them, in
     # which case the side trips are driven and `additional_note` tells the traveler why.

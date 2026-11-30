@@ -23,6 +23,7 @@ from datetime import date
 from typing import Any, Literal, Optional
 
 from recommendation_system.api.service import current_budget
+from recommendation_system.budget.lodging import LiveCosts
 from recommendation_system.scheduling.edits import closed_reason
 from recommendation_system.schemas import Activity, Day, DayWeather
 from trip_assistant.changes.models import ConflictView, visit_key
@@ -80,17 +81,18 @@ def _money(usd: float) -> str:
 
 
 def _budget(before: Sequence[Day], after: Sequence[Day], latest: Optional[dict[str, Any]],
-            fixed_usd: float = 0.0) -> Optional[Conflict]:
-    """`fixed_usd`: what the trip page's budget tracker counts besides the plan's estimate and an itinerary edit
-    can't change (the trip's hotel), so the figures here are the ones the traveler sees in the tracker."""
-    old_plan, new_plan = current_budget(latest, list(before)), current_budget(latest, list(after))
+            live: Optional[LiveCosts] = None) -> Optional[Conflict]:
+    """`live`: the trip's flights, hotels and rooms (app/services/trip_costs.live_costs), so the figures here are
+    each traveler's share as the trip page counts it, their room included."""
+    old_plan, new_plan = current_budget(latest, list(before), live), current_budget(latest, list(after), live)
     if old_plan is None or new_plan is None or new_plan.budget_usd is None:
         return None
-    budget, old, new = new_plan.budget_usd, old_plan.total_usd + fixed_usd, new_plan.total_usd + fixed_usd
+    budget, old, new = new_plan.budget_usd, old_plan.total_usd, new_plan.total_usd
     if new <= budget or new <= old + 0.5:  # within it, or over already and this doesn't add to it
         return None
     over = new - budget
-    what = "the trip's estimated cost, with the hotel," if fixed_usd > 0 else "the plan's estimated cost"
+    what = ("the trip's estimated cost per traveler, their room included,"
+            if new_plan.lodging_usd else "the plan's estimated cost")
     message = f"This puts {what} at {_money(new)}, {_money(over)} over the {_money(budget)} budget"
     message += (f" (it was {_money(old)})." if old <= budget else f" (it was already {_money(old - budget)} over).")
     return Conflict("budget", message, detail={"total_usd": round(new), "budget_usd": budget, "over_usd": round(over)})
@@ -102,12 +104,12 @@ def check_change_set(
     *,
     latest: Optional[dict[str, Any]] = None,
     forecasts: Mapping[date, DayWeather] | None = None,
-    fixed_usd: float = 0.0,
+    live: Optional[LiveCosts] = None,
 ) -> list[Conflict]:
     """The conflicts in `after`, the days a change set would leave, as an edit of `before`. `latest` is the plan's
     generation record (for its budget); `forecasts` fill in weather for days the plan has none stored for;
-    `fixed_usd` is the trip's cost outside the plan's estimate (its hotel), counted in the budget as the trip page
-    counts it."""
+    `live` is what the trip has picked (its flights, hotels and rooms), which the budget is priced with as the trip
+    page prices it."""
     conflicts: list[Conflict] = []
     slots_before = {visit_key(a): (d.date, a.start_time, a.end_time) for d in before for a in d.activities}
     kept = {visit_key(a) for d in after for a in d.activities}
@@ -169,7 +171,7 @@ def check_change_set(
                                               f"takes about {needed} min.", number, key, {"needed_min": needed}))
             previous, previous_changed = activity, changed
 
-    budget = _budget(before, after, latest, fixed_usd)
+    budget = _budget(before, after, latest, live)
     if budget is not None:
         conflicts.append(budget)
     return conflicts

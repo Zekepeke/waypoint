@@ -1609,6 +1609,8 @@ export interface TransportCost {
   note: string;
   /** Of usd, the share for reaching a destination trip's extra destinations (absent on older plans). */
   sideTripsUsd?: number;
+  /** The side trips' distance estimate, when real fares replaced some of it. */
+  sideTripsEstimateUsd?: number | null;
 }
 
 export interface DayCost {
@@ -1620,6 +1622,7 @@ export interface DayCost {
 }
 
 /** What the trip costs one traveler (USD), against their budget. Estimates; hotels aren't included yet. */
+/** Every figure is per traveler, their share of a room included: the budget is per traveler. */
 export interface BudgetSummary {
   budgetUsd?: number | null;
   status: "within" | "over" | "no_budget";
@@ -1634,11 +1637,20 @@ export interface BudgetSummary {
   /** The plan was changed (cheaper places preferred) to fit the budget. */
   fitted: boolean;
   days: DayCost[];
+  /** Each traveler's share of the places to stay, in totalUsd (absent on plans priced before lodging counted). */
+  lodgingUsd?: number | null;
+  /** Every room for the whole trip, and one room for it. */
+  lodgingGroupUsd?: number | null;
+  lodgingRoomUsd?: number | null;
+  /** lodgingUsd is the trip's own hotel prices, not the estimate. */
   lodgingIncluded: boolean;
+  /** Who's going and how many rooms they share (a hotel's price is for one room). */
+  travelers?: number;
+  rooms?: number;
   message: string;
   /** Getting there priced as if the trip suggested travel, for one that doesn't (absent when it does). */
   transportEstimate?: TransportCost | null;
-  /** A night's mid-range lodging where the trip goes, and that times the plan's nights. */
+  /** A night in a mid-range room where the trip goes, and each traveler's share of it over the plan's nights. */
   lodgingPerNightUsd?: number | null;
   lodgingEstimateUsd?: number | null;
 }

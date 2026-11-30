@@ -5,6 +5,7 @@ import logging
 import re
 from typing import Any, Optional, Union
 
+from recommendation_system.budget.pricing import to_usd
 from app.schemas.flights import AirportLocation, FlightRouteResult, FlightSegment
 from app.services.duffel.client import DuffelClient, get_duffel_client
 from app.services.flights.airports import get_airport_location
@@ -165,7 +166,8 @@ def parse_duffel_offers(
                     destination_airport=last_seg.destination,
                     airline=primary_airline,
                     flight_number=first_seg.flight_number,
-                    price_usd=total_amount if total_amount > 0 else None,
+                    # Fares in another currency are converted, not taken for dollars (None if it's not known).
+                    price_usd=to_usd(total_amount, currency) if total_amount > 0 else None,
                     price_formatted=f"${total_amount:,.0f}" if currency == "USD" else f"{currency} {total_amount:,.0f}",
                     duration_text=duration_text,
                     stops=stops_count,

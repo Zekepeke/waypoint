@@ -203,8 +203,18 @@ def budget_view(snapshot: TripSnapshot) -> Facts:
             {"day": i + 1, "date": d.date.isoformat(), "total_usd": round(d.total_usd)} for i, d in enumerate(budget.days)
         ],
         "cheapest_possible_plan_usd": round(budget.cheapest_plan_usd) if budget.cheapest_plan_usd else None,
-        "hotels_included": False,
-        "note": "All figures are estimates for one traveler; the hotel isn't counted (get_hotel has its price).",
+        "lodging_usd_per_traveler": round(budget.lodging_usd) if budget.lodging_usd is not None else None,
+        "lodging_is_hotel_price": budget.lodging_included or None,
+        "hotels_included": budget.lodging_usd is not None,
+        "travelers": budget.travelers,
+        "rooms": budget.rooms,
+        "group_total_usd": round(budget.total_usd * budget.travelers) if budget.travelers > 1 else None,
+        "note": ("All figures are per traveler: fares, food and tickets, and their share of a room (a room's price "
+                 "split among the people in it). "
+                 + ("The lodging is the trip's hotel prices." if budget.lodging_included else
+                    "The lodging is an estimate for a mid-range room until a hotel is priced.")
+                 if budget.lodging_usd is not None else
+                 "All figures are estimates per traveler; places to stay aren't counted."),
     })
 
 

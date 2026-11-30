@@ -30,6 +30,8 @@ from app.services.hotels import drop_excluded_hotels, search_destination_hotels
 from app.services.hotels import stay_search
 from app.services.hotels.stay_search import excluded_areas as _excluded_areas
 from app.services.hotels.stays import pick_hotel
+from app.services.rooms import room_guests
+from app.services import trip_costs
 from app.schemas.members import InviteCreate, InviteOut, TripMembersOut
 from app.schemas.places import TripRouteResult
 from app.services.duffel import get_destination_flight_route, get_multi_destination_flight_route
@@ -592,6 +594,7 @@ async def select_trip_flight_option(
         return {"flightRoute": flight_resp.model_dump(by_alias=True, mode="json", exclude={"trip_version"})}
 
     version = await asyncio.to_thread(mutate_trip, db, trip.id, expected_version, caller.uid, apply)
+    trip_costs.cost_changed(db, trip.id)  # the trip's card shows its total with this flight or hotel
     result = chosen_resp["value"].for_traveler(trip.preferences.preferred_airlines, avoid)
     result.trip_version = version
     return result
@@ -700,7 +703,7 @@ async def _load_trip_hotels(
             destination=dest,
             check_in_date=check_in,
             check_out_date=check_out,
-            adults=1,
+            adults=room_guests(trip),  # prices are for one room, for the people sharing it
             accommodations=prefs_acc,
             excluded_accommodations=prefs_exc,
         )
@@ -950,6 +953,7 @@ async def select_side_trip_flight(
         return {"sideTripFlights": flights.model_dump(by_alias=True, mode="json", exclude={"trip_version"})}
 
     version = await asyncio.to_thread(mutate_trip, db, trip.id, expected_version, caller.uid, apply)
+    trip_costs.cost_changed(db, trip.id)  # the trip's card shows its total with this flight or hotel
     result = chosen["value"].for_traveler(trip.preferences.preferred_airlines, avoid)
     result.trip_version = version
     return result
@@ -1006,6 +1010,7 @@ async def select_trip_stay_hotel(
         return {"stayHotels": [h.model_dump(by_alias=True, mode="json") for h in updated]}
 
     version = await asyncio.to_thread(mutate_trip, db, trip.id, expected_version, caller.uid, apply)
+    trip_costs.cost_changed(db, trip.id)  # the trip's card shows its total with this flight or hotel
     result = chosen["value"]
     result.hotels.trip_version = version
     return result
@@ -1048,6 +1053,7 @@ async def select_trip_hotel(
         return {"hotelOptions": hotel_resp.model_dump(by_alias=True, mode="json", exclude={"trip_version"})}
 
     version = await asyncio.to_thread(mutate_trip, db, trip.id, expected_version, caller.uid, apply)
+    trip_costs.cost_changed(db, trip.id)  # the trip's card shows its total with this flight or hotel
     result = chosen_resp["value"]
     result.trip_version = version
     return result
@@ -1632,7 +1638,7 @@ async def get_trip_workspace(
                 destination=dest,
                 check_in_date=trip.start_date.isoformat() if trip.start_date else None,
                 check_out_date=trip.end_date.isoformat() if trip.end_date else None,
-                adults=1,
+                adults=room_guests(trip),  # prices are for one room, for the people sharing it
                 accommodations=trip.preferences.accommodations,
                 excluded_accommodations=getattr(trip.preferences, "excluded_accommodations", None),
             )

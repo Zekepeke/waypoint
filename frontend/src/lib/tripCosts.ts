@@ -34,8 +34,15 @@ export interface TripCosts {
   sideLegsWithFare: number;
   sideLegs: number;
   transportUsd: number;
+  /** Each traveler's share of the places to stay: every room's price over the travelers (a hotel's price is for
+   * one room). Nights without a hotel price are at the plan's estimate, when it has one. */
   lodgingUsd: number;
-  /** Stays with a hotel price, and the nights of those without (not in lodgingUsd). */
+  /** One room for the stays priced, and every room. */
+  roomStayUsd: number;
+  lodgingGroupUsd: number;
+  travelers: number;
+  rooms: number;
+  /** Stays with a hotel price, and the nights of those without (estimated in lodgingUsd when there's an estimate). */
   staysPriced: number;
   unpricedNights: number;
 }
@@ -49,18 +56,28 @@ function priceOf(hotel?: HotelOption | null): number | null {
   return hotel && hotel.totalPriceUsd != null && hotel.totalPriceUsd > 0 ? hotel.totalPriceUsd : null;
 }
 
+/** Who's going and how many rooms they share, from the plan's budget (the backend counts the trip's members and
+ * rooms): at least one of each, and no more rooms than people. */
+export function roomsOf(summary: BudgetSummary): { travelers: number; rooms: number } {
+  const travelers = Math.max(1, summary.travelers ?? 1);
+  return { travelers, rooms: Math.max(1, Math.min(summary.rooms ?? 1, travelers)) };
+}
+
 /**
  * The trip's flights and hotels as the traveler has them now: every leg's flight and every stay's hotel, real
- * fares and prices where there are some and the plan's estimates where not. The plan's transport estimate covers the
- * flight home and the side trips together; `transport.sideTripsUsd` is the side trips' share (0 on plans made before
- * it was kept, whose estimate can't be split).
+ * fares and prices where there are some and the plan's estimates where not. Fares are per traveler; a hotel's price
+ * is for one room, so each traveler pays the rooms over the travelers (backend: budget/lodging.py, same rule). The
+ * plan's transport covers the flight home and the side trips together; `transport.sideTripsUsd` is the side trips'
+ * share (0 on plans made before it was kept, whose estimate can't be split), and `sideTripsEstimateUsd` their
+ * distance estimate when real fares already replaced some of it.
  */
 export function tripCosts({ summary, homeFlight, sideTrips, stays, hotel }: TripCostInputs): TripCosts {
-  const sideEstimate = Math.max(0, summary.transport.sideTripsUsd ?? 0);
+  const sideNow = Math.max(0, summary.transport.sideTripsUsd ?? 0);
+  const sideEstimate = Math.max(0, summary.transport.sideTripsEstimateUsd ?? sideNow);
   const homeFare = fareOf(homeFlight);
-  const homeUsd = homeFare ?? Math.max(0, summary.transport.usd - sideEstimate);
+  const homeUsd = homeFare ?? Math.max(0, summary.transport.usd - sideNow);
 
-  let sideTripsUsd = sideEstimate;
+  let sideTripsUsd = sideNow;
   let sideLegsWithFare = 0;
   const legs = sideTrips?.mode === "flight" ? sideTrips.legs : [];
   if (legs.length > 0) {
@@ -73,26 +90,31 @@ export function tripCosts({ summary, homeFlight, sideTrips, stays, hotel }: Trip
     }
   }
 
-  let lodgingUsd = 0;
+  let roomStayUsd = 0;
   let staysPriced = 0;
   let unpricedNights = 0;
   if (stays && stays.length > 0) {
     for (const stay of stays) {
       const price = priceOf(stay.hotel);
       if (price != null) {
-        lodgingUsd += price;
+        roomStayUsd += price;
         staysPriced += 1;
       } else {
         unpricedNights += stay.nights;
       }
     }
+    // Nights without a hotel yet, at the plan's estimate for a room there (only alongside priced stays: with none
+    // priced the tracker counts the plan's whole estimate instead).
+    if (staysPriced > 0 && unpricedNights > 0) roomStayUsd += unpricedNights * (summary.lodgingPerNightUsd ?? 0);
   } else {
     const price = priceOf(hotel);
     if (price != null) {
-      lodgingUsd = price;
+      roomStayUsd = price;
       staysPriced = 1;
     }
   }
+  const { travelers, rooms } = roomsOf(summary);
+  const lodgingGroupUsd = roomStayUsd * rooms;
 
   return {
     homeUsd,
@@ -101,7 +123,11 @@ export function tripCosts({ summary, homeFlight, sideTrips, stays, hotel }: Trip
     sideLegsWithFare,
     sideLegs: sideTrips?.legs.length ?? 0,
     transportUsd: homeUsd + sideTripsUsd,
-    lodgingUsd,
+    lodgingUsd: lodgingGroupUsd / travelers,
+    roomStayUsd,
+    lodgingGroupUsd,
+    travelers,
+    rooms,
     staysPriced,
     unpricedNights,
   };

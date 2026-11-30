@@ -18,6 +18,7 @@ from typing import Any, Literal, Optional
 from google.cloud.firestore import Client as FirestoreClient
 
 from app.schemas.trips import TripOut
+from app.services.trip_costs import live_costs
 from recommendation_system.api import service as plan_service
 from recommendation_system.places.cache import TTLCache
 from recommendation_system.schemas import Day, Recommendation
@@ -139,7 +140,7 @@ def build_snapshot(trip: TripOut, days: Sequence[Day], latest: Optional[dict[str
     else:
         state = "ready"
     try:
-        budget = plan_service.current_budget(latest, list(ordered)) if latest else None
+        budget = plan_service.current_budget(latest, list(ordered), live_costs(trip)) if latest else None
     except Exception:  # an old or partial budget record shouldn't stop the assistant answering
         budget = None
     return TripSnapshot(

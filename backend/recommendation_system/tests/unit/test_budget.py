@@ -210,7 +210,9 @@ def test_summary_adds_up_and_reports_within(config):
     assert summary.total_usd == 1000 + 20 + 45 + 10
     assert (summary.activities_usd, summary.meals_usd, summary.local_transit_usd) == (20, 45, 10)
     assert summary.status == "within" and summary.remaining_usd == 2000 - 1075
-    assert not summary.lodging_included and "hotels" in summary.message.lower()
+    # Without a lodging figure (a plan priced before lodging was counted), the message says it's left out.
+    assert not summary.lodging_included and summary.lodging_usd is None
+    assert "places to stay aren't in this estimate" in summary.message.lower()
 
 
 def test_summary_over_budget_says_what_the_trip_needs(config):

@@ -238,7 +238,10 @@ def test_a_new_departure_city_prices_getting_there_from_it_and_nothing_else():
     assert transport["kind"] == "flight" and 4_800 < transport["distanceKm"] < 5_600  # Boston is nearer than Chicago
     assert transport["usd"] != 1000.0
     # The totals follow: the same visits (5 x $20) and transit (5 x $10), with the new way there.
-    assert latest["budget"]["totalUsd"] == pytest.approx(transport["usd"] + 100 + 50)
+    # The visits, transit, the new flight, and a room's estimate ($120 a night, one traveler) over the 4 nights.
+    lodging = latest["budget"]["lodgingUsd"]
+    assert lodging == pytest.approx(120.0 * 4)
+    assert latest["budget"]["totalUsd"] == pytest.approx(transport["usd"] + 100 + 50 + lodging)
     assert latest["budget"]["lodgingPerNightUsd"] == 120.0
     assert latest["request"]["departure"] == {"placeId": "osm_boston", "name": "Boston, Massachusetts"}
     assert latest["request"]["realFlightCostUsd"] is None  # Chicago's fare isn't Boston's
@@ -266,7 +269,7 @@ def test_a_departure_city_that_cant_be_loaded_leaves_getting_there_out_but_keeps
         suggest_transport=True, starting_city="Boston, Massachusetts", starting_city_place_id="osm_boston")
     assert plan_copied
     budget = db.store[f"trips/{copy.id}/generation/latest"]["budget"]
-    assert budget["transport"]["kind"] == "none" and budget["totalUsd"] == pytest.approx(150)
+    assert budget["transport"]["kind"] == "none" and budget["totalUsd"] == pytest.approx(150 + budget["lodgingUsd"])
 
 
 def test_turning_travel_suggestions_off_moves_the_flight_to_the_estimate():
@@ -278,7 +281,7 @@ def test_turning_travel_suggestions_off_moves_the_flight_to_the_estimate():
     budget = db.store[f"trips/{copy.id}/generation/latest"]["budget"]
     assert budget["transport"]["kind"] == "none"
     assert budget["transportEstimate"]["origin"] == "Chicago" and budget["transportEstimate"]["usd"] == 1000.0
-    assert budget["totalUsd"] == pytest.approx(150)
+    assert budget["totalUsd"] == pytest.approx(150 + budget["lodgingUsd"])
 
 
 def test_keeping_the_original_departure_keeps_the_plan():

@@ -147,7 +147,8 @@ export default function PlanningHeader({
 }: PlanningHeaderProps) {
   const tripTypeLabel = tripType === "destination" ? "Destination Trip" : "Road Trip";
   const dateRangeStr = formatDateRangeLabel(startDate, endDate);
-  const travelerCount = members && members.length > 0 ? members.length : 4;
+  // Who's on the trip; the plan's budget counts them too (it's per traveler, a room's price split among its people).
+  const travelerCount = members && members.length > 0 ? members.length : Math.max(1, budgetSummary?.travelers ?? 1);
   const travelersLabel = hideTravelers ? "" : `${travelerCount} traveler${travelerCount > 1 ? "s" : ""}`;
   const subtitleLabel = [dateRangeStr, travelersLabel].filter(Boolean).join(" · ");
 
@@ -262,6 +263,7 @@ export default function PlanningHeader({
                 <path d="M3 5v14a2 2 0 0 0 2 2h16v-5" />
                 <path d="M18 12a2 2 0 0 0 0 4h4v-4Z" />
               </svg>
+              {/* Per traveler, like the budget itself (their share of a room included); the group's total beside it. */}
               <span className="text-xs sm:text-sm font-semibold text-ink">
                 {budgetSummary.budgetUsd != null ? (
                   <>
@@ -275,10 +277,11 @@ export default function PlanningHeader({
                     ${Math.round(totalUsd ?? budgetSummary.totalUsd).toLocaleString()}
                   </>
                 )}
+                {travelerCount > 1 && <span className="text-muted font-normal"> each</span>}
               </span>
               {!hideTravelers && travelerCount > 1 && (
                 <span className="text-[10px] text-muted font-normal hidden lg:inline">
-                  (${Math.round((totalUsd ?? budgetSummary.totalUsd) / travelerCount).toLocaleString()}/person)
+                  (${Math.round((totalUsd ?? budgetSummary.totalUsd) * travelerCount).toLocaleString()} for the group)
                 </span>
               )}
               <svg

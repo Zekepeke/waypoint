@@ -36,7 +36,7 @@ from trip_assistant.changes.models import PlaceRef, visit_key
 from trip_assistant.conflicts.alternatives import find_alternatives
 from trip_assistant.conflicts.check import conflict_view
 from trip_assistant.changes.verify import counts_toward_pace, is_stop, pace_limit, verify_plan
-from trip_assistant.context.hotel import hotel_stay_usd
+from app.services.trip_costs import live_costs
 from trip_assistant.context.hours import minutes
 from trip_assistant.tools.read.itinerary import _plain, _snapshot, no_plan
 from trip_assistant.tools.registry import Tool, ToolContext
@@ -484,16 +484,16 @@ async def propose(ctx: ToolContext, ops: Sequence[PlanOp], relaxing: Optional[in
     relaxing_date: Optional[date] = None
     if relaxing is not None:
         relaxing_date = plan.days[plan.day_at(relaxing)].date
-    fixed_usd = hotel_stay_usd(snapshot.trip)
+    live = live_costs(snapshot.trip)  # the trip's flights, hotels and rooms, priced as the trip page prices them
     verdict = verify_plan(snapshot.days, edited, relaxing_date, latest=snapshot.latest, forecasts=forecasts,
-                          fixed_usd=fixed_usd)
+                          live=live)
     if verdict.problems:
         return {"ok": False, "problems": verdict.problems,
                 "note": "Nothing was proposed. Revise the edit and call again."}
     alternatives = find_alternatives(before=snapshot.days, proposed=edited, conflicts=verdict.conflicts,
                                      stored=[*stored, *draft.new_places.values()], places=places,
                                      booked=draft.booked, config=config, latest=snapshot.latest, forecasts=forecasts,
-                                     fixed_usd=fixed_usd)
+                                     live=live)
     draft.propose_days(edited, [line] if line else lines, verdict.warnings, plan.notes,
                        conflicts=[conflict_view(c) for c in verdict.conflicts], alternatives=alternatives)
     changed = {diff.day_number for diff in build_preview(snapshot.days, edited).days}

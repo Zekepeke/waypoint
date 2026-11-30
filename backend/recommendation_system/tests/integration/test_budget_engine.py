@@ -36,8 +36,10 @@ def test_every_visit_and_suggestion_is_priced(config):
     summary = result.budget
     assert summary is not None and summary.status == "no_budget"
     assert summary.transport.kind == "flight" and summary.transport.origin == "Chicago"
+    # A place to stay counts too: the traveler's share of a mid-range room there, over the plan's nights.
+    assert summary.lodging_usd is not None and summary.lodging_usd > 0 and not summary.lodging_included
     assert summary.total_usd == pytest.approx(summary.transport.usd + summary.activities_usd + summary.meals_usd
-                                              + summary.local_transit_usd)
+                                              + summary.local_transit_usd + summary.lodging_usd)
     assert len(summary.days) == len(result.days)
 
 
@@ -188,3 +190,26 @@ def test_budget_can_be_changed_by_owners_and_editors_only(monkeypatch):
         assert saved == {"budget": 2000} and res.json()["preferences"]["budget"] == 2000
     finally:
         app.dependency_overrides.clear()
+
+
+def test_people_sharing_rooms_each_pay_their_share(config):
+    alone = run(trip(), config).budget
+    shared = run(trip(travelers=4, rooms=2), config).budget
+    assert alone is not None and shared is not None
+    assert shared.lodging_usd == pytest.approx(alone.lodging_usd / 2, abs=0.01)  # two to a room
+    assert (shared.travelers, shared.rooms) == (4, 2)
+
+
+def test_fitting_counts_the_place_to_stay(config):
+    # A budget the plan fits without its room but not with it: the planner leans on cheaper places to make up for it.
+    plain = run(trip(), config).budget
+    without_room = plain.total_usd - plain.lodging_usd
+    tight = run(trip(budget=round(without_room + plain.lodging_usd * 0.97)), config).budget
+    assert tight is not None
+    assert tight.lodging_usd == plain.lodging_usd  # fitting can't change the room
+    assert tight.fitted or tight.status == "over"
+
+
+def test_the_trips_hotel_price_is_planned_with(config):
+    priced = run(trip(real_room_stay_usd=200.0), config).budget
+    assert priced is not None and priced.lodging_included and priced.lodging_usd == 200

@@ -13,6 +13,7 @@ from typing import Optional
 
 from recommendation_system import geo
 from recommendation_system.config import RecommenderConfig
+from recommendation_system.budget.lodging import side_trips_with_fares
 from recommendation_system.domain import LatLng, ResolvedStop, SearchPool
 from recommendation_system.places import PlacesClient
 from recommendation_system.schemas import GenerateRequest, TransportCost
@@ -62,13 +63,19 @@ def transport_cost(
     main = _main_transport_cost(request, pool, departure, config)
     if not _suggests_transport(request):
         return main  # no flights suggested or priced, the side trips' included
-    extra, what = side_trip_cost(request, pool, config)
-    if extra <= 0:
+    estimate, what = side_trip_cost(request, pool, config)
+    if estimate <= 0:
         return main
+    extra = estimate
+    if request.additional_mode != "road" and request.real_side_trip_fares_usd:
+        extra = side_trips_with_fares(estimate, request.real_side_trip_fares_usd)
+        if extra != estimate:
+            what = f"{what} (real fares where found)"
+    kept = {"side_trips_estimate_usd": estimate} if extra != estimate else {}
     if main.kind == "none":  # no flight home to price, but the side trips still cost
-        return main.model_copy(update={"usd": extra, "side_trips_usd": extra,
+        return main.model_copy(update={"usd": extra, "side_trips_usd": extra, **kept,
                                        "note": f"{main.note} Side trips: {what}.".strip()})
-    return main.model_copy(update={"usd": main.usd + extra, "side_trips_usd": extra,
+    return main.model_copy(update={"usd": main.usd + extra, "side_trips_usd": extra, **kept,
                                    "note": f"{main.note}; plus {what}"})
 
 
@@ -82,6 +89,7 @@ def transport_estimate(
     on = request.model_copy(update={
         "suggest_transport": True,
         "real_flight_cost_usd": None,
+        "real_side_trip_fares_usd": [],
         "preferences": request.preferences.model_copy(update={"suggest_transport": True}),
     })
     estimate = transport_cost(on, pool, departure, config)
@@ -89,7 +97,8 @@ def transport_estimate(
 
 
 def lodging_per_night(pool: SearchPool, config: RecommenderConfig) -> float:
-    """A night's mid-range lodging for one where the trip goes (its first stop's price level), to the nearest $5."""
+    """A night in a mid-range room where the trip goes (its first stop's price level), to the nearest $5. The
+    room's price, whoever shares it (budget/lodging.py splits it)."""
     index = config.budget.index_of(pool.stops[0].country_code if pool.stops else None)
     return float(round(config.budget.lodging_per_night_usd * index / 5) * 5)
 

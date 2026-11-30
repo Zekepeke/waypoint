@@ -291,5 +291,7 @@ def test_a_plans_total_counts_its_flights_and_places_to_stay():
     off = summary.model_copy(update={"transport": TransportCost(kind="none"),
                                      "transport_estimate": TransportCost(kind="flight", usd=500)})
     assert total_cost_usd(off) == 24 + 20 + 30 + 240 + 500  # travel not suggested: its estimate still counts
-    assert total_cost_usd(summary.model_copy(update={"lodging_included": True})) == 24 + 20 + 30 + 700
+    # The traveler's share of a room, priced (the trip's hotel) or estimated, is counted once, as lodging_usd.
+    assert total_cost_usd(summary.model_copy(update={"lodging_usd": 180, "lodging_included": True})) == \
+        24 + 20 + 30 + 180 + 700
     assert total_cost_usd(None) is None

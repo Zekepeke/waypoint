@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Optional
 
+from recommendation_system.budget.lodging import LiveCosts
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.schemas import Activity, Day, DayWeather
 from trip_assistant.conflicts.check import Conflict, check_change_set
@@ -51,12 +52,11 @@ class Verdict:
 
 def verify_plan(before: Sequence[Day], after: Sequence[Day], relaxing: Optional[date] = None, *,
                 latest: Optional[dict[str, Any]] = None,
-                forecasts: Optional[Mapping[date, DayWeather]] = None, fixed_usd: float = 0.0) -> Verdict:
+                forecasts: Optional[Mapping[date, DayWeather]] = None, live: Optional[LiveCosts] = None) -> Verdict:
     """What the traveler should know about `after` as an edit of `before`, in words the model and the traveler can
     act on (conflicts/check.py). `relaxing`: the day being made more relaxed, which must end up with fewer stops
     than it had."""
-    verdict = Verdict(conflicts=check_change_set(before, after, latest=latest, forecasts=forecasts,
-                                                 fixed_usd=fixed_usd))
+    verdict = Verdict(conflicts=check_change_set(before, after, latest=latest, forecasts=forecasts, live=live))
     if relaxing is not None:
         old = next((d for d in before if d.date == relaxing), None)
         new = next((d for d in after if d.date == relaxing), None)

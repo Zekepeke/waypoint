@@ -26,8 +26,25 @@ describe("PlanningHeader must-visits", () => {
 
 describe("PlanningHeader traveler count", () => {
   it("says how many travelers are on the trip", () => {
+    const members = ["a", "b", "c"].map((u) => ({ userId: u, username: u, role: "editor" })) as never;
+    renderHeader({ startDate: "2026-06-01", endDate: "2026-06-05", members });
+    expect(screen.getByText(/3 travelers/)).toBeInTheDocument();
+  });
+
+  it("counts one traveler, not a made-up four, before the members load", () => {
     renderHeader({ startDate: "2026-06-01", endDate: "2026-06-05" });
-    expect(screen.getByText(/4 travelers/)).toBeInTheDocument();
+    expect(screen.getByText(/1 traveler\b/)).toBeInTheDocument();
+  });
+
+  it("shows the budget per traveler and the group's total beside it", () => {
+    const members = ["a", "b"].map((u) => ({ userId: u, username: u, role: "editor" })) as never;
+    const budgetSummary = {
+      budgetUsd: 1500, status: "within", totalUsd: 1200, activitiesUsd: 0, mealsUsd: 0, localTransitUsd: 0,
+      transport: { kind: "flight", usd: 600, note: "" }, fitted: false, days: [], lodgingIncluded: false, message: "",
+    } as never;
+    renderHeader({ startDate: "2026-06-01", endDate: "2026-06-05", members, budgetSummary, totalUsd: 1250 });
+    expect(screen.getByText(/\$1,250/)).toBeInTheDocument(); // per traveler, not divided again
+    expect(screen.getByText(/\$2,500 for the group/)).toBeInTheDocument();
   });
 
   it("leaves it out for a community trip opened from Browse Trips", () => {
