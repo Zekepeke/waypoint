@@ -89,40 +89,31 @@ function WrappedContent() {
 
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[var(--color-background)] text-[var(--color-text-primary)] p-4 font-sans select-none">
-        <div className="flex flex-col items-center gap-3">
-          <div className="h-10 w-10 animate-spin rounded-full border-4 border-[var(--color-accent)] border-t-transparent" />
-          <p className="text-sm font-semibold tracking-wider uppercase text-[var(--color-text-secondary)]">
-            Unwrapping your trip...
-          </p>
-        </div>
-      </div>
+      <main className="wp-container wp-section flex justify-center" aria-busy="true">
+        <p className="wp-label flex items-center gap-3 text-muted">
+          <span className="wp-spinner text-(--color-accent)" aria-hidden="true" />
+          Unwrapping your trip…
+        </p>
+      </main>
     );
   }
 
   if (error || !workspace || !benchmark) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-black text-white p-6">
-        <div className="max-w-md text-center">
-          <div className="text-4xl mb-3">🧭</div>
-          <h1 className="text-xl font-bold">Could not load Trip Wrapped</h1>
-          <p className="mt-2 text-sm text-white/70">{error || "Trip not found."}</p>
-          <div className="mt-6 flex justify-center gap-3">
-            <Link
-              href={tripId ? `/trip-album?id=${encodeURIComponent(tripId)}` : "/trips"}
-              className="rounded-xl bg-white/10 px-4 py-2 text-sm font-medium hover:bg-white/20 transition-colors"
-            >
+      <main className="wp-container wp-section">
+        <div className="wp-state max-w-lg mx-auto">
+          <span className="wp-eyebrow">Trip Wrapped</span>
+          <h1 className="wp-h3 mt-2">Could not load Trip Wrapped</h1>
+          <p className="wp-body-sm mt-2 text-muted">{error || "Trip not found."}</p>
+          <div className="mt-6 flex flex-wrap justify-center gap-3">
+            <Link href={tripId ? `/trip-album?id=${encodeURIComponent(tripId)}` : "/trips"}
+              className="wp-button wp-button--secondary">
               Back to Trip
             </Link>
-            <Link
-              href="/trips"
-              className="rounded-xl bg-emerald-500 px-4 py-2 text-sm font-bold text-black hover:bg-emerald-400 transition-colors"
-            >
-              My Trips
-            </Link>
+            <Link href="/trips" className="wp-button wp-button--primary">My Trips</Link>
           </div>
         </div>
-      </div>
+      </main>
     );
   }
 
@@ -132,34 +123,24 @@ function WrappedContent() {
 
   if (!isEnded) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-black text-white p-6 select-none font-sans">
-        <div className="max-w-md w-full text-center rounded-3xl border border-white/10 bg-[#0d0217] p-8 shadow-[0_0_50px_rgba(0,0,0,0.8)] backdrop-blur-2xl">
-          <div className="text-5xl mb-4">⏳</div>
-          <div className="inline-flex items-center gap-1.5 rounded-full bg-[#ffe869] text-black px-3.5 py-1 text-xs font-black uppercase tracking-wider mb-4 shadow-[2px_2px_0px_rgba(0,0,0,0.8)]">
-            Trip in Progress
-          </div>
-          <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
-            Trip Wrapped Unlocks Once Completed
-          </h1>
-          <p className="mt-3 text-sm text-white/70 leading-relaxed">
-            Trip Wrapped recaps your full adventure, travel archetype, standout review highlights, and Spotify-style benchmarks once your trip is completed.
+      <main className="wp-container wp-section">
+        <div className="wp-state max-w-lg mx-auto">
+          <span className="wp-tag">Trip in Progress</span>
+          <h1 className="wp-h3 mt-4">Trip Wrapped Unlocks Once Completed</h1>
+          <p className="wp-body-sm mt-3 text-muted">
+            Trip Wrapped recaps your whole trip, your travel archetype, the standout reviews and how it compares with
+            your other trips, once the trip is completed.
           </p>
-          <div className="mt-6 flex flex-col sm:flex-row justify-center gap-2.5">
-            <Link
-              href={`/trip-album?id=${encodeURIComponent(tripId!)}`}
-              className="rounded-full bg-[#1ed760] px-5 py-3 text-xs sm:text-sm font-black text-black uppercase tracking-wider hover:bg-[#1fdf64] transition-all shadow-[0_0_20px_rgba(30,215,96,0.3)] text-center cursor-pointer"
-            >
+          <div className="mt-6 flex flex-wrap justify-center gap-3">
+            <Link href={`/trip-album?id=${encodeURIComponent(tripId!)}`} className="wp-button wp-button--primary">
               ← Back to Trip Album
             </Link>
-            <Link
-              href={`/trip-planning?id=${encodeURIComponent(tripId!)}`}
-              className="rounded-full bg-white/10 px-5 py-3 text-xs sm:text-sm font-bold text-white hover:bg-white/20 transition-all text-center border border-white/15 cursor-pointer"
-            >
-              🗺️ Itinerary Planner
+            <Link href={`/trip-planning?id=${encodeURIComponent(tripId!)}`} className="wp-button wp-button--secondary">
+              Itinerary Planner
             </Link>
           </div>
         </div>
-      </div>
+      </main>
     );
   }
 
@@ -183,9 +164,9 @@ export default function TripWrappedPage() {
   return (
     <Suspense
       fallback={
-        <div className="flex min-h-screen items-center justify-center bg-[var(--color-background)] text-[var(--color-text-primary)]">
-          <div className="h-8 w-8 animate-spin rounded-full border-3 border-[var(--color-accent)] border-t-transparent" />
-        </div>
+        <main className="wp-container wp-section flex justify-center" aria-busy="true">
+          <span className="wp-spinner text-(--color-accent)" aria-hidden="true" />
+        </main>
       }
     >
       <WrappedContent />

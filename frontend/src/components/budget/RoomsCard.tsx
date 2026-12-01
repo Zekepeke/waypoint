@@ -51,7 +51,7 @@ export default function RoomsCard({ budget, myUid, canEdit, onSave }: RoomsCardP
   }
 
   return (
-    <section aria-labelledby="rooms-heading" className="bg-card flex flex-col gap-4">
+    <section aria-labelledby="rooms-heading" className="wp-trip-card flex flex-col gap-4">
       <div className="flex items-start justify-between gap-3">
         <div>
           <h2 id="rooms-heading" className="font-display text-xl font-semibold">Rooms</h2>

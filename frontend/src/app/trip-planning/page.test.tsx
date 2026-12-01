@@ -24,14 +24,15 @@ vi.mock("@/context/AuthContext", () => ({
 }));
 vi.mock("@/lib/firebase", () => ({ auth: { currentUser: null }, getFirestoreDb: () => Promise.resolve({}) }));
 // The map itself is a stand-in; the panels the page lays over it (Additional Activities, the assistant) are its children.
-// The map area as a stand-in; its flight picker as a button that picks the later of the trip's two flights.
 vi.mock("@/components/planning/PlanningMapArea", () => ({
-  default: ({ children, onFlightSelect }: { children?: React.ReactNode; onFlightSelect?: (f: unknown) => void }) => (
-    <>
-      {children}
-      <button type="button" onClick={() => onFlightSelect?.(LATER_FLIGHT)}>Pick the later flight</button>
-    </>
+  default: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
+}));
+// The flight card above the days as a stand-in: a button that picks the later of the trip's two flights.
+vi.mock("@/components/planning/TripFlights", () => ({
+  MainFlightCard: ({ onFlightSelect }: { onFlightSelect?: (f: unknown) => void }) => (
+    <button type="button" onClick={() => onFlightSelect?.(LATER_FLIGHT)}>Pick the later flight</button>
   ),
+  LegFlightCard: () => null,
 }));
 vi.mock("@/components/TripMap", () => ({ default: () => null }));
 vi.mock("@/lib/usePresence", () => ({ usePresence: () => [] }));
@@ -203,8 +204,10 @@ describe("role gating", () => {
     await openTrip("editor");
     expect(await screen.findByText("Editor")).toBeInTheDocument();
     expect(screen.queryByText("Owner")).toBeNull();
-    // The Members button stays (list and Leave trip); the owner-only controls live behind Share.
-    expect(screen.getByRole("button", { name: "Members" })).toBeInTheDocument();
+    // Members stays, in the Trip menu (list and Leave trip); the owner-only controls live behind Share.
+    await userEvent.click(screen.getByRole("button", { name: "Trip tools" }));
+    expect(screen.getByRole("menuitem", { name: /Members/ })).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
     await userEvent.click(screen.getByRole("button", { name: "Share" }));
     await screen.findByText("Export"); // the Share modal is open
     expect(screen.queryByRole("button", { name: "Manage members" })).toBeNull();
@@ -561,30 +564,26 @@ describe("events and pinned stops", () => {
   });
 });
 
-describe("the planner fills the window", () => {
+describe("opening the planner", () => {
   afterEach(() => {
-    // matchMedia isn't in jsdom: only the test below gives it one.
     delete (window as { matchMedia?: unknown }).matchMedia;
   });
 
-  it("has a back arrow by the trip's title, to My Trips", async () => {
-    await openTrip("owner");
-    await userEvent.click(screen.getByRole("button", { name: "Back to My Trips" }));
-    expect(router.push).toHaveBeenCalledWith("/trips");
-  });
-
-  it("opens with the trip assistant showing, at its usual size, where there's room beside the map", async () => {
+  it("opens with the trip assistant closed, even on a wide screen; its pill opens it", async () => {
     window.matchMedia = vi.fn((query: string) => ({ matches: query === "(min-width: 768px)", media: query,
       addEventListener: vi.fn(), removeEventListener: vi.fn(), addListener: vi.fn(), removeListener: vi.fn(),
       onchange: null, dispatchEvent: vi.fn() })) as unknown as typeof window.matchMedia;
     await openTrip("owner");
+    await userEvent.click(screen.getByRole("button", { name: "Open the trip assistant" }));
     expect(await screen.findByRole("button", { name: "Close the trip assistant" })).toBeInTheDocument();
-    expect(await screen.findByRole("button", { name: "Make the assistant larger" })).toHaveAttribute("aria-pressed", "false");
   });
 
-  it("leaves the assistant closed on a small screen, where it would cover the map", async () => {
+  it("has no buttons along the bottom of the itinerary: the calendar, packing list and budget are in the Trip menu", async () => {
     await openTrip("owner");
-    expect(screen.getByRole("button", { name: "Open the trip assistant" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "View Calendar" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Trip tools" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: /Packing list/ }));
+    expect(router.push).toHaveBeenCalledWith("/packing?id=trip-1");
   });
 });
 

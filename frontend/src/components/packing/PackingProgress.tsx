@@ -1,17 +1,18 @@
 import type { Progress } from "@/lib/packing";
 
-function Bar({ label, progress, emphasis }: { label: string; progress: Progress; emphasis?: boolean }) {
+function Bar({ label, progress }: { label: string; progress: Progress }) {
   const pct = progress.total === 0 ? 0 : Math.round((progress.packed / progress.total) * 100);
   return (
-    <div className="flex-1 min-w-[12rem]">
-      <div className="flex items-baseline justify-between gap-3">
-        <p className="wp-label text-muted">{label}</p>
-        <p className={emphasis ? "font-display text-lg font-bold text-ink" : "text-sm font-semibold text-ink"}>
+    <div className="wp-stat">
+      <span className="wp-stat-label">{label}</span>
+      <span className="flex items-baseline gap-2">
+        <span className="wp-stat-value">{pct}%</span>
+        <span className="text-sm text-muted">
           {progress.packed} of {progress.total} packed
-        </p>
-      </div>
+        </span>
+      </span>
       <div
-        className="mt-2 h-2 rounded-full bg-surface-muted overflow-hidden"
+        className="mt-1 h-2 rounded-full bg-surface-muted overflow-hidden"
         role="progressbar"
         aria-label={`${label}: ${progress.packed} of ${progress.total} packed`}
         aria-valuemin={0}
@@ -30,8 +31,8 @@ function Bar({ label, progress, emphasis }: { label: string; progress: Progress;
 /** "X of Y packed" for the signed-in member, and for the whole group when there's more than one of them. */
 export default function PackingProgress({ mine, group, memberCount }: { mine: Progress; group: Progress; memberCount: number }) {
   return (
-    <section className="rounded-xl border border-border bg-panel p-4 sm:p-5 flex flex-wrap gap-x-8 gap-y-4" aria-label="Packing progress">
-      <Bar label="Your packing" progress={mine} emphasis />
+    <section className={`grid gap-3 ${memberCount > 1 ? "sm:grid-cols-2" : ""}`} aria-label="Packing progress">
+      <Bar label="Your packing" progress={mine} />
       {memberCount > 1 && <Bar label={`Whole group (${memberCount})`} progress={group} />}
     </section>
   );

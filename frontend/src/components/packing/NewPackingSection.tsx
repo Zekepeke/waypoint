@@ -43,7 +43,7 @@ export default function NewPackingSection({ takenNames, onCreate }: NewPackingSe
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="flex items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-border bg-transparent px-4 py-4 text-sm font-semibold text-muted hover:text-ink hover:border-amber cursor-pointer transition-colors"
+        className="flex items-center justify-center gap-2 rounded-(--radius-md) border-2 border-dashed border-(--color-border-strong) bg-transparent px-4 py-4 text-sm font-semibold text-muted hover:text-ink hover:border-amber cursor-pointer transition-colors"
       >
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
           <path d="M8 3v10M3 8h10" strokeLinecap="round" />
@@ -58,7 +58,7 @@ export default function NewPackingSection({ takenNames, onCreate }: NewPackingSe
       onSubmit={submit}
       noValidate
       aria-label="New section"
-      className="flex flex-wrap items-end gap-3 rounded-2xl border border-border bg-panel p-4 sm:p-5 shadow-xs"
+      className="wp-trip-card flex flex-wrap items-end gap-3"
     >
       <Input
         label="Section name"

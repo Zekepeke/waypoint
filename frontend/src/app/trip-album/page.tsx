@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import TripPageHero from "@/components/trip/TripPageHero";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 
@@ -740,32 +741,32 @@ function AlbumContent() {
 
   return (
     <main className="wp-container wp-section">
-      {/* The trip itself, its planning done: what it is, its days at a glance, then everyone's photos */}
-      <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
-        <div className="grid gap-2">
-          <Link href="/trips" className="wp-album-back">← My Trips</Link>
-          <h1 className="wp-h2">{trip.name}</h1>
-          <p className="wp-body-sm" style={{ color: "var(--color-text-secondary)" }}>
-            {dateRange(trip.startDate, trip.endDate)} · {shortPlaces(trip.destinationSummary)}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {isOwner && trip.finishedAt && !ended && (
+      {/* The trip itself, its planning done: what it is, its days at a glance, then everyone's photos. Opens as the
+          trip's other pages do (TripPageHero). */}
+      <div className="mb-8 flex flex-col gap-6">
+        <Link href="/trips" className="wp-trip-back">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+            <path d="M11 3L5 8l6 5" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          My Trips
+        </Link>
+        <TripPageHero
+          imageUrl={trip.imageUrl}
+          eyebrow={ended ? "Trip album" : trip.finishedAt ? "On the trip" : "Trip album"}
+          title={trip.name}
+          meta={<span>{dateRange(trip.startDate, trip.endDate)} · {shortPlaces(trip.destinationSummary)}</span>}
+          actions={isOwner && trip.finishedAt && !ended ? (
             <>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => void backToPlanning()}
-                loading={reopening}
-              >
+              <button type="button" className="wp-trip-hero-ghost" onClick={() => void backToPlanning()}
+                disabled={reopening} aria-busy={reopening || undefined}>
                 Back to planning
-              </Button>
-              <Button variant="ghost" size="sm" onClick={() => { setEndError(null); setConfirmingEnd(true); }}>
+              </button>
+              <button type="button" className="wp-trip-hero-ghost" onClick={() => { setEndError(null); setConfirmingEnd(true); }}>
                 End trip early
-              </Button>
+              </button>
             </>
-          )}
-        </div>
+          ) : null}
+        />
       </div>
       {trip.finishedAt && (
         <TripProgress days={travel?.totalDays ?? days} completed={ended}
@@ -779,67 +780,39 @@ function AlbumContent() {
             <div className="flex w-full flex-wrap items-center justify-between gap-4">
               <div>
                 <div className="flex items-center gap-2">
-                  <span className="font-bold text-base text-[var(--color-text)]">✨ Trip Concluded</span>
+                  <span className="wp-trip-card-title">Trip Concluded</span>
                 </div>
               </div>
               <div className="flex flex-wrap items-center justify-end gap-2 ml-auto">
                 <Button size="sm" href={`/trip-wrapped?id=${encodeURIComponent(tripId)}`}>
-                  🎉 Launch Trip Wrapped
+                  Open Trip Wrapped
                 </Button>
                 <Button size="sm" variant="secondary" onClick={handleShare}>
-                  {copied ? "✓ Copied!" : "📤 Share Trip"}
+                  {copied ? "Link copied" : "Share trip"}
                 </Button>
               </div>
             </div>
           </div>
 
-          {/* End of Trip Overview Metrics Strip */}
+          {/* The trip in numbers, as the Budget page's tiles */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xs">
-              <div className="text-xs uppercase font-semibold text-[var(--color-text-secondary)]">
-                Duration
-              </div>
-              <div className="mt-1 text-2xl font-black text-[var(--color-text)]">
-                {days} <span className="text-sm font-normal text-[var(--color-text-secondary)]">Days</span>
-              </div>
+            <div className="wp-stat">
+              <span className="wp-stat-label">Duration</span>
+              <span className="wp-stat-value">{days}<span className="text-sm font-normal text-muted"> {days === 1 ? "day" : "days"}</span></span>
             </div>
-
-            <div className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xs">
-              <div className="text-xs uppercase font-semibold text-[var(--color-text-secondary)]">
-                Stops Visited
-              </div>
-              <div className="mt-1 text-2xl font-black text-cyan-600 dark:text-cyan-400">
-                {travel?.checkoffs?.length ?? 0}{" "}
-                <span className="text-sm font-normal text-[var(--color-text-secondary)]">Checked Off</span>
-              </div>
+            <div className="wp-stat">
+              <span className="wp-stat-label">Stops visited</span>
+              <span className="wp-stat-value">{travel?.checkoffs?.length ?? 0}<span className="text-sm font-normal text-muted"> checked off</span></span>
             </div>
-
-            <div className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xs">
-              <div className="text-xs uppercase font-semibold text-[var(--color-text-secondary)]">
-                Album Memories
-              </div>
-              <div className="mt-1 text-2xl font-black text-purple-600 dark:text-purple-400">
-                {photos.length}{" "}
-                <span className="text-sm font-normal text-[var(--color-text-secondary)]">Photos</span>
-              </div>
+            <div className="wp-stat">
+              <span className="wp-stat-label">Album</span>
+              <span className="wp-stat-value">{photos.length}<span className="text-sm font-normal text-muted"> {photos.length === 1 ? "photo" : "photos"}</span></span>
             </div>
-
-            <div className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xs">
-              <div className="text-xs uppercase font-semibold text-[var(--color-text-secondary)]">
-                Field Reviews
-              </div>
-              <div className="mt-1 text-2xl font-black text-amber-500">
-                {(reviews?.reviews?.length ?? 0) > 0 ? (
-                  <>
-                    ⭐ {(reviews!.reviews.reduce((s, r) => s + r.stars, 0) / reviews!.reviews.length).toFixed(1)}{" "}
-                    <span className="text-xs font-normal text-[var(--color-text-secondary)]">
-                      ({reviews!.reviews.length})
-                    </span>
-                  </>
-                ) : (
-                  <span className="text-lg font-bold text-[var(--color-text-secondary)]">—</span>
-                )}
-              </div>
+            <div className="wp-stat">
+              <span className="wp-stat-label">Place reviews</span>
+              <span className="wp-stat-value">{(reviews?.reviews?.length ?? 0) > 0
+                  ? <>{(reviews!.reviews.reduce((sum, r) => sum + r.stars, 0) / reviews!.reviews.length).toFixed(1)}<span className="text-sm font-normal text-muted"> ★ from {reviews!.reviews.length}</span></>
+                  : <span className="text-muted">—</span>}</span>
             </div>
           </div>
         </div>
@@ -905,11 +878,11 @@ function AlbumContent() {
               {reviews!.reviews.map((rev, idx) => (
                 <div
                   key={idx}
-                  className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-5 shadow-xs flex flex-col justify-between"
+                  className="wp-trip-card flex flex-col justify-between"
                 >
                   <div>
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1 text-amber-400 text-sm">
+                      <div className="flex items-center gap-1 text-(--palette-sun) text-sm">
                         {"★".repeat(rev.stars)}
                         {"☆".repeat(5 - rev.stars)}
                         <span className="ml-1 text-xs font-semibold text-[var(--color-text-secondary)]">
@@ -923,8 +896,8 @@ function AlbumContent() {
                       )}
                     </div>
 
-                    <h3 className="mt-2 text-base font-bold text-[var(--color-text)]">
-                      📍 {rev.placeName}
+                    <h3 className="mt-2 font-display text-base font-semibold text-ink">
+                      {rev.placeName}
                     </h3>
 
                     <blockquote className="mt-2 text-sm text-[var(--color-text)] italic leading-relaxed">
@@ -1344,10 +1317,9 @@ function AlbumContent() {
       {copied && (
         <div
           role="status"
-          className="fixed bottom-6 right-6 z-50 flex items-center gap-2 rounded-2xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white shadow-2xl transition-all animate-bounce"
+          className="wp-toast fixed bottom-6 right-6 z-50 px-4 py-3 text-sm font-semibold"
         >
-          <span>✓</span>
-          <span>Trip link copied to clipboard! Share your journey with friends.</span>
+          <span>Trip link copied. Share it with friends.</span>
         </div>
       )}
     </main>

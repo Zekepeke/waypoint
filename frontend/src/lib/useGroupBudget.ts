@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { getGroupBudget, type GroupBudget } from "@/lib/budget";
+import { getGroupBudget, takePrefetchedGroupBudget, type GroupBudget } from "@/lib/budget";
 import { getFirestoreDb } from "@/lib/firebase";
 
 /**
@@ -35,7 +35,8 @@ export function useGroupBudget(tripId: string | null, enabled: boolean): GroupBu
     let cancelled = false;
     void (async () => {
       try {
-        const loaded = await getGroupBudget(tripId);
+        // The first load takes a budget the planner started fetching (its Trip menu), if there's one on its way.
+        const loaded = await ((reloadKey === 0 ? takePrefetchedGroupBudget(tripId) : null) ?? getGroupBudget(tripId));
         if (!cancelled) {
           setBudget(loaded);
           setError(null);

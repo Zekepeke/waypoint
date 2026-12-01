@@ -7,7 +7,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import BudgetTracker from "@/components/itinerary/BudgetTracker";
-import { PreferredAirlineNotice } from "@/components/planning/PlanningMapArea";
+import { PreferredAirlineNotice } from "@/components/planning/TripFlights";
 import { tripCosts } from "@/lib/tripCosts";
 
 import { budget, flight, hotel } from "./fixtures";

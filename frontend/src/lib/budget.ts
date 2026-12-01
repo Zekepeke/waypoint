@@ -184,6 +184,26 @@ export function getGroupBudget(tripId: string): Promise<GroupBudget> {
   return apiRequest<GroupBudget>(`${base(tripId)}/budget`, { method: "GET" });
 }
 
+/** How long a prefetched budget is good for: long enough to cover opening the page, short enough not to be stale. */
+const PREFETCH_TTL_MS = 20_000;
+const prefetched = new Map<string, { at: number; promise: Promise<GroupBudget> }>();
+
+/** Start loading a trip's budget before its page opens (the planner's Trip menu), so the page finds it on its way. */
+export function prefetchGroupBudget(tripId: string): void {
+  const held = prefetched.get(tripId);
+  if (held && Date.now() - held.at < PREFETCH_TTL_MS) return;
+  const promise = getGroupBudget(tripId);
+  promise.catch(() => prefetched.delete(tripId)); // a failed prefetch is just loaded again by the page
+  prefetched.set(tripId, { at: Date.now(), promise });
+}
+
+/** The budget prefetched for this trip, if it's recent (used once: later loads go to the API, for fresh numbers). */
+export function takePrefetchedGroupBudget(tripId: string): Promise<GroupBudget> | null {
+  const held = prefetched.get(tripId);
+  prefetched.delete(tripId);
+  return held && Date.now() - held.at < PREFETCH_TTL_MS ? held.promise : null;
+}
+
 export function addExpense(tripId: string, expense: ExpenseInput): Promise<Expense> {
   return apiRequest<Expense>(`${base(tripId)}/expenses`, { method: "POST", body: JSON.stringify(expense) });
 }

@@ -98,11 +98,11 @@ export default function PackingSection({
       : "Nothing assigned yet.";
 
   return (
-    <section aria-labelledby={headingId} className="rounded-2xl border border-border bg-panel shadow-xs overflow-hidden">
+    <section aria-labelledby={headingId} className="wp-trip-card wp-trip-card--flush">
       <header className="flex items-center gap-3 px-4 sm:px-5 py-3.5">
         <SectionBadge section={section} />
         <div className="flex-1 min-w-0">
-          <h2 id={headingId} className="font-display text-base font-bold text-ink truncate">
+          <h2 id={headingId} className="wp-trip-card-title truncate">
             {section.label}
           </h2>
           {BLURBS[section.key] && <p className="text-xs text-muted">{BLURBS[section.key]}</p>}
@@ -186,7 +186,7 @@ export default function PackingSection({
             {section.count === 0
               ? !adding && <p className="text-xs text-muted">{emptyText}</p>
               : section.groups.map((group) => (
-                  <div key={group.category} className="rounded-xl border border-border/70 bg-ground/40 px-3 sm:px-4 pt-3 pb-1">
+                  <div key={group.category} className="rounded-(--radius-sm) border border-border bg-ground/40 px-3 sm:px-4 pt-3 pb-1">
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="wp-label text-muted">{group.category}</h3>
                       <div className="flex items-center gap-1">

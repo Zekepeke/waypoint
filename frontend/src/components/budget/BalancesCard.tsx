@@ -48,7 +48,7 @@ export default function BalancesCard({ budget, myUid, onMarkPaid, onUndo, onCopi
   }
 
   return (
-    <section aria-labelledby="balances-heading" className="bg-card flex flex-col gap-5">
+    <section aria-labelledby="balances-heading" className="wp-trip-card flex flex-col gap-5">
       <div>
         <h2 id="balances-heading" className="font-display text-xl font-semibold">Settle up</h2>
         <p className="text-sm text-muted">
