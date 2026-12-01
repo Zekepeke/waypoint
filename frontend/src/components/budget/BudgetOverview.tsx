@@ -8,6 +8,14 @@ import { formatCents, formatUsd } from "@/lib/money";
 
 type Scope = "each" | "group";
 
+// The tiles' icon chips: soft tints from the home page's palette.
+const TILE = {
+  pine: { background: "var(--palette-pine-100)", color: "var(--palette-pine-700)" },
+  sun: { background: "var(--palette-sun-100)", color: "var(--palette-sun-900)" },
+  paper: { background: "var(--palette-paper-deep)", color: "var(--palette-ink-soft)" },
+  terracotta: { background: "var(--palette-terracotta-100)", color: "var(--palette-terracotta)" },
+};
+
 /** The four numbers that matter, one tile each. */
 function StatTiles({ budget, myUid }: { budget: GroupBudget; myUid: string }) {
   const est = budget.estimate;
@@ -15,23 +23,24 @@ function StatTiles({ budget, myUid }: { budget: GroupBudget; myUid: string }) {
   const group = est.travelers > 1;
   const net = budget.myNetCents;
   const tiles = [
-    group && { label: "Group estimate", value: formatUsd(est.groupUsd), sub: est.groupBudgetUsd ? `of ${formatUsd(est.groupBudgetUsd)} budget` : `${est.travelers} travelers`, icon: USERS },
-    { label: group ? "Your share" : "Your estimate", value: formatUsd(mine?.shareUsd ?? est.perPersonUsd), sub: est.budgetPerPersonUsd ? `of ${formatUsd(est.budgetPerPersonUsd)} each` : "estimated", icon: WALLET },
-    { label: "Spent so far", value: formatCents(budget.spentCents), sub: group ? `your part ${formatCents(budget.myShareCents)}` : `${budget.expenses.length} expenses`, icon: RECEIPT },
+    group && { label: "Group estimate", value: formatUsd(est.groupUsd), sub: est.groupBudgetUsd ? `of ${formatUsd(est.groupBudgetUsd)} budget` : `${est.travelers} travelers`, icon: USERS, tile: "pine" },
+    { label: group ? "Your share" : "Your estimate", value: formatUsd(mine?.shareUsd ?? est.perPersonUsd), sub: est.budgetPerPersonUsd ? `of ${formatUsd(est.budgetPerPersonUsd)} each` : "estimated", icon: WALLET, tile: "sun" },
+    { label: "Spent so far", value: formatCents(budget.spentCents), sub: group ? `your part ${formatCents(budget.myShareCents)}` : `${budget.expenses.length} expenses`, icon: RECEIPT, tile: "paper" },
     group && {
       label: net > 0 ? "You're owed" : net < 0 ? "You owe" : "Balance",
       value: net === 0 ? "All square" : formatCents(Math.abs(net)),
       sub: net === 0 ? "nothing to settle" : net > 0 ? "coming back to you" : "to settle up",
       icon: SWAP,
-      tone: net > 0 ? "var(--color-success)" : net < 0 ? "var(--cat-lodging)" : undefined,
+      tile: "terracotta",
+      tone: net > 0 ? "var(--color-success)" : net < 0 ? "var(--palette-terracotta)" : undefined,
     },
-  ].filter(Boolean) as { label: string; value: string; sub: string; icon: string; tone?: string }[];
+  ].filter(Boolean) as { label: string; value: string; sub: string; icon: string; tone?: string; tile: keyof typeof TILE }[];
 
   return (
     <div className={`grid gap-3 grid-cols-2 ${tiles.length === 4 ? "lg:grid-cols-4" : "lg:grid-cols-2"}`}>
       {tiles.map((t) => (
         <div key={t.label} className="bg-tile">
-          <span className="bg-tile-icon" style={t.tone ? { color: t.tone } : undefined}><Glyph d={t.icon} size={17} /></span>
+          <span className="bg-tile-icon" style={TILE[t.tile]}><Glyph d={t.icon} size={17} /></span>
           <span className="bg-tile-label mt-1">{t.label}</span>
           <span className="bg-tile-value" style={t.tone ? { color: t.tone } : undefined}>{t.value}</span>
           <span className="text-xs text-muted">{t.sub}</span>

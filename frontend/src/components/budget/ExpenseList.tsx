@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 
-import { AvatarStack, CATEGORY_STYLE } from "@/components/budget/visuals";
+import { AvatarStack, CATEGORY_STYLE, CATEGORY_TILE } from "@/components/budget/visuals";
 import { CATEGORIES, nameOf, type Expense, type ExpenseCategory, type GroupBudget } from "@/lib/budget";
 import { formatCents } from "@/lib/money";
 
@@ -94,7 +94,9 @@ export default function ExpenseList({ budget, myUid, onOpen, onAdd }: ExpenseLis
                 <button type="button" onClick={() => onOpen(e)}
                   className="bg-lift w-full flex items-center gap-3.5 rounded-xl border border-border bg-surface px-3.5 py-3 text-left cursor-pointer"
                   aria-label={`${e.title}, ${formatCents(e.amountCents)}, paid by ${payer}${e.canEdit ? "" : " (view only)"}`}>
-                  <span className="bg-cat" style={{ background: style.color }}>{style.icon}</span>
+                  <span className="bg-cat" style={{ background: CATEGORY_TILE[e.category].bg, color: CATEGORY_TILE[e.category].fg }}>
+                    {style.icon}
+                  </span>
                   <span className="min-w-0 flex-1">
                     <span className="block font-semibold truncate">{e.title}</span>
                     <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted">

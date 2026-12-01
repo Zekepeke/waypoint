@@ -73,7 +73,7 @@ export default function BalancesCard({ budget, myUid, onMarkPaid, onUndo, onCopi
                   {b.netCents !== 0 && (
                     <span className="bg-balance-fill" style={{
                       width: `${width}%`, left: owed ? "50%" : `${50 - width}%`,
-                      background: owed ? "var(--color-success)" : "var(--cat-lodging)",
+                      background: owed ? "var(--palette-sun)" : "var(--palette-terracotta)",
                     }} />
                   )}
                 </span>
@@ -98,7 +98,7 @@ export default function BalancesCard({ budget, myUid, onMarkPaid, onUndo, onCopi
             const involved = iPay || p.toUid === myUid;
             const owed = budget.members.find((m) => m.userId === p.toUid);
             return (
-              <li key={key} className={`rounded-xl border p-3.5 flex flex-col gap-3 ${iPay ? "border-amber bg-surface-muted/50" : "border-border"}`}>
+              <li key={key} className={`rounded-xl border p-3.5 flex flex-col gap-3 ${iPay ? "border-(--palette-ink-soft) bg-surface-muted/50" : "border-border"}`}>
                 <div className="flex items-center gap-2.5">
                   <Avatar uid={p.fromUid} name={p.fromUsername ?? "?"} size={30} />
                   <svg width="22" height="14" viewBox="0 0 22 14" fill="none" stroke="currentColor" strokeWidth="2"

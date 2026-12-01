@@ -1,10 +1,32 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { createContext, useContext, type ReactNode } from "react";
 
 import Icon from "@/components/Icon";
 import type { CostKey, ExpenseCategory } from "@/lib/budget";
-import { memberColor, memberInitial } from "@/lib/memberDisplay";
+import { memberInitial } from "@/lib/memberDisplay";
+
+// Members' colors on the budget, the home page's tones (the map's pins use brighter ones to stand out on it). In
+// member order, so people on a trip each get a different one.
+const AVATAR_TONES: { bg: string; fg: string }[] = [
+  { bg: "var(--palette-pine-700)", fg: "var(--palette-paper-light)" },
+  { bg: "var(--palette-terracotta)", fg: "var(--palette-paper-light)" },
+  { bg: "var(--palette-sun)", fg: "var(--palette-pine-900)" },
+  { bg: "var(--palette-ink-soft)", fg: "var(--palette-paper-light)" },
+  { bg: "var(--palette-terracotta-100)", fg: "var(--palette-terracotta-900)" },
+  { bg: "var(--palette-sage)", fg: "var(--palette-pine-900)" },
+];
+
+/** The trip's members in order (the Budget page provides it), so each gets their own tone. */
+export const MemberOrder = createContext<string[]>([]);
+
+export function avatarTone(uid: string, order: string[] = []): { bg: string; fg: string } {
+  const at = order.indexOf(uid);
+  if (at >= 0) return AVATAR_TONES[at % AVATAR_TONES.length];
+  let hash = 0;
+  for (const ch of uid) hash = (hash * 31 + ch.charCodeAt(0)) | 0;
+  return AVATAR_TONES[Math.abs(hash) % AVATAR_TONES.length];
+}
 
 function Line({ d, size = 18 }: { d: string; size?: number }) {
   return (
@@ -31,6 +53,16 @@ export const COST_STYLE: Record<CostKey, { color: string; icon: ReactNode; short
   transit: { color: "var(--cat-transit)", icon: <Icon name="car" size={18} />, short: "Getting around" },
 };
 
+/** A category's soft tile: a tint from the home page's palette behind its icon. */
+export const CATEGORY_TILE: Record<ExpenseCategory, { bg: string; fg: string }> = {
+  food: { bg: "var(--palette-sun-100)", fg: "var(--palette-sun-900)" },
+  lodging: { bg: "var(--palette-terracotta-100)", fg: "var(--palette-terracotta)" },
+  transport: { bg: "var(--palette-paper-deep)", fg: "var(--palette-ink-soft)" },
+  activities: { bg: "var(--palette-pine-100)", fg: "var(--palette-pine-700)" },
+  shopping: { bg: "var(--palette-paper-deep)", fg: "var(--palette-ink-soft)" },
+  other: { bg: "var(--palette-paper-deep)", fg: "var(--palette-ink-soft)" },
+};
+
 export const CATEGORY_STYLE: Record<ExpenseCategory, { color: string; icon: ReactNode }> = {
   food: { color: "var(--cat-food)", icon: <Icon name="utensils" size={18} /> },
   lodging: { color: "var(--cat-lodging)", icon: <Icon name="bed" size={18} /> },
@@ -44,11 +76,12 @@ export function Glyph({ d, size }: { d: string; size?: number }) {
   return <Line d={d} size={size} />;
 }
 
-/** A member's initial on their color (the same color as their pin on the map). */
+/** A member's initial on their tone from the site's palette. */
 export function Avatar({ uid, name, size = 32, title }: { uid: string; name: string; size?: number; title?: string }) {
+  const tone = avatarTone(uid, useContext(MemberOrder));
   return (
     <span className="bg-avatar" title={title ?? name}
-      style={{ width: size, height: size, background: memberColor(uid), fontSize: size * 0.4 }}>
+      style={{ width: size, height: size, background: tone.bg, color: tone.fg, fontSize: size * 0.4 }}>
       {memberInitial(name || "?")}
     </span>
   );
@@ -61,7 +94,7 @@ export function AvatarStack({ people, size = 30, max = 5 }: { people: { uid: str
     <span className="bg-avatars" aria-label={people.map((p) => p.name).join(", ")}>
       {shown.map((p) => <Avatar key={p.uid} uid={p.uid} name={p.name} size={size} />)}
       {more > 0 && (
-        <span className="bg-avatar" style={{ width: size, height: size, background: "var(--palette-ink-faint)", fontSize: size * 0.36 }}>
+        <span className="bg-avatar" style={{ width: size, height: size, background: "var(--palette-paper-deep)", color: "var(--palette-ink)", fontSize: size * 0.36 }}>
           +{more}
         </span>
       )}

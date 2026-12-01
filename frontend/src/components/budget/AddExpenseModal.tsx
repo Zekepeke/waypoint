@@ -311,13 +311,8 @@ export default function AddExpenseModal(props: AddExpenseModalProps) {
               const on = category === c.value;
               return (
                 <button key={c.value} type="button" role="radio" aria-checked={on} onClick={() => setCategory(c.value)}
-                  className="inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold cursor-pointer transition-colors"
-                  style={on
-                    ? { background: CATEGORY_STYLE[c.value].color, borderColor: CATEGORY_STYLE[c.value].color, color: "#fff" }
-                    : { background: "transparent", borderColor: "var(--color-border-strong)", color: "var(--color-text-primary)" }}>
-                  <span style={{ color: on ? "#fff" : CATEGORY_STYLE[c.value].color, display: "inline-flex" }}>
-                    {CATEGORY_STYLE[c.value].icon}
-                  </span>
+                  className="wp-chip text-xs inline-flex items-center gap-2">
+                  <span style={{ display: "inline-flex" }}>{CATEGORY_STYLE[c.value].icon}</span>
                   {c.label}
                 </button>
               );

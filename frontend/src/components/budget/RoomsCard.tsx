@@ -67,9 +67,9 @@ export default function RoomsCard({ budget, myUid, canEdit, onSave }: RoomsCardP
       </div>
       <ul className="grid gap-3 sm:grid-cols-2">
         {rooms.map((room) => (
-          <li key={room.id} className={`rounded-xl border p-4 ${editing ? "border-amber border-dashed" : "border-border bg-surface-muted/40"}`}>
+          <li key={room.id} className={`rounded-xl border p-4 ${editing ? "border-dashed border-(--palette-ink-soft)" : "border-border bg-surface"}`}>
             <div className="flex items-center gap-2.5">
-              <span className="bg-cat" style={{ background: "var(--cat-lodging)", width: "2.1rem", height: "2.1rem", borderRadius: "0.7rem" }}>
+              <span className="bg-cat" style={{ width: "2.1rem", height: "2.1rem", borderRadius: "0.7rem", background: "var(--palette-terracotta-100)", color: "var(--palette-terracotta)" }}>
                 <Icon name="bed" size={16} />
               </span>
               <span className="font-semibold flex-1">{room.name}</span>

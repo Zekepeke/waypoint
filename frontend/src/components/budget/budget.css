@@ -1,21 +1,19 @@
 /* The group budget (Story S3-6): its page, cards and form. Built on the site's tokens (styles/theme.css). */
 
-/* Cost categories, a fixed order, validated for color-vision deficiency on both surfaces (light: paper-light;
-   dark: pine-800). Segments always carry a 2px gap and a labeled legend, so no pair relies on color alone. */
+/* Cost categories, from the site's own palette (pine, terracotta, sun, sage, slate ink) so the page sits with the
+   rest of Waypoint. Muted on purpose; adjacent colors still pass color-vision separation, and every segment has a 2px
+   gap and a labeled legend with its value, so no category relies on color alone. */
 :root {
-  --cat-flights: #3a6fb2;
-  --cat-lodging: #c0582a;
-  --cat-food: #c9a02e;
-  --cat-activities: #1f7d58;
-  --cat-transit: #8a5a9e;
+  --cat-flights: var(--palette-pine-700);
+  --cat-lodging: var(--palette-terracotta);
+  --cat-food: var(--palette-sun);
+  --cat-activities: var(--palette-sage);
+  --cat-transit: var(--palette-ink-soft);
   --cat-other: var(--color-text-secondary);
 }
 :root[data-theme='dark'] {
-  --cat-flights: #6a9be0;
-  --cat-lodging: #e5566a;
-  --cat-food: #b58f2a;
-  --cat-activities: #36a68f;
-  --cat-transit: #a983d6;
+  --cat-flights: var(--palette-pine-100);
+  --cat-transit: var(--palette-pine-200);
 }
 
 /* A select with room around its chevron: the browser's own arrow sits flush against the edge. */
@@ -69,10 +67,10 @@
 .bg-swatch { flex: none; width: 0.75rem; height: 0.75rem; border-radius: 0.2rem; }
 
 /* Category marks on expenses. */
-.bg-cat { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 2.6rem; height: 2.6rem; border-radius: 0.85rem; color: #fff; }
+.bg-cat { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 2.6rem; height: 2.6rem; border-radius: 0.85rem; background: var(--color-accent-subtle); color: var(--color-accent); }
 
 /* People. */
-.bg-avatar { display: inline-flex; flex: none; align-items: center; justify-content: center; border-radius: var(--radius-full); color: #fff; font: var(--font-weight-bold) 0.8rem/1 var(--font-body); border: 2px solid var(--color-surface); text-transform: uppercase; }
+.bg-avatar { display: inline-flex; flex: none; align-items: center; justify-content: center; border-radius: var(--radius-full); color: var(--palette-paper-light); font: var(--font-weight-bold) 0.8rem/1 var(--font-body); border: 2px solid var(--color-surface); text-transform: uppercase; }
 .bg-avatars { display: flex; }
 .bg-avatars > * + * { margin-left: -0.6rem; }
 
@@ -85,3 +83,6 @@
   .bg-tile, .bg-lift, .bg-fill, .bg-balance-fill { transition: none; }
   .bg-tile:hover, .bg-lift:hover { transform: none; }
 }
+
+/* The form's category chips are radios: checked looks like a pressed .wp-chip. */
+.wp-chip[role="radio"][aria-checked="true"] { background: var(--color-text-primary); color: var(--color-background); }

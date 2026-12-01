@@ -9,7 +9,7 @@ import BudgetOverview from "@/components/budget/BudgetOverview";
 import ExpenseList from "@/components/budget/ExpenseList";
 import RoomsCard from "@/components/budget/RoomsCard";
 import "@/components/budget/budget.css";
-import { AvatarStack, Glyph, WALLET } from "@/components/budget/visuals";
+import { AvatarStack, Glyph, MemberOrder, WALLET } from "@/components/budget/visuals";
 import TripUnavailable, { type TripUnavailableReason } from "@/components/TripUnavailable";
 import { Button, Toast } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
@@ -167,6 +167,7 @@ function BudgetPageContent() {
 
   return (
     <div className="min-h-screen bg-ground font-body text-ink">
+      <MemberOrder.Provider value={people.map((p) => p.uid)}>
       <main className="max-w-6xl w-full mx-auto px-4 sm:px-6 md:px-8 py-6 md:py-8 flex flex-col gap-6">
         <button type="button" onClick={backToPlanner}
           className="self-start inline-flex items-center gap-1.5 text-sm font-semibold text-muted hover:text-ink bg-transparent border-0 cursor-pointer p-0">
@@ -234,7 +235,7 @@ function BudgetPageContent() {
                   {handlesMissing && (
                     <a href={`${routes.profile}?tab=payments`}
                       className="bg-lift bg-card flex items-center gap-3 no-underline text-ink">
-                      <span className="bg-tile-icon"><Glyph d={WALLET} size={17} /></span>
+                      <span className="bg-tile-icon" style={{ background: "var(--palette-sun-100)", color: "var(--palette-sun-900)" }}><Glyph d={WALLET} size={17} /></span>
                       <span className="flex-1 text-sm">
                         <strong className="block">Get paid back in a tap</strong>
                         <span className="text-muted">Add your Venmo or PayPal to your profile.</span>
@@ -248,6 +249,7 @@ function BudgetPageContent() {
           </>
         )}
       </main>
+      </MemberOrder.Provider>
 
       {editor && budget && myUid && (
         <AddExpenseModal key={editor.key} open onClose={() => setEditor(null)} tripId={tripId} budget={budget}
