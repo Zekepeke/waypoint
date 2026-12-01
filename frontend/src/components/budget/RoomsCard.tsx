@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 
+import Icon from "@/components/Icon";
+import { Avatar } from "@/components/budget/visuals";
 import { Button } from "@/components/ui";
 import type { GroupBudget, RoomCost } from "@/lib/budget";
 import { formatUsd } from "@/lib/money";
@@ -49,15 +51,15 @@ export default function RoomsCard({ budget, myUid, canEdit, onSave }: RoomsCardP
   }
 
   return (
-    <section aria-labelledby="rooms-heading" className="bg-panel rounded-xl border border-border p-5 flex flex-col gap-3">
-      <div className="flex items-center justify-between gap-3">
+    <section aria-labelledby="rooms-heading" className="bg-card flex flex-col gap-4">
+      <div className="flex items-start justify-between gap-3">
         <div>
-          <h2 id="rooms-heading" className="font-display text-lg font-bold">Rooms</h2>
+          <h2 id="rooms-heading" className="font-display text-xl font-semibold">Rooms</h2>
           <p className="text-sm text-muted">Hotel prices are per room, split among whoever shares it.</p>
         </div>
         {canEdit && !editing && <Button variant="secondary" size="sm" onClick={() => setEditing(budget.estimate.rooms)}>Rearrange</Button>}
         {editing && (
-          <div className="flex gap-2">
+          <div className="flex shrink-0 gap-2 whitespace-nowrap">
             <Button variant="ghost" size="sm" onClick={() => setEditing(null)} disabled={saving}>Cancel</Button>
             <Button size="sm" onClick={save} loading={saving}>Save rooms</Button>
           </div>
@@ -65,21 +67,27 @@ export default function RoomsCard({ budget, myUid, canEdit, onSave }: RoomsCardP
       </div>
       <ul className="grid gap-3 sm:grid-cols-2">
         {rooms.map((room) => (
-          <li key={room.id} className="rounded-lg border border-border p-3">
-            <div className="flex items-baseline justify-between">
-              <span className="font-semibold">{room.name}</span>
-              {!editing && room.stayUsd != null && (
-                <span className="text-xs text-muted">
-                  {formatUsd(room.stayUsd)} · {formatUsd(room.perMemberUsd ?? 0)} each
+          <li key={room.id} className={`rounded-xl border p-4 ${editing ? "border-amber border-dashed" : "border-border bg-surface-muted/40"}`}>
+            <div className="flex items-center gap-2.5">
+              <span className="bg-cat" style={{ background: "var(--cat-lodging)", width: "2.1rem", height: "2.1rem", borderRadius: "0.7rem" }}>
+                <Icon name="bed" size={16} />
+              </span>
+              <span className="font-semibold flex-1">{room.name}</span>
+              {!editing && room.perMemberUsd != null && (
+                <span className="text-right leading-tight">
+                  <span className="block text-sm font-semibold tabular-nums">{formatUsd(room.perMemberUsd)}</span>
+                  <span className="block text-[11px] text-muted">each · {formatUsd(room.stayUsd ?? 0)} room</span>
                 </span>
               )}
             </div>
-            <ul className="mt-2 flex flex-col gap-1.5">
+            <ul className="mt-3 flex flex-col gap-2">
               {room.memberIds.map((uid) => (
-                <li key={uid} className="flex items-center justify-between gap-2 text-sm">
-                  <span>{name(uid)}</span>
+                <li key={uid} className="flex items-center gap-2.5 text-sm">
+                  <Avatar uid={uid} name={budget.members.find((m) => m.userId === uid)?.username ?? "?"} size={26} />
+                  <span className="flex-1">{name(uid)}</span>
                   {editing && (
-                    <select className="wp-control w-auto py-1 text-xs" value={room.id} aria-label={`Move ${name(uid)} to`}
+                    <select className="wp-control bg-select py-1 text-xs" style={{ width: "auto", minHeight: "2rem" }} value={room.id}
+                      aria-label={`Move ${name(uid)} to`}
                       onChange={(e) => move(uid, e.target.value)}>
                       {rooms.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
                       <option value="new">A room of their own</option>

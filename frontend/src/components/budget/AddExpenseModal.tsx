@@ -2,6 +2,8 @@
 
 import { useMemo, useRef, useState } from "react";
 
+import "@/components/budget/budget.css";
+import { CATEGORY_STYLE } from "@/components/budget/visuals";
 import { Button, Input, Modal } from "@/components/ui";
 import { ApiError } from "@/lib/api";
 import {
@@ -302,24 +304,39 @@ export default function AddExpenseModal(props: AddExpenseModalProps) {
           )}
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div>
+          <span className="wp-label">Category</span>
+          <div role="radiogroup" aria-label="Category" className="mt-2 flex flex-wrap gap-2">
+            {CATEGORIES.map((c) => {
+              const on = category === c.value;
+              return (
+                <button key={c.value} type="button" role="radio" aria-checked={on} onClick={() => setCategory(c.value)}
+                  className="inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold cursor-pointer transition-colors"
+                  style={on
+                    ? { background: CATEGORY_STYLE[c.value].color, borderColor: CATEGORY_STYLE[c.value].color, color: "#fff" }
+                    : { background: "transparent", borderColor: "var(--color-border-strong)", color: "var(--color-text-primary)" }}>
+                  <span style={{ color: on ? "#fff" : CATEGORY_STYLE[c.value].color, display: "inline-flex" }}>
+                    {CATEGORY_STYLE[c.value].icon}
+                  </span>
+                  {c.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
           <label className="wp-field">
             <span className="wp-label">Paid by</span>
-            <select className="wp-control mt-1" value={paidBy} onChange={(e) => setPaidBy(e.target.value)}>
+            <select className="wp-control bg-select mt-1" value={paidBy} onChange={(e) => setPaidBy(e.target.value)}>
               {budget.members.map((m) => (
                 <option key={m.userId} value={m.userId}>{m.userId === myUid ? "You" : m.username}</option>
               ))}
             </select>
           </label>
           <label className="wp-field">
-            <span className="wp-label">Category</span>
-            <select className="wp-control mt-1" value={category} onChange={(e) => setCategory(e.target.value as ExpenseCategory)}>
-              {CATEGORIES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
-            </select>
-          </label>
-          <label className="wp-field">
             <span className="wp-label">Day</span>
-            <select className="wp-control mt-1" value={day ?? ""} onChange={(e) => setDay(e.target.value ? Number(e.target.value) : null)}>
+            <select className="wp-control bg-select mt-1" value={day ?? ""} onChange={(e) => setDay(e.target.value ? Number(e.target.value) : null)}>
               <option value="">Not a day in particular</option>
               {Array.from({ length: tripDays }, (_, i) => <option key={i} value={i + 1}>Day {i + 1}</option>)}
             </select>
@@ -329,7 +346,7 @@ export default function AddExpenseModal(props: AddExpenseModalProps) {
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="wp-field">
             <span className="wp-label">Where</span>
-            <select className="wp-control mt-1" value={placeKey} onChange={(e) => setPlaceKey(e.target.value)}>
+            <select className="wp-control bg-select mt-1" value={placeKey} onChange={(e) => setPlaceKey(e.target.value)}>
               <option value="">Not at a place in particular</option>
               {places.map((p) => <option key={p.key} value={p.key}>{p.name} (Day {p.day})</option>)}
               <option value={CUSTOM}>Somewhere else…</option>
@@ -375,7 +392,7 @@ export default function AddExpenseModal(props: AddExpenseModalProps) {
               return (
                 <label key={m.userId} className="flex items-center gap-3">
                   <span className="w-32 truncate text-sm">{m.userId === myUid ? "You" : m.username}</span>
-                  <span className="relative flex-1 max-w-40">
+                  <span className="relative block w-40">
                     {mode === "amounts" && <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-muted">$</span>}
                     <input className="wp-control" style={mode === "amounts" ? { paddingLeft: "1.5rem" } : undefined}
                       inputMode="decimal" value={value} aria-label={`${m.username}'s ${mode === "amounts" ? "amount" : "percentage"}`}
@@ -416,9 +433,12 @@ export default function AddExpenseModal(props: AddExpenseModalProps) {
               {items.map((item, n) => (
                 <li key={item.key} className="rounded-lg border border-border p-3 flex flex-col gap-2">
                   <div className="flex items-center gap-2">
-                    <input className="wp-control flex-1" value={item.name} aria-label="Item"
+                    {/* .wp-control is width:100%, so the row's widths are set inline: the name takes the room left */}
+                    <input className="wp-control" style={{ flex: "1 1 auto", width: "auto", minWidth: 0 }} value={item.name}
+                      aria-label="Item" placeholder="Item"
                       onChange={(e) => updateItem(item.key, { name: e.target.value })} />
-                    <input className="wp-control w-28" inputMode="decimal" value={item.price} aria-label={`${item.name} price`}
+                    <input className="wp-control" style={{ flex: "0 0 7rem", width: "7rem" }} inputMode="decimal"
+                      value={item.price} aria-label={`${item.name} price`} placeholder="0.00"
                       aria-invalid={itemCents[n] == null || undefined}
                       onChange={(e) => updateItem(item.key, { price: e.target.value })} />
                     <button type="button" className="text-muted hover:text-ink bg-transparent border-0 cursor-pointer px-1"

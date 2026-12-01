@@ -1,0 +1,87 @@
+/* The group budget (Story S3-6): its page, cards and form. Built on the site's tokens (styles/theme.css). */
+
+/* Cost categories, a fixed order, validated for color-vision deficiency on both surfaces (light: paper-light;
+   dark: pine-800). Segments always carry a 2px gap and a labeled legend, so no pair relies on color alone. */
+:root {
+  --cat-flights: #3a6fb2;
+  --cat-lodging: #c0582a;
+  --cat-food: #c9a02e;
+  --cat-activities: #1f7d58;
+  --cat-transit: #8a5a9e;
+  --cat-other: var(--color-text-secondary);
+}
+:root[data-theme='dark'] {
+  --cat-flights: #6a9be0;
+  --cat-lodging: #e5566a;
+  --cat-food: #b58f2a;
+  --cat-activities: #36a68f;
+  --cat-transit: #a983d6;
+}
+
+/* A select with room around its chevron: the browser's own arrow sits flush against the edge. */
+.bg-select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 2.75rem;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2355645a' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 1rem center;
+  background-size: 1rem;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+
+/* The page's opening: the trip's photo under a wash, as the landing page's hero. */
+.bg-hero { position: relative; overflow: hidden; border-radius: var(--radius-lg, 1.25rem); border: var(--border-line) solid var(--color-border-strong); background: var(--palette-pine-800); color: var(--color-on-dark, #f8f5ec); isolation: isolate; }
+.bg-hero-photo { position: absolute; inset: 0; z-index: -2; width: 100%; height: 100%; object-fit: cover; object-position: center 40%; }
+.bg-hero-shade { position: absolute; inset: 0; z-index: -1; background: linear-gradient(100deg, rgba(12, 24, 18, 0.88) 0%, rgba(12, 24, 18, 0.62) 45%, rgba(12, 24, 18, 0.15) 100%); }
+.bg-hero-fallback { position: absolute; inset: 0; z-index: -2; background:
+  radial-gradient(circle at 85% 20%, color-mix(in srgb, var(--palette-sun) 55%, transparent) 0 3.5rem, transparent 3.6rem),
+  linear-gradient(160deg, var(--palette-pine-700), var(--palette-pine-900)); }
+.bg-hero-title { margin: 0; font: var(--font-weight-semibold) clamp(2rem, 4.2vw, 3.25rem)/1.02 var(--font-display); letter-spacing: var(--letter-spacing-tight); text-wrap: balance; }
+.bg-hero .wp-eyebrow { color: var(--palette-sun); }
+.bg-hero-action { flex: none; display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.85rem 1.4rem; border: 0; border-radius: var(--radius-full); background: var(--palette-sun); color: var(--palette-ink); font: var(--font-weight-semibold) var(--font-size-body)/1 var(--font-body); cursor: pointer; box-shadow: 0 8px 22px rgb(0 0 0 / 25%); transition: transform var(--duration-tab) var(--ease-standard), background var(--duration-tab); }
+.bg-hero-action:hover { transform: translateY(-2px); background: var(--palette-sun-100); }
+.bg-hero-action:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+
+/* Stat tiles: one number each, the way a hero number reads. */
+.bg-tile { display: flex; flex-direction: column; gap: 0.35rem; padding: 1.1rem 1.25rem; border: var(--border-line) solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); transition: transform var(--duration-tab) var(--ease-standard), box-shadow var(--duration-tab); }
+.bg-tile:hover { transform: translateY(-3px); box-shadow: 0 10px 24px rgb(22 41 31 / 8%); }
+.bg-tile-icon { display: inline-flex; align-items: center; justify-content: center; width: 2.25rem; height: 2.25rem; border-radius: var(--radius-full); background: var(--color-accent-subtle); color: var(--color-accent); }
+.bg-tile-value { font: var(--font-weight-semibold) clamp(1.5rem, 2.4vw, 2rem)/1.05 var(--font-display); letter-spacing: var(--letter-spacing-tight); color: var(--color-text-primary); }
+.bg-tile-label { font: var(--font-weight-bold) var(--font-size-label)/1 var(--font-mono); letter-spacing: var(--letter-spacing-label); text-transform: uppercase; color: var(--color-text-secondary); }
+
+/* Cards on the page, as the planner's: a strong line, a soft lift on hover where they do something. */
+.bg-card { border: var(--border-line) solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); padding: 1.25rem 1.35rem; }
+.bg-lift { transition: transform var(--duration-tab) var(--ease-standard), box-shadow var(--duration-tab), border-color var(--duration-tab); }
+.bg-lift:hover { transform: translateY(-2px); box-shadow: 0 8px 20px rgb(22 41 31 / 8%); border-color: var(--color-accent); }
+
+/* The budget meter and the cost bar: thin rounded tracks, 2px surface gaps between segments. */
+.bg-track { position: relative; display: flex; gap: 2px; height: 0.75rem; border-radius: var(--radius-full); background: var(--color-surface-muted); overflow: hidden; }
+.bg-fill { height: 100%; border-radius: var(--radius-full); background: var(--color-accent); transition: width 700ms var(--ease-reveal, ease-out); }
+.bg-fill[data-over] { background: var(--color-error); }
+.bg-seg { height: 100%; min-width: 4px; border: 0; padding: 0; cursor: pointer; transition: opacity 150ms, filter 150ms; }
+.bg-seg:first-child { border-top-left-radius: var(--radius-full); border-bottom-left-radius: var(--radius-full); }
+.bg-seg:last-child { border-top-right-radius: var(--radius-full); border-bottom-right-radius: var(--radius-full); }
+.bg-bar[data-hovering] .bg-seg:not([data-on]) { opacity: 0.35; }
+.bg-legend-row { display: flex; align-items: center; gap: 0.75rem; width: 100%; padding: 0.55rem 0.6rem; border: 0; border-radius: var(--radius-sm); background: transparent; color: inherit; text-align: left; cursor: pointer; transition: background 150ms; }
+.bg-legend-row:hover, .bg-legend-row[data-on] { background: var(--color-surface-muted); }
+.bg-swatch { flex: none; width: 0.75rem; height: 0.75rem; border-radius: 0.2rem; }
+
+/* Category marks on expenses. */
+.bg-cat { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 2.6rem; height: 2.6rem; border-radius: 0.85rem; color: #fff; }
+
+/* People. */
+.bg-avatar { display: inline-flex; flex: none; align-items: center; justify-content: center; border-radius: var(--radius-full); color: #fff; font: var(--font-weight-bold) 0.8rem/1 var(--font-body); border: 2px solid var(--color-surface); text-transform: uppercase; }
+.bg-avatars { display: flex; }
+.bg-avatars > * + * { margin-left: -0.6rem; }
+
+/* Balance bars: owes to the left of the middle line, owed to the right. */
+.bg-balance { position: relative; height: 0.6rem; border-radius: var(--radius-full); background: var(--color-surface-muted); }
+.bg-balance::after { content: ""; position: absolute; top: -0.25rem; bottom: -0.25rem; left: 50%; width: 2px; background: var(--color-border-strong); }
+.bg-balance-fill { position: absolute; top: 0; bottom: 0; border-radius: var(--radius-full); transition: width 600ms var(--ease-reveal, ease-out); }
+
+@media (prefers-reduced-motion: reduce) {
+  .bg-tile, .bg-lift, .bg-fill, .bg-balance-fill { transition: none; }
+  .bg-tile:hover, .bg-lift:hover { transform: none; }
+}

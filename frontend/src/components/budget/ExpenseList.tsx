@@ -1,58 +1,129 @@
 "use client";
 
-import { CATEGORIES, nameOf, type Expense, type GroupBudget } from "@/lib/budget";
+import { useMemo, useState } from "react";
+
+import { AvatarStack, CATEGORY_STYLE } from "@/components/budget/visuals";
+import { CATEGORIES, nameOf, type Expense, type ExpenseCategory, type GroupBudget } from "@/lib/budget";
 import { formatCents } from "@/lib/money";
 
 interface ExpenseListProps {
   budget: GroupBudget;
   myUid: string;
-  expenses: Expense[];
   onOpen: (expense: Expense) => void;
+  onAdd?: () => void;
 }
 
 const SPLIT_LABEL: Record<Expense["splitMode"], string> = {
-  equal: "split evenly",
-  amounts: "split by amount",
-  percent: "split by percent",
-  items: "split by receipt",
+  equal: "Split evenly",
+  amounts: "By amount",
+  percent: "By percent",
+  items: "By receipt",
 };
 
-/** The trip's expenses, newest first: who paid, who's in it, where and when, and the viewer's part. */
-export default function ExpenseList({ budget, myUid, expenses, onOpen }: ExpenseListProps) {
-  if (expenses.length === 0) {
-    return <p className="text-sm text-muted py-6 text-center">No expenses yet. Add one, or log it from a place on the trip.</p>;
-  }
+/** The trip's expenses, newest first, as cards: what and where, who paid and who's in it, and the viewer's part.
+ * Chips narrow it to a kind of cost or a day. */
+export default function ExpenseList({ budget, myUid, onOpen, onAdd }: ExpenseListProps) {
+  const [category, setCategory] = useState<ExpenseCategory | null>(null);
+  const [day, setDay] = useState<number | null>(null);
+  const categories = useMemo(() => CATEGORIES.filter((c) => budget.expenses.some((e) => e.category === c.value)),
+    [budget.expenses]);
+  const days = useMemo(() => [...new Set(budget.expenses.map((e) => e.day).filter((d): d is number => d != null))]
+    .sort((a, b) => a - b), [budget.expenses]);
+  const shown = budget.expenses.filter((e) => (category == null || e.category === category) && (day == null || e.day === day));
+  const total = shown.reduce((s, e) => s + e.amountCents, 0);
+  const who = (uid: string, e: Expense) => (uid === myUid ? "You" : nameOf(uid, budget, e.usernames));
+
   return (
-    <ul className="flex flex-col divide-y divide-border/60" aria-label="Expenses">
-      {expenses.map((e) => {
-        const payer = e.paidBy === myUid ? "You" : nameOf(e.paidBy, budget, e.usernames);
-        const people = Object.keys(e.shares);
-        const mine = e.shares[myUid];
-        return (
-          <li key={e.id}>
-            <button type="button" onClick={() => onOpen(e)}
-              className="w-full flex items-start justify-between gap-3 py-3 text-left bg-transparent border-0 cursor-pointer hover:bg-surface/60 rounded-lg px-2"
-              aria-label={`${e.title}, ${formatCents(e.amountCents)}, paid by ${payer}${e.canEdit ? "" : " (view only)"}`}>
-              <span className="min-w-0">
-                <span className="block font-semibold truncate">{e.title}</span>
-                <span className="block text-xs text-muted">
-                  {payer} paid · {SPLIT_LABEL[e.splitMode]} among {people.length}
-                  {" · "}{CATEGORIES.find((c) => c.value === e.category)?.label}
-                </span>
-                {(e.location || e.day) && (
-                  <span className="block text-xs text-muted">
-                    {e.day ? `Day ${e.day}` : ""}{e.day && e.location ? " · " : ""}{e.location?.name ?? ""}
+    <section aria-labelledby="expenses-heading" className="bg-card flex flex-col gap-4">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 id="expenses-heading" className="font-display text-xl font-semibold">Expenses</h2>
+          <p className="text-sm text-muted">
+            {shown.length} {shown.length === 1 ? "expense" : "expenses"} · {formatCents(total)}
+          </p>
+        </div>
+        {onAdd && (
+          <button type="button" onClick={onAdd} className="wp-chip text-xs inline-flex items-center gap-1.5">
+            <span aria-hidden="true">+</span> Add
+          </button>
+        )}
+      </div>
+
+      {budget.expenses.length > 0 && (categories.length > 1 || days.length > 1) && (
+        <div className="flex flex-col gap-2">
+          {categories.length > 1 && (
+            <div className="wp-chip-scroller flex gap-1.5" role="group" aria-label="Show a kind of expense">
+              <button type="button" className="wp-chip text-xs" aria-pressed={category == null} onClick={() => setCategory(null)}>All</button>
+              {categories.map((c) => (
+                <button key={c.value} type="button" className="wp-chip text-xs inline-flex items-center gap-1.5 whitespace-nowrap"
+                  aria-pressed={category === c.value} onClick={() => setCategory(category === c.value ? null : c.value)}>
+                  <span className="bg-swatch" style={{ background: CATEGORY_STYLE[c.value].color, borderRadius: 999, width: 8, height: 8 }} />
+                  {c.label}
+                </button>
+              ))}
+            </div>
+          )}
+          {days.length > 1 && (
+            <div className="wp-chip-scroller flex gap-1.5" role="group" aria-label="Show a day's expenses">
+              <button type="button" className="wp-chip text-xs" aria-pressed={day == null} onClick={() => setDay(null)}>Every day</button>
+              {days.map((d) => (
+                <button key={d} type="button" className="wp-chip text-xs whitespace-nowrap" aria-pressed={day === d}
+                  onClick={() => setDay(day === d ? null : d)}>Day {d}</button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {shown.length === 0 ? (
+        <div className="rounded-xl border-2 border-dashed border-border p-8 text-center">
+          <p className="font-semibold">{budget.expenses.length ? "Nothing here with those filters." : "No expenses yet"}</p>
+          {!budget.expenses.length && (
+            <p className="text-sm text-muted mt-1">Add one here, or tap “Log expense” on a place in your trip.</p>
+          )}
+        </div>
+      ) : (
+        <ul className="flex flex-col gap-2.5" aria-label="Expenses">
+          {shown.map((e) => {
+            const style = CATEGORY_STYLE[e.category];
+            const people = Object.keys(e.shares);
+            const mine = e.shares[myUid];
+            const payer = who(e.paidBy, e);
+            return (
+              <li key={e.id}>
+                <button type="button" onClick={() => onOpen(e)}
+                  className="bg-lift w-full flex items-center gap-3.5 rounded-xl border border-border bg-surface px-3.5 py-3 text-left cursor-pointer"
+                  aria-label={`${e.title}, ${formatCents(e.amountCents)}, paid by ${payer}${e.canEdit ? "" : " (view only)"}`}>
+                  <span className="bg-cat" style={{ background: style.color }}>{style.icon}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-semibold truncate">{e.title}</span>
+                    <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted">
+                      <span>{payer} paid</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{SPLIT_LABEL[e.splitMode]}</span>
+                      {(e.day || e.location) && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="truncate">{[e.day ? `Day ${e.day}` : null, e.location?.name].filter(Boolean).join(" · ")}</span>
+                        </>
+                      )}
+                    </span>
                   </span>
-                )}
-              </span>
-              <span className="text-right shrink-0">
-                <span className="block font-semibold">{formatCents(e.amountCents)}</span>
-                {mine != null && <span className="block text-xs text-muted">your part {formatCents(mine)}</span>}
-              </span>
-            </button>
-          </li>
-        );
-      })}
-    </ul>
+                  <span className="hidden sm:inline-flex">
+                    <AvatarStack size={26} max={4} people={people.map((uid) => ({ uid, name: nameOf(uid, budget, e.usernames) }))} />
+                  </span>
+                  <span className="text-right shrink-0 w-24">
+                    <span className="block font-semibold tabular-nums">{formatCents(e.amountCents)}</span>
+                    <span className="block text-[11px] text-muted tabular-nums">
+                      {mine != null ? `you ${formatCents(mine)}` : "not in it"}
+                    </span>
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
   );
 }
