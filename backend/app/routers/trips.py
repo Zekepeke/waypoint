@@ -44,6 +44,8 @@ from app.schemas.trips import (
     JournalEntryIn,
     JournalEntryOut,
     JournalOut,
+    WrappedSnapshotIn,
+    WrappedSnapshotOut,
     AlbumPhotoOut,
     BrowseTripOut,
     SuggestedPageOut,
@@ -1550,6 +1552,44 @@ def delete_trip_journal_entry(
 
     trip_journal.remove_entry(db, trip, caller, entry_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- A traveler's Trip Wrapped (services/trip_wrapped.py): made once, after the trip, and kept ---
+
+@router.get(
+    "/{trip_id}/wrapped",
+    response_model=WrappedSnapshotOut,
+    responses={401: {"model": ErrorResponse}, 403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+)
+def get_trip_wrapped(
+    trip: TripOut = Depends(require_trip_role("viewer")),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> WrappedSnapshotOut:
+    """The caller's kept Trip Wrapped for this trip, or an empty one (snapshot null) if it hasn't been made yet."""
+    from app.services import trip_wrapped
+
+    kept = trip_wrapped.get_wrapped(db, trip, caller)
+    return WrappedSnapshotOut.model_validate(kept) if kept else WrappedSnapshotOut()
+
+
+@router.put(
+    "/{trip_id}/wrapped",
+    response_model=WrappedSnapshotOut,
+    responses={401: {"model": ErrorResponse}, 403: {"model": ErrorResponse}, 404: {"model": ErrorResponse},
+               409: {"model": ErrorResponse}, 413: {"model": ErrorResponse}},
+)
+def save_trip_wrapped(
+    payload: WrappedSnapshotIn,
+    trip: TripOut = Depends(require_trip_role("viewer")),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> WrappedSnapshotOut:
+    """Keep the caller's Trip Wrapped the first time it's made (the trip must have ended). If one is already kept,
+    it stays, and is what's returned: a Wrapped is made once."""
+    from app.services import trip_wrapped
+
+    return WrappedSnapshotOut.model_validate(trip_wrapped.save_wrapped(db, trip, caller, payload.snapshot))
 
 
 @router.get(

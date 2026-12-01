@@ -18,6 +18,7 @@ import { selectSlides } from "@/components/wrapped/selectSlides";
 import {
   board,
   busiestCheckoffDay,
+  drivenDistance,
   flownDistance,
   groupReviewExtremes,
   journalTotals,
@@ -45,7 +46,8 @@ interface TripWrappedStoryProps {
   reviews?: PlaceReviews | null;
   /** The trip's journal entries (most journaled day, words written). */
   journal?: JournalEntry[];
-  userTrips?: TripResponse[];
+  /** The traveler's trips (only their dates are read), for their own averages. */
+  userTrips?: Pick<TripResponse, "startDate" | "endDate">[];
   currentUserId?: string;
   currentUsername?: string;
   onClose?: () => void;
@@ -221,7 +223,7 @@ export async function generateWrappedFinaleImage({
   totalStops: number;
   completedCount: number;
   distanceKm: number | null;
-  /** The trip's flight, one way, km: shown for distance when there's no road distance. */
+  /** Every flight of the trip (the way home included), km: shown for distance when there's no driving distance. */
   flownKm?: number | null;
   photosCount: number;
   lengthPercentile?: number;
@@ -468,9 +470,9 @@ export async function generateWrappedFinaleImage({
   // Only stats the trip has: a road distance, else the flight's, else no distance tile at all.
   const distanceStat =
     distanceKm != null && distanceKm > 0
-      ? { val: `${distanceKm} km`, top: distancePercentile != null ? formatBenchmarkBadge("distance", distancePercentile) : "Driven" }
+      ? { val: `${distanceKm.toLocaleString()} km`, top: distancePercentile != null ? formatBenchmarkBadge("distance", distancePercentile) : "Driven" }
       : flownKm != null && flownKm > 0
-      ? { val: `${flownKm} km`, top: "Flown each way" }
+      ? { val: `${flownKm.toLocaleString()} km`, top: "Flown" }
       : null;
   const allStats = [
     {
@@ -752,11 +754,10 @@ export default function TripWrappedStory({
   const avgRating =
     totalReviews > 0 ? (reviewsList.reduce((sum, r) => sum + r.stars, 0) / totalReviews).toFixed(1) : null;
 
-  const distanceKm =
-    workspace.route?.distanceMeters != null && workspace.route.distanceMeters > 0
-      ? Math.round(workspace.route.distanceMeters / 1000)
-      : null;
-  const flown = useMemo(() => flownDistance(trip.flightRoute), [trip.flightRoute]);
+  // The whole drive (a round trip's way home included) and each day's share; every flight, the way home included.
+  const driven = useMemo(() => drivenDistance(trip, plan, workspace.route), [trip, plan, workspace.route]);
+  const distanceKm = driven?.km ?? null;
+  const flown = useMemo(() => flownDistance(trip), [trip]);
 
   // Platform benchmarks: only ones with a real platform average to compare against
   const benchmarksMap = benchmark?.benchmarks ?? {};
@@ -1044,7 +1045,24 @@ export default function TripWrappedStory({
         render: () => (
           <SlideFrame sticker="HIGHWAY ODOMETER" stickerColor="bg-[#00f0ff]" rotate="-rotate-2" kicker="Windows down, endless horizons" kickerClass="text-[#00f0ff]">
             <BigStat value={distanceKm.toLocaleString()} unit="KM" unitClass="text-[#00f0ff]" />
-            <div className="mt-2 text-base font-black text-[#00f0ff]">{Math.round(distanceKm / 1.609).toLocaleString()} miles on the road</div>
+            <div className="mt-2 text-base font-black text-[#00f0ff]">
+              {Math.round(distanceKm / 1.609).toLocaleString()} miles on the road{driven?.roundTrip ? " · there and back" : ""}
+            </div>
+            {driven && driven.days.length > 1 && (
+              <Panel borderClass="border-[#00f0ff]/40">
+                <div className="space-y-2 text-left">
+                  {driven.days.slice(0, 7).map((d) => (
+                    <div key={d.day} className="flex items-center justify-between gap-3 text-sm font-bold text-white">
+                      <span className="min-w-0 truncate">Day {d.day} · {d.label}</span>
+                      <span className="shrink-0 text-[#00f0ff]">{d.km.toLocaleString()} km</span>
+                    </div>
+                  ))}
+                  {driven.days.length > 7 && (
+                    <p className="text-xs text-white/60">+ {driven.days.length - 7} more driving days</p>
+                  )}
+                </div>
+              </Panel>
+            )}
             {distanceBench && (
               <Panel borderClass="border-[#00f0ff]/40">
                 <div className="grid grid-cols-2 gap-3 text-left">
@@ -1073,13 +1091,18 @@ export default function TripWrappedStory({
           <SlideFrame sticker="✈️ AIR MILES" stickerColor="bg-[#7dd3fc]" rotate="rotate-1" kicker="You took to the skies" kickerClass="text-[#7dd3fc]">
             <BigStat value={flown.km.toLocaleString()} unit="KM" unitClass="text-[#7dd3fc]" />
             <div className="mt-2 text-base font-black text-[#7dd3fc]">
-              flown each way · {Math.round(flown.km / 1.609).toLocaleString()} miles
+              {flown.roundTrip ? "flown there and back" : "flown"} · {Math.round(flown.km / 1.609).toLocaleString()} miles
             </div>
             <Panel borderClass="border-[#7dd3fc]/40">
               <div className="space-y-2 text-left">
-                {flown.legs.map((leg, i) => (
+                {flown.legs.slice(0, 8).map((leg, i) => (
                   <div key={i} className="flex items-center justify-between text-sm font-bold text-white">
-                    <span className="font-mono">{leg.from} → {leg.to}</span>
+                    <span className="font-mono">
+                      {leg.from} → {leg.to}
+                      <span className="ml-2 font-sans text-[10px] uppercase tracking-wider text-white/50">
+                        {leg.part === "out" ? "Out" : leg.part === "home" ? "Home" : "Between stops"}
+                      </span>
+                    </span>
                     <span className="text-[#7dd3fc]">{leg.km.toLocaleString()} km</span>
                   </div>
                 ))}
@@ -1525,7 +1548,7 @@ export default function TripWrappedStory({
 
     return list;
   }, [
-    daysCount, lengthBench, userStats, actualCostUsd, costBench, targetBudgetUsd, distanceKm, distanceBench, flown,
+    daysCount, lengthBench, userStats, actualCostUsd, costBench, targetBudgetUsd, distanceKm, driven, distanceBench, flown,
     allActivities.length, travelerPersona, topCategories, totalStops, stopsPerDay, activityBench, diningCount,
     completedCount, avgRating, totalReviews, completionRate, busiestDay, personalReviews, groupReviews, placeInfo,
     photoOf, trip.id, myUid, photos, photoBench, photoPlaces, journalDay, journalStats, groupBoards, squad,
@@ -1941,7 +1964,7 @@ export default function TripWrappedStory({
                           <div className="text-[10px] text-[#ffe869]/90 font-bold">
                             {distanceKm != null
                               ? formatBenchmarkBadge("distance", distanceBench?.percentile) || "Driven"
-                              : "Flown each way"}
+                              : flown?.roundTrip ? "Flown, there and back" : "Flown"}
                           </div>
                         </div>
                       )}

@@ -919,3 +919,14 @@ class JournalEntryOut(_CamelModel):
 
 class JournalOut(_CamelModel):
     entries: list[JournalEntryOut]
+
+
+class WrappedSnapshotIn(_CamelModel):
+    """What a traveler's Trip Wrapped was made from, as the page had it (app/services/trip_wrapped.py)."""
+    snapshot: dict[str, Any]
+
+
+class WrappedSnapshotOut(_CamelModel):
+    """A traveler's kept Trip Wrapped; `snapshot` is null until it has been made."""
+    snapshot: Optional[dict[str, Any]] = None
+    generated_at: Optional[str] = None
