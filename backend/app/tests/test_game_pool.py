@@ -127,6 +127,11 @@ async def photos_for(files: list[str]) -> dict[str, PlacePhoto]:
             for f in files if "Lost" not in f}
 
 
+async def pano_for(point: LatLng) -> Optional[str]:
+    """A 360° image everywhere but at the south pole."""
+    return None if point.lat == -90 else f"pano-{point.lat:.2f}"
+
+
 async def summaries_for(qids: list[str]) -> dict[str, str]:
     return {q: f"About {q}." for q in qids if q != "Q2"}
 
@@ -136,10 +141,7 @@ def test_a_built_place_is_a_valid_round_with_its_photo_credit_summary_and_city(m
                         options=[LocationOption(place_id="osm_R347950", name="Barcelona",
                                                 description="Barcelona, Catalonia, Spain", types=["city"])])
 
-    async def pano(point: LatLng) -> Optional[str]:
-        return "pano-1" if point.lat == 41.40 else None
-
-    docs, report = run(game_pool.build_pool([BCN], client, CONFIG, photos_for, summaries_for, pano))
+    docs, report = run(game_pool.build_pool([BCN], client, CONFIG, photos_for, summaries_for, pano_for))
     assert set(docs) == {"wd_Q1", "wd_Q2"} and report.places == {"Barcelona": 2}
     sagrada = repo._to_place("wd_Q1", docs["wd_Q1"])
     assert sagrada is not None
@@ -147,7 +149,7 @@ def test_a_built_place_is_a_valid_round_with_its_photo_credit_summary_and_city(m
         "Sagrada Família", "Church", "worship", "Barcelona", "Spain")
     assert sagrada.photo_url.startswith("https://upload.wikimedia.org/") and "CC BY-SA" in (sagrada.photo_credit or "")
     assert sagrada.summary == "About Q1." and docs["wd_Q2"]["summary"] == "Park in Barcelona, Spain."
-    assert sagrada.city_place_id == "osm_R347950" and sagrada.street_view_image_id == "pano-1"
+    assert sagrada.city_place_id == "osm_R347950" and sagrada.street_view_image_id == "pano-41.40"
     assert docs["wd_Q1"]["rand"] == game_pool.pool_rand("wd_Q1")
     beach = game_pool.pool_doc(sight("Q5", "Barceloneta, Barcelona", "beach"), "beach", BCN,
                                PlacePhoto("u", "wikimedia", "c", "cu"), "s", None, None)
@@ -160,12 +162,13 @@ def test_a_place_is_kept_once_a_lost_photo_is_left_out_and_problems_are_reported
     shared = sight("Q1", "Shared Sight")
     client = StubClient({"Barcelona": [shared, sight("Q3", "Lost Photo")], "Seville": [shared]},
                         failing=("Lisbon",))
-    docs, report = run(game_pool.build_pool([BCN, seville, lisbon], client, CONFIG, photos_for, summaries_for))
+    docs, report = run(game_pool.build_pool([BCN, seville, lisbon], client, CONFIG, photos_for, summaries_for,
+                                            pano_for))
     assert set(docs) == {"wd_Q1"} and docs["wd_Q1"]["city"] == "Barcelona"
     assert report.places == {"Barcelona": 1, "Seville": 0}
     assert report.left_out["photo not on Commons or not free"] == 1
     assert report.failed_cities == ["Lisbon"] and report.unresolved_cities == ["Barcelona"]
-    assert docs["wd_Q1"]["cityPlaceId"] is None and docs["wd_Q1"]["streetViewImageId"] is None
+    assert docs["wd_Q1"]["cityPlaceId"] is None
 
 
 def test_a_city_resolves_by_its_name_in_its_country_and_a_known_id_needs_no_lookup():
@@ -212,10 +215,17 @@ def test_commons_gives_the_direct_link_and_credit_and_skips_unfree_files():
     assert photo.credit_url == "https://commons.wikimedia.org/wiki/File:Sagrada_Familia.jpg"
 
 
-def test_street_view_is_the_nearest_360_image():
+async def fake_sleep(_: float) -> None:
+    return None
+
+
+def test_street_view_is_the_nearest_360_image(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture):
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.params["is_pano"] == "true" and request.url.params["access_token"] == "tok"
+        west, south, east, north = map(float, request.url.params["bbox"].split(","))
+        assert west < 2.17 < east and south < 41.40 < north and north - south < 0.002
         return httpx.Response(200, json={"data": [
+            {"id": "corner", "is_pano": True, "computed_geometry": {"coordinates": [2.1705, 41.4004]}},  # 54 m
             {"id": "far", "is_pano": True, "computed_geometry": {"coordinates": [2.1704, 41.4002]}},
             {"id": "flat", "is_pano": False, "computed_geometry": {"coordinates": [2.17, 41.40]}},
             {"id": "near", "is_pano": True, "geometry": {"coordinates": [2.1701, 41.4001]}},
@@ -226,8 +236,35 @@ def test_street_view_is_the_nearest_360_image():
         async with httpx.AsyncClient(transport=transport) as http:
             return await game_pool.mapillary_panoramas(http, "tok")(LatLng(41.40, 2.17))
 
+    monkeypatch.setattr(game_pool.asyncio, "sleep", fake_sleep)
+
     assert run(go()) == "near"
     assert run(go(500)) is None  # a failed lookup leaves the place without street view
+    assert "Mapillary lookup failed" in caplog.text and "tok" not in caplog.text  # the URL holds the token
+
+
+def test_only_places_with_a_street_view_get_in_and_the_next_famous_ones_fill_their_places():
+    # The two most famous churches have no 360° view (at the south pole): the next ones fill the city's three churches.
+    sights = [sight(f"Q{i}", f"Church {i}", fame=90 - i, lat=-90 if i < 2 else 41.40) for i in range(6)]
+    docs, report = run(game_pool.build_pool([BCN], StubClient({"Barcelona": sights}), CONFIG, photos_for,
+                                            summaries_for, pano_for, per_city=8, per_category=3))
+    assert set(docs) == {"wd_Q2", "wd_Q3", "wd_Q4"} and all(d["streetViewImageId"] for d in docs.values())
+    assert report.left_out["no 360° street view nearby"] == 2
+    assert report.left_out["enough of that kind in the city"] == 1
+
+
+def test_refreshing_street_views_updates_places_and_deletes_those_without(emulator_db, monkeypatch):
+    monkeypatch.setattr(repo, "GAME_PLACES", "gamePlaces_" + uuid.uuid4().hex[:10])
+    game_pool.write_pool(emulator_db, {"a": {"name": "A", "lat": 1.0, "lng": 2.0, "streetViewImageId": "old"},
+                                       "b": {"name": "B", "lat": 3.0, "lng": 4.0, "streetViewImageId": "old"}})
+
+    async def lookup(point: LatLng) -> Optional[str]:
+        return "pano-a" if point.lat == 1.0 else None
+
+    found = run(game_pool.find_street_views(game_pool.read_pool(emulator_db), lookup))
+    assert found == {"a": "pano-a", "b": None}
+    assert game_pool.refresh_street_views(emulator_db, found) == (1, 1)
+    assert game_pool.read_pool(emulator_db) == {"a": {"name": "A", "lat": 1.0, "lng": 2.0, "streetViewImageId": "pano-a"}}
 
 
 # ---- writing, on the Firestore emulator ----
@@ -236,7 +273,7 @@ def test_street_view_is_the_nearest_360_image():
 def test_writing_replaces_places_and_prune_removes_the_rest(emulator_db, monkeypatch):
     monkeypatch.setattr(repo, "GAME_PLACES", "gamePlaces_" + uuid.uuid4().hex[:10])
     client = StubClient({"Barcelona": [sight("Q1", "Sagrada Família"), sight("Q2", "Casa Batlló", "landmark")]})
-    docs, _ = run(game_pool.build_pool([BCN], client, CONFIG, photos_for, summaries_for))
+    docs, _ = run(game_pool.build_pool([BCN], client, CONFIG, photos_for, summaries_for, pano_for))
     emulator_db.collection(repo.GAME_PLACES).document("wd_old").set({"name": "Gone"})
 
     assert game_pool.write_pool(emulator_db, docs) == (2, 0)

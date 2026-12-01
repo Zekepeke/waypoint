@@ -62,6 +62,14 @@ export interface GameTripRequest {
   pace: "relaxed" | "moderate" | "packed";
 }
 
+/** Mapillary's client token, for the street view: the browser loads the 360° images itself. Without it, photos only. */
+export const MAPILLARY_TOKEN = process.env.NEXT_PUBLIC_MAPILLARY_TOKEN || "";
+
+/** The page of a Mapillary image, for its credit (only after the reveal: the page shows where it is). */
+export function streetViewUrl(imageId: string): string {
+  return `https://www.mapillary.com/app/?pKey=${encodeURIComponent(imageId)}`;
+}
+
 /** Rounds in one game. The suitcase carries over from game to game. */
 export const ROUNDS_PER_GAME = 5;
 

@@ -8,7 +8,8 @@ For each city in a curated worldwide list (game_pool_cities.CITIES):
 2. The photo's direct link (upload.wikimedia.org, which the photo proxy accepts) and its author and license for the
    credit its CC license requires, from Commons.
 3. A summary: the English article's opening sentences, else Wikidata's one-line description.
-4. Optionally a Mapillary 360° image within 50 m, for the street view (needs MAPILLARY_ACCESS_TOKEN).
+4. A Mapillary 360° image within 100 m, for the street view (needs MAPILLARY_ACCESS_TOKEN). Rounds open on it,
+   so a place without one is left out.
 5. The city's verified area id (cityPlaceId), so a trip to it needs no lookup: from the list when given there, else
    the autocomplete option with the city's name in its country (one place lookup per city).
 
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 import zlib
 from collections import Counter
@@ -60,7 +62,9 @@ PER_CATEGORY = 3
 EXCLUDED_CATEGORIES = frozenset({"restaurant", "cafe", "lodging", "other"})
 PHOTO_WIDTH = 1280
 SUMMARY_MAX = 420
-STREET_VIEW_RADIUS_M = 50
+STREET_VIEW_RADIUS_M = 100  # with moving off, a view further out shows less of the place
+MAPILLARY_ATTEMPTS = 3
+CANDIDATE_FACTOR = 3  # candidates per place a city holds: about half of famous places have no 360° view
 WRITE_BATCH = 400
 
 # Licenses a pool photo may have: Commons' free ones. Anything else (a fair-use upload) is left out.
@@ -197,9 +201,12 @@ async def resolve_city_id(client: PlacesClient, city: PoolCity) -> Optional[str]
 
 async def build_pool(
     cities: list[PoolCity], client: PlacesClient, config: RecommenderConfig, photos: PhotoLookup,
-    details: DetailsLookup, street_view: Optional[StreetViewLookup] = None, **choose: int,
+    details: DetailsLookup, street_view: StreetViewLookup, *, min_notability: int = MIN_NOTABILITY,
+    per_city: int = PER_CITY, per_category: int = PER_CATEGORY,
 ) -> tuple[dict[str, dict[str, Any]], SeedReport]:
-    """Pool docs by place id, and what happened. A city whose search fails is reported, not fatal."""
+    """Pool docs by place id, and what happened. Only places with a 360° street view get in, so each city's
+    candidates are CANDIDATE_FACTOR times what it can hold: many famous places have none nearby. A city whose search
+    fails is reported, not fatal."""
     report = SeedReport()
     docs: dict[str, dict[str, Any]] = {}
     for city in cities:
@@ -209,28 +216,37 @@ async def build_pool(
             logger.warning("Landmark search failed for %s: %r", city.name, exc)
             report.failed_cities.append(city.name)
             continue
-        chosen = [(p, c) for p, c in choose_landmarks(found, config, report, **choose) if p.id not in docs]
+        chosen = [(p, c) for p, c in choose_landmarks(
+            found, config, report, min_notability=min_notability, per_city=per_city * CANDIDATE_FACTOR,
+            per_category=per_category * CANDIDATE_FACTOR) if p.id not in docs]
         if not chosen:
             report.places[city.name] = 0
             continue
         files = {p.id: commons_file_name(p.image_url) or "" for p, _ in chosen}
-        found_photos, summaries, city_id = await asyncio.gather(
-            photos(list(files.values())), details([p.wikidata or "" for p, _ in chosen]), resolve_city_id(client, city))
+        found_photos, summaries, city_id, streets = await asyncio.gather(
+            photos(list(files.values())), details([p.wikidata or "" for p, _ in chosen]), resolve_city_id(client, city),
+            find_street_views({p.id: {"lat": p.location.lat, "lng": p.location.lng} for p, _ in chosen}, street_view))
         if city_id is None:
             report.unresolved_cities.append(city.name)
-        streets: list[Optional[str]] = [None] * len(chosen)
-        if street_view is not None:
-            streets = list(await asyncio.gather(*(street_view(p.location) for p, _ in chosen)))
+        kinds: Counter[str] = Counter()
         kept = 0
-        for (place, category), street in zip(chosen, streets):
+        for place, category in chosen:  # most famous first
+            if kept >= per_city:
+                break
             photo = found_photos.get(files[place.id])
+            street = streets.get(place.id)
             if photo is None:
                 report.left_out["photo not on Commons or not free"] += 1
-                continue
-            label = type_label(place.primary_type)
-            summary = short_summary(summaries.get(place.wikidata or ""), place.summary, label, city.name)
-            docs[place.id] = pool_doc(place, category, city, photo, summary, street, city_id)
-            kept += 1
+            elif street is None:
+                report.left_out["no 360° street view nearby"] += 1
+            elif kinds[category] >= per_category:
+                report.left_out["enough of that kind in the city"] += 1
+            else:
+                label = type_label(place.primary_type)
+                summary = short_summary(summaries.get(place.wikidata or ""), place.summary, label, city.name)
+                docs[place.id] = pool_doc(place, category, city, photo, summary, street, city_id)
+                kinds[category] += 1
+                kept += 1
         report.places[city.name] = kept
     return docs, report
 
@@ -280,17 +296,32 @@ def wiki_summaries(http: httpx.AsyncClient, user_agent: str) -> DetailsLookup:
     return lookup
 
 
-def mapillary_panoramas(http: httpx.AsyncClient, token: str) -> StreetViewLookup:
-    """The nearest Mapillary 360° image within STREET_VIEW_RADIUS_M of the place, if any."""
+def mapillary_panoramas(http: httpx.AsyncClient, token: str, radius_m: float = STREET_VIEW_RADIUS_M
+                        ) -> StreetViewLookup:
+    """The nearest Mapillary 360° image within `radius_m` of the place, if any. Searched by bounding box: Mapillary's
+    lat/lng/radius search ignores is_pano, so its first page near a famous place is all flat photos."""
 
     async def lookup(point: LatLng) -> Optional[str]:
-        try:
-            res = await http.get(MAPILLARY_IMAGES, timeout=10.0, params={
-                "access_token": token, "lat": point.lat, "lng": point.lng, "radius": STREET_VIEW_RADIUS_M,
-                "is_pano": "true", "limit": 20, "fields": "id,computed_geometry,geometry,is_pano"})
-            res.raise_for_status()
-        except httpx.HTTPError as exc:
-            logger.warning("Mapillary lookup failed near %s: %r", point, exc)
+        dlat = radius_m / 111_320
+        dlng = radius_m / (111_320 * max(0.01, math.cos(math.radians(point.lat))))
+        bbox = f"{point.lng - dlng:.6f},{point.lat - dlat:.6f},{point.lng + dlng:.6f},{point.lat + dlat:.6f}"
+        res: Optional[httpx.Response] = None
+        for attempt in range(MAPILLARY_ATTEMPTS):  # busy areas time out or 500 now and then
+            try:
+                res = await http.get(MAPILLARY_IMAGES, timeout=15.0, params={
+                    "access_token": token, "bbox": bbox, "is_pano": "true", "limit": 20,
+                    "fields": "id,computed_geometry,geometry,is_pano"})
+                res.raise_for_status()
+                break
+            except httpx.HTTPError as exc:
+                res = None
+                # Never the exception itself: its message holds the URL, token and all.
+                status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
+                if attempt + 1 == MAPILLARY_ATTEMPTS:
+                    logger.warning("Mapillary lookup failed near %s (%s)", point, status)
+                else:
+                    await asyncio.sleep(1.5 * (attempt + 1))
+        if res is None:
             return None
         best: Optional[tuple[float, str]] = None
         for image in res.json().get("data") or []:
@@ -298,11 +329,45 @@ def mapillary_panoramas(http: httpx.AsyncClient, token: str) -> StreetViewLookup
             if not image.get("is_pano") or len(coords) < 2:
                 continue
             km = geo.haversine_km(LatLng(float(coords[1]), float(coords[0])), point)
-            if best is None or km < best[0]:
+            if km * 1000 <= radius_m and (best is None or km < best[0]):  # the box's corners reach past the radius
                 best = (km, str(image["id"]))
         return best[1] if best else None
 
     return lookup
+
+
+async def find_street_views(docs: dict[str, dict[str, Any]], street_view: StreetViewLookup, at_once: int = 4
+                            ) -> dict[str, Optional[str]]:
+    """A 360° image id (or None) for each pool doc, by its lat/lng."""
+    gate = asyncio.Semaphore(at_once)
+
+    async def one(doc: dict[str, Any]) -> Optional[str]:
+        async with gate:
+            return await street_view(LatLng(float(doc["lat"]), float(doc["lng"])))
+
+    found = await asyncio.gather(*(one(d) for d in docs.values()))
+    return dict(zip(docs, found))
+
+
+def read_pool(db: FirestoreClient) -> dict[str, dict[str, Any]]:
+    return {s.id: s.to_dict() or {} for s in db.collection(repo.GAME_PLACES).stream()}
+
+
+def refresh_street_views(db: FirestoreClient, found: dict[str, Optional[str]]) -> tuple[int, int]:
+    """Write each place's streetViewImageId, leaving the rest of its doc, and delete the places without one (rounds
+    open on the street view): their open rounds end and they leave suitcases. Returns (updated, deleted)."""
+    col = db.collection(repo.GAME_PLACES)
+    items = list(found.items())
+    for i in range(0, len(items), WRITE_BATCH):
+        batch = db.batch()
+        for place_id, image_id in items[i:i + WRITE_BATCH]:
+            if image_id:
+                batch.update(col.document(place_id), {"streetViewImageId": image_id})
+            else:
+                batch.delete(col.document(place_id))
+        batch.commit()
+    with_view = sum(1 for v in found.values() if v)
+    return with_view, len(items) - with_view
 
 
 # ---- writing ----

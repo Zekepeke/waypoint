@@ -11,6 +11,7 @@ import type { CreationStage } from "@/components/TripCreationProgress";
 import { Button, Input } from "@/components/ui";
 import { ApiError, deleteTrip, generateAndGetPlan, rememberTripVersion } from "@/lib/api";
 import {
+  MAPILLARY_TOKEN,
   ROUNDS_PER_GAME,
   buildTripFromSuitcase,
   closenessWord,
@@ -21,6 +22,7 @@ import {
   removeFromSuitcase,
   setVerdict,
   startRound,
+  streetViewUrl,
   submitGuess,
   type GamePlace,
   type GameRound,
@@ -32,9 +34,11 @@ import { saveSharedTripWorkspace, workspaceFromPlan } from "@/lib/tripPlanCache"
 
 // Mapbox touches the window: client only, like the trip map.
 const GuessMap = dynamic(() => import("@/components/game/GuessMap"), { ssr: false });
+const StreetView = dynamic(() => import("@/components/game/StreetView"), { ssr: false });
 
 type Phase = "loading" | "guessing" | "revealed" | "done" | "error";
 type Verdict = "keep" | "toss" | null;
+type View = "street" | "photo";
 
 const POOL_EMPTY_MESSAGE = "There are no places to guess yet. Check back soon.";
 
@@ -51,6 +55,8 @@ export default function GamePage() {
   const [round, setRound] = useState<GameRound | null>(null);
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
   const [photoFailed, setPhotoFailed] = useState(false);
+  const [view, setView] = useState<View>("street");
+  const [streetFailed, setStreetFailed] = useState(false);
   const [guess, setGuess] = useState<LatLng | null>(null);
   const [city, setCity] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -78,6 +84,8 @@ export default function GamePage() {
     setResult(null);
     setVerdictState(null);
     setPhotoFailed(false);
+    setStreetFailed(false);
+    setView("street");
     showPhoto(null);
     try {
       const next = await startRound();
@@ -183,6 +191,10 @@ export default function GamePage() {
   const total = scores.reduce((a, b) => a + b, 0);
   const place = result?.place ?? null;
   const lastRound = roundNumber >= ROUNDS_PER_GAME;
+  const onScreen = phase === "guessing" || phase === "revealed";
+  // A 360° view when the place has one and the browser has Mapillary's token; the photo is always one click away.
+  const streetId = MAPILLARY_TOKEN && round?.streetViewImageId && !streetFailed ? round.streetViewImageId : null;
+  const showStreet = onScreen && streetId !== null && view === "street";
 
   return (
     <div className="relative flex flex-col overflow-hidden bg-(color:--color-surface-inverse)"
@@ -224,16 +236,42 @@ export default function GamePage() {
 
       <main className="relative min-h-0 flex-1">
         {/* The photo, full bleed. Its credit (which can name the file's subject) waits for the reveal. */}
-        {photoUrl && (phase === "guessing" || phase === "revealed") && (
+        {photoUrl && onScreen && !showStreet && (
           // eslint-disable-next-line @next/next/no-img-element -- an object URL of the proxied photo, not a static asset
           <img src={photoUrl} alt="The place to guess" className="absolute inset-0 h-full w-full object-cover" />
         )}
-        {(phase === "loading" || (phase === "guessing" && !photoUrl && !photoFailed)) && (
+        {showStreet && streetId && (
+          <div className="absolute inset-0">
+            <StreetView key={streetId} imageId={streetId} onError={() => setStreetFailed(true)} className="h-full w-full" />
+          </div>
+        )}
+        {(phase === "loading" || (phase === "guessing" && !showStreet && !photoUrl && !photoFailed)) && (
           <div className="absolute inset-0 flex items-center justify-center text-(color:--color-on-dark-muted)" role="status">
             Finding a place…
           </div>
         )}
-        {phase === "guessing" && photoFailed && (
+        {onScreen && streetId && (
+          <div className="absolute top-3 left-3 z-10 flex flex-col items-start gap-1.5 sm:top-6 sm:left-6">
+            <div role="group" aria-label="How to see the place"
+              className="flex gap-1 rounded-full bg-(color:--color-background) p-1 shadow-lg">
+              {(["street", "photo"] as const).map((v) => (
+                <button key={v} type="button" aria-pressed={view === v} onClick={() => setView(v)}
+                  className={`rounded-full px-3 py-1 text-sm font-semibold ${view === v
+                    ? "bg-(color:--color-accent) text-(color:--color-on-accent)" : "text-(color:--color-text-secondary)"}`}>
+                  {v === "street" ? "Street view" : "Photo"}
+                </button>
+              ))}
+            </div>
+            {showStreet && (
+              <span className="rounded-full bg-black/55 px-2 py-0.5 text-xs text-white">
+                {"Drag to look around · "}
+                <a href="https://www.mapillary.com" target="_blank" rel="noopener noreferrer" className="underline">Mapillary</a>
+                {", CC BY-SA"}
+              </span>
+            )}
+          </div>
+        )}
+        {phase === "guessing" && photoFailed && !showStreet && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-(color:--color-on-dark)">
             <p className="m-0">This round&apos;s photo didn&apos;t load.</p>
             <Button variant="secondary" onClick={() => void loadRound()}>Skip to another place</Button>
@@ -300,6 +338,11 @@ export default function GamePage() {
               {place.photoCredit && (
                 <span className="text-xs text-(color:--color-text-secondary)">
                   Photo: <PhotoCredit credit={place.photoCredit} url={place.photoCreditUrl} inline />
+                </span>
+              )}
+              {streetId && (
+                <span className="text-xs text-(color:--color-text-secondary)">
+                  Street view: <PhotoCredit credit="Mapillary contributors · CC BY-SA 4.0" url={streetViewUrl(streetId)} inline />
                 </span>
               )}
             </div>

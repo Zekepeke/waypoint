@@ -8,14 +8,20 @@ import { router } from "@/test/navigation";
 import GamePage from "./page";
 
 // The map is a stand-in: a button that drops the guess pin, and a note of the spot once it's revealed.
+// The street view is one too: it names its image, and can fail like the real one.
 type MapProps = { guess: { lat: number; lng: number } | null; answer?: { lat: number; lng: number } | null;
                   onGuess?: (p: { lat: number; lng: number }) => void };
+type StreetProps = { imageId: string; onError?: () => void };
 vi.mock("next/dynamic", () => ({
-  default: () => (props: MapProps) => (
+  default: () => (props: MapProps | StreetProps) => ("imageId" in props ? (
+    <div data-testid="street-view" data-image={props.imageId}>
+      <button type="button" onClick={() => props.onError?.()}>Break street view</button>
+    </div>
+  ) : (
     <div data-testid={props.answer ? "reveal-map" : "guess-map"}>
       {props.onGuess && <button type="button" onClick={() => props.onGuess?.({ lat: 35.2, lng: -5.3 })}>Drop pin</button>}
     </div>
-  ),
+  )),
 }));
 vi.mock("next/navigation", () => import("@/test/navigation"));
 
@@ -23,7 +29,8 @@ const game = vi.hoisted(() => ({
   startRound: vi.fn(), submitGuess: vi.fn(), setVerdict: vi.fn(), getSuitcase: vi.fn(), fetchRoundPhoto: vi.fn(),
   buildTripFromSuitcase: vi.fn(), removeFromSuitcase: vi.fn(),
 }));
-vi.mock("@/lib/game", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/game")>()), ...game }));
+vi.mock("@/lib/game", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/game")>()), ...game, MAPILLARY_TOKEN: "MLY|test" }));
 const api = vi.hoisted(() => ({ generateAndGetPlan: vi.fn(), deleteTrip: vi.fn(), rememberTripVersion: vi.fn() }));
 vi.mock("@/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/api")>()), ...api }));
 const cache = vi.hoisted(() => ({ saveSharedTripWorkspace: vi.fn(), workspaceFromPlan: vi.fn(() => ({})) }));
@@ -107,6 +114,37 @@ describe("GamePage", () => {
     const done = await screen.findByRole("region", { name: "Game complete" });
     expect(within(done).getByText("30,000")).toBeInTheDocument();
     expect(within(done).getByRole("button", { name: "Plan a trip from my suitcase" })).toBeDisabled();
+  });
+
+  it("opens on the street view when the place has one, with the photo a click away", async () => {
+    game.startRound.mockResolvedValue({ roundId: "r1", photoPath: "/game/rounds/r1/photo", streetViewImageId: "pano-7" });
+    const user = userEvent.setup();
+    render(<GamePage />);
+    expect(await screen.findByTestId("street-view")).toHaveAttribute("data-image", "pano-7");
+    expect(screen.queryByRole("img", { name: "The place to guess" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Photo" }));
+    expect(await screen.findByRole("img", { name: "The place to guess" })).toBeInTheDocument();
+    expect(screen.queryByTestId("street-view")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Street view" }));
+    // Its credit links the image only after the reveal: the image's page shows where it is.
+    const reveal = await guessRound(user);
+    expect(within(reveal).getByRole("link", { name: /Mapillary contributors/ }))
+      .toHaveAttribute("href", "https://www.mapillary.com/app/?pKey=pano-7");
+  });
+
+  it("falls back to the photo when the street view can't load", async () => {
+    game.startRound.mockResolvedValue({ roundId: "r1", photoPath: "/game/rounds/r1/photo", streetViewImageId: "pano-7" });
+    const user = userEvent.setup();
+    render(<GamePage />);
+    await user.click(await screen.findByRole("button", { name: "Break street view" }));
+    expect(await screen.findByRole("img", { name: "The place to guess" })).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "How to see the place" })).not.toBeInTheDocument();
+  });
+
+  it("shows only the photo when the place has no street view", async () => {
+    render(<GamePage />);
+    expect(await screen.findByRole("img", { name: "The place to guess" })).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "How to see the place" })).not.toBeInTheDocument();
   });
 
   it("says so when there are no places to play", async () => {
