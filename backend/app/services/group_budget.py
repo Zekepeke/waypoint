@@ -11,6 +11,7 @@ working after the trip ends: settling up usually comes after. Storage: repositor
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -196,9 +197,17 @@ def group_budget(db: FirestoreClient, trip: TripOut, caller: UserOut) -> GroupBu
     """Everything on the Budget page: the estimate with each member's share, the expenses newest first, each
     person's balance and the payments that settle them, with links to pay anyone who saved Venmo or PayPal."""
     order = member_order(trip.trip_members)
-    estimate = trip_costs.estimate(trip, trip_costs.current_summary(db, trip))
-    expense_docs = sorted(repo.list_expenses(db, trip.id), key=_created, reverse=True)
-    settlement_docs = sorted(repo.list_settlements(db, trip.id), key=_created, reverse=True)
+    # Every read here is independent, so they go out together: the page waits for the slowest one, not their sum
+    # (each is a Firestore round trip, and there's one per member for the pay handles).
+    with ThreadPoolExecutor(max_workers=4 + len(order)) as pool:
+        summary_job = pool.submit(trip_costs.current_summary, db, trip)
+        expenses_job = pool.submit(repo.list_expenses, db, trip.id)
+        settlements_job = pool.submit(repo.list_settlements, db, trip.id)
+        handle_jobs = {uid: pool.submit(_handles, db, uid) for uid in order}
+        estimate = trip_costs.estimate(trip, summary_job.result())
+        expense_docs = sorted(expenses_job.result(), key=_created, reverse=True)
+        settlement_docs = sorted(settlements_job.result(), key=_created, reverse=True)
+        handles = {uid: job.result() for uid, job in handle_jobs.items()}
 
     names: dict[str, str] = {}
     for doc in [*expense_docs, *settlement_docs]:
@@ -221,7 +230,6 @@ def group_budget(db: FirestoreClient, trip: TripOut, caller: UserOut) -> GroupBu
                         paid_cents=paid.get(uid, 0), share_cents=share.get(uid, 0),
                         former_member=uid not in trip.trip_members) for uid in everyone]
 
-    handles = {uid: _handles(db, uid) for uid in order}
     members = [BudgetMember(user_id=uid, username=trip.trip_members[uid].username,
                             photo_url=trip.trip_members[uid].photo_url, role=trip.trip_members[uid].role,
                             venmo=handles[uid].venmo if handles[uid] else None,

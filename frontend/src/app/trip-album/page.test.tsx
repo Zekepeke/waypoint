@@ -748,8 +748,8 @@ describe("a trip's shared photo album", () => {
       render(<TripAlbumPage />);
       expect(await screen.findByText(/Trip Concluded/)).toBeInTheDocument();
       expect(screen.queryByText(/This trip is complete/)).toBeNull();
-      expect(screen.getByRole("link", { name: "🎉 Launch Trip Wrapped" })).toHaveAttribute("href", "/trip-wrapped?id=trip-1");
-      expect(screen.getByRole("button", { name: "📤 Share Trip" })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "Open Trip Wrapped" })).toHaveAttribute("href", "/trip-wrapped?id=trip-1");
+      expect(screen.getByRole("button", { name: "Share trip" })).toBeInTheDocument();
       expect(screen.queryByRole("link", { name: "Review the trip" })).toBeNull();
       expect(screen.getByTestId("companion")).toHaveAttribute("data-readonly", "yes"); // no photo or entry from a card
       expect(screen.queryByRole("button", { name: "Add to the album" })).toBeNull();
@@ -765,7 +765,7 @@ describe("a trip's shared photo album", () => {
       api.getTripWorkspace.mockResolvedValue(owned);
       render(<TripAlbumPage />);
       await screen.findByRole("heading", { level: 1 });
-      expect(screen.queryByText(/Launch Trip Wrapped/i)).toBeNull();
+      expect(screen.queryByText(/Open Trip Wrapped/i)).toBeNull();
       expect(screen.queryByText(/✨ Trip Wrapped/i)).toBeNull();
     });
   });

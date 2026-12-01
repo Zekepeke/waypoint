@@ -22,9 +22,9 @@ function ReviewRedirect() {
   }, [tripId, router]);
 
   return (
-    <div className="flex min-h-[50vh] items-center justify-center">
-      <div className="h-8 w-8 animate-spin rounded-full border-3 border-emerald-500 border-t-transparent" />
-    </div>
+    <main className="wp-container wp-section flex justify-center" aria-busy="true">
+      <span className="wp-spinner text-(--color-accent)" aria-hidden="true" />
+    </main>
   );
 }
 

@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -84,16 +84,49 @@ describe("PlanningHeader budget dropdown", () => {
   });
 });
 
-describe("PlanningHeader version history button", () => {
-  it("opens the version history when clicked", async () => {
+describe("PlanningHeader Trip menu", () => {
+  it("opens the version history from the Trip menu, and closes the menu", async () => {
     const onVersionHistory = vi.fn();
     renderHeader({ onVersionHistory });
-    await userEvent.click(screen.getByRole("button", { name: "Version history" }));
+    await userEvent.click(screen.getByRole("button", { name: "Trip tools" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: /Version history/ }));
     expect(onVersionHistory).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menu", { name: "Trip tools" })).not.toBeInTheDocument();
   });
 
-  it("is not there for viewers and visitors, who can't restore a version", () => {
-    renderHeader();
-    expect(screen.queryByRole("button", { name: "Version history" })).not.toBeInTheDocument();
+  it("has no version history for viewers and visitors, who can't restore a version", async () => {
+    renderHeader({ onMembers: vi.fn() });
+    await userEvent.click(screen.getByRole("button", { name: "Trip tools" }));
+    expect(screen.queryByRole("menuitem", { name: /Version history/ })).not.toBeInTheDocument();
+  });
+
+  it("holds the trip's pages: calendar, packing list and budget", async () => {
+    const onCalendar = vi.fn();
+    const onPacking = vi.fn();
+    const onBudgetPage = vi.fn();
+    renderHeader({ onCalendar, onPacking, onBudgetPage });
+    await userEvent.click(screen.getByRole("button", { name: "Trip tools" }));
+    const pages = screen.getByRole("group", { name: "Trip pages" });
+    expect(within(pages).getAllByRole("menuitem").map((i) => i.textContent)).toEqual([
+      expect.stringMatching(/^Calendar/), expect.stringMatching(/^Packing list/), expect.stringMatching(/^Group budget/),
+    ]);
+    await userEvent.click(screen.getByRole("menuitem", { name: /Group budget/ }));
+    expect(onBudgetPage).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes on Escape", async () => {
+    renderHeader({ onPacking: vi.fn() });
+    await userEvent.click(screen.getByRole("button", { name: "Trip tools" }));
+    expect(screen.getByRole("menu", { name: "Trip tools" })).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("menu", { name: "Trip tools" })).not.toBeInTheDocument();
+  });
+
+  it("switches location sharing from inside the menu", async () => {
+    const onToggle = vi.fn();
+    renderHeader({ locationSharing: { enabled: false, status: "off", onToggle } });
+    await userEvent.click(screen.getByRole("button", { name: "Trip tools" }));
+    await userEvent.click(screen.getByRole("menuitemcheckbox", { name: "Share my location with trip members" }));
+    expect(onToggle).toHaveBeenCalledTimes(1);
   });
 });

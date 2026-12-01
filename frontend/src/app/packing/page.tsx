@@ -8,6 +8,8 @@ import NewPackingSection from "@/components/packing/NewPackingSection";
 import PackingItemForm from "@/components/packing/PackingItemForm";
 import PackingProgress from "@/components/packing/PackingProgress";
 import PackingSection from "@/components/packing/PackingSection";
+import { AvatarStack } from "@/components/budget/visuals";
+import TripPageHero, { TripBackLink } from "@/components/trip/TripPageHero";
 import TripUnavailable, { type TripUnavailableReason } from "@/components/TripUnavailable";
 import { Button, Modal, Toast } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
@@ -23,6 +25,7 @@ import {
   type PackingMember,
 } from "@/lib/packing";
 import { routes } from "@/lib/routes";
+import { readSharedTripWorkspace } from "@/lib/tripPlanCache";
 import { usePackingList } from "@/lib/usePackingList";
 
 function tripDays(trip: TripResponse | null): number | null {
@@ -44,7 +47,7 @@ function PackingPageContent() {
   const { firebaseUser } = useAuth();
   const myUid = firebaseUser?.uid ?? null;
 
-  const [trip, setTrip] = useState<TripResponse | null>(null);
+  const [trip, setTrip] = useState<TripResponse | null>(() => readSharedTripWorkspace(tripId)?.trip ?? null);
   const [members, setMembers] = useState<PackingMember[]>([]);
   const [tripError, setTripError] = useState<unknown>(null);
   const [tripLoading, setTripLoading] = useState(true);
@@ -197,48 +200,39 @@ function PackingPageContent() {
   const days = tripDays(trip);
   const hasItems = items.length > 0;
   const neverGenerated = !packing.list?.generatedAt;
+  const people = members.map((m) => ({ uid: m.uid, name: m.username ?? "?" }));
 
   return (
-    <div className="min-h-screen bg-ground font-body text-ink flex flex-col">
-      <header className="sticky top-(--nav-height) z-30 min-h-16 py-2 shrink-0 border-b border-border bg-panel/95 backdrop-blur-md px-4 sm:px-6 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <button
-            type="button"
-            onClick={backToPlanner}
-            className="flex items-center gap-1.5 text-xs font-semibold text-muted hover:text-ink bg-transparent cursor-pointer border border-border/80 hover:border-amber rounded-lg px-2.5 py-1.5 transition-colors"
-            aria-label="Back to planner"
-          >
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-              <path d="M11 3L5 8l6 5" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-            <span>Back to Map Planner</span>
-          </button>
-          <div className="h-4 w-px bg-border/80 hidden sm:block" />
-          <div className="min-w-0">
-            <h1 className="font-display text-base font-bold text-ink leading-none truncate">{trip?.name ?? "Packing list"}</h1>
-            <p className="text-[11px] text-muted mt-0.5 truncate">
-              Packing List{days ? ` • ${days} ${days === 1 ? "Day" : "Days"}` : ""}
-            </p>
-          </div>
-        </div>
-        <div className="flex items-center gap-3">
-          {packing.live && members.length > 1 && (
-            <span className="flex items-center gap-1.5 text-[11px] font-semibold text-muted" title="Changes from the rest of the group show up here as they happen">
-              <span className="h-2 w-2 rounded-full bg-amber animate-pulse" aria-hidden="true" />
-              Live
-            </span>
-          )}
-          {hasItems && (
-            <Button variant="secondary" size="sm" onClick={generate} loading={packing.generating}>
-              Refresh suggestions
-            </Button>
-          )}
-        </div>
-      </header>
+    <div className="min-h-screen bg-ground font-body text-ink">
+      <main className="wp-trip-page wp-trip-page--narrow">
+        <TripBackLink onClick={backToPlanner} />
 
-      <main className="flex-1 max-w-4xl w-full mx-auto p-4 sm:p-6 md:p-8 flex flex-col gap-6">
+        {/* The trip's photo and who's packing, as the Budget page opens */}
+        <TripPageHero
+          imageUrl={trip?.imageUrl}
+          eyebrow="Packing list"
+          title={trip?.name ?? "Packing list"}
+          meta={
+            <>
+              {people.length > 0 && <AvatarStack people={people} size={32} />}
+              <span>
+                {people.length > 0 && `${people.length} ${people.length === 1 ? "traveler" : "travelers"}`}
+                {days ? `${people.length > 0 ? " · " : ""}${days} ${days === 1 ? "day" : "days"}` : ""}
+              </span>
+              {packing.live && members.length > 1 && (
+                <span className="wp-live" title="Changes from the rest of the group show up here as they happen">Live</span>
+              )}
+            </>
+          }
+          actions={hasItems ? (
+            <button type="button" onClick={generate} disabled={packing.generating} className="wp-trip-hero-ghost">
+              {packing.generating ? "Refreshing…" : "Refresh suggestions"}
+            </button>
+          ) : null}
+        />
+
         {packing.actionError && (
-          <div role="alert" className="flex items-start justify-between gap-3 rounded-xl border border-(--color-error) bg-(--color-error-subtle) px-4 py-3 text-sm text-ink">
+          <div role="alert" className="wp-alert flex items-start justify-between gap-3 text-sm">
             <div>
               <p>{packing.actionError}</p>
               {packing.actionErrorCode === "NO_ITINERARY" && (
@@ -258,16 +252,12 @@ function PackingPageContent() {
         {loading ? (
           <div className="flex flex-col gap-4" aria-busy="true" aria-label="Loading packing list">
             {[0, 1, 2].map((i) => (
-              <div key={i} className="bg-panel rounded-xl border border-border animate-pulse p-5">
-                <div className="h-4 w-40 rounded bg-surface-muted" />
-                <div className="mt-4 h-3 w-full rounded bg-surface-muted" />
-                <div className="mt-2 h-3 w-2/3 rounded bg-surface-muted" />
-              </div>
+              <div key={i} className="wp-trip-skeleton h-28" />
             ))}
           </div>
         ) : !hasItems && neverGenerated && customSections.length === 0 ? (
-          <section className="rounded-xl border-2 border-dashed border-border bg-panel p-8 text-center flex flex-col items-center gap-3">
-            <h2 className="font-display text-xl font-bold text-ink">Pack for this trip</h2>
+          <section className="wp-trip-card wp-trip-card--dashed">
+            <h2 className="wp-trip-card-title">Pack for this trip</h2>
             <p className="text-sm text-muted max-w-md">
               Get a suggested packing list built from your itinerary: the forecast for each day, the places you&apos;re
               visiting, how long you&apos;re away and how you&apos;re getting there. Then add your own items and split up
@@ -278,13 +268,13 @@ function PackingPageContent() {
         ) : (
           <>
             {packing.list?.stale && (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-(--color-sun-subtle) px-4 py-3">
+              <div className="wp-alert wp-alert--warning flex flex-wrap items-center justify-between gap-3">
                 <p className="text-sm text-ink">The trip has changed since these suggestions were made.</p>
                 <Button size="sm" onClick={generate} loading={packing.generating}>Refresh suggestions</Button>
               </div>
             )}
             <PackingProgress mine={progress.mine} group={progress.group} memberCount={members.length} />
-            <section className="rounded-xl border border-border bg-panel p-4 sm:p-5" aria-label="Add an item">
+            <section className="wp-trip-card" aria-label="Add an item">
               <PackingItemForm inline assigneeOptions={assigneeOptions} submitLabel="Add item" onSubmit={packing.add} />
             </section>
             {sections.map((section) => (

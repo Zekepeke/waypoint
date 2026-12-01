@@ -9,12 +9,10 @@ import { describe, expect, it, vi } from "vitest";
 
 import HotelDetailsWidget from "@/components/itinerary/HotelDetailsWidget";
 import DayAccommodationBar from "@/components/planning/DayAccommodationBar";
-import PlanningMapArea from "@/components/planning/PlanningMapArea";
+import { MainFlightCard } from "@/components/planning/TripFlights";
 import type { FlightRouteResponse, HotelOption, HotelSearchResponse } from "@/lib/api";
 import { flight } from "@/test/acceptance/fixtures";
 
-vi.mock("next/dynamic", () => ({ default: () => () => <div data-testid="map" /> }));
-vi.mock("@/lib/firebase", () => ({ auth: { currentUser: null } }));
 
 const delta = flight("Delta Air Lines", 500, { number: "DL100" });
 const united = flight("United Airlines", 540, { number: "UA200" });
@@ -29,10 +27,7 @@ const hotels = { hasHotels: true, hotel: inn, options: [inn, hostel], nights: 4,
 
 function map(onFlightSelect = vi.fn()) {
   render(
-    <PlanningMapArea
-      locations={[]}
-      selectedLocation={null}
-      onSelectLocation={() => {}}
+    <MainFlightCard
       tripType="destination"
       startCityName="Chicago"
       destinationCityName="Los Angeles"
@@ -45,7 +40,7 @@ function map(onFlightSelect = vi.fn()) {
 }
 
 describe("US2 AC3: the planning page shows a suggested flight and hotels", () => {
-  it("the map shows the suggested flight with its route and price", () => {
+  it("the itinerary shows the suggested flight, above its days, with its route and price", () => {
     map();
     const trigger = screen.getByRole("button", { name: "Open flight details" });
     expect(trigger).toHaveTextContent("ORD → LAX");

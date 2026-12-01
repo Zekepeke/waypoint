@@ -39,10 +39,10 @@ function StatTiles({ budget, myUid }: { budget: GroupBudget; myUid: string }) {
   return (
     <div className={`grid gap-3 grid-cols-2 ${tiles.length === 4 ? "lg:grid-cols-4" : "lg:grid-cols-2"}`}>
       {tiles.map((t) => (
-        <div key={t.label} className="bg-tile">
-          <span className="bg-tile-icon" style={TILE[t.tile]}><Glyph d={t.icon} size={17} /></span>
-          <span className="bg-tile-label mt-1">{t.label}</span>
-          <span className="bg-tile-value" style={t.tone ? { color: t.tone } : undefined}>{t.value}</span>
+        <div key={t.label} className="wp-stat">
+          <span className="wp-stat-icon" style={TILE[t.tile]}><Glyph d={t.icon} size={17} /></span>
+          <span className="wp-stat-label mt-1">{t.label}</span>
+          <span className="wp-stat-value" style={t.tone ? { color: t.tone } : undefined}>{t.value}</span>
           <span className="text-xs text-muted">{t.sub}</span>
         </div>
       ))}
@@ -58,7 +58,7 @@ export function BudgetMeter({ estimateUsd, budgetUsd, label }: { estimateUsd: nu
   const pct = Math.min(100, Math.round((estimateUsd / budgetUsd) * 100));
   return (
     <div>
-      <p className="bg-tile-label mb-2">{label}</p>
+      <p className="wp-stat-label mb-2">{label}</p>
       <div className="bg-track" role="meter" aria-valuenow={Math.round(estimateUsd)} aria-valuemin={0}
         aria-valuemax={Math.round(budgetUsd)} aria-label={`${label}: ${formatUsd(estimateUsd)} of ${formatUsd(budgetUsd)}`}>
         <div className="bg-fill" data-over={over || undefined} style={{ width: `${pct}%` }} />
@@ -137,7 +137,7 @@ export default function BudgetOverview({ budget, myUid }: { budget: GroupBudget;
     <section aria-label="The trip's estimate" className="flex flex-col gap-4">
       <StatTiles budget={budget} myUid={myUid} />
       {est.status !== "no_plan" ? (
-        <div className="bg-card grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+        <div className="wp-trip-card grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
           <div className="flex flex-col gap-4">
             <div>
               <h3 className="font-display text-lg font-semibold">
@@ -156,7 +156,7 @@ export default function BudgetOverview({ budget, myUid }: { budget: GroupBudget;
           <CostBreakdown lines={est.lines} myLodging={mine?.lodgingUsd ?? null} group={group} />
         </div>
       ) : (
-        <p className="bg-card text-sm text-muted">{est.message}</p>
+        <p className="wp-trip-card text-sm text-muted">{est.message}</p>
       )}
     </section>
   );

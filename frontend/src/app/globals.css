@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "../styles/theme.css";
+@import "../styles/trip-page.css";
 
 /* next/font exposes hashed family names via these variables; point the theme font tokens at them. */
 :root {

@@ -10,6 +10,7 @@ import ExpenseList from "@/components/budget/ExpenseList";
 import RoomsCard from "@/components/budget/RoomsCard";
 import "@/components/budget/budget.css";
 import { AvatarStack, Glyph, MemberOrder, WALLET } from "@/components/budget/visuals";
+import TripPageHero, { TripBackLink } from "@/components/trip/TripPageHero";
 import TripUnavailable, { type TripUnavailableReason } from "@/components/TripUnavailable";
 import { Button, Toast } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
@@ -25,6 +26,7 @@ import {
   type Settlement,
 } from "@/lib/budget";
 import { routes } from "@/lib/routes";
+import { readSharedTripWorkspace } from "@/lib/tripPlanCache";
 import { useGroupBudget } from "@/lib/useGroupBudget";
 
 function tripDays(trip: TripResponse | null): number {
@@ -54,8 +56,13 @@ function BudgetPageContent() {
   const { firebaseUser } = useAuth();
   const myUid = firebaseUser?.uid ?? null;
 
-  const [trip, setTrip] = useState<TripResponse | null>(null);
-  const [places, setPlaces] = useState<ExpensePlace[]>([]);
+  // Opened from the planner, the trip (its photo, name, dates) and its plan's places are already in this tab's
+  // workspace cache: the page shows them at once, and the fetches below bring them up to date.
+  const [trip, setTrip] = useState<TripResponse | null>(() => readSharedTripWorkspace(tripId)?.trip ?? null);
+  const [places, setPlaces] = useState<ExpensePlace[]>(() => {
+    const cached = readSharedTripWorkspace(tripId)?.rawPlanDays;
+    return cached?.length ? expensePlaces(cached) : [];
+  });
   const [tripError, setTripError] = useState<unknown>(null);
   const [editor, setEditor] = useState<Editor>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -66,20 +73,15 @@ function BudgetPageContent() {
   useEffect(() => {
     if (!tripId || !myUid) return;
     let cancelled = false;
-    void (async () => {
-      try {
-        const loaded = await getTrip(tripId);
-        if (!cancelled) setTrip(loaded);
-      } catch (err) {
-        if (!cancelled) setTripError(err);
-      }
-      try {  // the places to log at; the page works without them
-        const plan = await getTripPlan(tripId);
-        if (!cancelled) setPlaces(expensePlaces(plan.days ?? []));
-      } catch {
-        /* no plan yet */
-      }
-    })();
+    // Both at once: neither waits on the other.
+    getTrip(tripId).then(
+      (loaded) => { if (!cancelled) setTrip(loaded); },
+      (err) => { if (!cancelled) setTripError(err); },
+    );
+    getTripPlan(tripId).then(  // the places to log at; the page works without them
+      (plan) => { if (!cancelled) setPlaces(expensePlaces(plan.days ?? [])); },
+      () => { /* no plan yet */ },
+    );
     return () => {
       cancelled = true;
     };
@@ -168,53 +170,43 @@ function BudgetPageContent() {
   return (
     <div className="min-h-screen bg-ground font-body text-ink">
       <MemberOrder.Provider value={people.map((p) => p.uid)}>
-      <main className="max-w-6xl w-full mx-auto px-4 sm:px-6 md:px-8 py-6 md:py-8 flex flex-col gap-6">
-        <button type="button" onClick={backToPlanner}
-          className="self-start inline-flex items-center gap-1.5 text-sm font-semibold text-muted hover:text-ink bg-transparent border-0 cursor-pointer p-0">
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-            <path d="M11 3L5 8l6 5" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-          Back to the planner
-        </button>
+      <main className="wp-trip-page">
+        <TripBackLink onClick={backToPlanner} />
 
         {/* The trip's photo, its name and who's going, as the landing page opens */}
-        <header className="bg-hero px-6 py-8 sm:px-10 sm:py-10">
-          {/* eslint-disable-next-line @next/next/no-img-element -- the trip photo is any host's (Unsplash, Commons) */}
-          {trip?.imageUrl ? <img src={trip.imageUrl} alt="" className="bg-hero-photo" /> : <div className="bg-hero-fallback" />}
-          <div className="bg-hero-shade" />
-          <div className="flex flex-wrap items-end justify-between gap-6">
-            <div className="min-w-0 max-w-2xl">
-              <span className="wp-eyebrow">Group budget</span>
-              <h1 className="bg-hero-title mt-2">{trip?.name ?? budget?.tripName ?? "Budget"}</h1>
-              <div className="mt-4 flex flex-wrap items-center gap-3 text-sm opacity-90">
-                {people.length > 0 && <AvatarStack people={people} size={32} />}
-                <span>
-                  {people.length} {people.length === 1 ? "traveler" : "travelers"}
-                  {dates ? ` · ${dates}` : ""}
-                  {trip?.destinationSummary ? ` · ${trip.destinationSummary}` : ""}
-                </span>
-              </div>
-            </div>
-            {budget && !solo && (
-              <button type="button" onClick={addExpense} className="bg-hero-action">
-                <span aria-hidden="true">+</span> Add an expense
-              </button>
-            )}
-          </div>
-        </header>
+        <TripPageHero
+          imageUrl={trip?.imageUrl}
+          eyebrow="Group budget"
+          title={trip?.name ?? budget?.tripName ?? "Budget"}
+          meta={
+            <>
+              {people.length > 0 && <AvatarStack people={people} size={32} />}
+              <span>
+                {people.length} {people.length === 1 ? "traveler" : "travelers"}
+                {dates ? ` · ${dates}` : ""}
+                {trip?.destinationSummary ? ` · ${trip.destinationSummary}` : ""}
+              </span>
+            </>
+          }
+          actions={budget && !solo ? (
+            <button type="button" onClick={addExpense} className="wp-trip-hero-action">
+              <span aria-hidden="true">+</span> Add an expense
+            </button>
+          ) : null}
+        />
 
         {!budget || !myUid ? (
           <div className="flex flex-col gap-4" aria-busy="true" aria-label="Loading the budget">
             <div className="grid gap-3 grid-cols-2 lg:grid-cols-4">
-              {[0, 1, 2, 3].map((i) => <div key={i} className="bg-tile animate-pulse h-32" />)}
+              {[0, 1, 2, 3].map((i) => <div key={i} className="wp-trip-skeleton h-32" />)}
             </div>
-            <div className="bg-card animate-pulse h-56" />
+            <div className="wp-trip-skeleton h-56" />
           </div>
         ) : (
           <>
             <BudgetOverview budget={budget} myUid={myUid} />
             {solo ? (
-              <section className="bg-card border-dashed text-center py-10 flex flex-col items-center gap-3">
+              <section className="wp-trip-card border-dashed text-center py-10 flex flex-col items-center gap-3">
                 <AvatarStack people={[...people, { uid: "friend-1", name: "+" }, { uid: "friend-2", name: "+" }]} size={40} />
                 <h2 className="font-display text-xl font-semibold">Splitting costs with friends?</h2>
                 <p className="text-sm text-muted max-w-md">
@@ -234,8 +226,8 @@ function BudgetPageContent() {
                   <BalancesCard budget={budget} myUid={myUid} onMarkPaid={onMarkPaid} onUndo={onUndo} onCopied={setToast} />
                   {handlesMissing && (
                     <a href={`${routes.profile}?tab=payments`}
-                      className="bg-lift bg-card flex items-center gap-3 no-underline text-ink">
-                      <span className="bg-tile-icon" style={{ background: "var(--palette-sun-100)", color: "var(--palette-sun-900)" }}><Glyph d={WALLET} size={17} /></span>
+                      className="wp-lift wp-trip-card flex items-center gap-3 no-underline text-ink">
+                      <span className="wp-stat-icon" style={{ background: "var(--palette-sun-100)", color: "var(--palette-sun-900)" }}><Glyph d={WALLET} size={17} /></span>
                       <span className="flex-1 text-sm">
                         <strong className="block">Get paid back in a tap</strong>
                         <span className="text-muted">Add your Venmo or PayPal to your profile.</span>

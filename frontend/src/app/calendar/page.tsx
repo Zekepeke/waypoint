@@ -33,6 +33,7 @@ import ShareTripModal from "@/components/planning/ShareTripModal";
 import { LogisticsChips, LogisticsTimeline } from "@/components/calendar/TripLogistics";
 import { buildTripLogistics, type CalendarLogisticsItem } from "@/lib/calendarLogistics";
 import { exportDataFromTrip, exportTrip } from "@/lib/tripExport";
+import TripPageHero, { TripBackLink } from "@/components/trip/TripPageHero";
 import { useAuth } from "@/context/AuthContext";
 import {
   TripDateRangePicker,
@@ -1140,61 +1141,82 @@ function CalendarPageContent() {
     rawPlanDays,
   ]);
 
+  // Back to the planner, with the trip saved for it first, so it opens at once.
+  const backToPlanner = () => {
+    saveSharedTripWorkspace(tripId, {
+      trip,
+      tripTitle,
+      startDate: effectiveStartDate,
+      endDate: effectiveEndDate,
+      locations,
+      days: planDaysState,
+      additionalStops,
+      rawPlanDays,
+    });
+    if (tripId) {
+      router.push(`/trip-planning?id=${encodeURIComponent(tripId)}`);
+    } else {
+      router.push("/trips");
+    }
+  };
+
   return (
     <div className="min-h-screen bg-ground font-body text-ink flex flex-col antialiased selection:bg-amber/20 selection:text-ink">
-      {/* Page toolbar, under the app nav (SiteHeader) */}
-      <header className="sticky top-(--nav-height) z-30 min-h-16 py-2 shrink-0 border-b border-border bg-panel/95 backdrop-blur-md px-4 sm:px-6 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <button
-            onClick={() => {
-              saveSharedTripWorkspace(tripId, {
-                trip,
-                tripTitle,
-                startDate: effectiveStartDate,
-                endDate: effectiveEndDate,
-                locations,
-                days: planDaysState,
-                additionalStops,
-                rawPlanDays,
-              });
-              if (tripId) {
-                router.push(`/trip-planning?id=${encodeURIComponent(tripId)}`);
-              } else {
-                router.push("/trips");
-              }
-            }}
-            className="flex items-center gap-1.5 text-xs font-semibold text-muted hover:text-ink transition-colors bg-transparent border border-border/80 hover:border-amber rounded-lg px-2.5 py-1.5 cursor-pointer"
-            aria-label="Back to planner"
-          >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M11 3L5 8l6 5" />
-            </svg>
-            <span>Back to Map Planner</span>
-          </button>
+      {/* Main Container */}
+      <main className="wp-trip-page wp-trip-page--wide">
+        <TripBackLink onClick={backToPlanner} />
 
-          <div className="h-4 w-px bg-border/80 hidden sm:block" />
+        <TripPageHero
+          compact
+          imageUrl={trip?.imageUrl}
+          eyebrow="Calendar"
+          title={tripTitle}
+          meta={<span>{tripStats.daysCount} {tripStats.daysCount === 1 ? "day" : "days"}</span>}
+          actions={
+            <button type="button" onClick={() => setIsShareModalOpen(true)} className="wp-trip-hero-ghost">
+              Share
+            </button>
+          }
+        />
 
-          <div className="min-w-0">
-            <h1 className="font-display text-base font-bold text-ink leading-none truncate">
-              {tripTitle}
-            </h1>
-            <p className="text-[11px] text-muted mt-0.5 truncate">
-              Trip Itinerary Calendar • {tripStats.daysCount} Days
-            </p>
-          </div>
-        </div>
-
-        {/* Center: Date Range Picker */}
-        <div className="flex items-center justify-center">
+        {/* The page's tools: how the trip is laid out, and its dates */}
+        <div className="wp-trip-toolbar">
+            <div className="wp-segmented" role="group" aria-label="Calendar view">
+              <button
+                onClick={() => setViewMode("day")}
+                aria-pressed={viewMode === "day"}
+                className="wp-segment inline-flex items-center gap-1.5"
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor">
+                  <rect x="2" y="3" width="12" height="11" rx="2" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                  <path d="M2 7h12M6 2v2M10 2v2" stroke="currentColor" strokeWidth="1.5" />
+                </svg>
+                <span>Day View</span>
+              </button>
+              <button
+                onClick={() => setViewMode("full")}
+                aria-pressed={viewMode === "full"}
+                className="wp-segment inline-flex items-center gap-1.5"
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor">
+                  <rect x="1" y="3" width="4" height="10" rx="1" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                  <rect x="6" y="3" width="4" height="10" rx="1" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                  <rect x="11" y="3" width="4" height="10" rx="1" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                </svg>
+                <span>Full Trip View</span>
+              </button>
+              <button
+                onClick={() => setViewMode("month")}
+                aria-pressed={viewMode === "month"}
+                className="wp-segment inline-flex items-center gap-1.5"
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor">
+                  <rect x="2" y="2" width="12" height="12" rx="2" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                  <path d="M2 6h12M6 2v12M10 2v12M2 10h12" stroke="currentColor" strokeWidth="1.2" />
+                </svg>
+                <span>Month Calendar</span>
+              </button>
+            </div>
           <TripDateRangePicker
             startDate={effectiveStartDate}
             endDate={effectiveEndDate}
@@ -1204,70 +1226,10 @@ function CalendarPageContent() {
           />
         </div>
 
-        {/* View Mode Switcher + Settings Icon */}
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <div className="wp-segmented bg-surface-muted p-1 rounded-lg border border-border/70 flex items-center">
-            <button
-              onClick={() => setViewMode("day")}
-              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-all cursor-pointer border-0 ${
-                viewMode === "day"
-                  ? "bg-panel text-ink shadow-xs font-semibold"
-                  : "bg-transparent text-muted hover:text-ink"
-              }`}
-            >
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor">
-                <rect x="2" y="3" width="12" height="11" rx="2" fill="none" stroke="currentColor" strokeWidth="1.5" />
-                <path d="M2 7h12M6 2v2M10 2v2" stroke="currentColor" strokeWidth="1.5" />
-              </svg>
-              <span>Day View</span>
-            </button>
-            <button
-              onClick={() => setViewMode("full")}
-              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-all cursor-pointer border-0 ${
-                viewMode === "full"
-                  ? "bg-panel text-ink shadow-xs font-semibold"
-                  : "bg-transparent text-muted hover:text-ink"
-              }`}
-            >
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor">
-                <rect x="1" y="3" width="4" height="10" rx="1" fill="none" stroke="currentColor" strokeWidth="1.5" />
-                <rect x="6" y="3" width="4" height="10" rx="1" fill="none" stroke="currentColor" strokeWidth="1.5" />
-                <rect x="11" y="3" width="4" height="10" rx="1" fill="none" stroke="currentColor" strokeWidth="1.5" />
-              </svg>
-              <span>Full Trip View</span>
-            </button>
-            <button
-              onClick={() => setViewMode("month")}
-              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-all cursor-pointer border-0 ${
-                viewMode === "month"
-                  ? "bg-panel text-ink shadow-xs font-semibold"
-                  : "bg-transparent text-muted hover:text-ink"
-              }`}
-            >
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor">
-                <rect x="2" y="2" width="12" height="12" rx="2" fill="none" stroke="currentColor" strokeWidth="1.5" />
-                <path d="M2 6h12M6 2v12M10 2v12M2 10h12" stroke="currentColor" strokeWidth="1.2" />
-              </svg>
-              <span>Month Calendar</span>
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setIsShareModalOpen(true)}
-            className="rounded-lg border border-border bg-panel px-3 py-1.5 text-xs font-semibold text-muted hover:border-amber hover:text-ink transition-colors cursor-pointer"
-          >
-            Share
-          </button>
-        </div>
-      </header>
-
-      {/* Main Container */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 md:p-8 flex flex-col gap-6">
         {loading ? (
           <div className="space-y-6">
             {/* Loading Skeleton Banner */}
-            <div className="bg-panel rounded-xl border border-border p-6 shadow-xs animate-pulse flex items-center justify-between">
+            <div className="wp-trip-surface p-6 shadow-xs animate-pulse flex items-center justify-between">
               <div className="flex items-center gap-4">
                 <div className="w-12 h-12 rounded-xl bg-surface-muted" />
                 <div className="space-y-2">
@@ -1279,7 +1241,7 @@ function CalendarPageContent() {
             </div>
 
             {/* Timeline Skeletons */}
-            <div className="bg-panel rounded-xl border border-border p-6 shadow-xs space-y-4">
+            <div className="wp-trip-surface p-6 shadow-xs space-y-4">
               {[1, 2, 3].map((i) => (
                 <div key={i} className="animate-pulse space-y-3">
                   <div className="h-24 rounded-xl bg-surface-muted/50 border border-border/60" />
@@ -1386,7 +1348,7 @@ function CalendarPageContent() {
               return (
                 <div className="flex flex-col gap-6">
                   {/* Day Navigation Bar */}
-                  <div className="bg-panel rounded-xl border border-border p-4 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-4">
+                  <div className="wp-trip-surface p-4 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-4">
                     {/* Prev / Next controls */}
                     <div className="flex items-center gap-2 w-full sm:w-auto justify-between sm:justify-start">
                       <button
@@ -1443,7 +1405,7 @@ function CalendarPageContent() {
                   </div>
 
                   {/* Selected Day Header Banner + DayWeatherTile */}
-                  <div className="bg-panel rounded-xl border border-border p-5 md:p-6 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <div className="wp-trip-surface p-5 md:p-6 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                     <div className="flex items-start gap-4">
                       <div className="w-12 h-12 rounded-xl bg-amber/15 border border-amber/30 text-amber font-display font-bold text-lg flex items-center justify-center shrink-0">
                         D{activeDay.dayNumber}
@@ -1840,7 +1802,7 @@ function CalendarPageContent() {
 
                   {/* Suggested Stops Drawer (Supports Drag-to-Schedule and Click-to-Add) */}
                   {availableSlotSuggestions.length > 0 && (
-                    <div className="bg-panel rounded-xl border border-border p-5 shadow-xs">
+                    <div className="wp-trip-surface p-5 shadow-xs">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
                         <div>
                           <h3 className="font-display text-sm font-bold text-ink">
@@ -1916,7 +1878,7 @@ function CalendarPageContent() {
         {viewMode === "full" && (
           <div className="flex flex-col gap-6">
             {/* Full Trip Summary Header */}
-            <div className="bg-panel rounded-xl border border-border p-6 shadow-xs flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+            <div className="wp-trip-surface p-6 shadow-xs flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
               <div>
                 <span className="text-[11px] font-bold uppercase tracking-wider text-amber bg-amber/10 px-2.5 py-1 rounded-md border border-amber/20">
                   Full Itinerary Overview
@@ -1950,7 +1912,7 @@ function CalendarPageContent() {
               {calendarDays.map((day) => (
                 <div
                   key={`day-col-${day.dayNumber}`}
-                  className="bg-panel rounded-xl border border-border shadow-xs flex flex-col overflow-hidden hover:border-amber/50 transition-colors"
+                  className="wp-trip-surface flex flex-col overflow-hidden hover:border-amber/50 transition-colors"
                 >
                   {/* Column Header */}
                   <div className="bg-surface-muted/80 border-b border-border p-4 flex flex-col gap-2">
@@ -2162,7 +2124,7 @@ function CalendarPageContent() {
           return (
             <div className="flex flex-col gap-6">
               {/* Month Navigation Banner */}
-              <div className="bg-panel rounded-xl border border-border p-4 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-4">
+              <div className="wp-trip-surface p-4 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-4">
                 <div className="flex items-center gap-3">
                   <span className="w-10 h-10 rounded-xl bg-amber/10 border border-amber/20 text-amber flex items-center justify-center text-lg font-bold">
                     <Icon name="calendar-days" size={20} />
@@ -2216,7 +2178,7 @@ function CalendarPageContent() {
               </div>
 
               {/* Month Grid Card */}
-              <div className="bg-panel rounded-xl border border-border shadow-xs overflow-hidden">
+              <div className="wp-trip-surface overflow-hidden">
                 {/* Weekday Column Headers */}
                 <div className="grid grid-cols-7 border-b border-border bg-surface-muted/60 text-center py-2.5 text-xs font-bold text-muted uppercase tracking-wider">
                   <div>Sun</div>
@@ -2341,7 +2303,7 @@ function CalendarPageContent() {
             onClick={() => setSelectedItemId(null)}
           >
             <div
-              className="bg-panel rounded-2xl border border-border shadow-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto overflow-x-hidden relative animate-fade-in"
+              className="wp-trip-surface shadow-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto overflow-x-hidden relative animate-fade-in"
               onClick={(e) => e.stopPropagation()}
             >
               {/* Close button */}

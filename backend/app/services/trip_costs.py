@@ -11,6 +11,8 @@ Hotel prices are for one room for the stay (services/hotels search a room for it
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
 import logging
 from typing import Any, Optional
 
@@ -174,10 +176,14 @@ def current_summary(db: FirestoreClient, trip: TripOut, rooms: Optional[list[Roo
     from recommendation_system.api.service import current_budget
     from recommendation_system.storage import repository as plan_repo
 
-    latest = plan_repo.load_latest(db, trip.id)
-    if not latest:
-        return None
-    days = plan_repo.load_days(db, trip.id)
+    # The plan's summary and its days are read together (two round trips at once instead of one after the other).
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        days_job = pool.submit(plan_repo.load_days, db, trip.id)
+        latest = plan_repo.load_latest(db, trip.id)
+        if not latest:
+            days_job.cancel()
+            return None
+        days = days_job.result()
     return current_budget(latest, days, live_costs(trip, rooms=rooms))
 
 
