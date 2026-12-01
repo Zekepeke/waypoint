@@ -3,7 +3,14 @@
  * check-offs, reviews, photos and journal. Each returns null (or nothing) when there isn't enough to say something
  * true, so a slide built on it is left out rather than filled in.
  */
-import type { AlbumPhoto, FlightRouteResponse, JournalEntry } from "@/lib/api";
+import type {
+  AlbumPhoto,
+  FlightRouteResult,
+  JournalEntry,
+  TripPlanResponse,
+  TripResponse,
+  TripRouteResult,
+} from "@/lib/api";
 import type { Checkoff, PlaceReview } from "@/lib/travel";
 
 const EARTH_RADIUS_KM = 6371;
@@ -21,35 +28,137 @@ export interface FlightLeg {
   from: string;
   to: string;
   km: number;
+  /** Which flight it's part of: the way out, the way home, or a flight between the trip's destinations. */
+  part: "out" | "home" | "between";
 }
 
 export interface FlownDistance {
-  /** One way, over every leg (connections included), km. */
+  /** Every flight of the trip, connections included (and the way home, when the trip flies back), km. */
   km: number;
   legs: FlightLeg[];
   airline: string | null;
+  /** Whether it counts the flight home. */
+  roundTrip: boolean;
 }
 
-/** How far the trip's chosen flight flies one way, from its airports' coordinates; null with no flight. */
-export function flownDistance(route?: FlightRouteResponse | null): FlownDistance | null {
-  const flight = route?.hasFlight ? route.flight : null;
-  if (!flight) return null;
-  const pairs = flight.segments?.length
-    ? flight.segments.map((s) => [s.origin, s.destination] as const)
-    : [[flight.originAirport, flight.destinationAirport] as const];
-  const legs: FlightLeg[] = [];
-  for (const [from, to] of pairs) {
-    if (![from?.latitude, from?.longitude, to?.latitude, to?.longitude].every((n) => typeof n === "number")) {
-      return null; // an airport without coordinates: no distance rather than a guess
+type Airport = { iata: string; latitude: number; longitude: number };
+type FlightLike = Pick<FlightRouteResult, "originAirport" | "destinationAirport" | "segments" | "airline">;
+
+/** A flight's hops (each connection), airport to airport; null if an airport has no coordinates. */
+function hops(flight: FlightLike): [Airport, Airport][] | null {
+  const pairs: [Airport, Airport][] = flight.segments?.length
+    ? flight.segments.map((s) => [s.origin, s.destination])
+    : [[flight.originAirport, flight.destinationAirport]];
+  const known = (a?: Airport) => typeof a?.latitude === "number" && typeof a?.longitude === "number";
+  return pairs.every(([a, b]) => known(a) && known(b)) ? pairs : null;
+}
+
+function legsOf(pairs: [Airport, Airport][], part: FlightLeg["part"], back: boolean): FlightLeg[] {
+  // The way back flies the same airports in reverse (the flight is booked as a round-trip fare; only its outbound
+  // hops are recorded).
+  const ordered = back ? [...pairs].reverse().map(([a, b]) => [b, a] as [Airport, Airport]) : pairs;
+  return ordered.map(([a, b]) => ({
+    from: a.iata,
+    to: b.iata,
+    km: Math.round(haversineKm({ lat: a.latitude, lng: a.longitude }, { lat: b.latitude, lng: b.longitude })),
+    part,
+  }));
+}
+
+/**
+ * How far the trip flies, from its airports' coordinates: the flight out and, as it's booked as a round trip (a
+ * destination trip, or a trip set as a round trip), the flight home; plus the flights between its destinations (a
+ * single side trip flies there and back). Null with no flight, or when an airport has no coordinates (no guess).
+ */
+export function flownDistance(
+  trip?: Pick<TripResponse, "tripType" | "isRoundTrip" | "roundTrip" | "flightRoute" | "sideTripFlights"> | null,
+): FlownDistance | null {
+  const main = trip?.flightRoute?.hasFlight ? trip.flightRoute.flight : null;
+  if (!trip || !main) return null;
+  const mainHops = hops(main);
+  if (!mainHops) return null;
+  const roundTrip = trip.tripType === "destination" || trip.isRoundTrip === true || trip.roundTrip === true;
+
+  const between: FlightLeg[] = [];
+  const side = trip.sideTripFlights;
+  if (side?.mode === "flight") {
+    for (const leg of side.legs ?? []) {
+      if (!leg.hasFlight || !leg.flight) continue;
+      const legHops = hops(leg.flight);
+      if (!legHops) return null;
+      between.push(...legsOf(legHops, "between", false));
+      if (leg.kind === "round_trip") between.push(...legsOf(legHops, "between", true));
     }
-    legs.push({
-      from: from.iata,
-      to: to.iata,
-      km: Math.round(haversineKm({ lat: from.latitude, lng: from.longitude }, { lat: to.latitude, lng: to.longitude })),
-    });
   }
+
+  const legs = [
+    ...legsOf(mainHops, "out", false),
+    ...between,
+    ...(roundTrip ? legsOf(mainHops, "home", true) : []),
+  ];
   const km = legs.reduce((sum, l) => sum + l.km, 0);
-  return km > 0 ? { km, legs, airline: flight.airline || null } : null;
+  return km > 0 ? { km, legs, airline: main.airline || null, roundTrip } : null;
+}
+
+export interface DrivingDay {
+  /** The trip day, from 1. */
+  day: number;
+  label: string;
+  km: number;
+}
+
+export interface DrivenDistance {
+  /** The whole drive (a round trip's way home included), km. */
+  km: number;
+  /** What each driving day covered, in trip order. */
+  days: DrivingDay[];
+  roundTrip: boolean;
+}
+
+/**
+ * How far the trip drives, from its route and plan: the routed drive (for a round trip, through the stops and back
+ * to the start), else the plan's driven legs; and each driving day's share, from the stretch of route the day covers,
+ * or (a day between two places) its leg split over the days it takes. Null when the trip doesn't drive.
+ */
+export function drivenDistance(
+  trip: Pick<TripResponse, "tripType" | "isRoundTrip" | "roundTrip" | "sideTripFlights">,
+  plan?: Pick<TripPlanResponse, "days" | "legs"> | null,
+  route?: Pick<TripRouteResult, "distanceMeters"> | null,
+): DrivenDistance | null {
+  // A destination trip drives only when its destinations are reached by road; flown ones aren't driving.
+  const drives = trip.tripType === "road_trip" || trip.sideTripFlights?.mode === "road";
+  if (!drives) return null;
+  const days = plan?.days ?? [];
+  const legs = plan?.legs ?? [];
+
+  const legDays = new Map<number, number>(); // stop reached -> driving days without a stretch of route
+  for (const d of days) {
+    if (d.routeFromKm == null && (d.driveMinutes ?? 0) > 0 && d.stopIndex != null) {
+      legDays.set(d.stopIndex, (legDays.get(d.stopIndex) ?? 0) + 1);
+    }
+  }
+  const driving: DrivingDay[] = [];
+  for (const d of days) {
+    let km: number | null = null;
+    if (typeof d.routeFromKm === "number" && typeof d.routeToKm === "number") {
+      km = d.routeToKm - d.routeFromKm;
+    } else if ((d.driveMinutes ?? 0) > 0 && d.stopIndex != null) {
+      const leg = legs.find((l) => l.destinationIndex === d.stopIndex);
+      if (leg) km = leg.distanceKm / (legDays.get(d.stopIndex) ?? 1);
+    }
+    if (km != null && km >= 1) driving.push({ day: d.dayIndex + 1, label: d.stopName, km: Math.round(km) });
+  }
+
+  const routed = route?.distanceMeters && route.distanceMeters > 0 ? Math.round(route.distanceMeters / 1000) : null;
+  const legTotal = Math.round(legs.reduce((sum, l) => sum + (l.distanceKm > 0 ? l.distanceKm : 0), 0));
+  const dayTotal = driving.reduce((sum, d) => sum + d.km, 0);
+  const km = routed ?? (legTotal > 0 ? legTotal : dayTotal);
+  if (!km) return null;
+  return {
+    km,
+    days: driving,
+    roundTrip: trip.tripType === "road_trip" ? trip.isRoundTrip === true || trip.roundTrip === true : true,
+  };
 }
 
 /** A place as the trip's members reviewed it. */

@@ -444,6 +444,18 @@ describe("TripWrappedStory", () => {
     return { stickers, total };
   }
 
+  /** Taps forward to the slide whose sticker matches; false if the story has none. */
+  function showSlide(container: HTMLElement, sticker: RegExp): boolean {
+    const total = container.querySelectorAll(".h-1\\.5.flex-1").length;
+    const rightTap = container.querySelector(".cursor-e-resize")!;
+    for (let i = 0; i < total; i++) {
+      const el = container.querySelector(".wrapped-slide-transition .uppercase.shadow-\\[3px_3px_0px_rgba\\(0\\,0\\,0\\,0\\.85\\)\\]");
+      if (sticker.test(el?.textContent ?? "")) return true;
+      fireEvent.click(rightTap);
+    }
+    return false;
+  }
+
   it("always shows the intro and the finale, with at most 8 slides between", () => {
     const manyPhotos = Array.from({ length: 12 }, (_, i) => ({
       id: `ph${i}`, day: (i % 3) + 1, takenAt: null,
@@ -482,7 +494,7 @@ describe("TripWrappedStory", () => {
     expect(stickers.filter((s) => /SQUAD|TASTE ARCHITECT|GROUP'S/.test(s))).toEqual([]);
   });
 
-  it("shows how far the trip's flight flew, from its airports", () => {
+  it("shows how far the trip flew, from its airports, the flight home included", () => {
     const flying: TripWorkspace = {
       ...mockWorkspace,
       route: null,
@@ -501,9 +513,35 @@ describe("TripWrappedStory", () => {
       } as TripWorkspace["trip"],
     };
     const { container } = render(<TripWrappedStory workspace={flying} benchmark={mockBenchmark} />);
-    const { stickers } = walk(container);
-    expect(stickers.some((s) => s.includes("AIR MILES"))).toBe(true);
-    expect(screen.getAllByText(/5,4\d\d km/).length).toBeGreaterThan(0); // JFK to Lisbon is about 5,4xx km
+    expect(showSlide(container, /AIR MILES/)).toBe(true);
+    // JFK to Lisbon is about 5,4xx km; a destination trip flies home too, so about 10,8xx km in all.
+    expect(screen.getAllByText(/10,8\d\d/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/flown there and back/).length).toBeGreaterThan(0);
+    expect(screen.getByText("LIS → JFK", { exact: false })).toBeDefined();
+  });
+
+  it("shows the drive, day by day, a round trip's way home included", () => {
+    const driving: TripWorkspace = {
+      ...mockWorkspace,
+      route: { ...(mockWorkspace.route as NonNullable<TripWorkspace["route"]>), distanceMeters: 1_250_000 },
+      trip: { ...mockWorkspace.trip, tripType: "road_trip", isRoundTrip: true, flightRoute: null },
+      plan: {
+        ...mockWorkspace.plan,
+        days: [
+          { date: "2026-06-01", dayIndex: 0, kind: "transit", stopName: "Chicago → St. Louis", driveMinutes: 300,
+            routeFromKm: 0, routeToKm: 480, activities: [] },
+          { date: "2026-06-02", dayIndex: 1, kind: "stay", stopName: "St. Louis", activities: [] },
+          { date: "2026-06-03", dayIndex: 2, kind: "transit", stopName: "St. Louis → Chicago", driveMinutes: 300,
+            routeFromKm: 480, routeToKm: 1250, activities: [] },
+        ],
+      },
+    };
+    const { container } = render(<TripWrappedStory workspace={driving} benchmark={mockBenchmark} />);
+    expect(showSlide(container, /HIGHWAY ODOMETER/)).toBe(true);
+    expect(screen.getAllByText(/1,250/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/there and back/)).toBeDefined();
+    expect(screen.getByText(/Day 1 · Chicago → St. Louis/)).toBeDefined();
+    expect(screen.getByText("770 km")).toBeDefined(); // day 3, the way home
   });
 
   it("generateWrappedFinaleImage executes draw commands and returns a blob or null without errors", async () => {

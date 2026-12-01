@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import type { AlbumPhoto, JournalEntry } from "@/lib/api";
+import type { AlbumPhoto, JournalEntry, PlanDay } from "@/lib/api";
 import type { Checkoff, PlaceReview } from "@/lib/travel";
 
 import { selectSlides } from "./selectSlides";
 import {
   board,
   busiestCheckoffDay,
+  drivenDistance,
   flownDistance,
   groupReviewExtremes,
   journalTotals,
@@ -123,24 +124,97 @@ describe("the trip's record", () => {
     expect(busiestCheckoffDay([check(1, "a"), check(1, "b")])).toBeNull();
   });
 
-  it("measures the flight from its airports, and has none without one", () => {
-    const airport = (iata: string, latitude: number, longitude: number) => ({ iata, name: iata, latitude, longitude });
+  const airport = (iata: string, latitude: number, longitude: number) => ({ iata, name: iata, latitude, longitude });
+  const ORD = airport("ORD", 41.97, -87.9);
+  const EWR = airport("EWR", 40.69, -74.17);
+  const LHR = airport("LHR", 51.47, -0.45);
+  const CDG = airport("CDG", 49.01, 2.55);
+  const flight = (from: ReturnType<typeof airport>, to: ReturnType<typeof airport>, via?: ReturnType<typeof airport>) => ({
+    originAirport: from, destinationAirport: to, airline: "United", flightNumber: "UA1", durationText: "",
+    stops: via ? 1 : 0, waypoints: [], isLive: false,
+    segments: via
+      ? [
+          { origin: from, destination: via, airline: "United", flightNumber: "UA1", departingAt: "", arrivingAt: "", duration: "" },
+          { origin: via, destination: to, airline: "United", flightNumber: "UA2", departingAt: "", arrivingAt: "", duration: "" },
+        ]
+      : [],
+  });
+
+  it("measures every flight from its airports, the way home included, and has none without one", () => {
     const flown = flownDistance({
-      hasFlight: true,
-      flight: {
-        originAirport: airport("ORD", 41.97, -87.9), destinationAirport: airport("LHR", 51.47, -0.45),
-        airline: "United", flightNumber: "UA1", durationText: "", stops: 1, waypoints: [], isLive: false,
-        segments: [
-          { origin: airport("ORD", 41.97, -87.9), destination: airport("EWR", 40.69, -74.17), airline: "United", flightNumber: "UA1", departingAt: "", arrivingAt: "", duration: "" },
-          { origin: airport("EWR", 40.69, -74.17), destination: airport("LHR", 51.47, -0.45), airline: "United", flightNumber: "UA2", departingAt: "", arrivingAt: "", duration: "" },
+      tripType: "destination", isRoundTrip: false,
+      flightRoute: { hasFlight: true, flight: flight(ORD, LHR, EWR) },
+    });
+    expect(flown?.legs.map((l) => `${l.from}-${l.to}:${l.part}`)).toEqual([
+      "ORD-EWR:out", "EWR-LHR:out", "LHR-EWR:home", "EWR-ORD:home",
+    ]);
+    expect(flown!.roundTrip).toBe(true);
+    expect(flown!.km).toBeGreaterThan(13_200); // both ways, the connection included
+    expect(flown!.km).toBeLessThan(14_000);
+    expect(flownDistance(null)).toBeNull();
+    expect(flownDistance({ tripType: "destination", isRoundTrip: false, flightRoute: { hasFlight: false } })).toBeNull();
+  });
+
+  it("adds the flights between destinations, a single side trip both ways", () => {
+    const main = { hasFlight: true, flight: flight(ORD, LHR) };
+    const leg = (kind: string, from: ReturnType<typeof airport>, to: ReturnType<typeof airport>, index = 0) => ({
+      index, kind, origin: from.iata, destination: to.iata, departDate: "", hasFlight: true, flight: flight(from, to),
+    });
+    const sideTrip = flownDistance({
+      tripType: "destination", isRoundTrip: false, flightRoute: main,
+      sideTripFlights: { mode: "flight", legs: [leg("round_trip", LHR, CDG)] },
+    });
+    expect(sideTrip?.legs.map((l) => `${l.from}-${l.to}`)).toEqual(["ORD-LHR", "LHR-CDG", "CDG-LHR", "LHR-ORD"]);
+    const driven = flownDistance({
+      tripType: "destination", isRoundTrip: false, flightRoute: main,
+      sideTripFlights: { mode: "road", legs: [leg("round_trip", LHR, CDG)] },
+    });
+    expect(driven?.legs.map((l) => `${l.from}-${l.to}`)).toEqual(["ORD-LHR", "LHR-ORD"]); // driven, not flown
+    const oneWay = flownDistance({ tripType: "road_trip", isRoundTrip: false, flightRoute: main });
+    expect(oneWay?.legs).toHaveLength(1);
+    expect(oneWay?.roundTrip).toBe(false);
+  });
+
+  it("measures the drive and each driving day, a round trip's way home included", () => {
+    const day = (dayIndex: number, over: Partial<PlanDay>): PlanDay => ({
+      date: "", dayIndex, kind: "stay", stopName: "", activities: [], ...over,
+    });
+    const roadTrip = drivenDistance(
+      { tripType: "road_trip", isRoundTrip: true },
+      {
+        legs: [],
+        days: [
+          day(0, { kind: "transit", stopName: "A → B", routeFromKm: 0, routeToKm: 300.4, driveMinutes: 200 }),
+          day(1, { stopName: "B" }),
+          day(2, { kind: "transit", stopName: "B → A", routeFromKm: 300.4, routeToKm: 610, driveMinutes: 200 }),
         ],
       },
+      { distanceMeters: 610_000 },
+    );
+    expect(roadTrip).toEqual({
+      km: 610,
+      roundTrip: true,
+      days: [{ day: 1, label: "A → B", km: 300 }, { day: 3, label: "B → A", km: 310 }],
     });
-    expect(flown?.legs.map((l) => `${l.from}-${l.to}`)).toEqual(["ORD-EWR", "EWR-LHR"]);
-    expect(flown!.km).toBeGreaterThan(6600); // both legs, connection included
-    expect(flown!.km).toBeLessThan(7000);
-    expect(flownDistance(null)).toBeNull();
-    expect(flownDistance({ hasFlight: false })).toBeNull();
+
+    // A destination trip whose other destinations are driven to: its legs, each split over the days it takes.
+    const hub = drivenDistance(
+      { tripType: "destination", isRoundTrip: false, sideTripFlights: { mode: "road", legs: [] } },
+      {
+        legs: [{ originIndex: 0, destinationIndex: 1, distanceKm: 900, durationMin: 600 },
+               { originIndex: 1, destinationIndex: 0, distanceKm: 900, durationMin: 600 }],
+        days: [
+          day(0, { stopName: "Hub", stopIndex: 0 }),
+          day(1, { kind: "transit", stopName: "Hub → Far", stopIndex: 1, driveMinutes: 300 }),
+          day(2, { kind: "transit", stopName: "Hub → Far", stopIndex: 1, driveMinutes: 300 }),
+          day(3, { kind: "transit", stopName: "Far → Hub", stopIndex: 0, driveMinutes: 600 }),
+        ],
+      },
+      null,
+    );
+    expect(hub?.km).toBe(1800);
+    expect(hub?.days.map((d) => d.km)).toEqual([450, 450, 900]);
+    expect(drivenDistance({ tripType: "destination", isRoundTrip: false }, { legs: [], days: [] }, null)).toBeNull();
   });
 
   it("builds a board only from who actually did something", () => {

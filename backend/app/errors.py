@@ -305,6 +305,9 @@ class TripNotFinished(DomainError): ...
 class TripEnded(DomainError): ...
 
 
+class WrappedSnapshotTooLarge(DomainError): ...
+
+
 class TripAlreadyStarted(DomainError): ...
 
 
@@ -442,6 +445,7 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
                            "Only whoever wrote an entry, or the trip's owner, can remove it.", None),
     TripNotFinished: (409, "TRIP_NOT_FINISHED", "The photo album opens once the trip's planning is finished.", None),
     TripEnded: (409, "TRIP_ENDED", "This trip has ended, so it can't be changed any more.", None),
+    WrappedSnapshotTooLarge: (413, "WRAPPED_TOO_LARGE", "This trip's Wrapped is too large to keep.", None),
     TripAlreadyStarted: (409, "TRIP_ALREADY_STARTED", "This trip has already been started.", None),
     TripNotTraveling: (409, "TRIP_NOT_TRAVELING", "Start the trip first.", None),
     DayNotCurrent: (409, "DAY_NOT_CURRENT", "That day isn't the trip's current day. Refresh to see where the trip is.",

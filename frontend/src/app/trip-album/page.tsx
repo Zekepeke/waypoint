@@ -739,6 +739,19 @@ function AlbumContent() {
     </li>
   );
 
+  // Adding photos or a journal entry: from the buttons beside the tabs, or the + menu. While the trip is on.
+  const canAdd = Boolean(trip.finishedAt) && !ended;
+  const openPhotos = () => {
+    setMenuOpen(false);
+    setAddingPhotos(true);
+  };
+  const openJournal = () => {
+    setMenuOpen(false);
+    // About the day being looked at on the Plan tab; on the other tabs, today's while the trip is on.
+    setDraft((d) => ({ ...d, day: d.day ?? (view === "plan" ? planDay : null) ?? (ended ? null : trip.currentDay) ?? todayOfTrip(trip.startDate, days) }));
+    setWriting(true);
+  };
+
   return (
     <main className="wp-container wp-section">
       {/* The trip itself, its planning done: what it is, its days at a glance, then everyone's photos. Opens as the
@@ -829,7 +842,8 @@ function AlbumContent() {
       ) : (
       <>
       {/* While on the trip: the day's checklist, schedule and map (Today); and everyone's photos and journal */}
-      <div id="trip-album-tabs" className="wp-segmented mb-6" role="tablist" aria-label="Trip">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+      <div id="trip-album-tabs" className="wp-segmented" role="tablist" aria-label="Trip">
         <button type="button" role="tab" className="wp-segment" aria-selected={view === "plan"} onClick={() => setView("plan")}>
           {ended ? "Days & Map" : "Today"}
         </button>
@@ -844,6 +858,17 @@ function AlbumContent() {
             Reviews{(reviews?.reviews?.length ?? 0) > 0 ? ` (${reviews!.reviews.length})` : ""}
           </button>
         )}
+      </div>
+      {/* Adding to the album, on every tab: on the tabs' line, to the right */}
+      {canAdd && (
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="secondary" onClick={openPhotos} disabled={remaining === 0}
+            title={remaining === 0 ? "The album is full" : undefined}>
+            Add photos
+          </Button>
+          <Button size="sm" variant="secondary" onClick={openJournal}>Add journal entry</Button>
+        </div>
+      )}
       </div>
 
       {view === "plan" ? (
@@ -1028,18 +1053,9 @@ function AlbumContent() {
       )}
 
       {/* Adding to the album: a round + button, bottom left, that opens to photos or a journal entry */}
-      {trip.finishedAt && !ended && (
+      {canAdd && (
         <AddMenu open={menuOpen} onToggle={setMenuOpen} disabled={remaining === 0}
-          onPhotos={() => {
-            setMenuOpen(false);
-            setAddingPhotos(true);
-          }}
-          onJournal={() => {
-            setMenuOpen(false);
-            // About the day being looked at on the Plan tab; on Photos, today's while the trip is on.
-            setDraft((d) => ({ ...d, day: d.day ?? (view === "plan" ? planDay : null) ?? (ended ? null : trip.currentDay) ?? todayOfTrip(trip.startDate, days) }));
-            setWriting(true);
-          }} />
+          onPhotos={openPhotos} onJournal={openJournal} />
       )}
 
       {addingPhotos && (

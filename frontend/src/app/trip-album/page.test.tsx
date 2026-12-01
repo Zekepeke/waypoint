@@ -315,6 +315,21 @@ describe("a trip's shared photo album", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
+  it("has Add photos and Add journal entry on the tabs' line, to the right, on every tab", async () => {
+    render(<TripAlbumPage />);
+    for (const tab of [/^Today/, /^Photos/, /^Journal/]) {
+      await userEvent.click(await screen.findByRole("tab", { name: tab }));
+      const row = screen.getByRole("tablist", { name: "Trip" }).parentElement!;
+      expect(within(row).getByRole("button", { name: "Add photos" })).toBeInTheDocument();
+      expect(within(row).getByRole("button", { name: "Add journal entry" })).toBeInTheDocument();
+    }
+    await userEvent.click(screen.getByRole("button", { name: "Add photos" }));
+    expect(await screen.findByLabelText("Choose photos to add")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Close|Cancel/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Add journal entry" }));
+    expect(await screen.findByRole("dialog", { name: "Write a journal entry" })).toBeInTheDocument();
+  });
+
   it("writes a journal entry with its day and place, shown with that day's photos", async () => {
     api.addJournalEntry.mockResolvedValue({ id: "j1", text: "Got lost in Alfama. Best mistake.", day: 1,
       location: { name: "Belém Tower" }, createdBy: "uid-1", createdByUsername: "traveler", createdAt: "2026-06-01T20:00:00Z" });
@@ -753,6 +768,8 @@ describe("a trip's shared photo album", () => {
       expect(screen.queryByRole("link", { name: "Review the trip" })).toBeNull();
       expect(screen.getByTestId("companion")).toHaveAttribute("data-readonly", "yes"); // no photo or entry from a card
       expect(screen.queryByRole("button", { name: "Add to the album" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Add photos" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Add journal entry" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Back to planning" })).toBeNull();
       expect(screen.queryByRole("button", { name: "End trip early" })).toBeNull();
       expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuetext", "Trip complete");

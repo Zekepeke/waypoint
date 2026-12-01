@@ -2123,6 +2123,25 @@ export function getTripBenchmark(tripId: string, token?: string): Promise<TripWr
   );
 }
 
+/** A traveler's kept Trip Wrapped (backend services/trip_wrapped.py): what it was made from, saved the first time
+ * it's opened after the trip; `snapshot` is null until then. The page owns the snapshot's shape. */
+export interface KeptWrapped<T> {
+  snapshot: T | null;
+  generatedAt: string | null;
+}
+
+export function getTripWrapped<T>(tripId: string): Promise<KeptWrapped<T>> {
+  return request<KeptWrapped<T>>(`/trips/${encodeURIComponent(tripId)}/wrapped`, { method: "GET" });
+}
+
+/** Keep this Wrapped; if one was kept already (another tab, another device), that one is returned instead. */
+export function saveTripWrapped<T>(tripId: string, snapshot: T): Promise<KeptWrapped<T>> {
+  return request<KeptWrapped<T>>(`/trips/${encodeURIComponent(tripId)}/wrapped`, {
+    method: "PUT",
+    body: JSON.stringify({ snapshot }),
+  });
+}
+
 export interface RoadTripRouteValidationPayload {
   tripType?: "road_trip" | "destination";
   startingCity?: string;
