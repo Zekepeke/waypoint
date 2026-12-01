@@ -2404,7 +2404,7 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                 />
                 <div className="wp-field">
                   <label htmlFor="trip-budget" className="wp-label">
-                    Budget <span className="text-(color:--color-error)">*</span>
+                    Budget per person <span className="text-(color:--color-error)">*</span>
                   </label>
                   <div className="relative">
                     <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3 text-sm font-medium text-(color:--color-text-secondary)">
@@ -2421,14 +2421,18 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                       }}
                       placeholder="e.g. 4500"
                       aria-invalid={Boolean(fieldErrors.budget) || undefined}
-                      aria-describedby={fieldErrors.budget ? "trip-budget-helper" : undefined}
+                      aria-describedby={fieldErrors.budget ? "trip-budget-helper" : "trip-budget-hint"}
                       className="wp-control"
                       style={{ paddingLeft: "1.75rem" }}
                     />
                   </div>
-                  {fieldErrors.budget && (
+                  {fieldErrors.budget ? (
                     <p id="trip-budget-helper" className="wp-helper wp-helper--error" role="alert">
                       {fieldErrors.budget}
+                    </p>
+                  ) : (
+                    <p id="trip-budget-hint" className="wp-helper">
+                      What each traveler means to spend: getting there, their share of a room, food and activities.
                     </p>
                   )}
                 </div>

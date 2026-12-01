@@ -22,6 +22,7 @@ import { routes } from "@/lib/routes";
 import { normalizeUsername, USERNAME_HELP, USERNAME_TAKEN_MESSAGE, usernameFormatError } from "@/lib/username";
 import { LocationMultiPicker, type VerifiedPlace } from "@/components/LocationPicker";
 import IncludeExcludeCard from "@/components/IncludeExcludeCard";
+import PaymentHandlesForm from "@/components/budget/PaymentHandlesForm";
 import { cycleState, stateOf, toggleState, type IncludeExcludeLists } from "@/lib/includeExclude";
 
 interface StyleOption {
@@ -205,8 +206,8 @@ function ProfileEditor({
   // Tab state (supports direct linking to ?tab=preferences)
   const searchParams = useSearchParams();
   const tabParam = searchParams.get("tab");
-  const [activeTab, setActiveTab] = useState<"username" | "preferences" | "password">(() => {
-    if (tabParam === "preferences" || tabParam === "password") return tabParam;
+  const [activeTab, setActiveTab] = useState<"username" | "preferences" | "payments" | "password">(() => {
+    if (tabParam === "preferences" || tabParam === "password" || tabParam === "payments") return tabParam;
     return "username";
   });
 
@@ -214,7 +215,7 @@ function ProfileEditor({
   const [syncedTabParam, setSyncedTabParam] = useState(tabParam);
   if (tabParam !== syncedTabParam) {
     setSyncedTabParam(tabParam);
-    if (tabParam === "preferences" || tabParam === "password" || tabParam === "username") {
+    if (tabParam === "preferences" || tabParam === "password" || tabParam === "username" || tabParam === "payments") {
       setActiveTab(tabParam);
     }
   }
@@ -623,6 +624,18 @@ function ProfileEditor({
                   {selectedStyles.length}
                 </span>
               )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("payments")}
+              aria-pressed={activeTab === "payments"}
+              className="wp-chip inline-flex items-center gap-2"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <rect width="20" height="14" x="2" y="5" rx="2" />
+                <path d="M2 10h20" />
+              </svg>
+              Payments
             </button>
             <button
               type="button"
@@ -1178,6 +1191,10 @@ function ProfileEditor({
         )}
 
         {/* Tab 3: Password & Security */}
+        {activeTab === "payments" && (
+          <PaymentHandlesForm initial={profile.paymentHandles} onSaved={refreshProfile} />
+        )}
+
         {activeTab === "password" && (
           <Card as="section" className="wp-card--panel">
             <div className="mb-6">

@@ -136,3 +136,17 @@ def place_cost(place: Place, category: str, config: RecommenderConfig, kind: Opt
     if category in set(config.meals.categories):
         return meal_cost(place, kind or typical_meal_kind(place, config), place.country_code, config)
     return activity_cost(place, category, config)
+
+
+def to_usd(amount: float, currency: Optional[str], config: Optional[RecommenderConfig] = None) -> Optional[float]:
+    """An amount in another currency in USD, at budget.usd_per_currency's rates (static: close enough for an
+    estimate). None for a currency the table doesn't have, so a price in it isn't mistaken for dollars."""
+    code = (currency or "USD").strip().lower()
+    if code == "usd":
+        return round(float(amount), 2)
+    if config is None:
+        from recommendation_system.config import get_recommender_config
+
+        config = get_recommender_config()
+    rate = config.budget.usd_per_currency.get(code)
+    return round(float(amount) * rate, 2) if rate else None

@@ -176,7 +176,7 @@ def test_patch_me_success(monkeypatch):
     monkeypatch.setattr(
         users_router.users_service.users_repo,
         "update_user",
-        lambda db, uid, username, preferences: UserOut(
+        lambda db, uid, username, preferences, payment_handles=None: UserOut(
             uid=uid,
             username=username or "ryan_s",
             email="uid-1@example.com",
@@ -408,5 +408,36 @@ def test_search_users_success(monkeypatch):
         assert data[0]["username"] == "alex_traveler"
         assert data[0] == {"uid": "target-1", "username": "alex_traveler", "invited": False}  # no email
         assert data[1]["invited"] is True
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_patch_me_saves_payment_handles_tidied(monkeypatch):
+    from datetime import datetime, timezone
+    from fastapi.testclient import TestClient
+    from app import dependencies
+    from app.firebase import get_db
+    from app.main import app
+    from app.schemas.users import PaymentHandles, UserOut
+
+    saved: dict = {}
+
+    def update_user(db, uid, username, preferences, payment_handles=None):  # type: ignore[no-untyped-def]
+        saved["handles"] = payment_handles
+        return UserOut(uid=uid, username="ryan_s", email="uid-1@example.com", auth_provider="password",
+                       created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                       payment_handles=PaymentHandles.model_validate(payment_handles or {}))
+
+    monkeypatch.setattr(users_router.users_service.users_repo, "update_user", update_user)
+    app.dependency_overrides[dependencies.verify_token] = lambda: make_user()
+    app.dependency_overrides[get_db] = lambda: None
+    try:
+        client = TestClient(app)
+        res = client.patch("/user/me", json={"paymentHandles": {"venmo": "@ryan-s", "paypal": "paypal.me/ryans"}})
+        assert res.status_code == 200, res.text
+        assert saved["handles"] == {"venmo": "ryan-s", "paypal": "ryans"}
+        assert res.json()["paymentHandles"] == {"venmo": "ryan-s", "paypal": "ryans"}
+        bad = client.patch("/user/me", json={"paymentHandles": {"venmo": "no"}})
+        assert bad.status_code == 422
     finally:
         app.dependency_overrides.clear()

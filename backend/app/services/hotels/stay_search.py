@@ -18,6 +18,7 @@ from google.cloud.firestore import Client as FirestoreClient
 from app.repositories import trips as trips_repo
 from app.schemas.hotels import HotelSearchResponse, StayHotels, TripStayHotels
 from app.schemas.trips import TripOut
+from app.services.rooms import room_guests
 from app.schemas.users import UserOut
 from app.services import trips as trips_service
 from app.services.hotels import drop_excluded_hotels, search_destination_hotels
@@ -116,7 +117,7 @@ async def find_stay_hotels(db: FirestoreClient, trip: TripOut, caller: Optional[
         try:
             resp = await search_destination_hotels(
                 destination=stay.name, check_in_date=stay.check_in.isoformat(), check_out_date=stay.check_out.isoformat(),
-                adults=1, lat=stay.lat, lng=stay.lng,
+                adults=room_guests(trip), lat=stay.lat, lng=stay.lng,  # one room, for those sharing it
                 accommodations=trip.preferences.accommodations,
                 excluded_accommodations=getattr(trip.preferences, "excluded_accommodations", None),
             )

@@ -317,6 +317,25 @@ class DayNotCurrent(DomainError): ...
 class DayLocked(DomainError): ...
 
 
+# Group budget (Story S3-6): rooms, expenses and paying each other back.
+class InvalidRooms(DomainError): ...
+
+
+class SplitMismatch(DomainError): ...
+
+
+class InvalidExpense(DomainError): ...
+
+
+class ExpenseNotFound(DomainError): ...
+
+
+class NotExpenseOwner(DomainError): ...
+
+
+class SettlementNotFound(DomainError): ...
+
+
 class TripActivityNotFound(DomainError): ...
 
 
@@ -428,6 +447,13 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     DayNotCurrent: (409, "DAY_NOT_CURRENT", "That day isn't the trip's current day. Refresh to see where the trip is.",
                     None),
     DayLocked: (409, "DAY_LOCKED", "Only the current day's activities can be checked off.", None),
+    InvalidRooms: (422, "INVALID_ROOMS", "Everyone on the trip needs exactly one room.", "rooms"),
+    SplitMismatch: (422, "SPLIT_MISMATCH", "The shares don't add up to the expense's total.", "shares"),
+    InvalidExpense: (422, "INVALID_EXPENSE", "That expense couldn't be saved. Check who paid and who's in it.", None),
+    ExpenseNotFound: (404, "EXPENSE_NOT_FOUND", "That expense isn't on this trip anymore.", None),
+    NotExpenseOwner: (403, "NOT_EXPENSE_OWNER",
+                      "Only whoever added or paid for an expense, or the trip's owner, can change it.", None),
+    SettlementNotFound: (404, "SETTLEMENT_NOT_FOUND", "That payment isn't on this trip anymore.", None),
     TripActivityNotFound: (404, "ACTIVITY_NOT_FOUND", "That activity isn't on that day of the trip.", None),
     NotCheckedOff: (409, "NOT_CHECKED_OFF", "Check a place off before reviewing it.", None),
     PlaceReviewNotFound: (404, "PLACE_REVIEW_NOT_FOUND", "You haven't reviewed that place.", None),

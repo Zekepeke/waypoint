@@ -5,6 +5,7 @@ from typing import Any, Optional
 
 import httpx
 
+from recommendation_system.budget.pricing import to_usd
 from app.config import get_settings
 from app.schemas.flights import AirportLocation, FlightRouteResult, FlightSegment
 from app.services.flights.airports import get_airport_location
@@ -243,7 +244,8 @@ def parse_ignav_itineraries(
                     destination_airport=final_destination,
                     airline=carrier_name,
                     flight_number=overall_flight_num,
-                    price_usd=price_val if price_val > 0 else None,
+                    # Fares in another currency are converted, not taken for dollars (None if it's not known).
+                    price_usd=to_usd(price_val, price_currency) if price_val > 0 else None,
                     price_formatted=formatted_price if price_val > 0 else None,
                     duration_text=duration_text,
                     stops=stops_count,

@@ -236,6 +236,27 @@ describe("adding photos of an activity from its card", () => {
     expect(write).toHaveBeenCalledWith(expect.objectContaining({ name: "Belém Tower", dayNumber: 1 }));
   });
 
+  it("logs an expense at the place from its card, and shows what the group spent there", async () => {
+    const log = vi.fn();
+    const open = vi.fn();
+    const dinner = {
+      id: "e1", title: "Tickets", category: "activities", amountCents: 3000, paidBy: "me", splitMode: "equal",
+      participants: ["me"], amounts: {}, percents: {}, items: [], taxCents: 0, tipCents: 0, merchant: null, day: 1,
+      location: { name: "Belém Tower", placeId: "p-Belém Tower" }, shares: { me: 3000 }, usernames: {}, createdBy: "me",
+      createdAt: "2026-05-20T10:00:00Z", updatedAt: null, canEdit: true,
+    } as const;
+    render(<TripCompanion trip={TRIP} plan={PLAN} now={at("2026-05-20T10:00:00")} onLogExpense={log}
+      expenses={[{ ...dinner, participants: [...dinner.participants], items: [] }]} onOpenExpense={open} />);
+    const map = screen.getAllByTestId("map")[0];
+    await userEvent.click(within(map).getByRole("button", { name: "Pin Belém Tower" }));
+    const card = within(map.parentElement as HTMLElement).getAllByRole("status")[0];
+    expect(within(card).getByText(/Spent here: \$30\.00/)).toBeInTheDocument();
+    await userEvent.click(within(card).getByRole("button", { name: /Edit Tickets/ }));
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ id: "e1" }));
+    await userEvent.click(within(card).getByRole("button", { name: "Log an expense at Belém Tower" }));
+    expect(log).toHaveBeenCalledWith(expect.objectContaining({ name: "Belém Tower", dayNumber: 1 }));
+  });
+
   it("has no journal button on a card when the page doesn't take entries", async () => {
     const card = await openCard("Belém Tower");
     expect(within(card).queryByRole("button", { name: /Write a journal entry/ })).not.toBeInTheDocument();

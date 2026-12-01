@@ -40,7 +40,7 @@ export function CostBadge({ visit, className = "" }: { visit: CostedVisit; class
   const free = visit.estimatedCostUsd === 0;
   return (
     <span
-      title={visit.costNote ?? "Estimated cost for one traveler"}
+      title={visit.costNote ?? "Estimated cost per traveler"}
       className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold border ${
         free ? "border-green-600/30 bg-green-600/10 text-green-700" : "border-border bg-surface text-ink"
       } ${className}`}
@@ -308,19 +308,24 @@ export default function BudgetTracker({
 
   if (live.lodgingUsd > 0 || activeHotel || hotelResponse?.hasHotels || destinationCity || multiStay) {
     const nights = (stays ?? []).reduce((sum, st) => sum + st.nights, 0);
+    // A hotel's price is for one room: with company, this row is the traveler's share of theirs.
+    const sharing = costs.travelers > 1;
+    const share = sharing
+      ? ` · your share: ${costs.rooms} room${costs.rooms === 1 ? "" : "s"} for ${costs.travelers} people`
+      : "";
     rows.push({
       label: "Lodging",
       usd: live.lodgingUsd,
-      note: multiStay
+      note: (multiStay
         ? `${stays!.length} stay${stays!.length > 1 ? "s" : ""}, ${nights} night${nights === 1 ? "" : "s"}` +
           (costs.unpricedNights > 0
             ? ` (${costs.unpricedNights} night${costs.unpricedNights === 1 ? "" : "s"} without a hotel yet)`
             : "")
         : estimated.lodging
-        ? `Estimated: about ${formatUsd(summary.lodgingPerNightUsd ?? 0)} a night`
+        ? `Estimated: about ${formatUsd(summary.lodgingPerNightUsd ?? 0)} a night for a room`
         : activeHotel
         ? `${activeHotel.name} (${activeHotel.tier})`
-        : "Hotel accommodations",
+        : "Hotel accommodations") + share,
     });
   }
 

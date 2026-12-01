@@ -570,6 +570,20 @@ class TripMember(_CamelModel):
     last_longitude: Optional[float] = None
 
 
+class Room(_CamelModel):
+    """Who shares a room on the trip (Story S3-6): its hotel's price for a room is split among the people in it.
+    Stored on the trip only once an editor arranges them (PUT /trips/{id}/rooms); until then, and for members who
+    joined since, app/services/rooms.effective_rooms pairs people up."""
+
+    id: str = Field(min_length=1, max_length=40)
+    name: str = Field(default="", max_length=40)
+    member_ids: list[str] = Field(default_factory=list, max_length=20)
+
+
+class RoomsUpdate(_CamelModel):
+    rooms: list[Room] = Field(min_length=1, max_length=50)
+
+
 class LocationUpdate(_CamelModel):
     """A member's current position while they share it with the trip (story 38)."""
 
@@ -661,6 +675,8 @@ class TripOut(_CamelModel):
 
     preferences: TripPreferencesOut
     trip_members: dict[str, TripMember] = Field(default_factory=dict)
+    # How its people share rooms, when an editor has arranged them (app/services/rooms.py); None: paired up.
+    rooms: Optional[list[Room]] = None
     created_at: datetime
     updated_at: datetime
     # Bumped by every edit to the trip or its plan (repositories/trip_versions.py); edits must send the one they saw.
@@ -685,8 +701,9 @@ class TripOut(_CamelModel):
     # What its plan spends a day on the ground for one traveler (visits, meals, getting around; not getting there or
     # lodging), from recommendation_system.budget.daily_cost_usd. None until a plan with costs is made or read.
     daily_cost_usd: Optional[float] = None
-    # What the trip comes to for one traveler, flights and places to stay included (estimated when not priced), from
-    # recommendation_system.budget.total_cost_usd: what trips are matched by. None until a plan with costs is made.
+    # What the trip comes to per traveler, flights and their share of a room included (estimated when not priced),
+    # from recommendation_system.budget.total_cost_usd: what trips are matched by. None until a plan with costs is
+    # made. Kept current when a flight, hotel or the rooms change (app/services/trip_costs.refresh_cost_usd).
     cost_usd: Optional[float] = None
     # The stops' points in driving order, for Browse Trips' map preview (app/services/trip_preview.py). None on a trip
     # whose plan hasn't been generated or read since this was added (filled in like derived_styles).

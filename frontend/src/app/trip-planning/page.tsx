@@ -1,7 +1,7 @@
 "use client";
 
 import Icon from "@/components/Icon";
-import React, { useState, useEffect, useLayoutEffect, useRef, Suspense, type DragEvent, type ReactNode } from "react";
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, Suspense, type DragEvent, type ReactNode } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   ApiError,
@@ -144,6 +144,11 @@ import { summarizeAdded } from "@/lib/pinnedEvents";
 const PLAN_DATES_MISMATCH_MESSAGE = "Your plan doesn't match your trip dates. Try again to update it.";
 import PlaceFacts from "@/components/PlaceFacts";
 import BudgetTracker, { CostBadge, liveTripBudget } from "@/components/itinerary/BudgetTracker";
+import AddExpenseModal from "@/components/budget/AddExpenseModal";
+import LogExpenseButton from "@/components/budget/LogExpenseButton";
+import { expensePlacesFrom, expensesAt, presetFromPlace, type Expense, type ExpensePreset } from "@/lib/budget";
+import { formatCents } from "@/lib/money";
+import { useGroupBudget } from "@/lib/useGroupBudget";
 import { fareOf, type SideTripsCost, type StayCost } from "@/lib/tripCosts";
 import { getNormalizedCoords } from "@/lib/mapCache";
 import { exportDataFromTrip, exportTrip } from "@/lib/tripExport";
@@ -1585,10 +1590,27 @@ function TripPlanningContent({
       }
     : undefined;
 
+  // The group budget (Sprint 3, Story 6): its own page too. Members only.
+  const handleViewBudget = tripId
+    ? () => {
+        void flushPlanSave();
+        router.push(routes.tripBudget(tripId));
+      }
+    : undefined;
+
   // Owners and editors can rearrange the plan (and a preview without a saved trip is the viewer's own).
   const canEditPlan = (!tripId || canEditMustVisit) && previewChange === null && versionPreview === null;
   // Someone who can only look at the trip (a visitor, a shared link): nothing they do is saved, so no save status.
   const viewOnly = Boolean(tripId) && !canEditMustVisit;
+  // The group budget (Story S3-6): a member logs what they spent at a stop from its card, and sees what the group
+  // spent there, the way the album has photos and journal notes on each place. Members only.
+  const isTripMember = Boolean(tripId && myRole);
+  const groupBudget = useGroupBudget(tripId, isTripMember);
+  const [expenseEditor, setExpenseEditor] = useState<
+    { key: number; expense: Expense | null; preset: ExpensePreset | null } | null
+  >(null);
+  const [expenseNotice, setExpenseNotice] = useState<string | null>(null);
+  const placesToLog = useMemo(() => expensePlacesFrom(locations), [locations]);
   // A community or premade trip opened from Browse Trips or the homepage (their links add ?via=browse), by someone
   // not on it: just the plan, without the traveler count, flights, hotels, weather or additional activities. A trip
   // opened from a share link keeps those.
@@ -3697,6 +3719,7 @@ function TripPlanningContent({
         onOpenBudget={toggleBudgetModal}
         budgetOpen={isBudgetOpen}
         onCloseBudget={closeBudget}
+        budgetHref={myRole && tripId ? routes.tripBudget(tripId) : null}
         budgetPanel={
           planBudget ? (
             <>
@@ -4433,6 +4456,31 @@ function TripPlanningContent({
                                           {/* What it costs, for someone looking at the trip (planners see it in the budget) */}
                                           {viewOnly && location.estimatedCostUsd != null && <CostBadge visit={location} />}
 
+                                          {/* Log what was spent here (members), and what the group has, like its photos and notes */}
+                                          {isTripMember && groupBudget.budget && location.placeId && !communityView && (
+                                            <span onClick={(event) => event.stopPropagation()} className="inline-flex">
+                                              <LogExpenseButton place={location}
+                                                onLog={(place) => setExpenseEditor({ key: Date.now(), expense: null, preset: presetFromPlace(place) })} />
+                                            </span>
+                                          )}
+                                          {isTripMember && (() => {
+                                            const spent = expensesAt(groupBudget.budget?.expenses, location);
+                                            if (spent.length === 0) return null;
+                                            const total = spent.reduce((sum, e) => sum + e.amountCents, 0);
+                                            return (
+                                              <button type="button" className="wp-tag cursor-pointer"
+                                                title={spent.map((e) => `${e.title}: ${formatCents(e.amountCents)}`).join("\n")}
+                                                aria-label={`${formatCents(total)} spent here, ${spent.length} expense${spent.length === 1 ? "" : "s"}`}
+                                                onClick={(event) => {
+                                                  event.stopPropagation();
+                                                  if (spent.length === 1) setExpenseEditor({ key: Date.now(), expense: spent[0], preset: null });
+                                                  else if (handleViewBudget) handleViewBudget();
+                                                }}>
+                                                {formatCents(total)} spent
+                                              </button>
+                                            );
+                                          })()}
+
                                           {booking ? (
                                             <span className="wp-tag wp-tag--solid" title="A booking you imported: it keeps its day and time">
                                               Booked
@@ -4965,6 +5013,14 @@ function TripPlanningContent({
                     className="rounded-lg border border-ink bg-transparent text-ink px-4 py-2 text-xs font-semibold cursor-pointer hover:border-amber hover:text-amber transition-colors"
                   >
                     Packing List
+                  </button>
+                )}
+                {myRole && handleViewBudget && (
+                  <button
+                    onClick={handleViewBudget}
+                    className="rounded-lg border border-ink bg-transparent text-ink px-4 py-2 text-xs font-semibold cursor-pointer hover:border-amber hover:text-amber transition-colors"
+                  >
+                    Budget
                   </button>
                 )}
                 <button
@@ -6074,6 +6130,13 @@ function TripPlanningContent({
 
       <Toast message={conflictToast} onClose={() => setConflictToast(null)} />
 
+      {expenseEditor && groupBudget.budget && firebaseUser && tripId && (
+        <AddExpenseModal key={expenseEditor.key} open onClose={() => setExpenseEditor(null)} tripId={tripId}
+          budget={groupBudget.budget} myUid={firebaseUser.uid} places={placesToLog} tripDays={tripDayCount ?? planDaysState.length}
+          expense={expenseEditor.expense} preset={expenseEditor.preset}
+          onSaved={(message) => { setExpenseNotice(message); groupBudget.reload(); }} />
+      )}
+      <Toast message={expenseNotice} onClose={() => setExpenseNotice(null)} />
       <Modal open={isMembersOpen} onClose={() => setIsMembersOpen(false)} title="Members" size="wide">
         <TripMembersPanel
           tripId={tripId || ""}

@@ -3,7 +3,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, StringConstraints, model_validator
+import re
+
+from pydantic import BaseModel, BeforeValidator, ConfigDict, StringConstraints, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
 from app.schemas.flights import sync_preferred_airlines
@@ -53,6 +55,41 @@ class UserPreferences(_CamelModel):
         return self
 
 
+_VENMO = re.compile(r"^[A-Za-z0-9_-]{5,30}$")
+_PAYPAL = re.compile(r"^[A-Za-z0-9]{1,20}$")
+
+
+class PaymentHandles(_CamelModel):
+    """Where trip members can pay this traveler back (Story S3-6): a Venmo username and a PayPal.me name. Shown only
+    to the people on their trips (GET /trips/{id}/budget), never in user search. Blank clears one."""
+
+    venmo: Optional[str] = None
+    paypal: Optional[str] = None
+
+    @field_validator("venmo", mode="before")
+    @classmethod
+    def _venmo(cls, value: object) -> Optional[str]:
+        text = str(value or "").strip().removeprefix("@").strip()
+        if not text:
+            return None
+        if not _VENMO.match(text):
+            raise ValueError("A Venmo username is 5 to 30 letters, numbers, hyphens or underscores.")
+        return text
+
+    @field_validator("paypal", mode="before")
+    @classmethod
+    def _paypal(cls, value: object) -> Optional[str]:
+        text = str(value or "").strip()
+        for prefix in ("https://", "http://", "www.", "paypal.me/", "PayPal.me/"):
+            text = text.removeprefix(prefix)
+        text = text.strip("/ ")
+        if not text:
+            return None
+        if not _PAYPAL.match(text):
+            raise ValueError("A PayPal.me name is up to 20 letters and numbers.")
+        return text
+
+
 class UserCreate(_CamelModel):
     """POST /user body. Email, provider and photo come from the verified token."""
 
@@ -64,6 +101,7 @@ class UserUpdate(_CamelModel):
 
     username: Optional[Username] = None
     preferences: Optional[UserPreferences] = None
+    payment_handles: Optional[PaymentHandles] = None
 
 
 class UserOut(_CamelModel):
@@ -74,6 +112,7 @@ class UserOut(_CamelModel):
     photo_url: Optional[str] = None
     created_at: datetime
     preferences: Optional[UserPreferences] = None
+    payment_handles: PaymentHandles = PaymentHandles()
 
 
 class UsernameAvailability(_CamelModel):

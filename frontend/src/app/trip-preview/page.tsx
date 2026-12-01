@@ -62,15 +62,16 @@ function highlights(days: PlanDay[], count = 4): PlanActivity[] {
     .slice(0, count);
 }
 
-/** What one traveler spends on the whole trip, counting estimates for what it leaves out (lodging, the way there). */
+/** What one traveler spends on the whole trip, counting estimates for what it leaves out (the way there), and their
+ * share of a room (the trip's hotel prices, else the estimate). */
 function costLines(budget: BudgetSummary): { label: string; usd: number }[] {
   const travel = budget.transport.kind !== "none" ? budget.transport.usd : budget.transportEstimate?.usd ?? 0;
-  const lodging = budget.lodgingIncluded ? 0 : budget.lodgingEstimateUsd ?? 0;
+  const lodging = budget.lodgingUsd ?? budget.lodgingEstimateUsd ?? 0;
   return [
     { label: "Sights & activities", usd: budget.activitiesUsd },
     { label: "Food & drink", usd: budget.mealsUsd },
     { label: "Getting around", usd: budget.localTransitUsd },
-    { label: "Accommodations (est.)", usd: lodging },
+    { label: budget.lodgingIncluded ? "Accommodations" : "Accommodations (est.)", usd: lodging },
     { label: "Travel (est.)", usd: travel },
   ].filter((line) => line.usd > 0);
 }

@@ -1,4 +1,4 @@
-"""What the trip costs one traveler, against their budget (budget/summary.py builds it)."""
+"""What the trip costs each traveler, against their budget (budget/summary.py builds it)."""
 
 from __future__ import annotations
 
@@ -26,6 +26,9 @@ class TransportCost(CamelModel):
     # Of usd, what reaching a destination trip's extra destinations comes to (flights between them, or fuel), so a
     # real fare found for the flight home can replace its own share without dropping the side trips.
     side_trips_usd: float = 0.0
+    # The side trips' distance estimate, kept when real fares replaced some of it, so a different fare later can be
+    # priced against it again (budget/lodging.py side_trips_with_fares). None: side_trips_usd is the estimate.
+    side_trips_estimate_usd: Optional[float] = None
 
 
 class DayCost(CamelModel):
@@ -37,7 +40,8 @@ class DayCost(CamelModel):
 
 
 class BudgetSummary(CamelModel):
-    """Every figure is in USD for one traveler. Hotels aren't planned yet, so they're not in the total."""
+    """Every figure is in USD per traveler, their share of a room included (lodging_usd): the budget is per
+    traveler. A room's price is split among the people in it (budget/lodging.py)."""
 
     budget_usd: Optional[float] = None
     status: BudgetStatus = "no_budget"
@@ -52,11 +56,18 @@ class BudgetSummary(CamelModel):
     cheapest_plan_usd: Optional[float] = None
     fitted: bool = False  # the plan was changed (cheaper places preferred) to fit the budget
     days: list[DayCost] = Field(default_factory=list)
-    lodging_included: bool = False
+    # Each traveler's share of the places to stay, in total_usd. None on plans priced before lodging was counted.
+    lodging_usd: Optional[float] = None
+    lodging_group_usd: Optional[float] = None  # every room, the whole trip
+    lodging_room_usd: Optional[float] = None  # one room, the whole trip
+    lodging_included: bool = False  # lodging_usd is from the trip's own hotel prices, not the estimate
+    travelers: int = 1
+    rooms: int = 1
     # Estimates for what the trip itself leaves out, which the page counts in its cost (BudgetTracker.liveTripBudget):
-    # getting there priced as if travel suggestions were on (None when they are: `transport` already has it), and
-    # a night's lodging, times the plan's nights (used when no hotel is priced: suggestions off, or none found).
+    # getting there priced as if travel suggestions were on (None when they are: `transport` already has it); a
+    # night in a mid-range room there; and each traveler's share of that room over the plan's nights (what
+    # lodging_usd is when no hotel is priced: suggestions off, or none found).
     transport_estimate: Optional[TransportCost] = None
-    lodging_per_night_usd: Optional[float] = None
-    lodging_estimate_usd: Optional[float] = None
+    lodging_per_night_usd: Optional[float] = None  # one room
+    lodging_estimate_usd: Optional[float] = None  # per traveler
     message: str = ""

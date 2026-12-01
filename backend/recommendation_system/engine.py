@@ -148,23 +148,29 @@ def plan(
     # What the trip leaves out (travel or hotel suggestions off), estimated so its cost still counts them.
     estimated_transport = budget.transport_estimate(request, pool, departure, config)
     per_night = budget.lodging_per_night(pool, config)
+    # Each traveler's share of a room, the same in every attempt: fitting counts it but can't change it, so a trip
+    # whose hotel takes much of the budget spends less on paid stops.
+    lodging = budget.lodging_for(per_night, max(0, (request.end_date - request.start_date).days), request.travelers,
+                                 request.rooms, request.real_room_stay_usd, request.unpriced_nights)
 
     def finished(result: GenerationResult) -> GenerationResult:
         result.budget = budget.with_estimates(result.budget, estimated_transport, per_night, result.days)
         return result
 
-    result = _plan_once(request, pool, config, now, transport, transit, 0.0, excluded_areas or [], pinned)
+    result = _plan_once(request, pool, config, now, transport, transit, 0.0, excluded_areas or [], pinned, lodging)
     if limit is None or result.budget is None or result.budget.total_usd <= limit:
         return finished(result)
     cheapest = result.budget.total_usd
     for strength in config.budget.fit_strengths:
-        attempt = _plan_once(request, pool, config, now, transport, transit, strength, excluded_areas or [], pinned)
+        attempt = _plan_once(request, pool, config, now, transport, transit, strength, excluded_areas or [], pinned,
+                             lodging)
         if attempt.budget is None:
             continue
         if attempt.budget.total_usd <= limit:
             return finished(attempt)
         cheapest = min(cheapest, attempt.budget.total_usd)
-    result.budget = budget.summarize(result.days, transport, limit, transit, cheapest_plan_usd=cheapest)
+    result.budget = budget.summarize(result.days, transport, limit, transit, cheapest_plan_usd=cheapest,
+                                     lodging=lodging, travelers=request.travelers, rooms=request.rooms)
     return finished(result)
 
 
@@ -229,7 +235,7 @@ def _is_candidate_style_excluded(
 def _plan_once(
     request: GenerateRequest, pool: SearchPool, config: RecommenderConfig, now: datetime,
     transport: TransportCost, transit: float, strength: float, excluded_areas: list[search.ExcludedArea],
-    pinned: Sequence[FixedBlock] = (),
+    pinned: Sequence[FixedBlock] = (), lodging: Optional[budget.Lodging] = None,
 ) -> GenerationResult:
     ctx = PlanContext.for_request(request, config)
     ctx.fixed_blocks = blocks_by_day(pinned)
@@ -377,7 +383,8 @@ def _plan_once(
         cost = costs[sc.place.id]
         rec.estimated_cost_usd, rec.cost_note = cost.usd, cost.note
         recommendations.append(rec)
-    summary = budget.summarize(days, transport, request.preferences.budget_usd, transit, fitted=strength > 0)
+    summary = budget.summarize(days, transport, request.preferences.budget_usd, transit, fitted=strength > 0,
+                               lodging=lodging, travelers=request.travelers, rooms=request.rooms)
     return GenerationResult(stops=stops, legs=legs, days=days, recommendations=recommendations,
                             counts=counts, places_requests=pool.places_requests, pool=pool, warnings=warnings,
                             budget=summary, transit_per_day=transit, must_visit_results=must_visit_results)

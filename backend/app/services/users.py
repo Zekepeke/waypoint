@@ -75,6 +75,8 @@ def update_profile(
         uid=caller.uid,
         username=payload.username,
         preferences=prefs_dict,
+        payment_handles=(payload.payment_handles.model_dump(by_alias=True)
+                         if payload.payment_handles is not None else None),
     )
     # Suggested for You is built again (in the background) only when what it's ranked from changed, or the username
     # stored with it: not for hotel or flight choices (places to stay, airlines), which it never counts.

@@ -51,6 +51,7 @@ from app.schemas.trips import (
 )
 from app.schemas.users import UserOut
 from app.services import pinned_items as pinned_service
+from app.services import trip_costs
 from app.services.hotels import stay_search
 from app.services.places import PlacesService
 from app.services.weather import WeatherService
@@ -137,6 +138,8 @@ async def generate(
     (payload, side_flights), flight_route = await asyncio.gather(
         _with_side_trip_flights(db, trip, payload), _trip_flight_for_plan(db, trip, caller, payload))
     payload = _with_flight_times(trip, payload, flight_route, side_flights)
+    # Who's going, how they share rooms and what's priced already: the plan is fitted to each traveler's real share.
+    payload = payload.model_copy(update=trip_costs.request_fields(trip, flight_route, side_flights))
 
     timings: dict[str, float] = {}
     result = await service.generate_for_trip(
@@ -254,6 +257,7 @@ async def get_plan(
             trip_id,
             weather_service=weather_service,
             wikipedia_service=wikipedia_service,
+            live=trip_costs.live_costs(trip),  # its budget priced with the trip's flights, hotels and rooms
         )
     except TypeError:
         plan_res = service.get_plan_for_trip(db, trip_id)

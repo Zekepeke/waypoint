@@ -77,7 +77,7 @@ class Col:
         depth = self.path.count("/") + 1
         return sorted(p for p in self.store if p.startswith(self.path + "/") and p.count("/") == depth)
 
-    def stream(self):  # type: ignore[no-untyped-def]
+    def stream(self, **_: Any):  # type: ignore[no-untyped-def]
         return [Snap(p, self.store[p]) for p in self._paths()]
 
     def count(self) -> "Col":
