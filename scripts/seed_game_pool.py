@@ -73,14 +73,16 @@ def refresh_street_views(args: argparse.Namespace) -> int:
     db = get_db()
     pool = game_pool.read_pool(db)
 
-    async def find() -> dict:
+    async def find() -> tuple[dict, set]:
         async with httpx.AsyncClient(timeout=20.0) as http:
             return await game_pool.find_street_views(
                 pool, game_pool.mapillary_panoramas(http, token, args.street_view_radius))
 
-    found = asyncio.run(find())
+    found, failed = asyncio.run(find())
+    if failed:
+        print(f"{len(failed)} lookups failed: those places are left as they are (run this again later)")
     lost = {place_id: pool[place_id] for place_id, image_id in found.items() if not image_id}
-    print(f"street view within {args.street_view_radius:.0f} m: {len(found) - len(lost)} of {len(pool)} places")
+    print(f"street view within {args.street_view_radius:.0f} m: {len(found) - len(lost)} of {len(found)} places looked up")
     by_city: dict[str, list[int]] = {}
     for place_id, image_id in found.items():
         tally = by_city.setdefault(pool[place_id].get("city", "?"), [0, 0])

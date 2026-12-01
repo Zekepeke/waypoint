@@ -239,7 +239,8 @@ def test_street_view_is_the_nearest_360_image(monkeypatch: pytest.MonkeyPatch, c
     monkeypatch.setattr(game_pool.asyncio, "sleep", fake_sleep)
 
     assert run(go()) == "near"
-    assert run(go(500)) is None  # a failed lookup leaves the place without street view
+    with pytest.raises(game_pool.StreetViewLookupFailed):  # not "no street view": the caller decides
+        run(go(500))
     assert "Mapillary lookup failed" in caplog.text and "tok" not in caplog.text  # the URL holds the token
 
 
@@ -253,18 +254,32 @@ def test_only_places_with_a_street_view_get_in_and_the_next_famous_ones_fill_the
     assert report.left_out["enough of that kind in the city"] == 1
 
 
+def test_a_failed_street_view_lookup_is_reported_apart_from_having_none():
+    async def flaky(point: LatLng) -> Optional[str]:
+        raise game_pool.StreetViewLookupFailed("timeout")
+
+    docs, report = run(game_pool.build_pool([BCN], StubClient({"Barcelona": [sight("Q1", "Church")]}), CONFIG,
+                                            photos_for, summaries_for, flaky))
+    assert docs == {} and report.left_out["street view lookup failed (run the city again)"] == 1
+
+
 def test_refreshing_street_views_updates_places_and_deletes_those_without(emulator_db, monkeypatch):
     monkeypatch.setattr(repo, "GAME_PLACES", "gamePlaces_" + uuid.uuid4().hex[:10])
     game_pool.write_pool(emulator_db, {"a": {"name": "A", "lat": 1.0, "lng": 2.0, "streetViewImageId": "old"},
                                        "b": {"name": "B", "lat": 3.0, "lng": 4.0, "streetViewImageId": "old"}})
+    game_pool.write_pool(emulator_db, {"c": {"name": "C", "lat": 5.0, "lng": 6.0, "streetViewImageId": "old"}})
 
     async def lookup(point: LatLng) -> Optional[str]:
+        if point.lat == 5.0:
+            raise game_pool.StreetViewLookupFailed("500")
         return "pano-a" if point.lat == 1.0 else None
 
-    found = run(game_pool.find_street_views(game_pool.read_pool(emulator_db), lookup))
-    assert found == {"a": "pano-a", "b": None}
+    found, failed = run(game_pool.find_street_views(game_pool.read_pool(emulator_db), lookup))
+    assert found == {"a": "pano-a", "b": None} and failed == {"c"}
     assert game_pool.refresh_street_views(emulator_db, found) == (1, 1)
-    assert game_pool.read_pool(emulator_db) == {"a": {"name": "A", "lat": 1.0, "lng": 2.0, "streetViewImageId": "pano-a"}}
+    pool = game_pool.read_pool(emulator_db)
+    assert pool["a"]["streetViewImageId"] == "pano-a" and "b" not in pool
+    assert pool["c"]["streetViewImageId"] == "old"  # Mapillary didn't answer: not a reason to drop it
 
 
 # ---- writing, on the Firestore emulator ----

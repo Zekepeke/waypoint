@@ -223,7 +223,7 @@ async def build_pool(
             report.places[city.name] = 0
             continue
         files = {p.id: commons_file_name(p.image_url) or "" for p, _ in chosen}
-        found_photos, summaries, city_id, streets = await asyncio.gather(
+        found_photos, summaries, city_id, (streets, street_failed) = await asyncio.gather(
             photos(list(files.values())), details([p.wikidata or "" for p, _ in chosen]), resolve_city_id(client, city),
             find_street_views({p.id: {"lat": p.location.lat, "lng": p.location.lng} for p, _ in chosen}, street_view))
         if city_id is None:
@@ -237,6 +237,8 @@ async def build_pool(
             street = streets.get(place.id)
             if photo is None:
                 report.left_out["photo not on Commons or not free"] += 1
+            elif place.id in street_failed:
+                report.left_out["street view lookup failed (run the city again)"] += 1
             elif street is None:
                 report.left_out["no 360° street view nearby"] += 1
             elif kinds[category] >= per_category:
@@ -319,10 +321,9 @@ def mapillary_panoramas(http: httpx.AsyncClient, token: str, radius_m: float = S
                 status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
                 if attempt + 1 == MAPILLARY_ATTEMPTS:
                     logger.warning("Mapillary lookup failed near %s (%s)", point, status)
-                else:
-                    await asyncio.sleep(1.5 * (attempt + 1))
-        if res is None:
-            return None
+                    raise StreetViewLookupFailed(str(status)) from None
+                await asyncio.sleep(1.5 * (attempt + 1))
+        assert res is not None
         best: Optional[tuple[float, str]] = None
         for image in res.json().get("data") or []:
             coords = ((image.get("computed_geometry") or image.get("geometry") or {}).get("coordinates")) or []
@@ -336,17 +337,27 @@ def mapillary_panoramas(http: httpx.AsyncClient, token: str, radius_m: float = S
     return lookup
 
 
+class StreetViewLookupFailed(Exception):
+    """Mapillary didn't answer (after retries): not the same as there being no 360° image."""
+
+
 async def find_street_views(docs: dict[str, dict[str, Any]], street_view: StreetViewLookup, at_once: int = 4
-                            ) -> dict[str, Optional[str]]:
-    """A 360° image id (or None) for each pool doc, by its lat/lng."""
+                            ) -> tuple[dict[str, Optional[str]], set[str]]:
+    """A 360° image id (or None, there is none) for each pool doc by its lat/lng, and the ids whose lookup failed
+    (left out of the first)."""
     gate = asyncio.Semaphore(at_once)
+    failed: set[str] = set()
 
-    async def one(doc: dict[str, Any]) -> Optional[str]:
+    async def one(place_id: str, doc: dict[str, Any]) -> Optional[str]:
         async with gate:
-            return await street_view(LatLng(float(doc["lat"]), float(doc["lng"])))
+            try:
+                return await street_view(LatLng(float(doc["lat"]), float(doc["lng"])))
+            except StreetViewLookupFailed:
+                failed.add(place_id)
+                return None
 
-    found = await asyncio.gather(*(one(d) for d in docs.values()))
-    return dict(zip(docs, found))
+    found = await asyncio.gather(*(one(i, d) for i, d in docs.items()))
+    return {i: f for i, f in zip(docs, found) if i not in failed}, failed
 
 
 def read_pool(db: FirestoreClient) -> dict[str, dict[str, Any]]:
@@ -355,7 +366,8 @@ def read_pool(db: FirestoreClient) -> dict[str, dict[str, Any]]:
 
 def refresh_street_views(db: FirestoreClient, found: dict[str, Optional[str]]) -> tuple[int, int]:
     """Write each place's streetViewImageId, leaving the rest of its doc, and delete the places without one (rounds
-    open on the street view): their open rounds end and they leave suitcases. Returns (updated, deleted)."""
+    open on the street view): their open rounds end and they leave suitcases. Places not in `found` (their lookup
+    failed) are left as they are. Returns (updated, deleted)."""
     col = db.collection(repo.GAME_PLACES)
     items = list(found.items())
     for i in range(0, len(items), WRITE_BATCH):
