@@ -10,10 +10,10 @@ export const DEFAULT_GLOBAL_PHOTO: TripPhotoInfo = {
   creditUrl: "https://unsplash.com",
 };
 
-export function getDefaultTripPhoto(
-  _destination?: string | null,
-  _style?: string | null
-): TripPhotoInfo {
+/** The same photo for every trip for now: the destination and style are taken for picking one by them later. */
+export function getDefaultTripPhoto(destination?: string | null, style?: string | null): TripPhotoInfo {
+  void destination;
+  void style;
   return DEFAULT_GLOBAL_PHOTO;
 }
 

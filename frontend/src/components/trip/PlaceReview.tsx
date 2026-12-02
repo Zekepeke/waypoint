@@ -42,7 +42,7 @@ export function Stars({ value, label }: { value: number; label?: string }) {
 }
 
 /**
- * Reviewing a place: 1-5 stars and a written review, then Save (or Skip). Asked for right after a place is checked off,
+ * Reviewing a place: 1-5 stars and, if they like, a written review, then Save (or Skip). Asked for right after a place is checked off,
  * and used to edit a review already written.
  */
 export default function PlaceReview({ placeName, initialStars = 0, initialText = "", onSave, onCancel, prompt = true }: {
@@ -59,11 +59,9 @@ export default function PlaceReview({ placeName, initialStars = 0, initialText =
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const textId = useId();
-  const ready = stars >= 1 && text.trim().length > 0;
-
   async function save() {
-    if (!ready) {
-      setError(stars < 1 ? "Pick from 1 to 5 stars." : "Write a few words about it.");
+    if (stars < 1) {
+      setError("Pick from 1 to 5 stars.");
       return;
     }
     setSaving(true);
@@ -83,7 +81,7 @@ export default function PlaceReview({ placeName, initialStars = 0, initialText =
       <StarPicker value={stars} onChange={(n) => { setStars(n); setError(null); }} label={`Stars for ${placeName}`} />
       <label htmlFor={textId} className="sr-only">Your review of {placeName}</label>
       <textarea id={textId} className="wp-control wp-review-text" rows={3} maxLength={MAX_REVIEW_CHARS}
-        placeholder="What was it like? Worth the visit?" value={text}
+        placeholder="What was it like? Worth the visit? (optional)" value={text}
         onChange={(e) => { setText(e.target.value); setError(null); }} />
       {error && <p className="wp-caption" role="alert" style={{ color: "var(--color-error)" }}>{error}</p>}
       <div className="wp-review-form-actions">

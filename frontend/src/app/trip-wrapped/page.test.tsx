@@ -29,9 +29,15 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   listTrips: vi.fn(),
 }));
 
-vi.mock("@/lib/travel", () => ({
+vi.mock("@/lib/travel", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/travel")>()),
   getTravelState: vi.fn(),
   getPlaceReviews: vi.fn(),
+  getTripReviews: vi.fn(async () => ({ reviews: [], mine: null, average: null, count: 0, favorites: {} })),
+}));
+vi.mock("@/lib/budget", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/budget")>()),
+  getGroupBudget: vi.fn(async () => { throw new Error("no budget in these tests"); }),
 }));
 
 describe("TripWrappedPage", () => {

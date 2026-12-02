@@ -18,7 +18,8 @@ import {
   type JournalEntry,
   type TripResponse,
 } from "@/lib/api";
-import { getPlaceReviews, getTravelState } from "@/lib/travel";
+import { getGroupBudget } from "@/lib/budget";
+import { getPlaceReviews, getTravelState, getTripReviews } from "@/lib/travel";
 import { buildWrappedSnapshot, usableSnapshot, type WrappedSnapshot } from "@/components/wrapped/wrappedSnapshot";
 
 function WrappedContent() {
@@ -35,15 +36,12 @@ function WrappedContent() {
   }, [firebaseUser]);
 
   const [wrapped, setWrapped] = useState<WrappedSnapshot | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(Boolean(tripId));
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const error = tripId ? loadError : "No trip ID specified.";
 
   useEffect(() => {
-    if (!tripId) {
-      setError("No trip ID specified.");
-      setLoading(false);
-      return;
-    }
+    if (!tripId) return;
 
     if (authLoading && !signedIn) return; // who's signed in decides which kept Wrapped is theirs
 
@@ -52,7 +50,7 @@ function WrappedContent() {
     async function loadData() {
       try {
         setLoading(true);
-        setError(null);
+        setLoadError(null);
 
         // A Wrapped is made once: the first open after the trip keeps what it was made from, and every later open
         // shows that same one.
@@ -67,7 +65,7 @@ function WrappedContent() {
         }
 
         const token = user ? await user.getIdToken() : undefined;
-        const [ws, bm, album, trv, revs, notes, myTrips] = await Promise.all([
+        const [ws, bm, album, trv, revs, notes, myTrips, budget, ratings] = await Promise.all([
           getTripWorkspace(tripId!, token),
           getTripBenchmark(tripId!, token),
           getTripAlbum(tripId!).catch(() => ({ photos: [] as AlbumPhoto[] })),
@@ -75,6 +73,8 @@ function WrappedContent() {
           getPlaceReviews(tripId!).catch(() => null),
           getTripJournal(tripId!).catch(() => ({ entries: [] as JournalEntry[] })),
           token ? listTrips(token).catch(() => [] as TripResponse[]) : Promise.resolve([] as TripResponse[]),
+          user ? getGroupBudget(tripId!).catch(() => null) : Promise.resolve(null),
+          user ? getTripReviews(tripId!).catch(() => null) : Promise.resolve(null),
         ]);
         let snapshot = buildWrappedSnapshot({
           workspace: ws,
@@ -84,6 +84,8 @@ function WrappedContent() {
           reviews: revs,
           journal: notes.entries || [],
           userTrips: myTrips || [],
+          budget,
+          tripReviews: ratings,
         });
 
         // Keep it once the trip has ended (another tab may have kept one first: then that one is shown). When it
@@ -98,7 +100,7 @@ function WrappedContent() {
       } catch (err: unknown) {
         if (isCancelled) return;
         const msg = err instanceof Error ? err.message : "Failed to load Trip Wrapped.";
-        setError(msg);
+        setLoadError(msg);
       } finally {
         if (!isCancelled) setLoading(false);
       }
@@ -142,7 +144,7 @@ function WrappedContent() {
   }
 
   // Trip Wrapped is only accessible once the trip has completed/ended
-  const { workspace, benchmark, photos, travel, reviews, journal, userTrips } = wrapped;
+  const { workspace, benchmark, photos, travel, reviews, journal, userTrips, spending, tripReviews } = wrapped;
   const trip = workspace.trip;
   const isEnded = Boolean(trip.endedAt) || travel?.status === "completed" || trip.status === "completed";
 
@@ -178,6 +180,8 @@ function WrappedContent() {
       reviews={reviews}
       journal={journal}
       userTrips={userTrips}
+      spending={spending ?? null}
+      tripReviews={tripReviews ?? null}
       currentUserId={firebaseUser?.uid}
       currentUsername={firebaseUser?.displayName ?? undefined}
       onClose={() => router.push(`/trip-album?id=${encodeURIComponent(tripId!)}`)}

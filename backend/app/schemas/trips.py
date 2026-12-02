@@ -929,9 +929,20 @@ class JournalEntryOut(_CamelModel):
     day: Optional[int] = None
     location: Optional[AlbumLocation] = None
     is_shared: bool = Field(default=True)
+    # A member's final entry, written as they wrap the trip up (one each; listed after every day's).
+    is_final: bool = False
     created_by: str
     created_by_username: Optional[str] = None
     created_at: datetime
+    updated_at: Optional[datetime] = None
+
+
+class FinalJournalEntryIn(_CamelModel):
+    """Body of PUT /trips/{tripId}/journal/final: the member's final entry about the trip (1-2,000 characters), shared
+    with the group or kept to themselves."""
+
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    is_shared: bool = Field(default=True)
 
 
 class JournalOut(_CamelModel):

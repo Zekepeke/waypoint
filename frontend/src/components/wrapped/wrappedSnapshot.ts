@@ -10,9 +10,33 @@ import type {
   TripWorkspace,
   TripWrappedBenchmark,
 } from "@/lib/api";
-import type { PlaceReviews, TravelState } from "@/lib/travel";
+import type { GroupBudget } from "@/lib/budget";
+import type { PlaceReviews, TravelState, TripReviews } from "@/lib/travel";
 
 export const WRAPPED_SNAPSHOT_VERSION = 1;
+
+/** What the group logged spending on the trip (its Budget page's expenses), beside the plan's estimate. */
+export interface WrappedSpending {
+  /** Every expense logged, everyone's together. */
+  groupCents: number;
+  /** The traveler's own part of them. */
+  myShareCents: number;
+  /** How many expenses were logged. */
+  expenses: number;
+  /** How many people the trip's costs were split between. */
+  travelers: number;
+}
+
+/** The trip's logged spending, or null when nothing was logged (so Wrapped shows only the estimate). */
+export function wrappedSpending(budget: GroupBudget | null | undefined): WrappedSpending | null {
+  if (!budget || budget.expenses.length === 0 || budget.spentCents <= 0) return null;
+  return {
+    groupCents: budget.spentCents,
+    myShareCents: budget.myShareCents,
+    expenses: budget.expenses.length,
+    travelers: Math.max(1, budget.members.length),
+  };
+}
 
 export interface WrappedSnapshot {
   version: number;
@@ -24,6 +48,10 @@ export interface WrappedSnapshot {
   journal: JournalEntry[];
   /** The traveler's trips, for their own averages: only their dates are kept. */
   userTrips: Pick<TripResponse, "id" | "startDate" | "endDate">[];
+  /** What was actually spent, from the logged expenses (absent from Wrappeds kept before it was added). */
+  spending?: WrappedSpending | null;
+  /** The members' ratings of the trip and their favorite activities (absent from Wrappeds kept before). */
+  tripReviews?: TripReviews | null;
 }
 
 export interface WrappedSources {
@@ -34,6 +62,8 @@ export interface WrappedSources {
   reviews: PlaceReviews | null;
   journal: JournalEntry[];
   userTrips: TripResponse[];
+  budget?: GroupBudget | null;
+  tripReviews?: TripReviews | null;
 }
 
 export function buildWrappedSnapshot(src: WrappedSources): WrappedSnapshot {
@@ -57,6 +87,8 @@ export function buildWrappedSnapshot(src: WrappedSources): WrappedSnapshot {
     reviews: src.reviews,
     journal: src.journal,
     userTrips: src.userTrips.map((t) => ({ id: t.id, startDate: t.startDate, endDate: t.endDate })),
+    spending: wrappedSpending(src.budget),
+    tripReviews: src.tripReviews ?? null,
   };
 }
 

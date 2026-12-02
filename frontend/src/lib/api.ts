@@ -2014,9 +2014,12 @@ export interface JournalEntry {
   day: number | null;
   location: AlbumLocation | null;
   isShared?: boolean;
+  /** A member's final entry about the whole trip, written as they wrap it up (one each; no day or place). */
+  isFinal?: boolean;
   createdBy: string;
   createdByUsername: string | null;
   createdAt: string;
+  updatedAt?: string | null;
 }
 
 export function getTripJournal(tripId: string): Promise<{ entries: JournalEntry[] }> {
@@ -2028,6 +2031,13 @@ export function addJournalEntry(
   entry: { text: string; day: number | null; location: AlbumLocation | null; isShared?: boolean },
 ): Promise<JournalEntry> {
   return request(`/trips/${encodeURIComponent(tripId)}/journal`, { method: "POST", body: JSON.stringify(entry) });
+}
+
+/** Write or rewrite the member's final journal entry about the trip (one each). Refused once the trip has ended. */
+export function saveFinalJournalEntry(tripId: string, text: string, isShared = true): Promise<JournalEntry> {
+  return request(`/trips/${encodeURIComponent(tripId)}/journal/final`, {
+    method: "PUT", body: JSON.stringify({ text, isShared }),
+  });
 }
 
 export function deleteJournalEntry(tripId: string, entryId: string): Promise<void> {
@@ -2064,6 +2074,30 @@ export async function fetchAlbumImage(tripId: string, photoId: string, size: "th
   );
   if (!res.ok) throw await errorFromResponse(res);
   return res.blob();
+}
+
+/** The file name a download's Content-Disposition gives, else `fallback`. */
+function attachmentName(res: Response, fallback: string): string {
+  const match = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "");
+  return match?.[1] ?? fallback;
+}
+
+/**
+ * Download one of the trip's memories as a zip, with the member's token (a plain link can't send one): "album", every
+ * photo at full size; "journal", a .docx per entry (the shared ones and the member's own).
+ */
+export async function downloadTripMemories(tripId: string, what: "album" | "journal"): Promise<void> {
+  const res = await fetch(apiUrl(`/trips/${encodeURIComponent(tripId)}/${what}/download`), { headers: await authHeaders() });
+  if (!res.ok) throw await errorFromResponse(res);
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = attachmentName(res, what === "album" ? "Trip photos.zip" : "Trip journal.zip");
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function getTripPreview(tripId: string, signedIn = false): Promise<TripPreview> {

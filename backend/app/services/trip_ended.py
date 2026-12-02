@@ -1,10 +1,11 @@
 """An ended trip can't be changed (POST /trips/{tripId}/end). Every router under /trips takes `refuse_ended_trip_edits`
 as a dependency, so a write to an ended trip is refused (409 TRIP_ENDED) before its route runs, whichever route it is:
-its plan, places, dates, flights and hotels, its album and journal, personal plans, the assistant's edits. New routes
-are covered without remembering to add a check.
+its plan, places, dates, flights and hotels, its album and journal, personal plans, the assistant's edits, and its
+members' ratings, reviews and favorites (frozen with the rest, so every member's Trip Wrapped is made from the same
+trip, whoever ended it and whenever they open theirs). New routes are covered without remembering to add a check.
 
 A few writes still go through, as they don't change the trip itself: deleting it, sharing it (visibility, its
-description), rating and copying it, keeping a traveler's Trip Wrapped, a member leaving, sharing where you are, and talking with the assistant (it can
+description), rating it on Browse Trips and copying it, keeping a traveler's Trip Wrapped, a member leaving, sharing where you are, and talking with the assistant (it can
 still answer; its edits can't be applied)."""
 
 import re
@@ -24,9 +25,7 @@ _STILL_ALLOWED: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("DELETE", re.compile(r"^/?$")),
     ("PUT", re.compile(r"^/visibility$")),
     ("PUT", re.compile(r"^/description$")),
-    ("PUT", re.compile(r"^/rating$")),
-    ("PUT", re.compile(r"^/reviews/[^/]+$")),  # reviewing the places visited (Story 5) goes on after the trip
-    ("DELETE", re.compile(r"^/reviews/[^/]+$")),
+    ("PUT", re.compile(r"^/rating$")),  # someone not on the trip rating it on Browse Trips (not its members)
     ("POST", re.compile(r"^/copy$")),
     ("DELETE", re.compile(r"^/members/[^/]+$")),
     ("PUT", re.compile(r"^/location$")),

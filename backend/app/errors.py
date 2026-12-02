@@ -348,6 +348,9 @@ class NotCheckedOff(DomainError): ...
 class PlaceReviewNotFound(DomainError): ...
 
 
+class TripReviewNeeded(DomainError): ...
+
+
 class JournalEntryNotFound(DomainError): ...
 
 
@@ -461,6 +464,7 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     TripActivityNotFound: (404, "ACTIVITY_NOT_FOUND", "That activity isn't on that day of the trip.", None),
     NotCheckedOff: (409, "NOT_CHECKED_OFF", "Check a place off before reviewing it.", None),
     PlaceReviewNotFound: (404, "PLACE_REVIEW_NOT_FOUND", "You haven't reviewed that place.", None),
+    TripReviewNeeded: (409, "TRIP_REVIEW_NEEDED", "Rate the trip before ending it.", None),
     AlbumLocationInvalid: (422, "ALBUM_LOCATION_INVALID", "That location couldn't be read. Pick it again.", "location"),
     AlbumFull: (409, "ALBUM_FULL", "This trip's album is full. Remove a few photos to add more.", None),
     AlbumPhotoNotYours: (403, "ALBUM_PHOTO_NOT_YOURS", "Only whoever added a photo, or the trip's owner, can remove it.",

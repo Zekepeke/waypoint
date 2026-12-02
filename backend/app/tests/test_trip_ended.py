@@ -44,17 +44,61 @@ def _ended(db: FakeDb) -> None:
     db.store["trips/t1"].update({"endedAt": datetime(2026, 6, 6, tzinfo=timezone.utc), "endedBy": "owner"})
 
 
+def _rated(db: FakeDb, uid: str = "owner", stars: int = 5) -> None:
+    now = datetime(2026, 6, 5, tzinfo=timezone.utc)
+    db.store[f"trips/t1/tripReviews/{uid}"] = {"uid": uid, "stars": stars, "text": "", "createdAt": now, "updatedAt": now}
+
+
 def test_the_owner_ends_a_finished_trip(db):
+    _rated(db)
     res = _client(db, "owner").post("/trips/t1/end?expectedVersion=4")
     assert res.status_code == 200, res.text
     assert res.json()["endedAt"] is not None and res.json()["endedBy"] == "owner"
     assert db.applied[0]["expected"] == 4  # a versioned edit
 
 
-def test_only_the_owner_ends_it(db):
-    db.store["trips/t1"]["tripMembers"]["friend"]["role"] = "editor"
+def test_the_owner_rates_the_trip_before_ending_it(db):
+    res = _client(db, "owner").post("/trips/t1/end?expectedVersion=0")
+    assert res.status_code == 409 and res.json()["error"]["code"] == "TRIP_REVIEW_NEEDED"
+    assert db.store["trips/t1"].get("endedAt") is None
+    rated = _client(db, "owner").put("/trips/t1/trip-review", json={"stars": 4, "text": "  So good  "})
+    assert rated.status_code == 200, rated.text
+    assert rated.json()["mine"]["stars"] == 4 and rated.json()["mine"]["text"] == "So good"
+    assert _client(db, "owner").post("/trips/t1/end?expectedVersion=0").status_code == 200
+
+
+@pytest.mark.parametrize("signed_header", [True, False])
+def test_once_ended_its_ratings_and_reviews_are_final_too(db, signed_header):
+    # Every member's Wrapped is made from the same trip, whoever ended it and whenever they open theirs. Refused
+    # before the route (the app's requests) and by the services themselves.
+    _rated(db, "friend", 4)
+    _ended(db)
+    friend = _client(db, "friend")
+    if signed_header:
+        friend.headers["Authorization"] = "Bearer signed-in"
+    for res in (
+        friend.put("/trips/t1/trip-review", json={"stars": 1}),
+        friend.put("/trips/t1/reviews/p1", json={"stars": 1}),
+        friend.delete("/trips/t1/reviews/p1"),
+    ):
+        assert res.status_code == 409 and res.json()["error"]["code"] == "TRIP_ENDED", res.text
+    assert db.store["trips/t1/tripReviews/friend"]["stars"] == 4
+    assert friend.get("/trips/t1/trip-review").json()["mine"]["stars"] == 4  # still read
+
+
+@pytest.mark.parametrize("role", ["editor", "viewer"])
+def test_any_member_ends_it_for_everyone(db, role):
+    db.store["trips/t1"]["tripMembers"]["friend"]["role"] = role
+    _rated(db, "friend")
     res = _client(db, "friend").post("/trips/t1/end?expectedVersion=0")
-    assert res.status_code == 403
+    assert res.status_code == 200, res.text
+    assert res.json()["endedBy"] == "friend"
+    assert _client(db, "owner").get("/trips/t1").json()["endedAt"] is not None  # ended for the owner too
+
+
+def test_someone_not_on_the_trip_cant_end_it(db):
+    _rated(db, "stranger")
+    assert _client(db, "stranger").post("/trips/t1/end?expectedVersion=0").status_code in (403, 404)
     assert db.store["trips/t1"].get("endedAt") is None
 
 
@@ -96,7 +140,7 @@ def test_reading_it_still_works(db):
     ("DELETE", "/trips/t1"),
     ("PUT", "/trips/t1/visibility"),
     ("PUT", "/trips/t1/description"),
-    ("PUT", "/trips/t1/rating"),
+    ("PUT", "/trips/t1/rating"),  # someone not on it, on Browse Trips
     ("POST", "/trips/t1/copy"),
     ("DELETE", "/trips/t1/members/friend"),
     ("PUT", "/trips/t1/location"),
@@ -115,6 +159,10 @@ def test_what_an_ended_trip_still_takes(method, path):
     ("PUT", "/trips/t1/dates"),
     ("POST", "/trips/t1/album"),
     ("POST", "/trips/t1/journal"),
+    ("PUT", "/trips/t1/journal/final"),
+    ("PUT", "/trips/t1/trip-review"),
+    ("PUT", "/trips/t1/reviews/p1"),
+    ("DELETE", "/trips/t1/reviews/p1"),
     ("PUT", "/trips/t1/flight-route/select"),
     ("POST", "/trips/t1/personal-plans/d1"),
     ("POST", "/trips/t1/assistant/changes/c1/apply"),
