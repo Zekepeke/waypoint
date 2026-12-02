@@ -357,6 +357,30 @@ class JournalEntryNotFound(DomainError): ...
 class JournalEntryNotYours(DomainError): ...
 
 
+# ---- photo guessing game (app/services/game.py) ----
+
+
+class GameRoundNotFound(DomainError): ...
+
+
+class GameRoundAlreadyGuessed(DomainError): ...
+
+
+class GamePoolEmpty(DomainError): ...
+
+
+class GamePhotoUnavailable(DomainError): ...
+
+
+class GameRoundNotGuessed(DomainError): ...
+
+
+class GameSuitcaseEmpty(DomainError): ...
+
+
+class GameDestinationNotFound(DomainError): ...
+
+
 # (HTTP status, code, message, field)
 _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     MissingToken: (401, "MISSING_TOKEN", "Authentication is required.", None),
@@ -469,6 +493,14 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     AlbumFull: (409, "ALBUM_FULL", "This trip's album is full. Remove a few photos to add more.", None),
     AlbumPhotoNotYours: (403, "ALBUM_PHOTO_NOT_YOURS", "Only whoever added a photo, or the trip's owner, can remove it.",
                          None),
+    # The photo guessing game. Rounds are private, like conversations: another player's round is reported as missing.
+    GameRoundNotFound: (404, "GAME_ROUND_NOT_FOUND", "That round wasn't found. Start a new one.", None),
+    GameRoundAlreadyGuessed: (409, "GAME_ROUND_ALREADY_GUESSED", "You've already guessed this round.", None),
+    GamePoolEmpty: (503, "GAME_POOL_EMPTY", "The guessing game has no places to show yet.", None),
+    GamePhotoUnavailable: (502, "GAME_PHOTO_UNAVAILABLE", "We couldn't load this round's photo. Start a new round.", None),
+    GameRoundNotGuessed: (409, "GAME_ROUND_NOT_GUESSED", "Guess where this place is before keeping or tossing it.", None),
+    GameSuitcaseEmpty: (422, "GAME_SUITCASE_EMPTY", "Keep a few places you like first: your trip is built from them.", None),
+    GameDestinationNotFound: (422, "GAME_DESTINATION_NOT_FOUND", "We couldn't find the city your kept places are in. Try keeping a few more.", None),
 }
 
 # Transient Firestore failures are our fault, not the caller's.
