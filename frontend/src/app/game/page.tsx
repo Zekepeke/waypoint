@@ -15,6 +15,7 @@ import {
   ROUNDS_PER_GAME,
   buildTripFromSuitcase,
   closenessWord,
+  emptySuitcase,
   fetchRoundPhoto,
   formatDistance,
   formatPoints,
@@ -150,6 +151,12 @@ export default function GamePage() {
     setSuitcase((s) => s.filter((p) => p.placeId !== placeId));
     // Taken out while its reveal is still up: the Kept button shouldn't stay pressed.
     if (result?.place.placeId === placeId && verdict === "keep") setVerdictState(null);
+  };
+
+  const removeAll = async () => {
+    await emptySuitcase();
+    setSuitcase([]);
+    if (verdict === "keep") setVerdictState(null);
   };
 
   const nextRound = () => {
@@ -389,7 +396,7 @@ export default function GamePage() {
 
       {suitcaseOpen && (
         <SuitcaseDrawer places={suitcase} onClose={() => planning === null && setSuitcaseOpen(false)} onPlan={planTrip}
-          onRemove={removePlace} planning={planning} planError={planError} />
+          onRemove={removePlace} onRemoveAll={removeAll} planning={planning} planError={planError} />
       )}
     </div>
   );

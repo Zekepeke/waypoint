@@ -27,7 +27,7 @@ vi.mock("next/navigation", () => import("@/test/navigation"));
 
 const game = vi.hoisted(() => ({
   startRound: vi.fn(), submitGuess: vi.fn(), setVerdict: vi.fn(), getSuitcase: vi.fn(), fetchRoundPhoto: vi.fn(),
-  buildTripFromSuitcase: vi.fn(), removeFromSuitcase: vi.fn(),
+  buildTripFromSuitcase: vi.fn(), removeFromSuitcase: vi.fn(), emptySuitcase: vi.fn(),
 }));
 vi.mock("@/lib/game", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/game")>()), ...game, MAPILLARY_TOKEN: "MLY|test" }));
@@ -183,6 +183,23 @@ describe("GamePage", () => {
     const drawer = screen.getByRole("complementary", { name: "Your suitcase" });
     await user.click(within(drawer).getByRole("button", { name: "Remove Chefchaouen" }));
     expect(game.removeFromSuitcase).toHaveBeenCalledWith("wd_Q1");
+    expect(await within(drawer).findByText("Nothing packed yet")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open suitcase, 0 places" })).toBeInTheDocument();
+  });
+
+  it("empties the whole suitcase after asking", async () => {
+    game.getSuitcase.mockResolvedValue([CHEFCHAOUEN, { ...CHEFCHAOUEN, placeId: "wd_Q2", name: "Ras El Maa" }]);
+    game.emptySuitcase.mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    render(<GamePage />);
+    await user.click(await screen.findByRole("button", { name: "Open suitcase, 2 places" }));
+    const drawer = screen.getByRole("complementary", { name: "Your suitcase" });
+    await user.click(within(drawer).getByRole("button", { name: "Remove all" }));
+    expect(game.emptySuitcase).not.toHaveBeenCalled();
+    const confirm = within(drawer).getByRole("group", { name: "Empty the suitcase" });
+    expect(confirm).toHaveTextContent("Remove all 2 places?");
+    await user.click(within(confirm).getByRole("button", { name: "Remove all" }));
+    expect(game.emptySuitcase).toHaveBeenCalledTimes(1);
     expect(await within(drawer).findByText("Nothing packed yet")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Open suitcase, 0 places" })).toBeInTheDocument();
   });

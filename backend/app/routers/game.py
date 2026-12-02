@@ -111,6 +111,16 @@ async def suitcase(
     return await run_in_threadpool(partial(service.suitcase, db, caller.uid))
 
 
+@router.delete("/suitcase", status_code=204, response_class=Response, responses=_ERRORS)
+async def empty_suitcase(
+    caller: UserOut = Depends(limit_game),
+    db: FirestoreClient = Depends(get_db),
+) -> Response:
+    """Take every place out of the suitcase."""
+    await run_in_threadpool(partial(service.empty_suitcase, db, caller.uid))
+    return Response(status_code=204)
+
+
 @router.delete("/suitcase/{place_id}", status_code=204, response_class=Response, responses=_ERRORS)
 async def remove_from_suitcase(
     place_id: PlaceId,

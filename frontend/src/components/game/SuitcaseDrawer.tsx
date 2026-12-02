@@ -30,12 +30,14 @@ export interface SuitcaseDrawerProps {
   onPlan: (request: GameTripRequest) => void;
   /** Takes a place out; rejects (with a message to show) when it couldn't. */
   onRemove: (placeId: string) => Promise<void>;
+  /** Takes every place out; rejects when it couldn't. */
+  onRemoveAll: () => Promise<void>;
   planning: CreationStage | null;
   planError: string | null;
 }
 
 /** The kept places by country, and the form that turns them into a trip. */
-export default function SuitcaseDrawer({ places, onClose, onPlan, onRemove, planning, planError }: SuitcaseDrawerProps) {
+export default function SuitcaseDrawer({ places, onClose, onPlan, onRemove, onRemoveAll, planning, planError }: SuitcaseDrawerProps) {
   const today = isoDate(new Date());
   const [startDate, setStartDate] = useState(() => addDays(today, 30));
   const [endDate, setEndDate] = useState(() => addDays(today, 32));
@@ -44,6 +46,8 @@ export default function SuitcaseDrawer({ places, onClose, onPlan, onRemove, plan
   const [formError, setFormError] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const [removeError, setRemoveError] = useState<string | null>(null);
+  const [confirmingAll, setConfirmingAll] = useState(false);
+  const [removingAll, setRemovingAll] = useState(false);
   const groups = groupByCountry(places);
   const destination = likelyDestination(places);
 
@@ -56,6 +60,19 @@ export default function SuitcaseDrawer({ places, onClose, onPlan, onRemove, plan
       setRemoveError(`We couldn't take ${place.name} out. Try again.`);
     } finally {
       setRemoving(null);
+    }
+  };
+
+  const removeAll = async () => {
+    setRemovingAll(true);
+    setRemoveError(null);
+    try {
+      await onRemoveAll();
+      setConfirmingAll(false);
+    } catch {
+      setRemoveError("We couldn't empty your suitcase. Try again.");
+    } finally {
+      setRemovingAll(false);
     }
   };
 
@@ -96,6 +113,23 @@ export default function SuitcaseDrawer({ places, onClose, onPlan, onRemove, plan
               Keep places you&apos;d like to visit after each round. They show up here, and your trip is built from them.
             </p>
           )}
+          {places.length > 1 && (confirmingAll ? (
+            <div role="group" aria-label="Empty the suitcase"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-(color:--color-border) bg-(color:--color-surface) p-3">
+              <span className="text-sm font-semibold">Remove all {places.length} places?</span>
+              <div className="flex gap-2">
+                <Button variant="ghost" size="sm" onClick={() => setConfirmingAll(false)} disabled={removingAll}>Cancel</Button>
+                <Button variant="secondary" size="sm" onClick={() => void removeAll()} loading={removingAll}>Remove all</Button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex justify-end">
+              <Button variant="ghost" size="sm" onClick={() => setConfirmingAll(true)}
+                disabled={removing !== null || planning !== null}>
+                Remove all
+              </Button>
+            </div>
+          ))}
           {removeError && <p role="alert" className="m-0 text-sm text-(color:--color-error)">{removeError}</p>}
           {groups.map((group) => (
             <section key={group.country} className="rounded-xl border border-(color:--color-border) bg-(color:--color-surface) p-3">
@@ -114,7 +148,7 @@ export default function SuitcaseDrawer({ places, onClose, onPlan, onRemove, plan
                       <span className="text-(color:--color-text-secondary)"> · {p.type}, {p.city}</span>
                     </span>
                     <Button variant="ghost" size="sm" aria-label={`Remove ${p.name}`}
-                      loading={removing === p.placeId} disabled={removing !== null || planning !== null}
+                      loading={removing === p.placeId} disabled={removing !== null || removingAll || planning !== null}
                       onClick={() => void remove(p)}>
                       Remove
                     </Button>

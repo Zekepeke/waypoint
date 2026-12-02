@@ -265,6 +265,11 @@ def remove_from_suitcase(db: FirestoreClient, uid: str, place_id: str) -> None:
     repo.progress_ref(db, uid).set({"kept": firestore.ArrayRemove([place_id])}, merge=True)
 
 
+def empty_suitcase(db: FirestoreClient, uid: str) -> None:
+    """Take every place out of the suitcase. As with one, the taste keeps the keeps."""
+    repo.progress_ref(db, uid).set({"kept": []}, merge=True)
+
+
 def suitcase(db: FirestoreClient, uid: str) -> SuitcaseOut:
     kept = repo.get_places(db, repo.load_progress(db, uid).kept)
     return SuitcaseOut(places=[reveal(p) for p in reversed(kept)])

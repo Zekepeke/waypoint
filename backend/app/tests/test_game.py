@@ -406,6 +406,19 @@ def test_a_place_comes_out_of_the_suitcase_and_can_be_kept_again(emulator_db, ap
     assert repo.load_progress(emulator_db, player).taste["category"]["nature"] == {"keep": 1, "toss": 0}
 
 
+def test_the_whole_suitcase_can_be_emptied_and_the_taste_stays(emulator_db, api, pool, player):
+    pool(place("a", category="nature"), 0.3)
+    pool(place("b"), 0.6)
+    play(api, keep=True)
+    play(api, keep=True)
+    assert len(api.get("/game/suitcase").json()["places"]) == 2
+    assert api.delete("/game/suitcase").status_code == 204
+    assert api.get("/game/suitcase").json()["places"] == []
+    assert api.delete("/game/suitcase").status_code == 204  # already empty: fine
+    progress = repo.load_progress(emulator_db, player)
+    assert progress.kept == [] and progress.taste["category"]["nature"]["keep"] == 1 and len(progress.seen) == 2
+
+
 def test_removing_from_the_suitcase_needs_a_plain_place_id(api, player):
     assert api.delete("/game/suitcase/bad%20id").status_code == 422
 
