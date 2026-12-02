@@ -8,6 +8,8 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragE
 import type { TripLocation } from "@/components/planning/types";
 import AddExpenseModal from "@/components/budget/AddExpenseModal";
 import TripCompanion from "@/components/trip/TripCompanion";
+import TripReviewsPanel from "@/components/trip/TripReviewsPanel";
+import TripWrapUp, { type WrapUpRatings } from "@/components/trip/TripWrapUp";
 import { Button, Modal, Toast } from "@/components/ui";
 import { expensePlaces, presetFromPlace, type Expense, type ExpensePreset } from "@/lib/budget";
 import { useGroupBudget } from "@/lib/useGroupBudget";
@@ -18,7 +20,8 @@ import {
   addJournalEntry,
   deleteAlbumPhoto,
   deleteJournalEntry,
-  fetchAlbumImage,
+  downloadTripMemories,
+  saveFinalJournalEntry,
   getTripAlbum,
   getTripJournal,
   endTrip,
@@ -47,11 +50,15 @@ import {
   deletePlaceReview,
   getPlaceReviews,
   getTravelState,
+  getTripReviews,
+  ratablePlaces,
   savePlaceReview,
+  saveTripReview,
   setActivityDone,
   type CheckoffScope,
   type PlaceReviews,
   type TravelState,
+  type TripReviews,
 } from "@/lib/travel";
 import { ACCEPT_ATTRIBUTE, TripPhotoError } from "@/lib/tripPhoto";
 
@@ -172,14 +179,18 @@ const inOrder = (list: AlbumPhoto[]) =>
 const entriesInOrder = (list: JournalEntry[]) =>
   [...list].sort((a, b) => (a.day ?? 1e4) - (b.day ?? 1e4) || a.createdAt.localeCompare(b.createdAt));
 
-/** One group per day of the trip that has photos or journal entries, in order, then the ones without a day. */
+/**
+ * One group per day of the trip that has photos or journal entries, in order, then the ones without a day, then the
+ * members' final entries about the whole trip.
+ */
 function byDay(photos: AlbumPhoto[], entries: JournalEntry[], days: number, startDate: string): Group[] {
   return [
     ...Array.from({ length: days }, (_, i) => ({ key: `d${i + 1}`, label: dayLabel(startDate, i + 1),
       photos: inOrder(photos.filter((p) => p.day === i + 1)),
       entries: entriesInOrder(entries.filter((e) => e.day === i + 1)) })),
     { key: "none", label: "Other moments", photos: inOrder(photos.filter((p) => p.day == null)),
-      entries: entriesInOrder(entries.filter((e) => e.day == null)) },
+      entries: entriesInOrder(entries.filter((e) => e.day == null && !e.isFinal)) },
+    { key: "final", label: "Final thoughts", photos: [], entries: entriesInOrder(entries.filter((e) => e.isFinal)) },
   ].filter((g) => g.photos.length + g.entries.length > 0);
 }
 
@@ -327,6 +338,11 @@ function AlbumContent() {
   const [travel, setTravel] = useState<TravelState | null>(null);
   const [myPlans, setMyPlans] = useState<PersonalPlan[]>([]);
   const [reviews, setReviews] = useState<PlaceReviews | null>(null);
+  // Each member's rating of the whole trip: given in the wrap-up, before the trip is ended.
+  const [tripReviews, setTripReviews] = useState<TripReviews | null>(null);
+  // The wrap-up open: ending the trip early (the owner), finishing its last day, or rating it on its own.
+  const [wrapUp, setWrapUp] = useState<"end" | "finish" | "rate" | null>(null);
+  const [downloading, setDownloading] = useState<"album" | "journal" | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const counter = useRef(0);
 
@@ -335,8 +351,8 @@ function AlbumContent() {
     let live = true;
     Promise.all([getTripWorkspace(tripId), getTripAlbum(tripId), getTripJournal(tripId).catch(() => ({ entries: [] })),
       getTravelState(tripId).catch(() => null), fetchPersonalPlans(tripId).catch(() => []),
-      getPlaceReviews(tripId).catch(() => null)])
-      .then(([w, album, notes, state, plans, placeReviews]) => {
+      getPlaceReviews(tripId).catch(() => null), getTripReviews(tripId).catch(() => null)])
+      .then(([w, album, notes, state, plans, placeReviews, ratings]) => {
         if (!live) return;
         setWorkspace(w);
         setPhotos(album.photos);
@@ -345,6 +361,7 @@ function AlbumContent() {
         setTravel(state);
         setMyPlans(plans);
         setReviews(placeReviews);
+        setTripReviews(ratings);
       })
       .catch((err: unknown) => {
         if (!live) return;
@@ -402,8 +419,9 @@ function AlbumContent() {
     const refresh = () => {
       if (document.visibilityState !== "visible") return;
       const edits = checkEdits.current;
-      Promise.all([getTripAlbum(tripId), getTripJournal(tripId), getTravelState(tripId), getPlaceReviews(tripId)])
-        .then(([album, notes, state, placeReviews]) => {
+      Promise.all([getTripAlbum(tripId), getTripJournal(tripId), getTravelState(tripId), getPlaceReviews(tripId),
+        getTripReviews(tripId).catch(() => null)])
+        .then(([album, notes, state, placeReviews, ratings]) => {
           if (!live) return;
           setPhotos(album.photos);
           setRemaining(album.remaining);
@@ -412,6 +430,7 @@ function AlbumContent() {
           // off meanwhile (this answer may be from before it).
           if (checkEdits.current === edits && checksInFlight.current === 0) setTravel(state);
           setReviews(placeReviews);
+          if (ratings) setTripReviews(ratings);
         })
         .catch(() => {}); // tried again on the next tick
     };
@@ -432,6 +451,11 @@ function AlbumContent() {
     [workspace],
   );
   const days = trip ? tripLength(trip) : 0;
+  // The places the wrap-up asks members to rate: every place on the group's plan, once each.
+  const toRate = useMemo(
+    () => (workspace ? ratablePlaces(workspace.plan.days, workspace.trip.startDate) : []),
+    [workspace],
+  );
   // The group budget (Story S3-6): what was spent at each place shows on its card, and a place can log an expense,
   // the way it can be written about. Members only.
   const isMember = Boolean(uid && trip?.tripMembers?.[uid]);
@@ -471,7 +495,7 @@ function AlbumContent() {
   }, [tripId]);
   // Finish the current day: it's locked and the trip moves on to the next, or is completed after its last. When
   // someone else got there first (409), catch up with where the trip is, then say so.
-  const finishDay = useCallback(async (day: number) => {
+  const finishTravelDayNow = useCallback(async (day: number) => {
     if (!tripId) return;
     try {
       const updated = await finishTravelDay(tripId, day);
@@ -492,9 +516,51 @@ function AlbumContent() {
       throw err;
     }
   }, [tripId]);
-  const [confirmingEnd, setConfirmingEnd] = useState(false);
-  const [ending, setEnding] = useState(false);
-  const [endError, setEndError] = useState<string | null>(null);
+  // Finishing the last day ends the trip: the member wraps it up first (rates it, and its places if they like), and
+  // the wrap-up finishes the day. Other days finish at once.
+  const lastDay = travel?.totalDays ?? days;
+  const finishDay = useCallback(async (day: number) => {
+    if (day >= lastDay) {
+      setWrapUp("finish");
+      return;
+    }
+    await finishTravelDayNow(day);
+  }, [lastDay, finishTravelDayNow]);
+  // Save the member's ratings from the wrap-up: the trip's, then the places they set (each keeps its written review).
+  // The member's final journal entry about the trip, if they've written one (the wrap-up starts from it).
+  const myFinalEntry = useMemo(() => journal.find((e) => e.isFinal && e.createdBy === uid) ?? null, [journal, uid]);
+  const saveRatings = useCallback(async ({ trip: rating, places: rated, finalEntry }: WrapUpRatings) => {
+    if (!tripId) return;
+    setTripReviews(await saveTripReview(tripId, rating.stars, rating.text, rating.favoriteKey));
+    // The final entry goes in the journal, after every day's: written, rewritten, or taken out when cleared.
+    if (finalEntry.text) {
+      const unchanged = myFinalEntry?.text === finalEntry.text && (myFinalEntry.isShared !== false) === finalEntry.isShared;
+      if (!unchanged) {
+        const saved = await saveFinalJournalEntry(tripId, finalEntry.text, finalEntry.isShared);
+        setJournal((list) => [...list.filter((e) => e.id !== saved.id), saved]);
+      }
+    } else if (myFinalEntry) {
+      await deleteJournalEntry(tripId, myFinalEntry.id);
+      setJournal((list) => list.filter((e) => e.id !== myFinalEntry.id));
+    }
+    if (rated.length > 0) {
+      const textOf = (key: string) => reviews?.reviews.find((r) => r.activityKey === key && r.uid === uid)?.text ?? "";
+      await Promise.all(rated.map((p) => savePlaceReview(tripId, p.key, p.stars, textOf(p.key))));
+      setReviews(await getPlaceReviews(tripId));
+    }
+  }, [tripId, reviews, uid, myFinalEntry]);
+  async function download(what: "album" | "journal") {
+    if (!tripId) return;
+    setDownloading(what);
+    setError(null);
+    try {
+      await downloadTripMemories(tripId, what);
+    } catch {
+      setError(what === "album" ? "We couldn't download the photos. Try again." : "We couldn't download the journal. Try again.");
+    } finally {
+      setDownloading(null);
+    }
+  }
   const handleShare = async () => {
     const url = typeof window !== "undefined" ? window.location.href : "";
     if (navigator.share) {
@@ -516,21 +582,16 @@ function AlbumContent() {
     }
   };
 
-  // The owner ends the trip for good: locked for everyone, then on to its review/album.
+  // A member ends the trip for good, once they've rated it: locked for everyone on it, then on to its review.
   async function finishForGood() {
     if (!tripId) return;
-    setEnding(true);
-    setEndError(null);
     try {
       const updated = await endTrip(tripId);
       setWorkspace((w) => (w ? { ...w, trip: updated } : w));
-      setConfirmingEnd(false);
       setMenuOpen(false);
       router.push(`/trip-review?id=${encodeURIComponent(tripId)}`);
     } catch (err) {
-      setEndError(err instanceof ApiError ? err.message : "We couldn't end the trip. Try again.");
-    } finally {
-      setEnding(false);
+      throw new Error(err instanceof ApiError ? err.message : "We couldn't end the trip. Try again.");
     }
   }
   // The owner takes the trip back to planning: everyone on it gets the planner again.
@@ -768,13 +829,15 @@ function AlbumContent() {
           eyebrow={ended ? "Trip album" : trip.finishedAt ? "On the trip" : "Trip album"}
           title={trip.name}
           meta={<span>{dateRange(trip.startDate, trip.endDate)} · {shortPlaces(trip.destinationSummary)}</span>}
-          actions={isOwner && trip.finishedAt && !ended ? (
+          actions={isMember && trip.finishedAt && !ended ? (
             <>
-              <button type="button" className="wp-trip-hero-ghost" onClick={() => void backToPlanning()}
-                disabled={reopening} aria-busy={reopening || undefined}>
-                Back to planning
-              </button>
-              <button type="button" className="wp-trip-hero-ghost" onClick={() => { setEndError(null); setConfirmingEnd(true); }}>
+              {isOwner && (
+                <button type="button" className="wp-trip-hero-ghost" onClick={() => void backToPlanning()}
+                  disabled={reopening} aria-busy={reopening || undefined}>
+                  Back to planning
+                </button>
+              )}
+              <button type="button" className="wp-trip-hero-ghost" onClick={() => setWrapUp("end")}>
                 End trip early
               </button>
             </>
@@ -799,6 +862,9 @@ function AlbumContent() {
               <div className="flex flex-wrap items-center justify-end gap-2 ml-auto">
                 <Button size="sm" href={`/trip-wrapped?id=${encodeURIComponent(tripId)}`}>
                   Open Trip Wrapped
+                </Button>
+                <Button size="sm" variant="secondary" href={`/trip-slideshow?id=${encodeURIComponent(tripId)}`}>
+                  Photo slideshow
                 </Button>
                 <Button size="sm" variant="secondary" onClick={handleShare}>
                   {copied ? "Link copied" : "Share trip"}
@@ -853,11 +919,9 @@ function AlbumContent() {
         <button type="button" role="tab" className="wp-segment" aria-selected={view === "journal"} onClick={() => setView("journal")}>
           Journal{journal.length > 0 ? ` (${journal.length})` : ""}
         </button>
-        {ended && (
-          <button type="button" role="tab" className="wp-segment" aria-selected={view === "reviews"} onClick={() => setView("reviews")}>
-            Reviews{(reviews?.reviews?.length ?? 0) > 0 ? ` (${reviews!.reviews.length})` : ""}
-          </button>
-        )}
+        <button type="button" role="tab" className="wp-segment" aria-selected={view === "reviews"} onClick={() => setView("reviews")}>
+          Reviews{(reviews?.reviews?.length ?? 0) > 0 ? ` (${reviews!.reviews.length})` : ""}
+        </button>
       </div>
       {/* Adding to the album, on every tab: on the tabs' line, to the right */}
       {canAdd && (
@@ -880,7 +944,8 @@ function AlbumContent() {
             onOpenJournal={(e) => setOpenedEntry(e)}
             readOnly={ended}
             travel={travel} onSetDone={setDone} onFinishDay={finishDay} myPlans={myPlans}
-            reviews={reviews} myUid={uid} myUsername={profile?.username ?? null} onSaveReview={saveReview} onDeleteReview={deleteReview}
+            reviews={reviews} myUid={uid} myUsername={profile?.username ?? null}
+            onSaveReview={ended ? undefined : saveReview} onDeleteReview={ended ? undefined : deleteReview}
             onWriteAbout={writeAbout}
             expenses={groupBudget.budget?.expenses}
             onLogExpense={isMember && groupBudget.budget
@@ -893,59 +958,24 @@ function AlbumContent() {
             }} />
         )
       ) : view === "reviews" ? (
-        <section aria-label="Place Reviews" className="mb-10">
-          {(reviews?.reviews?.length ?? 0) === 0 ? (
-            <div className="wp-state">
-              <p className="wp-body">No place reviews were written during this trip.</p>
-            </div>
-          ) : (
-            <div className="grid gap-4 sm:grid-cols-2">
-              {reviews!.reviews.map((rev, idx) => (
-                <div
-                  key={idx}
-                  className="wp-trip-card flex flex-col justify-between"
-                >
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1 text-(--palette-sun) text-sm">
-                        {"★".repeat(rev.stars)}
-                        {"☆".repeat(5 - rev.stars)}
-                        <span className="ml-1 text-xs font-semibold text-[var(--color-text-secondary)]">
-                          {rev.stars}/5
-                        </span>
-                      </div>
-                      {rev.day && (
-                        <span className="text-xs text-[var(--color-text-secondary)]">
-                          Day {rev.day}
-                        </span>
-                      )}
-                    </div>
-
-                    <h3 className="mt-2 font-display text-base font-semibold text-ink">
-                      {rev.placeName}
-                    </h3>
-
-                    <blockquote className="mt-2 text-sm text-[var(--color-text)] italic leading-relaxed">
-                      &ldquo;{rev.text}&rdquo;
-                    </blockquote>
-                  </div>
-
-                  <div className="mt-4 pt-3 border-t border-[var(--color-border)] text-xs text-[var(--color-text-secondary)] flex items-center justify-between">
-                    <span>{rev.username ? `@${rev.username}` : "Explorer"}</span>
-                    <span>{rev.createdAt ? new Date(rev.createdAt).toLocaleDateString() : ""}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
+        <TripReviewsPanel reviews={reviews} tripReviews={tripReviews} myUid={uid}
+          onRate={isMember && !ended ? () => setWrapUp("rate") : undefined} />
       ) : (
       <>
-      <p className="wp-body-sm mb-4" style={{ color: "var(--color-text-secondary)" }}>
-        {view === "photos"
-          ? `${photos.length} ${photos.length === 1 ? "photo" : "photos"} from everyone on the trip`
-          : `${journal.length} journal ${journal.length === 1 ? "entry" : "entries"} from everyone on the trip`}
-      </p>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <p className="wp-body-sm" style={{ color: "var(--color-text-secondary)" }}>
+          {view === "photos"
+            ? `${photos.length} ${photos.length === 1 ? "photo" : "photos"} from everyone on the trip`
+            : `${journal.length} journal ${journal.length === 1 ? "entry" : "entries"} from everyone on the trip`}
+        </p>
+        {(view === "photos" ? photos.length : journal.length) > 0 && (
+          <Button size="sm" variant="secondary" loading={downloading === (view === "photos" ? "album" : "journal")}
+            disabled={downloading != null} onClick={() => void download(view === "photos" ? "album" : "journal")}
+            title={view === "photos" ? "Every photo at full size, in a .zip" : "Each entry you can see as a Word document (.docx), in a .zip"}>
+            {view === "photos" ? "Download all photos" : "Download journal (.docx)"}
+          </Button>
+        )}
+      </div>
 
       {error && <p className="wp-caption mb-6" role="alert" style={{ color: "var(--color-error)" }}>{error}</p>}
 
@@ -1305,20 +1335,28 @@ function AlbumContent() {
         </Modal>
       )}
 
-      {confirmingEnd && (
-        <Modal open title="End this trip early?" busy={ending} onClose={() => setConfirmingEnd(false)}
-          description="This can't be undone. Trips are completed by finishing their last day."
-          footer={
-            <>
-              <Button variant="secondary" onClick={() => setConfirmingEnd(false)} disabled={ending}>Keep it going</Button>
-              <Button variant="danger" onClick={() => void finishForGood()} loading={ending}>End trip</Button>
-            </>
-          }>
-          <p className="wp-body">
-            Ending the trip locks it for everyone on it: its plan, photos and journal stay as they are and can&apos;t be
-            changed, and it can&apos;t go back to planning. You&apos;ll go on to review it.
-          </p>
-          {endError && <p className="wp-body-sm mt-3" role="alert" style={{ color: "var(--color-error)" }}>{endError}</p>}
+      {wrapUp && (
+        <Modal open size="wide" onClose={() => setWrapUp(null)}
+          title={wrapUp === "end" ? "Wrap up and end the trip early?" : wrapUp === "finish" ? "Wrap up the trip" : "Rate the trip"}
+          description={wrapUp === "rate"
+            ? "Your ratings of the trip and its places. The group's scores pick its favorite."
+            : wrapUp === "finish"
+              ? "Rate the trip before it ends, and its places if you like: the group's scores pick its favorite in Trip Wrapped."
+              : undefined}>
+          <TripWrapUp places={toRate} placeReviews={reviews} tripReviews={tripReviews} myUid={uid} finalEntry={myFinalEntry}
+            onCancel={() => setWrapUp(null)}
+            submitLabel={wrapUp === "end" ? "Rate and end trip" : wrapUp === "finish" ? "Rate and finish the trip" : "Save ratings"}
+            intro={wrapUp === "end" ? (
+              <p className="wp-body">This cannot be undone.</p>
+            ) : wrapUp === "finish" ? (
+              <p className="wp-body">This is the trip&apos;s last day: finishing it completes the trip for everyone on it.</p>
+            ) : undefined}
+            onSave={async (ratings) => {
+              await saveRatings(ratings);
+              if (wrapUp === "end") await finishForGood();
+              else if (wrapUp === "finish") await finishTravelDayNow(lastDay);
+              setWrapUp(null);
+            }} />
         </Modal>
       )}
 

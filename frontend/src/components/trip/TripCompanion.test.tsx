@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import TripCompanion from "@/components/trip/TripCompanion";
 import type { TripPlanResponse, TripResponse } from "@/lib/api";
+import type { AlbumPhoto, JournalEntry } from "@/lib/api";
 
 // The map (Mapbox GL) as a stand-in that shows what it's given: the day, the picked place, and where the traveler is.
 type MapProps = {
@@ -291,7 +292,7 @@ describe("adding photos of an activity from its card", () => {
     const onOpen = vi.fn();
     const photos = [
       { id: "photo-1", day: 1, location: { name: "Belém Tower", placeId: "p-Belém Tower" }, caption: "Sunny day", uploadedByUsername: "ana" },
-    ] as any;
+    ] as unknown as AlbumPhoto[];
     render(<TripCompanion trip={TRIP} plan={PLAN} now={at("2026-05-20T10:00:00")} photos={photos} onOpenPhoto={onOpen} />);
     const map = screen.getAllByTestId("map")[0];
     await userEvent.click(within(map).getByRole("button", { name: "Pin Belém Tower" }));
@@ -306,7 +307,7 @@ describe("adding photos of an activity from its card", () => {
     const onOpenJournal = vi.fn();
     const journal = [
       { id: "note-1", day: 1, location: { name: "Belém Tower", placeId: "p-Belém Tower" }, text: "Beautiful sea breeze", createdByUsername: "ana" },
-    ] as any;
+    ] as unknown as JournalEntry[];
     render(<TripCompanion trip={TRIP} plan={PLAN} now={at("2026-05-20T10:00:00")} journal={journal} onOpenJournal={onOpenJournal} />);
     const map = screen.getAllByTestId("map")[0];
     await userEvent.click(within(map).getByRole("button", { name: "Pin Belém Tower" }));

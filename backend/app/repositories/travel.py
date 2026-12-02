@@ -4,6 +4,8 @@
                                                           checkedByUsername
   trips/{tripId}/placeReviews/{activityKey}__{uid}        activityKey, placeName, day, uid, username, stars, text,
                                                           createdAt, updatedAt
+  trips/{tripId}/tripReviews/{uid}                        uid, username, stars, text, createdAt, updatedAt: a
+                                                          member's rating of the whole trip, given as it ends
 
 `scope` is "group" for the trip's shared plan (anyone on the trip sees it checked off) or a member's uid for their own
 plan of a day (personal plans, Story 14: only they see it). Clients get no access to either collection (firestore.rules
@@ -23,6 +25,7 @@ from app.repositories.trips import TRIPS
 
 CHECKOFFS = "checkoffs"
 REVIEWS = "placeReviews"
+TRIP_REVIEWS = "tripReviews"
 GROUP = "group"
 _BATCH = 400  # Firestore caps a batch at 500 writes
 
@@ -77,13 +80,29 @@ def delete_review(db: FirestoreClient, trip_id: str, key: str, uid: str) -> None
     review_ref(db, trip_id, key, uid).delete()
 
 
+def trip_review_ref(db: FirestoreClient, trip_id: str, uid: str):  # type: ignore[no-untyped-def]
+    return _trip(db, trip_id).collection(TRIP_REVIEWS).document(uid)
+
+
+def get_trip_review(db: FirestoreClient, trip_id: str, uid: str) -> Optional[dict[str, Any]]:
+    return _get(trip_review_ref(db, trip_id, uid))
+
+
+def list_trip_reviews(db: FirestoreClient, trip_id: str) -> list[dict[str, Any]]:
+    return [snap.to_dict() or {} for snap in _trip(db, trip_id).collection(TRIP_REVIEWS).stream()]
+
+
+def set_trip_review(db: FirestoreClient, trip_id: str, uid: str, data: dict[str, Any]) -> None:
+    trip_review_ref(db, trip_id, uid).set(data)
+
+
 def delete_for_user(db: FirestoreClient, trip_id: str, uid: str) -> int:
     """Delete this member's own check-offs and their reviews on the trip (they left, were removed, or deleted their
     account). The group's check-offs stay: they're the trip's. Safe to repeat; returns how many were deleted."""
     trip = _trip(db, trip_id)
     refs = [
         trip.collection(name).document(snap.id)
-        for name, field in ((CHECKOFFS, "scope"), (REVIEWS, "uid"))
+        for name, field in ((CHECKOFFS, "scope"), (REVIEWS, "uid"), (TRIP_REVIEWS, "uid"))
         for snap in trip.collection(name).stream()
         if (snap.to_dict() or {}).get(field) == uid
     ]

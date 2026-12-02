@@ -1,8 +1,12 @@
 """A trip's shared journal, alongside its photo album, for the people on it: short entries about the trip, each
 tagged with the day it's about and, if they like, the place.
 
-  trips/{tripId}/journal/{entryId}    text, day, location {name, placeId, lat, lng}, createdBy, createdByUsername,
-                                      createdAt
+  trips/{tripId}/journal/{entryId}    text, day, location {name, placeId, lat, lng}, isShared, isFinal, createdBy,
+                                      createdByUsername, createdAt, updatedAt
+
+Each member also writes one final entry as they wrap the trip up (isFinal, no day or place: it's about the whole
+trip). It's kept under an id made from their uid, so writing it again replaces it, and it's listed after every day's
+entries. Like the rest of the journal it's written while the trip is on, and final once the trip has ended.
 
 Written once the trip's planning is finished (it's for the trip itself, and after it), like the album's photos. Only
 the trip's members see or write entries; whoever wrote one, or the trip's owner, can remove it. Deleted with the trip
@@ -11,6 +15,7 @@ the trip's members see or write entries; whoever wrote one, or the trip's owner,
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
@@ -38,7 +43,8 @@ def list_entries(db: FirestoreClient, trip_id: str, caller_uid: Optional[str] = 
         entries = [e for e in raw_entries if e.is_shared or e.created_by == caller_uid]
     else:
         entries = [e for e in raw_entries if e.is_shared]
-    return sorted(entries, key=lambda e: (e.day or 10_000, e.created_at))
+    # Each day's, then the ones with no day, then the final entries (oldest first in each).
+    return sorted(entries, key=lambda e: (e.is_final, e.day or 10_000, e.created_at))
 
 
 def add_entry(db: FirestoreClient, trip: TripOut, caller: UserOut, text: str, day: Optional[int],
@@ -58,6 +64,37 @@ def add_entry(db: FirestoreClient, trip: TripOut, caller: UserOut, text: str, da
         "createdAt": datetime.now(timezone.utc),
     }
     _journal(db, trip.id).document(entry_id).set(doc)
+    return JournalEntryOut.model_validate({**doc, "id": entry_id})
+
+
+def final_entry_id(uid: str) -> str:
+    """The id of a member's final entry: the same each time (so writing it again replaces it), 32 hex characters like
+    every entry's."""
+    return hashlib.sha256(f"final:{uid}".encode()).hexdigest()[:32]
+
+
+def save_final_entry(db: FirestoreClient, trip: TripOut, caller: UserOut, text: str,
+                     is_shared: bool = True) -> JournalEntryOut:
+    """Write or rewrite the caller's final entry about the trip (409 TRIP_NOT_FINISHED before it's started)."""
+    check_member(trip, caller)
+    if trip.finished_at is None:
+        raise TripNotFinished("The journal opens once the trip's plan is finished.")
+    entry_id = final_entry_id(caller.uid)
+    ref = _journal(db, trip.id).document(entry_id)
+    existing = ref.get()
+    now = datetime.now(timezone.utc)
+    doc = {
+        "text": text.strip()[:MAX_TEXT],
+        "day": None,
+        "location": None,
+        "isShared": bool(is_shared),
+        "isFinal": True,
+        "createdBy": caller.uid,
+        "createdByUsername": caller.username,
+        "createdAt": (existing.to_dict() or {}).get("createdAt", now) if existing.exists else now,
+        "updatedAt": now,
+    }
+    ref.set(doc)
     return JournalEntryOut.model_validate({**doc, "id": entry_id})
 
 

@@ -11,9 +11,16 @@ app/services/trip_ended.py refuses changes). TripOut.status reads the three stat
 
 While it's traveling, members check off the current day's activities: on the group's plan (shared: anyone on the
 trip sees it done, with who and when) or on their own plan of that day (personal plans, Story 14: only they see it).
-Finished days are locked and later days aren't open yet. Once a place is checked off, members can give it 1-5 stars
-and a written review; reviews can still be written, edited and deleted after the trip is completed. Storage is
-repositories/travel.py.
+Finished days are locked and later days aren't open yet. Members give the trip's places 1-5 stars and, if they like, a
+written review: a place they've checked off, or any place on the group's plan (the end-of-trip wrap-up asks for
+stars on every place). Each place's average across the group picks the group's favorite in Trip Wrapped. Reviews can
+still be written, edited and deleted after the trip is completed.
+
+Each member also rates the whole trip (trip reviews) and picks their one favorite activity of it, and has to rate
+it before they end it: any member ending it early, or whoever finishes its last day (409 TRIP_REVIEW_NEEDED until
+they have). Ending the trip ends it for everyone on it, and from then on nothing about it changes, its ratings,
+reviews and favorites included (409 TRIP_ENDED; app/services/trip_ended.py), so every member's Trip Wrapped is made
+from the same trip. Storage is repositories/travel.py.
 """
 
 from __future__ import annotations
@@ -33,6 +40,7 @@ from app.errors import (
     TripEnded,
     TripNotFound,
     TripNotTraveling,
+    TripReviewNeeded,
 )
 from app.repositories import personal_plans as personal_plans_repo, travel as repo, trip_versions as versions
 from app.repositories import trips as trips_repo
@@ -42,8 +50,12 @@ from app.schemas.travel import (
     PlaceRating,
     PlaceReviewIn,
     PlaceReviewOut,
+    FavoriteTally,
     PlaceReviewsOut,
     TravelStateOut,
+    TripReviewIn,
+    TripReviewOut,
+    TripReviewsOut,
 )
 from app.schemas.trips import TripOut
 from app.schemas.users import UserOut
@@ -95,6 +107,8 @@ def finish_day(db: FirestoreClient, trip: TripOut, caller: UserOut, day: int, ex
     last day, is completed. 409 DAY_NOT_CURRENT for any other day (someone else finished it first, or the page is
     behind), TRIP_NOT_TRAVELING before the trip has started."""
     last = total_days(trip)
+    if day >= last and trip.status == "traveling" and day == (trip.current_day or 1):
+        require_trip_review(db, trip, caller)  # finishing the last day ends the trip
 
     def apply(_t: Any, _ref: Any, data: dict[str, Any]) -> dict[str, Any]:
         if data.get("endedAt"):
@@ -254,15 +268,35 @@ def _checked_off(db: FirestoreClient, trip_id: str, uid: str, key: str) -> Optio
     return max(docs, key=lambda d: int(d.get("day") or 0)) if docs else None
 
 
+def _planned_place(db: FirestoreClient, trip: TripOut, key: str) -> Optional[dict[str, Any]]:
+    """The place on the group's plan with this key, as {name, day} (its first day); None if no day of the plan has it."""
+    for day in range(1, total_days(trip) + 1):
+        group = personal_plans_repo.load_group_day(db, trip.id, _day_date(trip, day))
+        activities = [a.model_dump(by_alias=True) for a in group.activities] if group else []
+        for index, activity in enumerate(activities):
+            if activity_key(activity, day, index) == key:
+                return {"name": str(activity.get("name") or "Activity"), "day": day}
+    return None
+
+
+def _refuse_once_ended(trip: TripOut) -> None:
+    """An ended trip is final for everyone on it: 409 TRIP_ENDED (also refused before the route, by trip_ended.py)."""
+    if trip.ended_at is not None:
+        raise TripEnded()
+
+
 def save_review(db: FirestoreClient, trip: TripOut, caller: UserOut, key: str, body: PlaceReviewIn) -> PlaceReviewsOut:
-    """Write or edit the caller's review of a place they've checked off. 409 NOT_CHECKED_OFF before it is."""
-    checked = _checked_off(db, trip.id, caller.uid, key)
-    if checked is None:
+    """Write or edit the caller's rating of a place: one they've checked off (on the group's plan or their own), or
+    any place on the group's plan. 409 NOT_CHECKED_OFF for a place on neither (another member's own plan), TRIP_ENDED
+    once the trip has ended."""
+    _refuse_once_ended(trip)
+    place = _checked_off(db, trip.id, caller.uid, key) or _planned_place(db, trip, key)
+    if place is None:
         raise NotCheckedOff()
     existing = repo.get_review(db, trip.id, key, caller.uid)
     now = _now()
     repo.set_review(db, trip.id, key, caller.uid, {
-        "activityKey": key, "placeName": checked.get("name") or "", "day": checked.get("day"),
+        "activityKey": key, "placeName": place.get("name") or "", "day": place.get("day"),
         "uid": caller.uid, "username": caller.username, "stars": body.stars, "text": body.text,
         "createdAt": (existing or {}).get("createdAt") or now, "updatedAt": now,
     })
@@ -271,8 +305,74 @@ def save_review(db: FirestoreClient, trip: TripOut, caller: UserOut, key: str, b
 
 def delete_review(db: FirestoreClient, trip: TripOut, caller: UserOut, key: str) -> PlaceReviewsOut:
     """Delete the caller's own review of a place (only their own: the review is looked up by their uid). 404
-    PLACE_REVIEW_NOT_FOUND if they haven't reviewed it."""
+    PLACE_REVIEW_NOT_FOUND if they haven't reviewed it, TRIP_ENDED once the trip has ended."""
+    _refuse_once_ended(trip)
     if repo.get_review(db, trip.id, key, caller.uid) is None:
         raise PlaceReviewNotFound()
     repo.delete_review(db, trip.id, key, caller.uid)
     return list_reviews(db, trip)
+
+
+# --- Trip reviews: each member's rating of the whole trip ---
+
+def _trip_review_out(doc: dict[str, Any], trip: TripOut) -> TripReviewOut:
+    uid = str(doc.get("uid") or "")
+    member = trip.trip_members.get(uid)
+    return TripReviewOut(
+        uid=uid,
+        username=(member.username if member and member.username else doc.get("username")),
+        stars=int(doc["stars"]),
+        text=str(doc.get("text") or ""),
+        favorite_key=doc.get("favoriteKey") or None,
+        favorite_name=doc.get("favoriteName") or None,
+        favorite_day=doc.get("favoriteDay"),
+        created_at=doc["createdAt"],
+        updated_at=doc.get("updatedAt") or doc["createdAt"],
+    )
+
+
+def list_trip_reviews(db: FirestoreClient, trip: TripOut, uid: str) -> TripReviewsOut:
+    """Every member's rating of the trip, newest first, the group's average, and the caller's own."""
+    reviews = [_trip_review_out(d, trip) for d in repo.list_trip_reviews(db, trip.id)
+               if d.get("stars") and d.get("createdAt")]
+    reviews.sort(key=lambda r: r.updated_at, reverse=True)
+    average = round(sum(r.stars for r in reviews) / len(reviews), 2) if reviews else None
+    mine = next((r for r in reviews if r.uid == uid), None)
+    favorites: dict[str, FavoriteTally] = {}
+    for r in sorted(reviews, key=lambda r: r.created_at):
+        if not r.favorite_key:
+            continue
+        tally = favorites.setdefault(r.favorite_key, FavoriteTally(name=r.favorite_name or "", day=r.favorite_day, count=0))
+        tally.count += 1
+        tally.uids.append(r.uid)
+    return TripReviewsOut(reviews=reviews, mine=mine, average=average, count=len(reviews), favorites=favorites)
+
+
+def save_trip_review(db: FirestoreClient, trip: TripOut, caller: UserOut, body: TripReviewIn) -> TripReviewsOut:
+    """Write or edit the caller's rating of the trip and their one favorite activity of it (a place they could rate:
+    on the group's plan, or one they checked off; 409 NOT_CHECKED_OFF otherwise). While the trip is on: 409
+    TRIP_NOT_TRAVELING while it's still being planned, TRIP_ENDED once it has ended."""
+    _refuse_once_ended(trip)
+    if trip.status == "planning":
+        raise TripNotTraveling()
+    favorite: Optional[dict[str, Any]] = None
+    if body.favorite_key:
+        favorite = _checked_off(db, trip.id, caller.uid, body.favorite_key) or _planned_place(db, trip, body.favorite_key)
+        if favorite is None:
+            raise NotCheckedOff("Pick your favorite from the trip's activities.")
+    existing = repo.get_trip_review(db, trip.id, caller.uid)
+    now = _now()
+    repo.set_trip_review(db, trip.id, caller.uid, {
+        "uid": caller.uid, "username": caller.username, "stars": body.stars, "text": body.text,
+        "favoriteKey": body.favorite_key if favorite else None,
+        "favoriteName": (favorite or {}).get("name") or None,
+        "favoriteDay": (favorite or {}).get("day"),
+        "createdAt": (existing or {}).get("createdAt") or now, "updatedAt": now,
+    })
+    return list_trip_reviews(db, trip, caller.uid)
+
+
+def require_trip_review(db: FirestoreClient, trip: TripOut, caller: UserOut) -> None:
+    """Whoever ends the trip rates it first: 409 TRIP_REVIEW_NEEDED until they have."""
+    if repo.get_trip_review(db, trip.id, caller.uid) is None:
+        raise TripReviewNeeded()

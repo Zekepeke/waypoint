@@ -43,10 +43,11 @@ class TravelStateOut(_CamelModel):
 
 
 class PlaceReviewIn(_CamelModel):
-    """Body of PUT /trips/{tripId}/reviews/{activityKey}: whole stars, 1 to 5, and a written review."""
+    """Body of PUT /trips/{tripId}/reviews/{activityKey}: whole stars, 1 to 5, and a written review if they like (a
+    rating alone is enough: the end-of-trip wrap-up asks for stars on every place)."""
 
     stars: int = Field(ge=1, le=5, strict=True)
-    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_REVIEW_CHARS)]
+    text: Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_REVIEW_CHARS)] = ""
 
 
 class PlaceReviewOut(_CamelModel):
@@ -73,3 +74,49 @@ class PlaceReviewsOut(_CamelModel):
 
     reviews: list[PlaceReviewOut] = Field(default_factory=list)
     places: dict[str, PlaceRating] = Field(default_factory=dict)
+
+
+ActivityKeyStr = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,512}$")]
+
+
+class TripReviewIn(_CamelModel):
+    """Body of PUT /trips/{tripId}/trip-review: a member's rating of the whole trip (1-5 whole stars), their closing
+    thoughts if they like, and their one favorite activity of it (its activity key; null for none)."""
+
+    stars: int = Field(ge=1, le=5, strict=True)
+    text: Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_REVIEW_CHARS)] = ""
+    favorite_key: Optional[ActivityKeyStr] = None
+
+
+class TripReviewOut(_CamelModel):
+    uid: str
+    username: Optional[str] = None
+    stars: int
+    text: str = ""
+    # Their one favorite activity of the trip, when they picked one: its key, name and the day it's on.
+    favorite_key: Optional[str] = None
+    favorite_name: Optional[str] = None
+    favorite_day: Optional[int] = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class FavoriteTally(_CamelModel):
+    """An activity members picked as their favorite of the trip, and who did."""
+
+    name: str
+    day: Optional[int] = None
+    count: int
+    uids: list[str] = Field(default_factory=list)
+
+
+class TripReviewsOut(_CamelModel):
+    """GET /trips/{tripId}/trip-review: every member's rating of the trip (newest first), the group's average, and
+    the caller's own (None until they've rated it)."""
+
+    reviews: list[TripReviewOut] = Field(default_factory=list)
+    mine: Optional[TripReviewOut] = None
+    average: Optional[float] = None
+    count: int = 0
+    # Each activity someone picked as their favorite, by activity key.
+    favorites: dict[str, FavoriteTally] = Field(default_factory=dict)
