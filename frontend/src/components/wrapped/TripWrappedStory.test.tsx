@@ -437,7 +437,7 @@ describe("TripWrappedStory", () => {
     const rightTap = container.querySelector(".cursor-e-resize")!;
     const stickers: string[] = [];
     for (let i = 0; i < total; i++) {
-      const sticker = container.querySelector(".wrapped-slide-transition .uppercase.shadow-\\[3px_3px_0px_rgba\\(0\\,0\\,0\\,0\\.85\\)\\]");
+      const sticker = container.querySelector(".wrapped-slide-transition .wp-wrapped-sticker");
       stickers.push(sticker?.textContent ?? "");
       fireEvent.click(rightTap);
     }
@@ -449,7 +449,7 @@ describe("TripWrappedStory", () => {
     const total = container.querySelectorAll(".h-1\\.5.flex-1").length;
     const rightTap = container.querySelector(".cursor-e-resize")!;
     for (let i = 0; i < total; i++) {
-      const el = container.querySelector(".wrapped-slide-transition .uppercase.shadow-\\[3px_3px_0px_rgba\\(0\\,0\\,0\\,0\\.85\\)\\]");
+      const el = container.querySelector(".wrapped-slide-transition .wp-wrapped-sticker");
       if (sticker.test(el?.textContent ?? "")) return true;
       fireEvent.click(rightTap);
     }
@@ -582,7 +582,7 @@ describe("TripWrappedStory", () => {
       save: vi.fn(),
       restore: vi.fn(),
       drawImage: vi.fn(),
-      roundRect: vi.fn(),
+      roundRect: vi.fn(), bezierCurveTo: vi.fn(), ellipse: vi.fn(), setLineDash: vi.fn(),
     };
 
     const origGetContext = HTMLCanvasElement.prototype.getContext;
@@ -640,7 +640,7 @@ describe("TripWrappedStory", () => {
     const mockCtx = {
       beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), arcTo: vi.fn(), arc: vi.fn(), closePath: vi.fn(),
       fill: vi.fn(), stroke: vi.fn(), fillRect: vi.fn(), save: vi.fn(), restore: vi.fn(), drawImage: vi.fn(),
-      roundRect: vi.fn(), fillText: vi.fn((t: string) => { texts.push(t); }),
+      roundRect: vi.fn(), bezierCurveTo: vi.fn(), ellipse: vi.fn(), setLineDash: vi.fn(), fillText: vi.fn((t: string) => { texts.push(t); }),
       measureText: vi.fn().mockReturnValue({ width: 120 }),
       createLinearGradient: vi.fn().mockReturnValue({ addColorStop: vi.fn() }),
       createRadialGradient: vi.fn().mockReturnValue({ addColorStop: vi.fn() }),

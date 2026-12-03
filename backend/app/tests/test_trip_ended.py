@@ -211,3 +211,12 @@ def test_settling_up_goes_on_after_the_trip(method, path):
 ])
 def test_what_was_spent_and_the_rest_are_final_too(method, path):
     assert ended_trip_id(method, path) == "t1"
+
+
+def test_once_ended_the_owner_cant_remove_anyone(db):
+    _ended(db)
+    owner = _client(db, "owner")
+    owner.headers["Authorization"] = "Bearer signed-in"
+    res = owner.delete("/trips/t1/members/friend")
+    assert res.status_code == 409 and res.json()["error"]["code"] == "TRIP_ENDED"
+    assert "friend" in db.store["trips/t1"]["tripMembers"]

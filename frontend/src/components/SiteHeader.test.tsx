@@ -55,7 +55,7 @@ describe("SiteHeader", () => {
 
     await user.click(account);
     expect(account).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("link", { name: "Account & username" })).toHaveAttribute("href", "/profile");
+    expect(screen.getByRole("link", { name: "Account & username" })).toHaveAttribute("href", "/profile?tab=username");
     expect(screen.getByRole("link", { name: "Trip preferences" })).toHaveAttribute("href", "/profile?tab=preferences");
     expect(screen.getByRole("link", { name: "Password & security" })).toHaveAttribute("href", "/profile?tab=password");
     await user.click(screen.getByRole("button", { name: "Log out" }));

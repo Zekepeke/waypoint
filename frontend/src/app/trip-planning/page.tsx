@@ -5470,9 +5470,6 @@ function TripPlanningContent({
                             {shownTripStyles.length} included • {shownExcludedStyles.length} excluded
                           </span>
                         </h4>
-                        <p className="text-xs text-muted mt-0.5">
-                          Click card to cycle (Include → Exclude → Off), or use ✓ / ✕ buttons. Waypoint customizes recommendations around included styles and avoids excluded ones.
-                        </p>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

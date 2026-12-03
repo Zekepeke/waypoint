@@ -439,11 +439,6 @@ export default function WeatherShowcasePage() {
           <h1 className="font-display text-3xl sm:text-4xl font-extrabold text-ink tracking-tight">
             Weather Tiles for Days & Activities
           </h1>
-          <p className="mt-3 text-base text-muted leading-relaxed">
-            A modular weather interface built with the Open-Meteo forecast API. Day tiles display
-            daily highs, lows, rain chances, and sunrise/sunset times, while activity tiles
-            provide hour-by-hour forecast matching for scheduled itinerary stops.
-          </p>
 
           {/* Scenario Selector */}
           <div className="mt-6 flex flex-wrap items-center gap-2">
@@ -481,9 +476,6 @@ export default function WeatherShowcasePage() {
               <h2 className="font-display text-xl font-bold text-ink">
                 1. Day Weather Tile
               </h2>
-              <p className="text-xs text-muted mt-0.5">
-                Displays the 10-day forecast overview for a specific trip day, including high/low temps, precipitation, and sun times.
-              </p>
             </div>
             <span className="rounded-full bg-amber/10 px-3 py-1 text-xs font-bold text-amber">
               Day-level Component
@@ -543,9 +535,6 @@ export default function WeatherShowcasePage() {
               <h2 className="font-display text-xl font-bold text-ink">
                 2. Activity Weather Tile
               </h2>
-              <p className="text-xs text-muted mt-0.5">
-                Matches the recommendation system&apos;s scheduled start time to the Open-Meteo hourly forecast.
-              </p>
             </div>
             <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-bold text-blue-700">
               Activity-level Component
@@ -605,7 +594,7 @@ export default function WeatherShowcasePage() {
           {/* Compact Activity Variations */}
           <div className="rounded-2xl border border-border/80 bg-surface/50 p-5 space-y-3">
             <span className="text-xs font-semibold uppercase tracking-wider text-muted block">
-              Compact List Variants (Embeddable in Itinerary Lists)
+              Compact List Variants
             </span>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <ActivityWeatherTile
@@ -633,9 +622,6 @@ export default function WeatherShowcasePage() {
               <h2 className="font-display text-xl font-bold text-ink">
                 3. Road Trip Transit Weather
               </h2>
-              <p className="text-xs text-muted mt-0.5">
-                Corridor driving conditions along long-distance stretches between destinations.
-              </p>
             </div>
             <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-700">
               Road Trip Transit
@@ -660,9 +646,6 @@ export default function WeatherShowcasePage() {
               <h2 className="font-display text-xl font-bold text-ink">
                 4. Realistic Itinerary Integration
               </h2>
-              <p className="text-xs text-muted mt-0.5">
-                How the weather tile components blend seamlessly inside a daily trip plan.
-              </p>
             </div>
           </div>
 

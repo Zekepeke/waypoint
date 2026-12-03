@@ -12,6 +12,7 @@ export const routes = {
   game: "/game",
   profile: "/profile",
   preferences: "/profile?tab=preferences",
+  account: "/profile?tab=username",
   completeProfile: "/complete-profile",
   calendar: "/calendar",
   tripCalendar: (id: string) => `/calendar?id=${encodeURIComponent(id)}`,

@@ -271,6 +271,20 @@ def test_accepting_for_a_deleted_trip_is_404_and_marks_the_invite_stale(world):
     assert world.as_(invitee).get("/invites/me").json() == []  # it left the inbox
 
 
+def test_an_invite_cant_be_taken_up_once_the_trip_has_ended(world):
+    owner, invitee = world.user("owner"), world.user("ivy")
+    trip = world.trip(owner)
+    world.as_(owner).post(f"/trips/{trip}/invites", json={"uid": invitee})
+    world.db.collection("trips").document(trip).update({"endedAt": T0, "endedBy": owner})
+
+    res = world.as_(invitee).post(f"/invites/{trip}_{invitee}/accept")
+
+    assert (res.status_code, error_code(res)) == (409, "TRIP_ENDED")
+    assert invitee not in world.raw(trip)["memberIds"]
+    assert world.invite(trip, invitee).to_dict()["status"] == "stale"
+    assert world.as_(invitee).get("/invites/me").json() == []  # it left the inbox
+
+
 def test_accepting_an_unknown_invite_is_404(world):
     res = world.as_(world.user("ivy")).post("/invites/nope_nope/accept")
     assert (res.status_code, error_code(res)) == (404, "invite_not_found")
@@ -344,6 +358,37 @@ def test_a_non_owner_cannot_remove_someone_else(world):
 
     assert (res.status_code, error_code(res)) == (403, "owner_only")
     assert other in world.raw(trip)["memberIds"]
+
+
+def test_once_the_trip_has_ended_its_members_stay_but_anyone_can_leave(world):
+    owner, editor, other = world.user("owner"), world.user("ed"), world.user("oz")
+    trip = world.trip(owner)
+    world.add_editor(trip, editor)
+    world.add_editor(trip, other)
+    world.db.collection("trips").document(trip).update({"endedAt": T0, "endedBy": owner})
+
+    removed = world.as_(owner).delete(f"/trips/{trip}/members/{editor}")
+    assert (removed.status_code, error_code(removed)) == (409, "TRIP_ENDED")
+    assert editor in world.raw(trip)["memberIds"]
+    invited = world.as_(owner).post(f"/trips/{trip}/invites", json={"uid": world.user("ivy")})
+    assert (invited.status_code, error_code(invited)) == (409, "TRIP_ENDED")
+
+    left = world.as_(other).delete(f"/trips/{trip}/members/{other}")
+    assert left.status_code == 200
+    assert other not in world.raw(trip)["memberIds"]
+
+
+def test_a_started_trip_still_takes_invites_and_removals(world):
+    owner, editor, invitee = world.user("owner"), world.user("ed"), world.user("ivy")
+    trip = world.trip(owner)
+    world.add_editor(trip, editor)
+    world.db.collection("trips").document(trip).update({"finishedAt": T0, "currentDay": 1, "completedDays": {}})
+
+    assert world.as_(owner).post(f"/trips/{trip}/invites", json={"uid": invitee}).status_code == 201
+    assert world.as_(invitee).post(f"/invites/{trip}_{invitee}/accept").status_code == 200
+    assert world.as_(owner).delete(f"/trips/{trip}/members/{editor}").status_code == 200
+    data = world.raw(trip)
+    assert invitee in data["memberIds"] and editor not in data["memberIds"]
 
 
 def test_removing_a_non_member_is_not_an_error_and_clears_their_invite(world):

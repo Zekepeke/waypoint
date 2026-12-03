@@ -695,6 +695,7 @@ html[data-lp-sky='dark']:not([data-theme='dark']) .wp-navbar--landing .wp-accoun
 .wp-album-tile:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .wp-album-thumb { width: 100%; height: 100%; object-fit: cover; transition: transform var(--duration-image, 300ms) var(--ease-standard, ease); }
 .wp-album-tile:hover .wp-album-thumb { transform: scale(1.04); }
+.wp-album-tile-by { position: absolute; top: var(--space-2); right: var(--space-2); z-index: 1; width: 1.9rem; height: 1.9rem; border: 2px solid var(--color-surface); box-shadow: 0 2px 6px rgb(12 18 24 / 35%); }
 .wp-album-tile-place { position: absolute; inset-inline: 0; bottom: 0; padding: var(--space-6) var(--space-3) var(--space-3); background: linear-gradient(to top, rgb(12 18 24 / 75%), transparent); color: #fff; font-size: 0.85rem; font-weight: var(--font-weight-semibold); text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wp-album-full { display: block; width: 100%; max-height: 80vh; object-fit: contain; border-radius: var(--radius-sm); background: var(--color-surface-muted); }
 .wp-album-missing { display: grid; place-items: center; color: var(--color-text-secondary); font-size: var(--font-size-caption); background: var(--color-surface-muted); }
