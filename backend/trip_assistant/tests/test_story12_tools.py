@@ -248,7 +248,9 @@ def test_one_round_of_edits_lands_every_step_in_one_draft(monkeypatch: pytest.Mo
     results = asyncio.run(round_())
     assert all(json.loads(r.content)["ok"] for r in results), [r.content for r in results]
     draft = ctx.change_draft
-    assert len(draft.summary) == 3 and set(draft.replaced) == {date(2026, 11, 4), date(2026, 11, 5)}
+    # Every day a planner put together this turn (two replanned, the event's) is saved as previewed.
+    assert len(draft.summary) == 3 and set(draft.replaced) == {SECOND, date(2026, 11, 4), date(2026, 11, 5)}
+    assert [step.tool for step in draft.steps] == ["replan_day", "propose_event", "replan_day"]
     assert any(a.source == "pinned" for a in _drafted(ctx, SECOND).activities)
 
 

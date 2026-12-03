@@ -12,6 +12,7 @@ from typing import Literal, Optional
 
 from pydantic import Field
 
+from app.schemas.pinned_items import PinnedItem
 from recommendation_system.schemas import Activity, Day, Recommendation
 from recommendation_system.schemas.common import CamelModel, LatLngOut
 from recommendation_system.schemas.plan_edit import PlanEditRequest
@@ -168,6 +169,11 @@ class ChangeSet(CamelModel):
     # as it's made, with the days it writes. Undo puts back the days it replaced like any change's.
     kind: Optional[Literal["regenerate_day"]] = None
     replace_days: Optional[list[Day]] = None
+    # Story 12, an assistant change: replace_days are days planned again (replan_day) or with an event pinned
+    # (propose_event), saved exactly as previewed, each checked against its hash here (Story 11's day_hash); the
+    # plan_edit covers the other days. pin_items are the events it pins, added to trip.pinnedItems on Apply.
+    replace_hashes: list[str] = Field(default_factory=list)
+    pin_items: list[PinnedItem] = Field(default_factory=list)
 
     @property
     def replans(self) -> bool:

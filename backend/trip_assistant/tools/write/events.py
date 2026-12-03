@@ -119,7 +119,8 @@ class ProposeEvent(Tool[ProposeEventArgs]):
             return {"ok": False, "problems": verdict.problems, "note": "Nothing was proposed."}
         draft.pin_items.append(item)
         line = f"Add {event.name} on day {day.day_index + 1} at {start}"
-        draft.propose_days(days, [line], verdict.warnings, notes=placement.warnings,
+        # The days placing it changed are saved as placed (like a replanned day), so Apply writes what was previewed.
+        draft.replace_days(days, list(changed.values()), line, verdict.warnings, notes=placement.warnings,
                            conflicts=[conflict_view(c) for c in verdict.conflicts])
         made_way = [d.activity.name for d in placement.displaced]
         out: dict[str, object] = {"ok": True, "event": event.name, "day": day.day_index + 1, "time": f"{start}-{end}",

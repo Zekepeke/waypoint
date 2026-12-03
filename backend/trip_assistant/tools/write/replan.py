@@ -3,11 +3,11 @@ recommendation_system/scheduling/one_day.py), as part of the turn's change draft
 
 The model only picks the day and the settings (pace, indoor only, what to avoid); the planner picks every stop, from
 the trip's own place pool. The day keeps its pinned items (the trip's and any this turn pinned), the traveler's own
-stops and its must-visits, and the day the traveler lands starts after the landing (arrivals()). It's planned against
+stops and its must-visits (at their times), and the day the traveler lands starts after the landing (arrivals()). It's planned against
 the plan as the draft leaves it, so places other edits this turn put on other days aren't taken.
 
 The new day goes into the draft as it was planned (changes/draft.ReplacedDay, with its hash) and is saved that way
-on Apply. Nothing is written to the trip.
+on Apply (changes/proposal.py). Nothing is written to the trip.
 """
 
 from __future__ import annotations
@@ -32,9 +32,9 @@ from app.errors import (
 from app.services.trip_costs import live_costs
 from recommendation_system.api.regenerate_day import RegenerateDayIn, inputs_from, plan_day
 from recommendation_system.config import RecommenderConfig
-from recommendation_system.scheduling.one_day import DayAvoid, DayConstraints, day_hash
+from recommendation_system.scheduling.one_day import DayAvoid, DayConstraints
 from recommendation_system.schemas import Day, Recommendation
-from trip_assistant.changes.draft import MIXED, ReplacedDay, build_preview
+from trip_assistant.changes.draft import MIXED, build_preview
 from trip_assistant.changes.verify import verify_plan
 from trip_assistant.conflicts.check import conflict_view
 from trip_assistant.tools.day_ref import find_day
@@ -126,7 +126,8 @@ class ReplanDay(Tool[ReplanDayArgs]):
         try:
             inputs = inputs_from(snapshot.trip, snapshot.latest, lambda: current, lambda: stored, target.date,
                                  extra_pins=draft.pin_items)
-            new_day = plan_day(inputs, RegenerateDayIn(constraints=constraints), config)
+            # Must-visits keep their times (the proposal check holds every change to that).
+            new_day = plan_day(inputs, RegenerateDayIn(constraints=constraints), config, fixed_must_visits=True)
         except DayConstraintsInvalid as exc:
             return {"ok": False, "problems": [exc.message or "Those settings can't be used for that day."],
                     "note": "Nothing was proposed."}
@@ -143,8 +144,8 @@ class ReplanDay(Tool[ReplanDayArgs]):
         number = target.day_index + 1
         how = [w for w, on in (("relaxed", args.pace == "relaxed"), ("indoors", args.indoor_only)) if on]
         line = f"Plan day {number} again" + (f" ({', '.join(how)})" if how else "")
-        draft.replace_day(days, ReplacedDay(new_day, day_hash(new_day)), line, verdict.warnings,
-                          conflicts=[conflict_view(c) for c in verdict.conflicts])
+        draft.replace_days(days, [new_day], line, verdict.warnings,
+                           conflicts=[conflict_view(c) for c in verdict.conflicts])
         out: dict[str, object] = {"ok": True, "day": number, "date": new_day.date.isoformat(),
                                   "stops": _stops(new_day), "change_log": draft.summary, "next": NEXT}
         if draft.warnings:

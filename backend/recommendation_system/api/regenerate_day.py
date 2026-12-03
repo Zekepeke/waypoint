@@ -183,13 +183,15 @@ def inputs_from(trip: TripOut, latest: Optional[dict[str, Any]], days: Callable[
         left_out=left_out)
 
 
-def plan_day(inputs: DayInputs, body: RegenerateDayIn, config: RecommenderConfig) -> Day:
+def plan_day(inputs: DayInputs, body: RegenerateDayIn, config: RecommenderConfig, *,
+             fixed_must_visits: bool = False) -> Day:
     problem = constraint_problem(body.constraints, inputs.places, config)
     if problem:
         raise DayConstraintsInvalid(problem)
     day = regenerate_stay_day(inputs.day, inputs.other_days, inputs.places, inputs.bubbles, inputs.stop,
                               inputs.request, inputs.pinned, inputs.day.weather, body.constraints,
-                              [*body.exclude_ids, *sorted(inputs.left_out)], config)
+                              [*body.exclude_ids, *sorted(inputs.left_out)], config,
+                              fixed_must_visits=fixed_must_visits)
     if not has_activities(day):  # only meals left: refused rather than offered as a day
         raise RegenerateTooFewPlaces()
     return day

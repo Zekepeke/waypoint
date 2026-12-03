@@ -85,6 +85,7 @@ from trip_assistant.attachments.repository import AttachmentStore
 from trip_assistant.changes.repository import ChangeStore
 from trip_assistant.changes.models import ChangeSet
 from trip_assistant.changes.service import alternative_change_sets, new_change_set
+from trip_assistant.changes.validate import ProposalCheck
 from trip_assistant.conversations.models import Conversation, SharedFile
 from trip_assistant.conversations.repository import ConversationStore
 from trip_assistant.llm.client import LLMClient
@@ -340,6 +341,8 @@ async def send_message(
             max_tool_rounds=MAX_EDIT_TOOL_ROUNDS if registry.has_writes else MAX_TOOL_ROUNDS,
             deadline_s=EDIT_TURN_DEADLINE_S if registry.has_writes else TURN_DEADLINE_S,
             hidden_tools=frozenset() if ctx.shared_files else FILE_TOOLS,
+            # Story 12: every proposal is checked in code before it's saved or shown (changes/validate.py).
+            proposal_check=ProposalCheck(registry, payload.content or "") if registry.has_writes else None,
         ):
             if not isinstance(event, TurnCompleted):
                 yield encode_event(event)

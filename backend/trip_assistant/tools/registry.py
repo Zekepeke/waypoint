@@ -286,8 +286,13 @@ class ToolRegistry:
             if tool.read_only:
                 payload = await tool.run(args, ctx)
             else:  # edit tools build on the turn's draft one at a time (changes/draft.py)
-                async with ctx.change_draft.lock:
+                draft = ctx.change_draft
+                async with draft.lock:
+                    before = draft.current_days(ctx.snapshot.days if ctx.snapshot else ())
+                    lines_before = len(draft.summary)
                     payload = await tool.run(args, ctx)
+                    if payload.get("ok") is True:  # what it added, so the validator can leave it out again
+                        draft.record_step(call.name, call.arguments or "{}", before, lines_before)
         except Exception:
             logger.exception("Assistant tool %s failed (trip %s)", call.name, ctx.trip_id)
             return ToolResult(call.id, call.name, encode_result({"error": "This lookup failed. Don't guess the answer."}), ok=False)

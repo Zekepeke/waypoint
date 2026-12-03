@@ -37,12 +37,23 @@ class Alternative:
 
 @dataclass(frozen=True)
 class ReplacedDay:
-    """A day the turn planned again (replan_day, Story 12), saved as it is on Apply rather than replayed through
-    apply_plan_edits; `hash` is Story 11's day_hash of it. An edit later in the turn to that day replaces it with the
-    edited day."""
+    """A day the turn planned again (replan_day) or put an event in (propose_event), Story 12: saved as it is on Apply
+    rather than replayed through apply_plan_edits; `hash` is Story 11's day_hash of it. An edit later in the turn to
+    that day replaces it with the edited day."""
 
     day: Day
     hash: str
+
+
+@dataclass(frozen=True)
+class Step:
+    """One edit tool call that went into the draft (Story 12): the call as made, so the proposal can be built again
+    without a step the validator refuses (changes/validate.py), the change-log lines it added and the days it changed."""
+
+    tool: str
+    arguments: str
+    lines: tuple[str, ...]
+    dates: frozenset[date]
 
 
 # Applying a settings change plans the trip again, which replaces the itinerary's edits; the two can't be one change.
@@ -67,6 +78,7 @@ class ChangeDraft:
     # Story 12: days planned again this turn, by date, and the events it pins (saved to trip.pinnedItems on Apply).
     replaced: dict[date, ReplacedDay] = field(default_factory=dict)
     pin_items: list[PinnedItem] = field(default_factory=list)
+    steps: list[Step] = field(default_factory=list)
     # Edit tools in one round run concurrently and read the draft across awaits: each holds this for its whole run
     # (tools/registry.py), so one can't build on a draft another is about to replace.
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
@@ -100,11 +112,19 @@ class ChangeDraft:
         self.conflicts = list(conflicts)
         self.alternatives = list(alternatives)
 
-    def replace_day(self, days: Sequence[Day], replaced: ReplacedDay, line: str, warnings: Sequence[str] = (),
-                    conflicts: Sequence[ConflictView] = ()) -> None:
-        """`days`: the plan with `replaced.day` in place of its date's day."""
-        self.replaced[replaced.day.date] = replaced
-        self.propose_days(days, [line], warnings, conflicts=conflicts)
+    def replace_days(self, days: Sequence[Day], replaced: Sequence[Day], line: str, warnings: Sequence[str] = (),
+                     notes: Sequence[str] = (), conflicts: Sequence[ConflictView] = ()) -> None:
+        """`days`: the plan with each of `replaced` in place of its date's day."""
+        for day in replaced:
+            self.replaced[day.date] = ReplacedDay(day, day_hash(day))
+        self.propose_days(days, [line], warnings, notes=notes, conflicts=conflicts)
+
+    def record_step(self, tool: str, arguments: str, before: Sequence[Day], lines_before: int) -> None:
+        """After an edit tool call added to the draft: `before` is the plan as it was, `lines_before` the change log's
+        length then."""
+        old = {d.date: _visits(d) for d in before}
+        changed = frozenset(d.date for d in self.days or () if old.get(d.date) != _visits(d))
+        self.steps.append(Step(tool, arguments, tuple(self.summary[lines_before:]), changed))
 
     def _keep_replaced(self) -> None:
         """A replanned day an edit left as it was stays exactly as planned (apply_plan_edits rebuilds each visit from
