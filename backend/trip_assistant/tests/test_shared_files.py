@@ -162,19 +162,10 @@ def test_a_booking_off_the_trip_is_refused_with_the_reason(harness: Harness) -> 
 
 def test_a_booking_written_the_way_models_write_it_is_understood(harness: Harness) -> None:
     # As gpt-oss wrote it in an eval run (2026-11-02): a date for the day, "time", "duration" as text.
-    booking = ('{"date":"2026-11-03","duration":"1h45m","op":"book","stop":"Septime","time":"19:30"}')
-    file_id = _share(harness)
-    # Story 12: 19:30 overlaps the planned 19:00-20:15 dinner, so the proposal check sends it back once; the model
-    # takes the planned dinner out and books again.
-    harness.llm.scripts = [tool_calls(("propose_plan_change", '{"ops":[' + booking + ']}')),
-                           reply("I'd put your Septime booking on day 2."),
-                           tool_calls(("propose_plan_change",
-                                       '{"ops":[{"op":"remove","stop":"Dinner Place"},' + booking + ']}')),
-                           reply("I'd put your Septime booking on day 2 in place of the planned dinner.")]
-    events = _ask(harness, _conversation(harness), "Add this to my trip", [file_id])
-    assert "overlaps the planned meal Dinner Place (19:00-20:15); remove or move the planned meal" in (harness.llm.calls[2].messages[-1].content or "")
-    change = next(data["change"] for name, data in events if name == "change_set")
-    assert "Book Septime on day 2, 19:30-21:15" in change["summary"]
+    change = _book(harness, '{"ops":[{"date":"2026-11-03","duration":"1h45m","op":"book","stop":"Septime",'
+                            '"time":"19:30"}]}')
+    # Story 12: the planned 19:00-20:15 dinner it overlaps gives way.
+    assert change["summary"] == ["Book Septime on day 2, 19:30-21:15 instead of Dinner Place"]
 
 
 def test_a_booking_on_a_date_off_the_trip_says_which_dates_it_has(harness: Harness) -> None:
@@ -228,15 +219,11 @@ def test_a_booking_goes_to_the_place_at_its_address_when_several_share_the_name(
     # Seen live (2026-11-04): a reservation titled "Roscioli" went to the Roscioli bakery across town, whose hours then
     # made a false "closed" warning. The file's address picks the restaurant.
     file_id = _share(harness, ROSCIOLI_ICS, "roscioli.ics")
-    booking = '{"op":"book","new_place":"Roscioli","day":2,"start":"19:30","end":"21:00"}'
-    # Story 12: it overlaps the planned dinner; the proposal check sends it back once and the model fixes it.
-    harness.llm.scripts = [tool_calls(("propose_plan_change", '{"ops":[' + booking + ']}')),
-                           reply("I'd put your Roscioli dinner on day 2."),
-                           tool_calls(("propose_plan_change",
-                                       '{"ops":[{"op":"remove","stop":"Dinner Place"},' + booking + ']}')),
-                           reply("I'd put your Roscioli dinner on day 2 in place of the planned dinner.")]
+    # Story 12: the planned dinner it overlaps gives way, so it needs no repair round.
+    harness.llm.scripts = [tool_calls(("propose_plan_change", '{"ops":[{"op":"book","new_place":"Roscioli","day":2,'
+                                                             '"start":"19:30","end":"21:00"}]}')),
+                           reply("I'd put your Roscioli dinner on day 2.")]
     events = _ask(harness, _conversation(harness), "", [file_id])
-    assert "overlaps the planned meal Dinner Place (19:00-20:15); remove or move the planned meal" in (harness.llm.calls[2].messages[-1].content or "")
     change = next(data["change"] for name, data in events if name == "change_set")
     added = [v for v in change["preview"]["days"][0]["after"] if v.get("change") == "added"]
     assert [(v["placeId"], v["start"]) for v in added] == [("osm_roscioli", "19:30")]
@@ -244,17 +231,14 @@ def test_a_booking_goes_to_the_place_at_its_address_when_several_share_the_name(
 
 
 def test_the_address_given_with_a_booking_picks_the_place_too(harness: Harness) -> None:
-    booking = ('{"op":"book","new_place":"Roscioli","day":2,"start":"19:30","end":"21:00",'
-               '"address":"Via dei Giubbonari 21"}')
-    # Story 12: it overlaps the planned dinner; the proposal check sends it back once and the model fixes it.
-    harness.llm.scripts = [tool_calls(("propose_plan_change", '{"ops":[' + booking + ']}')),
-                           reply("Booked in."),
-                           tool_calls(("propose_plan_change",
-                                       '{"ops":[{"op":"remove","stop":"Dinner Place"},' + booking + ']}')),
-                           reply("Booked in, in place of the planned dinner.")]
+    harness.llm.scripts = [tool_calls(("propose_plan_change", '{"ops":[{"op":"book","new_place":"Roscioli","day":2,'
+                                                             '"start":"19:30","end":"21:00",'
+                                                             '"address":"Via dei Giubbonari 21"}]}')),
+                           reply("Booked in.")]
     events = _ask(harness, _conversation(harness), "I have a table at Roscioli on Via dei Giubbonari at 7:30 on day 2", [])
     change = next(data["change"] for name, data in events if name == "change_set")
-    assert "Book Roscioli Salumeria con Cucina on day 2, 19:30-21:00" in change["summary"]
+    # Story 12: the planned dinner it overlaps gives way.
+    assert "Book Roscioli Salumeria con Cucina on day 2, 19:30-21:00 instead of Dinner Place" in change["summary"]
     # Without an address there's no telling them apart beyond the name: the exact name wins, as before.
     harness.llm.scripts = [tool_calls(("propose_plan_change", '{"ops":[{"op":"book","new_place":"Roscioli","day":2,'
                                                              '"start":"08:00","end":"08:30"}]}')),

@@ -56,7 +56,7 @@ def _ctx(trip: Any = None) -> ToolContext:
     days = [d.model_copy(deep=True) for d in _generated().days]
     return ToolContext(trip_id=trip.id, trip=trip, user_id="owner-1", db=MagicMock(),
                        snapshot=build_snapshot(trip, days, _latest()), today=date(2026, 10, 30),
-                       preloaded_places=[r.model_copy(deep=True) for r in _generated().recommendations])
+                       preloaded_places=[r.model_copy(deep=True) for r in _generated().recommendations], can_edit=True)
 
 
 def _call(ctx: ToolContext, name: str, args: Mapping[str, object]) -> dict[str, Any]:

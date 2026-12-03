@@ -51,7 +51,7 @@ logger = logging.getLogger(__name__)
 
 MAX_TOOL_ROUNDS = 3
 # A turn that can propose an edit gets one more round: an edit tool may send its draft back to be revised.
-MAX_EDIT_TOOL_ROUNDS = 4
+MAX_EDIT_TOOL_ROUNDS = 5  # Story 12: a multi-step message (find events, replan, pin) needs a round more
 ANSWER_MAX_TOKENS = 400
 # Past this, no new model call starts; each call is also bounded by the client's own timeout. Groq sometimes takes
 # 12-13 s to start answering (seen in evals, 2026-10-26), so a lookup turn needs room for one slow call.
@@ -78,6 +78,8 @@ NO_PROPOSAL_MADE = (
     "offering one.")
 # The model sometimes ends a turn with no text after its lookups (seen in edit evals, 2026-10-30); asked once more,
 # it answers from the results it already has.
+# The provider's words when the model calls a tool on a call that offered none (Story 12).
+_CALLED_A_TOOL = re.compile(r"tool choice is none|called a tool", re.IGNORECASE)
 NO_ANSWER_GIVEN = "Answer the traveler now, in plain words, from what the tools returned."
 
 
@@ -244,7 +246,23 @@ async def run_turn(
                     elif isinstance(event, Completed):
                         usage.add(event.usage)
                         model = event.model
-            except LLMToolCallRejected:
+            except (LLMToolCallRejected, LLMUnavailable) as exc:
+                # Story 12: on the last call, sent without tools, the model sometimes calls one anyway and the
+                # provider refuses the request ("Tool choice is none, but model called a tool", seen in evals
+                # 2026-12-03). The turn ends with what its tools already drafted, answered in code.
+                if not offered and (isinstance(exc, LLMToolCallRejected) or _CALLED_A_TOOL.search(str(exc))):
+                    fallback = _fallback_answer(ctx, edit_problems) if rounds else None
+                    if fallback is None:
+                        raise
+                    logger.info("Model called a tool on the last, tool-less call (trip %s); answering from the "
+                                "draft", ctx.trip_id)
+                    if answer_parts:
+                        yield AnswerReset()
+                    answer_parts = [fallback]
+                    yield AnswerDelta(fallback)
+                    break
+                if not isinstance(exc, LLMToolCallRejected):  # (a subclass of LLMUnavailable)
+                    raise
                 # The provider refused a malformed tool call before we saw it; the model usually writes a valid
                 # one when asked again (sampling isn't deterministic). Twice in a turn, or after text has already
                 # streamed, is a real failure.

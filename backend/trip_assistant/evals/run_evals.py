@@ -177,7 +177,7 @@ async def run_case(case: Case, llm: LLMClient) -> CaseResult:
     ctx = ToolContext(trip_id=snapshot.trip_id, trip=snapshot.trip, user_id="eval", snapshot=snapshot,
                       today=fx.MONDAY, preloaded_places=fx.recommendations(), search_places=fx.search_places, find_stop=fx.find_stop,
                       load_place=fx.load_place, shared_files={f.id: f for f in files},
-                      load_attachment=load_attachment)
+                      load_attachment=load_attachment, can_edit=not case.viewer)
     registry = VIEWER_TOOLS if case.viewer else EDITOR_TOOLS
     known = {a.place_id for d in snapshot.days for a in d.activities if a.place_id}
     prompt = build_messages(rules=rules_for(not case.viewer), trip_section=render_trip_section(snapshot), summary=None,
@@ -219,7 +219,8 @@ async def run_barcelona_case(case: Case, llm: LLMClient) -> CaseResult:
     snapshot = build_snapshot(trip, [d.model_copy(deep=True) for d in barcelona.generated().days], barcelona.latest())
     ctx = ToolContext(trip_id=snapshot.trip_id, trip=trip, user_id="eval", snapshot=snapshot, today=date(2026, 10, 30),
                       preloaded_places=[r.model_copy(deep=True) for r in barcelona.generated().recommendations],
-                      find_events=barcelona.fixture_events(), search_places=fx.search_places, find_stop=fx.find_stop)
+                      find_events=barcelona.fixture_events(), search_places=fx.search_places, find_stop=fx.find_stop,
+                      can_edit=True)
     check = RecordingCheck(EDITOR_TOOLS, case.question)
     known = {a.place_id for d in snapshot.days for a in d.activities if a.place_id}
     prompt = build_messages(rules=rules_for(True), trip_section=render_trip_section(snapshot), summary=None,
@@ -309,7 +310,8 @@ async def run(cases: list[Case], llm: LLMClient) -> list[CaseResult]:
             print(f"      story12: tools {'ok' if m['right_tools'] else 'WRONG'}, constraints "
                   f"{m['constraints_met']}/{m['constraints']}, invented {m['invented_tried']}->{m['invented_final']}, "
                   f"unmentioned {m['unmentioned_tried']}->{m['unmentioned_final']}, repair {m['repair']}, "
-                  f"tokens {m['tokens']}" + ("" if m["starts_ok"] is None else f", starts after landing {m['starts_ok']}"))
+                  f"tokens {m['tokens']}, model {result.model}"
+                  + ("" if m["starts_ok"] is None else f", starts after landing {m['starts_ok']}"))
         if not result.passed:
             for label, items in (("error", [result.error] if result.error else []), ("missing", result.missing),
                                  ("forbidden", result.forbidden), ("bad links", result.bad_links)):

@@ -30,7 +30,7 @@ from trip_assistant.changes.service import apply_decision, new_change_set, touch
 from trip_assistant.changes.validate import CHECK_LABEL, CHECK_TOOL, ProposalCheck, mentioned_dates
 from trip_assistant.context.snapshot import build_snapshot
 from trip_assistant.llm.fake import ScriptedLLMClient, reply, tool_calls
-from trip_assistant.llm.types import ChatMessage, ToolCall
+from trip_assistant.llm.types import ChatMessage, LLMToolCallRejected, LLMUnavailable, ToolCall
 from trip_assistant.tests import trip_fixtures as fx
 from trip_assistant.tests.test_story12_tools import (  # noqa: F401 (the autouse fixture applies here too)
     CONFIG,
@@ -396,3 +396,121 @@ def test_what_the_check_left_out_goes_on_the_card_too() -> None:
     change = new_change_set(ctx.change_draft, ctx.snapshot, "c1", UID)  # type: ignore[arg-type]
     assert change.left_out == ["Plan day 4 again (it also changes Thu Nov 5, which you didn't ask to change)"]
     assert [line.text for line in change.lines] == ["Plan day 3 again"]
+
+
+# ---- Phase 4 fixes: adding an event by asking, the last round, bookings over meals and at the time asked ----
+
+def test_find_events_without_add_says_how_to_add_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    from trip_assistant.tools.read.events import NEXT_PICK
+
+    ctx = _ctx()
+    _with_fixture_events(ctx, monkeypatch)
+    out = _run_tool(ctx, "find_events", {"day": 2})
+    assert out["next"] == NEXT_PICK and ctx.change_draft.is_empty
+
+
+def test_find_events_with_add_pins_the_first_that_fits_the_time_of_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = _ctx()
+    _with_fixture_events(ctx, monkeypatch)
+    out = _run_tool(ctx, "find_events", {"day": 2, "add": True, "time_of_day": "night"})
+    assert out["added"]["ok"] is True, out
+    [item] = ctx.change_draft.pin_items
+    assert (item.title, item.start_time) == ("Evening Symphony: Dvořák & Brahms", "19:30")  # first from 19:00 on
+    assert [s.tool for s in ctx.change_draft.steps] == ["propose_event"]  # left out and rebuilt like propose_event
+    assert REGISTRY.label(ToolCall("c", "find_events", '{"day": 2, "add": true, "time_of_day": "night"}'), ctx) == (
+        "Finding events Tuesday night to add one")
+
+
+def test_find_events_with_add_says_why_nothing_was_added(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = _ctx()
+    _with_fixture_events(ctx, monkeypatch)
+    viewer = ToolContext(**{**ctx.__dict__, "can_edit": False})
+    assert _run_tool(viewer, "find_events", {"day": 2, "add": True})["added"]["ok"] is False
+    assert viewer.change_draft.is_empty
+    early = _run_tool(ctx, "find_events", {"day": 2, "add": True, "time_of_day": "morning"})
+    assert early["added"]["ok"] is True and ctx.change_draft.pin_items[0].start_time == "11:00"
+
+
+def test_an_edit_turn_has_five_rounds_and_the_last_call_offers_no_tools() -> None:
+    ctx = _ctx()
+    rounds = [tool_calls(("get_day", f'{{"day": {n}}}')) for n in (1, 2, 3, 4, 5)]
+    _, _, llm = _turn(ctx, "What's on each day?", [*rounds, reply("Here's each day.")])
+    assert MAX_EDIT_TOOL_ROUNDS == 5
+    assert [bool(call.tools) for call in llm.calls] == [True] * 5 + [False]
+
+
+@pytest.mark.parametrize("refusal", [LLMUnavailable("Tool choice is none, but model called a tool"),
+                                     LLMToolCallRejected("tool_use_failed")])
+def test_a_tool_call_on_the_last_round_ends_the_turn_with_the_draft(refusal: Exception) -> None:
+    ctx = _ctx()
+    rounds = [tool_calls(("replan_day", '{"day": 3}'))] + [
+        tool_calls(("get_day", f'{{"day": {n}}}')) for n in (1, 2, 3, 4)]
+    events, result, _ = _turn(ctx, "Redo Wednesday", [*rounds, refusal])
+    assert result.answer.startswith("I've drafted this change: Plan day 3 again.")
+    assert ctx.change_draft.summary == ["Plan day 3 again"] and _checks(events) == [True]
+
+
+def test_a_booking_takes_the_place_of_the_planned_meal_it_overlaps() -> None:
+    from trip_assistant.tests.test_write_tools import _ctx as paris_ctx
+
+    def paris() -> ToolContext:
+        ctx = paris_ctx()
+        ctx.search_places, ctx.load_place = fx.search_places, fx.load_place  # Septime isn't in the trip's data
+        return ctx
+
+    ctx = paris()
+    out = _run_tool(ctx, "propose_plan_change", {"ops": [{"op": "book", "new_place": "Septime", "day": 2,
+                                                          "start": "19:30", "end": "21:15"}]})
+    assert out["change_log"] == ["Book Septime on day 2, 19:30-21:15 instead of Dinner Place"]
+    # Not the traveler's own dinner (nor a pinned item or a must-visit): that stays, and the overlap is the
+    # proposal check's to catch.
+    ctx = paris()
+    assert ctx.snapshot is not None
+    days = [d.model_copy(deep=True) for d in ctx.snapshot.days]
+    days[1].activities[1] = days[1].activities[1].model_copy(update={"source": "user"})
+    ctx.snapshot = build_snapshot(ctx.trip, days, fx.latest())
+    out = _run_tool(ctx, "propose_plan_change", {"ops": [{"op": "book", "new_place": "Septime", "day": 2,
+                                                          "start": "19:30", "end": "21:15"}]})
+    assert out["change_log"] == ["Book Septime on day 2, 19:30-21:15"]
+
+
+def test_reading_times_from_a_message() -> None:
+    from trip_assistant.changes.validate import mentioned_times
+
+    assert mentioned_times("Book dinner at Roscioli at 7:30 on day 2") == {"07:30", "19:30"}
+    assert mentioned_times("8pm on Friday") == {"20:00"}
+    assert mentioned_times("a 9am tour and lunch at 13:15") == {"09:00", "13:15"}
+    assert mentioned_times("days 2 and 3") == set()
+
+
+def test_rule_a_booking_is_at_the_time_asked_for() -> None:
+    booking = '{"ops":[{"op":"book","new_place":"Sainte-Chapelle","day":2,"start":"18:30"}]}'
+    day2 = fx.days()[1].activities
+    booked = [day2[0], _stop("p_sainte", "Sainte-Chapelle", "18:30", "19:00")]
+    trip = fx.trip()
+    ctx = ToolContext(trip_id="trip-1", trip=trip, user_id=UID, snapshot=build_snapshot(trip, fx.days(), fx.latest()),
+                      preloaded_places=fx.recommendations())
+    ctx.change_draft = ChangeDraft(days=tuple(_with(1, booked)), steps=[_step([TUE], booking)], summary=["Book"],
+                                   booked={"p_sainte"})
+    issues = asyncio.run(ProposalCheck(REGISTRY, "Book Sainte-Chapelle at 7:30 on day 2").issues(ctx))
+    assert [i.reason for i in issues] == ["the booking is at 18:30, not the time you gave"]
+    # A later step that moved it: the booking isn't at its time any more.
+    moved = [day2[0], _stop("p_sainte", "Sainte-Chapelle", "20:00", "20:30")]
+    ctx.change_draft = ChangeDraft(days=tuple(_with(1, moved)), steps=[_step([TUE], booking)], summary=["Book"],
+                                   booked={"p_sainte"})
+    issues = asyncio.run(ProposalCheck(REGISTRY, "Book Sainte-Chapelle on day 2").issues(ctx))
+    assert [i.reason for i in issues] == ["the booking on Tue Nov 3 wouldn't be at 18:30"]
+
+
+def test_the_rules_say_how_to_make_several_changes_and_never_to_claim_one() -> None:
+    from trip_assistant.prompts.system import SYSTEM_RULES, VIEWER_RULES
+
+    for phrase in ("replan_day once for each day named", "find_events with add=true", "separate proposal",
+                   "Never say a change was made or proposed unless"):
+        assert phrase in SYSTEM_RULES and phrase not in VIEWER_RULES
+
+
+def _run_tool(ctx: ToolContext, name: str, args: dict[str, object]) -> dict[str, Any]:
+    result = asyncio.run(REGISTRY.dispatch(ToolCall("c1", name, json.dumps(args)), ctx))
+    assert result.ok, result.content
+    return json.loads(result.content)

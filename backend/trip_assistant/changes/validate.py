@@ -10,6 +10,8 @@ Rules, each against the plan as stored:
 3. No two stops in a day overlap.
 4. Every stop is one of the trip's places (the pool), a place the traveler named that was booked
    (search_places, changes/booking.py), an event find_events returned this turn, or was already there.
+5. A booking (propose_plan_change op "book") is at the time its step gave, and that is a time the message gave
+   ("7:30" reads as 07:30 or 19:30), when the message gives one.
 
 What breaks a rule is pinned on the steps (draft.Step) that changed that day; those steps are taken out by building
 the proposal again from the others (the same tool calls, run again: no model call). The agent loop
@@ -31,6 +33,7 @@ from trip_assistant.changes.draft import ChangeDraft, Step
 from trip_assistant.changes.models import visit_key
 from trip_assistant.llm.types import ToolCall
 from trip_assistant.tools.registry import ToolContext, ToolRegistry
+from trip_assistant.tools.write.plan import PlanOp
 
 CHECK_TOOL = "check_proposal"
 CHECK_LABEL = "Checking the proposal"
@@ -77,6 +80,46 @@ def mentioned_dates(text: str, days: Sequence[Day]) -> set[date]:
     for i, name in enumerate(_WEEKDAYS):
         if re.search(rf"\b{name}s?\b", text, re.I):
             found.update(d for d in dates if d.weekday() == i)
+    return found
+
+
+_TIME = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)?(?=\W|$)", re.I)
+
+
+def mentioned_times(text: str) -> set[str]:
+    """The clock times a message gives, as HH:MM; one without am/pm under 13 as both ("7:30": 07:30 and 19:30).
+    Bare numbers count only with minutes or am/pm ("day 2" isn't a time)."""
+    found: set[str] = set()
+    for match in _TIME.finditer(text):
+        hours, mins, half = int(match.group(1)), match.group(2), (match.group(3) or "").lower()
+        if mins is None and not half:
+            continue
+        minute = int(mins or 0)
+        if hours > 23 or minute > 59:
+            continue
+        if half.startswith("p") and hours < 12:
+            found.add(f"{hours + 12:02d}:{minute:02d}")
+        elif half.startswith("a"):
+            found.add(f"{hours % 12:02d}:{minute:02d}")
+        else:
+            found.add(f"{hours:02d}:{minute:02d}")
+            if 1 <= hours <= 12:
+                found.add(f"{(hours % 12) + 12:02d}:{minute:02d}")
+    return found
+
+
+def _bookings(step: Step) -> list[tuple[Optional[int], Optional[date], str]]:
+    """The bookings a step made: (day, date, start) as the op gave them (any of the names models use)."""
+    if step.tool != "propose_plan_change":
+        return []
+    found: list[tuple[Optional[int], Optional[date], str]] = []
+    for part in _parts(_args(step))[1:]:
+        try:
+            op = PlanOp.model_validate(part)
+        except ValueError:
+            continue
+        if op.op == "book" and op.start:
+            found.append((op.day, op.on_date, op.start))
     return found
 
 
@@ -240,6 +283,17 @@ class ProposalCheck:
                                                         and new_pins[stop.pinned_id].source_ref.id in events))):
                     continue
                 found.append(Issue(on(day.date), f"{stop.name} isn't one of the trip's places or events"))
+        # 5. Bookings at the time asked for.
+        asked_times = mentioned_times(self.question)
+        by_number = {d.day_index + 1: d.date for d in before}
+        booked_at = {(d.date, a.start_time) for d in after for a in d.activities if visit_key(a) in draft.booked}
+        for i, step in enumerate(steps):
+            for number, on_date, start in _bookings(step):
+                when = on_date or by_number.get(number or 0)
+                if asked_times and start not in asked_times:
+                    found.append(Issue(frozenset({i}), f"the booking is at {start}, not the time you gave"))
+                elif when is not None and (when, start) not in booked_at:
+                    found.append(Issue(frozenset({i}), f"the booking on {_when(when)} wouldn't be at {start}"))
         return found
 
     async def drop(self, ctx: ToolContext, issues: Sequence[Issue]) -> list[LeftOut]:

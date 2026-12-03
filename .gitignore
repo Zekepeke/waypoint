@@ -33,3 +33,6 @@ serviceAccountKey.json
 
 # DEV_WEATHER_OVERRIDES files (weather for tests and demos): never committed
 .dev-weather*.json
+
+# Sprint 3 demo: the demo trip as saved by scripts/reset_demo_trip.py --save
+scripts/.demo-trip-baseline-*.json

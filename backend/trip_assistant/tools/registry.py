@@ -109,6 +109,8 @@ class ToolContext:
     # Events find_events returned this turn, by id: propose_event only pins one of these (Story 12).
     events_seen: dict[str, EventOut] = field(default_factory=dict)
     sample_events: set[str] = field(default_factory=set)  # those from the development fixture, not real listings
+    # Whether this member may change the trip (owners and editors): find_events adds an event only for them.
+    can_edit: bool = False
     _forecasts: Optional[dict[date, DayWeather]] = field(default=None, repr=False)
     _places: Optional[tuple[Recommendation, ...]] = field(default=None, repr=False)
     _stored: Optional[tuple[Recommendation, ...]] = field(default=None, repr=False)

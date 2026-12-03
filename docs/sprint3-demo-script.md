@@ -44,6 +44,11 @@ Check `http://localhost:8000/health` returns `{"status": "ok"}`.
 
 ### The demo trip
 
+It already exists: "Barcelona demo", trip id `BelJImWgVRYScSI94uW6` (`/trip-planning?id=BelJImWgVRYScSI94uW6`), owned by the account in `.env` as `TEST_EMAIL`/`TEST_PASSWORD`, with the `TEST_EDITOR_EMAIL` account as an editor.
+Both are `@example.com` addresses (no mail is ever delivered); the passwords are only in `.env`.
+Its baseline for the reset script is saved.
+To make another trip like it:
+
 Create it as the demo account (owner), not a premade trip.
 Premade trips opened by anyone who isn't a member show "Day N" instead of dates (Browse's privacy rule), and members only can use the assistant.
 
@@ -61,6 +66,28 @@ Premade trips opened by anyone who isn't a member show "Day N" instead of dates 
 2. Window B (second account, editor, another browser profile or a private window): the same trip page.
 3. A spare tab with the trip page for the fallback (below).
 
+### Reset the demo trip
+
+The demo changes the trip (a pinned event, a regenerated day, a renamed trip), and rehearsals leave those behind.
+`scripts/reset_demo_trip.py` puts it back: its original name, no pinned items, and its days and places' statuses as saved.
+
+Once, right after setting up the trip (or regenerating it), while it's as it should be:
+
+```
+cd backend && .venv/bin/python ../scripts/reset_demo_trip.py <TRIP_ID> --save
+```
+
+Then reset it:
+
+- after every rehearsal, and
+- right before the demo (with `--clear-chat`, so the assistant starts with no old conversations; keep the "Demo backup" conversation by rehearsing it after this reset):
+
+```
+cd backend && .venv/bin/python ../scripts/reset_demo_trip.py <TRIP_ID> --clear-chat
+```
+
+Close and reopen the trip tabs afterwards (an open page picks the change up, but a fresh load is cleaner on stage).
+
 ### Warm-up (no one watching)
 
 Send one assistant message in a throwaway conversation (for example "What's on Friday?") so Groq and the place pool are warm.
@@ -70,17 +97,23 @@ Then delete that conversation from the switcher.
 
 ### 1. Story 11: weather in the planner (3 minutes)
 
-1. Scroll to Saturday Dec 12: it shows rain from the override.
-   Say: "The planner reads the forecast. Saturday is rainy, so it knows outdoor stops are a problem."
-2. Use "Swap what doesn't fit" on Saturday and show the indoor swaps.
-3. Use "Regenerate this day" on Thursday: pick Relaxed and Indoor only, preview, apply, then Undo.
-   Say: "One day is planned again from the trip's own places, keeping pinned items and the traveler's own stops. It starts after the flight lands."
+The day tabs under the trip name decide what the itinerary shows: "ALL DAYS" or one day ("DAY 3 Barcelona").
+
+1. Select the "DAY 3 Barcelona" tab (Saturday Dec 12).
+   Its weather shows Rain and a 90% chance from the override, and the planner's reason is worded under it ("Outdoor stops kept out of the rain from 11 AM to 5 PM.").
+   Say: "The planner reads the forecast. Saturday is rainy, so it planned around it: outdoor stops are kept out of the rainy hours."
+2. Select "ALL DAYS" before the next step: the Regenerate and Events buttons are in each day's header, and with one day selected the other days' headers aren't shown.
+3. On Day 1 (Thursday), use "Regenerate this day": pick Relaxed and Indoor only, Preview, then Apply, then Undo.
+   Say: "One day is planned again from the trip's own places, keeping pinned items, the traveler's own stops and must-visits at their times."
+4. Reload the page after the Undo, before step 2.
+   (Found in rehearsal: right after this Undo the page still has the old trip version, so pinning an event says "This trip changed, try again." until a reload.)
 
 ### 2. Story 10: events near a day (2 minutes)
 
-1. On Friday Dec 11, open "Events nearby".
+1. With "ALL DAYS" selected, click "Events" in Day 2's header (Friday Dec 11): the "Events nearby" dialog opens.
 2. Say: "Ticketmaster hasn't approved our key yet, so this is sample data in their exact format. The code path is the same."
-3. Pin one event, show it on Friday at its time and what made way for it, then remove it again (so step 3 can pin it through the assistant).
+3. Pin one event ("Add to plan", then "Add to plan" again to confirm its times), and show it on Friday at its time and what made way for it.
+   Pin a daytime one (the Family Magic Show at 11:00), so the evening concert is still free for step 3.
 
 ### 3. Story 12: one message, one proposal (5 minutes)
 

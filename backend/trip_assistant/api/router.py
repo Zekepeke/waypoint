@@ -296,7 +296,7 @@ async def send_message(
                       weather=weather, tomtom=tomtom, flights=flight_lookup[0], flights_test_mode=flight_lookup[1],
                       find_stop=find_stop, search_places=search_places, load_place=load_place,
                       shared_files={**in_history, **{f.id: f for f in files}}, load_attachment=load_attachment,
-                      find_events=find_events)
+                      find_events=find_events, can_edit=registry.has_writes)
     known_ids = _itinerary_ids(snapshot) | ids_in_links(m.content or "" for m in history)
 
     async def fold_into_summary(summary: Optional[str], through: int, until: int, starts: list[int]) -> Optional[str]:
